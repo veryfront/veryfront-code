@@ -239,8 +239,9 @@ a list names is public, also when the page shows only some of them.
 A computed import without a fixed folder, such as `import(path)`, works in previews and
 on standalone servers. It loads the files that pages use and scripts that no server code
 imports. If Veryfront cannot tell what the server code imports, such as a tool with its
-own `import(path)`, it loads only the files that pages use. Release builds do not support
-these imports.
+own `import(path)`, it loads only the files that pages use. The same happens after a
+restart while a file does not compile, until you fix that file. The server log names it.
+Release builds do not support these imports.
 
 ## Generated directories
 

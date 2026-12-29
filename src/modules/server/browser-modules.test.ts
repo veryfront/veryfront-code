@@ -2827,6 +2827,11 @@ describe("browser modules", () => {
         { "tools/find.ts": `export default new URL("./rows.csv", import.meta.url);` },
         { "tools/find.ts": `export default "Tools require (a) approval, see createRequire";` },
         { "widgets/size.ts": `// import fs from "node:fs";\nexport const size = 1;` },
+        { "tools/find.ts": `export default (db, name) => new db.Worker({ name });` },
+        {
+          "tools/find.ts":
+            `import { Worker, isMainThread } from "node:worker_threads"; export default (v) => v instanceof Worker || isMainThread;`,
+        },
       ];
       for (const files of harmless) {
         const paths = await listForPreview({ ...project, "tsconfig.json": aliases, ...files });
@@ -2941,6 +2946,22 @@ describe("browser modules", () => {
           {},
         ],
         [
+          "a worker of a renamed module",
+          `import * as wt from "node:worker_threads"; const v = new wt.Worker("./lib/secret.ts");`,
+          {},
+        ],
+        [
+          "a worker of a default import",
+          `import wt from "node:worker_threads"; const v = new wt["Worker"]("./lib/secret.ts");`,
+          {},
+        ],
+        [
+          "a worker of the global object",
+          `const v = new globalThis.Worker("./lib/secret.ts", { type: "module" });`,
+          {},
+        ],
+        ["a renamed worker", `const W = Worker; const v = new W("./lib/secret.ts");`, {}],
+        [
           "a child process",
           `import { fork } from "node:child_process"; const v = () => fork("./lib/secret.ts");`,
           {},
@@ -2985,6 +3006,14 @@ describe("browser modules", () => {
         `const v = module.require("../lib/secret");`,
         `const v = require?.("../lib/secret");`,
         `const v = { load: require };`,
+        `import module from "node:module"; const v = module.createRequire(import.meta.url)("../lib/secret");`,
+        `import * as mod from "node:module"; const v = mod["createRequire"](import.meta.url)("../lib/secret");`,
+        `import mod from "node:module"; const { createRequire: make } = mod; const v = make(import.meta.url)("../lib/secret");`,
+        `const v = process.getBuiltinModule("node:module").createRequire(import.meta.url)("../lib/secret");`,
+        `import wt from "node:worker_threads"; const v = (name) => new wt.Worker(name);`,
+        `import { Worker } from "node:worker_threads"; const W = Worker; const v = (name) => new W(name);`,
+        `import wt from "node:worker_threads"; const { Worker: W } = wt; const v = (name) => new W(name);`,
+        `import { Worker } from "node:worker_threads"; const v = class extends Worker {};`,
         `const v = (name) => new Worker(name);`,
       ]
     ) {

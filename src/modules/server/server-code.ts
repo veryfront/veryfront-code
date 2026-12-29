@@ -24,19 +24,23 @@ type LoadedCode = Omit<ServerCode, "hasAction">;
 
 const LOADS_CODE = /\b(?:require|createRequire|Worker)\b/;
 const WORKER_NAME = /\bWorker as ([\w$]+)/g;
+const WORKER_MODULE = /\bworker_threads\b/;
 /** Code that can load a file by a path in any of its texts. */
-const NAMES_PATHS = /\bimport\s*\.\s*meta\b|\b(?:__dirname|__filename|child_process|Deno)\b/;
+const NAMES_PATHS =
+  /\bimport\s*\.\s*meta\b|\b(?:__dirname|__filename|child_process|Deno|Worker|worker_threads)\b/;
 const SCRIPT_PATH = /["'`}]([^\s"'`$\\{}]{1,500})(?=["'`])/g;
 const SCRIPT_NAME = /\.(?:[cm]?[jt]s|[jt]sx|json)$/;
 const ACTION = /\{(?:["'][^"'\\]{0,100}["'];){0,5}["']use server["']/;
 const EXPORTS = /^export\{([^}]*)\};?\s*$/;
-/** An import whose path isn't one fixed text. */
-const COMPUTED_CALL =
-  /\b(?:import|require)(?:\?\.)?\s*\((?!\s*(?:"[^"\\\n]*"|'[^'\\\n]*'|`[^`$\\\n]*`)\s*[,)])/;
+const LOAD_CALL = /\b(?:import|require)(?:\?\.)?\s*\(/g;
+const FIXED_ARGUMENT = /^\s*(?:"[^"\\\n]*"|'[^'\\\n]*'|`[^`$\\\n]*`)\s*[,)]/;
 
 /** Whether text that does not compile may load a file it does not name. */
 export function hasComputedCall(source: string): boolean {
-  return COMPUTED_CALL.test(source);
+  for (const match of source.matchAll(LOAD_CALL)) {
+    if (!FIXED_ARGUMENT.test(source.slice(match.index + match[0].length))) return true;
+  }
+  return false;
 }
 
 function readText(node: unknown): string | null {
@@ -53,46 +57,82 @@ function isNamed(node: unknown, name: string): boolean {
   return type === "Identifier" && found === name;
 }
 
+function isMember({ type }: ASTNode): boolean {
+  return /^(?:Optional)?MemberExpression$/.test(type);
+}
+
+/** Whether code names something directly, or as a property of any object. */
+function isNamedOrProperty(node: ASTNode, name: string): boolean {
+  return isNamed(node, name) || (isMember(node) && isNamed(node.property, name));
+}
+
 /** Whether a name is only a property, as in `config.require` or `{ require: true }`. */
 function isPropertyName(node: ASTNode, parent: ASTNode | null): boolean {
   if (!parent || parent.computed === true) return false;
-  if (/^(?:Optional)?MemberExpression$/.test(parent.type)) {
-    return parent.property === node && !isNamed(parent.object, "module");
-  }
+  if (isMember(parent)) return parent.property === node && !isNamed(parent.object, "module");
   return /(?:Property|Method)$/.test(parent.type) && parent.key === node &&
     parent.shorthand !== true;
 }
 
-function readLoadedCode(
-  program: ASTNode,
-  workers: readonly string[],
-): LoadedCode {
-  const specifiers: string[] = [];
-  const paths: string[] = [];
-  let unknown = 0;
-  const nodes: [node: ASTNode, parent: ASTNode | null][] = [[program, null]];
-  for (let next = nodes.pop(); next; next = nodes.pop()) {
-    const [node, parent] = next;
-    const [first] = Array.isArray(node.arguments) ? node.arguments : [];
-    if (node.type === "CallExpression" && isNamed(node.callee, "require")) {
-      const text = readText(first);
-      if (text === null) unknown++;
-      else specifiers.push(text);
-      if (first) nodes.push([first as ASTNode, node]);
-      continue;
-    }
-    if (node.type === "NewExpression" && workers.some((name) => isNamed(node.callee, name))) {
-      const text = readText(first);
-      if (text !== null) paths.push(text);
-      else if (!isNamed((first as ASTNode | undefined)?.callee, "URL")) unknown++;
-    } else if (
-      (isNamed(node, "require") || isNamed(node, "createRequire")) &&
-      !isPropertyName(node, parent) &&
-      !(parent?.type === "UnaryExpression" && parent.operator === "typeof")
-    ) unknown++;
-    for (const part of listNodes(node)) nodes.push([part, node]);
+/** Collects what the code of one file loads by a call or a worker. */
+class LoadedCodeReader {
+  readonly specifiers: string[] = [];
+  readonly paths: string[] = [];
+  unknown = 0;
+  readonly #workers: readonly string[];
+  readonly #usesWorkerModule: boolean;
+
+  constructor(code: string) {
+    // The compiler can rename the class of an import.
+    this.#workers = ["Worker", ...Array.from(code.matchAll(WORKER_NAME), (match) => match[1]!)];
+    this.#usesWorkerModule = WORKER_MODULE.test(code);
   }
-  return { specifiers, unknown, paths };
+
+  read(program: ASTNode): LoadedCode {
+    const nodes: [node: ASTNode, parent: ASTNode | null][] = [[program, null]];
+    for (let next = nodes.pop(); next; next = nodes.pop()) {
+      const [node, parent] = next;
+      const parts = this.#readLoad(node);
+      if (!parts && this.#isLoader(node, parent)) this.unknown++;
+      for (const part of parts ?? listNodes(node)) nodes.push([part, node]);
+    }
+    return { specifiers: this.specifiers, unknown: this.unknown, paths: this.paths };
+  }
+
+  /** Read a call or a worker that loads a file. Returns the nodes to read next. */
+  #readLoad(node: ASTNode): ASTNode[] | null {
+    const parts = Array.isArray(node.arguments) ? node.arguments as ASTNode[] : [];
+    if (node.type === "CallExpression" && isNamed(node.callee, "require")) {
+      const text = readText(parts[0]);
+      if (text === null) this.unknown++;
+      else this.specifiers.push(text);
+      return parts;
+    }
+    if (node.type !== "NewExpression") return null;
+    const callee = node.callee as ASTNode;
+    if (!this.#workers.some((name) => isNamedOrProperty(callee, name))) return null;
+    this.#readWorker(parts[0]);
+    return isMember(callee) ? [callee.object as ASTNode, ...parts] : parts;
+  }
+
+  #readWorker(first: ASTNode | undefined): void {
+    const text = readText(first);
+    if (text !== null) this.paths.push(text);
+    // The texts of a file with an address of its own count anyway.
+    else if (first && first.type !== "ObjectExpression" && !isNamed(first.callee, "URL")) {
+      this.unknown++;
+    }
+  }
+
+  /** Whether code passes on something that can load a file by any name. */
+  #isLoader(node: ASTNode, parent: ASTNode | null): boolean {
+    if (parent?.type === "UnaryExpression" && parent.operator === "typeof") return false;
+    // Any object can hold it, as after `import * as anyName from "node:module"`.
+    if (isNamed(node, "createRequire")) return true;
+    if (isNamed(node, "require")) return !isPropertyName(node, parent);
+    return this.#usesWorkerModule && this.#workers.some((name) => isNamed(node, name)) &&
+      !/^(?:Import|Export)|^BinaryExpression$/.test(parent?.type ?? "");
+  }
 }
 
 /** Read compiled server code. */
@@ -100,9 +140,9 @@ export async function readServerCode(code: string): Promise<ServerCode> {
   let loaded: LoadedCode = { specifiers: [], unknown: 0, paths: [] };
   if (LOADS_CODE.test(code)) {
     const program = await parseCode(code);
-    // The compiler can rename the class of an import.
-    const workers = ["Worker", ...Array.from(code.matchAll(WORKER_NAME), (match) => match[1]!)];
-    loaded = program ? readLoadedCode(program, workers) : { specifiers: [], unknown: 1, paths: [] };
+    loaded = program
+      ? new LoadedCodeReader(code).read(program)
+      : { specifiers: [], unknown: 1, paths: [] };
   }
   const paths = NAMES_PATHS.test(code)
     ? Array.from(code.matchAll(SCRIPT_PATH), (match) => match[1]!)

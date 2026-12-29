@@ -53,7 +53,7 @@ function readAliases(source: string, path: string): ServerAlias[] {
 /** Apply an alias with a `*` or a folder. Returns null when it does not cover the specifier. */
 function applyPattern(alias: ServerAlias, specifier: string): string | null {
   // Most aliases do not match, so rule them out first.
-  if (alias.key[0] !== "*" && alias.key[0] !== specifier[0]) return null;
+  if (!alias.key.startsWith("*") && !specifier.startsWith(alias.key.charAt(0))) return null;
   const [start, end] = alias.key.split("*") as [string, string?];
   if (end !== undefined) {
     if (!specifier.startsWith(start) || !specifier.endsWith(end)) return null;

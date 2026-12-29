@@ -1286,7 +1286,7 @@ export async function collectBrowserModules(input: BrowserModuleInput): Promise<
 interface ServerFiles {
   paths: Set<string>;
   /** Sources that do not compile, so what they import is not known. */
-  unread: string[];
+  unread: { path: string; source: string }[];
   /** True when some of the files can't be known. */
   computed: boolean;
 }
@@ -1326,6 +1326,8 @@ class BrowserModuleCollector {
   readonly #followed = new Set<string>();
   #complete = true;
   #provisional = false;
+  /** Number of loose files left out because another file does not compile. */
+  #unlisted = 0;
   /** True when a file was too large to read, so what it imports is not known. */
   #hasUnservableFile = false;
   /** Computed imports that no fixed folder limits, by browser file. */
@@ -1378,6 +1380,12 @@ class BrowserModuleCollector {
         unread: server.unread.length,
         isKnown: this.#isKnown(server),
       });
+      if (this.#unlisted > 0) {
+        logger.warn("Computed imports can't load some files until these files compile", {
+          files: this.#unlisted,
+          paths: server.unread.slice(0, 10).map(({ path }) => path),
+        });
+      }
     }
     return {
       paths: this.#browser,
@@ -1444,7 +1452,10 @@ class BrowserModuleCollector {
       if (server.unread.length > 0 && !this.#browser.has(path)) {
         // A broken file may have just started to import a file that was loose before.
         const name = path.slice(path.lastIndexOf("/") + 1).replace(SCRIPT_FILE, "");
-        if (!previous?.has(path) || server.unread.some((source) => source.includes(name))) continue;
+        if (!previous?.has(path) || server.unread.some(({ source }) => source.includes(name))) {
+          this.#unlisted++;
+          continue;
+        }
       }
       this.#add(path, "browser", folder);
     }
@@ -1589,7 +1600,7 @@ class BrowserModuleCollector {
     files: ServerFiles,
     targets: Set<string>,
   ): void {
-    files.unread.push(source);
+    files.unread.push({ path, source });
     if (hasComputedCall(source)) files.computed = true;
     for (const [, , text] of source.matchAll(/(["'`])([^"'`\n]{1,500})\1/g)) {
       for (const target of this.#findImport(text!, path, "server")) targets.add(target);
@@ -1916,11 +1927,7 @@ class BrowserModuleCollector {
       }
       if (isBrowser && !isFound) this.#addUnresolved(path, specifier);
     }
-    const starts = new Set(this.#findStarts(imports.prefixes, address));
-    if (isBrowser && starts.size > 0) {
-      this.#starts.set(path, new Set([...this.#starts.get(path) ?? [], ...starts]));
-    }
-    for (const start of starts) this.#addComputedStart(start, audience);
+    this.#addStarts(new Set(this.#findStarts(imports.prefixes, address)), path, audience);
     const openImports = this.#countOpenImports(imports, address);
     if (isBrowser && openImports > 0) this.#computed.set(path, openImports);
     this.#addAddresses(imports);
@@ -1928,6 +1935,13 @@ class BrowserModuleCollector {
     if (isBrowser) this.#addCompleted(imports, address);
     this.#addTextSources(imports.textSources, address, audience);
     if (imports.data) this.#addPageAddresses(imports.data);
+  }
+
+  #addStarts(starts: ReadonlySet<string>, path: string, audience: Audience): void {
+    if (audience === "browser" && starts.size > 0) {
+      this.#starts.set(path, new Set([...this.#starts.get(path) ?? [], ...starts]));
+    }
+    for (const start of starts) this.#addComputedStart(start, audience);
   }
 
   /** The page can only use the addresses themselves, so other files stay unlisted. */
