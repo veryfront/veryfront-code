@@ -9,7 +9,7 @@ import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/a
 import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import type { BundleOptions, OnLoadResult } from "veryfront/extensions/bundler";
-import { mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import process from "node:process";
 
@@ -483,6 +483,27 @@ describe("imports that are only known when they run", () => {
       await run("export const it = (name) => import(`./lib/${name}.js`);");
       assertEquals(await readdir(temporary), []);
     } finally {
+      if (previous === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previous;
+    }
+  });
+
+  it("keep the result of a build when a folder cannot be removed", async () => {
+    const temporary = join(root, "locked");
+    await mkdir(temporary);
+    const previous = process.env.TMPDIR;
+    process.env.TMPDIR = temporary;
+    try {
+      const text = 'Could not resolve import("./*")';
+      const answer = { outputFiles: [{ text: "" }], errors: [{ text }] };
+      const patterns = new ImportPatterns({ bundle: true }, () => Promise.resolve(answer), false);
+      const contents = "export const it = (name) => import(`./${name}`);";
+      await patterns.ofPlugin({ contents }, { path: "main", namespace: "own" });
+      assertEquals((await readdir(temporary)).length, 1);
+      await chmod(temporary, 0o500);
+      await patterns.dispose();
+    } finally {
+      await chmod(temporary, 0o700);
       if (previous === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = previous;
     }

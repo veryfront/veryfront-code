@@ -20,6 +20,7 @@ import { Buffer } from "node:buffer";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
+import { logger } from "veryfront/internal/utils/logger";
 import { loaderForPath } from "./short-lines.ts";
 
 /** The name of the plugin, which messages leave out. */
@@ -139,7 +140,7 @@ interface MovedFile {
   required: Set<string>;
 }
 
-/** Keeps the bundler, in one build, from searching folders that it may not search. */
+/** Keeps the result of one build independent of the files on this computer. */
 export class ImportPatterns {
   readonly #options: BundleOptions;
   readonly #build: Build;
@@ -190,7 +191,13 @@ export class ImportPatterns {
     const empty = await this.#empty?.catch(() => null);
     this.#empty = undefined;
     this.#starts.clear();
-    if (empty) await rm(empty, { recursive: true, force: true });
+    if (!empty) return;
+    try {
+      await rm(empty, { recursive: true, force: true });
+    } catch (error) {
+      // The build has its result, or its own error, already.
+      logger.warn("[ext-bundler-esbuild] Could not remove a temporary folder", { error });
+    }
   }
 
   /** Prepare what a plugin loaded, or what the adapter read. */
@@ -276,7 +283,7 @@ export class ImportPatterns {
     const quiet = { write: false, logLevel: "silent", logLimit: 0 };
     const options: Record<string, unknown> = { ...pick(PARSER_OPTIONS), ...quiet };
     const stdin = { contents: code, loader, sourcefile: path || "<stdin>" };
-    // Printed code has the values of constants, so it shows how far up a path can lead.
+    // Printed code has the values of constants, so it shows the longest path.
     let printed = await this.#run({ ...options, stdin });
     if (!printed.outputFiles) {
       const contents = `${code}${LAST_ERROR}`;
@@ -285,7 +292,7 @@ export class ImportPatterns {
       if (all.errors?.length === printed.errors?.length) {
         return { patterns: [], required: new Set() };
       }
-      // The settings of a project on this computer can allow more.
+      // The settings of a project can switch on more syntax.
       const first = printed.errors ?? [];
       options.tsconfigRaw = { compilerOptions: { experimentalDecorators: true } };
       printed = await this.#run({ ...options, stdin });

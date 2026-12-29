@@ -785,9 +785,12 @@ export default "import server-only";`,
           ["import(`./texts/in${name}`)", true],
           ["require(`../full/other/${name}.txt`)", false],
           ["import(`./${name}.txt`)", true],
+          ["(require as any)(`./texts/${name}.txt`)", false],
+          ["require!(`../full/other/${name}.txt`)", false],
         ] as const
       ) {
-        const answers: string[] = [];
+        const inEntry: string[] = [];
+        const inModule: string[] = [];
         for (const projectDir of [`${root}/full`, `${root}/none`]) {
           const adapter = createMockAdapter();
           Object.assign(adapter.fs, {
@@ -796,20 +799,24 @@ export default "import server-only";`,
             getUnderlyingAdapter: () => adapter.fs,
             getAdapterType: () => "MultiProjectFSAdapter",
           });
-          adapter.fs.files.set(
-            `${projectDir}/Entry.tsx`,
-            `"use client"; export const load = (name) => ${code};`,
-          );
+          const source = `"use client"; export const load = (name: string) => ${code};`;
+          adapter.fs.files.set(`${projectDir}/Entry.tsx`, source);
+          adapter.fs.files.set(`${projectDir}/Page.tsx`, `export { load } from "./Entry.tsx";`);
           adapter.fs.files.set(`${projectDir}/texts/intro.txt`, "PROJECT_TEXT");
-          const answer = await bundleBrowserModuleWithMetadata(`${projectDir}/Entry.tsx`, {
-            adapter,
-            projectDir,
-          }).then(({ source }) => source, (error) => String(error));
-          assert(!answer.includes("LOCAL_TEXT"), answer);
-          assertEquals(answer.includes("PROJECT_TEXT"), included, `${code}: ${answer}`);
-          answers.push(answer.replaceAll(projectDir, "").replaceAll(/\S*(?=Entry\.tsx)/g, ""));
+          for (const [path, answers] of [["Entry", inEntry], ["Page", inModule]] as const) {
+            const answer = await bundleBrowserModuleWithMetadata(`${projectDir}/${path}.tsx`, {
+              adapter,
+              projectDir,
+            }).then(({ source }) => source, (error) => String(error));
+            assert(!answer.includes("LOCAL_TEXT"), answer);
+            assertEquals(answer.includes("PROJECT_TEXT"), included, `${code}: ${answer}`);
+            answers.push(
+              answer.replaceAll(projectDir, "").replaceAll(/\S*(?=(?:Entry|Page)\.tsx)/g, ""),
+            );
+          }
         }
-        assertEquals(answers[0], answers[1], code);
+        assertEquals(inEntry[0], inEntry[1], code);
+        assertEquals(inModule[0], inModule[1], code);
       }
     } finally {
       await Deno.remove(root, { recursive: true });
