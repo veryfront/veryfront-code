@@ -357,6 +357,10 @@ async function withComposedIdentityHarness<T>(
           if (value !== undefined) adapter.env.set(name, value);
         }
         adapter.fs.files.set(
+          `${projectDir}/pages/dashboard.tsx`,
+          "export default function Dashboard() { return null; }",
+        );
+        adapter.fs.files.set(
           `${projectDir}/app/api/app-identity/route.ts`,
           "export function GET() { return new Response('injected'); }",
         );

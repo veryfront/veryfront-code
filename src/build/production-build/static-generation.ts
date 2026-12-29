@@ -37,6 +37,7 @@ import { jsonForInlineScript } from "#veryfront/security/client/html-sanitizer.t
 import { SSG_GENERATION_ERROR } from "#veryfront/errors";
 import {
   getBrowserPageCode,
+  hasBrowserPageCode,
   isServerRenderedPage,
 } from "#veryfront/server/shared/page-module-source.ts";
 import { mergeImportedCSS } from "#veryfront/rendering/orchestrator/html-imported-css.ts";
@@ -375,6 +376,7 @@ ${clientStyles}
       );
 
       const moduleCode = result.pageModule && !await isServerRenderedPage(route.slug, options) &&
+        await hasBrowserPageCode(route.slug, options) &&
         await getBrowserPageCode(result.pageModule);
       if (moduleCode) {
         const modulePath = join(outputDir, "_veryfront/pages", `${route.slug}.js`);
