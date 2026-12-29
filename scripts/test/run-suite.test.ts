@@ -577,6 +577,50 @@ describe("suite planning parity", () => {
     }
   });
 
+  it("predicts observed integration batches within thirty seconds", async () => {
+    const measurements = JSON.parse(
+      await Deno.readTextFile(
+        new URL("./integration-batch-measurements.json", import.meta.url),
+      ),
+    );
+    for (const batches of measurements.shards) {
+      let estimate = 0;
+      let observed = 0;
+      for (const batch of batches) {
+        // Recreate the measured work and critical path without coupling this
+        // historical fixture to the current file inventory or timing table.
+        const files = Array.from(
+          { length: batch.count },
+          (_, i) =>
+            batch.count === 1
+              ? "tests/integration/rendering/isolated-error-pages.test.ts"
+              : `file-${i}.test.ts`,
+        );
+        const durations = Object.fromEntries(files.map((file, i) => [
+          file,
+          i === 0
+            ? batch.longest
+            : (batch.work - batch.longest) / (batch.count - 1),
+        ]));
+        const predicted = estimateIntegrationProfileSeconds(
+          files,
+          durations,
+          50,
+        );
+        assert(
+          Math.abs(predicted - batch.wallSeconds) <= 30,
+          JSON.stringify({ predicted, batch }),
+        );
+        estimate += predicted;
+        observed += batch.wallSeconds;
+      }
+      assert(
+        Math.abs(estimate - observed) <= 40,
+        JSON.stringify({ estimate, observed }),
+      );
+    }
+  });
+
   it("accounts for the longest parallel file and serial batch barriers", () => {
     const isolated = "tests/integration/rendering/isolated-error-pages.test.ts";
     assertEquals(
