@@ -1,6 +1,7 @@
 import { isInteractive as isStdinTerminal } from "#cli/process-lifecycle";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import { type ApiClient, createApiClient, type ResolvedConfig } from "#cli/shared/config";
+import { isInteractive } from "../../shared/interactive.ts";
 import { cliLogger, confirmPrompt } from "#cli/utils";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
@@ -41,12 +42,16 @@ export async function deleteEnvironment(
   options: EnvironmentDeleteOptions,
   dependencies: EnvironmentDeleteDependencies = {},
 ): Promise<void> {
-  if (!options.yes && (isJsonMode() || !(dependencies.isTerminal ?? isStdinTerminal)())) {
+  if (
+    !options.yes &&
+    (isJsonMode() || !isInteractive() || !(dependencies.isTerminal ?? isStdinTerminal)())
+  ) {
     throw INVALID_ARGUMENT.create({ detail: "Pass --yes to confirm environment deletion." });
   }
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = (dependencies.createDeleteClient ?? createApiClient)(targetConfig);
-  const environment = await resolveNamedEnvironment(client, projectReference, options.name);
+  const encodedProjectReference = encodeURIComponent(projectReference);
+  const environment = await resolveNamedEnvironment(client, encodedProjectReference, options.name);
   if (!options.yes) {
     const confirmed = await (dependencies.confirm ?? confirmPrompt)(
       `Delete environment ${JSON.stringify(environment.name)} (${environment.id}) in project ${
@@ -59,7 +64,9 @@ export async function deleteEnvironment(
       return;
     }
   }
-  await client.delete(`/projects/${projectReference}/environments/${environment.id}`);
+  await client.delete(
+    `/projects/${encodedProjectReference}/environments/${encodeURIComponent(environment.id)}`,
+  );
   if (isJsonMode()) {
     await outputJson(createSuccessEnvelope("env", {
       action: "delete",

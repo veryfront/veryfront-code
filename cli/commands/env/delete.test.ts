@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { parseCliArgs } from "#cli/shared/args";
+import { resetInteractiveMode, setNonInteractive } from "../../shared/interactive.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
 import { handleEnvCommand } from "./handler.ts";
 
@@ -87,6 +88,23 @@ describe("veryfront env delete", () => {
     const test = fixture();
     await assertRejects(() => test.run([]), Error, "Pass --yes to confirm environment deletion.");
     assertEquals(test.requests, []);
+  });
+  it("refuses explicitly noninteractive deletion in a terminal before lookup", async () => {
+    const test = fixture({ interactive: true });
+    setNonInteractive(true);
+    try {
+      await assertRejects(() => test.run([]), Error, "Pass --yes");
+      assertEquals(test.requests, []);
+      assertEquals(test.prompts, []);
+    } finally {
+      resetInteractiveMode();
+    }
+  });
+  it("encodes project and environment path segments", async () => {
+    const test = fixture({ environments: [{ id: "env/a#b", name: "preview-2" }] });
+    await test.run(["--project", "chosen/a#b", "--yes"]);
+    assertEquals(test.requests[0]!.path, "/api/projects/chosen%2Fa%23b/environments");
+    assertEquals(test.requests[1]!.path, "/api/projects/chosen%2Fa%23b/environments/env%2Fa%23b");
   });
   it("asks about dependent resources and cancels without sending DELETE", async () => {
     const test = fixture({ interactive: true, confirmed: false });
