@@ -2825,24 +2825,21 @@ function buildTranspiledModuleSourceUncached(options: {
           ),
           // Before the remote import plugin, which would otherwise fetch an
           // esm.sh package and run the capability analysis on third-party code.
-          ...(linkStoredDependencies
-            ? [
-              createDependencyStorePlugin({
-                store: getDependencyStore(),
-                projectDir,
-                sourceSnapshot,
-                declaredDependencies: allDeps,
-                allowedHosts,
-                lockfile: createLockfileManager(projectDir),
-                ...(workerRender
-                  ? {
-                    selectSource: selectRenderPackageSource,
-                    renderTargets: { react: SERVER_ESM_TARGET, other: ESM_SH_REMOTE_TARGET },
-                  }
-                  : {}),
-              }),
-            ]
-            : []),
+          createDependencyStorePlugin({
+            store: getDependencyStore(),
+            projectDir,
+            sourceSnapshot,
+            declaredDependencies: allDeps,
+            ...(!linkStoredDependencies ? { packages: new Set(["react", "react-dom"]) } : {}),
+            allowedHosts,
+            lockfile: createLockfileManager(projectDir),
+            ...(workerRender
+              ? {
+                selectSource: selectRenderPackageSource,
+                renderTargets: { react: SERVER_ESM_TARGET, other: ESM_SH_REMOTE_TARGET },
+              }
+              : {}),
+          }),
           createHTTPPlugin({
             allowedHosts,
             analyze,
