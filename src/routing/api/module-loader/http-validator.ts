@@ -190,6 +190,11 @@ export interface HTTPImportValidationOptions extends SourceParseOptions {
   /** The module's path or URL, named in a rejection so the reader can find it. */
   readonly path?: string;
   /**
+   * Accept reads such as `texts[key]`. Only for a project's own file in a build
+   * that runs in the project's process. Absent refuses them.
+   */
+  readonly acceptVariableKeys?: boolean;
+  /**
    * Where the analysis runs. A server build passes its project-scoped worker
    * analyzer so the analysis cannot block the request event loop. Defaults to
    * analyzing in-process.
@@ -235,13 +240,15 @@ export async function validateHTTPImports(
   const analysis = await (options.analyze ?? analyzeSourceCapabilities)(source, parseOptions);
   if (analysis === null) {
     const failure = await describeSourceParseFailure();
-    throw toError(
-      createError({
+    if (failure === "parser-unavailable") {
+      throw toError(createError({
         type: "api",
-        message: failure === "parser-unavailable"
-          ? "[API] handler build failed: the capability parser is not installed. Install @veryfront/ext-parser-babel to validate API handlers."
-          : "[API] handler build failed: Veryfront could not parse this module as TypeScript or JavaScript, so it cannot validate its imports.",
-      }),
+        message:
+          "[API] handler build failed: the capability parser is not installed. Install @veryfront/ext-parser-babel to validate API handlers.",
+      }));
+    }
+    throw createApiImportRejection(
+      "[API] handler build failed: Veryfront could not parse this module as TypeScript or JavaScript, so it cannot validate its imports.",
     );
   }
 
@@ -254,7 +261,9 @@ export async function validateHTTPImports(
       `[API] handler build failed: ${workerViolationDetail(workerViolation)}.`,
     );
   }
-  if (analysis.hasDynamicCodeGeneration) {
+  const acceptsVariableKeys = options.acceptVariableKeys === true &&
+    analysis.onlyReadsVariableKeys;
+  if (analysis.hasDynamicCodeGeneration && !acceptsVariableKeys) {
     throw createApiImportRejection(
       dynamicCodeGenerationMessage(analysis.unresolvedComputedRead, options.path),
     );

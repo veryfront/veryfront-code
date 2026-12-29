@@ -277,6 +277,10 @@ claim and returns `null`, even if the response contains a run. A claim reporting
 `idle` returns `null`. Responses without `outcome` keep the existing run-or-null
 behavior for older API builds.
 
+Claim and renewal results retain `canonical_run_id` (a UUID or `null`) and
+`effective_deadline_at` (the effective run-tree deadline) when the API returns
+them. Both fields are optional for older API builds.
+
 To find out why renewal stopped, call `renewRunLeaseWithOutcome` in place of
 `renewRunLease`. It returns `{ outcome, run }`.
 
@@ -315,5 +319,14 @@ page at a time.
 `code: RUN_LEASE_LOST`. Import the error from `veryfront/agent/service` and use
 `instanceof ExternalAgentWorkerRunLeaseLostError` or check its stable `code`
 property to stop session updates after a lost lease. The success value remains
-the worker session. Older API responses without that code and other HTTP errors
-keep the existing `NETWORK_ERROR` behavior.
+the worker session.
+
+For other worker-management HTTP errors, including refused claims and lease
+renewals, the worker client throws a `NETWORK_ERROR` (the `completeRun` terminal
+path uses its own error contract). Read `context.httpStatus` for the
+numeric HTTP status and `context.code` for the API's problem code when it
+supplies a string. For example, use `context.httpStatus` to distinguish a
+disabled worker (400) from a rate limit (429) without parsing `detail`.
+
+For a rate limit (429) with a valid whole-second `Retry-After` header, read
+`context.retryAfterSeconds` for the non-negative delay before your next request.

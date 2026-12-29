@@ -77,6 +77,8 @@ export interface RelativeFsPluginOptions {
    * supplied, the read itself replaces mutable directory-walk admission.
    */
   readBrowserModule?: (path: string) => Promise<string>;
+  /** The same authority for files that needn't be text. */
+  readBrowserFile?: (path: string) => Promise<Uint8Array>;
 }
 
 function getLoaderForPath(path: string): EsbuildLoader {
@@ -85,6 +87,17 @@ function getLoaderForPath(path: string): EsbuildLoader {
   if (/\.jsx$/i.test(path)) return "jsx";
   if (JSON_PATH_PATTERN.test(path)) return "json";
   return "js";
+}
+
+/** The loader for a file that is neither a script nor JSON. Null when there is none. */
+function getLoaderForOtherFile(args: OnLoadArgs): "text" | "binary" | "js" | null {
+  const type = args.with?.type;
+  if (type === "text") return "text";
+  if (type === "bytes") return "binary";
+  if (type !== undefined) return null;
+  const name = args.path.slice(args.path.lastIndexOf("/") + 1);
+  if (name.endsWith(".txt")) return "text";
+  return name.includes(".") ? null : "js";
 }
 
 export type BrowserModulePathStatus = "trusted" | "symlink" | "unavailable";
@@ -236,6 +249,7 @@ export function createRelativeFsPlugin(
       async function loadModule(
         filePath: string,
         enforceBrowserBoundaries: boolean,
+        readFile?: (path: string) => Promise<Uint8Array>,
       ) {
         // VULN-FS-6: belt-and-braces — reject any onLoad call whose path
         // escapes the project root or carries a NUL byte. onResolve already
@@ -270,6 +284,7 @@ export function createRelativeFsPlugin(
           }
         }
         try {
+          if (readFile) return { contents: await readFile(filePath) };
           const contents = enforceBrowserBoundaries && options.readBrowserModule
             ? await options.readBrowserModule(filePath)
             : await adapter.fs.readFile(filePath);
@@ -332,6 +347,27 @@ export function createRelativeFsPlugin(
           return loadModule(args.path, false);
         }),
       );
+
+      if (options.enforceBrowserBoundaries) {
+        // The bundler finds the files of a computed import itself. Without this loader it
+        // would also read the ones of other types itself.
+        build.onLoad(
+          { filter: /.*/, namespace: "file" },
+          wrapWithCurrentContext(async (args: OnLoadArgs) => {
+            const loader = getLoaderForOtherFile(args);
+            if (!loader) {
+              return {
+                errors: [{
+                  text: "Browser dependency has an unsupported file type",
+                  location: null,
+                }],
+              };
+            }
+            const loaded = await loadModule(args.path, false, options.readBrowserFile);
+            return "contents" in loaded ? { ...loaded, loader } : loaded;
+          }),
+        );
+      }
 
       build.onLoad(
         { filter: LOADABLE_PATH_PATTERN, namespace: PROJECT_FS_NAMESPACE },

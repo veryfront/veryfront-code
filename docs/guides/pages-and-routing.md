@@ -197,7 +197,15 @@ We build tools for developers.
 <TeamGrid members={team} />
 ```
 
-MDX pages support frontmatter:
+In published projects, you can import project components by alias or relative
+path, with or without the file extension. For example, in `pages/doc.mdx`, both
+`@/lib/counter` and `../lib/counter.tsx` resolve to `lib/counter.tsx`. Publish a
+new release to rebuild the browser code for an existing site. In local
+development (`veryfront dev`), use the alias form (`@/lib/counter`).
+
+For [data fetching](./data-fetching.md), export `getServerData` or
+`getStaticData` from a TSX page. MDX pages do not receive props from their
+own data functions. Use frontmatter for values stored with the page:
 
 ```mdx
 ---
@@ -308,6 +316,20 @@ export default function Counter() {
   return <button onClick={() => setCount(count + 1)}>Count: {count}</button>;
 }
 ```
+
+With server components turned off, published sites and hosted Previews warn when an
+App Router page without `"use client"` calls a React state or effect hook or passes
+an event handler to an HTML element. Read the warning in your project's logs in
+Studio. Add `"use client"` to the page. To use smaller client components instead,
+enable `experimental.rsc`. Veryfront reports this warning once per file and release.
+For Previews without a release, it checks again when the page source changes.
+This check reads only the page itself, so no warning does not prove that imported
+components are interactive.
+Client files, including `.client.tsx` files, and `veryfront dev` do not trigger it.
+
+A context provider in a layout that stays on the server doesn't reach client components in the browser.
+Put it in a client component that wraps the components that need it. The server log warns
+about most layouts that wrap `children` in such a provider.
 
 ## Navigation
 

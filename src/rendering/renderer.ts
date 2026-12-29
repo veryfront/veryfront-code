@@ -1,3 +1,4 @@
+import { isLayoutDocumentsEnabled } from "#veryfront/rendering/layout-documents-setting.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { serverClientBoundaryCacheScope } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import { captureLocalReactPeers } from "#veryfront/platform/compat/react-paths.ts";
@@ -55,8 +56,8 @@ import {
   urlHasUnkeyedQueryParams,
 } from "#veryfront/cache/request-cacheability.ts";
 import { getEnvNumber } from "#veryfront/compat/process.ts";
+import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
-import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
 import {
   createRenderContext,
   createRenderContextFromEnriched,
@@ -608,7 +609,7 @@ export class Renderer {
       return options.releaseAssetManifest;
     }
     if (options?.studioEmbed || ctx.environment !== "production") return null;
-    return await getReadyManifestForRenderAsync(ctx.releaseId);
+    return await getReleaseManifestForPage(ctx.releaseId, ctx);
   }
 
   private withManifestCachePrefix(
@@ -625,6 +626,7 @@ export class Renderer {
         releaseKey,
         ctx.mode,
         releaseManifest.manifestVersion,
+        isLayoutDocumentsEnabled(),
       ),
     };
   }

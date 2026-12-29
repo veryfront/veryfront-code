@@ -37,6 +37,7 @@ import { jsonForInlineScript } from "#veryfront/security/client/html-sanitizer.t
 import { SSG_GENERATION_ERROR } from "#veryfront/errors";
 import {
   getBrowserPageCode,
+  hasBrowserPageCode,
   isServerRenderedPage,
 } from "#veryfront/server/shared/page-module-source.ts";
 import { mergeImportedCSS } from "#veryfront/rendering/orchestrator/html-imported-css.ts";
@@ -300,7 +301,7 @@ export async function buildPagesRoutes(
           route.path,
           "/_veryfront/chunks",
         );
-        enhancedHtml = enhancedHtml.replace("</head>", `${preloadLinks}\n</head>`);
+        enhancedHtml = enhancedHtml.replace("</head>", () => `${preloadLinks}\n</head>`);
       }
 
       if (!hasImportMapScript(enhancedHtml)) {
@@ -317,7 +318,7 @@ export async function buildPagesRoutes(
         });
         enhancedHtml = enhancedHtml.replace(
           "</head>",
-          `
+          () => `
   <!-- Import map for React dependencies -->
   <script type="importmap">
   ${importMap.json}
@@ -332,7 +333,7 @@ ${clientStyles}
       } else {
         enhancedHtml = enhancedHtml.replace(
           "</head>",
-          `
+          () => `
   <!-- Basic styles -->
   <style>
 ${clientStyles}
@@ -343,7 +344,7 @@ ${clientStyles}
 
       enhancedHtml = enhancedHtml.replace(
         "</body>",
-        generateClientRuntime(route, result, baseUrl),
+        () => generateClientRuntime(route, result, baseUrl),
       );
 
       const outputPath = getOutputPath(outputDir, route.slug);
@@ -375,6 +376,7 @@ ${clientStyles}
       );
 
       const moduleCode = result.pageModule && !await isServerRenderedPage(route.slug, options) &&
+        await hasBrowserPageCode(route.slug, options) &&
         await getBrowserPageCode(result.pageModule);
       if (moduleCode) {
         const modulePath = join(outputDir, "_veryfront/pages", `${route.slug}.js`);

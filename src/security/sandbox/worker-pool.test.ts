@@ -42,6 +42,11 @@ import { WORKER_INTERNAL_EGRESS_OVERRIDE_ENV } from "./worker-egress-guard.ts";
 import { resolveWorkerGeneration, snapshotWorkerGenerationIdentity } from "./worker-generation.ts";
 import { fromFileUrl, join } from "#veryfront/compat/path";
 import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
+import { serverLogger } from "#veryfront/utils";
+import {
+  getRequestContext,
+  runWithRequestContext,
+} from "#veryfront/utils/logger/request-context.ts";
 import {
   __registerLogRecordEmitter,
   __resetLoggerConfigForTests,
@@ -3117,6 +3122,142 @@ testSuite("WorkerPool - per-project limits", () => {
   });
 });
 
+testSuite("WorkerPool - log context", () => {
+  let entries: LogEntry[] = [];
+
+  beforeEach(() => {
+    entries = [];
+    setEnv("LOG_LEVEL", "DEBUG");
+    __resetLoggerConfigForTests();
+    __registerLogRecordEmitter((entry) => entries.push(entry));
+  });
+
+  afterEach(() => {
+    deleteEnv("LOG_LEVEL");
+    __resetLoggerConfigForTests();
+    __resetLogRecordEmitterForTests();
+  });
+
+  function inRequestOf<T>(project: string, run: () => T): T {
+    return runWithRequestContext({
+      logger: serverLogger.child({ project_id: project }),
+      requestId: `request-${project}`,
+      projectId: project,
+    }, run);
+  }
+
+  /** The project each line with this message belongs to. */
+  function projectsOf(message: string): (string | undefined)[] {
+    return entries.filter((entry) => entry.message === message).map((entry) => entry.project_id);
+  }
+
+  it("logs a worker's checks and end under the project it was started for", async () => {
+    const { pool, workers } = inRequestOf("alpha", () => createControlledPool());
+    inRequestOf("alpha", () => pool.getOrCreateWorker("worker-alpha", []));
+    inRequestOf("beta", () => pool.getOrCreateWorker("worker-beta", []));
+    latestWorker(workers, "worker-beta").healthCheckResult = false;
+
+    await inRequestOf("alpha", () => runHealthCheck(pool));
+    await inRequestOf("alpha", () => pool.shutdown());
+
+    assertEquals(projectsOf("Worker failed health check"), ["beta"]);
+    assertEquals(projectsOf("Worker retirement requested"), ["beta"]);
+    assertEquals(projectsOf("Worker retired"), ["beta"]);
+  });
+
+  it("admits a waiting request in its own context", async () => {
+    const { pool, workers } = createControlledPool({
+      maxPoolSize: 1,
+      maxQueuedRequestsPerProject: 1,
+    });
+    const alpha = inRequestOf(
+      "alpha",
+      () => pool.execute("worker-alpha", ["/tmp"], makeRequest("alpha-1"), { projectKey: "alpha" }),
+    );
+    const beta = inRequestOf(
+      "beta",
+      () => pool.execute("worker-beta", ["/tmp"], makeRequest("beta-1"), { projectKey: "beta" }),
+    );
+    assertEquals(workers.has("worker-beta"), false);
+
+    inRequestOf("alpha", () => latestWorker(workers, "worker-alpha").complete("alpha-1"));
+    await alpha;
+    await waitForWorkerGeneration(workers, "worker-beta", 1);
+    await Promise.resolve();
+    latestWorker(workers, "worker-beta").complete("beta-1");
+    await beta;
+    await pool.shutdown();
+
+    assertEquals(projectsOf("Worker created"), ["alpha", "beta"]);
+  });
+
+  it("logs a cancelled request and an unreadable runner under their own project", async () => {
+    const { pool, workers } = createControlledPool({ memorySampleIntervalMs: 60_000 });
+    const cancel = new AbortController();
+    const cancelled = inRequestOf(
+      "alpha",
+      () =>
+        pool.execute("worker-alpha", ["/tmp"], makeDataRequest("alpha-1"), {
+          projectKey: "alpha",
+          signal: cancel.signal,
+        }),
+    );
+    const unmeasured = inRequestOf(
+      "alpha",
+      () => pool.execute("worker-other", ["/tmp"], makeRequest("alpha-2"), { projectKey: "alpha" }),
+    );
+    latestWorker(workers, "worker-other").runnerMemoryBytes = () => {
+      throw new Error("unreadable");
+    };
+
+    inRequestOf("beta", () => {
+      cancel.abort();
+      sampleMemory(pool);
+    });
+    await assertRejects(() => cancelled);
+    await assertRejects(() => unmeasured);
+    await pool.shutdown();
+
+    assertEquals(projectsOf("Worker terminated because its request was cancelled"), ["alpha"]);
+    const unreadable = projectsOf("Runner memory statistics unavailable for worker guard");
+    assertEquals([...new Set(unreadable)], ["alpha"]);
+  });
+
+  it("runs its timers outside every request", async () => {
+    const contexts: Record<string, unknown[]> = { memory: [], health: [] };
+    const health = Promise.withResolvers<void>();
+    const memory = Promise.withResolvers<void>();
+    const { pool } = inRequestOf("alpha", () => {
+      const controlled = createControlledPool(
+        { memorySampleIntervalMs: 5, healthCheckIntervalMs: 5 },
+        {},
+        {
+          readMemoryUsage: () => {
+            // The first sample is the baseline of the request that creates the pool.
+            if (contexts.memory!.push(getRequestContext()?.projectId) === 2) memory.resolve();
+            throw new Error("unavailable");
+          },
+          getHeapUsedPercent: () => {
+            contexts.health!.push(getRequestContext()?.projectId);
+            health.resolve();
+            return 0;
+          },
+        },
+      );
+      controlled.pool.getOrCreateWorker("worker-alpha", []);
+      return controlled;
+    });
+    try {
+      await Promise.all([health.promise, memory.promise]);
+    } finally {
+      await pool.shutdown();
+    }
+
+    assertEquals(contexts.memory!.slice(0, 2), ["alpha", undefined]);
+    assertEquals(contexts.health![0], undefined);
+  });
+});
+
 testSuite("WorkerPool - worker creation log", () => {
   afterEach(() => {
     deleteEnv("LOG_LEVEL");
@@ -3600,6 +3741,48 @@ describe("WorkerPool runner selection", () => {
     ownProcess.pool.getOrCreateWorker("project-a", []);
     assertEquals(latestWorker(ownProcess.workers, "project-a").runner, "process");
     await ownProcess.pool.shutdown();
+  });
+
+  it("runs a marked page or layout only in a worker with a process of its own", async () => {
+    const marked = { ...TEST_PREPARED_MODULE, runsIn: "project-process" } as const;
+    const renders = {
+      page: { pageModule: marked, layoutModules: [TEST_PREPARED_MODULE] },
+      layout: { pageModule: TEST_PREPARED_MODULE, layoutModules: [TEST_PREPARED_MODULE, marked] },
+    };
+    const refused = "runs only in a process of its project";
+    for (const [name, modules] of Object.entries(renders)) {
+      Deno.env.delete("WORKER_ISOLATION_PROCESS");
+      const inProcess = createControlledPool();
+      await assertRejects(
+        () => inProcess.pool.execute("project-a", ["/tmp"], makeSSRRequest(name, modules)),
+        Error,
+        refused,
+      );
+      assertThrows(
+        () => inProcess.pool.executeStream("project-a", ["/tmp"], makeSSRRequest(name, modules)),
+        Error,
+        refused,
+      );
+      assertEquals(latestWorker(inProcess.workers, "project-a").requests, []);
+      assertEquals(inProcess.pool.getStats().workers["project-a"]?.activeRequests, 0);
+      await inProcess.pool.shutdown();
+
+      Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+      const ownProcess = createControlledPool();
+      const stream = ownProcess.pool.executeStream(
+        "project-a",
+        ["/tmp"],
+        makeSSRRequest(name, modules),
+      );
+      const worker = latestWorker(ownProcess.workers, "project-a");
+      const [sent] = worker.requests as RenderSSRRequest[];
+      // The worker gets the modules without the mark.
+      assertEquals(sent?.pageModule, TEST_PREPARED_MODULE);
+      assertEquals(sent?.layoutModules?.at(-1), TEST_PREPARED_MODULE);
+      worker.completeStream(name);
+      await stream.cancel();
+      await ownProcess.pool.shutdown();
+    }
   });
 
   function recordingSpares(): {

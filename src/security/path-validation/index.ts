@@ -57,6 +57,12 @@ import {
 } from "./normalization.ts";
 import { validatePathBasics } from "./rules.ts";
 import {
+  compareFastPathResult,
+  getPathValidationFastPathMode,
+  isFastPathEligible,
+  tryFastPhysicalValidation,
+} from "./fast-path.ts";
+import {
   type LexicalPathValidationOptions,
   PathValidationError,
   type PathValidationPolicyOptions,
@@ -354,6 +360,37 @@ export async function validatePath(
 
   const capabilityResult = validateSymlinkCapabilities(adapter, level, followSymlinks);
   if (capabilityResult) return capabilityResult;
+
+  const fastPathMode = getPathValidationFastPathMode();
+  if (fastPathMode !== "off" && isFastPathEligible(adapter, level, followSymlinks)) {
+    const fastResult = await tryFastPhysicalValidation(
+      targetResult.targetPath,
+      baseDir,
+      allowedDirs,
+      checkExists,
+      adapter,
+    );
+    if (fastResult !== undefined) {
+      if (fastPathMode === "on") return fastResult;
+      const generalResult = await validatePhysicalPath(
+        targetResult.targetPath,
+        normalizedOptions,
+      );
+      compareFastPathResult(fastResult, generalResult);
+      return generalResult;
+    }
+  }
+
+  return await validatePhysicalPath(targetResult.targetPath, normalizedOptions);
+}
+
+/** The general physical admission: canonicalize, contain, detect symlinks, check existence. */
+async function validatePhysicalPath(
+  targetPath: string,
+  options: NormalizedPhysicalValidationOptions,
+): Promise<ValidationResult> {
+  const { level, baseDir, allowedDirs, followSymlinks, checkExists, adapter } = options;
+  const targetResult = { targetPath };
 
   const { path: canonicalPath, isSymlink } = await getCanonicalPath(
     targetResult.targetPath,

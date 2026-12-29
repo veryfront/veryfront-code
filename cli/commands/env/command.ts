@@ -1,3 +1,5 @@
+import { INVALID_ARGUMENT } from "veryfront/errors";
+import { getStdinReader, isInteractive, type StdinReader } from "veryfront/internal/platform";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
@@ -40,20 +42,81 @@ export const parseEnvironmentTokenArgs = createArgParser(EnvironmentTokenArgsSch
 const getEnvironmentListArgsSchema = defineSchema((v) =>
   v.object({
     name: v.string().min(1).optional(),
+    search: v.string().min(1).optional(),
+    private: v.boolean().optional(),
+    public: v.boolean().optional(),
+    sort: v.enum(["name", "updated"]).optional(),
     projectReference: v.string().min(1).optional(),
     projectDir: v.string().optional(),
-  })
+  }).refine(
+    (value) => !(value.private && value.public),
+    "Use either --private or --public, not both",
+  )
 );
 
 export type EnvironmentListOptions = InferSchema<ReturnType<typeof getEnvironmentListArgsSchema>>;
 
 export const parseEnvironmentListArgs = createArgParser(lazySchema(getEnvironmentListArgsSchema), {
   name: { keys: ["name"], type: "string" },
+  search: { keys: ["search"], type: "string" },
+  private: { keys: ["private"], type: "boolean" },
+  public: { keys: ["public"], type: "boolean" },
+  sort: { keys: ["sort"], type: "string" },
   projectReference: CommonArgs.projectSlug,
   projectDir: CommonArgs.projectDir,
 }, { rejectUnknown: true });
 
-export const parseEnvironmentVariablesArgs = parseEnvironmentTokenArgs;
+const getEnvironmentVariablesArgsSchema = defineSchema((v) =>
+  v.object({
+    environment: v.string().min(1),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+    keys: v.string()
+      .refine((keys) => keys.split(",").length <= 100, "Provide at most 100 keys")
+      .refine((keys) => keys.split(",").some((key) => key.trim()), "Provide at least one key")
+      .optional(),
+    sort: v.enum(["key", "updated"]).optional(),
+  }).refine(
+    (args) => args.sort === undefined || args.keys === undefined,
+    "Choose either --sort or --keys",
+  )
+);
+
+export type EnvironmentVariablesOptions = InferSchema<
+  ReturnType<typeof getEnvironmentVariablesArgsSchema>
+>;
+
+export const parseEnvironmentVariablesArgs = createArgParser(
+  lazySchema(getEnvironmentVariablesArgsSchema),
+  {
+    environment: CommonArgs.env,
+    projectReference: CommonArgs.projectSlug,
+    projectDir: CommonArgs.projectDir,
+    keys: { keys: ["keys"], type: "string" },
+    sort: { keys: ["sort"], type: "string" },
+  },
+  { rejectUnknown: true },
+);
+
+const getSetVariableArgsSchema = defineSchema((v) =>
+  v.object({
+    environment: v.string().min(1),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+    key: v.string().regex(/^[A-Za-z_]\w*$/, "Provide a valid environment variable key"),
+    value: v.string().optional(),
+  })
+);
+
+type SetVariableOptions = InferSchema<ReturnType<typeof getSetVariableArgsSchema>>;
+
+export const parseSetVariableArgs = createArgParser(lazySchema(getSetVariableArgsSchema), {
+  environment: CommonArgs.env,
+  projectReference: CommonArgs.projectSlug,
+  projectDir: CommonArgs.projectDir,
+  key: { keys: [], type: "string", positional: 2 },
+  value: { keys: ["value"], type: "string", allowBlank: true },
+}, { rejectUnknown: true });
 
 /** A variable as the list serves it: masked, never carrying a value. */
 export interface WireEnvironmentVariable {
@@ -79,13 +142,20 @@ export interface EnvironmentTokenDependencies {
   createControlPlane?: (config: ResolvedConfig) => EnvironmentTokenControlPlane;
 }
 
+export interface EnvironmentWriteDependencies {
+  resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
+  getStdinReader?: typeof getStdinReader;
+  isInteractive?: typeof isInteractive;
+  transport?: typeof fetch;
+}
+
 export interface EnvironmentListDependencies {
   resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
   createListClient?: (config: ResolvedConfig) => Pick<ApiClient, "get">;
 }
 
 async function resolveEnvironmentTarget(
-  options: EnvironmentListOptions,
+  options: Pick<EnvironmentListOptions, "projectReference" | "projectDir">,
   dependencies: Pick<EnvironmentTokenDependencies, "resolveConfig">,
 ) {
   // --project names the target itself. Without it the project must be linked
@@ -108,30 +178,42 @@ export async function listEnvironments(
 ): Promise<WireEnvironment[]> {
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
+  let isProtected: boolean | undefined;
+  if (options.private) isProtected = true;
+  else if (options.public) isProtected = false;
   const environments: WireEnvironment[] = [];
-  for await (const environment of readEnvironments(client, projectReference, options.name)) {
+  for await (
+    const environment of readEnvironments(
+      client,
+      projectReference,
+      options.name,
+      undefined,
+      options.search,
+      isProtected,
+      options.sort,
+    )
+  ) {
     // Older APIs can ignore the name filter.
     if (options.name !== undefined && environment.name !== options.name) continue;
+    if (isProtected !== undefined && environment.protected !== isProtected) continue;
     environments.push(environment);
   }
   return environments;
 }
 
-export async function listEnvironmentVariables(
-  options: EnvironmentTokenOptions,
-  dependencies: EnvironmentListDependencies = {},
-): Promise<WireEnvironmentVariable[]> {
-  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
-  const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
-
+async function resolveVariableEnvironment(
+  client: Pick<ApiClient, "get">,
+  projectReference: string,
+  name: string,
+): Promise<WireEnvironment> {
   // Older APIs can ignore the name filter, so the exact name is checked here.
   const matches: WireEnvironment[] = [];
   for await (
-    const environment of readEnvironments(client, projectReference, options.environment)
+    const environment of readEnvironments(client, projectReference, name)
   ) {
-    if (environment.name === options.environment) matches.push(environment);
+    if (environment.name === name) matches.push(environment);
   }
-  const quotedName = JSON.stringify(options.environment);
+  const quotedName = JSON.stringify(name);
   const [environment] = matches;
   if (!environment) {
     throw new Error(`Environment ${quotedName} not found in project ${projectReference}.`);
@@ -141,12 +223,105 @@ export async function listEnvironmentVariables(
       `Found ${matches.length} environments named ${quotedName}. Choose a unique environment name.`,
     );
   }
+  return environment;
+}
+
+async function readVariableValue(reader: StdinReader): Promise<string> {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+  // Accept one line terminator from a pipe without trimming multiline values.
+  const value = text.replace(/\r?\n$/, "");
+  if (!value) {
+    throw INVALID_ARGUMENT.create({ detail: "Provide a value with --value or standard input." });
+  }
+  return value;
+}
+
+export async function setEnvironmentVariable(
+  options: SetVariableOptions,
+  dependencies: EnvironmentWriteDependencies = {},
+): Promise<{ key: string; environment_id: string }> {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = createApiClient(targetConfig, dependencies.transport);
+  const environment = await resolveVariableEnvironment(
+    client,
+    projectReference,
+    options.environment,
+  );
+  if (options.value === undefined && (dependencies.isInteractive ?? isInteractive)()) {
+    throw INVALID_ARGUMENT.create({
+      detail: "Provide a value with --value or pipe standard input.",
+    });
+  }
+  const value = options.value ??
+    await readVariableValue((dependencies.getStdinReader ?? getStdinReader)());
+  try {
+    await client.put(
+      `/projects/${projectReference}/environments/${environment.id}/variables/${options.key}`,
+      { value },
+      { retryPolicy: "none" },
+    );
+  } catch (error) {
+    // Drop the whole detail when it echoes the payload: replacement positions
+    // can reveal short values, and JSON can escape multiline or quoted values.
+    if (
+      value && error instanceof Error &&
+      [value, JSON.stringify(value).slice(1, -1)].some((form) => error.message.includes(form))
+    ) {
+      const status = "status" in error && typeof error.status === "number"
+        ? error.status
+        : undefined;
+      const statusText = status ? ` (HTTP ${status})` : "";
+      throw Object.assign(
+        new Error(`Environment variable write failed${statusText}.`),
+        { status },
+      );
+    }
+    throw error;
+  }
+  return { key: options.key, environment_id: environment.id };
+}
+
+export async function listEnvironmentVariables(
+  options: EnvironmentVariablesOptions,
+  dependencies: EnvironmentListDependencies = {},
+): Promise<{ variables: WireEnvironmentVariable[]; missing?: string[] }> {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
+
+  const environment = await resolveVariableEnvironment(
+    client,
+    projectReference,
+    options.environment,
+  );
+
+  if (options.keys !== undefined) {
+    const response = await client.get<{ data: WireEnvironmentVariable[]; missing: string[] }>(
+      `/projects/${projectReference}/environments/${environment.id}/variable-keys`,
+      { keys: options.keys },
+    );
+    return { variables: response.data, missing: response.missing };
+  }
 
   const variables: WireEnvironmentVariable[] = [];
   let cursor: string | null | undefined;
   do {
     const params: Record<string, string> = { limit: "100" };
     if (cursor) params.cursor = cursor;
+    if (options.sort === "updated") {
+      params.sort_by = "updated_at";
+      params.sort_order = "desc";
+    }
     const response = await client.get<ListEnvironmentVariablesResponse>(
       `/projects/${projectReference}/environments/${environment.id}/variables`,
       params,
@@ -154,7 +329,7 @@ export async function listEnvironmentVariables(
     variables.push(...response.data);
     cursor = response.page_info?.next;
   } while (cursor);
-  return variables;
+  return { variables };
 }
 
 export async function mintEnvironmentAccessToken(
@@ -170,4 +345,64 @@ export async function mintEnvironmentAccessToken(
     projectId: project.id,
     environmentName: options.environment,
   });
+}
+
+const getEnvironmentRenameArgsSchema = defineSchema((v) =>
+  v.object({
+    environment: v.string().refine((name) => name.trim().length > 0, "Provide an environment name"),
+    newName: v.string().refine((name) => name.trim().length > 0, "Provide a nonempty new name"),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+  })
+);
+
+export type EnvironmentRenameOptions = InferSchema<
+  ReturnType<typeof getEnvironmentRenameArgsSchema>
+>;
+
+export const parseEnvironmentRenameArgs = createArgParser(
+  lazySchema(getEnvironmentRenameArgsSchema),
+  {
+    environment: { keys: [], type: "string", positional: 1 },
+    newName: { keys: [], type: "string", positional: 2 },
+    projectReference: CommonArgs.projectSlug,
+    projectDir: CommonArgs.projectDir,
+  },
+  { rejectUnknown: true },
+);
+
+export interface EnvironmentRenameDependencies {
+  resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
+  createRenameClient?: (config: ResolvedConfig) => Pick<ApiClient, "get" | "patch">;
+}
+
+export async function renameEnvironment(
+  options: EnvironmentRenameOptions,
+  dependencies: EnvironmentRenameDependencies = {},
+): Promise<WireEnvironment> {
+  // Validate before config resolution even for direct callers.
+  getEnvironmentRenameArgsSchema().parse(options);
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = (dependencies.createRenameClient ?? createApiClient)(targetConfig);
+  const matches: WireEnvironment[] = [];
+  for await (const environment of readEnvironments(client, projectReference, options.environment)) {
+    // Older APIs can ignore the exact-name filter.
+    if (environment.name === options.environment) matches.push(environment);
+  }
+  const quotedName = JSON.stringify(options.environment);
+  const [environment] = matches;
+  if (!environment) {
+    throw new Error(`Environment ${quotedName} not found in project ${projectReference}.`);
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `Found ${matches.length} environments named ${quotedName} (IDs: ${
+        matches.map((match) => match.id).join(", ")
+      }). Choose a unique environment name.`,
+    );
+  }
+  return client.patch<WireEnvironment>(
+    `/projects/${projectReference}/environments/${environment.id}`,
+    { name: options.newName },
+  );
 }

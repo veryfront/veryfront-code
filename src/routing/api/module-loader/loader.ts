@@ -1,3 +1,4 @@
+import { authoredImports } from "#veryfront/config/import-map-provenance.ts";
 import { parseMaskedImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import {
   registerClientExports,
@@ -25,7 +26,6 @@ import type {
   Plugin,
   TypeScriptDecoratorOptions,
 } from "veryfront/extensions/bundler";
-import { readTypeScriptDecoratorOptions } from "veryfront/extensions/bundler";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { SERVER_ESM_TARGET } from "#veryfront/transforms/esm/http-cache-helpers.ts";
@@ -75,8 +75,8 @@ import { parseExtensionManifest } from "#veryfront/extensions/manifest-reader.ts
 import { getEsbuildLoader } from "#veryfront/utils/path-utils.ts";
 import { createFileSystem, realPath } from "#veryfront/platform/compat/fs.ts";
 import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
-import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
 import * as pathHelper from "#veryfront/compat/path";
+import { readProjectTypeScriptCompilerOptions } from "./project-typescript-config.ts";
 import { cwd } from "#veryfront/compat/process.ts";
 import { FILE_EXTENSIONS, getLoaderForFile, validateModulePath } from "./loader-helpers.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
@@ -96,6 +96,7 @@ import {
   MAX_WORKER_MODULE_SOURCE_BYTES,
   type PreparedWorkerModule,
 } from "#veryfront/security/sandbox/worker-types.ts";
+import { deniesUnlistedImports } from "#veryfront/security/project-execution.ts";
 import { isExplicitHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
 import {
   isIsolatedApiPreparationSupported,
@@ -153,7 +154,6 @@ const trustedRequestContextAccessor = currentRequestContext;
 const REMOTE_URL_SPECIFIER = /^https?:\/\//i;
 const NPM_REACT_SPECIFIER = /^npm:react(?:-dom)?(?:[@/]|$)/;
 const INLINE_MODULE_URL_SPECIFIER = /^(?:data|blob):/i;
-const MAX_TYPESCRIPT_CONFIG_BYTES = 1024 * 1024;
 const ROUTE_RUNTIME_SHIM_SPECIFIER = "veryfront:route-runtime-shim";
 const ROUTE_RUNTIME_SHIM_NAMESPACE = "veryfront-route-runtime-shim";
 
@@ -355,6 +355,7 @@ function prepareWorkerModule(
         );
       }
 
+      const acceptVariableKeys = deniesUnlistedImports();
       try {
         const source = await getProjectBuildLimiter().run(
           buildProjectKey(projectDir),
@@ -369,6 +370,7 @@ function prepareWorkerModule(
               frameworkLinkage: "worker",
               inertComponentImports: kind === "data",
               workerRender: kind === "render" || kind === "component",
+              acceptVariableKeys,
               ...render,
             }),
         );
@@ -382,6 +384,7 @@ function prepareWorkerModule(
         return Object.freeze({
           source,
           sha256: await computeHash(source),
+          ...(acceptVariableKeys ? { runsIn: "project-process" as const } : {}),
         });
       } catch (error: unknown) {
         if (error instanceof ProjectBuildLimitError || error instanceof PreparedHandlerSizeError) {
@@ -541,105 +544,86 @@ function selectedTypeScriptBundler():
   return bundler?.shouldBundleTypeScript ? bundler : undefined;
 }
 
+async function projectTypeScriptBuildOptions(
+  projectDir: string,
+  sourceSnapshot: ProjectSourceSnapshot,
+  allowHostConfigReads: boolean,
+  resolved?: TypeScriptDecoratorOptions,
+): Promise<
+  Pick<BundleOptions, "typescriptDecoratorOptions"> & {
+    absWorkingDir?: string;
+    tsconfigRaw?: { compilerOptions: Record<string, unknown> };
+  }
+> {
+  const bundler = selectedTypeScriptBundler();
+  if (bundler) {
+    // An explicit TypeScript bundler requires a definitive transform decision.
+    const options = resolved ?? await readProjectTypeScriptDecoratorOptions(
+      projectDir,
+      sourceSnapshot,
+      allowHostConfigReads,
+    );
+    return typeScriptBuildOptions(projectDir, options, bundlerForcesTypeScript(bundler, options));
+  }
+
+  // Snapshot discovery is optional for the default bundler. Leave native
+  // discovery intact unless the project explicitly enables decorators.
+  let compiler: Readonly<Record<string, unknown>>;
+  try {
+    compiler = await readProjectTypeScriptCompilerOptions(
+      projectDir,
+      sourceSnapshot,
+      allowHostConfigReads,
+    );
+  } catch (error) {
+    logger.debug("Could not read tsconfig.json for decorator settings. Using bundler defaults.", {
+      reason: redactedErrorMessage(error),
+    });
+    return {};
+  }
+  if (compiler.experimentalDecorators !== true) return {};
+
+  // tsconfigRaw replaces native discovery. Retain inherited class field and
+  // module resolution settings, but JSX belongs to the worker renderer.
+  const compilerOptions: Record<string, unknown> = {};
+  for (
+    const key of [
+      "target",
+      "useDefineForClassFields",
+      "baseUrl",
+      "paths",
+      "verbatimModuleSyntax",
+      "importsNotUsedAsValues",
+      "preserveValueImports",
+    ]
+  ) {
+    if (Object.hasOwn(compiler, key)) compilerOptions[key] = compiler[key];
+  }
+  return {
+    absWorkingDir: projectDir,
+    typescriptDecoratorOptions: decoratorOptions(compiler),
+    tsconfigRaw: { compilerOptions },
+  };
+}
+
+function decoratorOptions(options: Readonly<Record<string, unknown>>): TypeScriptDecoratorOptions {
+  return {
+    experimentalDecorators: options.experimentalDecorators === true,
+    emitDecoratorMetadata: options.emitDecoratorMetadata === true,
+  };
+}
+
 async function readProjectTypeScriptDecoratorOptions(
   projectDir: string,
   sourceSnapshot: ProjectSourceSnapshot,
   allowHostConfigReads: boolean,
 ): Promise<TypeScriptDecoratorOptions> {
-  const projectRoot = pathHelper.resolve(projectDir);
-  return await readTypeScriptDecoratorOptions({
-    configPath: pathHelper.join(projectRoot, "tsconfig.json"),
-    readTextFile: async (path) => {
-      const resolvedPath = pathHelper.resolve(path);
-      if (isWithinDirectory(projectRoot, resolvedPath)) {
-        return await sourceSnapshot.readTextFileWithinLimit(
-          resolvedPath,
-          MAX_TYPESCRIPT_CONFIG_BYTES,
-          "TypeScript configuration",
-        );
-      }
-      if (!allowHostConfigReads) {
-        throw new TypeError(
-          "TypeScript configuration inheritance outside the project directory requires trusted host execution",
-        );
-      }
-      return await readTrustedHostTypeScriptConfig(resolvedPath);
-    },
-    ...(allowHostConfigReads ? {} : {
-      resolveExtends: (specifier: string, fromPath: string) =>
-        resolveIsolatedTypeScriptExtends(specifier, fromPath, projectRoot),
-    }),
-  });
-}
-
-function withTypeScriptConfigExtension(path: string): string {
-  const extension = pathHelper.extname(path).toLowerCase();
-  return extension === ".json" || extension === ".jsonc" ? path : `${path}.json`;
-}
-
-function rejectExternalTypeScriptConfig(): never {
-  throw new TypeError(
-    "TypeScript configuration inheritance outside the project directory requires trusted host execution",
+  const options = await readProjectTypeScriptCompilerOptions(
+    projectDir,
+    sourceSnapshot,
+    allowHostConfigReads,
   );
-}
-
-function resolveIsolatedTypeScriptExtends(
-  specifier: string,
-  fromPath: string,
-  projectRoot: string,
-): Promise<string> {
-  let candidate: string;
-  if (pathHelper.isAbsolute(specifier) || specifier.startsWith(".")) {
-    candidate = withTypeScriptConfigExtension(
-      pathHelper.resolve(pathHelper.dirname(fromPath), specifier),
-    );
-  } else {
-    if (specifier.includes("\\") || specifier.includes(":")) {
-      rejectExternalTypeScriptConfig();
-    }
-    const parts = specifier.split("/");
-    const packagePartCount = specifier.startsWith("@") ? 2 : 1;
-    if (
-      parts.length < packagePartCount ||
-      parts.some((part) => part.length === 0 || part === "." || part === "..")
-    ) {
-      rejectExternalTypeScriptConfig();
-    }
-    const packageRoot = pathHelper.join(
-      projectRoot,
-      "node_modules",
-      ...parts.slice(0, packagePartCount),
-    );
-    const subpath = parts.slice(packagePartCount);
-    candidate = subpath.length === 0
-      ? pathHelper.join(packageRoot, "tsconfig.json")
-      : withTypeScriptConfigExtension(pathHelper.join(packageRoot, ...subpath));
-  }
-
-  if (!isWithinDirectory(projectRoot, candidate)) {
-    rejectExternalTypeScriptConfig();
-  }
-  return Promise.resolve(candidate);
-}
-
-async function readTrustedHostTypeScriptConfig(path: string): Promise<string> {
-  const hostFileSystem = createFileSystem();
-  if (!hostFileSystem.lstat) {
-    throw new TypeError("Trusted TypeScript configuration requires lstat support");
-  }
-  const info = await hostFileSystem.lstat(path);
-  if (!info.isFile || info.isSymlink) {
-    throw new TypeError("Trusted TypeScript configuration must be a regular file");
-  }
-  const reader = captureBoundedTextReader(
-    hostFileSystem,
-    "Trusted TypeScript configuration reader",
-  );
-  return (await reader.readUtf8(
-    path,
-    MAX_TYPESCRIPT_CONFIG_BYTES,
-    "TypeScript configuration",
-  )).content;
+  return decoratorOptions(options);
 }
 
 /**
@@ -895,6 +879,18 @@ async function canonicalDirectGraphPath(path: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether a file is the project's own source and not an installed package,
+ * also when a link inside the project leads to the package.
+ */
+async function isProjectOwnFile(
+  sourceSnapshot: ProjectSourceSnapshot,
+  path: string,
+): Promise<boolean> {
+  const { logicalPath, readPath } = await sourceSnapshot.read(path);
+  return ![logicalPath, readPath].some((file) => /(^|[\\/])node_modules[\\/]/i.test(file));
 }
 
 /**
@@ -1452,7 +1448,10 @@ function importMapTarget(
 ): string | null {
   // A project's own veryfront config wins over its Deno config for the same
   // specifier, matching how the rest of the build reads resolve options.
-  const configured = lookupSpecifierMapping(config?.resolve?.importMap?.imports ?? {}, args.path);
+  const configured = lookupSpecifierMapping(
+    authoredImports(config?.resolve?.importMap?.imports),
+    args.path,
+  );
   const referrer = args.importer ||
     (args.resolveDir ? `${args.resolveDir}${pathHelper.sep}` : undefined);
   return configured ?? lookupImportMapEntry(denoImports, args.path, referrer);
@@ -1466,6 +1465,7 @@ function createImportMapPlugin(options: {
   denoImports: DenoImportMap;
   workerImportMap: DenoImportMap | null;
   analyze: SourceAnalyzer;
+  acceptVariableKeys: boolean;
   config?: VeryfrontConfig;
   /** Resolve a mapping onto React as an import of its own, for the renderer's React. */
   linksReact?: boolean;
@@ -1478,10 +1478,11 @@ function createImportMapPlugin(options: {
     denoImports,
     workerImportMap,
     analyze,
+    acceptVariableKeys,
     config,
     linksReact = false,
   } = options;
-  const configuredImports = config?.resolve?.importMap?.imports ?? {};
+  const configuredImports = authoredImports(config?.resolve?.importMap?.imports);
   const importMapEntries = new Set([
     ...Object.keys(denoImports.imports),
     ...Object.values(denoImports.scopes).flatMap((scope) => Object.keys(scope)),
@@ -1606,6 +1607,7 @@ function createImportMapPlugin(options: {
           allowedHosts,
           analyze,
           workerImportMap,
+          acceptVariableKeys,
         }),
       );
     },
@@ -1620,6 +1622,7 @@ function createNamespaceOnLoadHandler(options: {
   allowedHosts: string[];
   analyze: SourceAnalyzer;
   workerImportMap: DenoImportMap | null;
+  acceptVariableKeys: boolean;
 }) {
   const {
     sourceSnapshot,
@@ -1629,6 +1632,7 @@ function createNamespaceOnLoadHandler(options: {
     allowedHosts,
     analyze,
     workerImportMap,
+    acceptVariableKeys,
   } = options;
 
   return wrapWithCurrentContext(async (args: { path: string }) => {
@@ -1648,6 +1652,8 @@ function createNamespaceOnLoadHandler(options: {
           commonJS: mayBeCommonJSDependency(filePath),
           path: projectModuleLabel(filePath, projectDir),
           analyze,
+          acceptVariableKeys: acceptVariableKeys &&
+            await isProjectOwnFile(sourceSnapshot, filePath),
         });
         await validateBundledLocalWorkerEntries({
           sourceSnapshot,
@@ -2209,6 +2215,7 @@ function createProjectAliasPlugin(
   allowedHosts: string[],
   workerImportMap: DenoImportMap | null,
   analyze: SourceAnalyzer,
+  acceptVariableKeys: boolean,
 ): Plugin {
   const projectRoot = pathHelper.resolve(projectDir);
 
@@ -2244,6 +2251,7 @@ function createProjectAliasPlugin(
           allowedHosts,
           analyze,
           workerImportMap,
+          acceptVariableKeys,
         }),
       );
     },
@@ -2258,6 +2266,7 @@ function createAdapterResolvePlugin(
   allowedHosts: string[],
   workerImportMap: DenoImportMap | null,
   analyze: SourceAnalyzer,
+  acceptVariableKeys: boolean,
 ): Plugin {
   return {
     name: "vf-adapter-resolve",
@@ -2309,6 +2318,7 @@ function createAdapterResolvePlugin(
           allowedHosts,
           analyze,
           workerImportMap,
+          acceptVariableKeys,
         }),
       );
     },
@@ -2349,6 +2359,7 @@ function createProjectBoundaryPlugin(
   allowedHosts: string[],
   workerImportMap: DenoImportMap | null,
   analyze: SourceAnalyzer,
+  acceptVariableKeys: boolean,
 ): Plugin {
   return {
     name: "vf-project-boundary",
@@ -2363,6 +2374,8 @@ function createProjectBoundaryPlugin(
               commonJS: mayBeCommonJSDependency(source.logicalPath),
               path: projectModuleLabel(source.logicalPath, projectDir),
               analyze,
+              acceptVariableKeys: acceptVariableKeys &&
+                await isProjectOwnFile(sourceSnapshot, source.logicalPath),
             });
             await validateBundledLocalWorkerEntries({
               sourceSnapshot,
@@ -2421,9 +2434,46 @@ function testPattern(pattern: RegExp, text: string): boolean {
 }
 
 interface BuildMessage {
+  pluginName?: string;
   detail?: unknown;
   text?: string;
   location?: { file?: string; line?: number; column?: number } | null;
+}
+
+/** Whether the file ending agrees with the parser selected by the loader. */
+function namesItsOwnLanguage(file: string): boolean {
+  return getLoaderForFile(file) !== "js" || testPattern(/\.(?:js|mjs|cjs)$/, file);
+}
+
+/**
+ * Whether `error` names a position in the project's own source.
+ *
+ * esbuild reports a parse failure against the file it was reading, so a
+ * diagnostic that points inside the project describes code the project wrote,
+ * the same verdict `transforms/pipeline/stages/compile.ts` reaches for a page.
+ * The file has to name its own language as well: a path whose ending says
+ * nothing is parsed as plain JavaScript by fallback, and a refusal there can
+ * be that fallback choosing wrong, which stays this server's fault.
+ */
+function isProjectSourceDiagnostic(
+  error: BuildMessage,
+  projectDir: string,
+  workingDir: string,
+): boolean {
+  // Plugin failures can point at a valid import in project source. Only the
+  // bundler's own diagnostics establish a source fault; marked plugin refusals
+  // are handled separately by buildFailure.
+  if (error.pluginName) return false;
+  const location = error.location?.file;
+  if (location === undefined || location.length === 0) return false;
+  // Drop an esbuild namespace such as `vf-adapter:`, but not a URL's own scheme.
+  const file = replaceMatches(location, /^[a-z][a-z-]+:(?!\/\/)/g, () => "");
+  if (testPattern(/^https?:\/\//i, file) || !namesItsOwnLanguage(file)) return false;
+  const absolute = isSeparator(file[0]) || (file[1] === ":" && isSeparator(file[2]));
+  return isWithinDirectory(
+    pathHelper.resolve(projectDir),
+    absolute ? pathHelper.resolve(file) : pathHelper.resolve(workingDir, file),
+  );
 }
 
 /**
@@ -2431,6 +2481,12 @@ interface BuildMessage {
  * location. esbuild's own failure message gives the location relative to the
  * build's working directory, a `../` climb that spells out the machine's
  * absolute path. `workingDir` is that directory.
+ *
+ * A build that failed only on the project's own source carries the import
+ * rejection marker, so the response still names the file, the position and the
+ * parser's own message while the error tracker drops it: the caller already has
+ * everything the capture would hold, and one project whose code does not parse
+ * can retry as often as it likes.
  *
  * @internal Exported for the location-label regression test.
  */
@@ -2454,7 +2510,11 @@ export function buildFailure(
   const message = `[API] handler build failed: ${where}${
     redactFreeText(text.length > 0 ? text : "unknown error")
   }`;
-  return errors.length > 0 && errors.every((error) => isApiImportRejection(error.detail))
+  return errors.length > 0 &&
+      errors.every((error) =>
+        isApiImportRejection(error.detail) ||
+        isProjectSourceDiagnostic(error, projectDir, workingDir)
+      )
     ? createApiImportRejection(message)
     : toError(createError({ type: "api", message }));
 }
@@ -2517,6 +2577,11 @@ function buildTranspiledModuleSourceUncached(options: {
   /** The package map to build with instead of the project's `package.json`. */
   renderDependencies?: Readonly<Record<string, string>>;
   renderClientBoundaries?: boolean;
+  /**
+   * The build runs only in a process of the project's own, so its own files may
+   * read a variable key such as `texts[key]`. A host build refuses the option.
+   */
+  acceptVariableKeys?: boolean;
 }, projectSource: ProjectSourceSnapshot): Promise<string> {
   const {
     projectDir,
@@ -2531,6 +2596,10 @@ function buildTranspiledModuleSourceUncached(options: {
     renderStylesheets = [],
     renderDependencies,
   } = options;
+  const acceptVariableKeys = options.acceptVariableKeys === true;
+  if (acceptVariableKeys && frameworkLinkage !== "worker") {
+    throw new TypeError("A module for a process of its project cannot be loaded by the server");
+  }
   // The bundler resolves a relative entry `sourcefile` against the entry's
   // `resolveDir`, so a relative module path ("app/page.tsx") would claim to
   // live at "app/app/page.tsx" and its relative imports would resolve one
@@ -2607,6 +2676,8 @@ function buildTranspiledModuleSourceUncached(options: {
         commonJS: mayBeCommonJSDependency(resolvedPath),
         path: projectModuleLabel(resolvedPath, projectDir),
         analyze,
+        acceptVariableKeys: acceptVariableKeys &&
+          await isProjectOwnFile(sourceSnapshot, resolvedPath),
       });
       await validateBundledLocalWorkerEntries({
         sourceSnapshot,
@@ -2631,18 +2702,6 @@ function buildTranspiledModuleSourceUncached(options: {
       const allDeps = renderDependencies
         ? new Map(Object.entries(renderDependencies))
         : await readProjectDependencies(projectDir, sourceSnapshot);
-      const typeScriptBundler = selectedTypeScriptBundler();
-      const typescriptDecoratorOptions = resolvedDecoratorOptions ??
-        (typeScriptBundler
-          ? await readProjectTypeScriptDecoratorOptions(
-            projectDir,
-            sourceSnapshot,
-            allowHostTypeScriptConfigReads,
-          )
-          : undefined);
-      const bundleTypeScript = typescriptDecoratorOptions !== undefined &&
-        bundlerForcesTypeScript(typeScriptBundler, typescriptDecoratorOptions);
-
       // Filter out framework-managed packages from user deps. These are already
       // handled by the framework's own external/rewrite logic and should not be
       // treated as user npm packages.
@@ -2720,9 +2779,12 @@ function buildTranspiledModuleSourceUncached(options: {
           : "export { require, Worker };",
       ].join("\n");
 
-      const buildOptions = typescriptDecoratorOptions
-        ? typeScriptBuildOptions(projectDir, typescriptDecoratorOptions, bundleTypeScript)
-        : {};
+      const buildOptions = await projectTypeScriptBuildOptions(
+        projectDir,
+        sourceSnapshot,
+        allowHostTypeScriptConfigReads,
+        resolvedDecoratorOptions,
+      );
       const workingDir = buildOptions.absWorkingDir ?? cwd();
       // A data build resolves a non-relative import only once its data
       // functions are seen to use it (see createDataGraphPlugin).
@@ -2804,6 +2866,7 @@ function buildTranspiledModuleSourceUncached(options: {
             denoImports,
             workerImportMap,
             analyze,
+            acceptVariableKeys,
             config,
             linksReact: workerRender,
           }),
@@ -2814,6 +2877,7 @@ function buildTranspiledModuleSourceUncached(options: {
             allowedHosts,
             workerImportMap,
             analyze,
+            acceptVariableKeys,
           ),
           createAdapterResolvePlugin(
             sourceSnapshot,
@@ -2822,27 +2886,25 @@ function buildTranspiledModuleSourceUncached(options: {
             allowedHosts,
             workerImportMap,
             analyze,
+            acceptVariableKeys,
           ),
           // Before the remote import plugin, which would otherwise fetch an
           // esm.sh package and run the capability analysis on third-party code.
-          ...(linkStoredDependencies
-            ? [
-              createDependencyStorePlugin({
-                store: getDependencyStore(),
-                projectDir,
-                sourceSnapshot,
-                declaredDependencies: allDeps,
-                allowedHosts,
-                lockfile: createLockfileManager(projectDir),
-                ...(workerRender
-                  ? {
-                    selectSource: selectRenderPackageSource,
-                    renderTargets: { react: SERVER_ESM_TARGET, other: ESM_SH_REMOTE_TARGET },
-                  }
-                  : {}),
-              }),
-            ]
-            : []),
+          createDependencyStorePlugin({
+            store: getDependencyStore(),
+            projectDir,
+            sourceSnapshot,
+            declaredDependencies: allDeps,
+            ...(!linkStoredDependencies ? { packages: new Set(["react", "react-dom"]) } : {}),
+            allowedHosts,
+            lockfile: createLockfileManager(projectDir),
+            ...(workerRender
+              ? {
+                selectSource: selectRenderPackageSource,
+                renderTargets: { react: SERVER_ESM_TARGET, other: ESM_SH_REMOTE_TARGET },
+              }
+              : {}),
+          }),
           createHTTPPlugin({
             allowedHosts,
             analyze,
@@ -2857,6 +2919,7 @@ function buildTranspiledModuleSourceUncached(options: {
             allowedHosts,
             workerImportMap,
             analyze,
+            acceptVariableKeys,
           ),
         ],
         // A data build reads which deferred imports its data functions use
@@ -3129,7 +3192,14 @@ function suppliedConfigKey(config: VeryfrontConfig | undefined): string {
   return frameKeyParts([
     Array.isArray(remoteHosts) ? "hosts" : "default-hosts",
     frameKeyParts(hosts),
-    JSON.stringify(config.resolve?.importMap ?? null),
+    JSON.stringify(
+      config.resolve?.importMap
+        ? {
+          ...config.resolve.importMap,
+          imports: authoredImports(config.resolve.importMap.imports),
+        }
+        : null,
+    ),
   ]);
 }
 
@@ -3175,6 +3245,7 @@ function buildTranspiledModuleSource(
         ? "rsc-boundaries"
         : "plain-render",
       suppliedDependenciesKey(options.renderDependencies),
+      options.acceptVariableKeys === true ? "variable-keys" : "checked-keys",
     ]
     : undefined;
   return reuseTranspiledModuleSource(

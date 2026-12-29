@@ -28,20 +28,20 @@ export class GitHubDirectoryOperations {
 
     logger.debug(`${LOG_PREFIX} Reading directory`, { path: normalizedPath });
 
-    if (normalizedPath && !this.statOps.isDirectory(normalizedPath)) {
+    if (normalizedPath && !this.statOps.isDirectory(path)) {
       logger.debug(`${LOG_PREFIX} Directory not found`, { path: normalizedPath });
       return [];
     }
 
     const entries: DirectoryEntry[] = [
-      ...this.statOps.getFilesInDirectory(normalizedPath).map((file) => ({
+      ...this.statOps.getFilesInDirectory(path).map((file) => ({
         name: file.path.split("/").pop() ?? file.path,
         path: file.path,
         isFile: true,
         isDirectory: false,
         isSymlink: false,
       })),
-      ...this.statOps.getSubdirectories(normalizedPath).map((subdir) => ({
+      ...this.statOps.getSubdirectories(path).map((subdir) => ({
         name: subdir,
         path: normalizedPath ? `${normalizedPath}/${subdir}` : subdir,
         isFile: false,

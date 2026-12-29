@@ -54,3 +54,16 @@ an unverified shutdown as successful.
 
 The service-child tracking matches the esbuild `0.28.1` process contract. Revalidate spawn capture,
 plugin disposal ordering, and child-close tests before changing that version.
+
+Short-lived source checks defer identical in-memory requests briefly after an unexpected termination.
+You can retry after the cooldown or submit a changed request. Ordinary compiler diagnostics and caller
+cancellation do not start a cooldown. Disk-backed requests remain eligible because their files can
+change independently of the request.
+
+On Linux, managed compiler processes inherit a bounded allocation allowance. Stricter limits from
+those processes' parent are retained. The allowance applies to the shared compiler and short-lived
+checks, with a smaller allowance per check to account for concurrent work. A compiler that cannot
+allocate within its allowance returns an error. Other platforms retain their existing process limits.
+
+Compiler garbage collection starts below the kernel boundary. Short-lived checks also bound their
+compiler worker count so generated sources can complete within that boundary.

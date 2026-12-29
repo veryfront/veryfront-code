@@ -170,6 +170,35 @@ or was already active. With `--json`, each entry in `data.schedules` includes
 if it showed an existing one. If the API omits this information, the CLI
 reports the status and omits `created`.
 
+## Inspect a stored schedule
+
+Use the stored schedule UUID to read any schedule in your project. For a
+schedule activated on the main branch, you can also use its source ID.
+The CLI treats a UUID as a stored schedule ID.
+
+```sh
+veryfront schedule get daily-support-triage
+veryfront schedule get daily-support-triage --json
+```
+
+The command shows the cron expression, timezone, runtime target, concurrency
+policy, health, status, and next run time in UTC. The next run reads as `none`
+when the API reports no next fire, including for a paused schedule. With
+`--json`, `data` contains the complete schedule
+returned by the API. If the schedule is missing, the command exits with an error.
+
+## Update a stored schedule
+
+Use `veryfront schedule update <id>` with a stored schedule UUID or main-branch
+source ID to change its `--name`, `--cron`, or `--timezone`. Supply at least one
+flag. The CLI sends only the supplied fields and prints the updated schedule;
+`--json` returns the API response in the schedule envelope.
+
+```sh
+veryfront schedule update daily-support-triage --cron "0 8 * * *" --timezone UTC
+veryfront schedule update <SCHEDULE_ID> --name "Morning triage" --json
+```
+
 ## Pause or resume a stored schedule
 
 Use the same source ID you used to activate the schedule. Pausing stops
@@ -185,24 +214,28 @@ prints the resulting status. With `--json`, read `data.status` for `paused`
 or `active`. If the schedule is missing or being deleted, the command exits
 with an error.
 
-## Read recent agent runs
+## Read recent schedule runs
 
 Pass the source ID of a stored main-branch schedule to read one page of its
-recent agent runs:
+recent agent, task, and workflow runs:
 
 ```sh
 veryfront schedule runs triage-new-cases
+veryfront schedule runs triage-new-cases --status failed,cancelled
 veryfront schedule runs triage-new-cases --json
 ```
 
 Each line shows the start time, status, and run ID. A run without a start time
-shows `not started`. An empty page prints that no recent agent runs were found.
-Workflow and task runs may not appear in agent run summaries. An unknown source
-ID exits with a readable error.
+shows `not started`. An empty page prints that no recent runs were found.
+An unknown source ID exits with a readable error.
 
-With `--json`, `data` contains the REST page unchanged, including `data` and
-`page_info.next`. Human output indicates when more agent runs are available.
-The command does not follow further summary pages.
+Use `--status` to match any of `pending`, `running`, `waiting`, `completed`,
+`failed`, or `cancelled`. Repeat the flag or separate values with commas.
+Keep the same filter when you pass a cursor.
+
+With `--json`, `data` contains the project runs page unchanged, including
+`data` and `page_info.next`. Human output indicates when more runs are available.
+Pass the next cursor with `--cursor <value>` to read another page.
 
 ## Delete a stored schedule
 

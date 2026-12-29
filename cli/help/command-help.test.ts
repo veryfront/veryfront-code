@@ -38,6 +38,19 @@ describe("command-help", () => {
       assertStringIncludes(output, "Workspace");
     });
 
+    it("renders environment variable sorting and its example", () => {
+      const output = captureConsoleLog(() => showCommandHelp("env"));
+      assertStringIncludes(output, "--sort <key|updated>");
+      assertStringIncludes(output, "veryfront env vars --env preview --sort updated");
+    });
+
+    it("shows how to set a variable from a flag or standard input", () => {
+      const output = captureConsoleLog(() => showCommandHelp("env"));
+      assertStringIncludes(output, "--value <value>");
+      assertStringIncludes(output, "veryfront env vars set LOG_LEVEL --env preview --value debug");
+      assertStringIncludes(output, "standard input");
+    });
+
     it("renders grouped uploads help", () => {
       const output = captureConsoleLog(() => showCommandHelp("uploads"));
       assertStringIncludes(output, "veryfront uploads <command>");

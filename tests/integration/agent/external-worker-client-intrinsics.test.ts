@@ -410,3 +410,37 @@ it("keeps cloned host response consumption native after project response replace
     assertEquals(result.value, { trusted: true });
   });
 });
+
+for (const intrinsic of ["RegExp.test", "RegExp.exec", "Number", "Number.isSafeInteger"]) {
+  it(`preserves rate-limit errors when project code replaces ${intrinsic}`, async () => {
+    const response = new Response("limited", { status: 429, headers: { "Retry-After": "7" } });
+    const client = createExternalAgentWorkerClient({
+      apiUrl: API_URL,
+      authToken: API_TOKEN,
+      fetch: () => Promise.resolve(response),
+    });
+    let target: object = Number;
+    if (intrinsic === "Number") target = globalThis;
+    else if (intrinsic.startsWith("RegExp")) target = RegExp.prototype;
+    const key = intrinsic === "Number" ? "Number" : intrinsic.split(".")[1]!;
+    const descriptor = Object.getOwnPropertyDescriptor(target, key)!;
+    let error: unknown;
+    Object.defineProperty(target, key, {
+      ...descriptor,
+      value: () => {
+        throw new Error("project intrinsic poison");
+      },
+    });
+    try {
+      await client.heartbeat(WORKER_ID);
+    } catch (failure) {
+      error = failure;
+    } finally {
+      Object.defineProperty(target, key, descriptor);
+    }
+    assertEquals((error as { context: unknown }).context, {
+      httpStatus: 429,
+      retryAfterSeconds: 7,
+    });
+  });
+}

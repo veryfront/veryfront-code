@@ -11,6 +11,7 @@ import {
   isProjectRunnerProcessSupported,
   PROJECT_RUNNER_LAUNCHER_ENV,
 } from "./sandbox/project-runner-process.ts";
+import { isCompiledBinaryRuntime } from "./sandbox/worker-permissions.ts";
 import {
   getHostEnvBoolean,
   isAgentIsolationEnabled,
@@ -52,10 +53,22 @@ const SURFACE_ISOLATED: Readonly<Record<RunnerSurface, () => boolean>> = {
  * Whether isolated code gets a process of its own, started by the configured
  * launcher. A worker inside the server process does not count.
  */
-function startsRunnerProcesses(): boolean {
+function startsProjectProcesses(): boolean {
   return getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) &&
     getHostEnv(PROJECT_RUNNER_LAUNCHER_ENV)?.startsWith("/") === true &&
     isProjectRunnerProcessSupported();
+}
+
+let compiledOverrideForTests: boolean | undefined;
+
+/** Whether a project's process can only import what the server gave it. Not when run from source. */
+export function deniesUnlistedImports(): boolean {
+  return startsProjectProcesses() && (compiledOverrideForTests ?? isCompiledBinaryRuntime());
+}
+
+/** Answer as a compiled server. Testing only. Pass `undefined` to restore. */
+export function __setCompiledServerForTests(value: boolean | undefined): void {
+  compiledOverrideForTests = value;
 }
 
 /**
@@ -76,7 +89,7 @@ export function resolveProjectExecution(
   surface: RunnerSurface,
 ): ProjectExecution {
   if (!requiresIsolatedProjectRuntime(context)) return "host";
-  const servedByRunner = SURFACE_ISOLATED[surface]() && startsRunnerProcesses() &&
+  const servedByRunner = SURFACE_ISOLATED[surface]() && startsProjectProcesses() &&
     readOwnDataProperty(context, "config") !== undefined;
   return servedByRunner ? "runner" : "refuse";
 }

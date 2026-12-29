@@ -17,6 +17,10 @@ import {
 
 const DateParse = Date.parse;
 const NumberIsFinite = Number.isFinite;
+const NativeNumber = Number;
+const NumberIsSafeInteger = Number.isSafeInteger;
+const regExpExec = RegExp.prototype.exec;
+const RETRY_AFTER_SECONDS = /^\d+$/;
 
 /** Public API contract for external agent worker. */
 export interface ExternalAgentWorker {
@@ -67,6 +71,8 @@ export interface ExternalAgentWorkerSession {
 /** Public API contract for external agent worker run. */
 export interface ExternalAgentWorkerRun {
   run_id: string;
+  /** Canonical run identifier, or null when no canonical run exists. Older APIs omit it. */
+  canonical_run_id?: string | null;
   /** Execution fence returned by the claim. Older APIs omit it. */
   execution_id?: string;
   conversation_id: string;
@@ -91,6 +97,8 @@ export interface ExternalAgentWorkerRun {
   finished_at?: string | null;
   lease_owner: string | null;
   lease_expires_at: string | null;
+  /** Effective run-tree deadline, when configured. Older APIs omit it. */
+  effective_deadline_at?: string;
   worker_session: ExternalAgentWorkerSession | null;
 }
 
@@ -208,6 +216,7 @@ export const ExternalAgentWorkerSessionSchema = lazySchema(
 function externalAgentWorkerRun(v: SchemaValidator): Schema<ExternalAgentWorkerRun> {
   return v.object({
     run_id: v.string(),
+    canonical_run_id: v.string().uuid().nullable().optional(),
     execution_id: v.string().optional(),
     conversation_id: v.string().uuid(),
     message_id: v.string().uuid(),
@@ -231,6 +240,7 @@ function externalAgentWorkerRun(v: SchemaValidator): Schema<ExternalAgentWorkerR
     finished_at: v.string().nullable().optional(),
     lease_owner: v.string().nullable(),
     lease_expires_at: v.string().nullable(),
+    effective_deadline_at: v.string().optional(),
     worker_session: externalAgentWorkerSession(v).nullable().default(null),
   });
 }
@@ -309,8 +319,25 @@ const apply = Reflect.apply;
 const responseJson = Response.prototype.json;
 const responseText = Response.prototype.text;
 const responseOk = Object.getOwnPropertyDescriptor(Response.prototype, "ok")!.get!;
+const responseHeaders = Object.getOwnPropertyDescriptor(Response.prototype, "headers")!.get!;
+const headersGet = Headers.prototype.get;
 const responseStatus = Object.getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
 const stringIncludes = String.prototype.includes;
+const parseJson = JSON.parse;
+const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+
+function readProblemCode(body: string): string | undefined {
+  try {
+    const problem: unknown = parseJson(body);
+    if (problem === null || typeof problem !== "object") return undefined;
+    const code: unknown = getOwnPropertyDescriptor(problem, "code")?.value;
+    return typeof code === "string" ? code : undefined;
+  } catch {
+    // Older API responses can contain plain text instead of problem details.
+    return undefined;
+  }
+}
+
 function errorMessageIncludes(error: unknown, expected: string): boolean {
   if (error === null || typeof error !== "object") return false;
   const message = (error as { message?: unknown }).message;
@@ -634,23 +661,25 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     });
 
     if (!apply(responseOk, response, [])) {
+      const httpStatus = apply(responseStatus, response, []) as number;
       const body = await (apply(responseText, response, []) as Promise<string>).catch(() => "");
-      if (options.sessionUpdate && apply(responseStatus, response, []) === 400) {
-        let problem: unknown;
-        try {
-          problem = JSON.parse(body);
-        } catch {
-          // Older API responses can contain plain text instead of problem details.
-        }
-        if (
-          problem !== null && typeof problem === "object" &&
-          "code" in problem && problem.code === "RUN_LEASE_LOST"
-        ) {
-          throw new ExternalAgentWorkerRunLeaseLostError();
+      const code = readProblemCode(body);
+      if (options.sessionUpdate && httpStatus === 400 && code === "RUN_LEASE_LOST") {
+        throw new ExternalAgentWorkerRunLeaseLostError();
+      }
+      const context: { httpStatus: number; code?: string; retryAfterSeconds?: number } =
+        code === undefined ? { httpStatus } : { httpStatus, code };
+      if (httpStatus === 429) {
+        const headers = apply(responseHeaders, response, []) as Headers;
+        const retryAfter = apply(headersGet, headers, ["Retry-After"]) as string | null;
+        if (retryAfter !== null && apply(regExpExec, RETRY_AFTER_SECONDS, [retryAfter]) !== null) {
+          const seconds = NativeNumber(retryAfter);
+          if (NumberIsSafeInteger(seconds)) context.retryAfterSeconds = seconds;
         }
       }
       throw NETWORK_ERROR.create({
-        detail: body || `Veryfront API returned HTTP ${apply(responseStatus, response, [])}`,
+        detail: body || `Veryfront API returned HTTP ${httpStatus}`,
+        context,
       });
     }
 

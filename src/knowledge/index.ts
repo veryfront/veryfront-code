@@ -905,13 +905,17 @@ function createRagDocumentScopePredicate(
   };
 }
 
-function buildHostedManifestPath(contentDir: string, filePath: string): string | null {
-  const normalizedPath = trimLeadingSlash(filePath);
-  const normalizedContentDir = replaceString(
+function hostedContentDirectory(contentDir: string): string {
+  return replaceString(
     stripTrailingSlash(trimLeadingSlash(contentDir)),
     /^\.\//,
     "",
   );
+}
+
+function buildHostedManifestPath(contentDir: string, filePath: string): string | null {
+  const normalizedPath = trimLeadingSlash(filePath);
+  const normalizedContentDir = hostedContentDirectory(contentDir);
 
   if (
     normalizedPath === normalizedContentDir || !stringHasPrefix(
@@ -1368,9 +1372,9 @@ async function getHostedProjectKnowledgeManifest(
 ): Promise<ProjectKnowledgeManifestEntry[]> {
   const contentDir = config.contentDir ?? DEFAULT_CONTENT_DIR;
   const client = createHostedKnowledgeClient(hostedContext);
-  const contentPath = `${stripTrailingSlash(trimLeadingSlash(contentDir))}/`;
+  // The files API filters by pattern before loading bodies. Keep the exact path and scope checks below.
   const files = await client.listAllFiles({
-    path: contentPath,
+    pattern: `${hostedContentDirectory(contentDir)}/**.md`,
     sortBy: "path",
     sortOrder: "asc",
     ...(signal ? { signal } : {}),

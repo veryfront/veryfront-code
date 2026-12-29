@@ -9,6 +9,7 @@ import { serveModule } from "#veryfront/modules/server/module-server.ts";
 async function createProject(id: string, files: Record<string, string>, dev = true) {
   const projectDir = await makeTempDirWithOptions({ prefix: `vf-${id}-` });
   await Deno.mkdir(`${projectDir}/pages`);
+  await Deno.mkdir(`${projectDir}/lib`);
   for (const [path, source] of Object.entries(files)) {
     await Deno.writeTextFile(`${projectDir}/${path}`, source);
   }
@@ -53,6 +54,27 @@ describe("large generated files on the module server", () => {
       await other.remove();
     }
   });
+
+  for (const first of ["pages/other.js", "pages/index.js"]) {
+    it(`handles an imported file with many calls when ${first} is opened first`, async () => {
+      const calls = Array.from({ length: 4_000 }, (_, i) => `require("../lib/a${i}");`).join("");
+      const project = await createProject(`imports-${first.replace(/\W/g, "-")}`, {
+        "lib/large.ts":
+          `import { part } from "./part.ts"; export const large = part; export const run = () => {${calls}};`,
+        "lib/part.ts": "export const part = 1;",
+        "pages/index.tsx":
+          `import { large } from "../lib/large.ts"; export default () => <p>{large}</p>;`,
+        "pages/other.tsx": "export default () => <p>Other</p>;",
+      });
+      try {
+        for (
+          const path of [first, "pages/other.js", "pages/index.js", "lib/large.js", "lib/part.js"]
+        ) assertEquals((await project.serve(path)).status, 200, path);
+      } finally {
+        await project.remove();
+      }
+    });
+  }
 
   it("refuses a page with many errors, and serves the other pages", async () => {
     const page = "export default () => null;";

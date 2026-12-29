@@ -25118,6 +25118,19 @@ export interface components {
       kind: string;
       value: unknown;
     };
+    /** @description Opaque pagination cursors and the total number of matching rows across all pages. */
+    CountedPageInfo: {
+      /** @description Cursor pointing to the current page */
+      self: string | null;
+      /** @description First page cursor (always null for cursor-based pagination) */
+      first: null;
+      /** @description Cursor for the next page (null if no more pages) */
+      next: string | null;
+      /** @description Cursor for the previous page (null if on first page) */
+      prev: string | null;
+      /** @description Number of visible rows matching all filters across every page. */
+      total: number;
+    };
   };
   responses: {
     /** @description Rate limit exceeded. Retry after the number of seconds in the `Retry-After` header. */
@@ -77216,6 +77229,10 @@ export interface operations {
         limit?: number;
         /** @description Match the environment name exactly, including case. All matches are paginated. */
         name?: string;
+        /** @description Case-insensitive literal substring of the environment name or an attached domain. Intersects other filters. */
+        search?: string;
+        /** @description Filter by environment visibility: true for private, false for public. */
+        protected?: "true" | "false";
         /** @description Sort field: "name" or "updated_at". */
         sort_by?: "name" | "updated_at";
         /** @description Sort order: "asc" or "desc". */
@@ -77236,9 +77253,64 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "data": [
+           *         {
+           *           "id": "00c9c35d-bd1f-425a-836a-536b21b0662f",
+           *           "project_id": "2b4c6d8e-1f3a-4b5c-8d9e-0a1b2c3d4e5f",
+           *           "name": "preview",
+           *           "protected": true,
+           *           "domains": [],
+           *           "domain_metadata": [],
+           *           "hostname": null,
+           *           "environment_variables": [
+           *             {
+           *               "id": "5c63a650-f740-435f-8ee8-c0d85b98cc55",
+           *               "key": "API_KEY",
+           *               "value": "********",
+           *               "has_value": true,
+           *               "secret": true
+           *             }
+           *           ],
+           *           "active_deployment": {
+           *             "id": "10ea54c3-fca5-443f-8f5c-b507cc85fd20",
+           *             "environment_id": "00c9c35d-bd1f-425a-836a-536b21b0662f",
+           *             "release_id": "6a788a7e-7dc5-419a-935d-240635c1567b",
+           *             "status": "deployed",
+           *             "created_at": "2026-02-18T09:10:00.000Z",
+           *             "updated_at": "2026-02-18T09:11:00.000Z"
+           *           },
+           *           "created_at": "2026-02-18T09:00:00.000Z",
+           *           "updated_at": "2026-02-18T09:05:00.000Z",
+           *           "deployment": {
+           *             "id": "10ea54c3-fca5-443f-8f5c-b507cc85fd20",
+           *             "created_at": "2026-02-18T09:10:00.000Z",
+           *             "updated_at": "2026-02-18T09:11:00.000Z",
+           *             "release": {
+           *               "id": "6a788a7e-7dc5-419a-935d-240635c1567b",
+           *               "name": "v1.2.4",
+           *               "export_status": "completed",
+           *               "build_status": "completed",
+           *               "deploy_status": "deployed",
+           *               "created_at": "2026-02-18T09:06:00.000Z",
+           *               "updated_at": "2026-02-18T09:11:00.000Z"
+           *             }
+           *           }
+           *         }
+           *       ],
+           *       "page_info": {
+           *         "self": null,
+           *         "first": null,
+           *         "next": null,
+           *         "prev": null,
+           *         "total": 1
+           *       }
+           *     }
+           */
           "application/json": {
             data: components["schemas"]["Environment"][];
-            page_info: components["schemas"]["PageInfo"];
+            page_info: components["schemas"]["CountedPageInfo"];
           };
         };
       };
@@ -91431,10 +91503,18 @@ export interface operations {
   listAccountApiKeys: {
     parameters: {
       query?: {
+        /** @description Case-insensitive substring of the name, key prefix or ID. */
+        search?: string;
+        /** @description Match any exact displayed scope. Repeat the parameter or separate values with commas. */
+        permission?: string[];
+        /** @description Match no expiry, a future expiry or a past or current expiry. Combined with status, which defaults to active. Use status=all to include expired or revoked keys. */
+        expires?: "never" | "upcoming" | "expired";
         /** @description Filter credential ownership before pagination. Personal keys have neither account_id nor project_id. */
         key_type?: "personal" | "account" | "project";
+        /** @description Filter by key status. `active` (default) returns keys that have neither expired nor been revoked. `expired` returns expired keys that have not been revoked. `revoked` returns revoked keys even if they have expired. `all` includes every status. */
         status?: "active" | "expired" | "revoked" | "all";
-        sort_by?: "created_at" | "name" | "last_used_at";
+        /** @description Field to sort by. Defaults to created_at; ties break by key ID ascending. */
+        sort_by?: "created_at" | "name" | "last_used_at" | "expires_at";
         sort_order?: "asc" | "desc";
         /** @description Opaque cursor pointing at the next page. Omit it to read the first page. */
         cursor?: components["parameters"]["PaginationCursor"];
@@ -91443,6 +91523,7 @@ export interface operations {
       };
       header?: never;
       path: {
+        /** @description UUID of the account that owns the API keys. */
         account_id: string;
       };
       cookie?: never;
@@ -91455,23 +91536,90 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "data": [
+           *         {
+           *           "id": "44444444-4444-4444-8444-444444444444",
+           *           "project_id": null,
+           *           "user_id": null,
+           *           "name": "Release reader",
+           *           "key_prefix": "vf_00000000",
+           *           "expires_at": null,
+           *           "created_at": "2026-04-08T09:00:00.000Z",
+           *           "scopes": [
+           *             "read"
+           *           ],
+           *           "scope": "account",
+           *           "last_used_at": null,
+           *           "updated_at": "2026-04-08T09:00:00.000Z",
+           *           "status": "active",
+           *           "revoked_at": null,
+           *           "account_id": "55555555-5555-4555-8555-555555555555",
+           *           "budget": null,
+           *           "budget_status": null,
+           *           "inference_limits": null
+           *         }
+           *       ],
+           *       "page_info": {
+           *         "self": null,
+           *         "first": null,
+           *         "next": null,
+           *         "prev": null
+           *       }
+           *     }
+           */
           "application/json": {
             data: {
-              /** Format: uuid */
+              /**
+               * Format: uuid
+               * @description API key ID used to look up, update or revoke the key.
+               */
               id: string;
               project_id: null;
               user_id: null;
               /** Format: uuid */
               account_id: string;
+              /** @description Display name of the key. */
               name: string;
+              /** @description Public prefix used to identify the key without revealing its secret. */
               key_prefix: string;
+              /**
+               * Format: date-time
+               * @description When the key was last used, or null if no use has been recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
               last_used_at: string | null;
+              /**
+               * Format: date-time
+               * @description When the key expires, or null if it has no expiration date.
+               * @example 2026-01-01T00:00:00.123Z
+               */
               expires_at: string | null;
+              /**
+               * Format: date-time
+               * @description When the key was created.
+               * @example 2026-01-01T00:00:00.123Z
+               */
               created_at: string;
+              /**
+               * Format: date-time
+               * @description When the key was last updated.
+               * @example 2026-01-01T00:00:00.123Z
+               */
               updated_at: string;
-              /** @enum {string} */
+              /**
+               * @description Current key status. A revoked key stays revoked even after its expiration date.
+               * @enum {string}
+               */
               status: "active" | "expired" | "revoked";
+              /**
+               * Format: date-time
+               * @description When the key was revoked, or null if it has not been revoked.
+               * @example 2026-01-01T00:00:00.123Z
+               */
               revoked_at: string | null;
+              /** @description Permissions granted to the key, such as `read` or `files:write`. */
               scopes: string[];
               /**
                * @description Personal keys act as their user across permitted accounts. Account-owned keys are restricted to account_id. Project keys are restricted to project_id.
@@ -91901,10 +92049,18 @@ export interface operations {
       query?: {
         /** @description Project ID or slug. Listing the keys bound to a project requires project.api_keys.read. Omit to list the caller's own keys; a project-scoped API-key caller retains its enforced project when this field is omitted. */
         project_reference?: string;
+        /** @description Case-insensitive substring of the name, key prefix or ID. */
+        search?: string;
+        /** @description Match any exact displayed scope. Repeat the parameter or separate values with commas. */
+        permission?: string[];
+        /** @description Match no expiry, a future expiry or a past or current expiry. Combined with status, which defaults to active. Use status=all to include expired or revoked keys. */
+        expires?: "never" | "upcoming" | "expired";
         /** @description Filter credential ownership before pagination. Personal keys have neither account_id nor project_id. */
         key_type?: "personal" | "account" | "project";
+        /** @description Filter by key status. `active` (default) returns keys that have neither expired nor been revoked. `expired` returns expired keys that have not been revoked. `revoked` returns revoked keys even if they have expired. `all` includes every status. */
         status?: "active" | "expired" | "revoked" | "all";
-        sort_by?: "created_at" | "name" | "last_used_at";
+        /** @description Field to sort by. Defaults to created_at; ties break by key ID ascending. */
+        sort_by?: "created_at" | "name" | "last_used_at" | "expires_at";
         sort_order?: "asc" | "desc";
         /** @description Opaque cursor pointing at the next page. Omit it to read the first page. */
         cursor?: components["parameters"]["PaginationCursor"];
@@ -91923,25 +92079,101 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "data": [
+           *         {
+           *           "id": "33333333-3333-4333-8333-333333333333",
+           *           "project_id": "11111111-1111-4111-a111-111111111111",
+           *           "user_id": "22222222-2222-4222-8222-222222222222",
+           *           "name": "Release reader",
+           *           "key_prefix": "vf_00000000",
+           *           "expires_at": null,
+           *           "created_at": "2026-04-08T09:00:00.000Z",
+           *           "scopes": [
+           *             "read"
+           *           ],
+           *           "scope": "project",
+           *           "last_used_at": null,
+           *           "updated_at": "2026-04-08T09:00:00.000Z",
+           *           "status": "active",
+           *           "revoked_at": null,
+           *           "budget": null,
+           *           "budget_status": null,
+           *           "inference_limits": null,
+           *           "requests_30d": 0
+           *         }
+           *       ],
+           *       "page_info": {
+           *         "self": null,
+           *         "first": null,
+           *         "next": null,
+           *         "prev": null
+           *       }
+           *     }
+           */
           "application/json": {
             data: {
-              /** Format: uuid */
+              /**
+               * Format: uuid
+               * @description API key ID used to look up, update or revoke the key.
+               */
               id: string;
-              /** Format: uuid */
+              /**
+               * Format: uuid
+               * @description ID of the project the key is restricted to, or null for a key without a project.
+               */
               project_id: string | null;
-              /** Format: uuid */
+              /**
+               * Format: uuid
+               * @description ID of the user who created the key.
+               */
               user_id: string;
-              /** Format: uuid */
+              /**
+               * Format: uuid
+               * @description ID of the account that owns the key. Null or omitted for personal and project keys.
+               */
               account_id?: string | null;
+              /** @description Display name of the key. */
               name: string;
+              /** @description Public prefix used to identify the key without revealing its secret. */
               key_prefix: string;
+              /**
+               * Format: date-time
+               * @description When the key was last used, or null if no use has been recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
               last_used_at: string | null;
+              /**
+               * Format: date-time
+               * @description When the key expires, or null if it has no expiration date.
+               * @example 2026-01-01T00:00:00.123Z
+               */
               expires_at: string | null;
+              /**
+               * Format: date-time
+               * @description When the key was created.
+               * @example 2026-01-01T00:00:00.123Z
+               */
               created_at: string;
+              /**
+               * Format: date-time
+               * @description When the key was last updated.
+               * @example 2026-01-01T00:00:00.123Z
+               */
               updated_at: string;
-              /** @enum {string} */
+              /**
+               * @description Current key status. A revoked key stays revoked even after its expiration date.
+               * @enum {string}
+               */
               status: "active" | "expired" | "revoked";
+              /**
+               * Format: date-time
+               * @description When the key was revoked, or null if it has not been revoked.
+               * @example 2026-01-01T00:00:00.123Z
+               */
               revoked_at: string | null;
+              /** @description Permissions granted to the key, such as `read` or `files:write`. */
               scopes: string[];
               /**
                * @description Personal keys act as their user across permitted accounts. Account-owned keys are restricted to account_id. Project keys are restricted to project_id.
@@ -91949,6 +92181,8 @@ export interface operations {
                */
               scope: "account" | "project";
               inference_limits: components["schemas"]["ApiKeyInferenceLimitsSummary"];
+              /** @description API requests made with the key over the last 30 days, from recorded API call usage; 0 when it made none. Null for a key on a project where the caller lacks `project.api_keys.read`. */
+              requests_30d: number | null;
               budget: components["schemas"]["SubjectBudget"];
               budget_status: components["schemas"]["SubjectBudgetStatus"];
             }[];

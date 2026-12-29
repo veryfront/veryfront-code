@@ -1,16 +1,42 @@
 import type { CommandHelp } from "../../help/types.ts";
-import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
+import { SCHEDULE_RUN_STATUSES, SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 
 export const scheduleHelp: CommandHelp = {
   name: "schedule",
   category: "ai",
-  description: "List schedules and recent runs, run, activate, pause, resume, or delete schedules",
+  description:
+    "List and inspect schedules, view runs, run, activate, update, pause, resume, or delete schedules",
   usage: `veryfront schedule <${SCHEDULE_SUBCOMMANDS.join("|")}> [options]`,
   subcommands: SCHEDULE_SUBCOMMANDS,
   options: [
     {
       flag: "--input <file>",
       description: "JSON object file to override the schedule input (run only)",
+    },
+    {
+      flag: "--name <name>",
+      description: "Updated schedule name (update only)",
+      subcommands: ["update"],
+    },
+    {
+      flag: "--cron <expr>",
+      description: "Updated cron expression (update only)",
+      subcommands: ["update"],
+    },
+    {
+      flag: "--timezone <zone>",
+      description: "Updated IANA timezone (update only)",
+      subcommands: ["update"],
+    },
+    {
+      flag: "--cursor <value>",
+      description: "Read the next page of runs using the previous page cursor (runs only)",
+    },
+    {
+      flag: `--status <${SCHEDULE_RUN_STATUSES.join("|")}>`,
+      subcommands: ["runs"],
+      description:
+        "Filter runs by status. Repeat the flag or separate values with commas (runs only).",
     },
     {
       flag: "--remote",
@@ -39,8 +65,10 @@ export const scheduleHelp: CommandHelp = {
     },
   ],
   notes: [
+    "Use update <id> with a stored schedule UUID or main-branch source ID and at least one of --name, --cron, or --timezone. Only supplied fields change. The updated schedule uses the same output as get.",
     "Listings show the schedule timezone after the cron expression when the definition sets one.",
-    "Use runs <source-id> to read one page of recent agent runs (start time, status, run ID). Workflow and task runs may not appear. JSON data contains the original REST page and its next cursor.",
+    "Use get <id> with a stored schedule UUID or a main-branch source ID. Details show status and the next run time in UTC, or none when unavailable. JSON data contains the original schedule returned by the API.",
+    "Use runs <source-id> to read one page of recent agent, task, and workflow runs (start time, status, run ID). JSON data contains the original REST page and its next cursor. Pass that cursor with --cursor <value> to read the next page.",
     "After runs, pause, resume, or delete, pass the source ID of a stored main-branch schedule as a positional argument.",
     "Deletion runs in the background. Pass --yes with --json or when no prompt is available.",
     "Listings show the stored schedule status and health on the main branch when available.",
@@ -49,13 +77,22 @@ export const scheduleHelp: CommandHelp = {
     "The last_run_at field is null if no run start was recorded.",
     'Each line also shows the next fire time in UTC when available, or "none" if Cloud reports none.',
     "In JSON, storedSchedule includes next_run_at when available; it is null for a paused, deleting or completed schedule, when the run limit is reached, or when no next fire can be calculated.",
+    "Listings show the system pause reason when Veryfront reports one. In JSON, storedSchedule.paused_reason is null or omitted when no reason is available.",
+    "Listings show the timezone warning when Veryfront reports one. In JSON, storedSchedule.timezone_warning is null for a supported timezone and omitted when unavailable.",
+    "Listings show the last failure time and code when the failure is newer than the last successful run, or no success is recorded. The code is omitted when unavailable.",
+    "In JSON, storedSchedule includes last_failure_at, last_failure_code, and last_successful_at when available; these fields can be null and are omitted when the API does not provide them.",
     "The CLI returns null for storedSchedule if no match exists and omits it if the lookup is unavailable.",
   ],
   examples: [
     "veryfront schedule list",
     "veryfront schedule list --json",
+    "veryfront schedule get daily-triage",
+    'veryfront schedule update daily-triage --cron "0 8 * * *" --timezone UTC',
+    "veryfront schedule get <SCHEDULE_ID> --json",
     "veryfront schedule runs daily-triage",
+    "veryfront schedule runs daily-triage --status failed",
     "veryfront schedule runs daily-triage --json",
+    "veryfront schedule runs daily-triage --cursor <CURSOR> --json",
     "veryfront schedule run daily-triage",
     "veryfront schedule run daily-triage --input fixtures/priority-queue.json --json",
     "veryfront schedule run daily-triage --remote --json",

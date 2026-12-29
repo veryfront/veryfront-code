@@ -1442,3 +1442,63 @@ describe("native response resource budgets", () => {
     });
   }
 });
+
+describe("connection inventory filters", () => {
+  it("preserves search and status on every connection page", async () => {
+    const search = "R&D + ops";
+    const queries: URLSearchParams[] = [];
+    await withClientFetch((input) => {
+      const url = new URL(String(input));
+      if (url.pathname === `/v1/projects/${project.slug}`) {
+        return Promise.resolve(Response.json(project));
+      }
+      assertEquals(url.pathname, `/v1/projects/${project.id}/connections`);
+      queries.push(url.searchParams);
+      const next = queries.length === 1 ? "second" : null;
+      return Promise.resolve(Response.json({ data: [], page_info: { next } }));
+    }, async () => {
+      const client = await createIntegrationClient(context);
+      await collect(client.listConnections("github", { search, status: "expired" }));
+    });
+    assertEquals(queries.map((q) => q.get("cursor")), [null, "second"]);
+    for (const query of queries) {
+      assertEquals(query.getAll("integration"), ["github"]);
+      assertEquals(query.getAll("search"), [search]);
+      assertEquals(query.getAll("status"), ["expired"]);
+    }
+  });
+
+  for (const status of [undefined, "connected", "expired,disconnected"] as const) {
+    it(`sends the existing query with optional status ${status}`, async () => {
+      const queries: Record<string, string>[] = [];
+      const row = {
+        id: "22222222-2222-4222-8222-222222222222",
+        connection_generation_id: "33333333-3333-4333-8333-333333333333",
+        integration: "github",
+        scope: "user",
+        status: "expired",
+      };
+      await withClientFetch((input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/connections")) {
+          queries.push(Object.fromEntries(url.searchParams));
+        }
+        return Promise.resolve(projectOr(input, { data: [row], page_info: { next: null } }));
+      }, async () => {
+        const client = await createIntegrationClient(context);
+        assertEquals(await collect(client.listConnections("github", status ? { status } : {})), [
+          row,
+        ]);
+      });
+      assertEquals(queries.length, 1);
+      const { limit, ...query } = queries[0]!;
+      assertEquals(Number(limit) > 0, true);
+      assertEquals(query, {
+        integration: "github",
+        sort_by: "created_at",
+        sort_order: "asc",
+        ...(status ? { status } : {}),
+      });
+    });
+  }
+});

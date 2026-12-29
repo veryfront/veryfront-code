@@ -2,6 +2,13 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { serverLogger } from "#veryfront/utils";
+import {
+  __registerLogRecordEmitter,
+  __resetLogRecordEmitterForTests,
+  type LogEntry,
+} from "#veryfront/utils/logger/logger.ts";
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import {
   canPrestartProjectRunner,
@@ -108,6 +115,35 @@ describe("project runner spares", () => {
       await spares.dispose();
     }
     assertEquals(spares.size, 0);
+  });
+
+  runnerIt("logs a spare that failed under no project", async () => {
+    const entries: LogEntry[] = [];
+    __registerLogRecordEmitter((entry) => entries.push(entry));
+    const context = {
+      logger: serverLogger.child({ project_id: "alpha" }),
+      requestId: "request-alpha",
+      projectId: "alpha",
+    };
+    const spares = runWithRequestContext(
+      context,
+      () =>
+        new ProjectRunnerSpares(1, { command: [Deno.execPath(), "--version"], retryDelayMs: 20 }),
+    );
+    const failures = () =>
+      entries.filter((entry) => entry.message === "A spare project runner failed");
+    try {
+      // The second one is started by the timer, after the first has failed.
+      await until(() => failures().length >= 2);
+    } finally {
+      __resetLogRecordEmitterForTests();
+      await spares.dispose();
+    }
+    assertEquals(
+      entries.filter((entry) => entry.message.includes("runner")).map((entry) => entry.project_id)
+        .filter((project) => project !== undefined),
+      [],
+    );
   });
 
   runnerIt("hands out a spare once, to one project", async () => {

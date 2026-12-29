@@ -4,6 +4,7 @@ import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { ModuleHandler } from "./module.handler.ts";
 import { handleBatchModuleEndpoint } from "./batch-module-handler.ts";
 import type { HandlerContext } from "../../types.ts";
+import { createMockAdapter as createFileAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { FILE_NOT_FOUND } from "#veryfront/errors/error-registry.ts";
 import type { Renderer } from "#veryfront/rendering/renderer.ts";
@@ -279,8 +280,11 @@ describe("server/handlers/request/module/module.handler", () => {
             buildVersion: { framework: "test", serverStart: 1 },
           } as unknown as Awaited<ReturnType<Renderer["resolvePageData"]>>),
       }));
+      const adapter = createFileAdapter();
+      adapter.fs.files.set("/tmp/test-project/pages/page.tsx", "export default () => null;");
       const grantedCtx = () =>
         makeCtx({
+          adapter,
           isLocalProject: false,
           allowHostProjectCodeExecution: true,
         } as Partial<HandlerContext>);

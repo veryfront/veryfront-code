@@ -8,7 +8,13 @@
  */
 
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
+import { CheckRetries } from "./check-retries.ts";
 import { type ChildProcess, spawn } from "node:child_process";
+import process from "node:process";
+import { resolve as resolvePath } from "node:path";
+import { runCheckSupervisor } from "./check-supervisor.mjs";
+import { isDeno, isDenoCompiled } from "./runtime.ts";
 
 /** The most that the messages of one unchecked file may take. */
 const MAX_MESSAGE_SIZE = 64 * 1024 * 1024;
@@ -24,6 +30,9 @@ const CHARACTERS_PER_MS = 250;
 /** Lets a check that ended while this process was busy still report its result. */
 const LATE_RESULT_MS = 500;
 const MAX_CHECK_MESSAGE = 16 * 1024;
+/** Bound replies independently of source size: printing expands nested statements. */
+const MAX_CHECK_OUTPUT = 64 * 1024 * 1024;
+const MAX_READY_MESSAGE = 32;
 
 /** Every warning that esbuild 0.28 can report. */
 const WARNINGS =
@@ -59,6 +68,8 @@ export class SourceCheckError extends Error {
     notes: [];
   }[];
   readonly warnings: [] = [];
+  /** The settings file, such as a tsconfig.json, that the error is about. */
+  settingsFile?: string;
 
   constructor(text: string, file = "<stdin>", place?: { line: number; column: number }) {
     const position = place ? `${place.line}:${place.column}:` : "";
@@ -247,10 +258,44 @@ export interface CheckRun {
   output?: boolean;
 }
 
+function supervisorCommand(command: readonly string[], inputBytes: number): string[] {
+  // Compiled consumers have arbitrary entry points and cannot dispatch our protocol.
+  // Keep their existing direct execution until a standalone supervisor is packaged.
+  if (isDenoCompiled) return [...command];
+  const source = `import process from "node:process";
+import { resolve as resolvePath } from "node:path"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1), ${inputBytes}, ${process.pid});`;
+  return isDeno
+    ? [
+      process.execPath,
+      "eval",
+      "--no-config",
+      "--no-lock",
+      "--node-modules-dir=none",
+      source,
+      ...command,
+    ]
+    : [process.execPath, "--input-type=module", "--eval", source, ...command];
+}
+
+const checkRetries = new CheckRetries();
+
+/** Disk files may change without their request changing, so only key in-memory work. */
+function retryKey(run: CheckRun): string | undefined {
+  if (run.code === undefined) return;
+  return createHash("sha256")
+    .update(
+      JSON.stringify([run.command, run.args, resolvePath(run.cwd ?? process.cwd()), !!run.output]),
+    )
+    .update("\0")
+    .update(run.code)
+    .digest("hex");
+}
+
 /** Run esbuild for one file in a process of its own. */
 export async function runCheck(run: CheckRun): Promise<string> {
   const { command: [executable, ...prefix], file, signal } = run;
   signal?.throwIfAborted();
+  const key = retryKey(run);
   const leavePlace = await takeCheckPlace(run.size, signal);
   let hasPlace = true;
   let isSlow = false;
@@ -258,67 +303,186 @@ export async function runCheck(run: CheckRun): Promise<string> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let child: ChildProcess | undefined;
   let abort: (() => void) | undefined;
+  let closed: Promise<void> | undefined;
+  let checkPid: number | undefined;
+  let exited = false;
+  let cleaningUp = false;
+  const stop = () => {
+    if (!child?.pid) return;
+    try {
+      if (process.platform !== "win32" && !isDenoCompiled) process.kill(-child.pid, "SIGKILL");
+      else if (checkPid) process.kill(checkPid, "SIGKILL");
+    } catch { /* The check has already ended. */ }
+    if (!exited) child.kill("SIGKILL");
+  };
   try {
     signal?.throwIfAborted();
+    // Recheck after admission: earlier queued work may have failed while this waited.
+    if (key && checkRetries.has(key)) {
+      throw new SourceCheckError("Source check retry is cooling down. Try again later.", file);
+    }
     const printed = await new Promise<string | undefined>((resolve, reject) => {
-      const output: Uint8Array[] = [];
+      let output: Buffer | undefined;
+      let outputBytes = 0;
+      let refusedOutput = false;
       let message = "";
+      const refuseOutput = (text: string) => {
+        if (refusedOutput) return;
+        refusedOutput = true;
+        output = undefined;
+        reject(new SourceCheckError(text, file));
+      };
       const tooSlow = () =>
         reject(new SourceCheckError("The file takes too long to compile.", file));
-      child = spawn(
+      const [supervisor, ...args] = supervisorCommand([
         executable!,
-        [...prefix, "--log-level=error", "--log-limit=1", "--color=false", ...run.args],
+        ...prefix,
+        "--log-level=error",
+        "--log-limit=1",
+        "--color=false",
+        ...run.args,
+      ], Buffer.byteLength(run.code ?? ""));
+      child = spawn(
+        supervisor!,
+        args,
         {
           cwd: run.cwd,
           windowsHide: true,
-          stdio: ["pipe", run.output ? "pipe" : "ignore", "pipe"],
+          // Keep the check addressable even if its supervisor exits first.
+          detached: process.platform !== "win32" && !isDenoCompiled,
+          stdio: ["pipe", "pipe", "pipe"],
         },
       );
-      slowTimer = setTimeout(() => {
-        if (slowChecks >= MAX_SLOW_CHECKS) return;
-        slowChecks += 1;
-        isSlow = true;
-        hasPlace = false;
-        leavePlace();
-      }, SLOW_CHECK_MS);
-      timeout = setTimeout(() => {
-        timeout = setTimeout(tooSlow, LATE_RESULT_MS);
-      }, CHECK_TIMEOUT_MS + run.size / CHARACTERS_PER_MS);
+      child.once("exit", () => {
+        exited = true;
+        stop();
+      });
+      // Some runtimes emit error without close when spawn fails.
+      closed = new Promise<void>((done) => {
+        child!.once("error", (error) => {
+          done();
+          reject(new Error("Unable to start source check.", { cause: error }));
+        });
+        child!.once("close", () => done());
+      });
+      const startClock = () => {
+        clearTimeout(slowTimer);
+        clearTimeout(timeout);
+        slowTimer = setTimeout(() => {
+          if (isSlow || !hasPlace || slowChecks >= MAX_SLOW_CHECKS) return;
+          slowChecks += 1;
+          isSlow = true;
+          hasPlace = false;
+          leavePlace();
+        }, SLOW_CHECK_MS);
+        timeout = setTimeout(() => {
+          timeout = setTimeout(tooSlow, LATE_RESULT_MS);
+        }, CHECK_TIMEOUT_MS + run.size / CHARACTERS_PER_MS);
+      };
+      // Startup is bounded separately. The ready byte starts the compiler's clock.
+      startClock();
+      let ready = "";
+      child.stdout?.on("data", (chunk: Uint8Array) => {
+        if (refusedOutput) return;
+        let data = Buffer.from(chunk);
+        if (!isDenoCompiled && !checkPid) {
+          const end = data.indexOf(10);
+          if (ready.length + (end < 0 ? data.length : end) > MAX_READY_MESSAGE) {
+            refuseOutput("Invalid source check readiness.");
+            return;
+          }
+          if (end < 0) {
+            ready += data.toString("utf8");
+            return;
+          }
+          ready += data.subarray(0, end).toString("utf8");
+          const pid = Number(ready);
+          if (!Number.isSafeInteger(pid) || pid <= 0) {
+            reject(new Error("Invalid source check readiness."));
+            return;
+          }
+          checkPid = pid;
+          startClock();
+          data = data.subarray(end + 1);
+        }
+        if (run.output) {
+          if (data.length > MAX_CHECK_OUTPUT - outputBytes) {
+            refuseOutput("Source check output exceeds its limit.");
+            return;
+          }
+          if (data.length > 0) {
+            // Grow geometrically, keeping both capacity and bookkeeping bounded.
+            const needed = outputBytes + data.length;
+            if (!output || needed > output.length) {
+              const capacity = Math.min(
+                MAX_CHECK_OUTPUT,
+                Math.max(64 * 1024, needed, (output?.length ?? 0) * 2),
+              );
+              const grown = Buffer.alloc(capacity);
+              output?.copy(grown, 0, 0, outputBytes);
+              output = grown;
+            }
+            data.copy(output, outputBytes);
+            outputBytes += data.length;
+          }
+        }
+      });
       abort = () => resolve(undefined);
       signal?.addEventListener("abort", abort, { once: true });
-      child.once("error", reject);
-      child.stdin!.on("error", () => {
+      child.stdin?.on("error", () => {
         // The process ended before it read everything. Its exit code tells why.
       });
-      child.stdout?.on("data", (chunk: Uint8Array) => output.push(chunk));
-      child.stderr!.on("data", (chunk: Uint8Array) => {
-        if (message.length < MAX_CHECK_MESSAGE) message += Buffer.from(chunk).toString("utf8");
+      child.stderr?.on("data", (chunk: Uint8Array) => {
+        if (message.length < MAX_CHECK_MESSAGE) {
+          message += Buffer.from(chunk).toString("utf8").slice(
+            0,
+            MAX_CHECK_MESSAGE - message.length,
+          );
+        }
       });
       child.once("close", (exitCode, signalName) => {
-        if (exitCode === 0) return resolve(Buffer.concat(output).toString("utf8"));
+        if (exitCode === 0) return resolve(output?.toString("utf8", 0, outputBytes) ?? "");
+        if (key && signalName && !cleaningUp && !signal?.aborted) checkRetries.record(key);
         // The command line adds the id of the message, such as "[assign-to-constant]".
         const text = /\[ERROR\] ([^\n]{1,300})/.exec(message)?.[1]?.replace(/ \[[\w@.-]+\]$/, "");
-        const place = /\n {4}[^\n]*:(\d+):(\d+):\n/.exec(message);
+        const place = /\n {4}([^\n]*):(\d+):(\d+):\n/.exec(message);
         if (!text) {
           reject(
-            new Error(`[ext-bundler-esbuild] Source check ended with ${exitCode ?? signalName}`),
+            new SourceCheckError(`Source check ended with ${exitCode ?? signalName}`, file),
           );
           return;
         }
-        const position = place && { line: Number(place[1]), column: Number(place[2]) };
-        reject(new SourceCheckError(text, file, position ?? undefined));
+        const position = place && { line: Number(place[2]), column: Number(place[3]) };
+        const error = new SourceCheckError(text, file, position ?? undefined);
+        const inFolder = (path: string) => resolvePath(run.cwd ?? process.cwd(), path);
+        const named = place && inFolder(place[1]!);
+        const sources = [file ?? "<stdin>", run.args[0] ?? "", "<stdin>"].map(inFolder);
+        if (named && !sources.includes(named)) error.settingsFile = named;
+        reject(error);
       });
-      child.stdin!.end(run.code ?? "");
+      if (isDenoCompiled) child.stdin?.end(run.code ?? "");
+      else child.stdin?.write(run.code ?? "");
     });
     if (printed === undefined) signal!.throwIfAborted();
     return printed!;
   } finally {
+    cleaningUp = true;
     clearTimeout(slowTimer);
     clearTimeout(timeout);
     if (abort) signal?.removeEventListener("abort", abort);
-    if (child && child.exitCode === null) child.kill("SIGKILL");
-    if (isSlow) slowChecks -= 1;
-    if (hasPlace) leavePlace();
+    // Closing the control pipe asks the supervisor to kill and reap the check.
+    // Killing the supervisor directly would leave its compiler behind.
+    child?.stdin?.destroy();
+    if (isDenoCompiled) stop();
+    const fallback = setTimeout(stop, 500);
+    const release = () => {
+      clearTimeout(fallback);
+      if (isSlow) slowChecks -= 1;
+      if (hasPlace) leavePlace();
+    };
+    // Cancellation settles promptly, but admission waits for the child to be reaped.
+    if (closed) void closed.then(release);
+    else release();
   }
 }
 

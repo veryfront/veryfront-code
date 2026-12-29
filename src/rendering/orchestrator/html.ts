@@ -9,7 +9,7 @@ import {
   injectHTMLContent,
   isFullHTMLDocument,
 } from "#veryfront/html";
-import { insertAtHeadEnd } from "#veryfront/html/document-structure.ts";
+import { findTagAttribute, insertAtHeadEnd } from "#veryfront/html/document-structure.ts";
 import { buildNonceAttribute } from "#veryfront/html/html-escape.ts";
 import {
   DEFAULT_DOCUMENT_TITLE,
@@ -34,7 +34,7 @@ import {
   isAppRouterPath,
 } from "#veryfront/rendering/rsc/page-island.ts";
 import type { RenderEnvironment } from "#veryfront/rendering/context/render-context.ts";
-import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
+import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { resolveProjectReactVersion } from "#veryfront/transforms/esm/package-registry.ts";
 import { profilePhase, profileSyncPhase } from "#veryfront/observability";
@@ -61,6 +61,15 @@ import {
   mergeFrontmatter as mergeCollectedFrontmatter,
   resolveCommittedHeadFromHTML,
 } from "./html-head.ts";
+import {
+  buildLayoutHeadScript,
+  findOverriddenLayoutTags,
+  type LayoutDocument,
+  mergeLayoutDocument,
+  readLayoutDocument,
+  withoutHeadMetadata,
+} from "./html-document-layout.ts";
+import { buildReleaseAssetModules } from "#veryfront/release-assets/client-module-map.ts";
 import { mergeImportedCSS as mergeImportedProjectCss } from "./html-imported-css.ts";
 import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import type { HTMLGenerationContext, HTMLGeneratorConfig } from "./html-types.ts";
@@ -175,13 +184,14 @@ type OptionsWithReleaseAssetManifest = {
 
 async function resolveReleaseAssetManifestForHTML(
   options: OptionsWithReleaseAssetManifest | undefined,
+  scope: Parameters<typeof getReleaseManifestForPage>[1],
 ): Promise<ReleaseAssetManifest | null> {
   if (options?.studioEmbed) return null;
   if (options?.releaseAssetManifest !== undefined) return options.releaseAssetManifest;
 
   return await profilePhase(
     "html.release_asset_manifest",
-    () => getReadyManifestForRenderAsync(resolveReleaseId(options)),
+    () => getReleaseManifestForPage(resolveReleaseId(options), scope),
   );
 }
 
@@ -220,6 +230,21 @@ function findHtmlOpeningTag(
   return null; // unclosed tag
 }
 
+/** Set one attribute in the text between a tag's name and its `>`. The others stay as written. */
+function setTagAttribute(
+  attributes: string,
+  name: string,
+  getValue: (authored: string | undefined) => string,
+): string {
+  const authored = findTagAttribute(attributes, name);
+  const value = getValue(authored?.value).replaceAll('"', "&quot;");
+  const start = authored?.start ?? attributes.length;
+  const end = authored?.end ?? attributes.length;
+  return `${attributes.slice(0, start)}${authored ? "" : " "}${name}="${value}"${
+    attributes.slice(end)
+  }`;
+}
+
 function applyExplicitThemeToDocument(
   html: string,
   colorScheme: "light" | "dark" | undefined,
@@ -230,32 +255,15 @@ function applyExplicitThemeToDocument(
   const tag = findHtmlOpeningTag(html);
   if (!tag) return html;
 
-  let nextAttrs = tag.attrs;
-
-  if (/\sdata-theme\s*=/i.test(nextAttrs)) {
-    nextAttrs = nextAttrs.replace(/\sdata-theme\s*=\s*(["']).*?\1/i, "");
-  }
-  nextAttrs += ` data-theme="${colorScheme}"`;
-
-  const styleMatch = nextAttrs.match(/\sstyle\s*=\s*(["'])(.*?)\1/i);
-  if (styleMatch) {
-    let styleValue = (styleMatch[2] ?? "").trim();
-
-    if (/color-scheme\s*:/i.test(styleValue)) {
-      styleValue = styleValue.replace(
-        /color-scheme\s*:\s*[^;]+/i,
-        `color-scheme: ${colorScheme}`,
-      );
-    } else {
-      styleValue = styleValue
-        ? `${styleValue.trimEnd().replace(/;?$/, ";")} color-scheme: ${colorScheme};`
-        : `color-scheme: ${colorScheme};`;
+  const attributes = setTagAttribute(tag.attrs, "data-theme", () => colorScheme);
+  const nextAttrs = setTagAttribute(attributes, "style", (authored = "") => {
+    const style = authored.trim();
+    if (/color-scheme\s*:/i.test(style)) {
+      return style.replace(/color-scheme\s*:\s*[^;]+/i, `color-scheme: ${colorScheme}`);
     }
-
-    nextAttrs = nextAttrs.replace(styleMatch[0], ` style="${styleValue}"`);
-  } else {
-    nextAttrs += ` style="color-scheme: ${colorScheme};"`;
-  }
+    const before = style === "" ? "" : style.replace(/;?$/, "; ");
+    return `${before}color-scheme: ${colorScheme};`;
+  });
 
   return html.slice(0, tag.tagStart) + `<html${nextAttrs}>` + html.slice(tag.tagEnd);
 }
@@ -311,6 +319,12 @@ export class HTMLGenerator {
     };
   }
 
+  /** Whether the author's document is the page, instead of a part of the framework's document. */
+  private keepsAuthoredDocument(html: string): boolean {
+    return isFullHTMLDocument(html) &&
+      (this.config.isLocalProject === true || readLayoutDocument(html) === undefined);
+  }
+
   async generateFullHTML(context: HTMLGenerationContext): Promise<string> {
     context = this.resolveLocalIsland(context);
     // Configured preview must reach every HTML path. Omitted production keeps
@@ -329,7 +343,7 @@ export class HTMLGenerator {
       ? { ...resolvedContext, collectedHead: committedHead }
       : resolvedContext;
     let html: string;
-    if (isFullHTMLDocument(effectiveContext.html)) {
+    if (this.keepsAuthoredDocument(effectiveContext.html)) {
       html = await this.handleFullHTMLDocument(effectiveContext);
     } else {
       html = await this.wrapHTMLFragment(effectiveContext);
@@ -376,7 +390,7 @@ export class HTMLGenerator {
     } as HTMLGenerationContext);
     reactContent = fullContext.html;
 
-    if (isFullHTMLDocument(reactContent)) {
+    if (this.keepsAuthoredDocument(reactContent)) {
       const encoder = new TextEncoder();
       const fullHtml = await this.handleFullHTMLDocument({
         ...fullContext,
@@ -398,20 +412,14 @@ export class HTMLGenerator {
     const projectCSSPromise = startProjectCSSPreparation(fullContext, htmlOptions);
     startPreparedCSSWarmup(this.config, fullContext, htmlOptions);
 
-    const { start, end } = await profilePhase(
-      "html.generate_shell_parts",
-      () =>
-        this.generateShellParts(
-          fullContext,
-          mergedFrontmatter,
-          htmlOptions,
-          reactContent,
-          projectCSSPromise,
-        ),
+    const fullHtml = await this.wrapInShell(
+      fullContext,
+      mergedFrontmatter,
+      htmlOptions,
+      reactContent,
+      projectCSSPromise,
     );
-
     const encoder = new TextEncoder();
-    const fullHtml = `${start}${reactContent}${end}`;
 
     return new ReadableStream({
       start(controller) {
@@ -454,7 +462,12 @@ export class HTMLGenerator {
     const pagePath = context.pageInfo.entity.path;
     const [isClientPage, releaseAssetManifest] = await Promise.all([
       this.detectUseClientDirective(pagePath),
-      resolveReleaseAssetManifestForHTML(context.options),
+      resolveReleaseAssetManifestForHTML(context.options, {
+        adapter: this.config.adapter,
+        projectDir: this.config.projectDir,
+        projectId: context.options?.projectId,
+        config: this.config.config,
+      }),
     ]);
     const importMapJson = await buildImportMapJson({
       adapter: this.config.adapter,
@@ -535,7 +548,7 @@ export class HTMLGenerator {
       metadata,
       head: emissionHead,
       nonce: context.options?.nonce,
-      adoptAuthoredTags: hasPageIsland,
+      adoptAuthoredTags: hydrateIsland,
     });
 
     if (fullDocument.trimStart().toLowerCase().startsWith("<!doctype")) return fullDocument;
@@ -589,6 +602,23 @@ export class HTMLGenerator {
     startPreparedCSSWarmup(this.config, context, htmlOptions);
     const reactContent = context.html.trim();
 
+    return this.wrapInShell(
+      context,
+      mergedFrontmatter,
+      htmlOptions,
+      reactContent,
+      projectCSSPromise,
+    );
+  }
+
+  private async wrapInShell(
+    context: HTMLGenerationContext,
+    mergedFrontmatter: MDXFrontmatter,
+    htmlOptions: HTMLGenerationOptions,
+    reactContent: string,
+    projectCSSPromise?: Promise<ProjectCSSResult>,
+  ): Promise<string> {
+    const layoutDocument = readLayoutDocument(reactContent);
     const { start, end } = await profilePhase(
       "html.generate_shell_parts",
       () =>
@@ -598,10 +628,37 @@ export class HTMLGenerator {
           htmlOptions,
           reactContent,
           projectCSSPromise,
+          layoutDocument,
         ),
     );
+    return `${start}${layoutDocument?.bodyContent ?? reactContent}${end}`;
+  }
 
-    return `${start}${reactContent}${end}`;
+  /**
+   * Whether the hydration runtime renders the head of the layout's document.
+   * Without release modules it takes only the body out of a client page's layout.
+   */
+  private async startsDocumentInBrowser(
+    layoutDocument: LayoutDocument,
+    context: HTMLGenerationContext,
+    htmlOptions: HTMLGenerationOptions,
+  ): Promise<boolean> {
+    if (!htmlOptions.nestedLayouts?.length) return false;
+    const { projectDir, adapter, config } = this.config;
+    const pagePath = context.pageInfo.entity.path;
+    if (!isAppRouterPath(pagePath, projectDir, config.directories?.app ?? "app")) return true;
+
+    const startsLayout = htmlOptions.isolatedClientPage
+      ? layoutDocument.isIsland
+      : await this.detectUseClientDirective(pagePath);
+    if (!startsLayout) return false;
+    const manifest = await resolveReleaseAssetManifestForHTML(context.options, {
+      adapter,
+      projectDir,
+      projectId: context.options?.projectId,
+      config,
+    });
+    return buildReleaseAssetModules(manifest) !== undefined;
   }
 
   private async generateShellParts(
@@ -610,6 +667,7 @@ export class HTMLGenerator {
     htmlOptions: HTMLGenerationOptions,
     reactContent: string,
     projectCSSPromise?: Promise<ProjectCSSResult>,
+    layoutDocument?: LayoutDocument,
   ): Promise<{ start: string; end: string }> {
     const head = context.collectedHead;
     const layoutFrontmatter = (context.layoutBundle?.frontmatter ?? {}) as MDXFrontmatter;
@@ -623,19 +681,38 @@ export class HTMLGenerator {
       head,
     );
 
+    const metadata = extractHTMLMetadata(enrichedFrontmatter, layoutFrontmatter);
+    if (layoutDocument && enrichedFrontmatter.title) metadata.title = enrichedFrontmatter.title;
+    const metadataTitle = layoutDocument
+      ? resolveDocumentTitle(metadata.title)
+      : resolveDocumentTitle(enrichedFrontmatter.title);
+    // An empty layout <title> falls back to the metadata title too.
+    const layoutTitle = layoutDocument?.title;
+    const title = metadataTitle === DEFAULT_DOCUMENT_TITLE && layoutTitle !== undefined &&
+        layoutTitle !== ""
+      ? layoutTitle
+      : metadataTitle;
+    const authoredViewport = layoutDocument?.head
+      .find(({ singletonKey }) => singletonKey === "meta:viewport")
+      ?.attributes.find(([name]) => name === "content")?.[1];
     const completeManagedHeadPayload = buildManagedHeadPayload(
-      extractHTMLMetadata(enrichedFrontmatter, layoutFrontmatter),
-      resolveDocumentTitle(enrichedFrontmatter.title),
+      { ...metadata, viewport: metadata.viewport ?? authoredViewport },
+      title,
       emissionHead,
+      layoutDocument?.head,
     );
 
+    // The metadata of a layout's own document goes next to the layout's tags below.
+    const [shellFrontmatter, shellLayoutFrontmatter] = layoutDocument
+      ? [withoutHeadMetadata(enrichedFrontmatter), withoutHeadMetadata(layoutFrontmatter)]
+      : [enrichedFrontmatter, layoutFrontmatter];
     const { start, end } = await generateHTMLShellParts(
       {
-        title: resolveDocumentTitle(enrichedFrontmatter.title),
-        description: enrichedFrontmatter.description || "",
+        title,
+        description: shellFrontmatter.description ?? "",
         slug: context.slug,
-        frontmatter: toShellFrontmatter(enrichedFrontmatter),
-        layoutFrontmatter: toShellFrontmatter(layoutFrontmatter),
+        frontmatter: toShellFrontmatter(shellFrontmatter),
+        layoutFrontmatter: toShellFrontmatter(shellLayoutFrontmatter),
         ssrHash: context.ssrHash,
       },
       htmlOptions,
@@ -643,8 +720,52 @@ export class HTMLGenerator {
       context.options?.props,
       reactContent,
       projectCSSPromise,
-      { managedHeadPayload: completeManagedHeadPayload },
+      {
+        managedHeadPayload: completeManagedHeadPayload,
+        // The layout's <html> and <body> attributes, scripts, stylesheets and
+        // icons sit outside the root, which a soft navigation does not carry
+        // over, so the browser loads such a page as a whole document.
+        requiresFullDocumentNavigation: layoutDocument !== undefined,
+      },
     );
+
+    if (layoutDocument) {
+      const startsInBrowser = await this.startsDocumentInBrowser(
+        layoutDocument,
+        context,
+        htmlOptions,
+      );
+      const { headContent, browserHeadContent } = layoutDocument;
+      const merged = mergeLayoutDocument({ start, end }, {
+        ...layoutDocument,
+        headContent: startsInBrowser ? browserHeadContent : headContent,
+      });
+      const document = applyHeadToDocument(merged.start, {
+        template: "",
+        metadata: { ...metadata, scripts: [] },
+        head: emissionHead,
+        nonce: context.options?.nonce,
+        adoptAuthoredTags: true,
+        followsFrameworkHead: true,
+      });
+      return {
+        start: applyExplicitThemeToDocument(
+          startsInBrowser
+            ? insertAtHeadEnd(
+              document,
+              buildLayoutHeadScript(
+                layoutDocument,
+                context.options?.nonce,
+                findOverriddenLayoutTags(layoutDocument, document),
+              ),
+            )
+            : document,
+          context.options?.colorScheme,
+          context.options?.colorSchemeFromParam,
+        ),
+        end,
+      };
+    }
 
     let modifiedStart = start;
 

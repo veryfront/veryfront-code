@@ -7,8 +7,17 @@ export interface DocumentHeadElement {
   readonly end: number;
 }
 
+/** Where a start tag that the author wrote starts and ends. */
+export interface DocumentTag {
+  readonly start: number;
+  readonly end: number;
+}
+
 /** Positions in a full HTML document, as a browser reads them. */
 export interface DocumentStructure {
+  readonly htmlTag: DocumentTag | undefined;
+  readonly headTag: DocumentTag | undefined;
+  readonly bodyTag: DocumentTag | undefined;
   /** Whether the document has its own head element. */
   readonly hasHead: boolean;
   /** Where the head ends, and more head elements can go. */
@@ -70,6 +79,23 @@ function skipTo(html: string, from: number, character: RegExp): number {
   return index;
 }
 
+/** An attribute of a start tag. Its value is as written, without decoding it. */
+export interface TagAttribute {
+  readonly name: string;
+  readonly value: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** The attributes of a start tag, without decoding their values. The first of a repeated name wins, as in a browser. */
+export function readTagAttributes(tag: string): Map<string, string> {
+  const attributes = new Map<string, string>();
+  readTagEnd(tag, skipTo(tag, 1, ATTRIBUTE_NAME_END), ({ name, value }) => {
+    if (!attributes.has(name)) attributes.set(name, value);
+  });
+  return attributes;
+}
+
 /** Read the attribute value at `from`, or nothing if its quote never closes. */
 function readAttributeValue(
   html: string,
@@ -86,9 +112,13 @@ function readAttributeValue(
 
 /**
  * End of the tag whose name ends at `from`, or -1. Only attribute values can be
- * quoted. The attributes are added to `attributes`, without decoding them.
+ * quoted.
  */
-function readTagEnd(html: string, from: number, attributes?: Map<string, string>): number {
+function readTagEnd(
+  html: string,
+  from: number,
+  onAttribute?: (attribute: TagAttribute) => void,
+): number {
   let index = from;
   while (index < html.length) {
     const start = skipTo(html, index, NOT_SPACE_OR_SLASH);
@@ -97,15 +127,26 @@ function readTagEnd(html: string, from: number, attributes?: Map<string, string>
     const name = toAsciiLowerCase(html.slice(start, nameEnd));
     index = skipTo(html, nameEnd, NOT_SPACE);
     let value = "";
+    let end = nameEnd;
     if (html[index] === "=") {
       const attribute = readAttributeValue(html, skipTo(html, index + 1, NOT_SPACE));
       if (!attribute) return -1;
       value = attribute.value;
-      index = attribute.end;
+      end = attribute.end;
+      index = end;
     }
-    if (attributes && !attributes.has(name)) attributes.set(name, value);
+    onAttribute?.({ name, value, start, end });
   }
   return -1;
+}
+
+/** Find the attribute that a browser uses for `name` in the text between a tag's name and its `>`. */
+export function findTagAttribute(attributes: string, name: string): TagAttribute | undefined {
+  let found: TagAttribute | undefined;
+  readTagEnd(`${attributes}>`, 0, (attribute) => {
+    if (attribute.name === name) found ??= attribute;
+  });
+  return found;
 }
 
 /** End of a comment that starts at `start`, or -1 if it never ends. */
@@ -178,7 +219,9 @@ function readMarkup(html: string, start: number, isForeign: boolean): Tag | numb
   const name = toAsciiLowerCase(match[2]!);
   const isEnd = match[1] === "/";
   const attributes = new Map<string, string>();
-  const tagEnd = readTagEnd(html, start + match[0].length, attributes);
+  const tagEnd = readTagEnd(html, start + match[0].length, ({ name, value }) => {
+    if (!attributes.has(name)) attributes.set(name, value);
+  });
   if (tagEnd < 0) return undefined;
   const isSelfClosing = html[tagEnd - 2] === "/";
   // Within SVG and MathML a tag such as `<title/>` is a complete element.
@@ -214,6 +257,9 @@ function findBodyEnd(html: string, from: number): number | undefined {
 }
 
 interface HeadState {
+  html?: DocumentTag;
+  head?: DocumentTag;
+  body?: DocumentTag;
   readonly elements: DocumentHeadElement[];
   hasHead: boolean;
   end: number | undefined;
@@ -231,11 +277,18 @@ function readHeadTag(head: HeadState, tag: Tag): number | undefined {
   if (name === "head") {
     head.hasHead = true;
     if (isEnd) head.end ??= start;
+    else head.head ??= { start, end };
     return undefined;
   }
   if (isEnd) return BODY_END_TAGS.has(name) ? start : undefined;
-  if (name === "html") return undefined;
-  if (name === "body") return end;
+  if (name === "html") {
+    head.html ??= { start, end };
+    return undefined;
+  }
+  if (name === "body") {
+    head.body = { start, end };
+    return end;
+  }
   if (!HEAD_ELEMENTS.has(name)) return start;
   if (head.end === undefined) head.elements.push({ tagName: name, attributes, start, end });
   return undefined;
@@ -248,7 +301,9 @@ function readHeadTag(head: HeadState, tag: Tag): number | undefined {
  */
 export function readDocumentStructure(html: string): DocumentStructure {
   const head: HeadState = { elements: [], hasHead: false, end: undefined, templates: 0 };
+  const tags = () => ({ htmlTag: head.html, headTag: head.head, bodyTag: head.body });
   const withBody = (contentEnd: number, bodyStart: number): DocumentStructure => ({
+    ...tags(),
     hasHead: head.hasHead,
     headEnd: head.end ?? contentEnd,
     bodyStart,
@@ -275,6 +330,7 @@ export function readDocumentStructure(html: string): DocumentStructure {
   }
 
   return {
+    ...tags(),
     hasHead: head.hasHead,
     headEnd: head.end,
     bodyStart: undefined,

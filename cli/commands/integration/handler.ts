@@ -11,7 +11,10 @@ import {
   createIntegrationClient,
   createIntegrationErrorContext,
   IntegrationApiError,
+  type IntegrationCatalogEntry,
+  type IntegrationClient,
   type IntegrationClientConnection,
+  type IntegrationClientTool,
   type IntegrationDetails,
   type IntegrationSelectedReadiness,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
@@ -30,6 +33,7 @@ import {
   connectCommand,
   INTEGRATION_SUBCOMMANDS,
   parseIntegrationArgs,
+  projectFlag,
   readIntegrationCallArguments,
   requireDisconnectConnectionId,
   requireIntegrationTarget,
@@ -54,43 +58,117 @@ export interface IntegrationCommandDependencies extends IntegrationConnectDepend
   exit?: (code: number) => void;
 }
 
-async function toolListingMarkers(
+function catalogToolName(target: string, id: string): string {
+  return id.startsWith(`${target}__`) ? id : `${target}__${id}`;
+}
+
+function toolListingMarker(requiresWrite: unknown): string | undefined {
+  if (requiresWrite === true) return " [write]";
+  if (requiresWrite === false) return "";
+  return undefined;
+}
+
+function catalogSummary(description: unknown): string {
+  return typeof description === "string" ? line(description) : "";
+}
+
+interface ToolListingMetadata {
+  markers: Map<string, string>;
+  summaries: Map<string, string>;
+}
+
+async function toolListingMetadata(
   client: Awaited<ReturnType<typeof createIntegrationClient>>,
   target: string,
-): Promise<Map<string, string>> {
+): Promise<ToolListingMetadata> {
   const markers = new Map<string, string>();
+  const summaries = new Map<string, string>();
   let catalog: IntegrationDetails;
   try {
     catalog = await client.getIntegration(target);
   } catch (error) {
     // Registered MCP servers are discoverable without a catalog entry.
-    if (error instanceof IntegrationApiError && error.httpStatus === 404) return markers;
+    if (error instanceof IntegrationApiError && error.httpStatus === 404) {
+      return { markers, summaries };
+    }
     throw error;
   }
   for (const tool of Array.isArray(catalog.tools) ? catalog.tools : []) {
     if (!tool || typeof tool !== "object" || Array.isArray(tool)) continue;
     if (typeof tool.id !== "string") continue;
-    const name = tool.id.startsWith(`${target}__`) ? tool.id : `${target}__${tool.id}`;
-    if (tool.requires_write === true) markers.set(name, " [write]");
-    else if (tool.requires_write === false) markers.set(name, "");
+    const name = catalogToolName(target, tool.id);
+    const marker = toolListingMarker(tool.requires_write);
+    if (marker !== undefined) markers.set(name, marker);
+    const summary = catalogSummary(tool.description);
+    if (summary) summaries.set(name, summary);
   }
-  return markers;
+  return { markers, summaries };
 }
 
-function outputConnections(connections: IntegrationClientConnection[], command?: string): void {
+function outputConnections(
+  connections: IntegrationClientConnection[],
+  command?: string,
+  { status, search, scope }: { status?: string; search?: string; scope?: string } = {},
+  commandForScope?: (scope: IntegrationClientConnection["scope"]) => string,
+): void {
+  const filters = [
+    ["search", search],
+    ["status", status],
+    ["scope", scope],
+  ].flatMap(([flag, value]) => value === undefined ? [] : [`--${flag} ${line(value)}`]);
+  if (connections.length === 0 && filters.length) {
+    console.log(`No connections match ${filters.join(" ")}.`);
+    return;
+  }
   if (connections.length === 0 && command) {
     console.log(`No connections found. Run ${command} to connect.`);
     return;
   }
   for (const connection of connections) {
+    const name = typeof connection.display_name === "string"
+      ? `  ${line(connection.display_name)}`
+      : "";
     console.log(
-      `${connection.id}  ${connection.scope}  ${connection.status}  ${connection.connection_generation_id}`,
+      `${connection.id}  ${connection.scope}  ${connection.status}  ${connection.connection_generation_id}${name}`,
     );
+  }
+  if (commandForScope) {
+    const expiredScopes = new Set(
+      connections.filter((connection) => connection.status === "expired").map((row) => row.scope),
+    );
+    for (const scope of expiredScopes) {
+      console.log(`Run ${commandForScope(scope)} to reconnect expired connections.`);
+    }
   }
 }
 
 function line(value: string): string {
   return value.replace(/[\p{Cc}\s]+/gu, " ").trim();
+}
+
+function requiredArgumentsHint(schema: unknown): string {
+  if (!schema || typeof schema !== "object" || !("required" in schema)) return "";
+  if (!Array.isArray(schema.required)) return "";
+  const names = schema.required.filter((key) => typeof key === "string").map(line).filter(Boolean);
+  return names.length ? ` (requires ${names.join(", ")})` : "";
+}
+
+function formatListingRow(name: string, description: string, suffix: string): string {
+  return (description ? `${name} - ${description}` : name) + suffix;
+}
+
+function catalogListingRows(target: string, tools: Record<string, unknown>[]): string[] {
+  return tools.flatMap((tool) => {
+    let name = typeof tool.name === "string" ? tool.name : "";
+    if (typeof tool.id === "string" && tool.id.trim()) name = catalogToolName(target, tool.id);
+    const displayName = line(name);
+    if (!displayName) return [];
+    const description = catalogSummary(tool.description);
+    const marker = toolListingMarker(tool.requires_write) ?? " [unknown]";
+    return [
+      formatListingRow(displayName, description, requiredArgumentsHint(tool.input_schema) + marker),
+    ];
+  });
 }
 
 function outputSetupSteps(guide: IntegrationDetails["setup_guide"] | undefined): void {
@@ -106,10 +184,12 @@ function outputSetupSteps(guide: IntegrationDetails["setup_guide"] | undefined):
   }
 }
 
-function outputIntegrationDetails(details: IntegrationDetails): void {
+function outputIntegrationDetails(details: IntegrationDetails, client: IntegrationClient): void {
   const name = line(details.name);
+  const category = typeof details.category === "string" ? line(details.category) : "";
+  const summaryName = name + (category ? ` (${category})` : "");
   const description = typeof details.description === "string" ? line(details.description) : "";
-  console.log(description ? `${name} - ${description}` : name);
+  console.log(description ? `${summaryName} - ${description}` : summaryName);
   outputSetupSteps(details.setup_guide);
   if (Array.isArray(details.env_vars)) {
     const names = details.env_vars.flatMap((variable) =>
@@ -120,8 +200,27 @@ function outputIntegrationDetails(details: IntegrationDetails): void {
     ).filter(Boolean);
     if (names.length) console.log(`Environment variables: ${names.join(", ")}`);
   }
+  for (
+    const [label, counts] of [
+      ["Project connections", details.project_connections],
+      ["Your connections", details.project_user_connections],
+    ] as const
+  ) {
+    if (!counts || typeof counts !== "object" || Array.isArray(counts)) continue;
+    if (
+      typeof counts.connected !== "number" || typeof counts.expired !== "number" ||
+      typeof counts.disconnected !== "number"
+    ) continue;
+    console.log(
+      `${label}: ${counts.connected} connected, ${counts.expired} expired, ${counts.disconnected} disconnected`,
+    );
+  }
   const count = Array.isArray(details.tools) ? details.tools.length : 0;
-  console.log(`Tools: ${count}. Run veryfront integration tools ${name} to list tools.`);
+  const project = projectFlag(client.project?.slug);
+  console.log(`Tools: ${count}. Run veryfront integration tools ${name}${project} to list tools.`);
+  if (details.credential_requirement?.mode === "oauth_connection") {
+    console.log(`Connect: ${connectCommand(client, name)}`);
+  }
 }
 
 interface StatusOutput {
@@ -195,7 +294,8 @@ export async function handleIntegrationCommand(
   const allowed = (present: boolean, commands: string[], flag: string) => {
     if (present && !commands.includes(options.subcommand)) {
       throw INVALID_ARGUMENT.create({
-        detail: `${flag} is not supported by this integration operation.`,
+        detail: `${flag} is not supported by this integration operation. ` +
+          `Supported subcommands: ${commands.join(", ")}.`,
       });
     }
   };
@@ -227,7 +327,9 @@ export async function handleIntegrationCommand(
   }
   allowed(options.argumentsJson !== undefined, ["call"], "--args");
   allowed(options.argumentsFile !== undefined, ["call"], "--args-file");
-  allowed(options.search !== undefined, ["list", "tools"], "--search");
+  allowed(options.search !== undefined, ["list", "connections", "tools"], "--search");
+  allowed(options.status !== undefined, ["connections"], "--status");
+  allowed(options.category !== undefined, ["list"], "--category");
   allowed(options.kind !== undefined, ["tools"], "--kind");
   allowed(options.noBrowser || options.redirectUri !== undefined || args.timeout !== undefined, [
     "connect",
@@ -299,23 +401,26 @@ export async function handleIntegrationCommand(
         outputConnections(
           rows,
           connectCommand(client, requireIntegrationTarget(options), options.scope),
+          { ...options, scope: args.scope === undefined ? undefined : options.scope },
+          (scope) => connectCommand(client, requireIntegrationTarget(options), scope),
         );
       }
       return;
     }
-    let filteredMarkers: Map<string, string> | undefined;
+    const toolListing = options.subcommand === "tools"
+      ? result as { tools: IntegrationClientTool[] }
+      : undefined;
+    const metadata = toolListing?.tools.length && (options.kind || !isJsonMode())
+      ? await toolListingMetadata(client, requireIntegrationTarget(options))
+      : undefined;
     let unclassifiedCount = 0;
-    if (options.subcommand === "tools" && options.kind) {
-      const listing = result as { tools: { name: string; description: string }[] };
-      const markers = listing.tools.length > 0
-        ? await toolListingMarkers(client, requireIntegrationTarget(options))
-        : new Map<string, string>();
-      filteredMarkers = markers;
+    if (toolListing && options.kind && metadata) {
+      const { markers } = metadata;
       const selectedMarker = options.kind === "write" ? " [write]" : "";
-      unclassifiedCount = listing.tools.filter((tool) => !markers.has(tool.name)).length;
+      unclassifiedCount = toolListing.tools.filter((tool) => !markers.has(tool.name)).length;
       result = {
-        ...listing,
-        tools: listing.tools.filter((tool) => markers.get(tool.name) === selectedMarker),
+        ...toolListing,
+        tools: toolListing.tools.filter((tool) => markers.get(tool.name) === selectedMarker),
       };
     }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
@@ -338,8 +443,7 @@ export async function handleIntegrationCommand(
       console.log(
         `${target} (${options.scope}): ${messages[status] ?? "connection not confirmed"}`,
       );
-      const slug = client.project?.slug;
-      const project = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
+      const project = projectFlag(client.project?.slug);
       const next = status === "setup_required" || status === "unsupported_auth"
         ? `get ${target}${project}`
         : `status ${target}${project} --scope ${options.scope}`;
@@ -351,25 +455,57 @@ export async function handleIntegrationCommand(
       outputStatus(result as StatusOutput);
     } else if (options.subcommand === "list" || options.subcommand === "tools") {
       const listing = result as {
-        integrations?: { name: string; description: string }[];
-        tools?: { name: string; description: string }[];
+        integrations?: IntegrationCatalogEntry[];
+        tools?: IntegrationClientTool[];
         next_step?: string;
         connected?: boolean;
-        catalog_tools?: unknown[];
+        catalog_tools?: Record<string, unknown>[];
       };
       const rows = options.subcommand === "list" ? listing.integrations! : listing.tools!;
-      if (rows.length === 0) {
-        console.log(options.subcommand === "list" ? "No integrations found." : "No tools found.");
+      const catalogRows = options.subcommand === "tools" && listing.connected === false
+        ? catalogListingRows(requireIntegrationTarget(options), listing.catalog_tools ?? [])
+        : [];
+      if (rows.length === 0 && catalogRows.length === 0) {
+        const noun = options.subcommand === "list" ? "integrations" : "tools";
+        const filters = [
+          ["search", options.search],
+          ["category", options.category],
+          ["kind", options.kind],
+        ].flatMap(([flag, value]) => value === undefined ? [] : [`--${flag} ${line(value)}`]);
+        console.log(
+          filters.length ? `No ${noun} match ${filters.join(" ")}.` : `No ${noun} found.`,
+        );
+        if (options.subcommand === "list" && options.category !== undefined) {
+          try {
+            const categories = new Set<string>();
+            for await (const integration of client.listIntegrations()) {
+              const category = typeof integration.category === "string"
+                ? line(integration.category)
+                : "";
+              if (category) categories.add(category);
+            }
+            if (categories.size) {
+              console.log(
+                `Available categories: ${
+                  [...categories].sort((a, b) => a.localeCompare(b)).join(", ")
+                }.`,
+              );
+            }
+          } catch {
+            // Advisory only: keep the successful empty listing result.
+            controller.signal.throwIfAborted();
+          }
+        }
       }
-      const markers = options.subcommand === "tools" && rows.length > 0
-        ? filteredMarkers ?? await toolListingMarkers(client, requireIntegrationTarget(options))
-        : new Map<string, string>();
       for (const row of rows) {
-        const name = line(row.name);
-        const description = line(row.description);
-        const marker = options.subcommand === "tools" ? markers.get(row.name) ?? " [unknown]" : "";
-        const text = description ? `${name} - ${description}` : name;
-        console.log(text + marker);
+        const category = options.subcommand === "list" && typeof row.category === "string"
+          ? line(row.category)
+          : "";
+        const name = line(row.name) + (category ? ` (${category})` : "");
+        const marker = metadata ? metadata.markers.get(row.name) ?? " [unknown]" : "";
+        const hint = options.subcommand === "tools" ? requiredArgumentsHint(row.inputSchema) : "";
+        const description = metadata?.summaries.get(row.name) ?? line(row.description);
+        console.log(formatListingRow(name, description, hint + marker));
       }
       if (unclassifiedCount > 0) {
         const noun = unclassifiedCount === 1 ? "tool" : "tools";
@@ -377,14 +513,10 @@ export async function handleIntegrationCommand(
           `Excluded ${unclassifiedCount} ${noun} with unknown read/write classification.`,
         );
       }
-      if (listing.connected === false && listing.catalog_tools?.length) {
-        console.log(
-          "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
-        );
-      }
+      for (const row of catalogRows) console.log(row);
       if (listing.next_step) console.log(listing.next_step);
     } else if (options.subcommand === "get") {
-      outputIntegrationDetails(result as IntegrationDetails);
+      outputIntegrationDetails(result as IntegrationDetails, client);
     } else if (options.subcommand === "call") console.log(formatIntegrationCallOutput(result));
     else console.log(JSON.stringify(result, null, 2));
   } catch (error) {

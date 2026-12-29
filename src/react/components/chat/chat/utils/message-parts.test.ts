@@ -154,6 +154,24 @@ describe("message-parts", () => {
       ]);
     });
 
+    it("keeps footer numbering in sync with native sources before supplemental documents", () => {
+      const parts: ChatMessagePart[] = [
+        {
+          type: "tool-result",
+          toolName: "search",
+          toolCallId: "lookup",
+          result: { documents: [{ title: "Other" }] },
+        },
+        { type: "source-url", sourceId: "web", url: "https://example.org", title: "Web" },
+        { type: "source-document", sourceId: "book", title: "Book", page: 52 },
+      ];
+      assertEquals(extractSourcesFromParts(parts).map((source) => source.title), [
+        "Web",
+        "Book",
+        "Other",
+      ]);
+    });
+
     it("maps tool-result documents through the fallbacks, guards, and content slice", () => {
       const parts = [
         {

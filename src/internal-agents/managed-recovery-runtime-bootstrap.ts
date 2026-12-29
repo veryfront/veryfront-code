@@ -1,12 +1,25 @@
+import { captureNativePhysicalBoot } from "./native-installation-boot.ts";
+import {
+  createNativeRecoveryExecutionView,
+  getVerifiedNativeRecoveryExecutionView,
+} from "./native-recovery-execution-view.ts";
+import {
+  getVerifiedControlPlaneNativeRecoveryAdmission,
+  type VerifiedControlPlaneRequestClaims,
+} from "./control-plane-auth.ts";
 import { somePrivateArray } from "#veryfront/security/private-array.ts";
 import { isAbsolute, join } from "node:path";
-import { lstatSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
+import { getCapturedDenoRuntime } from "#veryfront/platform/compat/runtime.ts";
 import { getHostBootEnv } from "#veryfront/platform/compat/process/env.ts";
 import { getRecoverySourceBindingSchema } from "./recovery-admission-schema.ts";
-import { createManagedRecoveryHostFactory } from "./managed-recovery-host.ts";
+import {
+  createManagedRecoveryHostFactory,
+  createNativeRecoveryHostFactory,
+} from "./managed-recovery-host.ts";
 import { createManagedRecoveryHttpTransport } from "./managed-recovery-http.ts";
 import { DurableRunHome } from "./durable-run-home.ts";
-import { parseRecoverySnapshot } from "./recovery-snapshot.ts";
+import { parseExecutionRecoverySnapshot, parseRecoverySnapshot } from "./recovery-snapshot.ts";
 import type { ManagedRecoveryOwnerFactory } from "./session-manager.ts";
 
 export function readManagedRecoveryBootConfig(
@@ -45,10 +58,66 @@ export function readManagedRecoveryBootConfig(
 
 let initialized = false;
 let bootFactory: ManagedRecoveryOwnerFactory | undefined;
+let nativeBoot: ReturnType<typeof captureNativePhysicalBoot> | undefined;
+let nativeOwnershipReader:
+  | ((claims: VerifiedControlPlaneRequestClaims) => Promise<unknown>)
+  | undefined;
+
+/** Prepare before source discovery, using only the early-captured host and original paired credentials. */
+export async function prepareBootNativeRecoveryAdmission(
+  claims: VerifiedControlPlaneRequestClaims,
+) {
+  if (!getVerifiedControlPlaneNativeRecoveryAdmission(claims)) return undefined;
+  const existing = getVerifiedNativeRecoveryExecutionView(claims);
+  if (existing) {
+    await existing.assertCurrentOwnership();
+    return existing;
+  }
+  if (!initialized || !nativeBoot || !nativeOwnershipReader) {
+    throw new Error("Native recovery lacks protected boot custody");
+  }
+  const readOwnership = nativeOwnershipReader;
+  return await createNativeRecoveryExecutionView({
+    claims,
+    boot: nativeBoot,
+    validateCurrentOwnership: () => readOwnership(claims),
+  });
+}
 
 /** Called exactly once while the global runtime manager is built, before project evaluation. */
 export function getBootManagedRecoveryFactory(): ManagedRecoveryOwnerFactory | undefined {
   if (initialized) return bootFactory;
+  // Isolated project workers also import the SDK. Never probe a host mount
+  // outside their read grant. Native admission still requires captured custody.
+  const path = "/var/run/veryfront/native-installation/receipt.json";
+  const deno = getCapturedDenoRuntime();
+  const canProbe = !deno || deno.permissions?.querySync({ name: "read", path }).state === "granted";
+  if (canProbe && existsSync(path)) {
+    nativeBoot = captureNativePhysicalBoot();
+    const apiOrigin = getHostBootEnv("VERYFRONT_API_BASE_URL") ??
+      getHostBootEnv("VERYFRONT_API_URL") ?? "https://api.veryfront.com";
+    const transport = createManagedRecoveryHttpTransport(apiOrigin);
+    nativeOwnershipReader = transport.readOwnership;
+    bootFactory = createNativeRecoveryHostFactory({
+      boot: nativeBoot,
+      validateCurrentOwnership: transport.readOwnership,
+      readNativeSource: transport.readNativeSource,
+      createEventAppender: transport.createEventAppender,
+      createToolAdmissionBinder: transport.createToolAdmissionBinder,
+      readRecoverySuffixPage: transport.readRecoverySuffixPage,
+      loadAcknowledgedSnapshot: async (identity) => {
+        const home = await DurableRunHome.open({
+          directory: join("/data", `${identity.canonicalRunId}.snapshot`),
+          identity,
+        });
+        const records = await home.read();
+        const stored = records[records.length - 1];
+        return stored ? parseExecutionRecoverySnapshot(stored.value) : undefined;
+      },
+    });
+    initialized = true;
+    return bootFactory;
+  }
   const config = readManagedRecoveryBootConfig(getHostBootEnv);
   if (config) {
     const transport = createManagedRecoveryHttpTransport(config.apiOrigin);

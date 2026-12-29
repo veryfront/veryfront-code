@@ -53,6 +53,7 @@ describe("installed HTTP application surfaces", () => {
   beforeAll(async () => {
     projectDir = await makeTempDir({ prefix: "installed-http-surfaces-" });
     await mkdir(`${projectDir}/pages/api`, { recursive: true });
+    await mkdir(`${projectDir}/pages/.secret`, { recursive: true });
     // Installed release roots include the build output directory.
     await mkdir(`${projectDir}/dist/_veryfront`, { recursive: true });
     await writeTextFile(
@@ -62,6 +63,10 @@ describe("installed HTTP application surfaces", () => {
     await writeTextFile(
       `${projectDir}/pages/index.tsx`,
       "export default function Home() { return <h1>Installed application home</h1>; }",
+    );
+    await writeTextFile(
+      `${projectDir}/pages/.secret/page.tsx`,
+      "export default function HiddenPage() { return <h1>Hidden installed page content</h1>; }",
     );
     await writeTextFile(
       `${projectDir}/pages/api/echo.ts`,
@@ -146,11 +151,122 @@ describe("installed HTTP application surfaces", () => {
     assertStringIncludes(await response.text(), "Installed application home");
   });
 
+  it("serves fresh nonce-bearing release HTML even for a matching page ETag", async () => {
+    // The installed runtime uses bootstrapProd and a fixed release source. Its
+    // response nonce disables the nonce-free SSR 304 branch, even in release mode.
+    const request = (etag?: string) =>
+      runtime.handle(
+        new Request(`${origin}/`, {
+          headers: {
+            accept: "text/html",
+            origin: allowedOrigin,
+            ...(etag ? { "if-none-match": etag } : {}),
+          },
+        }),
+      );
+    async function assertPage(response: Response): Promise<string> {
+      assertEquals(response.status, 200);
+      assertStringIncludes(response.headers.get("content-type") ?? "", "text/html");
+      assert(response.headers.get("etag"), "Expected the installed release page to carry an ETag");
+      assertEquals(response.headers.get("access-control-allow-origin"), allowedOrigin);
+      assertEquals(response.headers.get("x-installed-middleware"), "applied");
+      const csp = [
+        response.headers.get("content-security-policy"),
+        response.headers.get("content-security-policy-report-only"),
+      ].join(" ");
+      const nonce = /'nonce-([^']+)'/.exec(csp)?.[1];
+      assert(nonce, "Expected a response nonce in the page CSP");
+      const html = await response.text();
+      assertStringIncludes(html, "Installed application home");
+      assertStringIncludes(html, `nonce="${nonce}"`);
+      return nonce;
+    }
+
+    const first = await request();
+    const firstNonce = await assertPage(first);
+    const etag = first.headers.get("etag")!;
+
+    const matching = await request(etag);
+    assertEquals(matching.headers.get("etag"), etag, "Expected a stable page ETag across nonces");
+    assert((await assertPage(matching)) !== firstNonce, "Expected a fresh nonce on revalidation");
+
+    const different = await request('"different-page-etag"');
+    await assertPage(different);
+  });
+
+  it("hides /.secret/page like an unknown page without serving its content", async () => {
+    const path = "/.secret/page";
+    const hidden = await runtime.handle(
+      new Request(`${origin}${path}`, { headers: { accept: "text/html" } }),
+    );
+    const hiddenBody = await hidden.text();
+    const unknown = await runtime.handle(
+      new Request(`${origin}/unknown-page`, { headers: { accept: "text/html" } }),
+    );
+    await unknown.text();
+    assertEquals(hidden.status, unknown.status, `${path} must answer like an unknown page`);
+    assert(
+      !hiddenBody.includes("Hidden installed page content"),
+      `${path} must not serve the hidden page's rendered content`,
+    );
+  });
+
+  it("answers page HEAD with GET's status and content type and no body", async () => {
+    const get = await runtime.handle(
+      new Request(`${origin}/`, { headers: { accept: "text/html" } }),
+    );
+    assertEquals(get.status, 200);
+    assertStringIncludes(get.headers.get("content-type") ?? "", "text/html");
+    assertStringIncludes(await get.text(), "Installed application home");
+
+    const head = await runtime.handle(
+      new Request(`${origin}/`, { method: "HEAD", headers: { accept: "text/html" } }),
+    );
+    assertEquals(head.status, get.status);
+    assertEquals(head.headers.get("content-type"), get.headers.get("content-type"));
+    assertEquals(await head.text(), "");
+  });
+
   it("serves the fixture API GET with its query and middleware header", async () => {
     const response = await runtime.handle(new Request(`${origin}/api/echo?q=installed`));
     assertEquals(response.status, 200);
     assertEquals(response.headers.get("x-installed-middleware"), "applied");
     assertEquals(await response.json(), { method: "GET", query: "installed" });
+  });
+
+  it("redirects doubled-slash page GET and HEAD paths but lets POST fall through", async () => {
+    const url = `${origin}//?x=1`;
+    for (const method of ["GET", "HEAD"]) {
+      const response = await runtime.handle(
+        new Request(url, { method, headers: { accept: "text/html" }, redirect: "manual" }),
+      );
+      assertEquals(response.status, 308, method);
+      assertEquals(response.headers.get("location"), "/?x=1", method);
+      assertEquals(
+        response.headers.get("cache-control"),
+        "no-cache, no-store, must-revalidate",
+        method,
+      );
+      assertEquals(response.headers.get("x-installed-middleware"), "applied", method);
+      await response.arrayBuffer();
+    }
+
+    const page = await runtime.handle(
+      new Request(`${origin}/`, { headers: { accept: "text/html" } }),
+    );
+    const cookie = page.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
+    await page.text();
+    const headers = csrfMutationHeadersFor(url, {
+      cookie,
+      baseURI: `${origin}/`,
+      origin,
+    }, { headers: { cookie, origin, accept: "text/html" } });
+    assert(headers.has("x-csrf-token"), "Page must issue a CSRF token for the mutation");
+    const response = await runtime.handle(new Request(url, { method: "POST", headers }));
+    assertEquals(response.status, 404);
+    assertEquals(response.headers.get("location"), null);
+    assertEquals(response.headers.get("x-installed-middleware"), "applied");
+    await response.arrayBuffer();
   });
 
   it("echoes a POST body using the CSRF cookies issued by the page", async () => {

@@ -12,6 +12,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { Buffer } from "node:buffer";
 import type { BuildContext } from "veryfront/extensions/bundler";
@@ -998,6 +999,106 @@ describe("EsbuildBundler.bundle", () => {
       releaseLoad.resolve();
       await bundling?.catch(() => undefined);
       await bundler.stop();
+    }
+  });
+});
+
+describe("EsbuildBundler plugin context", () => {
+  const owner = new AsyncLocalStorage<string>();
+  const callbacks = ["setup", "resolve", "load", "dispose"];
+
+  /** Options whose plugin records the context each of its callbacks runs in. */
+  function recording(seen: string[]): Parameters<EsbuildBundler["bundle"]>[0] {
+    const record = (callback: string) => seen.push(`${callback}: ${owner.getStore()}`);
+    return {
+      entryPoints: ["context:entry"],
+      bundle: true,
+      write: false,
+      plugins: [{
+        name: "record-context",
+        setup(build) {
+          record("setup");
+          build.onResolve({ filter: /^context:/ }, (args) => {
+            record("resolve");
+            return { path: args.path, namespace: "context" };
+          });
+          build.onLoad({ filter: /.*/, namespace: "context" }, () => {
+            record("load");
+            return { contents: "export {};", loader: "js" };
+          });
+          build.onDispose(() => void record("dispose"));
+        },
+      }],
+    };
+  }
+
+  it("runs a plugin in the context of its own build", async () => {
+    const bundler = new EsbuildBundler();
+    await bundler.stop();
+    try {
+      for (const signal of [undefined, new AbortController().signal]) {
+        const owners = ["first", "second", "third"];
+        const seen = await Promise.all(owners.map((name) =>
+          owner.run(name, async () => {
+            const calls: string[] = [];
+            await bundler.bundle({ ...recording(calls), signal });
+            return calls;
+          })
+        ));
+        await bundler.stop();
+        assertEquals(
+          seen,
+          owners.map((name) => callbacks.map((callback) => `${callback}: ${name}`)),
+        );
+      }
+    } finally {
+      await bundler.stop();
+    }
+  });
+
+  it("runs a plugin in the context that created its build context", async () => {
+    const bundler = new EsbuildBundler();
+    await bundler.stop();
+    try {
+      await owner.run("first", () => bundler.transform({ code: "1", loader: "js" }));
+      const seen: string[] = [];
+      const context = await owner.run("second", () => bundler.context(recording(seen)));
+      await owner.run("first", () => context.rebuild());
+      await owner.run("first", () => context.dispose());
+      await bundler.stop();
+      assertEquals(seen, callbacks.map((callback) => `${callback}: second`));
+    } finally {
+      await bundler.stop();
+    }
+  });
+
+  it("keeps that context when another service takes over the build context", async () => {
+    const observation = observeEsbuildServices();
+    const bundler = new EsbuildBundler();
+    try {
+      const seen: string[] = [];
+      const context = await owner.run("second", () => bundler.context(recording(seen)));
+      await owner.run("first", () => context.rebuild());
+      const service = observation.services[0]!;
+      service.child.ref();
+      service.child.kill("SIGKILL");
+      await service.close;
+      await owner.run("first", () => context.rebuild());
+      await owner.run("first", () => context.dispose());
+      await bundler.stop();
+      assertEquals(observation.services.length, 2);
+      assertEquals(
+        seen,
+        [...callbacks, ...callbacks].map((callback) => `${callback}: second`),
+      );
+    } finally {
+      await bundler.stop().catch(() => undefined);
+      __resetServiceRecoveryForTests();
+      try {
+        await bundler.stop();
+      } finally {
+        observation.restore();
+      }
     }
   });
 });

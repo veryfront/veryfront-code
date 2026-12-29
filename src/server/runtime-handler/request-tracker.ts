@@ -6,6 +6,7 @@
  */
 
 import { serverLogger } from "#veryfront/utils";
+import { requestContextStore } from "#veryfront/utils/logger/request-context.ts";
 import { unrefTimer } from "#veryfront/compat/process.ts";
 import { isLightweightPath, isWebSocketPath } from "./request-utils.ts";
 import type { RequestProfileRecord } from "#veryfront/observability";
@@ -126,31 +127,34 @@ class RequestTracker {
   private startStatusLogging(): void {
     if (this.statusInterval) return;
 
-    this.statusInterval = setInterval(() => {
-      if (this.inFlight.size === 0) return;
-
-      const now = performance.now();
-      const requests = Array.from(this.inFlight.values())
-        .map((r) => ({
-          requestId: r.requestId,
-          projectSlug: r.projectSlug,
-          path: r.path,
-          method: r.method,
-          elapsedMs: Math.round(now - r.startTime),
-        }))
-        .sort((a, b) => b.elapsedMs - a.elapsedMs);
-
-      logger.info("In-flight requests status", {
-        inFlightCount: this.inFlight.size,
-        totalRequests: this.totalRequests,
-        totalCompleted: this.totalCompleted,
-        totalTimedOut: this.totalTimedOut,
-        requests: requests.slice(0, 10),
-      });
-    }, STATUS_LOG_INTERVAL_MS);
+    // The line is about the whole server, not about the request that starts the timer.
+    this.statusInterval = requestContextStore.exit(() =>
+      setInterval(() => this.logStatus(), STATUS_LOG_INTERVAL_MS)
+    );
 
     // Global singleton status logging should not keep short-lived CLI processes alive.
     if (this.statusInterval) unrefTimer(this.statusInterval);
+  }
+
+  /** The line is about every request, so it names no project, path or method. */
+  private logStatus(): void {
+    if (this.inFlight.size === 0) return;
+
+    const now = performance.now();
+    const requests = Array.from(this.inFlight.values())
+      .map((r) => ({
+        requestId: r.requestId,
+        elapsedMs: Math.round(now - r.startTime),
+      }))
+      .sort((a, b) => b.elapsedMs - a.elapsedMs);
+
+    logger.info("In-flight requests status", {
+      inFlightCount: this.inFlight.size,
+      totalRequests: this.totalRequests,
+      totalCompleted: this.totalCompleted,
+      totalTimedOut: this.totalTimedOut,
+      requests: requests.slice(0, 10),
+    });
   }
 
   private stopStatusLogging(): void {

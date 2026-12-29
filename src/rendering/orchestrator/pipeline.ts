@@ -30,6 +30,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
+import { warnAboutUnsupportedAuthoring } from "./unsupported-authoring.ts";
 import { preparedSourceGeneration, unsupportedImportRefusal } from "../isolated-worker-render.ts";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
@@ -100,6 +101,7 @@ import {
 import { clearSSRModuleCacheForProject } from "#veryfront/modules/react-loader/index.ts";
 import { setupSSRGlobals } from "../ssr-globals.ts";
 import { LAYOUT_EXTENSIONS } from "../layouts/types.ts";
+import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
 import {
   type ProgressTimeoutControl,
   TimeoutError,
@@ -557,6 +559,35 @@ export class RenderPipeline {
         isLocalProject: this.config.isLocalProject,
         environment: options?.environment,
       }),
+    });
+  }
+
+  /** Warn, without waiting, about page and layout code that has no effect. */
+  private checkAuthoring(
+    pageInfo: EntityInfo,
+    nestedLayouts: LayoutItem[],
+    clientBoundaries: boolean,
+    pageIslandPlan: ClientPageIslandPlan | null,
+    options: RenderOptions | undefined,
+  ): void {
+    const serverPaths = new Set(pageIslandPlan?.serverLayouts.map((layout) => layout.path));
+    const layouts = nestedLayouts.map((layout) => {
+      const path = layout.componentPath ?? layout.path ?? "";
+      return { path, staysOnServer: clientBoundaries || serverPaths.has(path) };
+    });
+    void warnAboutUnsupportedAuthoring({
+      projectId: options?.projectId ?? this.config.projectId ?? this.config.projectDir,
+      releaseId: options?.releaseId,
+      projectDir: this.config.projectDir,
+      fs: this.config.adapter.fs,
+      isLocalProject: this.config.isLocalProject,
+      serverComponents: isRSCEnabled(this.config.config),
+      appDir: this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
+      files: [{
+        path: pageInfo.entity.path,
+        source: pageInfo.entity.content,
+        isPage: true,
+      }, ...layouts],
     });
   }
 
@@ -1413,6 +1444,13 @@ export class RenderPipeline {
           this.planClientPageIsland(pageInfo, layoutResult.nestedLayouts, mergedOptions),
           options?.abortSignal,
         );
+        this.checkAuthoring(
+          pageInfo,
+          layoutResult.nestedLayouts,
+          clientBoundaries,
+          clientPage,
+          options,
+        );
         const { ssrResult, pageBundle } = await profilePhase(
           "render.ssr_isolated",
           () =>
@@ -1511,6 +1549,13 @@ export class RenderPipeline {
           mergedOptions,
         ),
         options?.abortSignal,
+      );
+      this.checkAuthoring(
+        pageInfo,
+        layoutResult.nestedLayouts,
+        clientBoundaries,
+        pageIslandPlan,
+        options,
       );
       const clientPageIsland = buildClientPageIslandOptions(pageIslandPlan);
       const serializedLayoutProps = serializeLayoutProps(
@@ -1958,8 +2003,11 @@ export class RenderPipeline {
       () => this.resolvePageDataCss(slug, options, projectUpdatedAt, dataResolution),
     );
 
+    // Whether a layout renders its own <html> is known only once the page is
+    // rendered, so with layout documents on every route is entered by a
+    // document load, which applies the layout's head as a direct visit does.
     const requiresFullDocumentNavigation = pageIslandPlan?.serverLayouts.length ||
-        clientBoundaries
+        clientBoundaries || isLayoutDocumentsEnabled()
       ? true
       : undefined;
 

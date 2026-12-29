@@ -1,0 +1,238 @@
+/**
+ * Warns a developer about page and layout code that has no effect.
+ *
+ * Each file is checked once per release and process. Preview interactivity checks
+ * run again when source changes. Checks never change or fail a render.
+ *
+ * @module rendering/orchestrator/unsupported-authoring
+ */
+
+import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
+import { resolve } from "#veryfront/extensions/contracts.ts";
+import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
+import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
+import { extractExportNames } from "#veryfront/rendering/rsc/export-extractor.ts";
+import { hasUseClientDirective, isAppRouterPath } from "#veryfront/rendering/rsc/page-island.ts";
+import { rendererLogger as logger } from "#veryfront/utils";
+import { fnv1aHash } from "#veryfront/utils/hash-utils.ts";
+import { relative } from "#veryfront/compat/path/index.ts";
+
+/** Bounds the memory: beyond this many checks, the oldest is forgotten. */
+const MAX_CHECKED_FILES = 20_000;
+/** Parsing blocks other work for several milliseconds at this size. */
+const MAX_SOURCE_LENGTH = 20_000;
+const checked = new Set<string>();
+const METADATA_EXPORTS = ["metadata", "generateMetadata"];
+
+type Warn = (message: string, context: Record<string, unknown>) => void;
+
+export interface AuthoredFile {
+  path: string;
+  /** Read from the project when it is absent. */
+  source?: string;
+  /** The browser starts the page without this layout around it. */
+  staysOnServer?: boolean;
+  /** The route page, rather than one of its layouts. */
+  isPage?: boolean;
+}
+
+export interface UnsupportedAuthoringInput {
+  projectId: string;
+  /** A new release is checked again. Previews have none. */
+  releaseId?: string;
+  projectDir: string;
+  fs: FileSystemAdapter | undefined;
+  files: readonly AuthoredFile[];
+  isLocalProject?: boolean;
+  serverComponents?: boolean;
+  appDir?: string;
+}
+
+function elementName(node: ASTNode | undefined): string {
+  if (node?.type === "JSXMemberExpression") return elementName(node.property as ASTNode);
+  return typeof node?.name === "string" ? node.name : "";
+}
+
+/** Whether the code uses the layout's `children` or `props.children`. */
+function usesChildren(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(usesChildren);
+  if (typeof value !== "object" || value === null) return false;
+  const node = value as Partial<ASTNode>;
+  if (typeof node.type !== "string") return false;
+  if (node.type === "Identifier") return node.name === "children";
+  if (node.type === "MemberExpression" && node.computed !== true) {
+    const object = node.object as ASTNode;
+    return elementName(object) === "props"
+      ? elementName(node.property as ASTNode) === "children"
+      : usesChildren(object);
+  }
+  return Object.values(node).some(usesChildren);
+}
+
+/** A provider around `children`: consumers elsewhere in the layout may work. */
+async function findProvider(source: string, filePath: string): Promise<string | undefined> {
+  const parser = resolve<CodeParser>("CodeParser");
+  let provider: string | undefined;
+  parser.traverse(await parser.parse({ code: source, filePath }), {
+    JSXElement({ node }) {
+      const name = elementName((node.openingElement as ASTNode).name as ASTNode);
+      if (name.endsWith("Provider") && usesChildren(node.children)) provider ??= name;
+    },
+  });
+  return provider;
+}
+
+const INTERACTIVE_HOOKS = new Set([
+  "useState",
+  "useReducer",
+  "useEffect",
+  "useLayoutEffect",
+  "useInsertionEffect",
+  "useImperativeHandle",
+  "useSyncExternalStore",
+  "useTransition",
+  "useDeferredValue",
+  "useOptimistic",
+  "useActionState",
+]);
+
+function isEventHandler(attribute: ASTNode): boolean {
+  if (
+    attribute.type !== "JSXAttribute" ||
+    !/^on[A-Z]/.test(elementName(attribute.name as ASTNode))
+  ) return false;
+  const value = attribute.value as ASTNode | undefined;
+  if (value?.type !== "JSXExpressionContainer") return false;
+  const expression = value.expression as ASTNode;
+  return expression.type !== "NullLiteral" && expression.type !== "BooleanLiteral" &&
+    expression.type !== "JSXEmptyExpression" &&
+    !(expression.type === "Identifier" && expression.name === "undefined");
+}
+
+/** Inspect syntax, so comments, strings and props on components do not warn. */
+async function hasInteractivity(source: string, filePath: string): Promise<boolean> {
+  const parser = resolve<CodeParser>("CodeParser");
+  const ast = await parser.parse({ code: source, filePath });
+  const hooks = new Set<string>();
+  const namespaces = new Set<string>();
+  parser.traverse(ast, {
+    ImportDeclaration({ node }) {
+      if ((node.source as ASTNode).value !== "react" || node.importKind === "type") return;
+      for (const specifier of node.specifiers as ASTNode[]) {
+        if (specifier.importKind === "type") continue;
+        const local = elementName(specifier.local as ASTNode);
+        if (specifier.type === "ImportSpecifier") {
+          if (INTERACTIVE_HOOKS.has(elementName(specifier.imported as ASTNode))) hooks.add(local);
+        } else namespaces.add(local);
+      }
+    },
+  });
+  let interactive = false;
+  parser.traverse(ast, {
+    CallExpression({ node }) {
+      const callee = node.callee as ASTNode;
+      if (callee.type === "Identifier" && hooks.has(elementName(callee))) interactive = true;
+      if (
+        callee.type === "MemberExpression" && callee.computed !== true &&
+        namespaces.has(elementName(callee.object as ASTNode)) &&
+        INTERACTIVE_HOOKS.has(elementName(callee.property as ASTNode))
+      ) interactive = true;
+    },
+    JSXOpeningElement({ node }) {
+      const tag = node.name as ASTNode;
+      if (tag.type !== "JSXIdentifier" || !/^[a-z]/.test(elementName(tag))) return;
+      if ((node.attributes as ASTNode[]).some(isEventHandler)) interactive = true;
+    },
+  });
+  return interactive;
+}
+
+async function checkFile(
+  file: AuthoredFile,
+  checks: { metadata: boolean; provider: boolean; interactivity: boolean },
+  input: UnsupportedAuthoringInput,
+  warn: Warn,
+): Promise<void> {
+  const source = file.source ?? await input.fs?.readFile(file.path);
+  if (!source || source.length > MAX_SOURCE_LENGTH) return;
+
+  const mayExportMetadata = checks.metadata && /\b(?:metadata|generateMetadata)\b/.test(source);
+  const mayProvide = checks.provider && source.includes("Provider") &&
+    !hasUseClientDirective(source, file.path);
+  const mayInteract = checks.interactivity && !hasUseClientDirective(source, file.path) &&
+    isFirst(
+      "interactivity",
+      input.projectId,
+      input.releaseId ?? "",
+      file.path,
+      input.releaseId ? "" : fnv1aHash(source),
+    );
+  if (!mayExportMetadata && !mayProvide && !mayInteract) return;
+
+  await ensureDefaultParserContracts();
+  const name = relative(input.projectDir, file.path);
+  if (mayExportMetadata) {
+    const exported = await extractExportNames(source, file.path);
+    const unused = METADATA_EXPORTS.find((candidate) => exported.includes(candidate));
+    if (unused) {
+      warn(
+        `The "${unused}" export in ${name} does not set head tags. Set the title and other head tags with Head from "veryfront/head".`,
+        { file: name },
+      );
+    }
+  }
+  if (mayInteract && await hasInteractivity(source, file.path)) {
+    warn(
+      `Interactivity in ${name} does not run in the browser. Add "use client" at the start of this page. To use smaller client components instead, enable experimental.rsc.`,
+      { file: name },
+    );
+  }
+
+  const provider = mayProvide ? await findProvider(source, file.path) : undefined;
+  if (provider) {
+    warn(
+      `${provider} in ${name} may not reach client components in the browser, because this layout runs on the server only. If they use its context, move it to a component that starts with "use client" and wraps the components that need it.`,
+      { file: name },
+    );
+  }
+}
+
+/** Whether this is the first time, and remember it. */
+function isFirst(...key: string[]): boolean {
+  const entry = JSON.stringify(key);
+  if (checked.has(entry)) return false;
+  if (checked.size >= MAX_CHECKED_FILES) checked.delete(checked.values().next().value!);
+  checked.add(entry);
+  return true;
+}
+
+/** Check each script file once per release. Never throws or rejects. */
+export async function warnAboutUnsupportedAuthoring(
+  input: UnsupportedAuthoringInput,
+  warn: Warn = (message, context) => logger.warn(message, context),
+): Promise<void> {
+  const scope = [input.projectId, input.releaseId ?? ""];
+  for (const file of input.files) {
+    if (!/\.[jt]sx?$/.test(file.path)) continue;
+    const checks = {
+      interactivity: file.isPage === true && !input.isLocalProject && !input.serverComponents &&
+        isAppRouterPath(file.path, input.projectDir, input.appDir ?? "app"),
+      metadata: isFirst("metadata", ...scope, file.path),
+      provider: file.staysOnServer === true && isFirst("provider", ...scope, file.path),
+    };
+    if (!checks.metadata && !checks.provider && !checks.interactivity) continue;
+    try {
+      await checkFile(file, checks, input, warn);
+    } catch (error) {
+      // The message can hold a full path, so only the kind of error is logged.
+      logger.debug("Page authoring check failed", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
+    }
+  }
+}
+
+/** Test seam: forget every checked file. */
+export function __resetUnsupportedAuthoringForTests(): void {
+  checked.clear();
+}

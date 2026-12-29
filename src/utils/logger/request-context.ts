@@ -43,6 +43,17 @@ export function runWithRequestContextAsync<T>(
   return requestContextStore.run(context, fn);
 }
 
+/** Run work of the whole server, whose log lines belong to no request. */
+export function runOutsideRequests<T>(fn: () => T): T {
+  return requestContextStore.exit(fn);
+}
+
+/** Runs work whose log lines belong to the request that is active now. */
+export function captureRequestContext(): <T>(fn: () => T) => T {
+  const context = getRequestContext();
+  return (fn) => context ? runWithRequestContext(context, fn) : runOutsideRequests(fn);
+}
+
 // Register the context getter with the logger module.
 // This allows context-aware loggers to access request context
 // without creating a circular dependency.

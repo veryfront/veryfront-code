@@ -13823,7 +13823,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Chargebee",
     "icon": "chargebee.svg",
     "description":
-      "Read Chargebee subscriptions, customers, and invoices and create customers for subscription billing",
+      "Read Chargebee customers, subscriptions, invoices, catalog, credit notes, comments, events and payment sources, and create customers",
     "auth": {
       "type": "basic",
       "requiredApis": [{ "name": "Chargebee API Keys", "enableUrl": "https://www.chargebee.com" }],
@@ -14199,6 +14199,407 @@ export const connectors: IntegrationConfig[] = [
           "phone": { "type": "string", "description": "Phone number (max 50 chars)" },
         },
         "contentType": "application/x-www-form-urlencoded",
+      },
+    }, {
+      "id": "chargebee__get_customer",
+      "name": "Get Customer",
+      "description": "Get a Chargebee customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/customers/{customerId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee customer ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_item",
+      "name": "Get Item",
+      "description": "Get a Chargebee item",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/items/{itemId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee item ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_item_family",
+      "name": "Get Item Family",
+      "description": "Get a Chargebee item family",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/item_families/{itemFamilyId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "itemFamilyId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee item family ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_item_price",
+      "name": "Get Item Price",
+      "description": "Get a Chargebee item price",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/item_prices/{itemPriceId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "itemPriceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee item price ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_coupon",
+      "name": "Get Coupon",
+      "description": "Get a Chargebee coupon",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/coupons/{couponId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "couponId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee coupon ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_credit_note",
+      "name": "Get Credit Note",
+      "description": "Get a Chargebee credit note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/credit_notes/{creditNoteId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "creditNoteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee credit note ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_event",
+      "name": "Get Event",
+      "description": "Get a Chargebee event",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/events/{eventId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee event ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_items",
+      "name": "List Items",
+      "description": "List Chargebee items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/items",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_item_families",
+      "name": "List Item Families",
+      "description": "List Chargebee item families",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/item_families",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_coupons",
+      "name": "List Coupons",
+      "description": "List Chargebee coupons",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/coupons",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_credit_notes",
+      "name": "List Credit Notes",
+      "description": "List Chargebee credit notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/credit_notes",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_comments",
+      "name": "List Comments",
+      "description": "List Chargebee comments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/comments",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "entity_type": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Entity type, such as customer, subscription, invoice, item or item_price",
+          },
+          "entity_id": {
+            "type": "string",
+            "in": "query",
+            "description": "ID of the entity whose comments to retrieve",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_events",
+      "name": "List Events",
+      "description": "List Chargebee events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/events",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_payment_sources",
+      "name": "List Payment Sources",
+      "description": "List Chargebee payment sources",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/payment_sources",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "customer_id[is]": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return payment sources for this customer ID",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
       },
     }],
     "prompts": [{
@@ -15575,8 +15976,9 @@ export const connectors: IntegrationConfig[] = [
     "tools": [{
       "id": "close__list_leads",
       "name": "List Leads",
-      "description": "List leads",
+      "description": "List Leads",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.close.com/api/v1/lead/",
@@ -15621,8 +16023,9 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "close__get_lead",
       "name": "Get Lead",
-      "description": "Get lead",
+      "description": "Get Lead",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.close.com/api/v1/lead/{leadId}/",
@@ -15638,8 +16041,9 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "close__create_lead",
       "name": "Create Lead",
-      "description": "Create lead",
+      "description": "Create Lead",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.close.com/api/v1/lead/",
@@ -15655,14 +16059,49 @@ export const connectors: IntegrationConfig[] = [
             "type": "array",
             "description":
               'Contacts, e.g. [{ "name": "Jane Doe", "emails": [{ "email": "jane@acme.com", "type": "office" }] }]',
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "title": { "type": "string" },
+                  "emails": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": { "email": { "type": "string" }, "type": { "type": "string" } },
+                      "required": ["email"],
+                    },
+                  },
+                  "phones": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": { "phone": { "type": "string" }, "type": { "type": "string" } },
+                      "required": ["phone"],
+                    },
+                  },
+                  "urls": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": { "url": { "type": "string" }, "type": { "type": "string" } },
+                      "required": ["url"],
+                    },
+                  },
+                },
+              },
+            },
           },
         },
       },
     }, {
       "id": "close__update_lead",
       "name": "Update Lead",
-      "description": "Update lead",
+      "description": "Update Lead",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.close.com/api/v1/lead/{leadId}/",
@@ -15684,8 +16123,9 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "close__list_opportunities",
       "name": "List Opportunities",
-      "description": "List opportunities",
+      "description": "List Opportunities",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.close.com/api/v1/opportunity/",
@@ -15712,8 +16152,9 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "close__create_opportunity",
       "name": "Create Opportunity",
-      "description": "Create opportunity",
+      "description": "Create Opportunity",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.close.com/api/v1/opportunity/",
@@ -15740,8 +16181,9 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "close__list_contacts",
       "name": "List Contacts",
-      "description": "List contacts",
+      "description": "List Contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.close.com/api/v1/contact/",
@@ -15761,6 +16203,527 @@ export const connectors: IntegrationConfig[] = [
             "type": "number",
             "in": "query",
             "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "close__list_lead_statuses",
+      "name": "List Lead Statuses",
+      "description": "List Lead Statuses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.close.com/api/v1/status/lead/" },
+    }, {
+      "id": "close__list_opportunity_statuses",
+      "name": "List Opportunity Statuses",
+      "description": "List Opportunity Statuses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.close.com/api/v1/status/opportunity/" },
+    }, {
+      "id": "close__list_pipelines",
+      "name": "List Pipelines",
+      "description": "List Pipelines",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.close.com/api/v1/pipeline/" },
+    }, {
+      "id": "close__get_contact",
+      "name": "Get Contact",
+      "description": "Get Contact",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/contact/{contactId}/",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Close contactId",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "close__create_contact",
+      "name": "Create Contact",
+      "description": "Create Contact",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.close.com/api/v1/contact/",
+        "body": {
+          "lead_id": {
+            "type": "string",
+            "description": "Lead ID for the contact",
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Contact name" },
+          "title": { "type": "string", "description": "Job title" },
+          "emails": {
+            "type": "array",
+            "description": "Email entries, each with email and optional type",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "email": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["email"],
+              },
+            },
+          },
+          "phones": {
+            "type": "array",
+            "description": "Phone entries, each with phone and optional type",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "phone": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["phone"],
+              },
+            },
+          },
+          "urls": {
+            "type": "array",
+            "description": "URL entries, each with url and optional type",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "url": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["url"],
+              },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "close__update_contact",
+      "name": "Update Contact",
+      "description": "Update Contact",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.close.com/api/v1/contact/{contactId}/",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Close contactId",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Contact name" },
+          "title": { "type": "string", "description": "Job title" },
+          "emails": {
+            "type": "array",
+            "description":
+              "Email entries, each with email and optional type; the supplied list replaces the current list. Call Get Contact first and send the full list to preserve existing entries.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "email": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["email"],
+              },
+            },
+          },
+          "phones": {
+            "type": "array",
+            "description":
+              "Phone entries, each with phone and optional type; the supplied list replaces the current list. Call Get Contact first and send the full list to preserve existing entries.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "phone": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["phone"],
+              },
+            },
+          },
+          "urls": {
+            "type": "array",
+            "description":
+              "URL entries, each with url and optional type; the supplied list replaces the current list. Call Get Contact first and send the full list to preserve existing entries.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "url": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["url"],
+              },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "close__get_opportunity",
+      "name": "Get Opportunity",
+      "description": "Get Opportunity",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/opportunity/{opportunityId}/",
+        "params": {
+          "opportunityId": {
+            "type": "string",
+            "in": "path",
+            "description": "Close opportunityId",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "close__update_opportunity",
+      "name": "Update Opportunity",
+      "description": "Update Opportunity",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.close.com/api/v1/opportunity/{opportunityId}/",
+        "params": {
+          "opportunityId": {
+            "type": "string",
+            "in": "path",
+            "description": "Close opportunityId",
+            "required": true,
+          },
+        },
+        "body": {
+          "status_id": { "type": "string", "description": "Opportunity status ID" },
+          "note": { "type": "string", "description": "Opportunity note" },
+          "value": { "type": "number", "description": "Value in cents" },
+          "value_period": { "type": "string", "description": "one_time, monthly or annual" },
+          "confidence": { "type": "number", "description": "Win confidence from 0 to 100" },
+          "user_id": { "type": "string", "description": "Owner user ID" },
+          "contact_id": { "type": "string", "description": "Contact ID" },
+        },
+      },
+    }, {
+      "id": "close__list_tasks",
+      "name": "List Tasks",
+      "description": "List Tasks",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/task/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
+            "default": 0,
+          },
+          "lead_id": { "type": "string", "in": "query", "description": "Filter by lead ID" },
+          "is_complete": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by completion status",
+          },
+        },
+      },
+    }, {
+      "id": "close__get_task",
+      "name": "Get Task",
+      "description": "Get Task",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/task/{taskId}/",
+        "params": {
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "Close taskId",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "close__create_task",
+      "name": "Create Task",
+      "description": "Create Silent Follow-up Task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.close.com/api/v1/task/",
+        "body": {
+          "_type": {
+            "type": "string",
+            "description": "Create a lead follow-up task",
+            "default": "lead",
+            "fixed": true,
+          },
+          "disable_notification": {
+            "type": "boolean",
+            "description": "Do not email the assignee",
+            "default": true,
+            "fixed": true,
+          },
+          "lead_id": { "type": "string", "description": "Lead ID", "required": true },
+          "text": { "type": "string", "description": "Task description", "required": true },
+          "date": { "type": "string", "description": "Due date or date and time in ISO 8601" },
+          "assigned_to": { "type": "string", "description": "Assignee user ID" },
+          "is_complete": { "type": "boolean", "description": "Whether the task is completed" },
+        },
+      },
+    }, {
+      "id": "close__update_task",
+      "name": "Update Task",
+      "description": "Update Task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.close.com/api/v1/task/{taskId}/",
+        "params": {
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "Close taskId",
+            "required": true,
+          },
+        },
+        "body": {
+          "text": { "type": "string", "description": "Task description" },
+          "date": { "type": "string", "description": "Due date or date and time in ISO 8601" },
+          "is_complete": { "type": "boolean", "description": "Whether the task is completed" },
+        },
+      },
+    }, {
+      "id": "close__list_activities",
+      "name": "List Activities",
+      "description": "List Activities",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/activity/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
+            "default": 0,
+          },
+          "lead_id": { "type": "string", "in": "query", "description": "Filter by lead ID" },
+        },
+      },
+    }, {
+      "id": "close__list_notes",
+      "name": "List Notes",
+      "description": "List Notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/activity/note/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
+            "default": 0,
+          },
+          "lead_id": { "type": "string", "in": "query", "description": "Filter by lead ID" },
+        },
+      },
+    }, {
+      "id": "close__list_calls",
+      "name": "List Calls",
+      "description": "List Calls",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/activity/call/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
+            "default": 0,
+          },
+          "lead_id": { "type": "string", "in": "query", "description": "Filter by lead ID" },
+        },
+      },
+    }, {
+      "id": "close__create_note",
+      "name": "Create Note",
+      "description": "Create Note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.close.com/api/v1/activity/note/",
+        "body": {
+          "lead_id": { "type": "string", "description": "Lead ID", "required": true },
+          "note": { "type": "string", "description": "Plain-text note", "required": true },
+        },
+      },
+    }, {
+      "id": "close__log_call",
+      "name": "Log Call",
+      "description": "Log External Call",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.close.com/api/v1/activity/call/",
+        "body": {
+          "source": {
+            "type": "string",
+            "description": "Log an external call without placing a call",
+            "default": "External",
+            "fixed": true,
+          },
+          "lead_id": { "type": "string", "description": "Lead ID", "required": true },
+          "note": { "type": "string", "description": "Call note" },
+          "duration": { "type": "number", "description": "Call duration in seconds" },
+          "direction": { "type": "string", "description": "inbound or outbound" },
+          "phone": { "type": "string", "description": "Other party phone number in E.164 format" },
+        },
+      },
+    }, {
+      "id": "close__search",
+      "name": "Search",
+      "description": "Search Records",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.close.com/api/v1/data/search/",
+        "body": {
+          "query": {
+            "type": "object",
+            "description":
+              "Advanced filtering query, starting with an and query containing an object_type query",
+            "required": true,
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Cursor from the previous response; expires after 30 seconds",
+          },
+          "_limit": {
+            "type": "number",
+            "description": "Results per page, from 1 to 200",
+            "default": 25,
+          },
+          "_fields": {
+            "type": "object",
+            "description": 'Fields per object type, for example {"lead": ["id", "display_name"]}',
+          },
+          "sort": {
+            "type": "array",
+            "description": "Sort directives",
+            "inputSchema": { "type": "array", "items": { "type": "object" } },
+          },
+          "include_counts": { "type": "boolean", "description": "Include the match count" },
+        },
+      },
+    }, {
+      "id": "close__list_lead_custom_fields",
+      "name": "List Lead Custom Fields",
+      "description": "List Lead Custom Fields",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/custom_field/lead/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "close__list_contact_custom_fields",
+      "name": "List Contact Custom Fields",
+      "description": "List Contact Custom Fields",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/custom_field/contact/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "close__list_opportunity_custom_fields",
+      "name": "List Opportunity Custom Fields",
+      "description": "List Opportunity Custom Fields",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/custom_field/opportunity/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
             "default": 0,
           },
         },
@@ -15807,6 +16770,10 @@ export const connectors: IntegrationConfig[] = [
         "Close recommends API keys (HTTP Basic, key as username, empty password) for server-side integrations; OAuth is reserved for user-facing public apps",
         "Lead, opportunity, and contact endpoints use trailing slashes (e.g. /api/v1/lead/)",
         "Monetary values like opportunity value are expressed in cents",
+        "Contact updates replace the emails, phones and URLs lists when supplied.",
+        "Log Call records an external call that already happened. Its source is fixed to External, so it cannot place a call.",
+        "Create Task creates a lead follow-up task with assignee email disabled. Update Task changes its description, due date or completion status.",
+        "Search uses advanced filtering. Pass the cursor from the response to continue within 30 seconds.",
       ],
       "documentation": "https://developer.close.com/",
     },
@@ -46243,7 +47210,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Mollie",
     "icon": "mollie.svg",
     "description":
-      "Access Mollie payments, customers, and refunds to monitor and operate payment flows",
+      "Access Mollie payments, customers, mandates, subscriptions, refunds and chargebacks",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -46511,6 +47478,263 @@ export const connectors: IntegrationConfig[] = [
               "Refund description that may be shown to the customer (max 255 characters)",
           },
           "metadata": { "type": "object", "description": "Custom metadata stored with the refund" },
+        },
+      },
+    }, {
+      "id": "mollie__get_customer",
+      "name": "Get Customer",
+      "description": "Retrieve a customer.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie customer ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "mollie__list_mandates",
+      "name": "List Mandates",
+      "description": "List customer mandates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/customers/{customerId}/mandates",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie customer ID",
+            "required": true,
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Resource ID from the next HAL link to start the result set from (inclusive)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum number of results (1-250)",
+            "default": 50,
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort direction: asc or desc (default desc)",
+          },
+        },
+      },
+    }, {
+      "id": "mollie__get_mandate",
+      "name": "Get Mandate",
+      "description": "Retrieve a customer mandate.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/customers/{customerId}/mandates/{mandateId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie customer ID",
+            "required": true,
+          },
+          "mandateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie mandate ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "mollie__list_subscriptions",
+      "name": "List Subscriptions",
+      "description": "List subscriptions across customers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/subscriptions",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Resource ID from the next HAL link to start the result set from (inclusive)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum number of results (1-250)",
+            "default": 50,
+          },
+        },
+      },
+    }, {
+      "id": "mollie__list_customer_subscriptions",
+      "name": "List Customer Subscriptions",
+      "description": "List subscriptions for a customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/customers/{customerId}/subscriptions",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie customer ID",
+            "required": true,
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Resource ID from the next HAL link to start the result set from (inclusive)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum number of results (1-250)",
+            "default": 50,
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort direction: asc or desc (default desc)",
+          },
+        },
+      },
+    }, {
+      "id": "mollie__get_subscription",
+      "name": "Get Subscription",
+      "description": "Retrieve a customer subscription.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/customers/{customerId}/subscriptions/{subscriptionId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie customer ID",
+            "required": true,
+          },
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie subscription ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "mollie__list_refunds",
+      "name": "List Refunds",
+      "description": "List refunds across payments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/refunds",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Resource ID from the next HAL link to start the result set from (inclusive)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum number of results (1-250)",
+            "default": 50,
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort direction: asc or desc (default desc)",
+          },
+          "embed": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to payment to embed the related payment",
+          },
+        },
+      },
+    }, {
+      "id": "mollie__get_payment_refund",
+      "name": "Get Payment Refund",
+      "description": "Retrieve a refund for a payment.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/payments/{paymentId}/refunds/{refundId}",
+        "params": {
+          "paymentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie payment ID",
+            "required": true,
+          },
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie refund ID",
+            "required": true,
+          },
+          "embed": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to payment to embed the related payment",
+          },
+        },
+      },
+    }, {
+      "id": "mollie__list_chargebacks",
+      "name": "List Chargebacks",
+      "description": "List chargebacks across payments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/chargebacks",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Resource ID from the next HAL link to start the result set from (inclusive)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum number of results (1-250)",
+            "default": 50,
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort direction: asc or desc (default desc)",
+          },
+          "embed": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to payment to embed the related payment",
+          },
         },
       },
     }],
@@ -49462,6 +50686,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Files",
       "description": "List files",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/me/drive/root/children",
@@ -49484,6 +50709,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Files",
       "description": "Search files",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/me/drive/root/search(q='{query}')",
@@ -49507,6 +50733,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Upload File",
       "description": "Create or overwrite file",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url":
@@ -49539,6 +50766,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Download File",
       "description": "Download file",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/content",
@@ -49556,6 +50784,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get File",
       "description": "Get file",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}",
@@ -49578,6 +50807,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Folder",
       "description": "Create folder",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://graph.microsoft.com/v1.0/me/drive/items/{parentFolderId}/children",
@@ -49608,6 +50838,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Delete File",
       "description": "Move file to recycle bin",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "DELETE",
         "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}",
@@ -49618,6 +50849,559 @@ export const connectors: IntegrationConfig[] = [
             "description":
               "OneDrive item ID to delete. Deletion moves this file or folder to the recycle bin instead of permanently deleting it.",
             "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__list_folder_children",
+      "name": "List folder children",
+      "description": "List folder children",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/children",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Page size. Follow @odata.nextLink using the returned skip token.",
+            "default": 100,
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque skip token from @odata.nextLink.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort expression, for example name asc.",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__move_item",
+      "name": "Move item",
+      "description": "Move item",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+        },
+        "body": {
+          "parentReference": {
+            "type": "object",
+            "description": "Destination folder reference {id: folderId} within this drive.",
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Optional new name." },
+        },
+      },
+    }, {
+      "id": "onedrive__rename_item",
+      "name": "Rename item",
+      "description": "Rename item",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "New file or folder name.", "required": true },
+        },
+      },
+    }, {
+      "id": "onedrive__list_permissions",
+      "name": "List permissions",
+      "description": "List permissions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/permissions",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Page size. Follow @odata.nextLink using the returned skip token.",
+            "default": 100,
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque skip token from @odata.nextLink.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__list_worksheets",
+      "name": "List worksheets",
+      "description": "List worksheets",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/worksheets",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__get_range",
+      "name": "Get range",
+      "description": "Get range",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/worksheets/{worksheetId}/range(address='{address}')",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "worksheetId": {
+            "type": "string",
+            "in": "path",
+            "description": "Worksheet ID or name.",
+            "required": true,
+          },
+          "address": {
+            "type": "string",
+            "in": "path",
+            "description": "Range address in A1 notation, for example A1:C10.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__list_tables",
+      "name": "List tables",
+      "description": "List tables",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/tables",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__list_table_rows",
+      "name": "List table rows",
+      "description": "List table rows",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/tables/{tableId}/rows",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "tableId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workbook table ID or name.",
+            "required": true,
+          },
+          "$top": { "type": "number", "in": "query", "description": "Page size.", "default": 100 },
+          "$skip": { "type": "number", "in": "query", "description": "Number of rows to skip." },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__update_range",
+      "name": "Update range",
+      "description": "Update range",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/worksheets/{worksheetId}/range(address='{address}')",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "worksheetId": {
+            "type": "string",
+            "in": "path",
+            "description": "Worksheet ID or name.",
+            "required": true,
+          },
+          "address": {
+            "type": "string",
+            "in": "path",
+            "description": "Range address in A1 notation, for example A1:C10.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+        "body": {
+          "values": {
+            "type": "array",
+            "description": "Two-dimensional matrix of cell values.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__create_table",
+      "name": "Create table",
+      "description": "Create table",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/tables/add",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+        "body": {
+          "address": {
+            "type": "string",
+            "description": "Range address, for example Sheet1!A1:C10.",
+            "required": true,
+          },
+          "hasHeaders": {
+            "type": "boolean",
+            "description": "Whether the range has column headers.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__add_table_rows",
+      "name": "Add table rows",
+      "description": "Add table rows",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/tables/{tableId}/rows/add",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "tableId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workbook table ID or name.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+        "body": {
+          "values": {
+            "type": "array",
+            "description": "Two-dimensional matrix of row values.",
+            "required": true,
+          },
+          "index": { "type": "number", "description": "Zero-based insert index; omit to append." },
+        },
+      },
+    }, {
+      "id": "onedrive__update_table_row",
+      "name": "Update table row",
+      "description": "Update table row",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/tables/{tableId}/rows/{rowIndex}",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "tableId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workbook table ID or name.",
+            "required": true,
+          },
+          "rowIndex": {
+            "type": "string",
+            "in": "path",
+            "description": "Zero-based table row index.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+        "body": {
+          "values": {
+            "type": "array",
+            "description": "Two-dimensional matrix containing the replacement row.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__get_permission",
+      "name": "Get permission",
+      "description": "Get permission",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/permissions/{permissionId}",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "permissionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Permission ID returned by list_permissions.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__get_used_range",
+      "name": "Get used range",
+      "description": "Get used range",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/worksheets/{worksheetId}/usedRange(valuesOnly={valuesOnly})",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "worksheetId": {
+            "type": "string",
+            "in": "path",
+            "description": "Worksheet ID or name.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description": "Workbook session ID.",
+            "headerName": "workbook-session-id",
+          },
+          "valuesOnly": {
+            "type": "boolean",
+            "in": "path",
+            "description": "Consider only cells with values, ignoring formatting.",
+            "default": false,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__create_workbook_session",
+      "name": "Create workbook session",
+      "description": "Create workbook session",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/createSession",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+        },
+        "body": {
+          "persistChanges": {
+            "type": "boolean",
+            "description": "Whether changes in this session are saved to the workbook.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__close_workbook_session",
+      "name": "Close workbook session",
+      "description": "Close workbook session",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/closeSession",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description": "Workbook session ID.",
+            "required": true,
+            "headerName": "workbook-session-id",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__copy_item",
+      "name": "Copy item",
+      "description": "Copy item asynchronously with monitor URL",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/copy",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "Source file or folder ID.",
+            "required": true,
+          },
+        },
+        "body": {
+          "parentReference": {
+            "type": "object",
+            "description":
+              "Destination folder reference with id and driveId. The copy inherits destination folder permissions.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string", "minLength": 1 },
+                "driveId": { "type": "string", "minLength": 1 },
+              },
+              "required": ["id", "driveId"],
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+          "name": {
+            "type": "string",
+            "description":
+              "Optional name for the copy. Existing destination conflicts fail instead of being overwritten.",
           },
         },
       },
@@ -49688,6 +51472,8 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "The connection requests Files.Read, Files.ReadWrite, Files.Read.All, Files.ReadWrite.All and offline_access. offline_access lets the connection refresh its access token. The .All permissions reach files shared with the user, not only their own drive.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
+        "Workbook tools require a delegated work or school connection and an .xlsx workbook. Application credentials and personal accounts do not support workbook sessions. Pass the session ID returned by Create workbook session to group operations; close it when finished.",
+        "Copy returns status accepted with monitor_url, not a completed file. Track progress with the returned provider URL. A null monitor means no usable URL was returned; do not repeat the copy solely for a missing monitor.",
       ],
       "documentation": "https://learn.microsoft.com/en-us/graph/auth-register-app-v2",
     },
@@ -52779,6 +54565,134 @@ export const connectors: IntegrationConfig[] = [
             ],
             "omitted": "provider-specific meeting suggestion diagnostics",
           },
+        },
+      },
+    }, {
+      "id": "outlook__list_child_folders",
+      "name": "List Child Folders",
+      "description": "List child mail folders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/mailFolders/{folderId}/childFolders",
+        "params": {
+          "folderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mail folder ID or well-known folder name",
+            "required": true,
+          },
+          "includeHiddenFolders": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include hidden folders",
+            "default": false,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum folders to return",
+            "default": 100,
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of folders to skip for pagination",
+          },
+        },
+        "response": {
+          "transform": "value",
+          "historicalSummary": {
+            "collectionKeys": ["value", "folders", "data"],
+            "collectionName": "folders",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "displayName" },
+              { "name": "parentFolderId" },
+              { "name": "childFolderCount" },
+              { "name": "unreadItemCount" },
+              { "name": "totalItemCount" },
+            ],
+            "outputFields": [{ "name": "@odata.nextLink" }, { "name": "@odata.count" }],
+            "omitted": "folder provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "outlook__create_child_folder",
+      "name": "Create Child Folder",
+      "description": "Create child mail folder",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/mailFolders/{folderId}/childFolders",
+        "params": {
+          "folderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mail folder ID or well-known folder name",
+            "required": true,
+          },
+        },
+        "body": {
+          "displayName": {
+            "type": "string",
+            "description": "Folder display name",
+            "required": true,
+          },
+          "isHidden": {
+            "type": "boolean",
+            "description": "Create a hidden folder; this property cannot be changed later",
+            "default": false,
+          },
+        },
+      },
+    }, {
+      "id": "outlook__copy_folder",
+      "name": "Copy Folder",
+      "description": "Copy mail folder",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/mailFolders/{folderId}/copy",
+        "params": {
+          "folderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mail folder ID or well-known folder name",
+            "required": true,
+          },
+        },
+        "body": {
+          "destinationId": {
+            "type": "string",
+            "description": "Destination folder ID or well-known folder name",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "outlook__cancel_event",
+      "name": "Cancel Event",
+      "description": "Cancel meeting and notify attendees",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/events/{eventId}/cancel",
+        "params": {
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Organizer event ID or occurrence ID for a recurring meeting",
+            "required": true,
+          },
+        },
+        "body": {
+          "comment": { "type": "string", "description": "Cancellation message sent to attendees" },
         },
       },
     }],
@@ -60949,6 +62863,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Email",
       "description": "Send email",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.resend.com/emails",
@@ -60962,14 +62877,27 @@ export const connectors: IntegrationConfig[] = [
           "to": {
             "type": "array",
             "description": "Recipient email addresses (max 50)",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
             "required": true,
           },
           "subject": { "type": "string", "description": "Email subject line", "required": true },
           "html": { "type": "string", "description": "HTML body of the email" },
           "text": { "type": "string", "description": "Plain-text body of the email" },
-          "cc": { "type": "array", "description": "CC recipients" },
-          "bcc": { "type": "array", "description": "BCC recipients" },
-          "reply_to": { "type": "array", "description": "Reply-to addresses" },
+          "cc": {
+            "type": "array",
+            "description": "CC recipients",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "bcc": {
+            "type": "array",
+            "description": "BCC recipients",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "reply_to": {
+            "type": "array",
+            "description": "Reply-to addresses",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
         },
       },
     }, {
@@ -60977,6 +62905,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Email",
       "description": "Get email",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.resend.com/emails/{emailId}",
@@ -60994,6 +62923,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Domains",
       "description": "List domains",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.resend.com/domains",
@@ -61014,6 +62944,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Audiences",
       "description": "List audiences",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.resend.com/audiences",
@@ -61024,6 +62955,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.resend.com/audiences/{audienceId}/contacts",
@@ -61042,6 +62974,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.resend.com/audiences/{audienceId}/contacts",
@@ -61061,6 +62994,374 @@ export const connectors: IntegrationConfig[] = [
             "type": "boolean",
             "description": "Whether the contact is unsubscribed",
             "default": false,
+          },
+        },
+      },
+    }, {
+      "id": "resend__list_sent_emails",
+      "name": "List Sent Emails",
+      "description": "List Sent Emails",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/emails",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page, from 1 to 100",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results after this ID; do not combine with before",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results before this ID; do not combine with after",
+          },
+        },
+      },
+    }, {
+      "id": "resend__list_received_emails",
+      "name": "List Received Emails",
+      "description": "List Received Emails",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/emails/receiving",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page, from 1 to 100",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results after this ID; do not combine with before",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results before this ID; do not combine with after",
+          },
+        },
+      },
+    }, {
+      "id": "resend__get_received_email",
+      "name": "Get Received Email",
+      "description": "Get Received Email",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/emails/receiving/{emailId}",
+        "params": {
+          "emailId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "resend__list_all_contacts",
+      "name": "List All Contacts",
+      "description": "List All Contacts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/contacts",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page, from 1 to 100",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results after this ID; do not combine with before",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results before this ID; do not combine with after",
+          },
+        },
+      },
+    }, {
+      "id": "resend__get_contact",
+      "name": "Get Contact",
+      "description": "Get Contact",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "resend__update_contact",
+      "name": "Update Contact",
+      "description": "Update Contact",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.resend.com/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "email": { "type": "string", "description": "Email address of the contact." },
+          "first_name": { "type": "string", "description": "First name of the contact." },
+          "last_name": { "type": "string", "description": "Last name of the contact." },
+        },
+      },
+    }, {
+      "id": "resend__delete_contact",
+      "name": "Delete Contact",
+      "description": "Delete Contact",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.resend.com/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "resend__list_broadcasts",
+      "name": "List Broadcasts",
+      "description": "List Broadcasts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/broadcasts",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page, from 1 to 100",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results after this ID; do not combine with before",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results before this ID; do not combine with after",
+          },
+        },
+      },
+    }, {
+      "id": "resend__get_broadcast",
+      "name": "Get Broadcast",
+      "description": "Get Broadcast",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/broadcasts/{broadcastId}",
+        "params": {
+          "broadcastId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "resend__create_broadcast",
+      "name": "Create Broadcast Draft",
+      "description": "Create Broadcast Draft",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.resend.com/broadcasts",
+        "body": {
+          "name": { "type": "string", "description": "Name of the broadcast." },
+          "segment_id": {
+            "type": "string",
+            "description": "Unique identifier of the segment this broadcast will be sent to.",
+            "required": true,
+          },
+          "from": {
+            "type": "string",
+            "description": "The email address of the sender.",
+            "required": true,
+          },
+          "subject": {
+            "type": "string",
+            "description": "The subject line of the email.",
+            "required": true,
+          },
+          "reply_to": {
+            "type": "array",
+            "description": "The email addresses to which replies should be sent.",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "preview_text": { "type": "string", "description": "The preview text of the email." },
+          "html": { "type": "string", "description": "The HTML version of the message." },
+          "text": { "type": "string", "description": "The plain text version of the message." },
+          "topic_id": {
+            "type": "string",
+            "description": "The topic ID that the broadcast will be scoped to.",
+          },
+          "send": {
+            "type": "boolean",
+            "description": "Keep the broadcast as a draft",
+            "default": false,
+            "fixed": true,
+          },
+        },
+      },
+    }, {
+      "id": "resend__update_broadcast",
+      "name": "Update Broadcast Draft",
+      "description": "Update Broadcast Draft",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.resend.com/broadcasts/{broadcastId}",
+        "params": {
+          "broadcastId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Name of the broadcast." },
+          "segment_id": {
+            "type": "string",
+            "description": "Unique identifier of the segment this broadcast will be sent to.",
+          },
+          "from": { "type": "string", "description": "The email address of the sender." },
+          "subject": { "type": "string", "description": "The subject line of the email." },
+          "reply_to": {
+            "type": "array",
+            "description": "The email addresses to which replies should be sent.",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "preview_text": { "type": "string", "description": "The preview text of the email." },
+          "html": { "type": "string", "description": "The HTML version of the message." },
+          "text": { "type": "string", "description": "The plain text version of the message." },
+          "topic_id": {
+            "type": "string",
+            "description": "The topic ID that the broadcast will be scoped to.",
+          },
+        },
+      },
+    }, {
+      "id": "resend__list_templates",
+      "name": "List Templates",
+      "description": "List Templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/templates",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page, from 1 to 100",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results after this ID; do not combine with before",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results before this ID; do not combine with after",
+          },
+        },
+      },
+    }, {
+      "id": "resend__create_template",
+      "name": "Create Template",
+      "description": "Create Template",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.resend.com/templates",
+        "body": {
+          "name": {
+            "type": "string",
+            "description": "The name of the template.",
+            "required": true,
+          },
+          "alias": { "type": "string", "description": "The alias of the template." },
+          "from": {
+            "type": "string",
+            "description":
+              'Sender email address. To include a friendly name, use the format "Your Name <sender@domain.com>".',
+          },
+          "subject": { "type": "string", "description": "Email subject." },
+          "reply_to": {
+            "type": "array",
+            "description": "Reply-to email addresses.",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "html": {
+            "type": "string",
+            "description": "The HTML version of the template.",
+            "required": true,
+          },
+          "text": { "type": "string", "description": "The plain text version of the template." },
+        },
+      },
+    }, {
+      "id": "resend__publish_template",
+      "name": "Publish Template",
+      "description": "Publish Template",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.resend.com/templates/{templateId}/publish",
+        "params": {
+          "templateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
           },
         },
       },
@@ -61109,6 +63410,11 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "Resend authenticates with 'Authorization: Bearer re_...'",
         "Audiences and contacts power Broadcasts; transactional sending only requires a verified domain",
+        "Account-wide contact tools use the current Contacts API; existing audience-scoped contact tools retain their inputs.",
+        "Create Broadcast Draft always keeps send false. Sending and scheduling are separate operations and are not exposed by draft tools.",
+        "Update Contact edits identity fields without changing subscription consent.",
+        "List operations preserve data and has_more for cursor pagination; use the last ID as after, or the first ID as before.",
+        "Reads and management tools require a full-access Resend API key; sending-only keys cannot use them.",
       ],
       "documentation": "https://resend.com/docs/api-reference/introduction",
     },
@@ -61357,6 +63663,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.salesflare.com/contacts",
@@ -61401,6 +63708,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Contact",
       "description": "Get contact",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.salesflare.com/contacts/{contactId}",
@@ -61418,6 +63726,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.salesflare.com/contacts",
@@ -61435,6 +63744,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Contact",
       "description": "Update contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.salesflare.com/contacts/{contactId}",
@@ -61458,6 +63768,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Accounts",
       "description": "List accounts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.salesflare.com/accounts",
@@ -61482,6 +63793,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Account",
       "description": "Create account",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.salesflare.com/accounts",
@@ -61497,6 +63809,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Opportunities",
       "description": "List opportunities",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.salesflare.com/opportunities",
@@ -61518,6 +63831,328 @@ export const connectors: IntegrationConfig[] = [
             "description": "Number of opportunities to skip for pagination",
             "default": 0,
           },
+        },
+      },
+    }, {
+      "id": "salesflare__get_opportunity",
+      "name": "Get Opportunity",
+      "description": "Get opportunity",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/opportunities/{opportunityId}",
+        "params": {
+          "opportunityId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "salesflare__create_opportunity",
+      "name": "Create Opportunity",
+      "description": "Create opportunity",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.salesflare.com/opportunities",
+        "body": {
+          "account": {
+            "type": "number",
+            "description": "Account ID from List Accounts",
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Opportunity name" },
+          "stage": { "type": "number", "description": "Stage ID from List Stages" },
+          "value": { "type": "number", "description": "Deal value, not a payment" },
+          "owner": { "type": "number", "description": "Owner user ID" },
+          "assignee": { "type": "number", "description": "Assignee user ID" },
+          "close_date": { "type": "string", "description": "Close date as ISO 8601 date-time" },
+          "closed": { "type": "boolean", "description": "Whether this opportunity is closed" },
+          "probability": { "type": "number", "description": "Win probability" },
+          "main_contact": { "type": "number", "description": "Main contact ID from List Contacts" },
+        },
+      },
+    }, {
+      "id": "salesflare__update_opportunity",
+      "name": "Update Opportunity",
+      "description": "Update opportunity",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.salesflare.com/opportunities/{opportunityId}",
+        "params": {
+          "opportunityId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "account": { "type": "number", "description": "Account ID from List Accounts" },
+          "name": { "type": "string", "description": "Opportunity name" },
+          "stage": { "type": "number", "description": "Stage ID from List Stages" },
+          "value": { "type": "number", "description": "Deal value, not a payment" },
+          "owner": { "type": "number", "description": "Owner user ID" },
+          "assignee": { "type": "number", "description": "Assignee user ID" },
+          "close_date": { "type": "string", "description": "Close date as ISO 8601 date-time" },
+          "closed": { "type": "boolean", "description": "Whether this opportunity is closed" },
+          "probability": { "type": "number", "description": "Win probability" },
+          "main_contact": { "type": "number", "description": "Main contact ID from List Contacts" },
+        },
+      },
+    }, {
+      "id": "salesflare__get_account",
+      "name": "Get Account",
+      "description": "Get account",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/accounts/{accountId}",
+        "params": {
+          "accountId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "salesflare__update_account",
+      "name": "Update Account",
+      "description": "Update account",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.salesflare.com/accounts/{accountId}",
+        "params": {
+          "accountId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Account name" },
+          "domain": { "type": "string", "description": "Company domain" },
+          "website": { "type": "string", "description": "Company website URL" },
+          "description": { "type": "string", "description": "Account description" },
+          "phone_number": { "type": "string", "description": "Primary phone number" },
+          "email": { "type": "string", "description": "Primary email address" },
+          "size": { "type": "number", "description": "Employee count" },
+        },
+      },
+    }, {
+      "id": "salesflare__list_tasks",
+      "name": "List Tasks",
+      "description": "List tasks",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/tasks",
+        "params": {
+          "limit": { "type": "number", "in": "query", "description": "Maximum results per page" },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to pass before this page",
+          },
+          "search": { "type": "string", "in": "query", "description": "Search task text" },
+        },
+      },
+    }, {
+      "id": "salesflare__create_task",
+      "name": "Create Task",
+      "description": "Create task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.salesflare.com/tasks",
+        "body": {
+          "description": { "type": "string", "description": "Task description", "required": true },
+          "account": { "type": "number", "description": "Linked account ID" },
+          "reminder_date": { "type": "string", "description": "Due time as ISO 8601 date-time" },
+          "assignees": {
+            "type": "array",
+            "description": "Assignee user IDs",
+            "inputSchema": { "type": "array", "items": { "type": "number" } },
+          },
+        },
+      },
+    }, {
+      "id": "salesflare__update_task",
+      "name": "Update Task",
+      "description": "Update task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.salesflare.com/tasks/{taskId}",
+        "params": {
+          "taskId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "description": { "type": "string", "description": "Task description" },
+          "account": { "type": "number", "description": "Linked account ID" },
+          "reminder_date": { "type": "string", "description": "Due time as ISO 8601 date-time" },
+          "assignees": {
+            "type": "array",
+            "description": "Assignee user IDs",
+            "inputSchema": { "type": "array", "items": { "type": "number" } },
+          },
+          "completed": { "type": "boolean", "description": "Whether this task is complete" },
+        },
+      },
+    }, {
+      "id": "salesflare__create_note",
+      "name": "Create Internal Note",
+      "description": "Create internal note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.salesflare.com/messages",
+        "body": {
+          "account": {
+            "type": "number",
+            "description": "Account ID from List Accounts",
+            "required": true,
+          },
+          "body": { "type": "string", "description": "Internal note text", "required": true },
+          "date": { "type": "string", "description": "Note time as ISO 8601 date-time" },
+        },
+      },
+    }, {
+      "id": "salesflare__update_note",
+      "name": "Update Internal Note",
+      "description": "Update internal note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.salesflare.com/messages/{messageId}",
+        "params": {
+          "messageId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "account": {
+            "type": "number",
+            "description": "Account ID from List Accounts",
+            "required": true,
+          },
+          "body": { "type": "string", "description": "Internal note text", "required": true },
+          "date": { "type": "string", "description": "Note time as ISO 8601 date-time" },
+        },
+      },
+    }, {
+      "id": "salesflare__get_account_feed",
+      "name": "Get Account Feed",
+      "description": "Get account feed",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/accounts/{accountId}/feed",
+        "params": {
+          "accountId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return history before this ISO 8601 timestamp",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return history after this ISO 8601 timestamp",
+          },
+          "limit": { "type": "number", "in": "query", "description": "Maximum results per page" },
+        },
+      },
+    }, {
+      "id": "salesflare__list_account_messages",
+      "name": "List Account Messages",
+      "description": "List account messages",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/accounts/{accountId}/messages",
+        "params": {
+          "accountId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return history before this ISO 8601 timestamp",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return history after this ISO 8601 timestamp",
+          },
+          "limit": { "type": "number", "in": "query", "description": "Maximum results per page" },
+        },
+      },
+    }, {
+      "id": "salesflare__list_pipelines",
+      "name": "List Pipelines",
+      "description": "List pipelines",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/pipelines",
+        "params": {
+          "search": { "type": "string", "in": "query", "description": "Search pipeline names" },
+        },
+      },
+    }, {
+      "id": "salesflare__list_stages",
+      "name": "List Stages",
+      "description": "List stages",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/stages",
+        "params": {
+          "pipeline.id": {
+            "type": "number",
+            "in": "query",
+            "description": "Pipeline ID from List Pipelines",
+          },
+          "name": { "type": "string", "in": "query", "description": "Stage name" },
         },
       },
     }],
@@ -61555,6 +64190,9 @@ export const connectors: IntegrationConfig[] = [
         "The API key is sent as Authorization: Bearer <key>; Salesflare does not support OAuth",
         "List endpoints return a JSON array and paginate with limit/offset query parameters",
         "Full endpoint reference lives in the interactive docs at https://api.salesflare.com/docs",
+        "Find account and stage IDs with List Accounts, List Pipelines and List Stages before creating an opportunity.",
+        "Internal note tools do not expose mentions. Task assignees are Salesflare user IDs. Task creation accepts one task object.",
+        "History reads use before/after timestamps and limit; task lists use limit/offset. Responses retain provider records.",
       ],
       "documentation": "https://api.salesflare.com/docs",
     },
@@ -73046,7 +75684,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "stripe",
     "displayName": "Stripe",
     "icon": "stripe.svg",
-    "description": "Access Stripe payment data, customers, subscriptions, and balance information",
+    "description":
+      "Read Stripe customers, catalog, subscriptions, invoices, refunds, disputes, events and balance information",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -73337,6 +75976,357 @@ export const connectors: IntegrationConfig[] = [
             ],
             "outputFields": [{ "name": "has_more" }],
             "omitted": "payment method details, outcome data, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_product",
+      "name": "Get Product",
+      "description": "Retrieve a Stripe product",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/products/{productId}",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe product ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_price",
+      "name": "Get Price",
+      "description": "Retrieve a Stripe price",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/prices/{priceId}",
+        "params": {
+          "priceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe price ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_refund",
+      "name": "Get Refund",
+      "description": "Retrieve a Stripe refund",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/refunds/{refundId}",
+        "params": {
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe refund ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_dispute",
+      "name": "Get Dispute",
+      "description": "Retrieve a Stripe dispute",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/disputes/{disputeId}",
+        "params": {
+          "disputeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe dispute ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_event",
+      "name": "Get Event",
+      "description": "Retrieve a Stripe event",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/events/{eventId}",
+        "params": {
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe event ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_invoice",
+      "name": "Get Invoice",
+      "description": "Retrieve a Stripe invoice",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/invoices/{invoiceId}",
+        "params": {
+          "invoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe invoice ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_subscription",
+      "name": "Get Subscription",
+      "description": "Retrieve a Stripe subscription",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/subscriptions/{subscriptionId}",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe subscription ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_products",
+      "name": "List Products",
+      "description": "List Stripe products",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/products",
+        "params": {
+          "active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter active or inactive products",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_prices",
+      "name": "List Prices",
+      "description": "List Stripe prices",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/prices",
+        "params": {
+          "active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter active or inactive prices",
+          },
+          "currency": {
+            "type": "string",
+            "in": "query",
+            "description": "Three-letter currency code",
+          },
+          "product": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe product ID",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_refunds",
+      "name": "List Refunds",
+      "description": "List Stripe refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/refunds",
+        "params": {
+          "charge": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe charge ID",
+          },
+          "payment_intent": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe payment intent ID",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_disputes",
+      "name": "List Disputes",
+      "description": "List Stripe disputes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/disputes",
+        "params": {
+          "charge": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe charge ID",
+          },
+          "payment_intent": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe payment intent ID",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_events",
+      "name": "List Events",
+      "description": "List Stripe events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/events",
+        "params": {
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by event type, for example invoice.paid",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__search_customers",
+      "name": "Search Customers",
+      "description": "Search Stripe customers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/customers/search",
+        "params": {
+          "query": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Stripe customer search query. Results are eventually consistent and search is unavailable to merchants in India. Example: name:'Synthetic Customer'",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "page": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_page token from the previous search result",
           },
         },
       },

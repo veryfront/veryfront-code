@@ -1,5 +1,7 @@
 // @veryfront-test runtime-guarded-deno
+import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { recordDefaultImports } from "#veryfront/config/import-map-provenance.ts";
 import { validateHTTPImports } from "./http-validator.ts";
 import { prepareProjectWork } from "#veryfront/server/handlers/request/api/project-work-runner.ts";
 import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
@@ -53,7 +55,11 @@ import {
   ProjectBuildLimiter,
   ProjectBuildLimitError,
 } from "./source-analysis-pool.ts";
-import { analyzeSourceCapabilities, locateImportMetaSites } from "./source-capability-analyzer.ts";
+import {
+  __setSourceCapabilityParserLoaderForTests,
+  analyzeSourceCapabilities,
+  locateImportMetaSites,
+} from "./source-capability-analyzer.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { env, getEnv, setEnv } from "#veryfront/compat/process.ts";
@@ -703,6 +709,7 @@ const adapter: RuntimeAdapter = {
   },
   fs: {
     readFile: fs.readTextFile.bind(fs),
+    readFileBytesWithinLimit: denoAdapter.fs.readFileBytesWithinLimit!.bind(denoAdapter.fs),
     writeFile: fs.writeTextFile.bind(fs),
     exists: fs.exists.bind(fs),
     async *readDir(path: string) {
@@ -1591,6 +1598,37 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       });
 
       assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("separates inherited and authored mappings with identical values in the source cache", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      await fs.writeTextFile(join(projectDir, "one.ts"), `export const value = "one";`);
+      await fs.writeTextFile(join(projectDir, "two.ts"), `export const value = "two";`);
+      await fs.writeTextFile(
+        join(projectDir, "deno.json"),
+        JSON.stringify({ imports: { mapped: "./two.ts" } }),
+      );
+      const modulePath = join(projectDir, "provenance-handler.ts");
+      await fs.writeTextFile(
+        modulePath,
+        `import { value } from "mapped"; export const GET = () => new Response(value);`,
+      );
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:provenance" };
+      const { adapter: counted } = snapshotAdapter(snapshot);
+      const inherited = { mapped: "./one.ts" };
+      recordDefaultImports(inherited, inherited);
+      const prepare = (imports: Record<string, string>) =>
+        prepareHandlerModule({
+          projectDir,
+          modulePath,
+          adapter: counted,
+          config: { resolve: { importMap: { imports } } } as VeryfrontConfig,
+        });
+      const first = await prepare(inherited);
+      const second = await prepare({ ...inherited });
+      assertMatch(first.source, /"two"/);
+      assertMatch(second.source, /"one"/);
     });
 
     it("keeps one supplied import map's build from another with the same snapshot", async () => {
@@ -6024,13 +6062,19 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
             [],
           )
         );
-        const parserFailure = await assertRejects(() =>
-          validateHTTPImports(
-            `export const f = 1;`,
-            [],
-            { analyze: () => Promise.resolve(null) },
-          )
+        let parserFailure: unknown;
+        __setSourceCapabilityParserLoaderForTests(() =>
+          Promise.reject(new Error("parser unavailable"))
         );
+        try {
+          parserFailure = await assertRejects(
+            () => validateHTTPImports(`export const f = 1;`, []),
+            Error,
+            "capability parser is not installed",
+          );
+        } finally {
+          __setSourceCapabilityParserLoaderForTests();
+        }
         const diagnostic = { text: (refusal as Error).message, detail: refusal };
         const pure = buildFailure([diagnostic], "/project", "/project");
         captureApplicationError(pure, { boundary: "api.modulePath" });
@@ -6049,6 +6093,173 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         setApplicationErrorReporter(undefined);
       }
     });
+
+    it("separates a project file that does not parse from a parser the build chose", () => {
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush() {
+          return Promise.resolve(true);
+        },
+      });
+      try {
+        const text = `Expected ")" but found ":"`;
+        const ownSource = buildFailure(
+          [{ text, location: { file: "components/Counter.tsx", line: 4, column: 45 } }],
+          "/project",
+          "/project",
+        );
+        captureApplicationError(ownSource, { boundary: "api.modulePath" });
+        assertEquals(captures, [], "the project's own syntax error is a user fault");
+        assertMatch(
+          ownSource.message,
+          /components\/Counter\.tsx:4:46: Expected/,
+          "the caller still gets the file and the position",
+        );
+
+        // A path with no ending is read as plain JavaScript by fallback, so the
+        // same text can mean the fallback was wrong about a TypeScript file.
+        const guessedLanguage = buildFailure(
+          [{ text, location: { file: "components/Counter", line: 4, column: 45 } }],
+          "/project",
+          "/project",
+        );
+        // A location the project does not own is this server's own source.
+        const outsideProject = buildFailure(
+          [{ text, location: { file: "../framework/entry.tsx", line: 1, column: 0 } }],
+          "/project",
+          "/project",
+        );
+        // A remote module is validated, not authored here, and its origin is
+        // never a project path.
+        const remote = buildFailure(
+          [{ text, location: { file: "http-url:https://esm.sh/counter.tsx", line: 1, column: 0 } }],
+          "/project",
+          "/project",
+        );
+        for (const fault of [guessedLanguage, outsideProject, remote]) {
+          captureApplicationError(fault, { boundary: "api.modulePath" });
+          assert(captures.includes(fault), fault.message);
+        }
+      } finally {
+        setApplicationErrorReporter(undefined);
+      }
+    });
+
+    it("captures plugin failures even when esbuild locates them at a project import", () => {
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush() {
+          return Promise.resolve(true);
+        },
+      });
+      try {
+        for (
+          const pluginName of [
+            "vf-adapter-resolve",
+            "vf-dependency-store",
+            "import-map",
+            "http-url",
+          ]
+        ) {
+          const fault = buildFailure(
+            [{
+              pluginName,
+              text: "storage unavailable",
+              location: { file: "route.ts", line: 1, column: 19 },
+            }],
+            "/project",
+            "/project",
+          );
+          captureApplicationError(fault, { boundary: "api.modulePath" });
+          assert(captures.includes(fault), `${pluginName} infrastructure failures stay captured`);
+        }
+        const fallback = buildFailure(
+          [{
+            text: 'Expected ")" but found ":"',
+            location: { file: "Counter.TSX", line: 1, column: 19 },
+          }],
+          "/project",
+          "/project",
+        );
+        captureApplicationError(fallback, { boundary: "api.modulePath" });
+        assert(captures.includes(fallback), "case-sensitive loader fallback stays captured");
+      } finally {
+        setApplicationErrorReporter(undefined);
+      }
+    });
+
+    for (const prepare of [prepareHandlerModule, prepareDataModule, prepareRenderModule]) {
+      for (
+        const failure of [
+          new Error("storage unavailable"),
+          new ProjectBuildLimitError("Source analysis exceeded its budget"),
+        ]
+      ) {
+        it(`${prepare.name} captures imported-file failures: ${failure.message}`, async () => {
+          const projectDir = await makeTempDir();
+          const modulePath = join(projectDir, "route.tsx");
+          await fs.writeTextFile(
+            modulePath,
+            [
+              'import counter from "./counter.json" with { type: "json" };',
+              "export const GET = () => Response.json(counter);",
+              "export const getServerData = () => counter;",
+              "export default function Page() { return null; }",
+            ].join("\n"),
+          );
+          await fs.writeTextFile(join(projectDir, "counter.json"), '{"start":1}');
+          const captures: unknown[] = [];
+          setApplicationErrorReporter({
+            capture(error) {
+              captures.push(error);
+              return "event-id";
+            },
+            flush() {
+              return Promise.resolve(true);
+            },
+          });
+          const brokenAdapter = {
+            ...adapter,
+            fs: {
+              ...adapter.fs,
+              readFile(path: string) {
+                if (basename(path) === "counter.json") throw failure;
+                return adapter.fs.readFile(path);
+              },
+            },
+          } as RuntimeAdapter;
+          try {
+            const fault = await assertRejects(
+              () =>
+                prepare({
+                  projectDir,
+                  modulePath,
+                  adapter: brokenAdapter,
+                  config: undefined,
+                }),
+              Error,
+              failure.message,
+            );
+            captureApplicationError(fault, { boundary: "api.modulePath" });
+            assert(
+              captures.includes(fault),
+              "valid imports with infrastructure failures stay captured",
+            );
+          } finally {
+            setApplicationErrorReporter(undefined);
+            await fs.remove(projectDir, { recursive: true });
+          }
+        });
+      }
+    }
 
     for (const prepare of [prepareHandlerModule, prepareDataModule, prepareRenderModule]) {
       it(`${prepare.name} keeps dynamic-key rejections out of application error capture`, async () => {
@@ -6113,6 +6324,80 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         }
       });
     }
+
+    for (const prepare of [prepareHandlerModule, prepareDataModule, prepareRenderModule]) {
+      it(`${prepare.name} keeps invalid executable source out of application error capture`, async () => {
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "page.tsx");
+        await fs.writeTextFile(
+          modulePath,
+          "export default function Page() { const value: = 1; return <div>{value}</div>; }",
+        );
+        const captures: unknown[] = [];
+        setApplicationErrorReporter({
+          capture(error) {
+            captures.push(error);
+            return "event-id";
+          },
+          flush() {
+            return Promise.resolve(true);
+          },
+        });
+        try {
+          const error = await assertRejects(
+            () => prepare({ projectDir, modulePath, adapter, config: undefined }),
+            Error,
+            "could not parse this module",
+          );
+          captureApplicationError(error, { boundary: "api.modulePath" });
+          assertEquals(captures, [], "invalid project syntax must not become a server event");
+        } finally {
+          setApplicationErrorReporter(undefined);
+          await fs.remove(projectDir, { recursive: true });
+        }
+      });
+    }
+
+    // The capability validator parses every executable module before esbuild
+    // does, so a route or component that does not parse is already refused with
+    // a marked rejection. Data the project imports is read as data, never
+    // validated, so the bundler's own diagnostic is the only report of it.
+    it("keeps data the project cannot parse out of application error capture", async () => {
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "page.tsx");
+      await fs.writeTextFile(join(projectDir, "counter.json"), `{ "start": }\n`);
+      await fs.writeTextFile(
+        modulePath,
+        [
+          `import counter from "./counter.json" with { type: "json" };`,
+          `export const getServerData = () => counter;`,
+          `export default function Page() { return null; }`,
+        ].join("\n"),
+      );
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush() {
+          return Promise.resolve(true);
+        },
+      });
+      try {
+        const error = await assertRejects(
+          () => prepareDataModule({ projectDir, modulePath, adapter, config: undefined }),
+          Error,
+          "counter.json",
+        );
+        assertEquals((error as Error).name, "VeryfrontError[api]");
+        captureApplicationError(error, { boundary: "api.modulePath" });
+        assertEquals(captures, [], "source the project wrote is the project's to fix");
+      } finally {
+        setApplicationErrorReporter(undefined);
+        await fs.remove(projectDir, { recursive: true });
+      }
+    });
   });
 });
 
@@ -6232,6 +6517,7 @@ describe("createNativeCommonJSPlugin", () => {
       platform: "neutral",
       target: "es2022",
       inject: [shimPath],
+      readableFolders: [projectDir],
       external: ["node:*"],
       plugins: [createNativeCommonJSPlugin(["cjs-lib"])],
       stdin: {

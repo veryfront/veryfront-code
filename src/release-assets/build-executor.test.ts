@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { API_CLIENT_ERROR } from "#veryfront/errors";
 import "../transforms/plugins/__tests__/code-parser-setup.ts";
 // Server MDX pages are compiled before their imports are collected, which
 // resolves the ContentProcessor contract provided by @veryfront/ext-content-mdx.
@@ -289,10 +290,14 @@ describe("release asset build executor", () => {
   it("assembles a ready manifest from the module closure", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
-      { path: "pages/index.tsx", content: "export default () => null;" },
+      {
+        path: "pages/index.tsx",
+        content: `import { Button } from "../components/Button"; export default () => <Button />;`,
+      },
       { path: "pages/api/hello.ts", content: "export function GET() {}" },
       { path: "pages/_app.tsx", content: "export default ({ Component }) => <Component />;" },
       { path: "components/Button.tsx", content: "export const Button = () => null;" },
+      { path: "components/Unused.tsx", content: "export const Unused = () => null;" },
       { path: "README.md", content: "# docs" },
     ];
     const client = makeClient(files, rec);
@@ -313,18 +318,131 @@ describe("release asset build executor", () => {
     assertEquals(manifest.manifestVersion, 7);
     assertExists(manifest.modules["pages/index.tsx"]);
     assertExists(manifest.modules["components/Button.tsx"]);
+    // No page loads this component.
+    assertEquals(manifest.modules["components/Unused.tsx"], undefined);
     // README is not a browser module — excluded.
     assertEquals(manifest.modules["README.md"], undefined);
     // Pages Router API and reserved framework files are not browser routes.
     assertEquals(manifest.modules["pages/api/hello.ts"], undefined);
     assertEquals(manifest.modules["pages/_app.tsx"], undefined);
-    // Page route maps to its module (single module, no imports).
-    assertEquals(manifest.routes["/"]?.modules, ["pages/index.tsx"]);
+    // Page route maps to its module and the modules it imports.
+    assertEquals(manifest.routes["/"]?.modules, ["pages/index.tsx", "components/Button.tsx"]);
     assertEquals(manifest.css.length, 1);
     // Project modules, framework dependencies, and compiled CSS are uploaded.
     assert(rec.uploads.length >= 2);
     assert(rec.uploads.some((u) => u.contentType === "text/javascript"));
     assert(rec.uploads.some((u) => u.contentType === "text/css"));
+  });
+
+  describe("assets the project already has", () => {
+    const files = [
+      {
+        path: "pages/index.tsx",
+        content:
+          'import { Button } from "../components/Button.tsx"; export default () => <Button />;',
+      },
+      { path: "components/Button.tsx", content: "export const Button = () => null;" },
+    ];
+    const newRecord = (): Recorded => ({ began: false, uploads: [], manifest: null, states: [] });
+    const build = async (rec: Recorded, overrides: Partial<ReleaseAssetBuildClient> = {}) =>
+      await runReleaseAssetBuild(
+        baseInput(makeClient(files, rec, overrides), (source) => Promise.resolve(source)),
+        await tmp(),
+      );
+    const uploadedHashes = (rec: Recorded) => rec.uploads.map(({ hash }) => hash).sort();
+    const refusal = (status: number) =>
+      API_CLIENT_ERROR.create({ detail: `API request failed: ${status}`, status });
+    const manifestAssets = (rec: Recorded) => {
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      const { modules, css, routes, dependencies } = manifest;
+      return { modules, css, routes, dependencies };
+    };
+
+    it("uploads only what a repeat release changed, and publishes the same manifest", async () => {
+      const first = newRecord();
+      assertEquals((await build(first)).success, true);
+      const all = uploadedHashes(first);
+      assert(all.length >= 3);
+      const [changed, ...unchanged] = all;
+
+      const repeat = newRecord();
+      const lookups: string[][] = [];
+      const result = await build(repeat, {
+        lookupReleaseAssets: (_version, hashes) => {
+          lookups.push([...hashes].sort());
+          return Promise.resolve(unchanged);
+        },
+      });
+
+      assertEquals(result.success, true);
+      assertEquals(lookups, [all]);
+      assertEquals(uploadedHashes(repeat), [changed]);
+      assertEquals(manifestAssets(repeat), manifestAssets(first));
+    });
+
+    it("uploads every asset when the lookup fails", async () => {
+      const first = newRecord();
+      await build(first);
+
+      const rec = newRecord();
+      const result = await build(rec, {
+        lookupReleaseAssets: () => Promise.reject(new Error("lookup unavailable")),
+      });
+
+      assertEquals(result.success, true);
+      assertEquals(uploadedHashes(rec), uploadedHashes(first));
+    });
+
+    it("uploads the skipped assets and puts again when the API refuses the manifest", async () => {
+      const first = newRecord();
+      await build(first);
+      const all = uploadedHashes(first);
+
+      const rec = newRecord();
+      const puts: Array<{ manifest: unknown; uploads: number }> = [];
+      const result = await build(rec, {
+        lookupReleaseAssets: (_version, hashes) => Promise.resolve([...hashes]),
+        putReleaseAssetManifest: (_version, manifest) => {
+          puts.push({ manifest, uploads: rec.uploads.length });
+          return puts.length === 1
+            ? Promise.reject(refusal(400))
+            : Promise.resolve({ state: "ready", manifest_version: 7 });
+        },
+      });
+
+      assertEquals(result.success, true);
+      assertEquals(puts.map(({ uploads }) => uploads), [0, all.length]);
+      assertEquals(puts[0]?.manifest, puts[1]?.manifest);
+      assertEquals(uploadedHashes(rec), all);
+      assertEquals(rec.states, []);
+    });
+
+    it("tries once more only when a refusal can be about a skipped asset", async () => {
+      for (
+        const { skips, status, expectedPuts } of [
+          { skips: true, status: 400, expectedPuts: 2 },
+          { skips: false, status: 400, expectedPuts: 1 },
+          { skips: true, status: 409, expectedPuts: 1 },
+          { skips: true, status: 403, expectedPuts: 1 },
+          { skips: true, status: 503, expectedPuts: 1 },
+        ]
+      ) {
+        const rec = newRecord();
+        let puts = 0;
+        const result = await build(rec, {
+          lookupReleaseAssets: (_version, hashes) => Promise.resolve(skips ? [...hashes] : []),
+          putReleaseAssetManifest: () => {
+            puts++;
+            return Promise.reject(refusal(status));
+          },
+        });
+
+        assertEquals(result.success, false);
+        assertEquals(puts, expectedPuts, `skips ${skips}, status ${status}`);
+        assertEquals(rec.states.map(({ state }) => state), ["failed"]);
+      }
+    });
   });
 
   it("assembles App Router page routes from app/page modules", async () => {
@@ -428,6 +546,183 @@ describe("release asset build executor", () => {
     assertEquals(manifest.routes["/"], undefined);
     assertEquals(manifest.routes["/ok"]?.modules, ["pages/ok.tsx"]);
     assertEquals(manifest.modules["app/page.tsx"], undefined);
+  });
+
+  for (const rsc of [false, true]) {
+    for (const appRoot of ["app", "site"]) {
+      it(`publishes named client pages under ${appRoot} with RSC ${rsc}`, async () => {
+        const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+        const files = [
+          { path: "pages/index.tsx", content: "export default () => null;" },
+          { path: `${appRoot}/open.tsx`, content: '"use client"; export default () => null;' },
+          {
+            path: `${appRoot}/nested/index.tsx`,
+            content: '"use client"; export default () => null;',
+          },
+          { path: `${appRoot}/counter.client.tsx`, content: "export default () => null;" },
+          { path: `${appRoot}/closed.tsx`, content: "export default () => null;" },
+          {
+            path: `${appRoot}/_private/hidden.tsx`,
+            content: '"use client"; export default () => null;',
+          },
+          { path: `${appRoot}/open.test.tsx`, content: '"use client"; export default () => null;' },
+        ];
+        const result = await runReleaseAssetBuild({
+          ...baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+          loadConfig: releaseConfigLoader({
+            directories: { app: appRoot, pages: "pages" },
+            experimental: { rsc },
+          }),
+        }, await tmp());
+        assertEquals(result.success, true, result.error);
+        const manifest = parseReleaseAssetManifest(rec.manifest);
+        assertExists(manifest);
+        for (const path of ["open.tsx", "nested/index.tsx", "counter.client.tsx"]) {
+          assertExists(manifest.modules[`${appRoot}/${path}`], path);
+        }
+        for (const path of ["closed.tsx", "_private/hidden.tsx", "open.test.tsx"]) {
+          assertEquals(manifest.modules[`${appRoot}/${path}`], undefined, path);
+        }
+      });
+    }
+  }
+
+  for (const rsc of [false, true]) {
+    for (const healthy of [false, true]) {
+      it(`isolates broken named pages with RSC ${rsc} and healthy page ${healthy}`, async () => {
+        const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+        const files = [
+          { path: "app/bad.tsx", content: '"use client"; export default () => null;' },
+          ...(healthy
+            ? [{ path: "app/index.tsx", content: '"use client"; export default () => null;' }]
+            : []),
+        ];
+        const result = await runReleaseAssetBuild({
+          ...baseInput(makeClient(files, rec), (source, path) => {
+            if (path.endsWith("app/bad.tsx")) return Promise.reject(new Error("compile error"));
+            return Promise.resolve(source);
+          }),
+          loadConfig: releaseConfigLoader({ experimental: { rsc } }),
+        }, await tmp());
+        if (!healthy) {
+          assertCoverageFailure(result, rec, "module-transform-failed:app/bad.tsx");
+          return;
+        }
+        assertEquals(result.success, true, result.error);
+        const manifest = parseReleaseAssetManifest(rec.manifest);
+        assertExists(manifest);
+        assertExists(manifest.modules["app/index.tsx"]);
+        assertEquals(manifest.modules["app/bad.tsx"], undefined);
+      });
+    }
+  }
+
+  for (const appRoot of ["app", "site"]) {
+    it(`publishes browser-reachable reserved components under ${appRoot}`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const clientPaths = [
+        "error.tsx",
+        "nested/error.jsx",
+        "(group)/error.tsx",
+        "loading.tsx",
+        "not-found.tsx",
+      ];
+      const serverPaths = ["server/error.tsx", "server/loading.tsx", "server/not-found.tsx"];
+      const excludedPaths = [
+        "global-error.tsx",
+        "template.tsx",
+        "_private/error.tsx",
+        "@slot/error.tsx",
+      ];
+      const files = [
+        { path: `${appRoot}/page.tsx`, content: "export default () => null;" },
+        ...clientPaths.map((path) => ({
+          path: `${appRoot}/${path}`,
+          content: '"use client"; import { label } from "./helper.js"; export default () => label;',
+        })),
+        ...["", "nested/", "(group)/"].map((dir) => ({
+          path: `${appRoot}/${dir}helper.js`,
+          content: 'export const label = "Try again";',
+        })),
+        ...serverPaths.map((path) => ({
+          path: `${appRoot}/${path}`,
+          content: 'import "./secret.ts"; export default () => "<REDACTED>";',
+        })),
+        { path: `${appRoot}/server/secret.ts`, content: 'export const secret = "<REDACTED>";' },
+        ...excludedPaths.map((path) => ({
+          path: `${appRoot}/${path}`,
+          content: '"use client"; export default () => null;',
+        })),
+      ];
+      const result = await runReleaseAssetBuild({
+        ...baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+        loadConfig: releaseConfigLoader({ directories: { app: appRoot, pages: "pages" } }),
+      }, await tmp());
+      assertEquals(result.success, true, result.error);
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      for (const path of clientPaths) assertExists(manifest.modules[`${appRoot}/${path}`], path);
+      for (const dir of ["", "nested/", "(group)/"]) {
+        assertExists(manifest.modules[`${appRoot}/${dir}helper.js`]);
+      }
+      for (const path of [...serverPaths, ...excludedPaths, "server/secret.ts"]) {
+        assertEquals(manifest.modules[`${appRoot}/${path}`], undefined, path);
+      }
+      assert(rec.uploads.every((upload) => !upload.text.includes("<REDACTED>")));
+    });
+  }
+
+  for (const appRoot of ["app", "site"]) {
+    for (const name of ["error", "loading", "not-found"]) {
+      it(`inherits client imports of ${name} under ${appRoot}`, async () => {
+        const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+        const files = [
+          {
+            path: `${appRoot}/page.tsx`,
+            content: `"use client"; import Fallback from "./${name}.tsx"; export default Fallback;`,
+          },
+          {
+            path: `${appRoot}/${name}.tsx`,
+            content: 'import { label } from "./helper.ts"; export default () => label;',
+          },
+          { path: `${appRoot}/helper.ts`, content: 'export const label = "fallback";' },
+        ];
+        const result = await runReleaseAssetBuild({
+          ...baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+          loadConfig: releaseConfigLoader({ directories: { app: appRoot, pages: "pages" } }),
+        }, await tmp());
+        assertEquals(result.success, true, result.error);
+        const manifest = parseReleaseAssetManifest(rec.manifest);
+        assertExists(manifest);
+        assertExists(manifest.routes["/"]);
+        for (const file of files) assertExists(manifest.modules[file.path], file.path);
+      });
+    }
+  }
+
+  it("seeds only the error convention in non-RSC browser builds", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const files = [
+      { path: "app/page.tsx", content: "export default () => null;" },
+      { path: "app/error.tsx", content: 'import "./error-helper.ts"; export default () => null;' },
+      { path: "app/error-helper.ts", content: 'export const label = "Try again";' },
+      { path: "app/loading.tsx", content: 'import "./private.ts"; export default () => null;' },
+      { path: "app/not-found.tsx", content: 'import "./private.ts"; export default () => null;' },
+      { path: "app/private.ts", content: 'export const secret = "<REDACTED>";' },
+    ];
+    const result = await runReleaseAssetBuild({
+      ...baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+      loadConfig: releaseConfigLoader({ experimental: { rsc: false } }),
+    }, await tmp());
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertExists(manifest.routes["/"]);
+    assertExists(manifest.modules["app/error.tsx"]);
+    assertExists(manifest.modules["app/error-helper.ts"]);
+    for (const path of ["app/loading.tsx", "app/not-found.tsx", "app/private.ts"]) {
+      assertEquals(manifest.modules[path], undefined, path);
+    }
   });
 
   it("does not publish App Router server modules or their server-only imports", async () => {
@@ -1338,18 +1633,18 @@ describe("release asset build executor", () => {
       {
         path: "app/helper.mjs",
         content:
-          'import Client from "./mjs-client.tsx"; export const renderClient = () => Client();',
+          'import Client from "./_components/mjs-client.tsx"; export const renderClient = () => Client();',
       },
       {
         path: "app/helper.mdx",
-        content: 'import Client from "./mdx-client.tsx"\n\n<Client />',
+        content: 'import Client from "./_components/mdx-client.tsx"\n\n<Client />',
       },
       {
-        path: "app/mjs-client.tsx",
+        path: "app/_components/mjs-client.tsx",
         content: '"use client"; export default function Client() { return null; }',
       },
       {
-        path: "app/mdx-client.tsx",
+        path: "app/_components/mdx-client.tsx",
         content: '"use client"; export default function Client() { return null; }',
       },
     ];
@@ -1362,8 +1657,8 @@ describe("release asset build executor", () => {
     assertEquals(result.success, true, result.error);
     const manifest = parseReleaseAssetManifest(rec.manifest);
     assertExists(manifest);
-    assertEquals(manifest.routes["/"]?.modules, ["app/mjs-client.tsx"]);
-    assertEquals(manifest.modules["app/mdx-client.tsx"], undefined);
+    assertEquals(manifest.routes["/"]?.modules, ["app/_components/mjs-client.tsx"]);
+    assertEquals(manifest.modules["app/_components/mdx-client.tsx"], undefined);
   });
 
   it("uses hosted extension priority for relative server imports", async () => {
@@ -1375,19 +1670,19 @@ describe("release asset build executor", () => {
       },
       {
         path: "app/helper.mdx",
-        content: 'import Client from "./mdx-client.tsx"\n\n<Client />',
+        content: 'import Client from "./_components/mdx-client.tsx"\n\n<Client />',
       },
       {
         path: "app/helper.tsx",
         content:
-          'import Client from "./tsx-client.tsx"; export const renderClient = () => Client();',
+          'import Client from "./_components/tsx-client.tsx"; export const renderClient = () => Client();',
       },
       {
-        path: "app/mdx-client.tsx",
+        path: "app/_components/mdx-client.tsx",
         content: '"use client"; export default function Client() { return null; }',
       },
       {
-        path: "app/tsx-client.tsx",
+        path: "app/_components/tsx-client.tsx",
         content: '"use client"; export default function Client() { return null; }',
       },
     ];
@@ -1400,8 +1695,8 @@ describe("release asset build executor", () => {
     assertEquals(result.success, true, result.error);
     const manifest = parseReleaseAssetManifest(rec.manifest);
     assertExists(manifest);
-    assertEquals(manifest.routes["/"]?.modules, ["app/mdx-client.tsx"]);
-    assertEquals(manifest.modules["app/tsx-client.tsx"], undefined);
+    assertEquals(manifest.routes["/"]?.modules, ["app/_components/mdx-client.tsx"]);
+    assertEquals(manifest.modules["app/_components/tsx-client.tsx"], undefined);
   });
 
   it("redacts paths outside the project and keeps project paths readable", () => {
@@ -3800,6 +4095,39 @@ describe("release asset build executor", () => {
     assertEquals(manifest.routes["/ok"]?.modules, ["pages/ok.tsx"], "healthy routes still publish");
   });
 
+  for (const rsc of [false, true]) {
+    for (const appRoot of ["app", "site"]) {
+      for (const layoutDir of [appRoot, `${appRoot}/nested`]) {
+        it(`rejects named-page coverage with missing ${layoutDir} layout and RSC ${rsc}`, async () => {
+          const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+          const layoutPath = `${layoutDir}/layout.tsx`;
+          const client = makeClient([
+            {
+              path: `${appRoot}/nested/open.tsx`,
+              content: '"use client"; export default () => null;',
+            },
+            {
+              path: layoutPath,
+              content: '"use client"; export default ({ children }) => children;',
+            },
+          ], rec);
+          const result = await runReleaseAssetBuild({
+            ...baseInput(client, (source, path) => {
+              if (path.endsWith(layoutPath)) return Promise.reject(new Error("compile error"));
+              return Promise.resolve(source);
+            }),
+            loadConfig: releaseConfigLoader({
+              directories: { app: appRoot, pages: "pages" },
+              experimental: { rsc },
+            }),
+          }, await tmp());
+
+          assertCoverageFailure(result, rec, `module-transform-failed:${layoutPath}`);
+        });
+      }
+    }
+  }
+
   it("still fails closed when every page fails to transform", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const client = makeClient([
@@ -4886,7 +5214,7 @@ describe("release asset build executor", () => {
   it("does not rewrite import-like strings or comments in transformed modules", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
-      { path: "pages/index.tsx", content: "export default function Page() { return null; }" },
+      { path: "pages/index.tsx", content: `import "../components/Button";` },
       { path: "components/Button.tsx", content: "export const Button = () => null;" },
     ];
     const client = makeClient(files, rec);
@@ -5120,6 +5448,123 @@ describe("release asset build executor", () => {
     const result = await runReleaseAssetBuild(baseInput(client, transform), await tmp());
 
     assertCoverageFailure(result, rec, "module-transform-failed:pages/index.tsx");
+  });
+
+  for (
+    const [name, directory, path, source] of [
+      ["a server action", "", "lib/save.ts", `"use server"; IMPORT`],
+      ["an API route", "src/", "src/app/api/save/route.ts", "IMPORT"],
+      ["a file next to a page", "src/", "src/app/save.ts", "IMPORT"],
+      ["a file in a hidden folder", "", "lib/.data/save.ts", "IMPORT"],
+    ] as const
+  ) {
+    it(`does not publish what ${name} imports`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const files = [
+        {
+          path: `${directory}app/page.tsx`,
+          content:
+            `import Loader from "@/${directory}components/Loader.tsx"; export default () => <Loader />;`,
+        },
+        {
+          path: `${directory}components/Loader.tsx`,
+          content: `"use client"; export default function Loader({ name }) {
+            return <script type="module" src={"/_vf_modules/${directory}lib/" + name + ".js"} />;
+          }`,
+        },
+        { path: `${directory}lib/widget.ts`, content: "export {};" },
+        {
+          path,
+          content: source.replace(
+            "IMPORT",
+            `import { store } from "@/${directory}lib/store.ts";
+              export async function POST(value) { return store(value); }`,
+          ),
+        },
+        {
+          path: `${directory}lib/store.ts`,
+          content: `import { target } from "./target.ts"; export const store = (x) => [target, x];`,
+        },
+        { path: `${directory}lib/target.ts`, content: `export const target = "";` },
+      ];
+
+      const result = await runReleaseAssetBuild(
+        {
+          ...baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+          loadConfig: () =>
+            Promise.resolve({
+              experimental: { rsc: true },
+              directories: { app: `${directory}app` },
+            }),
+        },
+        await tmp(),
+      );
+
+      assertEquals(result.success, true, result.error);
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      assertEquals(
+        Object.keys(manifest.modules).sort(),
+        [`${directory}components/Loader.tsx`, `${directory}lib/widget.ts`],
+      );
+    });
+  }
+
+  it("publishes listed files that only an unlisted file imports", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const files = [
+      {
+        path: "pages/board.tsx",
+        content: `export default function Board({ names }) {
+            return names.map((name) =>
+              <script type="module" src={"/_vf_modules/widgets/" + name + ".js"} />);
+          }`,
+      },
+      {
+        path: "lib/registry.ts",
+        content: `import * as chart from "../widgets/chart.ts"; export const widgets = { chart };`,
+      },
+      { path: "widgets/chart.ts", content: "export {};" },
+    ];
+
+    const result = await runReleaseAssetBuild(
+      baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+      await tmp(),
+    );
+
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertEquals(Object.keys(manifest.modules).sort(), ["pages/board.tsx", "widgets/chart.ts"]);
+  });
+
+  it("builds the other pages when the browser cannot load one", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const files = [
+      {
+        path: "pages/settings.tsx",
+        content: `const config = { b: 2 };
+          const { a = 1 } = config;
+          export async function getServerData() { return { props: { a } }; }
+          export default function Settings() { return null; }`,
+      },
+      {
+        path: "pages/index.tsx",
+        content: `import "../lib/label.ts"; export default function Home() { return null; }`,
+      },
+      { path: "lib/label.ts", content: "export {};" },
+    ];
+
+    const result = await runReleaseAssetBuild(
+      baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+      await tmp(),
+    );
+
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertExists(manifest.routes["/"]);
+    assertExists(manifest.modules["lib/label.ts"]);
   });
 
   it("dedupes identical transformed bytes into a single upload", async () => {
@@ -5736,6 +6181,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       () => 'import {} from "x.css";',
     ).join("\n");
     const files = [
+      { path: "pages/index.tsx", content: "export default () => null;" },
       { path: "app/live.css", content: ".live { color: green; }" },
       {
         path: "app/layout.tsx",
@@ -5744,8 +6190,12 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       },
     ];
 
+    const transformed: string[] = [];
     const result = await runReleaseAssetBuild(
-      baseInput(makeClient(files, rec), () => Promise.resolve("export default null;")),
+      baseInput(makeClient(files, rec), (_source, path) => {
+        transformed.push(path);
+        return Promise.resolve("export default null;");
+      }),
       await tmp(),
     );
 
@@ -5754,6 +6204,9 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       result.error ?? "",
       "Release CSS import scan exceeds 50000 matches",
     );
+    assertEquals(transformed, []);
+    assertEquals(rec.uploads, []);
+    assertEquals(rec.manifest, null);
   });
 
   it("merges module CSS imported with a query or fragment suffix", async () => {

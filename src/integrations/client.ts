@@ -586,7 +586,7 @@ export async function createIntegrationClient(
 
   const client: IntegrationClient = Object.freeze({
     project: selectedProject,
-    listIntegrations(options: { search?: string; sortOrder?: "asc" | "desc" } = {}) {
+    listIntegrations(options: Parameters<IntegrationClient["listIntegrations"]>[0] = {}) {
       return pages<IntegrationCatalogEntry>(
         "/integrations",
         "data",
@@ -594,6 +594,7 @@ export async function createIntegrationClient(
           sort_by: "name",
           sort_order: options.sortOrder ?? "asc",
           ...(options.search ? { search: options.search } : {}),
+          ...(options.category ? { category: options.category } : {}),
         },
         (item) =>
           identifier(item.name) && typeof item.display_name === "string" &&
@@ -706,11 +707,20 @@ export async function createIntegrationClient(
           typeof item.description === "string" && record(item.inputSchema),
       );
     },
-    listConnections(integration: string, options: ConnectionRequestOptions = {}) {
+    listConnections(
+      integration: string,
+      options: NonNullable<Parameters<IntegrationClient["listConnections"]>[1]> = {},
+    ) {
       return pages<IntegrationClientConnection>(
         `/projects/${encodeURIComponent(selectedProject.id)}/connections`,
         "data",
-        { integration: integrationName(integration), sort_by: "created_at", sort_order: "asc" },
+        {
+          integration: integrationName(integration),
+          sort_by: "created_at",
+          sort_order: "asc",
+          ...(options.status !== undefined ? { status: options.status } : {}),
+          ...(options.search !== undefined ? { search: options.search } : {}),
+        },
         (item) =>
           uuid(item.id) && uuid(item.connection_generation_id) &&
           item.integration === integration && (item.scope === "user" || item.scope === "project") &&

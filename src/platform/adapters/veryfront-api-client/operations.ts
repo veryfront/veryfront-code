@@ -24,6 +24,7 @@ import {
 import { API_CLIENT_ERROR, VeryfrontError } from "./types.ts";
 import { getHostSecret } from "#veryfront/platform/compat/process/env.ts";
 import {
+  isHostInternalSourceApiOrigin,
   requireHostPrivateApiHttps,
   resolveHostOwnedApiBaseUrl,
   resolveHostOwnedSourceApiBaseUrl,
@@ -49,6 +50,7 @@ import {
   getListReleaseFilesResponseSchema,
   getProjectSchema,
   getProjectWithEnvironmentsSchema,
+  getReleaseAssetLookupResponseSchema,
   getReleaseAssetManifestBuildResponseSchema,
   getReleaseAssetManifestResponseSchema,
   getReleaseAssetManifestStateResponseSchema,
@@ -59,6 +61,7 @@ import {
   type PageInfo,
   type Project,
   type ProjectFile,
+  type ReleaseAssetLookupResponse,
   type ReleaseAssetManifestApiResponse,
   type ReleaseAssetManifestBuildResponse,
   type ReleaseAssetManifestStateResponse,
@@ -71,6 +74,9 @@ import { copyFixedUint8ArrayWithinLimit } from "../file-system-capabilities.ts";
 
 const logger = baseLogger.component("api");
 
+// Project metadata is on the request initialization path. Keep a stalled
+// upstream from consuming the general 30-second budget on every retry.
+const PROJECT_READ_TIMEOUT_MS = 5_000;
 const DEFAULT_PAGE_LIMIT = 100;
 // The API takes larger pages for listings without content. A fresh credential
 // lists a branch as metadata, so this keeps that listing to one request for
@@ -540,7 +546,10 @@ export class VeryfrontAPIOperations {
       () => {
         const token = this.#tokenProvider();
         const isStoredLogin = token === getHostSecret("VERYFRONT_API_TOKEN");
-        if (isStoredLogin || isPrivateSourceCredential(token)) {
+        if (
+          isStoredLogin ||
+          (isPrivateSourceCredential(token) && !isHostInternalSourceApiOrigin(apiBaseUrl))
+        ) {
           requireHostPrivateApiHttps(apiBaseUrl);
           const selectedOrigin = tokenBoundaryApply(
             tokenBoundaryOriginGetter,
@@ -613,7 +622,10 @@ export class VeryfrontAPIOperations {
   }
 
   async getProject(projectRef: string, signal?: AbortSignal): Promise<Project> {
-    const raw = await this.request(`/projects/${encodeURIComponent(projectRef)}`, { signal });
+    const raw = await this.request(`/projects/${encodeURIComponent(projectRef)}`, {
+      signal,
+      timeoutMs: PROJECT_READ_TIMEOUT_MS,
+    });
     return getProjectSchema().parse(raw);
   }
 
@@ -1102,7 +1114,10 @@ export class VeryfrontAPIOperations {
         logger.debug("lookupProjectByDomain", { domain });
 
         try {
-          const raw = await this.request(url, { signal: options.signal });
+          const raw = await this.request(url, {
+            signal: options.signal,
+            timeoutMs: PROJECT_READ_TIMEOUT_MS,
+          });
           const project = getProjectWithEnvironmentsSchema().parse(raw);
 
           const matchingEnv = project.environments?.find((env) =>
@@ -1331,6 +1346,29 @@ export class VeryfrontAPIOperations {
       replaySafe: true,
     });
     return getReleaseAssetManifestBuildResponseSchema().parse(raw);
+  }
+
+  /** Which of the given hashes the project's latest published release assets already include. */
+  async lookupReleaseAssets(
+    projectRef: string,
+    version: string,
+    contentHashes: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<ReleaseAssetLookupResponse> {
+    const url = `/projects/${encodeURIComponent(projectRef)}/releases/${
+      encodeURIComponent(version)
+    }/asset-manifest/assets/lookup`;
+    logger.debug("lookupReleaseAssets", { projectRef, version, count: contentHashes.length });
+
+    const raw = await this.request(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content_hashes: contentHashes }),
+      signal,
+      // Changes nothing, so a repeat is harmless.
+      replaySafe: true,
+    });
+    return getReleaseAssetLookupResponseSchema().parse(raw);
   }
 
   async writeReleaseAsset(

@@ -1,3 +1,6 @@
+import integrationDurations from "./integration-durations.json" with {
+  type: "json",
+};
 import { walk } from "#std/fs/walk";
 import {
   assert,
@@ -16,6 +19,7 @@ import {
 import {
   buildDenoSuiteCommandArgs,
   buildDenoSuiteProcessEnv,
+  createDenoFailureDetector,
   DENO_SUITE_PROFILES,
   handleDenoSuiteStatus,
   LOOPBACK_ALLOW_NET,
@@ -29,6 +33,7 @@ import {
 } from "./suites.ts";
 import { classifyTestPath } from "./test-layout.ts";
 import {
+  estimateIntegrationProfileSeconds,
   formatSuitePlan,
   planIntegrationShard,
   planSuiteFiles,
@@ -105,6 +110,56 @@ describe("native filesystem watcher measurement isolation", () => {
           parallel: shouldRunDenoBatchInParallel(true, [watcherTest]),
         }).includes("--parallel"),
         false,
+      );
+    }
+  });
+});
+
+describe("repository source audit scheduling", () => {
+  it("keeps the cwd audit apart from temporary CLI source copies", () => {
+    const audit = "tests/integration/ci/process-isolated-cwd.test.ts";
+    const fixtures = [
+      "tests/integration/cli/diagnostics-startup.test.ts",
+      "tests/integration/cli/ndjson-startup.test.ts",
+      "tests/integration/cli/mcp-startup-output.test.ts",
+    ];
+    for (const fixture of fixtures) {
+      for (const files of [[audit, fixture], [fixture, audit]]) {
+        for (const limit of [50, 100, null]) {
+          assertEquals(
+            partitionDenoSuiteFiles(files, limit),
+            files.map((file) => [file]),
+          );
+        }
+      }
+    }
+    for (
+      const suite of [
+        "integration:legacy-tests-root",
+        "coverage:integration",
+      ] as const
+    ) {
+      assertEquals(
+        buildDenoSuiteCommandArgs(suite, [audit], {
+          parallel: shouldRunDenoBatchInParallel(true, [audit]),
+        }).includes("--parallel"),
+        false,
+      );
+    }
+  });
+});
+
+describe("framework source preparation", () => {
+  it("keeps rebuilds apart from worker read audits and each other", () => {
+    const marker = "tests/integration/security/project-code-marker.test.ts";
+    const capture =
+      "tests/integration/transforms/framework-capture-binary.test.ts";
+    const proxy = "tests/integration/vfs-proxy-mode-e2e.test.ts";
+    const runner = "tests/integration/security/runner-api-route.test.ts";
+    for (const limit of [50, 100, null]) {
+      assertEquals(
+        partitionDenoSuiteFiles([marker, capture, proxy, runner], limit),
+        [[marker], [capture], [proxy], [runner]],
       );
     }
   });
@@ -573,6 +628,102 @@ describe("suite planning parity", () => {
     }
   });
 
+  it("predicts observed integration batches within thirty seconds", async () => {
+    const measurements = JSON.parse(
+      await Deno.readTextFile(
+        new URL("./integration-batch-measurements.json", import.meta.url),
+      ),
+    );
+    for (const batches of measurements.shards) {
+      let estimate = 0;
+      let observed = 0;
+      for (const batch of batches) {
+        // Recreate the measured work and critical path without coupling this
+        // historical fixture to the current file inventory or timing table.
+        const files = Array.from(
+          { length: batch.count },
+          (_, i) =>
+            batch.count === 1
+              ? "tests/integration/rendering/isolated-error-pages.test.ts"
+              : `file-${i}.test.ts`,
+        );
+        const durations = Object.fromEntries(files.map((file, i) => [
+          file,
+          i === 0
+            ? batch.longest
+            : (batch.work - batch.longest) / (batch.count - 1),
+        ]));
+        const predicted = estimateIntegrationProfileSeconds(
+          files,
+          durations,
+          50,
+        );
+        assert(
+          Math.abs(predicted - batch.wallSeconds) <= 30,
+          JSON.stringify({ predicted, batch }),
+        );
+        estimate += predicted;
+        observed += batch.wallSeconds;
+      }
+      assert(
+        Math.abs(estimate - observed) <= 40,
+        JSON.stringify({ estimate, observed }),
+      );
+    }
+  });
+
+  it("accounts for the longest parallel file and serial batch barriers", () => {
+    const isolated = "tests/integration/rendering/isolated-error-pages.test.ts";
+    assertEquals(
+      estimateIntegrationProfileSeconds(
+        [
+          "tests/integration/rendering/a.test.ts",
+          isolated,
+          "tests/integration/rendering/z.test.ts",
+        ],
+        {
+          "tests/integration/rendering/a.test.ts": 213,
+          [isolated]: 27,
+          "tests/integration/rendering/z.test.ts": 20,
+        },
+        50,
+      ),
+      263,
+    );
+    assertEquals(
+      estimateIntegrationProfileSeconds(
+        ["a.test.ts", "b.test.ts", "c.test.ts"],
+        { "a.test.ts": 10, "b.test.ts": 10, "c.test.ts": 10 },
+        2,
+      ),
+      22,
+    );
+  });
+
+  it("balances current integration measurements within one minute", async () => {
+    const plans = await Promise.all(
+      [1, 2, 3].map((index) => planIntegrationShard({ index, total: 3 })),
+    );
+    assertEquals(DENO_SUITE_PROFILES["integration:cli"].maxFilesPerProcess, 25);
+    assertEquals(
+      DENO_SUITE_PROFILES["integration:legacy-tests-root"].maxFilesPerProcess,
+      50,
+    );
+    const durations: Readonly<Record<string, number>> = integrationDurations;
+    const loads = plans.map((profiles) =>
+      profiles.reduce((sum, plan) =>
+        sum + estimateIntegrationProfileSeconds(
+          plan.files,
+          durations,
+          plan.suite === "integration:cli" ? 25 : 50,
+        ), 0)
+    );
+    assert(
+      Math.max(...loads) - Math.min(...loads) <= 60,
+      JSON.stringify(loads),
+    );
+  });
+
   it("uses locale-independent ordinal ordering for shard membership", () => {
     assertEquals(
       selectOrdinalShard(
@@ -651,6 +802,28 @@ describe("suite planning parity", () => {
     });
 
     assertEquals(JSON.parse(formatSuitePlan(plan)), plan);
+  });
+});
+
+describe("integration batch shutdown", () => {
+  it("recognizes split ANSI results without treating logged failures as verdicts", () => {
+    const failed = createDenoFailureDetector();
+    const chunk = (text: string) => failed(new TextEncoder().encode(text));
+    assert(!chunk("------- output -------\nrender ... FAILED (1ms)\n"));
+    assert(!chunk("----- output end -----\nrender ... ok (1ms)\n"));
+    assert(
+      !chunk(
+        "./render.test.ts => Concurrent Renders ... different pages ... \x1b[31mFAI",
+      ),
+    );
+    assert(chunk("LED\x1b[0m \x1b[38;5;245m(21s)\x1b[0m\n"));
+  });
+
+  it("recognizes failures after an output end marker joined to partial text", () => {
+    const failed = createDenoFailureDetector();
+    const chunk = (text: string) => failed(new TextEncoder().encode(text));
+    assert(!chunk("------- output -------\npartial----- output end -----\n"));
+    assert(chunk("render ... FAILED (1ms)\n"));
   });
 });
 
@@ -1175,6 +1348,7 @@ async function legacyRuntimeFiles(runtime: "node" | "bun"): Promise<string[]> {
       "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-env-file-startup.test.ts",
       "tests/integration/agent/service-header-boundary.test.ts",
       "tests/integration/agent/service-request-defaults.test.ts",
+      "tests/integration/agent/project-run-broker-ingress.test.ts",
       "tests/integration/agent/service-native-invocation.test.ts",
       "tests/integration/agent/invocation-ingress-credentials.test.ts",
       "tests/integration/agent/run-cancellation-authorization.test.ts",
@@ -1221,6 +1395,7 @@ async function legacyRuntimeFiles(runtime: "node" | "bun"): Promise<string[]> {
       "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-env-file-startup.test.ts",
       "tests/integration/agent/service-header-boundary.test.ts",
       "tests/integration/agent/service-request-defaults.test.ts",
+      "tests/integration/agent/project-run-broker-ingress.test.ts",
       "tests/integration/agent/service-native-invocation.test.ts",
       "tests/integration/agent/invocation-ingress-credentials.test.ts",
       "tests/integration/agent/run-cancellation-authorization.test.ts",

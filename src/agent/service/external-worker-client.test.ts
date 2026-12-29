@@ -289,6 +289,50 @@ it("session updates retain the execution fence after completion clears authority
   );
 });
 
+for (
+  const [leaseCase, leaseFields] of Object.entries({
+    populated: {
+      canonical_run_id: id,
+      effective_deadline_at: "2026-12-29T01:00:00+01:00",
+    },
+    nullable: { canonical_run_id: null },
+    legacy: {},
+  })
+) {
+  for (const exact of [false, true]) {
+    it(`${exact ? "exact" : "numeric"} claims and renewals preserve ${leaseCase} lease fields`, async () => {
+      const numericExpected = { ...run, ...leaseFields };
+      const expected = exact
+        ? {
+          ...numericExpected,
+          event_id_encoding: "postgres-bigint-decimal-v1" as const,
+          latest_event_id: "9007199254740993",
+        }
+        : numericExpected;
+      const responses = [
+        { outcome: "claimed", run: expected, credentials },
+        { outcome: "renewed", run: expected, credentials },
+        { outcome: "renewed", run: expected, credentials },
+      ];
+      const client = createExternalAgentWorkerClient({
+        apiUrl: "https://api.example.test",
+        authToken: "owner",
+        fetch: () => Promise.resolve(Response.json(responses.shift())),
+      });
+      assertEquals(await (exact ? client.claimExactRun(input) : client.claimRun(input)), expected);
+      assertEquals(
+        await (exact ? client.renewExactRunLease(input) : client.renewRunLease(input)),
+        expected,
+      );
+      const renewal = await (exact
+        ? client.renewExactRunLeaseWithOutcome(input)
+        : client.renewRunLeaseWithOutcome(input));
+      assertEquals(renewal.outcome, "renewed");
+      assertEquals(renewal.run, expected);
+    });
+  }
+}
+
 const storedTimestamps = {
   created_at: "2026-12-27T10:00:00.000Z",
   started_at: "2026-12-27T10:01:00.000Z",
@@ -603,6 +647,110 @@ for (const exact of [false, true]) {
   });
 }
 
+for (
+  const method of [
+    "heartbeat",
+    "claimRun",
+    "claimExactRun",
+    "renewRunLease",
+    "renewRunLeaseWithOutcome",
+    "renewExactRunLease",
+    "renewExactRunLeaseWithOutcome",
+  ] as const
+) {
+  for (
+    const header of [
+      "7",
+      "0",
+      undefined,
+      "unreadable",
+      "-1",
+      "1.5",
+      "7seconds",
+      "1e2",
+      "Infinity",
+      "9007199254740993",
+    ]
+  ) {
+    for (const body of ['{"code":"RATE_LIMITED"}', "Too many requests"]) {
+      it(`${method} exposes only valid Retry-After seconds (${header}) for ${body}`, async () => {
+        const client = createExternalAgentWorkerClient({
+          apiUrl: "https://api.example.test",
+          authToken: "owner",
+          fetch: () =>
+            Promise.resolve(
+              new Response(body, {
+                status: 429,
+                headers: header === undefined ? {} : { "Retry-After": header },
+              }),
+            ),
+        });
+        const error = await assertRejects(
+          () => method === "heartbeat" ? client.heartbeat(id) : client[method](input),
+          VeryfrontError,
+        );
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, NETWORK_ERROR.slug);
+        assertEquals(error.status, NETWORK_ERROR.status);
+        assertEquals(error.message, NETWORK_ERROR.create({ detail: body }).message);
+        assertEquals(error.detail, body);
+        assertEquals(error.context, {
+          httpStatus: 429,
+          ...(body.startsWith("{") ? { code: "RATE_LIMITED" } : {}),
+          ...(header === "7" || header === "0" ? { retryAfterSeconds: Number(header) } : {}),
+        });
+      });
+    }
+  }
+}
+
+it("other HTTP statuses ignore Retry-After", async () => {
+  const client = createExternalAgentWorkerClient({
+    apiUrl: "https://api.example.test",
+    authToken: "owner",
+    fetch: () =>
+      Promise.resolve(
+        new Response("Unavailable", {
+          status: 503,
+          headers: { "Retry-After": "7" },
+        }),
+      ),
+  });
+  const error = await assertRejects(() => client.claimRun(input), VeryfrontError);
+  assertInstanceOf(error, VeryfrontError);
+  assertEquals(error.context, { httpStatus: 503 });
+});
+
+for (const method of ["claimRun", "claimExactRun"] as const) {
+  for (
+    const [status, body, context] of [
+      [400, '{"code":"WORKER_DISABLED"}', { httpStatus: 400, code: "WORKER_DISABLED" }],
+      [429, '{"code":"RATE_LIMITED"}', { httpStatus: 429, code: "RATE_LIMITED" }],
+      [429, "Too many requests", { httpStatus: 429 }],
+      [400, '{"code":42}', { httpStatus: 400 }],
+    ] as const
+  ) {
+    it(`${method} exposes HTTP ${status} and any string problem code for ${body}`, async () => {
+      let requests = 0;
+      const client = createExternalAgentWorkerClient({
+        apiUrl: "https://api.example.test",
+        authToken: "owner",
+        fetch: () => {
+          requests++;
+          return Promise.resolve(new Response(body, { status }));
+        },
+      });
+      const error = await assertRejects(() => client[method](input), VeryfrontError);
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, NETWORK_ERROR.slug);
+      assertEquals(error.status, NETWORK_ERROR.status);
+      assertEquals(error.detail, body);
+      assertEquals(error.context, context);
+      assertEquals(requests, 1);
+    });
+  }
+}
+
 for (const method of ["updateRunSession", "recordSession"] as const) {
   it(`${method} exposes a structured lost-lease code`, async () => {
     const client = createExternalAgentWorkerClient({
@@ -668,4 +816,5 @@ it("other worker operations keep NETWORK_ERROR for a lost-lease problem", async 
   assertInstanceOf(error, VeryfrontError);
   assertEquals(error.slug, NETWORK_ERROR.slug);
   assertEquals(error.message, NETWORK_ERROR.create({ detail: body }).message);
+  assertEquals(error.context, { httpStatus: 400, code: "RUN_LEASE_LOST" });
 });

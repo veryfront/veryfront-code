@@ -216,6 +216,30 @@ describe("large generated files", () => {
     });
   }
 
+  it("uses resolved decorator flags in large-source preprocessing and preserves raw settings", async () => {
+    const contents =
+      "function d(...a: unknown[]) {} class A { field = 1; m(@d x: number) {} } export { A };" +
+      "var a;".repeat(4_000);
+    assert(needsSourceCheck(contents));
+    for (
+      const tsconfigRaw of [
+        { compilerOptions: { experimentalDecorators: false, useDefineForClassFields: false } },
+        '{ /* project settings */ "compilerOptions": { "experimentalDecorators": false, "useDefineForClassFields": false } }',
+      ]
+    ) {
+      const { outputFiles } = await bundler.bundle({
+        stdin: { contents, loader: "ts" },
+        format: "esm",
+        write: false,
+        logLevel: "silent",
+        tsconfigRaw,
+        typescriptDecoratorOptions: { experimentalDecorators: true, emitDecoratorMetadata: false },
+      });
+      assert(outputFiles[0]!.text.includes("__decorateParam"));
+      assert(outputFiles[0]!.text.includes("this.field = 1"));
+    }
+  });
+
   it("compiles files with the settings of their project", async () => {
     const dir = await Deno.realPath(await makeTempDir());
     const contents = "function d(...a: unknown[]) {} class A { m(@d x: number) {} } export { A };" +
@@ -231,7 +255,12 @@ describe("large generated files", () => {
       await Deno.writeTextFile(`${dir}/tsconfig.json`, '{ "extends": "./base.json" }');
       await Deno.writeTextFile(`${dir}/src/main.ts`, contents);
       await Deno.writeTextFile(`${dir}/src/broken-main.ts`, "let a, a;");
-      const options = { write: false, logLevel: "silent" as const, absWorkingDir: dir };
+      const options = {
+        write: false,
+        logLevel: "silent" as const,
+        absWorkingDir: dir,
+        readableFolders: [dir],
+      };
       const stdin = { contents, loader: "ts" as const };
       const main = { ...options, entryPoints: [`${dir}/src/main.ts`] };
       for (
@@ -249,6 +278,21 @@ describe("large generated files", () => {
     } finally {
       await Deno.remove(dir, { recursive: true });
     }
+  });
+
+  it("keeps expanded nested statements with an inline source map", async () => {
+    const contents = "{".repeat(12) + "a;".repeat(100_000) + "}".repeat(12);
+    assert(needsSourceCheck(contents));
+    const { outputFiles } = await bundler.bundle({
+      stdin: { contents, sourcefile: "nested.js" },
+      write: false,
+      logLevel: "silent",
+      sourcemap: "inline",
+    });
+    const output = outputFiles[0]!.text;
+    assert(output.includes("a;"));
+    const map = JSON.parse(Buffer.from(output.split("base64,")[1]!, "base64").toString());
+    assertEquals(map.sourcesContent, [contents]);
   });
 
   it("names the original in a source map", async () => {
@@ -280,7 +324,11 @@ describe("large generated files", () => {
       await Deno.writeTextFile(`${dir}/from/b.ts`, texts[1]!);
       const settings = { bundle: true, write: false, format: "esm", sourcemap: "inline" } as const;
       const run = async (options: BundleOptions) => {
-        const { outputFiles } = await bundler.bundle({ ...settings, ...options });
+        const { outputFiles } = await bundler.bundle({
+          ...settings,
+          ...options,
+          readableFolders: [dir],
+        });
         const text = outputFiles[0]!.text;
         const encoded = text.split("base64,")[1]!;
         return { text, map: JSON.parse(Buffer.from(encoded, "base64").toString()) };
@@ -434,6 +482,7 @@ describe("large generated files", () => {
       await Deno.writeTextFile(`${dir}/a.js`, entry);
       const { outputFiles } = await bundler.bundle({
         entryPoints: [`${dir}/a.js`],
+        readableFolders: [dir],
         bundle: true,
         write: false,
         format: "esm",
@@ -561,6 +610,31 @@ describe("large generated files", () => {
       [message, { reason: "other" }],
     ]);
     assertEquals(await run(() => build({ ...small, "b.js": "export {};" })), []);
+
+    // A rebuild logs where its build context was created, whoever asks for it.
+    const context = await runWithRequestContextAsync(
+      { logger, requestId: "test" },
+      () =>
+        bundler.context({
+          entryPoints: ["a.js"],
+          bundle: true,
+          write: false,
+          logLevel: "silent",
+          plugins: [files({ "a.js": ERRORS })],
+        }),
+    );
+    try {
+      logged.length = 0;
+      const elsewhere: unknown[][] = [];
+      const other = { warn: (...args: unknown[]) => elsewhere.push(args) } as unknown as Logger;
+      await runWithRequestContextAsync(
+        { logger: other, requestId: "other" },
+        () => assertRejects(() => context.rebuild()),
+      );
+      assertEquals([logged, elsewhere], [[[message, { reason: "other" }]], []]);
+    } finally {
+      await context.dispose();
+    }
   });
 
   it("prints a file whatever its name is", async () => {
@@ -574,6 +648,7 @@ describe("large generated files", () => {
           const stdin = { contents: `export * from "./${name}.ts"`, resolveDir: dir };
           const { outputFiles } = await bundler.bundle({
             stdin,
+            readableFolders: [dir],
             bundle: true,
             format: "esm",
             write: false,
@@ -605,7 +680,12 @@ describe("large generated files", () => {
         [{ platform: "node" }, "process.env.NODE_ENV"],
       ];
       for (const [options, expected] of cases) {
-        const { outputFiles } = await build({}, { entryPoints: [file], plugins: [], ...options });
+        const { outputFiles } = await build({}, {
+          entryPoints: [file],
+          readableFolders: [dir],
+          plugins: [],
+          ...options,
+        });
         assert(outputFiles[0]!.text.includes(`console.log(${expected})`), JSON.stringify(options));
       }
     } finally {
@@ -642,7 +722,12 @@ describe("large generated files", () => {
         setup: ({ onResolve }) => onResolve({ filter: /.*/ }, () => ({ path: file })),
       };
       for (const plugins of [[], [resolver]]) {
-        const { outputFiles } = await build({}, { entryPoints: [file], format: "esm", plugins });
+        const { outputFiles } = await build({}, {
+          entryPoints: [file],
+          readableFolders: [dir],
+          format: "esm",
+          plugins,
+        });
         const { A } = await import(
           `data:text/javascript,${encodeURIComponent("var a;" + outputFiles[0]!.text)}`
         );

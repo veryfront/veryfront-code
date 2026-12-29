@@ -10,6 +10,7 @@ import { extractImports } from "../utils/import-utils.ts";
 import { getEsbuildLoader } from "../../utils/file-types.ts";
 import { COMPILATION_ERROR, createError, ensureError, toError } from "#veryfront/errors";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
+import { projectFolders } from "#veryfront/extensions/bundler/project-folders.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 
 /**
@@ -55,6 +56,7 @@ export function bundleScript(
             "process.env.NODE_ENV": JSON.stringify(options.mode),
           },
           logLevel: "silent",
+          readableFolders: await projectFolders(options.projectDir),
         });
 
         const output = buildResult.outputFiles?.[0];

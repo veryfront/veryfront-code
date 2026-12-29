@@ -1,0 +1,286 @@
+/** Keeps the list of browser modules for each release, preview and local folder. */
+
+import type { VeryfrontConfig } from "#veryfront/config";
+import { registerLRUCache } from "#veryfront/cache";
+import { join } from "#veryfront/compat/path/index.ts";
+import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
+import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
+import { serverLogger } from "#veryfront/utils";
+import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
+import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
+import {
+  type BrowserModules,
+  type BrowserModuleSources,
+  collectBrowserModules,
+  UNCHECKED_FILE_RETRY_MS,
+} from "./browser-modules.ts";
+import { readServableModuleSource } from "./module-source-reader.ts";
+
+const logger = serverLogger.component("browser-modules");
+
+/** How soon a list of files that can change may be collected again. */
+const REFRESH_INTERVAL_MS = 2_000;
+/**
+ * How long a listed file stays listed on a file system that doesn't report
+ * edits. Other previews get a new list with every edit.
+ */
+const UNVERSIONED_LIST_TTL_MS = 30_000;
+const MAX_CACHED_PROJECTS = 200;
+
+/**
+ * First framework version whose release builds remove every server data
+ * function, and never name a server component's files as files of a page.
+ */
+const FIRST_TRUSTED_BUILDER_PATCH = 1254;
+
+export interface BrowserModuleScope {
+  adapter: RuntimeAdapter;
+  projectDir: string;
+  projectId: string;
+  /** Set only when the request reads this release's frozen files. */
+  releaseId?: string | null;
+  branch?: string | null;
+  config?: VeryfrontConfig;
+  /**
+   * True on a standalone server. Its pages can also load loose files through an address
+   * without a fixed folder. A preview refuses these, as the published site does.
+   */
+  isStandalone?: boolean;
+}
+
+interface CacheEntry {
+  modules: BrowserModules;
+  collectedAt: number;
+}
+
+interface SourceListing {
+  getAllSourceFiles?: (
+    options?: { waitForWarmup?: boolean; omitStaleContent?: boolean },
+  ) => Promise<Array<{ path: string; content?: string }>>;
+}
+
+const cache = new LRUCache<string, CacheEntry>({ maxEntries: MAX_CACHED_PROJECTS });
+registerLRUCache("project-browser-modules", cache);
+/** The last complete list of each project whose files can change. */
+const latest = new LRUCache<string, BrowserModules>({ maxEntries: MAX_CACHED_PROJECTS });
+registerLRUCache("project-browser-modules-latest", latest);
+const pending = new Map<string, Promise<CacheEntry | null>>();
+const manifests = new WeakMap<
+  ReleaseAssetManifest,
+  WeakMap<BrowserModules, ReleaseAssetManifest>
+>();
+
+/** List every project file, with its content when the listing already holds it. */
+async function listProjectFiles(
+  scope: BrowserModuleScope,
+): Promise<Map<string, string | undefined>> {
+  const { adapter, projectDir } = scope;
+  const fs = adapter.fs as { getUnderlyingAdapter?: () => unknown };
+  const listing = typeof fs.getUnderlyingAdapter === "function"
+    ? fs.getUnderlyingAdapter() as SourceListing | null
+    : null;
+  if (typeof listing?.getAllSourceFiles === "function") {
+    const files = await listing.getAllSourceFiles({
+      waitForWarmup: true,
+      omitStaleContent: true,
+    });
+    return new Map(files.map((file) => [file.path.replace(/^\/+/, ""), file.content]));
+  }
+
+  const paths = new Map<string, undefined>();
+  const walk = async (directory: string): Promise<void> => {
+    for await (const entry of adapter.fs.readDir(join(projectDir, directory))) {
+      if (entry.name.startsWith(".")) continue;
+      const path = directory ? `${directory}/${entry.name}` : entry.name;
+      if (entry.isFile) paths.set(path, undefined);
+      else if (entry.isDirectory && entry.name !== "node_modules") await walk(path);
+    }
+  };
+  await walk("");
+  return paths;
+}
+
+async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
+  const startedAt = Date.now();
+  const latestKey = scope.releaseId ? null : buildKey(scope, null);
+  try {
+    const { fs } = scope.adapter;
+    const files = await listProjectFiles(scope);
+    if (files.size === 0) return null;
+    const sources: BrowserModuleSources = {
+      paths: new Set(files.keys()),
+      // A hosted listing holds every file. Reading them again costs one request per file.
+      read: async (path) =>
+        files.get(path) ??
+          await readServableModuleSource(
+            fs.readFileBytesWithinLimit?.bind(fs),
+            join(scope.projectDir, path),
+          ),
+    };
+    const modules = await collectBrowserModules({
+      sources,
+      config: scope.config,
+      rscEnabled: isRSCEnabled(scope.config),
+      ...(latestKey === null ? {} : {
+        looseFilesFor: scope.isStandalone ? "addresses" : "imports",
+        previous: latest.get(latestKey),
+      }),
+    });
+    if (latestKey !== null && modules.complete && !modules.provisional) {
+      latest.set(latestKey, modules);
+    }
+    logger.debug("Collected browser modules", {
+      projectId: scope.projectId,
+      releaseId: scope.releaseId,
+      files: files.size,
+      modules: modules.paths.size,
+      durationMs: Date.now() - startedAt,
+    });
+    return { modules, collectedAt: Date.now() };
+  } catch (error) {
+    logger.error("Browser modules could not be collected", {
+      projectId: scope.projectId,
+      releaseId: scope.releaseId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
+function buildKey(scope: BrowserModuleScope, version: number | null): string {
+  const { config } = scope;
+  return JSON.stringify([
+    scope.projectId,
+    scope.projectDir,
+    scope.releaseId ?? null,
+    scope.releaseId ? null : scope.branch ?? null,
+    version,
+    scope.isStandalone === true,
+    config?.router ?? null,
+    config?.directories ?? null,
+    config?.app ?? null,
+    config?.layout ?? null,
+    config?.resolve?.importMap ?? null,
+    isRSCEnabled(config),
+  ]);
+}
+
+function startCollection(key: string, scope: BrowserModuleScope): Promise<CacheEntry | null> {
+  const collection = collect(scope).finally(() => pending.delete(key));
+  pending.set(key, collection);
+  return collection;
+}
+
+/**
+ * Get the files that pages load in the browser, or null when they can't be
+ * listed. `wanted` is collected again if it is missing from a list that can
+ * have changed.
+ */
+export async function getBrowserModules(
+  scope: BrowserModuleScope,
+  wanted?: string,
+): Promise<BrowserModules | null> {
+  const version = scope.releaseId
+    ? null
+    : await scope.adapter.fs.getSourceSnapshotVersion?.() ?? null;
+  const key = buildKey(scope, version);
+  const cached = cache.get(key);
+  if (cached) {
+    const { complete, provisional } = cached.modules;
+    const settled = Boolean(scope.releaseId) && complete && !provisional;
+    const interval = provisional ? UNCHECKED_FILE_RETRY_MS : REFRESH_INTERVAL_MS;
+    const age = Date.now() - cached.collectedAt;
+    const found = wanted !== undefined &&
+      cached.modules.paths.has(wanted) &&
+      (Boolean(scope.releaseId) || version !== null || age < UNVERSIONED_LIST_TTL_MS);
+    if (settled || found || age < interval) {
+      return cached.modules;
+    }
+  }
+
+  const shared = pending.get(key);
+  let entry = await (shared ?? startCollection(key, scope));
+  // The request that started a shared collection may have been cancelled.
+  if (shared && !entry?.modules.complete) {
+    entry = await (pending.get(key) ?? startCollection(key, scope));
+  }
+  if (entry) cache.set(key, entry);
+  return entry?.modules ?? null;
+}
+
+function hasTrustedBuilder(manifest: ReleaseAssetManifest): boolean {
+  const version = /^(\d+)\.(\d+)\.(\d+)/.exec(manifest.builderVersion)?.slice(1).map(Number);
+  if (!version) return false;
+  const [major, minor, patch] = version as [number, number, number];
+  return major > 0 || minor > 1 || (minor === 1 && patch >= FIRST_TRUSTED_BUILDER_PATCH);
+}
+
+/** True when the release build found this file while following a page's imports. */
+export function isRouteModule(manifest: ReleaseAssetManifest, path: string): boolean {
+  return hasTrustedBuilder(manifest) &&
+    Object.values(manifest.routes).some((route) => route.modules.includes(path));
+}
+
+function withoutModules(manifest: ReleaseAssetManifest): ReleaseAssetManifest {
+  return {
+    ...manifest,
+    modules: {},
+    routes: Object.fromEntries(
+      Object.entries(manifest.routes).map(([route, entry]) => [route, { ...entry, modules: [] }]),
+    ),
+  };
+}
+
+/**
+ * Limit a release's file list to the files that pages load. The list goes into
+ * every page, and a release may have been built before builds did this.
+ *
+ * Without a dependable list the result names no files at all. Pages then load
+ * every file through the module server, which checks each one. Naming only some
+ * of them would load shared files twice under two addresses.
+ */
+async function limitManifestToBrowserModules(
+  manifest: ReleaseAssetManifest,
+  scope: BrowserModuleScope,
+): Promise<ReleaseAssetManifest> {
+  const collected = hasTrustedBuilder(manifest) ? await getBrowserModules(scope) : null;
+  if (!collected?.complete || collected.provisional) return withoutModules(manifest);
+
+  let limited = manifests.get(manifest)?.get(collected);
+  if (!limited) {
+    const allowed = new Set(collected.paths);
+    for (const route of Object.values(manifest.routes)) {
+      for (const path of route.modules) allowed.add(path);
+    }
+    limited = {
+      ...manifest,
+      modules: Object.fromEntries(
+        Object.entries(manifest.modules).filter(([path]) => allowed.has(path)),
+      ),
+    };
+    if (!manifests.has(manifest)) manifests.set(manifest, new WeakMap());
+    manifests.get(manifest)!.set(collected, limited);
+  }
+  return limited;
+}
+
+/** Get the release manifest that a page may describe to the browser. */
+export async function getReleaseManifestForPage(
+  releaseId: string | null | undefined,
+  scope:
+    & { [key in "adapter" | "projectDir" | "projectId"]: BrowserModuleScope[key] | undefined }
+    & Partial<Omit<BrowserModuleScope, "releaseId">>,
+): Promise<ReleaseAssetManifest | null> {
+  const manifest = await getReadyManifestForRenderAsync(releaseId);
+  if (!manifest) return null;
+  const { adapter, projectDir, projectId } = scope;
+  if (!adapter || !projectDir || !projectId) return withoutModules(manifest);
+  return await limitManifestToBrowserModules(manifest, {
+    ...scope,
+    adapter,
+    projectDir,
+    projectId,
+    releaseId,
+  });
+}
