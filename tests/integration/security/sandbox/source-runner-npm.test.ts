@@ -42,19 +42,26 @@ describe("source runner npm dependencies", () => {
   );
 
   for (
-    const { mode, layout } of [
+    const { mode, layout, specifier = "bare" } of [
       { mode: "none", layout: "shared" },
       { mode: "auto", layout: "shared" },
       { mode: "auto", layout: "package-only" },
       { mode: "none", layout: "frozen" },
+      { mode: "none", layout: "shared", specifier: "subpath" },
+      { mode: "none", layout: "shared", specifier: "mapped" },
     ]
   ) {
-    const title = `loads a cold declared import (${layout}, nodeModulesDir=${mode})`;
+    const title = `loads a cold declared import (${layout}, nodeModulesDir=${mode}, ${specifier})`;
     it(title, { ignore: !isDeno }, () =>
       withTempDir(async (dir) => {
         const name = "vf-runner-declared";
         const version = "1.0.0";
-        const manifest = { name, version, type: "module", main: "index.js" };
+        const manifest = {
+          name,
+          version,
+          type: "module",
+          exports: specifier === "bare" ? "./index.js" : { "./client": "./index.js" },
+        };
         const archive = await buildTarball([
           { path: "package/package.json", content: JSON.stringify(manifest) },
           { path: "package/index.js", content: "export default 42;" },
@@ -104,7 +111,11 @@ describe("source runner npm dependencies", () => {
           const env = { DENO_DIR: dir + "/cache", HOME: dir };
           await withEnv({ ...env, WORKER_ISOLATION_PROCESS: "1" }, async () => {
             const deps = await readProjectDependencies(project, Deno);
-            const code = `import answer from "${name}"; postMessage(answer);`;
+            // Import-map targets have already been externalized by the loader.
+            let target = name;
+            if (specifier === "mapped") target = `npm:${name}@${version}/client`;
+            else if (specifier === "subpath") target = `${name}/client`;
+            const code = `import answer from "${target}"; postMessage(answer);`;
             await rewriteExternalImports(code, project, Deno, deps, { frameworkLinkage: "host" });
             assertEquals(requests, []);
             const source = await rewriteExternalImports(
@@ -115,7 +126,9 @@ describe("source runner npm dependencies", () => {
               { frameworkLinkage: "worker" },
             );
             assertEquals(requests, ["/" + name, "/package.tgz"]);
-            if (layout === "frozen") assertEquals(await Deno.readTextFile("deno.lock"), lock);
+            if (layout === "frozen") {
+              assertEquals(await Deno.readTextFile(project + "/deno.lock"), lock);
+            }
             const before = [...requests];
             // The real worker imports prepared source dynamically from a data URL.
             const url = "data:text/javascript," + encodeURIComponent(source);
