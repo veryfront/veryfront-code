@@ -1,7 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/transforms/plugins/__tests__/code-parser-setup.ts";
 import { collectBrowserModules } from "../../modules/server/browser-modules.ts";
-import { acceptsModule } from "../../modules/server/project-browser-modules.ts";
 import { stop } from "#veryfront/platform/compat/esbuild.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
@@ -40,10 +39,10 @@ describe("computed import release admission", () => {
         {},
         rscEnabled,
       );
-      assertEquals(acceptsModule(modules, "widgets/Map.tsx", true), true);
-      assertEquals(acceptsModule(modules, "widgets/Private.server.ts", true), false);
-      assertEquals(acceptsModule(modules, "widgets/Missing.tsx", true), false);
-      assertEquals(acceptsModule(modules, "unrelated/Other.ts", true), false);
+      assertEquals(modules.paths.has("widgets/Map.tsx"), true);
+      assertEquals(modules.paths.has("widgets/Private.server.ts"), false);
+      assertEquals(modules.paths.has("widgets/Missing.tsx"), false);
+      assertEquals(modules.paths.has("unrelated/Other.ts"), false);
     }
   });
 });
