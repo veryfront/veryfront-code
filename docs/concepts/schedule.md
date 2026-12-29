@@ -183,9 +183,14 @@ veryfront schedule get daily-support-triage --json
 
 The command shows the cron expression, timezone, runtime target, concurrency
 policy, health, status, and next run time in UTC. The next run reads as `none`
-when the API reports no next fire, including for a paused schedule. With
-`--json`, `data` contains the complete schedule
-returned by the API. If the schedule is missing, the command exits with an error.
+when the API reports no next fire, including for a paused schedule.
+
+Both `get` and `update` show `Paused:` with the reason when Veryfront provides one.
+If the last failure occurred after the last successful run or no run has succeeded,
+`Last failure:` shows the failure time and the error code in parentheses when available.
+
+With `--json`, `data` contains the complete schedule returned by the API.
+If the schedule is missing, the command exits with an error.
 
 ## Update a stored schedule
 

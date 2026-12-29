@@ -679,6 +679,60 @@ describe("schedule command", () => {
     ]);
   });
 
+  const pausedDetail = {
+    ...detail,
+    status: "paused",
+    next_run_at: null,
+    paused_reason: "\x1b[31mToo many failures\x1b[0m",
+    last_failure_at: "2026-12-29T07:00:00.000Z",
+    last_failure_code: "\x1b[31mRUN_TIMEOUT\x1b[0m",
+    last_successful_at: "2026-12-28T07:00:00.000Z",
+  };
+
+  for (const action of ["get", "update"]) {
+    it(`sanitizes the pause reason and latest failure in schedule ${action}`, async () => {
+      const result = await statusCommand(action, [pausedDetail], {
+        id: scheduleId,
+        flags: action === "update" ? ["--name", pausedDetail.name] : [],
+      });
+      assertEquals(result.output.slice(-2), [
+        "Paused: Too many failures",
+        "Last failure: 2026-12-29T07:00:00.000Z (RUN_TIMEOUT)",
+      ]);
+    });
+  }
+
+  it("shows the failure time alone when the code and last success are absent", async () => {
+    const failure = {
+      ...detail,
+      last_failure_at: "2026-12-29T07:00:00.000Z",
+      last_failure_code: null,
+    };
+    const noCode = await statusCommand("get", [failure], { id: scheduleId });
+    assertEquals(noCode.output.slice(-1), ["Last failure: 2026-12-29T07:00:00.000Z"]);
+  });
+
+  for (const success of ["2026-12-29T07:00:00.000Z", "2026-12-29T08:00:00.000Z"]) {
+    it(`omits a blank reason and a failure no newer than the success at ${success}`, async () => {
+      const result = await statusCommand("get", [{
+        ...pausedDetail,
+        paused_reason: "  ",
+        last_successful_at: success,
+      }], { id: scheduleId });
+      assertEquals(result.output.some((line) => /^(Paused|Last failure):/.test(line)), false);
+    });
+  }
+
+  it("prints neither line for a healthy schedule", async () => {
+    const result = await statusCommand("get", [{
+      ...detail,
+      paused_reason: null,
+      last_failure_at: null,
+      last_failure_code: null,
+    }], { id: scheduleId });
+    assertEquals(result.output.length, 8);
+  });
+
   it("shows a paused schedule with no next run", async () => {
     const result = await statusCommand("get", [{
       ...detail,
@@ -700,9 +754,8 @@ describe("schedule command", () => {
   for (const status of ["active", "paused"] as const) {
     it(`preserves the original ${status} schedule in JSON output`, async () => {
       const schedule = {
-        ...detail,
+        ...(status === "paused" ? pausedDetail : detail),
         status,
-        next_run_at: status === "paused" ? null : detail.next_run_at,
         extra: { retained: true },
       };
       const result = await statusCommand("get", [schedule], { id: scheduleId, json: true });
@@ -1216,6 +1269,9 @@ describe("schedule command", () => {
   });
 
   it("lists stored schedule commands in schedule help", () => {
+    const notes = scheduleHelp.notes?.join(" ");
+    assertEquals(notes?.includes("Paused:"), true);
+    assertEquals(notes?.includes("Last failure:"), true);
     assertEquals(
       scheduleHelp.usage,
       "veryfront schedule <list|get|update|run|runs|activate|pause|resume|delete> [options]",
