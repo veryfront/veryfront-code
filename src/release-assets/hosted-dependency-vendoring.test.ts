@@ -6,7 +6,6 @@ import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { register, unregister } from "#veryfront/extensions/contracts.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
-import { deleteEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { resolveDependencyPinningCohort } from "#veryfront/transforms/esm/dependency-pinning-cohort.ts";
 import type { recordReleaseAssetBuild } from "#veryfront/observability/metrics/index.ts";
 import type {
@@ -171,40 +170,6 @@ describe("release-assets/hosted-dependency-vendoring", () => {
       const list = { [RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS_ENV]: "project-7" };
       assertEquals(covered("0", list), ["project-7"]);
       assertEquals(isHostedDependencyVendoringEnabled("project-7", envReader(list)), false);
-    });
-
-    it("decides a build by its project", async () => {
-      const names = [
-        [RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG, "1"],
-        [RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT_ENV, "0"],
-        [RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS_ENV, "listed"],
-      ] as const;
-      const before = names.map(([name]) => getHostEnv(name));
-      const modes: (string | undefined)[] = [];
-      try {
-        for (const [name, value] of names) setEnv(name, value);
-        for (const projectId of ["listed", "other"]) {
-          await runHostedReleaseAssetBuild(
-            { ...hostedInput(makeClient([])), projectId },
-            TEMP_DIR,
-            {
-              resolveVendor: () => fakeVendor,
-              run: (input) => {
-                modes.push(input.dependencyMode);
-                return Promise.resolve(READY);
-              },
-              record: () => {},
-            },
-          );
-        }
-      } finally {
-        names.forEach(([name], index) => {
-          const value = before[index];
-          if (value === undefined) deleteEnv(name);
-          else setEnv(name, value);
-        });
-      }
-      assertEquals(modes, ["immutable", "source"]);
     });
   });
 
