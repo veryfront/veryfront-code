@@ -137,6 +137,8 @@ export interface RedisClientHandle {
 
 /** Connection options accepted by the stable core Redis client facade. */
 export interface RedisClientOptions {
+  /** Resolve missing connection settings from the current environment (default: true). */
+  environmentFallback?: boolean;
   url?: string;
   connectTimeout?: number;
   autoReconnect?: boolean;
