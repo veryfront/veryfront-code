@@ -8,6 +8,7 @@ import {
   type ResolvedConfig,
   resolveLinkedProjectConfigWithAuth,
 } from "#cli/shared/config";
+import { API_CLIENT_ERROR, RESOURCE_NOT_FOUND } from "veryfront/errors";
 import { projectApiReference } from "#cli/shared/project-resolution";
 import {
   createHttpDeployControlPlane,
@@ -96,6 +97,67 @@ export const parseEnvironmentVariablesArgs = createArgParser(
   { rejectUnknown: true },
 );
 
+const getEnvironmentVariableDeleteArgsSchema = defineSchema((v) =>
+  v.object({
+    environment: v.string().min(1),
+    key: v.string().min(1).refine(
+      (key) => key !== "." && key !== "..",
+      "Variable key must not be a URL dot segment",
+    ),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+    yes: v.boolean().default(false),
+  })
+);
+
+export const parseEnvironmentVariableDeleteArgs = createArgParser(
+  lazySchema(getEnvironmentVariableDeleteArgsSchema),
+  {
+    environment: CommonArgs.env,
+    key: { keys: [], type: "string", positional: 2 },
+    projectReference: CommonArgs.projectSlug,
+    projectDir: CommonArgs.projectDir,
+    yes: { keys: ["yes", "y"], type: "boolean" },
+  },
+  { rejectUnknown: true },
+);
+
+export interface EnvironmentVariableDeleteDependencies {
+  resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
+  createVariableClient?: (config: ResolvedConfig) => Pick<ApiClient, "get" | "delete">;
+  isInteractive?: () => boolean;
+  confirm?: (message: string) => Promise<boolean>;
+}
+
+export async function deleteEnvironmentVariable(
+  options: InferSchema<ReturnType<typeof getEnvironmentVariableDeleteArgsSchema>>,
+  dependencies: EnvironmentVariableDeleteDependencies = {},
+): Promise<void> {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = (dependencies.createVariableClient ?? createApiClient)(targetConfig);
+  const environment = await resolveExactEnvironment(client, projectReference, options.environment);
+  let result: { ok: boolean };
+  try {
+    result = await client.delete<{ ok: boolean }>(
+      `/projects/${projectReference}/environments/${environment.id}/variables/${
+        encodeURIComponent(options.key)
+      }`,
+    );
+  } catch (error) {
+    if (error instanceof Error && (error as Error & { status?: number }).status === 404) {
+      throw RESOURCE_NOT_FOUND.create({
+        detail: `Variable ${JSON.stringify(options.key)} is not set in environment ${
+          JSON.stringify(options.environment)
+        }.`,
+      });
+    }
+    throw error;
+  }
+  if (result?.ok !== true) {
+    throw API_CLIENT_ERROR.create({ detail: "The API did not confirm variable deletion." });
+  }
+}
+
 /** A variable as the list serves it: masked, never carrying a value. */
 export interface WireEnvironmentVariable {
   key: string;
@@ -172,21 +234,19 @@ export async function listEnvironments(
   return environments;
 }
 
-export async function listEnvironmentVariables(
-  options: EnvironmentVariablesOptions,
-  dependencies: EnvironmentListDependencies = {},
-): Promise<{ variables: WireEnvironmentVariable[]; missing?: string[] }> {
-  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
-  const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
-
+async function resolveExactEnvironment(
+  client: Pick<ApiClient, "get">,
+  projectReference: string,
+  name: string,
+): Promise<WireEnvironment> {
   // Older APIs can ignore the name filter, so the exact name is checked here.
   const matches: WireEnvironment[] = [];
   for await (
-    const environment of readEnvironments(client, projectReference, options.environment)
+    const environment of readEnvironments(client, projectReference, name)
   ) {
-    if (environment.name === options.environment) matches.push(environment);
+    if (environment.name === name) matches.push(environment);
   }
-  const quotedName = JSON.stringify(options.environment);
+  const quotedName = JSON.stringify(name);
   const [environment] = matches;
   if (!environment) {
     throw new Error(`Environment ${quotedName} not found in project ${projectReference}.`);
@@ -196,6 +256,18 @@ export async function listEnvironmentVariables(
       `Found ${matches.length} environments named ${quotedName}. Choose a unique environment name.`,
     );
   }
+
+  return environment;
+}
+
+export async function listEnvironmentVariables(
+  options: EnvironmentVariablesOptions,
+  dependencies: EnvironmentListDependencies = {},
+): Promise<{ variables: WireEnvironmentVariable[]; missing?: string[] }> {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
+
+  const environment = await resolveExactEnvironment(client, projectReference, options.environment);
 
   if (options.keys !== undefined) {
     const response = await client.get<{ data: WireEnvironmentVariable[]; missing: string[] }>(

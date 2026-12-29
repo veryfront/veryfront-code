@@ -110,6 +110,11 @@ export function generateBashCompletions(): string {
       script += `      if [[ $COMP_CWORD -eq 2 ]]; then\n`;
       script += `        subcommands="${cmd.subcommands.join(" ")}"\n`;
       script += `      fi\n`;
+      if (cmd.name === "env") {
+        script += `      if [[ $COMP_CWORD -eq 3 && "\${COMP_WORDS[2]}" == vars ]]; then\n`;
+        script += `        subcommands="delete"\n`;
+        script += `      fi\n`;
+      }
       for (const subcommand of cmd.subcommands) {
         const scopedOptions = (cmd.options ?? []).filter((o) =>
           o.subcommands?.includes(subcommand)
@@ -215,6 +220,12 @@ export function generateZshCompletions(): string {
             }
           }
         }
+        if (cmd.name === "env") {
+          script += `          if (( CURRENT == 3 )) && [[ "\${words[2]}" == vars ]]; then\n`;
+          script += `            _arguments '2:action:(delete)' '*:arg:()' ${zshFlags}\n`;
+          script += `            return\n`;
+          script += `          fi\n`;
+        }
         script += `          _arguments "1:subcommand:($subcommands)" '*:arg:()' ${zshFlags} ;;\n`;
       } else {
         script += `        ${cmd.name}) _arguments ${zshFlags} ;;\n`;
@@ -246,6 +257,10 @@ export function generateFishCompletions(): string {
       const condition =
         `__fish_seen_subcommand_from ${cmd.name}; and test (count (commandline -opc)) -eq 2`;
       script += `complete -c veryfront -n '${condition}' -f -a '${cmd.subcommands.join(" ")}'\n`;
+    }
+    if (cmd.name === "env") {
+      script +=
+        `complete -c veryfront -n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 3; and test (commandline -opc)[3] = vars' -f -a 'delete'\n`;
     }
     const flags = extractFishFlags(cmd.options ?? []);
     const flagValues = declaredFlagValues(cmd);

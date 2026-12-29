@@ -4,13 +4,14 @@ import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 export const envHelp: CommandHelp = {
   name: "env",
   category: "deploy",
-  description: "List environments, check variable keys, or mint a short-lived token",
-  usage: "veryfront env <list|token|vars> [options]",
+  description: "List environments, manage variable keys, or mint a short-lived token",
+  usage:
+    "veryfront env <list|token|vars> [options] | veryfront env vars delete <KEY> --env <name> [options]",
   subcommands: ENV_SUBCOMMANDS,
   options: [
     {
       flag: "-e, --env, --environment <name>",
-      description: "Environment to read or mint a token for (required for token and vars)",
+      description: "Environment to read, modify, or mint a token for (required for token and vars)",
     },
     {
       flag: "--keys <A,B>",
@@ -52,11 +53,17 @@ export const envHelp: CommandHelp = {
       description: "Project directory (default: current directory)",
     },
     {
+      flag: "-y, --yes",
+      description: "Confirm variable deletion without prompting (vars delete only)",
+    },
+    {
       flag: "-j, --json",
       description: "Output a machine-readable JSON envelope",
     },
   ],
   examples: [
+    "veryfront env vars delete LOG_LEVEL --env preview --yes",
+    "veryfront env vars delete LOG_LEVEL --env preview --project my-app --yes --json",
     "veryfront env list",
     "veryfront env list --name preview",
     "veryfront env list --search prev",
@@ -73,6 +80,8 @@ export const envHelp: CommandHelp = {
     "veryfront env token --env production --json",
   ],
   notes: [
+    "Vars delete removes one key and asks for confirmation. Use --yes to confirm in a non-interactive terminal",
+    "Deleting a key that is not set in the environment exits with an error",
     "Requires VERYFRONT_API_KEY or an authenticated Veryfront login",
     "Search requires a server that supports the environment search parameter; matching domains can be omitted from the response",
     "Sort requires a server that supports environment sort parameters; name sorts ascending and updated sorts newest first",

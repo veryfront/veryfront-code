@@ -1,23 +1,31 @@
+import { isInteractive as isStdinTerminal } from "#cli/process-lifecycle";
+import { confirmPrompt } from "#cli/utils";
 import type { ParsedArgs } from "#cli/shared/types";
 import { parseArgsOrThrow } from "#cli/shared/args";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import { suggestCommand } from "../../shared/suggest.ts";
 import {
+  deleteEnvironmentVariable,
   type EnvironmentListDependencies,
   type EnvironmentTokenDependencies,
+  type EnvironmentVariableDeleteDependencies,
   listEnvironments,
   listEnvironmentVariables,
   mintEnvironmentAccessToken,
   parseEnvironmentListArgs,
   parseEnvironmentTokenArgs,
+  parseEnvironmentVariableDeleteArgs,
   parseEnvironmentVariablesArgs,
 } from "./command.ts";
 import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
 export async function handleEnvCommand(
   args: ParsedArgs,
-  dependencies: EnvironmentTokenDependencies & EnvironmentListDependencies = {},
+  dependencies:
+    & EnvironmentTokenDependencies
+    & EnvironmentListDependencies
+    & EnvironmentVariableDeleteDependencies = {},
 ): Promise<void> {
   const subcommand = args._[1];
   if (typeof subcommand !== "string" || subcommand.length === 0) {
@@ -68,6 +76,45 @@ export async function handleEnvCommand(
   }
 
   if (subcommand === "vars") {
+    if (args._.length > 2) {
+      if (args._[2] !== "delete" || args._.length !== 4) {
+        throw INVALID_ARGUMENT.create({
+          detail: "Usage: veryfront env vars delete <KEY> --env <name> [--yes]",
+        });
+      }
+      const options = parseArgsOrThrow(parseEnvironmentVariableDeleteArgs, "env vars delete", args);
+      if (!options.yes) {
+        if (isJsonMode() || !(dependencies.isInteractive ?? isStdinTerminal)()) {
+          throw INVALID_ARGUMENT.create({ detail: "Pass --yes to confirm variable deletion." });
+        }
+        const confirmed = await (dependencies.confirm ?? ((message) =>
+          confirmPrompt(message, false)))(
+            `Delete variable ${JSON.stringify(options.key)} from environment ${
+              JSON.stringify(options.environment)
+            }?`,
+          );
+        if (!confirmed) {
+          console.log("Delete cancelled.");
+          return;
+        }
+      }
+      await deleteEnvironmentVariable(options, dependencies);
+      if (isJsonMode()) {
+        await outputJson(createSuccessEnvelope("env", {
+          action: "delete",
+          key: options.key,
+          environment: options.environment,
+          ok: true,
+        }));
+        return;
+      }
+      console.log(
+        `Deleted variable ${JSON.stringify(options.key)} from environment ${
+          JSON.stringify(options.environment)
+        }.`,
+      );
+      return;
+    }
     const options = parseArgsOrThrow(parseEnvironmentVariablesArgs, "env vars", args);
     const result = await listEnvironmentVariables(options, dependencies);
     const { variables, missing = [] } = result;

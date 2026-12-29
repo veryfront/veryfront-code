@@ -357,6 +357,12 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, "--sort");
     });
 
+    it("offers delete only immediately after env vars", () => {
+      const branch = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, 'if [[ $COMP_CWORD -eq 3 && "${COMP_WORDS[2]}" == vars ]]');
+      assertStringIncludes(branch, 'subcommands="delete"');
+    });
+
     it("offers schedule actions only at the second argument", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
@@ -427,6 +433,12 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, "--sort[");
     });
 
+    it("offers delete only immediately after env vars", () => {
+      const branch = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, 'if (( CURRENT == 3 )) && [[ "${words[2]}" == vars ]]');
+      assertStringIncludes(branch, "'2:action:(delete)'");
+    });
+
     it("offers schedule actions only at the second argument", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
@@ -495,6 +507,13 @@ describe("Completions Command", () => {
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'private'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'public'");
       assertStringIncludes(script, "(commandline -opc)[3] list' -l 'sort'");
+    });
+
+    it("offers delete only immediately after env vars", () => {
+      assertStringIncludes(
+        generateFishCompletions(),
+        "-n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 3; and test (commandline -opc)[3] = vars' -f -a 'delete'",
+      );
     });
 
     it("offers schedule actions only at the second argument", () => {
