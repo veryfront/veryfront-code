@@ -287,6 +287,13 @@ describe("source maps that a build reads", () => {
     }
   });
 
+  it("reports a data address that cannot be decoded", async () => {
+    for (const address of ["data:text/javascript,1%zz", "data:text/javascript;base64,!!"]) {
+      const contents = `import "${address}";`;
+      await assertRejects(() => bundle({ stdin: { contents }, sourcemap: "inline" }));
+    }
+  });
+
   it("keeps text in the code that looks like a reference", async () => {
     const line =
       "export default (map) => `//# sourceMappingURL=data:application/json;base64,${map}`;";

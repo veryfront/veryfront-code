@@ -27,7 +27,7 @@ const REFUSED_SETTINGS =
 const NO_SOURCE_MAP = "sourceMappingURL=/dev/null/none";
 /** A source map that is part of the last line of a file. */
 const OWN_SOURCE_MAP =
-  /\n[ \t]*\/[/*][#@][ \t]*sourceMappingURL=data:application\/json;(?:charset=[\w-]+;)?base64,([\w+/]+=*)[ \t]*(?:\*\/)?\s*$/;
+  /\n[ \t]*\/[/*][#@][ \t]*sourceMappingURL=data:application\/json;(?:charset=[\w-]+;)?base64,([\w+/]+=*)[ \t]*(?:\*\/)?$/;
 /** The bundler changes a path with one of these names to another path. */
 const REWRITTEN_PATH = /[\\/](?:__virtual__|\$\$virtual)(?:[\\/]|$)/i;
 const SCRIPTS = new Set(["js", "jsx", "ts", "tsx"]);
@@ -66,11 +66,16 @@ async function namedFolder(folder: string): Promise<string | null> {
   return shared.includes(real) ? null : real;
 }
 
-/** Decode the text of a data URL. Bytes that are no valid text do not matter. */
-function textOfDataUrl(url: string): string {
+/** Decode the text of a data URL. The bundler reports an address that it cannot decode. */
+function textOfDataUrl(url: string): string | null {
   const comma = url.indexOf(",");
   const data = url.slice(comma + 1);
-  if (/;base64$/.test(url.slice(0, comma))) return Buffer.from(data, "base64").toString("utf8");
+  if (/;base64$/.test(url.slice(0, comma))) {
+    const encoded = data.replace(/[\r\n]/g, "");
+    const isValid = encoded.length % 4 === 0 && /^[A-Za-z\d+/]*={0,2}$/.test(encoded);
+    return isValid ? Buffer.from(encoded, "base64").toString("utf8") : null;
+  }
+  if (/%(?![\da-f]{2})/i.test(data)) return null;
   const bytes = Buffer.from(data, "utf8").toString("latin1")
     .replace(/%([\da-f]{2})/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
   return Buffer.from(bytes, "latin1").toString("utf8");
@@ -78,7 +83,7 @@ function textOfDataUrl(url: string): string {
 
 /** The reference to use for the source map of a file. It never leads to another file. */
 function mapReference(code: string): string {
-  const own = OWN_SOURCE_MAP.exec(code)?.[1];
+  const own = OWN_SOURCE_MAP.exec(code.trimEnd())?.[1];
   if (!own) return NO_SOURCE_MAP;
   try {
     const { sources, sourcesContent, names, mappings, sourceRoot } = JSON.parse(
@@ -193,7 +198,8 @@ export class FileAccess {
             ? "js"
             : "";
           if (args.with?.type || !loader) return null;
-          return { contents: withOwnMap(textOfDataUrl(args.path), loader), loader };
+          const code = textOfDataUrl(args.path);
+          return code === null ? null : { contents: withOwnMap(code, loader), loader };
         });
       },
     };
