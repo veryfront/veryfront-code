@@ -78,9 +78,13 @@ const getEnvironmentVariablesArgsSchema = defineSchema((v) =>
       .refine((keys) => keys.split(",").some((key) => key.trim()), "Provide at least one key")
       .optional(),
     sort: v.enum(["key", "updated"]).optional(),
+    search: v.string().min(1).optional(),
   }).refine(
     (args) => args.sort === undefined || args.keys === undefined,
     "Choose either --sort or --keys",
+  ).refine(
+    (args) => args.search === undefined || args.keys === undefined,
+    "Choose either --search or --keys",
   )
 );
 
@@ -95,6 +99,7 @@ export const parseEnvironmentVariablesArgs = createArgParser(
     projectReference: CommonArgs.projectSlug,
     projectDir: CommonArgs.projectDir,
     keys: { keys: ["keys"], type: "string" },
+    search: { keys: ["search"], type: "string" },
     sort: { keys: ["sort"], type: "string" },
   },
   { rejectUnknown: true },
@@ -417,6 +422,7 @@ export async function listEnvironmentVariables(
     return { variables: response.data, missing: response.missing };
   }
 
+  const search = options.search?.toLowerCase();
   const variables: WireEnvironmentVariable[] = [];
   let cursor: string | null | undefined;
   do {
@@ -430,7 +436,11 @@ export async function listEnvironmentVariables(
       `/projects/${projectReference}/environments/${environment.id}/variables`,
       params,
     );
-    variables.push(...response.data);
+    variables.push(
+      ...response.data.filter((variable) =>
+        search === undefined || variable.key.toLowerCase().includes(search)
+      ),
+    );
     cursor = response.page_info?.next;
   } while (cursor);
   return { variables };

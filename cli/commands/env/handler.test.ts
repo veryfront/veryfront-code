@@ -886,6 +886,101 @@ describe("veryfront env vars", () => {
     }
   });
 
+  for (const sortFlags of [[], ["--sort", "updated"]]) {
+    for (const json of [false, true]) {
+      it(`searches keys across every page (${sortFlags}, json=${json})`, async () => {
+        const records = [variables[1]!, variables[0]!, { ...variables[0]!, key: "callback_url" }];
+        const { calls, deps } = mockVars(records);
+        setJsonMode(json);
+        try {
+          const output = await captureConsole(() =>
+            handleEnvCommand(
+              parseCliArgs(["env", "vars", "--env", "preview", "--search", "uRl", ...sortFlags]),
+              deps,
+            )
+          );
+          if (json) {
+            assertEquals(JSON.parse(output.stdout[0]!).data, { variables: records.slice(1) });
+          } else {
+            assertEquals(output.stdout, [
+              "API_URL  2026-12-02T00:00:00Z",
+              "callback_url  2026-12-02T00:00:00Z",
+            ]);
+          }
+          assertEquals(output.stderr, []);
+          assertEquals(calls.slice(1), [
+            {
+              path: "/projects/my-project/environments/env-9/variables",
+              params: {
+                limit: "100",
+                ...(sortFlags.length ? { sort_by: "updated_at", sort_order: "desc" } : {}),
+              },
+            },
+            {
+              path: "/projects/my-project/environments/env-9/variables",
+              params: {
+                limit: "100",
+                cursor: "c1",
+                ...(sortFlags.length ? { sort_by: "updated_at", sort_order: "desc" } : {}),
+              },
+            },
+          ]);
+        } finally {
+          setJsonMode(false);
+        }
+      });
+    }
+  }
+
+  it("documents search separately for vars and list", () => {
+    const options = envHelp.options!.filter((option) => option.flag === "--search <text>");
+    assertEquals(options.map((option) => option.subcommands), [["list"], ["vars"]]);
+    assertStringIncludes(options[1]!.description, "--keys");
+    assertEquals(
+      envHelp.examples!.includes("veryfront env vars --env preview --search url --sort updated"),
+      true,
+    );
+  });
+
+  it("refuses missing and empty search before HTTP", async () => {
+    for (const flags of [["--search"], ["--search", ""]]) {
+      const { calls, deps } = mockVars(variables);
+      await assertRejects(() =>
+        handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", ...flags]), deps)
+      );
+      assertEquals(calls, []);
+    }
+  });
+
+  it("names the search when no variable keys match", async () => {
+    const { deps } = mockVars(variables);
+    const output = await captureConsole(() =>
+      handleEnvCommand(
+        parseCliArgs(["env", "vars", "--env", "preview", "--search", "STRIPE"]),
+        deps,
+      )
+    );
+    assertEquals(output, { stdout: ['No variables matching "STRIPE".'], stderr: [] });
+  });
+
+  it("rejects search with keys before resolving config", async () => {
+    let resolved = false;
+    const error = await assertRejects(() =>
+      handleEnvCommand(
+        parseCliArgs(["env", "vars", "--env", "preview", "--search", "url", "--keys", "API_URL"]),
+        {
+          resolveConfig: () => {
+            resolved = true;
+            throw new Error("Unexpected config resolution");
+          },
+        },
+      )
+    );
+    assertStringIncludes(String(error), "Choose either --search or --keys");
+    assertEquals((error as { exitCode?: number }).exitCode, 2);
+    assertEquals(resolved, false);
+  });
+
   it("prints No variables. for an empty environment", async () => {
     setJsonMode(false);
     const { deps } = mockVars([]);

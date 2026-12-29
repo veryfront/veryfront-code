@@ -180,7 +180,11 @@ export async function handleEnvCommand(
       return;
     }
     if (variables.length === 0 && missing.length === 0) {
-      console.log("No variables.");
+      console.log(
+        options.search === undefined
+          ? "No variables."
+          : `No variables matching ${JSON.stringify(options.search)}.`,
+      );
       return;
     }
     for (const variable of variables) {
