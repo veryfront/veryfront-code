@@ -72,7 +72,7 @@ unreferenced immutable assets or silently delegating selected entries to JIT.
 Before uploading, the executor asks the optional `lookupReleaseAssets()` client
 method which hashes the project's latest published release already includes, and
 uploads only the others. The lookup only saves uploads: if it fails, every asset
-is uploaded, and if the API refuses the manifest after a skip, the skipped
+is uploaded, and if the API refuses the manifest with a 400 after a skip, the skipped
 assets are uploaded and the same manifest is put once more.
 
 ### JIT fallback is not an authorization fallback

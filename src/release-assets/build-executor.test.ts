@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { API_CLIENT_ERROR } from "#veryfront/errors";
 import "../transforms/plugins/__tests__/code-parser-setup.ts";
 // Server MDX pages are compiled before their imports are collected, which
 // resolves the ContentProcessor contract provided by @veryfront/ext-content-mdx.
@@ -349,6 +350,8 @@ describe("release asset build executor", () => {
         await tmp(),
       );
     const uploadedHashes = (rec: Recorded) => rec.uploads.map(({ hash }) => hash).sort();
+    const refusal = (status: number) =>
+      API_CLIENT_ERROR.create({ detail: `API request failed: ${status}`, status });
     const manifestAssets = (rec: Recorded) => {
       const manifest = parseReleaseAssetManifest(rec.manifest);
       assertExists(manifest);
@@ -403,7 +406,7 @@ describe("release asset build executor", () => {
         putReleaseAssetManifest: (_version, manifest) => {
           puts.push({ manifest, uploads: rec.uploads.length });
           return puts.length === 1
-            ? Promise.reject(new Error("Manifest references an unavailable asset"))
+            ? Promise.reject(refusal(400))
             : Promise.resolve({ state: "ready", manifest_version: 7 });
         },
       });
@@ -415,20 +418,28 @@ describe("release asset build executor", () => {
       assertEquals(rec.states, []);
     });
 
-    it("fails after one more try, and tries a refused manifest once when nothing was skipped", async () => {
-      for (const skips of [true, false]) {
+    it("tries once more only when a refusal can be about a skipped asset", async () => {
+      for (
+        const { skips, status, expectedPuts } of [
+          { skips: true, status: 400, expectedPuts: 2 },
+          { skips: false, status: 400, expectedPuts: 1 },
+          { skips: true, status: 409, expectedPuts: 1 },
+          { skips: true, status: 403, expectedPuts: 1 },
+          { skips: true, status: 503, expectedPuts: 1 },
+        ]
+      ) {
         const rec = newRecord();
         let puts = 0;
         const result = await build(rec, {
           lookupReleaseAssets: (_version, hashes) => Promise.resolve(skips ? [...hashes] : []),
           putReleaseAssetManifest: () => {
             puts++;
-            return Promise.reject(new Error("refused"));
+            return Promise.reject(refusal(status));
           },
         });
 
         assertEquals(result.success, false);
-        assertEquals(puts, skips ? 2 : 1);
+        assertEquals(puts, expectedPuts, `skips ${skips}, status ${status}`);
         assertEquals(rec.states.map(({ state }) => state), ["failed"]);
       }
     });

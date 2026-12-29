@@ -4036,6 +4036,7 @@ async function runBuildInner(
 
   // Upload only after coverage is proven complete, so failed builds do not
   // leave unreferenced immutable assets behind.
+  let uploadedCount = 0;
   const uploadAsset = async (asset: PreparedAsset): Promise<void> => {
     const stored = requirePendingAsset(pendingBytes, asset);
     const acknowledgement = await client.uploadReleaseAsset(
@@ -4054,6 +4055,7 @@ async function runBuildInner(
       throw new Error("Release asset upload was not acknowledged");
     }
     forgetPendingAsset(pendingBytes, asset);
+    uploadedCount++;
   };
   const storedHashes = await findStoredAssetHashes(client, input, uploadQueue);
   // Skipped assets keep their pending bytes until the API accepts the manifest.
@@ -4105,13 +4107,15 @@ async function runBuildInner(
   try {
     result = await putManifest();
   } catch (error) {
-    if (skippedAssets.length === 0) throw error;
-    // The API refuses a manifest whose assets are not all stored. Upload what
-    // was skipped and put the same manifest once more.
-    logger.warn("Release asset manifest PUT failed; uploading the skipped assets", {
+    // The API answers 400 when a manifest names an asset that is not stored.
+    // Upload what was skipped and put the same manifest once more. No other
+    // failure can be fixed by an upload.
+    const refused = error instanceof VeryfrontError && error.status === 400;
+    if (skippedAssets.length === 0 || !refused) throw error;
+    logger.warn("Release asset manifest was refused; uploading the skipped assets", {
       releaseId: input.releaseId,
       skippedCount: skippedAssets.length,
-      error,
+      error: sanitizeError(error),
     });
     await uploadWithConcurrency(skippedAssets, RELEASE_ASSET_UPLOAD_CONCURRENCY, uploadAsset);
     result = await putManifest();
@@ -4132,8 +4136,8 @@ async function runBuildInner(
     moduleCount: Object.keys(modules).length,
     cssCount: css.length,
     routeCount: Object.keys(routes).length,
-    uploadedCount: uploadQueue.length - skippedAssets.length,
-    skippedCount: skippedAssets.length,
+    uploadedCount,
+    skippedCount: uploadQueue.length - uploadedCount,
     state: "ready",
   });
 
@@ -4171,7 +4175,7 @@ async function findStoredAssetHashes(
   } catch (error) {
     logger.warn("Stored release asset lookup failed; uploading every asset", {
       releaseId: input.releaseId,
-      error,
+      error: sanitizeError(error),
     });
     return new Set();
   }
