@@ -219,9 +219,10 @@ describe("build/production-build/build/code-splitter-orchestrator", () => {
           join(projectDir, "shared.ts"),
           "export const shared = 'shared module payload';\n",
         );
+        await mkdir(join(projectDir, "pages"));
         const routes = ["index", "mail"].map((slug) => ({
           path: slug === "index" ? "/" : `/${slug}`,
-          file: join(projectDir, `${slug}.tsx`),
+          file: join(projectDir, "pages", `${slug}.tsx`),
           slug,
         }));
         for (const route of routes) {
@@ -229,7 +230,7 @@ describe("build/production-build/build/code-splitter-orchestrator", () => {
             route.file,
             [
               `import { useState } from "react";`,
-              `import { shared } from "./shared.ts";`,
+              `import { shared } from "../shared.ts";`,
               `export const hook = useState;`,
               `export default function Page() { return shared + " ${route.slug}"; }`,
             ].join("\n"),
