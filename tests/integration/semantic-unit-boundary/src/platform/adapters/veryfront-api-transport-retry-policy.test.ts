@@ -204,6 +204,11 @@ describe("VeryfrontAPIOperations retries replay-safe POSTs", () => {
         ops.writeReleaseAsset(project, version, "sha256-abc", "text/css", new Uint8Array([1])),
     ],
     [
+      "lookupReleaseAssets",
+      true,
+      (ops) => ops.lookupReleaseAssets(project, version, ["a".repeat(64)]),
+    ],
+    [
       "startReleaseAssetManifestBuild",
       true,
       (ops) => ops.startReleaseAssetManifestBuild(project, version),

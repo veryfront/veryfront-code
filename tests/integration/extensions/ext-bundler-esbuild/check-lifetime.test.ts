@@ -5,7 +5,10 @@ import process from "node:process";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { spawn } from "node:child_process";
 import { runCheckSupervisor } from "../../../../extensions/ext-bundler-esbuild/src/check-supervisor.mjs";
-import { runCheck } from "../../../../extensions/ext-bundler-esbuild/src/source-check.ts";
+import {
+  runCheck,
+  SourceCheckError,
+} from "../../../../extensions/ext-bundler-esbuild/src/source-check.ts";
 
 const DENO_EVAL = [
   Deno.execPath(),
@@ -34,6 +37,15 @@ function alive(pid: number): boolean {
 }
 
 describe("source check lifetime", () => {
+  it("reports a check without a diagnostic as an incomplete check", async () => {
+    const error = await assertRejects(
+      () => runCheck({ command: [...DENO_EVAL, "Deno.exit(2)"], args: [], size: 0 }),
+      SourceCheckError,
+      "Source check ended with 2",
+    );
+    assertEquals(error.errors[0]?.location, null);
+  });
+
   it("holds repeated signaled checks while admitting changed input", async () => {
     const dir = await makeTempDir();
     const launches = `${dir}/launches`;

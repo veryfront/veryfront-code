@@ -47210,7 +47210,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Mollie",
     "icon": "mollie.svg",
     "description":
-      "Access Mollie payments, customers, and refunds to monitor and operate payment flows",
+      "Access Mollie payments, customers, mandates, subscriptions, refunds and chargebacks",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -47478,6 +47478,263 @@ export const connectors: IntegrationConfig[] = [
               "Refund description that may be shown to the customer (max 255 characters)",
           },
           "metadata": { "type": "object", "description": "Custom metadata stored with the refund" },
+        },
+      },
+    }, {
+      "id": "mollie__get_customer",
+      "name": "Get Customer",
+      "description": "Retrieve a customer.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie customer ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "mollie__list_mandates",
+      "name": "List Mandates",
+      "description": "List customer mandates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/customers/{customerId}/mandates",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie customer ID",
+            "required": true,
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Resource ID from the next HAL link to start the result set from (inclusive)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum number of results (1-250)",
+            "default": 50,
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort direction: asc or desc (default desc)",
+          },
+        },
+      },
+    }, {
+      "id": "mollie__get_mandate",
+      "name": "Get Mandate",
+      "description": "Retrieve a customer mandate.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/customers/{customerId}/mandates/{mandateId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie customer ID",
+            "required": true,
+          },
+          "mandateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie mandate ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "mollie__list_subscriptions",
+      "name": "List Subscriptions",
+      "description": "List subscriptions across customers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/subscriptions",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Resource ID from the next HAL link to start the result set from (inclusive)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum number of results (1-250)",
+            "default": 50,
+          },
+        },
+      },
+    }, {
+      "id": "mollie__list_customer_subscriptions",
+      "name": "List Customer Subscriptions",
+      "description": "List subscriptions for a customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/customers/{customerId}/subscriptions",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie customer ID",
+            "required": true,
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Resource ID from the next HAL link to start the result set from (inclusive)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum number of results (1-250)",
+            "default": 50,
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort direction: asc or desc (default desc)",
+          },
+        },
+      },
+    }, {
+      "id": "mollie__get_subscription",
+      "name": "Get Subscription",
+      "description": "Retrieve a customer subscription.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/customers/{customerId}/subscriptions/{subscriptionId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie customer ID",
+            "required": true,
+          },
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie subscription ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "mollie__list_refunds",
+      "name": "List Refunds",
+      "description": "List refunds across payments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/refunds",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Resource ID from the next HAL link to start the result set from (inclusive)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum number of results (1-250)",
+            "default": 50,
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort direction: asc or desc (default desc)",
+          },
+          "embed": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to payment to embed the related payment",
+          },
+        },
+      },
+    }, {
+      "id": "mollie__get_payment_refund",
+      "name": "Get Payment Refund",
+      "description": "Retrieve a refund for a payment.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/payments/{paymentId}/refunds/{refundId}",
+        "params": {
+          "paymentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie payment ID",
+            "required": true,
+          },
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mollie refund ID",
+            "required": true,
+          },
+          "embed": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to payment to embed the related payment",
+          },
+        },
+      },
+    }, {
+      "id": "mollie__list_chargebacks",
+      "name": "List Chargebacks",
+      "description": "List chargebacks across payments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mollie.com/v2/chargebacks",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Resource ID from the next HAL link to start the result set from (inclusive)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum number of results (1-250)",
+            "default": 50,
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort direction: asc or desc (default desc)",
+          },
+          "embed": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to payment to embed the related payment",
+          },
         },
       },
     }],

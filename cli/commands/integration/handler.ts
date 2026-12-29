@@ -108,15 +108,16 @@ async function toolListingMetadata(
 function outputConnections(
   connections: IntegrationClientConnection[],
   command?: string,
-  { status, search }: { status?: string; search?: string } = {},
+  { status, search, scope }: { status?: string; search?: string; scope?: string } = {},
   commandForScope?: (scope: IntegrationClientConnection["scope"]) => string,
 ): void {
-  if (connections.length === 0 && search !== undefined) {
-    console.log("No connections match the search and selected filters.");
-    return;
-  }
-  if (connections.length === 0 && status !== undefined) {
-    console.log(`No connections match --status ${status}.`);
+  const filters = [
+    ["search", search],
+    ["status", status],
+    ["scope", scope],
+  ].flatMap(([flag, value]) => value === undefined ? [] : [`--${flag} ${line(value)}`]);
+  if (connections.length === 0 && filters.length) {
+    console.log(`No connections match ${filters.join(" ")}.`);
     return;
   }
   if (connections.length === 0 && command) {
@@ -185,8 +186,10 @@ function outputSetupSteps(guide: IntegrationDetails["setup_guide"] | undefined):
 
 function outputIntegrationDetails(details: IntegrationDetails, client: IntegrationClient): void {
   const name = line(details.name);
+  const category = typeof details.category === "string" ? line(details.category) : "";
+  const summaryName = name + (category ? ` (${category})` : "");
   const description = typeof details.description === "string" ? line(details.description) : "";
-  console.log(description ? `${name} - ${description}` : name);
+  console.log(description ? `${summaryName} - ${description}` : summaryName);
   outputSetupSteps(details.setup_guide);
   if (Array.isArray(details.env_vars)) {
     const names = details.env_vars.flatMap((variable) =>
@@ -398,7 +401,7 @@ export async function handleIntegrationCommand(
         outputConnections(
           rows,
           connectCommand(client, requireIntegrationTarget(options), options.scope),
-          options,
+          { ...options, scope: args.scope === undefined ? undefined : options.scope },
           (scope) => connectCommand(client, requireIntegrationTarget(options), scope),
         );
       }

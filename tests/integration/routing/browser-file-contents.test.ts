@@ -50,7 +50,7 @@ const WAYS: Record<HandlerName, Way[]> = {
   PublicAgentMetadataHandler: [
     { prefixes: ["/api/agents/"], addresses: ["/api/agents/helper", "/api/agents/planner"] },
   ],
-  AgentStreamHandler: [{ addresses: [`${RUN}/stream`], method: "POST" }],
+  AgentStreamHandler: [{ addresses: [`${RUN}/stream`, `${RUN}/execute`], method: "POST" }],
   AgentRunResumeHandler: [{ addresses: [`${RUN}/resume`], method: "POST" }],
   AgentRunCancelHandler: [{ addresses: [RUN], method: "DELETE" }],
   ProjectRunExecuteHandler: [{ addresses: [`${RUN}/execute`], method: "POST" }],
@@ -229,31 +229,6 @@ const SILENT_WHEN_PUBLISHED: HandlerName[] = [
   "MarkdownPreviewHandler",
 ];
 
-const SERVER_FOLDERS = [
-  "agents",
-  "data",
-  "evals",
-  "prompts",
-  "resources",
-  "schedules",
-  "skills",
-  "tasks",
-  "tools",
-  "webhooks",
-  "workflows",
-];
-
-/** Whether the text of a file is checked in every variant. */
-function isAlwaysChecked(file: string): boolean {
-  const [folder, name] = file.split("/");
-  if (name === undefined || folder!.startsWith(".") || SERVER_FOLDERS.includes(folder!)) {
-    return true;
-  }
-  if (folder === "app") return /^(?!app\/_).*\/(?:page|layout|route)\.\w+$/.test(file);
-  if (folder === "pages") return !name.startsWith("_parts");
-  return file.startsWith("lib/data.test");
-}
-
 /** A component with a run-time import. */
 const PICKER = {
   "components/Button.tsx": `"use client";
@@ -269,10 +244,14 @@ function expectedText(router: Router, rsc: boolean, environment: Environment, co
   const code = router === "app" && !rsc
     ? ["layout", "home_data", "item_data", "lib", "server_folder", "broken_page"]
     : [];
+  // Files that no other file imports. A run-time import can load them.
+  const loose = ["lib_unused", "component_unused"];
+  if (router === "pages") loose.push("page_part", "layout_unused");
+  else if (!rsc) loose.push("page_part", "private_part");
   const modules = [
     ...pages,
     "browser snippet",
-    ...(computed ? ["browser picked"] : []),
+    ...(computed ? ["browser picked", ...loose.map((name) => `server ${name}`)] : []),
     ...code.map((name) => `server ${name}`),
   ];
   const agent = ["browser agent_description"];
@@ -374,12 +353,6 @@ describe("the files a browser receives", () => {
           ? await buildRelease({ config: { router, experimental: { rsc } }, files })
           : undefined;
         const expected = expectedText(router, rsc, environment, computed);
-        // Text that the run-time import variant does not check.
-        const open = new Set(
-          Object.entries(files).filter(([file]) => computed && !isAlwaysChecked(file))
-            .flatMap(([, text]) => markers(text))
-            .filter((marker) => marker.startsWith("server ")),
-        );
         const seen: Record<string, Set<string>> = {};
         const wrong = new Set<string>();
         const unasked: string[] = [];
@@ -388,7 +361,7 @@ describe("the files a browser receives", () => {
             if (expected[by]?.includes(marker)) {
               seen[by] ??= new Set();
               seen[by].add(marker);
-            } else if (by !== "ModuleHandler" || !open.has(marker)) {
+            } else {
               wrong.add(`${marker} from ${by} at ${address}`);
             }
           }
@@ -429,17 +402,24 @@ describe("the files a browser receives", () => {
             const answered = new Set<string>();
             let by = "none";
             watchAnswers(handlers as Handler[], (name) => by = name);
-            const get = async (address: string, method = "GET") => {
+            const get = async (address: string, method = "GET", handler?: HandlerName) => {
               by = "none";
               const response = method === "POST" || method === "DELETE"
                 ? await request(
                   address,
                   method,
                   { authorization: "Bearer visitor", "content-type": "application/json" },
-                  JSON.stringify({ id: "lib/unused.ts", agentId: "helper", name: "lookup" }),
+                  JSON.stringify({
+                    id: "lib/unused.ts",
+                    agentId: "helper",
+                    name: "lookup",
+                    // The two execute handlers share a path. Only project runs declare a kind.
+                    kind: handler === "ProjectRunExecuteHandler" ? "task" : undefined,
+                  }),
                 )
                 : await request(address, method);
               const text = await response.text();
+              if (address === `${RUN}/execute`) assertEquals(by, handler, "execute handler");
               answered.add(by);
               check(
                 by,
@@ -454,7 +434,7 @@ describe("the files a browser receives", () => {
               const requests = listRequests(name, all);
               const { metadata } = handlers.find((handler) => handler.metadata.name === name)!;
               unasked.push(...findUnasked(name, metadata.patterns ?? [], requests));
-              for (const [method, address] of requests) await get(address, method);
+              for (const [method, address] of requests) await get(address, method, name);
             }
 
             const pages = [

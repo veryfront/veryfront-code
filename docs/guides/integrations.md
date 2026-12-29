@@ -124,7 +124,7 @@ override is needed, and other outbound requests keep their existing restrictions
 ### Discover the tool
 
 Use `veryfront integration get gmail --project "$VERYFRONT_PROJECT"` to read
-its description, setup step titles, environment variable names and tool count.
+its description, category, setup step titles, environment variable names and tool count.
 When the response includes connection counts, it also prints separate project and
 user summaries with connected, expired and disconnected counts.
 Add `--json` for full catalog details, including setup instructions and tool metadata.
@@ -144,8 +144,8 @@ PROJECT_ID=$(curl -sS -o /dev/null -D - \
 ```
 
 In the CLI, search the catalog by name, then use the integration name from
-`data.integrations` to list its tools. Without `--json`, `integration list` shows
-the category in parentheses after the name when available. To filter by one category, run
+`data.integrations` to list its tools. Without `--json`, `integration list` and
+`integration get` show the category in parentheses after the name when available. To filter by one category, run
 `veryfront integration list --category communication`. You can combine
 `--category` with `--search`. If no integrations match `--category`, readable output
 lists the available categories from the full catalog in sorted order. JSON output

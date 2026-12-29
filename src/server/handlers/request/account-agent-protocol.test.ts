@@ -336,6 +336,35 @@ describe("account-agent protocol version 2", () => {
     assertEquals(sameProjectId(undefined, undefined), false);
   });
 
+  it("keeps the signed deadline after detached acceptance releases the request", async () => {
+    const base = Date.now();
+    let now = base;
+    const { input } = claimInput({ deadlineAt: new Date(base + 20).toISOString(), now: () => now });
+    const admitted = await claimAccountAgentDispatchAdmission(input);
+    const request = new AbortController();
+    let cancelled = 0;
+    const guard = admitted.armDeadline(() => {
+      cancelled++;
+    }, request.signal);
+    try {
+      guard.detachRequest();
+      request.abort();
+      guard.assertActive();
+      assertEquals(guard.signal.aborted, false);
+      assertEquals(cancelled, 0);
+      now += 20;
+      const error = await assertRejects(
+        () => guard.race(new Promise<never>(() => {})),
+        BrokerIngressError,
+      ) as BrokerIngressError;
+      assertEquals(error.status, 409);
+      assertEquals(cancelled, 1);
+      assertEquals(guard.passed, true);
+    } finally {
+      guard.stop();
+    }
+  });
+
   it("stops preparation when the control-plane request ends", async () => {
     const { input } = claimInput({
       deadlineAt: new Date(Date.now() + 60_000).toISOString(),

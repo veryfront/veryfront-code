@@ -69,6 +69,12 @@ coverage before its first upload, then accepts only a `ready` acknowledgement
 for the exact manifest version. This prevents an incomplete build from leaving
 unreferenced immutable assets or silently delegating selected entries to JIT.
 
+Before uploading, the executor asks the optional `lookupReleaseAssets()` client
+method which hashes the project's latest published release already includes, and
+uploads only the others. The lookup only saves uploads: if it fails, every asset
+is uploaded, and if the API refuses the manifest with a 400 after a skip, the skipped
+assets are uploaded and the same manifest is put once more.
+
 ### JIT fallback is not an authorization fallback
 
 When a manifest is unavailable, timed out, not ready, or invalid, readers return `null`. Callers then use the existing release-scoped JIT
@@ -187,6 +193,17 @@ and then the `source` outcome. The build server also logs the reason.
 
 The staging and production ramp is tracked separately in
 veryfront/veryfront-issue-inbox#5798.
+
+## JSON module rollout
+
+Manifest v2 readers accept `.json` source keys for JavaScript assets. This
+reader support does not cause builders to publish additional files.
+
+Deploy reader support to all serving runtimes before enabling builders to
+emit JSON module entries. The API manifest schema already accepts these keys.
+After a JSON-bearing release exists, keep reader support when rolling back:
+reverting only builder emission is safe, but an older reader rejects the
+entire manifest. Existing releases without JSON entries remain compatible.
 
 ## Manifest limits
 
