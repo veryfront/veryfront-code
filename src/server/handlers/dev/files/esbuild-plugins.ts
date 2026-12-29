@@ -63,7 +63,6 @@ const SCRIPT_EXTENSIONS = [
 // esbuild loads them as empty files and the build fails.
 const LOADABLE_PATH_PATTERN = /\.(?:[jt]sx?|[cm][jt]s|json)$/i;
 const JSON_PATH_PATTERN = /\.json$/i;
-const TEXT_PATH_PATTERN = /\.txt$/i;
 const PROJECT_FS_NAMESPACE = "veryfront-project-fs";
 
 interface ProjectFsPluginData {
@@ -86,6 +85,17 @@ function getLoaderForPath(path: string): EsbuildLoader {
   if (/\.jsx$/i.test(path)) return "jsx";
   if (JSON_PATH_PATTERN.test(path)) return "json";
   return "js";
+}
+
+/** The loader for a file that is neither a script nor JSON. Null when there is none. */
+function getLoaderForOtherFile(args: OnLoadArgs): "text" | "binary" | "js" | null {
+  const type = args.with?.type;
+  if (type === "text") return "text";
+  if (type === "bytes") return "binary";
+  if (type !== undefined) return null;
+  const name = args.path.slice(args.path.lastIndexOf("/") + 1);
+  if (name.endsWith(".txt")) return "text";
+  return name.includes(".") ? null : "js";
 }
 
 export type BrowserModulePathStatus = "trusted" | "symlink" | "unavailable";
@@ -335,12 +345,13 @@ export function createRelativeFsPlugin(
       );
 
       if (options.enforceBrowserBoundaries) {
-        // The bundler finds the files of a computed import itself, and would read the
-        // ones that no other loader takes without a check.
+        // The bundler finds the files of a computed import itself. Without this loader it
+        // would also read the ones of other types itself.
         build.onLoad(
           { filter: /.*/, namespace: "file" },
           wrapWithCurrentContext(async (args: OnLoadArgs) => {
-            if (!TEXT_PATH_PATTERN.test(args.path)) {
+            const loader = getLoaderForOtherFile(args);
+            if (!loader) {
               return {
                 errors: [{
                   text: "Browser dependency has an unsupported file type",
@@ -349,7 +360,7 @@ export function createRelativeFsPlugin(
               };
             }
             const loaded = await loadModule(args.path, false);
-            return "contents" in loaded ? { ...loaded, loader: "text" as const } : loaded;
+            return "contents" in loaded ? { ...loaded, loader } : loaded;
           }),
         );
       }
