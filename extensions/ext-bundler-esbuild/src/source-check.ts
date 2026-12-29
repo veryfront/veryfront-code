@@ -9,6 +9,9 @@
 
 import { Buffer } from "node:buffer";
 import { type ChildProcess, spawn } from "node:child_process";
+import process from "node:process";
+import { runCheckSupervisor } from "./check-supervisor.mjs";
+import { isDeno, isDenoCompiled } from "./runtime.ts";
 
 /** The most that the messages of one unchecked file may take. */
 const MAX_MESSAGE_SIZE = 64 * 1024 * 1024;
@@ -247,6 +250,25 @@ export interface CheckRun {
   output?: boolean;
 }
 
+function supervisorCommand(command: readonly string[], inputBytes: number): string[] {
+  // Compiled consumers have arbitrary entry points and cannot dispatch our protocol.
+  // Keep their existing direct execution until a standalone supervisor is packaged.
+  if (isDenoCompiled) return [...command];
+  const source =
+    `import process from "node:process"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1), ${inputBytes}, ${process.pid});`;
+  return isDeno
+    ? [
+      process.execPath,
+      "eval",
+      "--no-config",
+      "--no-lock",
+      "--node-modules-dir=none",
+      source,
+      ...command,
+    ]
+    : [process.execPath, "--input-type=module", "--eval", source, ...command];
+}
+
 /** Run esbuild for one file in a process of its own. */
 export async function runCheck(run: CheckRun): Promise<string> {
   const { command: [executable, ...prefix], file, signal } = run;
@@ -258,6 +280,17 @@ export async function runCheck(run: CheckRun): Promise<string> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let child: ChildProcess | undefined;
   let abort: (() => void) | undefined;
+  let closed: Promise<void> | undefined;
+  let checkPid: number | undefined;
+  let exited = false;
+  const stop = () => {
+    if (!child?.pid) return;
+    try {
+      if (process.platform !== "win32" && !isDenoCompiled) process.kill(-child.pid, "SIGKILL");
+      else if (checkPid) process.kill(checkPid, "SIGKILL");
+    } catch { /* The check has already ended. */ }
+    if (!exited) child.kill("SIGKILL");
+  };
   try {
     signal?.throwIfAborted();
     const printed = await new Promise<string | undefined>((resolve, reject) => {
@@ -265,33 +298,80 @@ export async function runCheck(run: CheckRun): Promise<string> {
       let message = "";
       const tooSlow = () =>
         reject(new SourceCheckError("The file takes too long to compile.", file));
-      child = spawn(
+      const [supervisor, ...args] = supervisorCommand([
         executable!,
-        [...prefix, "--log-level=error", "--log-limit=1", "--color=false", ...run.args],
+        ...prefix,
+        "--log-level=error",
+        "--log-limit=1",
+        "--color=false",
+        ...run.args,
+      ], Buffer.byteLength(run.code ?? ""));
+      child = spawn(
+        supervisor!,
+        args,
         {
           cwd: run.cwd,
           windowsHide: true,
-          stdio: ["pipe", run.output ? "pipe" : "ignore", "pipe"],
+          // Keep the check addressable even if its supervisor exits first.
+          detached: process.platform !== "win32" && !isDenoCompiled,
+          stdio: ["pipe", "pipe", "pipe"],
         },
       );
-      slowTimer = setTimeout(() => {
-        if (slowChecks >= MAX_SLOW_CHECKS) return;
-        slowChecks += 1;
-        isSlow = true;
-        hasPlace = false;
-        leavePlace();
-      }, SLOW_CHECK_MS);
-      timeout = setTimeout(() => {
-        timeout = setTimeout(tooSlow, LATE_RESULT_MS);
-      }, CHECK_TIMEOUT_MS + run.size / CHARACTERS_PER_MS);
+      child.once("exit", () => {
+        exited = true;
+        stop();
+      });
+      // Some runtimes emit error without close when spawn fails.
+      closed = new Promise<void>((done) => {
+        child!.once("error", (error) => {
+          done();
+          reject(new Error("Unable to start source check.", { cause: error }));
+        });
+        child!.once("close", () => done());
+      });
+      const startClock = () => {
+        clearTimeout(slowTimer);
+        clearTimeout(timeout);
+        slowTimer = setTimeout(() => {
+          if (isSlow || !hasPlace || slowChecks >= MAX_SLOW_CHECKS) return;
+          slowChecks += 1;
+          isSlow = true;
+          hasPlace = false;
+          leavePlace();
+        }, SLOW_CHECK_MS);
+        timeout = setTimeout(() => {
+          timeout = setTimeout(tooSlow, LATE_RESULT_MS);
+        }, CHECK_TIMEOUT_MS + run.size / CHARACTERS_PER_MS);
+      };
+      // Startup is bounded separately. The ready byte starts the compiler's clock.
+      startClock();
+      let ready = "";
+      child.stdout?.on("data", (chunk: Uint8Array) => {
+        let data = Buffer.from(chunk);
+        if (!isDenoCompiled && !checkPid) {
+          const end = data.indexOf(10);
+          if (end < 0) {
+            ready += data.toString("utf8");
+            return;
+          }
+          ready += data.subarray(0, end).toString("utf8");
+          const pid = Number(ready);
+          if (!Number.isSafeInteger(pid) || pid <= 0) {
+            reject(new Error("Invalid source check readiness."));
+            return;
+          }
+          checkPid = pid;
+          startClock();
+          data = data.subarray(end + 1);
+        }
+        if (run.output) output.push(data);
+      });
       abort = () => resolve(undefined);
       signal?.addEventListener("abort", abort, { once: true });
-      child.once("error", reject);
-      child.stdin!.on("error", () => {
+      child.stdin?.on("error", () => {
         // The process ended before it read everything. Its exit code tells why.
       });
-      child.stdout?.on("data", (chunk: Uint8Array) => output.push(chunk));
-      child.stderr!.on("data", (chunk: Uint8Array) => {
+      child.stderr?.on("data", (chunk: Uint8Array) => {
         if (message.length < MAX_CHECK_MESSAGE) message += Buffer.from(chunk).toString("utf8");
       });
       child.once("close", (exitCode, signalName) => {
@@ -308,7 +388,8 @@ export async function runCheck(run: CheckRun): Promise<string> {
         const position = place && { line: Number(place[1]), column: Number(place[2]) };
         reject(new SourceCheckError(text, file, position ?? undefined));
       });
-      child.stdin!.end(run.code ?? "");
+      if (isDenoCompiled) child.stdin?.end(run.code ?? "");
+      else child.stdin?.write(run.code ?? "");
     });
     if (printed === undefined) signal!.throwIfAborted();
     return printed!;
@@ -316,9 +397,19 @@ export async function runCheck(run: CheckRun): Promise<string> {
     clearTimeout(slowTimer);
     clearTimeout(timeout);
     if (abort) signal?.removeEventListener("abort", abort);
-    if (child && child.exitCode === null) child.kill("SIGKILL");
-    if (isSlow) slowChecks -= 1;
-    if (hasPlace) leavePlace();
+    // Closing the control pipe asks the supervisor to kill and reap the check.
+    // Killing the supervisor directly would leave its compiler behind.
+    child?.stdin?.destroy();
+    if (isDenoCompiled) stop();
+    const fallback = setTimeout(stop, 500);
+    const release = () => {
+      clearTimeout(fallback);
+      if (isSlow) slowChecks -= 1;
+      if (hasPlace) leavePlace();
+    };
+    // Cancellation settles promptly, but admission waits for the child to be reaped.
+    if (closed) void closed.then(release);
+    else release();
   }
 }
 
