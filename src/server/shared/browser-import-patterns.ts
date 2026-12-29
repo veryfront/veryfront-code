@@ -2,8 +2,6 @@ import { NEVER_BROWSER_FILE } from "#veryfront/modules/server/browser-modules.ts
 import { MAX_SERVABLE_MODULE_SOURCE_BYTES } from "#veryfront/modules/server/module-limits.ts";
 import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
-import { resolve } from "#veryfront/extensions/contracts.ts";
-import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
 import { classifyBrowserModuleAbsoluteSourcePath } from "#veryfront/modules/server/browser-module-admission.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -96,21 +94,6 @@ async function* listFiles(
   }
 }
 
-async function hasServerMarker(source: string, path: string): Promise<boolean> {
-  const parser = resolve<CodeParser>("CodeParser");
-  const ast = await parser.parse({ code: source, filePath: path });
-  let found = false;
-  parser.traverse(ast, {
-    ImportDeclaration: ({ node }) => {
-      const value = (node.source as ASTNode)?.value;
-      if (typeof value === "string" && /^(?:npm:)?server-only(?:@[^/]*)?$/.test(value)) {
-        found = true;
-      }
-    },
-  });
-  return found;
-}
-
 async function admittedTarget(
   path: string,
   projectDir: string,
@@ -129,8 +112,7 @@ async function admittedTarget(
   }
   // These are dependencies of an admitted browser entry. Like static imports,
   // they inherit its client boundary; server-only restrictions still apply.
-  if (await inspectBrowserModuleBoundary(source, path)) return false;
-  return !await hasServerMarker(source, path);
+  return !await inspectBrowserModuleBoundary(source, path);
 }
 
 /** Resolve browser patterns through the same bounded reader as static browser imports. */

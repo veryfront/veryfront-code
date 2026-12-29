@@ -366,17 +366,17 @@ describe("Completions Command", () => {
     });
   });
 
-  it("offers get, set and rename after env vars and includes --value in each shell", () => {
+  it("offers get, set, rename and delete after env vars and includes --value in each shell", () => {
     const bash = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
     assertStringIncludes(
       bash,
-      'if [[ $COMP_CWORD -eq 3 && "${COMP_WORDS[2]}" == vars ]]; then\n        subcommands="get set rename"',
+      'if [[ $COMP_CWORD -eq 3 && "${COMP_WORDS[2]}" == vars ]]; then\n        subcommands="get set rename delete"',
     );
     assertStringIncludes(bash, "--value");
     const zsh = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
     assertStringIncludes(
       zsh,
-      'if [[ $CURRENT -eq 3 && "${words[2]}" == vars ]]; then\n            actions="get set rename"',
+      'if [[ $CURRENT -eq 3 && "${words[2]}" == vars ]]; then\n            actions="get set rename delete"',
     );
     // Actions are a second positional, so flags still complete after env vars.
     assertStringIncludes(zsh, '_arguments "1:subcommand:($subcommands)" "2:action:($actions)"');
@@ -385,16 +385,16 @@ describe("Completions Command", () => {
     const fish = generateFishCompletions();
     assertStringIncludes(
       fish,
-      "test (count (commandline -opc)) -eq 3; and test (commandline -opc)[2] = env; and test (commandline -opc)[3] = vars' -f -a 'get set rename'",
+      "test (count (commandline -opc)) -eq 3; and test (commandline -opc)[2] = env; and test (commandline -opc)[3] = vars' -f -a 'get set rename delete'",
     );
     assertStringIncludes(fish, "__fish_seen_subcommand_from env' -l 'value'");
   });
 
   describe("generateBashCompletions", () => {
-    it("offers list, delete, token, vars and rename only immediately after env alongside its flags", () => {
+    it("offers create, list, delete, token, vars and rename only immediately after env alongside its flags", () => {
       const branch = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
-      assertStringIncludes(branch, 'subcommands="list delete token vars rename"');
+      assertStringIncludes(branch, 'subcommands="create list delete token vars rename"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --env');
       assertStringIncludes(branch, "--search");
       assertStringIncludes(branch, "--private");
@@ -471,10 +471,10 @@ describe("Completions Command", () => {
   });
 
   describe("generateZshCompletions", () => {
-    it("offers list, delete, token, vars and rename only immediately after env alongside its flags", () => {
+    it("offers create, list, delete, token, vars and rename only immediately after env alongside its flags", () => {
       const branch = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
-      assertStringIncludes(branch, 'subcommands="list delete token vars rename"');
+      assertStringIncludes(branch, 'subcommands="create list delete token vars rename"');
       assertStringIncludes(
         branch,
         `_arguments "1:subcommand:($subcommands)" "2:action:($actions)" '*:arg:()'`,
@@ -549,14 +549,15 @@ describe("Completions Command", () => {
   });
 
   describe("generateFishCompletions", () => {
-    it("offers list, delete, token, vars and rename only immediately after env alongside its flags", () => {
+    it("offers create, list, delete, token, vars and rename only immediately after env alongside its flags", () => {
       const script = generateFishCompletions();
       assertStringIncludes(
         script,
-        "-n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 2' -f -a 'list delete token vars rename'",
+        "-n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 2' -f -a 'create list delete token vars rename'",
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'env'");
-      assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'search'");
+      assertStringIncludes(script, "(commandline -opc)[3] list' -l 'search'");
+      assertStringIncludes(script, "(commandline -opc)[3] vars' -l 'search'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'private'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'public'");
       assertStringIncludes(script, "(commandline -opc)[3] list' -l 'sort'");

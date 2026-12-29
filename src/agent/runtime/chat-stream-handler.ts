@@ -61,6 +61,7 @@ import { isAnyDebugEnabled } from "#veryfront/utils/constants/env.ts";
 import { SpanKind } from "#veryfront/observability";
 import { setActiveSpanAttributes } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { recordOperatorFailureCode } from "#veryfront/observability/operator-failure-code.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import {
   createStreamFirstTokenTiming,
@@ -259,22 +260,63 @@ function isStreamLifecycleFailure(error: unknown): error is StreamLifecycleFailu
   }
 }
 
-function resolveRuntimeFallbackErrorEvent(error: unknown): RuntimeStreamErrorEvent {
+/** Operator code for a run failure that names a tool the agent does not have. */
+const AGENT_TOOLS_NOT_CONFIGURED_CODE = "AGENT_TOOLS_NOT_CONFIGURED";
+/** Operator code for a run failure no curated diagnostic recognized. */
+const RUNTIME_FAILURE_UNCLASSIFIED_CODE = "RUNTIME_FAILURE_UNCLASSIFIED";
+/** Operator code for a provider-originated failure with no curated provider diagnostic. */
+const PROVIDER_FAILURE_UNCLASSIFIED_CODE = "PROVIDER_FAILURE_UNCLASSIFIED";
+
+const RUNTIME_ERROR_EVENT_FAILURE_SITE = {
+  logMessage: "[chat-stream-handler] Run failure reported without a public code",
+  spanEvent: "agent_run.unclassified_failure",
+} as const;
+
+function isUnknownConfiguredToolsError(error: unknown): boolean {
+  try {
+    return error instanceof UnknownConfiguredToolsError;
+  } catch {
+    return false;
+  }
+}
+
+function resolveRuntimeFallbackErrorMessage(error: unknown): string {
   try {
     if (error instanceof UnknownConfiguredToolsError) {
-      return { type: "error", error: "An agent tool is not configured correctly." };
+      return "An agent tool is not configured correctly.";
     }
-    return {
-      type: "error",
-      error: error instanceof Error ? error.message : String(error),
-    };
+    return error instanceof Error ? error.message : String(error);
   } catch {
     try {
-      return { type: "error", error: stringifyToolError(error) };
+      return stringifyToolError(error);
     } catch {
-      return { type: "error", error: "Unknown error" };
+      return "Unknown error";
     }
   }
+}
+
+/** Where an uncurated failure came from, when the caller knows it. */
+type RuntimeFailureOrigin = "runtime" | "provider";
+
+function resolveFallbackOperatorCode(error: unknown, origin: RuntimeFailureOrigin): string {
+  if (isUnknownConfiguredToolsError(error)) return AGENT_TOOLS_NOT_CONFIGURED_CODE;
+  if (origin === "provider") return PROVIDER_FAILURE_UNCLASSIFIED_CODE;
+  return RUNTIME_FAILURE_UNCLASSIFIED_CODE;
+}
+
+/**
+ * The caller sees the fallback message with no code. Operators get a platform code, chosen from
+ * the error's class and known origin only, never from its text.
+ */
+function resolveRuntimeFallbackErrorEvent(
+  error: unknown,
+  origin: RuntimeFailureOrigin = "runtime",
+): RuntimeStreamErrorEvent {
+  recordOperatorFailureCode(
+    resolveFallbackOperatorCode(error, origin),
+    RUNTIME_ERROR_EVENT_FAILURE_SITE,
+  );
+  return { type: "error", error: resolveRuntimeFallbackErrorMessage(error) };
 }
 
 /** A pre-dispatch request budget rejection carries only its registered public title. */
@@ -344,6 +386,11 @@ export function resolveRelayableExecutionFailure(
   return undefined;
 }
 
+function unclassifiedProviderFailureEvent(): RuntimeStreamErrorEvent {
+  recordOperatorFailureCode(PROVIDER_FAILURE_UNCLASSIFIED_CODE, RUNTIME_ERROR_EVENT_FAILURE_SITE);
+  return { type: "error", error: "Provider stream failed" };
+}
+
 /** Serialize an outer runtime failure without inferring provider provenance. */
 export function resolveRuntimeExecutionErrorEvent(error: unknown): RuntimeStreamErrorEvent {
   if (isTerminalRunControlError(error)) {
@@ -370,14 +417,21 @@ export function resolveRuntimeExecutionErrorEvent(error: unknown): RuntimeStream
         code: knownProviderError.code,
         ...creditLimitField(knownProviderError.limit),
       }
-      : { type: "error", error: "Provider stream failed" };
+      : unclassifiedProviderFailureEvent();
   }
   if (isStreamLifecycleFailure(error)) return resolveRuntimeStreamErrorEvent(error);
   return resolveRuntimeFallbackErrorEvent(error);
 }
 
-/** Preserve only curated provider terminal details across the runtime stream boundary. */
-export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErrorEvent {
+/**
+ * Preserve only curated provider terminal details across the runtime stream boundary.
+ *
+ * `origin` only picks the operator code recorded for an uncurated failure; the event is the same.
+ */
+export function resolveRuntimeStreamErrorEvent(
+  error: unknown,
+  origin: RuntimeFailureOrigin = "runtime",
+): RuntimeStreamErrorEvent {
   try {
     const contextWindowError = registeredContextWindowErrorEvent(error);
     if (contextWindowError) return contextWindowError;
@@ -408,9 +462,9 @@ export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErr
       };
     }
 
-    return resolveRuntimeFallbackErrorEvent(error);
+    return resolveRuntimeFallbackErrorEvent(error, origin);
   } catch {
-    return resolveRuntimeFallbackErrorEvent(error);
+    return resolveRuntimeFallbackErrorEvent(error, origin);
   }
 }
 
@@ -1047,7 +1101,7 @@ async function processActiveStream(
       }
       return {
         code: "PROVIDER_STREAM_ERROR",
-        publicMessage: resolveRuntimeFallbackErrorEvent(error).error,
+        publicMessage: resolveRuntimeFallbackErrorMessage(error),
         retryable: true,
         terminal: false,
       };
@@ -2313,7 +2367,11 @@ export function processStreamInternal(
               throw createRuntimeProviderStreamFailure(typedPart.error);
             }
             logger.warn("Runtime stream error:", typedPart.error);
-            sendSSE(controller, encoder, resolveRuntimeStreamErrorEvent(typedPart.error));
+            sendSSE(
+              controller,
+              encoder,
+              resolveRuntimeStreamErrorEvent(typedPart.error, "provider"),
+            );
             break;
           }
 

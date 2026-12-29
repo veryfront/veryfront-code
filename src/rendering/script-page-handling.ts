@@ -14,7 +14,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { DEFAULT_DASHBOARD_PORT, rendererLogger } from "#veryfront/utils";
 import { rewriteNpmImports } from "#veryfront/transforms/npm-import-rewrites.ts";
-import { dirname, isAbsolute, join } from "#veryfront/compat/path/index.ts";
+import { dirname, isAbsolute, join, resolve } from "#veryfront/compat/path/index.ts";
 import { isPathContainedBy } from "#veryfront/platform/adapters/path-containment.ts";
 import { cwd } from "#veryfront/platform/compat/process.ts";
 import { createError, RENDER_ERROR, toError } from "#veryfront/errors";
@@ -342,12 +342,12 @@ async function generateFullHtml(
     moduleServerOrigin: options.url?.origin,
     nestedLayouts: [],
     appPath: appComponentPath,
+    projectDir: options.projectDir,
     nonce: options.nonce,
     releaseId: options.releaseId,
     prodHydrationModulePath,
     ...(hasEnabledDependencySnapshot
       ? {
-        projectDir: options.projectDir,
         dependencyPinningCacheKey: options.dependencyPinningCacheKey,
         dependencyPinningDependencies: options.dependencyPinningDependencies,
         dependencyPinningConfiguredVersions: options.dependencyPinningConfiguredVersions,
@@ -421,9 +421,13 @@ async function readFileWithFallback(
 async function transpileWithEsbuild(
   source: string,
   modulePath: string,
-  resolveDir: string,
+  projectDir: string,
+  adapter: RuntimeAdapter,
 ): Promise<string> {
   const { build } = await import("veryfront/extensions/bundler");
+  const { createRelativeFsPlugin } = await import(
+    "#veryfront/server/handlers/dev/files/esbuild-plugins.ts"
+  );
   const loader = getEsbuildLoader(modulePath);
 
   const result = await build({
@@ -436,22 +440,25 @@ async function transpileWithEsbuild(
     jsxImportSource: "react",
     resolveExtensions: [".ts", ".tsx", ".js", ".jsx", ".mjs"],
     external: ESBUILD_EXTERNALS,
-    plugins: [{
-      name: "node-builtins",
-      setup(build) {
-        build.onResolve(
-          { filter: /.*/ },
-          ({ path }) =>
-            isBuiltin(path)
-              ? { path: path.startsWith("node:") ? path : `node:${path}`, external: true }
-              : undefined,
-        );
+    plugins: [
+      createRelativeFsPlugin(resolve(projectDir), adapter),
+      {
+        name: "node-builtins",
+        setup(build) {
+          build.onResolve(
+            { filter: /.*/ },
+            ({ path }) =>
+              isBuiltin(path)
+                ? { path: path.startsWith("node:") ? path : `node:${path}`, external: true }
+                : undefined,
+          );
+        },
       },
-    }],
+    ],
     stdin: {
       contents: source,
       loader,
-      resolveDir,
+      resolveDir: dirname(modulePath),
       sourcefile: modulePath,
     },
   });
@@ -514,9 +521,8 @@ async function loadScriptModule(
   );
   logger.debug(`Read ${source.length} bytes from adapter`);
 
-  const resolveDir = dirname(normalizedPath) || projectDir;
   const transpiled = await awaitAbortable(
-    transpileWithEsbuild(source, modulePath, resolveDir),
+    transpileWithEsbuild(source, normalizedPath, projectDir, adapter),
     signal,
   );
   logger.debug(`Transpiled ${modulePath}`);

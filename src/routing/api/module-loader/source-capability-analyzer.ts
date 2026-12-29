@@ -100,7 +100,15 @@ export interface SourceLocation {
   readonly expression: string;
 }
 
+export interface ComputedImportSite {
+  readonly start: number;
+  readonly line: number;
+  readonly column: number;
+}
+
 export interface SourceCapabilityAnalysis {
+  /** Computed import() calls, separate from dynamic require and import-equals. */
+  readonly computedImports?: readonly ComputedImportSite[];
   readonly hasDynamicCodeGeneration: boolean;
   /**
    * The only reasons for `hasDynamicCodeGeneration` are reads such as
@@ -4699,6 +4707,7 @@ function isReflectGetGlobalArgument(
 
 interface MutableSourceCapabilityAnalysis {
   hasDynamicCodeGeneration: boolean;
+  computedImports?: ComputedImportSite[];
   readsVariableKey: boolean;
   unresolvedComputedRead?: ASTNode;
   workers: WorkerUrlClassification[];
@@ -4766,6 +4775,11 @@ function applyModuleSpecifierCapability(
   if (importSpecifier !== undefined) {
     analysis.hasDynamicImport = true;
     recordModuleSpecifier(analysis, importSpecifier);
+    if (importSpecifier === null && typeof node.start === "number") {
+      const { line, column } = sourcePosition(node);
+      analysis.computedImports ??= [];
+      analysis.computedImports.push({ start: node.start, line, column });
+    }
   }
 }
 
@@ -6079,11 +6093,17 @@ function describeOperand(node: unknown): string {
   return "…";
 }
 
-function sourceLocation(node: ASTNode): SourceLocation {
+function sourcePosition(node: ASTNode): Pick<SourceLocation, "line" | "column"> {
   const loc = node.loc as { start?: { line?: number; column?: number } } | undefined;
   return {
     line: loc?.start?.line ?? 1,
     column: (loc?.start?.column ?? 0) + 1,
+  };
+}
+
+function sourceLocation(node: ASTNode): SourceLocation {
+  return {
+    ...sourcePosition(node),
     expression: `${describeOperand(node.object)}[${describeOperand(node.property)}]`,
   };
 }
@@ -6160,6 +6180,7 @@ export async function analyzeSourceCapabilities(
     ...(read ? { unresolvedComputedRead: sourceLocation(read) } : {}),
     workers: analysis.workers,
     moduleSpecifiers: analysis.moduleSpecifiers,
+    ...(analysis.computedImports ? { computedImports: analysis.computedImports } : {}),
     hasUnconstrainedDynamicImport: analysis.hasUnconstrainedDynamicImport,
     hasDynamicImport: analysis.hasDynamicImport,
     usesImportMeta: analysis.usesImportMeta,

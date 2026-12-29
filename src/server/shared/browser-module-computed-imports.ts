@@ -36,6 +36,7 @@ export async function preserveBrowserComputedImports(
   projectDir: string,
   dependencyPinningCacheKey?: string,
   resolvePattern?: ResolveBrowserImportPattern,
+  onPattern?: () => void,
 ): Promise<string> {
   if (!source.includes("import") && !source.includes("require")) return source;
   const parser = resolve<CodeParser>("CodeParser");
@@ -82,6 +83,10 @@ export async function preserveBrowserComputedImports(
     }
     return undefined;
   };
+  const trackPattern = (argument: ASTNode): void => {
+    const parts = patternParts(argument);
+    if (parts && parts.length > 1 && /^\.\.?\//.test(parts[0] ?? "")) onPattern?.();
+  };
   const collect = (argument: ASTNode, hasOptions: boolean): void => {
     argument = unwrap(argument);
     if (isStatic(argument)) return;
@@ -94,7 +99,10 @@ export async function preserveBrowserComputedImports(
     if (
       !resolvePattern && tail !== undefined &&
       (hasOptions || !/\.(?:[cm]?[jt]sx?)(?:[?#].*)?$/i.test(tail))
-    ) return;
+    ) {
+      trackPattern(argument);
+      return;
+    }
     const { start, end } = argument;
     if (start === undefined || end === undefined) {
       throw new Error("Computed import positions unavailable");
@@ -134,6 +142,10 @@ export async function preserveBrowserComputedImports(
     const parts = argument
       ? branches(argument).map(patternParts).filter((part): part is string[] => !!part)
       : [];
+    if (commonJS && !resolvePattern) {
+      if (argument) branches(argument).forEach(trackPattern);
+      return;
+    }
     const start = callee?.start ?? node.start;
     const end = callee?.end ?? (start === undefined ? undefined : start + 6);
     if (
@@ -176,6 +188,7 @@ export async function preserveBrowserComputedImports(
       // names its targets, so those files are bundled.
       if (!commonJS && !attributes && part.at(-1) === "" && part.at(-2)!.endsWith("/")) return [];
       const exact = commonJS || !!attributes || !/\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!);
+      if (!exact) onPattern?.();
       return resolvePattern!(part, exact);
     };
     const targets = (await Promise.all(parts.map(resolvePart))).flat();

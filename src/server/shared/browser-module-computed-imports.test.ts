@@ -13,6 +13,64 @@ describe("browser computed imports", () => {
     );
   });
 
+  it("reports relative patterns even when esbuild retains their asset loaders", async () => {
+    for (
+      const expression of [
+        "import(`./texts/${name}.txt`)",
+        "require(`./texts/${name}.txt`)",
+        "import('./texts/' + name + '.txt')",
+        "import(`./texts/${name}.txt`, { with: { type: 'text' } })",
+        "import(flag ? `./texts/${name}.txt` : './fixed.txt')",
+      ]
+    ) {
+      let patterns = 0;
+      const source = `const load = name => ${expression};`;
+      const output = await preserveBrowserComputedImports(
+        source,
+        "/project/entry.ts",
+        "/project",
+        undefined,
+        undefined,
+        () => patterns++,
+      );
+      assertEquals(patterns, 1, expression);
+      assertEquals(output, source);
+    }
+  });
+
+  it("reports only patterns that affect the bundled match set", async () => {
+    for (
+      const [expression, expected] of [
+        ["import('./texts/' + name)", 0],
+        ["import(`./texts/${name}.js`)", 0],
+        ["import(flag ? './texts/' + name : `./texts/${name}.txt`)", 1],
+        ["import(flag ? './texts/' + name : `./texts/${name}.js`)", 0],
+        ["require('./texts/' + name)", 1],
+      ] as const
+    ) {
+      let patterns = 0;
+      await preserveBrowserComputedImports(
+        `const load = name => ${expression};`,
+        "/project/entry.ts",
+        "/project",
+        undefined,
+        undefined,
+        () => patterns++,
+      );
+      assertEquals(patterns, expected, expression);
+    }
+    let patterns = 0;
+    await preserveBrowserComputedImports(
+      "const load = name => import(`./scripts/${name}.js`);",
+      "/project/entry.ts",
+      "/project",
+      undefined,
+      () => Promise.resolve([]),
+      () => patterns++,
+    );
+    assertEquals(patterns, 1);
+  });
+
   it("resolves templates and concatenations relative to the authored module", async () => {
     const source =
       'const load = name => import(`../widgets/${name}.js`); const concat = name => import("../widgets/" + name + ".js");';

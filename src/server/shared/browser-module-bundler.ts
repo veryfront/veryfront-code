@@ -841,6 +841,9 @@ function createComputedImportTransformer(
         } else patterns = true;
         return targets;
       },
+      () => {
+        patterns = true;
+      },
     );
   return { transform, assetPatterns, hasPatterns: () => patterns };
 }

@@ -37,21 +37,22 @@ The CLI groups commands by category. Each command supports `--help` for its full
 
 ### Deploy & Sync
 
-| Command                 | Description                                                                        |
-| ----------------------- | ---------------------------------------------------------------------------------- |
-| `veryfront deploy`      | Promote a branch to an environment                                                 |
-| `veryfront env`         | List, rename or delete environments, manage variables, or mint a short-lived token |
-| `veryfront integration` | Connect or disconnect integrations and inspect or call tools                       |
-| `veryfront lock`        | Manage remote import lockfile for reproducible builds                              |
-| `veryfront merge`       | Merge a branch into main (or another branch)                                       |
-| `veryfront pull`        | Download project files from Veryfront remote                                       |
-| `veryfront push`        | Push source to a cloud preview                                                     |
-| `veryfront up`          | Create and publish the initial cloud preview                                       |
+| Command                 | Description                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| `veryfront deploy`      | Promote a branch to an environment                                                         |
+| `veryfront env`         | Create, list, rename or delete environments, manage variables, or mint a short-lived token |
+| `veryfront integration` | Connect or disconnect integrations and inspect or call tools                               |
+| `veryfront lock`        | Manage remote import lockfile for reproducible builds                                      |
+| `veryfront merge`       | Merge a branch into main (or another branch)                                               |
+| `veryfront pull`        | Download project files from Veryfront remote                                               |
+| `veryfront push`        | Push source to a cloud preview                                                             |
+| `veryfront up`          | Create and publish the initial cloud preview                                               |
 
 ### Project
 
 | Command               | Description                                                   |
 | --------------------- | ------------------------------------------------------------- |
+| `veryfront api-keys`  | List API keys for the linked project                          |
 | `veryfront config`    | Show effective project configuration                          |
 | `veryfront demo`      | Interactive guided tour of Veryfront CLI                      |
 | `veryfront init`      | Initialize a new Veryfront project                            |
