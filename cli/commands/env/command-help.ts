@@ -70,7 +70,7 @@ export const envHelp: CommandHelp = {
     "Search requires a server that supports the environment search parameter; matching domains can be omitted from the response",
     "Search is a nonempty literal substring of the name or an attached domain; --search and --name intersect",
     "--private and --public are mutually exclusive and intersect with --name and --search",
-    "List shows the name, environment ID, hostname if assigned, and active release ID",
+    "List shows the name, environment ID, hostname if assigned, active release ID, and attached domains",
     'Vars shows each variable key, "no value" when it has none, and its last update time. Values are never printed',
     'With --keys, vars reads only the named keys and prints each absent key as "missing". JSON includes variables and missing arrays. More than 100 keys are refused before any request',
     "The token is bound to one project and environment and expires after the API-provided lifetime",
