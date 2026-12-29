@@ -1,6 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/transforms/plugins/__tests__/code-parser-setup.ts";
-import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { toBase64Url } from "#veryfront/utils/path-utils.ts";
@@ -317,8 +317,8 @@ describe("rendering/rsc/component-analyzer", () => {
       const manifest = await buildClientManifest(".", "app", fs);
 
       assertEquals(scannedPaths, ["app"]);
-      assertEquals(manifest.get("Button")?.sourcePath, filePath);
-      assertEquals(manifest.get("Button")?.rel, "app/Button.tsx");
+      assertEquals(manifest.get("app/Button.tsx")?.sourcePath, filePath);
+      assertEquals(manifest.get("app/Button.tsx")?.rel, "app/Button.tsx");
     });
 
     it("keeps lexical manifest paths after canonical containment succeeds", async () => {
@@ -340,11 +340,11 @@ describe("rendering/rsc/component-analyzer", () => {
 
       const manifest = await buildClientManifest("/project", "app", fs);
 
-      assertEquals(manifest.get("Button")?.sourcePath, filePath);
-      assertEquals(manifest.get("Button")?.rel, "app/Button.tsx");
+      assertEquals(manifest.get("app/Button.tsx")?.sourcePath, filePath);
+      assertEquals(manifest.get("app/Button.tsx")?.rel, "app/Button.tsx");
     });
 
-    it("fails explicitly when different paths produce the same component ID", async () => {
+    it("keeps components with the same filename distinct", async () => {
       const files = new Map([
         [
           "/project/app/admin/Button.tsx",
@@ -368,11 +368,10 @@ describe("rendering/rsc/component-analyzer", () => {
           }
         })();
 
-      await assertRejects(
-        () => buildClientManifest("/project", "app", fs),
-        Error,
-        'Duplicate client component ID "Button"',
-      );
+      const manifest = await buildClientManifest("/project", "app", fs);
+      assertEquals([...manifest.keys()], ["app/admin/Button.tsx", "app/shop/Button.tsx"]);
+      assertEquals(manifest.get("app/admin/Button.tsx")?.rel, "app/admin/Button.tsx");
+      assertEquals(manifest.get("app/shop/Button.tsx")?.rel, "app/shop/Button.tsx");
     });
 
     it("keeps server components out of the client manifest", async () => {
@@ -404,9 +403,9 @@ describe("rendering/rsc/component-analyzer", () => {
         "server components must not be exposed on /_veryfront/fs",
       );
 
-      const entry = manifest.get("Widget");
+      const entry = manifest.get("app/Widget.tsx");
       assertExists(entry, "the client component is present in the manifest");
-      assertEquals(entry.id, "Widget", "the manifest entry keeps the component id");
+      assertEquals(entry.id, "app/Widget.tsx", "the manifest entry keeps the component id");
       assertEquals(entry.rel, "app/Widget.tsx", "the manifest entry records the relative path");
       assertEquals(
         entry.path,

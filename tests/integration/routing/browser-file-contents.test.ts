@@ -284,7 +284,10 @@ function expectedText(router: Router, rsc: boolean, environment: Environment, co
     PublicAgentMetadataHandler: agent,
   };
   if (router === "app") {
-    expected.RSCHandler = rsc ? views.map((name) => `browser ${name}`) : ["browser client"];
+    // Preview sends a reference for Button, without evaluating its label on the server.
+    // Published module responses bundle that label with the client component.
+    const rscViews = environment === "preview" ? views.filter((name) => name !== "label") : views;
+    expected.RSCHandler = rsc ? rscViews.map((name) => `browser ${name}`) : ["browser client"];
   }
   if (environment === "production") {
     // Server pages stay on the server. Their client components are sent.
@@ -409,6 +412,15 @@ describe("the files a browser receives", () => {
             allHandlers: true,
           };
           await withStoredSite(site, async (request, handlers) => {
+            if (router === "app" && rsc && environment === "preview") {
+              const response = await request(`${RSC}/render/`);
+              assertEquals(response.status, 200);
+              const payload = await response.json();
+              const buttonRef = "/_vf_modules/components/Button.js#default";
+              assertEquals(Object.values(payload.clientRefs), [buttonRef]);
+              assertEquals(payload.html.includes(`data-client-ref="${buttonRef}"`), true);
+              assertEquals(payload.html.includes("BROWSER_label_TEXT"), false);
+            }
             assertEquals(
               handlers.map(({ metadata }) => metadata.name).sort(),
               [...HANDLER_NAMES].sort(),
