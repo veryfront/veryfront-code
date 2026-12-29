@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
+  assertExists,
   assertRejects,
   assertStrictEquals,
   assertThrows,
@@ -155,6 +156,9 @@ it("captures filename defaults for source-qualified modules", async () => {
   );
   const modules = capture.take();
   assertEquals(modules.length, 2);
-  assertEquals(modules[1].url, toFileUrl(path!).href);
-  assertEquals(modules[1].source.includes("Widget as default"), true);
+  assertExists(path);
+  const captured = modules[1];
+  assertExists(captured);
+  assertEquals(captured.url, toFileUrl(path).href);
+  assertEquals(captured.source.includes("Widget as default"), true);
 });

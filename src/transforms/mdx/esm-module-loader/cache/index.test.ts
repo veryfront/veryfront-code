@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertExists, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join, toFileUrl } from "#veryfront/compat/path";
 import {
@@ -1517,6 +1517,7 @@ describe("invalidateModulePaths — edge cases", () => {
         cache,
         log,
       );
+      assertExists(exactPath);
       assertEquals(await lookupMdxEsmCache("lib/constants.ts", cacheDir), {
         status: "hit",
         path: exactPath,
