@@ -11,7 +11,9 @@ import {
   createIntegrationClient,
   createIntegrationErrorContext,
   IntegrationApiError,
+  type IntegrationCatalogEntry,
   type IntegrationClientConnection,
+  type IntegrationClientTool,
   type IntegrationDetails,
   type IntegrationSelectedReadiness,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
@@ -362,8 +364,8 @@ export async function handleIntegrationCommand(
       outputStatus(result as StatusOutput);
     } else if (options.subcommand === "list" || options.subcommand === "tools") {
       const listing = result as {
-        integrations?: { name: string; description: string }[];
-        tools?: { name: string; description: string }[];
+        integrations?: IntegrationCatalogEntry[];
+        tools?: IntegrationClientTool[];
         next_step?: string;
         connected?: boolean;
         catalog_tools?: unknown[];
@@ -376,7 +378,10 @@ export async function handleIntegrationCommand(
         ? filteredMarkers ?? await toolListingMarkers(client, requireIntegrationTarget(options))
         : new Map<string, string>();
       for (const row of rows) {
-        const name = line(row.name);
+        const category = options.subcommand === "list" && typeof row.category === "string"
+          ? line(row.category)
+          : "";
+        const name = line(row.name) + (category ? ` (${category})` : "");
         const description = line(row.description);
         const marker = options.subcommand === "tools" ? markers.get(row.name) ?? " [unknown]" : "";
         const text = description ? `${name} - ${description}` : name;
