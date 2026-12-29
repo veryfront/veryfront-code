@@ -169,7 +169,7 @@ describe("installed HTTP application surfaces", () => {
         response.headers.get("content-security-policy"),
         response.headers.get("content-security-policy-report-only"),
       ].join(" ");
-      const nonce = csp.match(/'nonce-([^']+)'/)?.[1];
+      const nonce = /'nonce-([^']+)'/.exec(csp)?.[1];
       assert(nonce, "Expected a response nonce in the page CSP");
       const html = await response.text();
       assertStringIncludes(html, "Installed application home");
@@ -182,6 +182,7 @@ describe("installed HTTP application surfaces", () => {
     const etag = first.headers.get("etag")!;
 
     const matching = await request(etag);
+    assertEquals(matching.headers.get("etag"), etag, "Expected a stable page ETag across nonces");
     assert((await assertPage(matching)) !== firstNonce, "Expected a fresh nonce on revalidation");
 
     const different = await request('"different-page-etag"');
