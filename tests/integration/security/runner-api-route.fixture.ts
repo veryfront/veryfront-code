@@ -13,9 +13,12 @@ import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { createVeryfrontHandler } from "#veryfront/server/runtime-handler/index.ts";
 import { resetApiHandler } from "#veryfront/server/handlers/request/api/pages-api-handler.ts";
 import { skillRegistry } from "#veryfront/skill/registry.ts";
+import { __setCompiledServerForTests } from "#veryfront/security/project-execution.ts";
 import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
 
 const scenario = Deno.args[0];
+// The route of this scenario reads a variable key, which a compiled server accepts.
+if (scenario === "runner-text") __setCompiledServerForTests(true);
 Deno.env.set("OTEL_TRACES_ENABLED", "false");
 Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
 Deno.env.set("PROXY_MODE", "1");

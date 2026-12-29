@@ -1,11 +1,12 @@
 // @veryfront-test runtime-guarded-deno
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { withEnv, withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { join } from "#veryfront/compat/path";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { __setCompiledServerForTests } from "#veryfront/security/project-execution.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import {
   __clearTranspiledModuleSourceCacheForTests,
@@ -96,6 +97,9 @@ const routeOf = (source: string) =>
     );
 
 describe("integration/routing/api variable keys", () => {
+  beforeEach(() => __setCompiledServerForTests(true));
+  afterEach(() => __setCompiledServerForTests(undefined));
+
   for (const { name, body, head, files } of CASES) {
     for (const { kind, pages, prepare } of KINDS) {
       const source = page(body, head);
@@ -150,6 +154,21 @@ describe("integration/routing/api variable keys", () => {
     }
     await withEnv(OWN_PROCESS, () => prepareHandlerModule(options(adapter, ROUTE)));
   });
+
+  it("keeps the check in a server that runs from source", () =>
+    withEnv(OWN_PROCESS, async () => {
+      const adapter = project({
+        [ROUTE]: `const read = (table, key) => table[key];
+export function GET() { return new Response(read({ a: "b" }, "a")); }`,
+      });
+      __setCompiledServerForTests(undefined);
+      await assertRejects(() => prepareHandlerModule(options(adapter, ROUTE)), Error, REFUSED);
+      __setCompiledServerForTests(true);
+      assertEquals(
+        (await prepareHandlerModule(options(adapter, ROUTE))).runsIn,
+        "project-process",
+      );
+    }));
 
   it("keeps the check for an installed package, also behind a link", async () => {
     await withTempDir(async (directory) => {

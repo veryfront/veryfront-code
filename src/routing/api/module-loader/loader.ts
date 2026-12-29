@@ -97,7 +97,7 @@ import {
   MAX_WORKER_MODULE_SOURCE_BYTES,
   type PreparedWorkerModule,
 } from "#veryfront/security/sandbox/worker-types.ts";
-import { startsProjectProcesses } from "#veryfront/security/project-execution.ts";
+import { deniesUnlistedImports } from "#veryfront/security/project-execution.ts";
 import { isExplicitHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
 import {
   isIsolatedApiPreparationSupported,
@@ -357,7 +357,7 @@ function prepareWorkerModule(
         );
       }
 
-      const acceptVariableKeys = startsProjectProcesses();
+      const acceptVariableKeys = deniesUnlistedImports();
       try {
         const source = await getProjectBuildLimiter().run(
           buildProjectKey(projectDir),
@@ -2682,7 +2682,7 @@ function buildTranspiledModuleSourceUncached(options: {
   renderClientBoundaries?: boolean;
   /**
    * The build runs only in a process of the project's own, so its own files may
-   * read a variable key such as `texts[key]`. Ignored for a host build.
+   * read a variable key such as `texts[key]`. A host build refuses the option.
    */
   acceptVariableKeys?: boolean;
 }, projectSource: ProjectSourceSnapshot): Promise<string> {
