@@ -714,15 +714,32 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
       createVeryfrontApiOriginBoundOutboundFetch(config.apiUrl),
     );
     const path = `/projects/${encodeURIComponent(config.projectSlug)}/schedules`;
-    const scheduleId = storedUuid
-      ? opts.id.toLowerCase()
-      : (await resolveStoredSchedule(client, path, opts.id)).scheduleId;
+    const stored = storedUuid
+      ? { scheduleId: opts.id.toLowerCase(), status: undefined }
+      : await resolveStoredSchedule(client, path, opts.id);
+    if (stored.status === "deleting") {
+      throw INVALID_ARGUMENT.create({
+        detail: `Schedule "${opts.id}" is being deleted. You cannot update it.`,
+      });
+    }
+    const { scheduleId } = stored;
+    const unconfirmed = () =>
+      API_CLIENT_ERROR.create({
+        detail:
+          `Could not confirm the update of schedule "${opts.id}". Run \`veryfront schedule get ${opts.id}\` to check it.`,
+      });
     const updated = await client.patch<Parameters<typeof outputStoredSchedule>[0]>(
       `${path}/${scheduleId}`,
       update,
       { retryPolicy: "none" },
-    );
-    return await outputStoredSchedule(updated, scheduleId, opts.id);
+    ).catch((error: unknown) => {
+      if (error instanceof Error && "status" in error && error.status === 404) {
+        throw scheduleNotFound(opts.id!, storedUuid);
+      }
+      if (error instanceof SyntaxError) throw unconfirmed();
+      throw error;
+    });
+    return await outputStoredSchedule(updated, scheduleId, opts.id, unconfirmed);
   }
   if (opts.action !== "run") {
     return await manageStoredSchedule(

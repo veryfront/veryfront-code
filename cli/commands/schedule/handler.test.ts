@@ -595,8 +595,54 @@ describe("schedule command", () => {
       await assertRejects(
         () => statusCommand("update", [response], { id: scheduleId, flags: ["--name", "Morning"] }),
         VeryfrontError,
-        "Could not read schedule",
+        "Could not confirm the update",
       );
+    }
+  });
+
+  it("refuses to update a deleting source schedule before PATCH", async () => {
+    await assertRejects(
+      () =>
+        statusCommand("update", [
+          { data: [{ ...stored, status: "deleting" }], page_info: { next: null } },
+        ], { flags: ["--name", "Morning"] }),
+      VeryfrontError,
+      'Schedule "weekday-digest" is being deleted. You cannot update it.',
+    );
+  });
+
+  it("classifies update 404s for both stored and source IDs", async () => {
+    for (const id of [scheduleId, "weekday-digest"]) {
+      const responses = id === scheduleId ? [] : [
+        { data: [stored], page_info: { next: null } },
+      ];
+      const error = await assertRejects(
+        () =>
+          statusCommand("update", [...responses, jsonResponse({}, 404)], {
+            id,
+            flags: ["--name", "Morning"],
+          }),
+        VeryfrontError,
+        `Schedule "${id}" not found`,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "resource-not-found");
+    }
+  });
+
+  it("explains how to confirm an update with an unreadable response", async () => {
+    for (const response of [new Response("<html>"), jsonResponse({})]) {
+      const error = await assertRejects(
+        () =>
+          statusCommand("update", [response], {
+            id: scheduleId,
+            flags: ["--name", "Morning"],
+          }),
+        VeryfrontError,
+        `Could not confirm the update of schedule "${scheduleId}". Run \`veryfront schedule get ${scheduleId}\` to check it.`,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "api-client-error");
     }
   });
 

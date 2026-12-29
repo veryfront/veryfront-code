@@ -58,8 +58,8 @@ export async function outputStoredSchedule(
   schedule: Schedule,
   scheduleId: string,
   id = scheduleId,
+  unreadable = () => API_CLIENT_ERROR.create({ detail: `Could not read schedule "${id}".` }),
 ): Promise<void> {
-  const unreadable = () => API_CLIENT_ERROR.create({ detail: `Could not read schedule "${id}".` });
   if (
     !getScheduleDetail().safeParse(schedule).success ||
     schedule.id.toLowerCase() !== scheduleId.toLowerCase()
