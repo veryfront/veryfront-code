@@ -1,7 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { VeryfrontError } from "veryfront/errors";
+import { formatCLIError, VeryfrontError } from "veryfront/errors";
 import {
   IntegrationApiError,
   type IntegrationClient,
@@ -295,6 +300,65 @@ describe("integration CLI envelopes", () => {
 });
 
 describe("integration subcommand usage", () => {
+  for (
+    const [args, shape, extras] of [
+      [["list", "gmail"], "list takes no integration name.", '"gmail".'],
+      [["tools", "gmail", "extra"], "tools takes one integration name.", '"extra".'],
+      [
+        ["call", "gmail__read", "a b", "extra"],
+        "call takes one canonical tool name.",
+        '"a b", "extra".',
+      ],
+    ] as const
+  ) {
+    it(`identifies surplus arguments for ${args[0]}`, async () => {
+      const error = await assertRejects(
+        () => handleIntegrationCommand({ _: ["integration", ...args] }),
+        VeryfrontError,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "invalid-argument");
+      assertEquals(error.exitCode, 2);
+      assertEquals(
+        error.detail,
+        `veryfront integration ${shape} See veryfront integration --help. ` +
+          `Unexpected positional arguments: ${extras}`,
+      );
+    });
+  }
+
+  it("keeps the guidance when the CLI boundary redacts a surplus value", async () => {
+    const error = await assertRejects(
+      () =>
+        handleIntegrationCommand({ _: ["integration", "tools", "gmail", "token=abc123", "other"] }),
+      VeryfrontError,
+    );
+    const rendered = formatCLIError(error, { color: false });
+    assertStringIncludes(
+      rendered,
+      "veryfront integration tools takes one integration name. See veryfront integration --help.",
+    );
+    assertEquals(rendered.includes("abc123"), false);
+  });
+
+  it("preserves the JSON usage error for surplus arguments", async () => {
+    setJsonMode(true);
+    try {
+      const error = await assertRejects(
+        () => handleIntegrationCommand({ _: ["integration", "list", "gmail"] }),
+        VeryfrontError,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.exitCode, 2);
+      assertEquals(
+        error.detail,
+        "Unexpected positional arguments. See veryfront integration --help.",
+      );
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
   for (
     const [subcommand, suggestion] of [
       [undefined, undefined],

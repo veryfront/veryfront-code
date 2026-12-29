@@ -20,7 +20,7 @@ import {
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
-import { defineError, INVALID_ARGUMENT } from "veryfront/errors";
+import { defineError, INVALID_ARGUMENT, sanitizeTerminalDiagnosticText } from "veryfront/errors";
 import { exitProcess, registerTerminationSignals } from "#cli/utils";
 import { trustOperatorConfiguredVeryfrontApiOrigins } from "#cli/outbound-fetch";
 import {
@@ -256,6 +256,19 @@ function outputToolStatus(readiness: IntegrationSelectedReadiness): void {
   console.log("Provider not checked.");
 }
 
+function unexpectedPositionals(subcommand: string, extras: ParsedArgs["_"]): string {
+  if (isJsonMode()) return "Unexpected positional arguments. See veryfront integration --help.";
+  const names = extras.map((value) =>
+    JSON.stringify(sanitizeTerminalDiagnosticText(String(value)))
+  );
+  const count = subcommand === "list" ? "no" : "one";
+  const target = subcommand === "call" ? "canonical tool name" : "integration name";
+  // Guidance comes first: the CLI boundary redacts and truncates the detail, which only
+  // cuts the end, so user-supplied values go last.
+  return `veryfront integration ${subcommand} takes ${count} ${target}. ` +
+    `See veryfront integration --help. Unexpected positional arguments: ${names.join(", ")}.`;
+}
+
 export async function handleIntegrationCommand(
   args: ParsedArgs,
   dependencies: IntegrationCommandDependencies = {},
@@ -279,9 +292,10 @@ export async function handleIntegrationCommand(
     throw INVALID_ARGUMENT.create({ detail: "--kind must be read or write." });
   }
   const options = parseArgsOrThrow(parseIntegrationArgs, "integration", args);
-  if (args._.length > (options.subcommand === "list" ? 2 : 3)) {
+  const extras = args._.slice(options.subcommand === "list" ? 2 : 3);
+  if (extras.length) {
     throw INVALID_ARGUMENT.create({
-      detail: "Unexpected positional arguments. See veryfront integration --help.",
+      detail: unexpectedPositionals(options.subcommand, extras),
     });
   }
   if (options.subcommand !== "list") requireIntegrationTarget(options);
