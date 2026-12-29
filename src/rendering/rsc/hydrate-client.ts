@@ -1,3 +1,4 @@
+import { prepareFrameworkTitlesForReact } from "#veryfront/html/client-head-manager.ts";
 import { appendDependencyPinningVersion } from "#veryfront/html/hydration-script-builder/runtime/module-urls.ts";
 // Experimental client-side hydrator for RSC "use client" boundaries
 // Minimal: hydrate default export without props in dev
@@ -354,6 +355,7 @@ async function hydrateBoundary(
       doc,
     );
     const serverNodes = [...el.childNodes];
+    prepareFrameworkTitlesForReact(doc);
     const root: ReactRoot = createRoot(el);
     // A server-rendered component can depend on context that does not exist
     // in its independent browser root. Restore the original server HTML if

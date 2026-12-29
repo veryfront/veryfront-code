@@ -1,4 +1,8 @@
-import { getManagedHeadNonce, retireClientHeadOwnership } from "./client-head-manager.ts";
+import {
+  getManagedHeadNonce,
+  protectFrameworkTitle,
+  retireClientHeadOwnership,
+} from "./client-head-manager.ts";
 import {
   aggregateManagedHeadDescriptors,
   assertManagedHeadDescriptorBudget,
@@ -43,6 +47,7 @@ function writeRouteDescriptor(element: Element, descriptor: ManagedHeadDescripto
   for (const attribute of [...element.attributes]) element.removeAttribute(attribute.name);
   for (const [name, value] of descriptor.attributes) element.setAttribute(name, value);
   element.textContent = descriptor.content ?? "";
+  protectFrameworkTitle(element);
   element.setAttribute(HEAD_LEGACY_MANAGED_ATTRIBUTE, "1");
   element.setAttribute(HEAD_ROUTE_MANAGED_ATTRIBUTE, "true");
 }
@@ -150,6 +155,7 @@ export function updateRouteTitle(
   if (!titleElement) {
     titleElement = targetDocument.createElement("title");
     titleElement.setAttribute(HEAD_ROUTE_MANAGED_ATTRIBUTE, "true");
+    protectFrameworkTitle(titleElement);
     targetDocument.head.appendChild(titleElement);
   }
   titleElement.textContent = title;

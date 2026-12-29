@@ -14,7 +14,10 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { applyHeadDirectives, executeScripts } from "#veryfront/routing/client/dom-utils.ts";
 import { escapeManagedHeadRawText } from "#veryfront/html/managed-head-protocol.ts";
 import { handoffClientRouteMetadata } from "#veryfront/html/client-route-head.ts";
-import { retireClientHeadOwnership } from "#veryfront/html/client-head-manager.ts";
+import {
+  prepareFrameworkTitlesForReact,
+  retireClientHeadOwnership,
+} from "#veryfront/html/client-head-manager.ts";
 import { runWithHeadCollector } from "#veryfront/react/head-collector.ts";
 import { wrapWithServerRenderContext } from "#veryfront/react/server-render-context.ts";
 import { Head } from "./core.ts";
@@ -171,53 +174,89 @@ function rootElement(id = "root"): HTMLElement {
 }
 
 describe("Head client management", () => {
-  it("preserves React-owned head nodes across route metadata handoffs", async () => {
-    let hydrated = false;
-    const Page = ({ name, title = true }: { name: string; title?: boolean }) => {
-      React.useEffect(() => {
-        hydrated = true;
-      }, []);
-      return (
-        <main>
-          {title && <title>{name}</title>}
-          <meta name="description" content={name} />
-          <link rel="canonical" href={`https://example.com/${name}`} />
-          <h1>{name}</h1>
-        </main>
+  for (const scenario of ["hoisted", "shell", "untitled", "layout"] as const) {
+    it(`preserves React-owned head nodes across route metadata handoffs (${scenario})`, async () => {
+      const shell = scenario !== "hoisted";
+      const persistentTitle = scenario === "layout";
+      let hydrated = false;
+      const Page = ({ name, title = true }: { name: string; title?: boolean }) => {
+        React.useEffect(() => {
+          hydrated = true;
+        }, []);
+        return (
+          <main>
+            {title && <title>{name}</title>}
+            <meta name="description" content={name} />
+            <link rel="canonical" href={`https://example.com/${name}`} />
+            <h1>{name}</h1>
+          </main>
+        );
+      };
+      const tree = (name: string, title: boolean, initial = false) => (
+        <>
+          {persistentTitle && <title>Layout</title>}
+          <Page key={initial ? undefined : name} name={name} title={title && !persistentTitle} />
+        </>
       );
-    };
-    const markup = renderToString(<Page name="One" />);
-    const head = markup.match(/<title>.*?<\/title>|<meta[^>]*\/>|<link[^>]*\/>/g)?.join("") ?? "";
-    const body = markup.replace(/<title>.*?<\/title>|<meta[^>]*\/>|<link[^>]*\/>/g, "");
-    const { restore } = installDom({ head, body: `<div id="root">${body}</div>` });
-    const errors: unknown[] = [];
-    let root: Root | undefined;
-    try {
-      root = hydrateRoot(rootElement(), <Page name="One" />, {
-        onRecoverableError: (error) => errors.push(error),
-        onUncaughtError: (error) => errors.push(error),
+      const initialTree = tree("One", scenario !== "untitled", true);
+      const markup = renderToString(initialTree);
+      const head = markup.match(/<title>.*?<\/title>|<meta[^>]*\/>|<link[^>]*\/>/g)?.join("") ?? "";
+      const body = markup.replace(/<title>.*?<\/title>|<meta[^>]*\/>|<link[^>]*\/>/g, "");
+      const { restore } = installDom({
+        head: shell ? '<title data-vf-shell-head="true">Shell metadata</title>' : head,
+        body: `<div id="root">${shell ? markup : body}</div>`,
       });
-      await waitFor(() => hydrated);
-      // Match the router: hand off metadata before committing the next tree.
-      for (const [name, title] of [["Two", true], ["Plain", false], ["One", true]] as const) {
-        const previousTitle = document.head.querySelector("title:not([data-vf-route-head])");
-        const previousMeta = document.head.querySelector(
-          'meta[name="description"]:not([data-vf-route-head])',
+      const errors: unknown[] = [];
+      let root: Root | undefined;
+      try {
+        prepareFrameworkTitlesForReact(document);
+        root = hydrateRoot(rootElement(), initialTree, {
+          onRecoverableError: (error) => errors.push(error),
+          onUncaughtError: (error) => errors.push(error),
+        });
+        await waitFor(() => hydrated);
+        assertEquals(
+          document.title,
+          persistentTitle ? "Layout" : scenario === "untitled" ? "Shell metadata" : "One",
         );
-        const previousLink = document.head.querySelector(
-          'link[rel="canonical"]:not([data-vf-route-head])',
-        );
-        handoffClientRouteMetadata({ title: `${name} metadata`, description: name });
-        if (previousTitle) assert(previousTitle.isConnected);
-        assert(previousMeta?.isConnected);
-        assert(previousLink?.isConnected);
-        flushSync(() => root!.render(<Page key={name} name={name} title={title} />));
-        assertEquals(document.querySelector("h1")?.textContent, name);
-        assertEquals(document.title, title ? name : `${name} metadata`);
-        assertEquals(errors, []);
+        // Match the router: hand off metadata before committing the next tree.
+        for (const [name, title] of [["Two", true], ["Plain", false], ["One", true]] as const) {
+          const previousTitle = document.head.querySelector(
+            "title:not([itemprop]):not([data-vf-route-head])",
+          );
+          const previousMeta = document.querySelector(
+            'meta[name="description"]:not([data-vf-route-head])',
+          );
+          const previousLink = document.querySelector(
+            'link[rel="canonical"]:not([data-vf-route-head])',
+          );
+          handoffClientRouteMetadata({ title: `${name} metadata`, description: name });
+          if (previousTitle) assert(previousTitle.isConnected);
+          assert(previousMeta?.isConnected);
+          assert(previousLink?.isConnected);
+          flushSync(() => root!.render(tree(name, title)));
+          assertEquals(document.querySelector("h1")?.textContent, name);
+          assertEquals(
+            document.title,
+            persistentTitle ? "Layout" : title ? name : `${name} metadata`,
+          );
+          assertEquals(errors, []);
+        }
+      } finally {
+        await unmountReactRoot(root);
+        restore();
       }
+    });
+  }
+
+  it("preserves an unmarked authored title as an application override", () => {
+    const { restore } = installDom({ head: "<title>Authored</title>" });
+    try {
+      prepareFrameworkTitlesForReact(document);
+      handoffClientRouteMetadata({ title: "Route metadata" });
+      assertEquals(document.title, "Authored");
+      assertEquals(document.head.querySelector("title")?.hasAttribute("itemprop"), false);
     } finally {
-      await unmountReactRoot(root);
       restore();
     }
   });
@@ -557,6 +596,7 @@ describe("Head client management", () => {
         script: document.head.querySelector("#ssr-script"),
       };
 
+      prepareFrameworkTitlesForReact(document);
       root = hydrateRoot(
         rootElement(),
         <Head>
