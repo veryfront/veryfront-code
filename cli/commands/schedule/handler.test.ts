@@ -952,6 +952,63 @@ describe("schedule command", () => {
     });
   }
 
+  for (const limit of [1, 5, 100]) {
+    it(`passes --limit ${limit} alongside status and cursor filters`, async () => {
+      const result = await statusCommand("runs", [
+        { data: [stored], page_info: { next: null } },
+        { data: [], page_info: { next: null } },
+      ], { flags: ["--limit", String(limit), "--status", "failed", "--cursor", "a+b"] });
+      assertEquals(result.requests, [
+        lookup,
+        `GET ${runsUrl}&cursor=a%2Bb&status=failed&limit=${limit}`,
+      ]);
+    });
+  }
+
+  it("rejects invalid limits before looking up the schedule", async () => {
+    for (
+      const flags of [
+        ["--limit", "0"],
+        ["--limit", "101"],
+        ["--limit", "nope"],
+        ["--limit", "1.5"],
+        ["--limit", "-1"],
+        ["--limit"],
+        ["--limit="],
+      ]
+    ) {
+      const error = await assertRejects(
+        () => statusCommand("runs", [], { flags }),
+        VeryfrontError,
+        "--limit must be a whole number from 1 to 100",
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "invalid-argument");
+    }
+  });
+
+  it("refuses --limit outside the runs action", async () => {
+    for (
+      const action of ["list", "get", "update", "run", "activate", "pause", "resume", "delete"]
+    ) {
+      const error = await assertRejects(
+        () => statusCommand(action, [], { flags: ["--limit", "5"] }),
+        VeryfrontError,
+        "--limit is only supported by schedule runs",
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "invalid-argument");
+    }
+  });
+
+  it("documents the runs page size limit", () => {
+    assertEquals(scheduleHelp.options?.some((option) => option.flag === "--limit <n>"), true);
+    assertEquals(
+      scheduleHelp.examples?.includes("veryfront schedule runs daily-triage --limit 5"),
+      true,
+    );
+  });
+
   it("rejects unknown and missing status values before looking up the schedule", async () => {
     for (
       const flags of [

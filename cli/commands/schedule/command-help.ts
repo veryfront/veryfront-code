@@ -33,6 +33,11 @@ export const scheduleHelp: CommandHelp = {
       description: "Read the next page of runs using the previous page cursor (runs only)",
     },
     {
+      flag: "--limit <n>",
+      description: "Maximum runs per page, 1 to 100 (runs only; default: 20)",
+      subcommands: ["runs"],
+    },
+    {
       flag: `--status <${SCHEDULE_RUN_STATUSES.join("|")}>`,
       subcommands: ["runs"],
       description:
@@ -92,6 +97,7 @@ export const scheduleHelp: CommandHelp = {
     "veryfront schedule get <SCHEDULE_ID> --json",
     "veryfront schedule runs daily-triage",
     "veryfront schedule runs daily-triage --status failed",
+    "veryfront schedule runs daily-triage --limit 5",
     "veryfront schedule runs daily-triage --json",
     "veryfront schedule runs daily-triage --cursor <CURSOR> --json",
     "veryfront schedule run daily-triage",
