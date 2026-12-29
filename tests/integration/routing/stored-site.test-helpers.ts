@@ -171,8 +171,10 @@ export async function withStoredSite(
     return undefined;
   };
   try {
-    await run(async (address, method = "GET", headers = {}, body) => {
-      const request = new Request(`http://localhost${address}`, { method, headers, body });
+    await run(async (address, method = "GET", headers = {}, body = "") => {
+      const init: RequestInit = { method, headers };
+      if (body) init.body = body;
+      const request = new Request(`http://localhost${address}`, init);
       const response = await projectMiddleware.execute({
         request,
         handlerContext: ctx,

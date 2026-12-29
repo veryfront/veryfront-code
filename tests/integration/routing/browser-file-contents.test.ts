@@ -58,18 +58,17 @@ const WAYS: Record<HandlerName, Way[]> = {
   DevDashboardHandler: [{ addresses: ["/_dev", "/_dev/api/files", "/_dev/lib/unused.ts"] }],
   ProjectsHandler: [{ addresses: ["/", "/_projects", "/_projects/lib/unused.ts"] }],
   StudioBridgeModulesHandler: [{ addresses: ["/_veryfront/studio-bridge.js"] }],
-  ProdHydrationModuleHandler: [
-    ...["GET", "HEAD"].map((method) => ({
-      addresses: [
-        "/_veryfront/hydration-runtime.js",
-        "/_veryfront/hydration-runtime.00000000.js",
-      ],
-      method,
-    })),
-  ],
-  CSSHandler: [
-    ...["GET", "HEAD"].map((method) => ({ addresses: [`/_vf/css/${"0".repeat(64)}.css`], method })),
-  ],
+  ProdHydrationModuleHandler: ["GET", "HEAD"].map((method) => ({
+    addresses: [
+      "/_veryfront/hydration-runtime.js",
+      "/_veryfront/hydration-runtime.00000000.js",
+    ],
+    method,
+  })),
+  CSSHandler: ["GET", "HEAD"].map((method) => ({
+    addresses: [`/_vf/css/${"0".repeat(64)}.css`],
+    method,
+  })),
   DevFileHandler: [{ prefixes: ["/_veryfront/fs/"] }],
   SnippetHandler: [{ prefixes: ["/@/", "/@/@/", "/@components/", "/@components/../"] }],
   CspReportHandler: [{ addresses: ["/_vf/csp-report"], method: "POST" }],
@@ -230,9 +229,29 @@ const SILENT_WHEN_PUBLISHED: HandlerName[] = [
   "MarkdownPreviewHandler",
 ];
 
-/** Files whose text is checked in every variant. */
-const STAYS =
-  /^(?:\.|\w+\.|(?:agents|data|evals|prompts|resources|schedules|skills|tasks|tools|webhooks|workflows)\/|(?:app|pages)\/(?!_parts)|lib\/data\.test)/;
+const SERVER_FOLDERS = [
+  "agents",
+  "data",
+  "evals",
+  "prompts",
+  "resources",
+  "schedules",
+  "skills",
+  "tasks",
+  "tools",
+  "webhooks",
+  "workflows",
+];
+
+/** Whether the text of a file is checked in every variant. */
+function isAlwaysChecked(file: string): boolean {
+  const [folder, name] = file.split("/");
+  if (name === undefined || folder!.startsWith(".") || SERVER_FOLDERS.includes(folder!)) {
+    return true;
+  }
+  if (folder === "app" || folder === "pages") return !name.startsWith("_parts");
+  return file.startsWith("lib/data.test");
+}
 
 /** A component with a run-time import. */
 const PICKER = {
@@ -281,6 +300,56 @@ function expectedText(router: Router, rsc: boolean, environment: Environment, co
   return expected;
 }
 
+/** List the method and the address of each request for a handler. */
+function listRequests(name: HandlerName, files: string[]): (readonly [string, string])[] {
+  return WAYS[name].flatMap(({ prefixes = [], addresses = [], method = "GET" }) => {
+    const named = prefixes.flatMap((prefix) => files.map((file) => prefix + file));
+    return [...addresses, ...named].map((address) => [method, address] as const);
+  });
+}
+
+/** List the declared addresses of a handler that no request matches. */
+function findUnasked(
+  name: string,
+  patterns: readonly Parameters<typeof matches>[0][],
+  requests: (readonly [string, string])[],
+): string[] {
+  return patterns.filter((pattern) => !requests.some((entry) => matches(pattern, ...entry)))
+    .map(({ pattern }) => `${name} ${pattern}`);
+}
+
+function isSilent(name: HandlerName, environment: Environment): boolean {
+  return SILENT.includes(name) ||
+    (environment === "production" && SILENT_WHEN_PUBLISHED.includes(name));
+}
+
+/** Tell which handler gives an answer. */
+function watchAnswers(handlers: Handler[], onAnswer: (name: string) => void): void {
+  for (const handler of handlers) {
+    const handle = handler.handle.bind(handler);
+    handler.handle = async (req, ctx) => {
+      const result = await handle(req, ctx);
+      if (result.response) onAnswer(handler.metadata.name);
+      return result;
+    };
+  }
+}
+
+/** Request every file that the pages load, and the files that those load. */
+async function followLinks(
+  pages: string[],
+  assets: ReadonlyMap<string, string>,
+  get: (address: string) => Promise<string>,
+): Promise<void> {
+  const loaded = new Set(pages);
+  for (const address of loaded) {
+    const hash = /^\/_vf\/assets\/([0-9a-f]{64})\./.exec(address)?.[1];
+    const text = hash ? assets.get(hash) : await get(address);
+    if (text === undefined) throw new Error(`${address} is not in the release`);
+    for (const link of links(text, address)) loaded.add(link);
+  }
+}
+
 describe("the files a browser receives", () => {
   beforeAll(registerBuildExtensions);
 
@@ -302,7 +371,7 @@ describe("the files a browser receives", () => {
           : undefined;
         const expected = expectedText(router, rsc, environment, computed);
         const checked = new Set(
-          Object.entries(files).filter(([file]) => !computed || STAYS.test(file))
+          Object.entries(files).filter(([file]) => !computed || isAlwaysChecked(file))
             .flatMap(([, text]) => markers(text)),
         );
         const seen: Record<string, Set<string>> = {};
@@ -310,8 +379,10 @@ describe("the files a browser receives", () => {
         const unasked: string[] = [];
         const check = (by: string, address: string, text: string) => {
           for (const marker of markers(text)) {
-            if (expected[by]?.includes(marker)) (seen[by] ??= new Set()).add(marker);
-            else if (marker.startsWith("browser ") || checked.has(marker)) {
+            if (expected[by]?.includes(marker)) {
+              seen[by] ??= new Set();
+              seen[by].add(marker);
+            } else if (marker.startsWith("browser ") || checked.has(marker)) {
               wrong.add(`${marker} from ${by} at ${address}`);
             }
           }
@@ -342,14 +413,7 @@ describe("the files a browser receives", () => {
             );
             const answered = new Set<string>();
             let by = "none";
-            for (const handler of handlers as Handler[]) {
-              const handle = handler.handle.bind(handler);
-              handler.handle = async (req, ctx) => {
-                const result = await handle(req, ctx);
-                if (result.response) by = handler.metadata.name;
-                return result;
-              };
-            }
+            watchAnswers(handlers as Handler[], (name) => by = name);
             const get = async (address: string, method = "GET") => {
               by = "none";
               const response = method === "POST" || method === "DELETE"
@@ -372,18 +436,9 @@ describe("the files a browser receives", () => {
 
             const all = names(Object.keys(files));
             for (const name of HANDLER_NAMES) {
-              const requests = WAYS[name].flatMap((
-                { prefixes = [], addresses = [], method = "GET" },
-              ) =>
-                [...addresses, ...prefixes.flatMap((prefix) => all.map((file) => prefix + file))]
-                  .map((address) => [method, address] as const)
-              );
+              const requests = listRequests(name, all);
               const { metadata } = handlers.find((handler) => handler.metadata.name === name)!;
-              for (const pattern of metadata.patterns ?? []) {
-                if (!requests.some((entry) => matches(pattern, ...entry))) {
-                  unasked.push(`${name} ${pattern.pattern}`);
-                }
-              }
+              unasked.push(...findUnasked(name, metadata.patterns ?? [], requests));
               for (const [method, address] of requests) await get(address, method);
             }
 
@@ -391,19 +446,10 @@ describe("the files a browser receives", () => {
             for (const address of open) {
               assertEquals((await get(address)).length > 0, true, `${address} opens`);
             }
-            const loaded = new Set(open);
-            for (const address of loaded) {
-              const hash = /^\/_vf\/assets\/([0-9a-f]{64})\./.exec(address)?.[1];
-              const text = hash ? assets.get(hash) : await get(address);
-              if (text === undefined) throw new Error(`${address} is not in the release`);
-              for (const link of links(text, address)) loaded.add(link);
-            }
+            await followLinks(open, assets, get);
             assertEquals(
               HANDLER_NAMES.filter((name) => !answered.has(name)),
-              HANDLER_NAMES.filter((name) =>
-                SILENT.includes(name) ||
-                (environment === "production" && SILENT_WHEN_PUBLISHED.includes(name))
-              ),
+              HANDLER_NAMES.filter((name) => isSilent(name, environment)),
               "handlers that answered no request",
             );
           });

@@ -5,16 +5,16 @@ export const browser = (name: string) => `BROWSER_${name}_TEXT`;
 
 const loader = (name: string, lib: string) =>
   `import { load } from "${lib}";
-const table = "${server(`${name}_constant`)}";
+const table = "${server(name + "_constant")}";
 export async function getServerData() {
-  const rows = await load(table, "${server(`${name}_data`)}");
+  const rows = await load(table, "${server(name + "_data")}");
   return { props: { rows: rows.length } };
 }`;
-const content = (name: string, lib: string) =>
-  `${loader(name, lib).replace(/^const table = .*\n/m, "").replace("load(table", `load("${name}"`)}
-
-# ${browser(name)}
-`;
+const content = (name: string, lib: string) => {
+  const code = loader(name, lib).replace(/^const table = .*\n/m, "")
+    .replace("load(table", "load(" + JSON.stringify(name));
+  return `${code}\n\n# ${browser(name)}\n`;
+};
 const broken = (name: string) =>
   `export default function Broken() { const note = "${
     server(name)
