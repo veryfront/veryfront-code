@@ -151,7 +151,9 @@ function catalogListingRows(target: string, tools: Record<string, unknown>[]): s
     if (!displayName) return [];
     const description = typeof tool.description === "string" ? tool.description : "";
     const marker = toolListingMarker(tool.requires_write) ?? " [unknown]";
-    return [formatListingRow(displayName, description, marker)];
+    return [
+      formatListingRow(displayName, description, requiredArgumentsHint(tool.input_schema) + marker),
+    ];
   });
 }
 
