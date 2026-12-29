@@ -84,6 +84,8 @@ export async function buildClientManifest(
         const normalizedRelativePath = relativePath.replaceAll("\\", "/");
         // A filename or export name is not unique across routes and folders.
         const id = normalizedRelativePath;
+        let exportName = analysis.exports.includes("default") ? "default" : analysis.id;
+        if (!analysis.exports.includes(exportName)) exportName = analysis.exports[0] ?? "default";
         manifest.set(id, {
           id,
           path: `/_veryfront/fs/${toBase64Url(filePath)}`,
@@ -91,6 +93,7 @@ export async function buildClientManifest(
           rel: normalizedRelativePath,
           contentHash: analysis.contentHash,
           exports: analysis.exports,
+          exportName,
         });
 
         serverLogger.debug(`Found client component: ${id} at ${relativePath}`);

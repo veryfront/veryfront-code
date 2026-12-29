@@ -46,11 +46,11 @@ export class RSCRenderer {
         const clientRefs = new Map<string, string>();
 
         try {
-          // Bind only known client roots, without mutating a cached module export.
+          // Identify known client roots without mutating a cached module export.
           // Server functions with the same name must keep rendering as server code.
           const root = typeof Component === "function" && options.componentId &&
               this.clientManifest.has(options.componentId)
-            ? Object.assign(Component.bind(null), { __rsc_id: options.componentId })
+            ? Object.assign(() => null, { __rsc_id: options.componentId })
             : Component;
           const tree = await renderTree(
             root,

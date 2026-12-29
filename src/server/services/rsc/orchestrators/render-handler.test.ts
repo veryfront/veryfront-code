@@ -597,3 +597,30 @@ for (const clientRoutes of [["a"], ["a", "b"]]) {
     });
   }
 }
+
+for (const mode of ["development", "production"] as const) {
+  it(`preserves the named Page export in ${mode} HTML and manifest`, async () => {
+    const { buildClientManifest } = await import("#veryfront/rendering/rsc/component-analyzer.ts");
+    const { ManifestHandler } = await import("./manifest-handler.ts");
+    const adapter = createMockAdapter();
+    adapter.fs.files.set(
+      "/project/app/page.tsx",
+      `'use client'; export const metadata = {}; export function Page() {}`,
+    );
+    const manifest = await buildClientManifest("/project", "app", adapter.fs);
+    const renderer = new RSCRenderer({ clientManifest: manifest, mode });
+    const handler = new RenderHandler("/project", () => renderer, mode, "app", {
+      adapter,
+      moduleLoader: () => Promise.resolve({ metadata: {}, Page: () => null }),
+    });
+    const response = await handler.handle("/", new URLSearchParams());
+    assertEquals(response.status, 200);
+    const payload = await response.json();
+    assertStringIncludes(payload.html, '#Page"');
+    for (const isLocalProject of [true, false]) {
+      const body =
+        await (await new ManifestHandler("/project", { isLocalProject }).handle(manifest)).json();
+      assertEquals(body.modules[0].clientRef.endsWith("#Page"), true);
+    }
+  });
+}

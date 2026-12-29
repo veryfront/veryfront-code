@@ -663,7 +663,9 @@ describe("rendering/rsc/server-renderer/rsc-renderer", () => {
 });
 
 it("preserves scoped imported client identities with duplicate names", async () => {
-  const { registerClientComponent } = await import("../server-jsx/jsx-runtime.ts");
+  const { registerClientComponent } = await import(
+    "../server-jsx/jsx-runtime.ts?registration-copy"
+  );
   const First = function Button() {
     throw new Error("client code must not execute");
   };
