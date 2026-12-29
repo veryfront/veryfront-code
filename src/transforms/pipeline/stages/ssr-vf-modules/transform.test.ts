@@ -244,6 +244,71 @@ describe("transformFrameworkCode depth-limit fallback", {
     }
   });
 
+  it("retries a rejected framework source for later importers in the same graph", async () => {
+    const tmp = await makeTempDir({ prefix: "vf-graph-sibling-recovery-" });
+    const dependency = join(FRAMEWORK_ROOT, "src/utils/constants/crypto.ts");
+    const sourcePath = join(FRAMEWORK_ROOT, "src/utils/constants/graph-fixture.ts");
+    const importers = ["graph-first.ts", "graph-second.ts", "graph-third.ts"].map((name) =>
+      join(FRAMEWORK_ROOT, "src/utils/constants", name)
+    );
+    const originalStat = Deno.stat;
+    Deno.stat = ((path: string | URL) =>
+      originalStat(importers.includes(String(path)) ? dependency : path)) as typeof Deno.stat;
+    const fs = createFileSystem();
+    const originalRead = fs.readTextFile.bind(fs);
+    let reads = 0;
+    const importerSource = 'export { FNV1A_PRIME_32 } from "#veryfront/utils/constants/crypto.ts";';
+    fs.readTextFile = (path) => {
+      if (importers.includes(path)) {
+        return Promise.resolve(importerSource);
+      }
+      if (path !== dependency) {
+        return originalRead(path);
+      }
+      reads++;
+      return reads === 1
+        ? Promise.reject(new Error("source temporarily unavailable"))
+        : Promise.resolve("export const FNV1A_PRIME_32 = 1;");
+    };
+    try {
+      const source = importers.map((path, i) => {
+        const name = path.split("/").pop();
+        return `export { FNV1A_PRIME_32 as value${i} } from "./${name}";`;
+      }).join("\n");
+      await transformFrameworkCode(
+        source,
+        sourcePath,
+        { reactVersion: "19.2.4", projectDir: tmp, fs },
+      );
+      assertEquals(reads, 2, "later siblings retry a failed read and reuse its successful result");
+      const runtimeScope = await getSSRReactRuntimeCacheScope();
+      for (const path of importers.slice(1)) {
+        const key = buildFrameworkTransformCacheKey(
+          path,
+          "19.2.4",
+          tmp,
+          importerSource,
+          undefined,
+          runtimeScope,
+        );
+        const cached = frameworkFileCache.get(key);
+        assert(cached);
+        assertEquals(cached.includes("#veryfront/"), false);
+        assertStringIncludes(cached, "file://");
+      }
+    } finally {
+      Deno.stat = originalStat;
+      for (const cache of [frameworkFileCache, veryfrontTransformCache]) {
+        for (const key of cache.keys()) {
+          if (key.includes(tmp)) {
+            cache.delete(key);
+          }
+        }
+      }
+      await Deno.remove(tmp, { recursive: true });
+    }
+  });
+
   it("does not retain a failed source read across independent graphs", async () => {
     const tmp = await makeTempDir({ prefix: "vf-graph-source-failure-" });
     const dependency = join(FRAMEWORK_ROOT, "src/utils/constants/crypto.ts");
@@ -252,7 +317,9 @@ describe("transformFrameworkCode depth-limit fallback", {
     const originalRead = fs.readTextFile.bind(fs);
     let reads = 0;
     fs.readTextFile = (path) => {
-      if (path !== dependency) return originalRead(path);
+      if (path !== dependency) {
+        return originalRead(path);
+      }
       reads++;
       return reads === 1
         ? Promise.reject(new Error("source temporarily unavailable"))
@@ -262,7 +329,8 @@ describe("transformFrameworkCode depth-limit fallback", {
     const source = 'export { FNV1A_PRIME_32 } from "./crypto.ts";';
     try {
       await assertRejects(
-        () => transformFrameworkCode(source, sourcePath, ctx),
+        () =>
+          transformFrameworkCode(source, sourcePath, ctx),
         Error,
         "source temporarily unavailable",
       );

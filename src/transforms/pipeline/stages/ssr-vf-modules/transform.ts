@@ -58,13 +58,14 @@ import {
 import { buildFrameworkVfModuleCacheFileName } from "../../../mdx/esm-module-loader/cache-format.ts";
 
 // A new root gets fresh observations even when its caller reuses the context.
-// Keep fulfilled and rejected promises local to that graph, never across requests.
+// Reuse successful observations locally; failed I/O must remain retryable by siblings.
 function readGraphSource(path: string, ctx: TransformContext): Promise<string> {
   const reads = ctx.graphSources!.reads;
   let pending = reads.get(path);
   if (!pending) {
     pending = ctx.fs.readTextFile(path);
     reads.set(path, pending);
+    pending.catch(() => reads.delete(path));
   }
   return pending;
 }
@@ -75,6 +76,7 @@ function probeGraphSource(path: string, ctx: TransformContext): Promise<boolean>
   if (!pending) {
     pending = exists(path);
     probes.set(path, pending);
+    pending.catch(() => probes.delete(path));
   }
   return pending;
 }
