@@ -37,7 +37,7 @@ export function rewriteSsrProjectAliasSpecifier(specifier: string): string | nul
   if (!specifier.startsWith("@/")) return null;
   if (!isContainedProjectAliasPath(specifier.slice(2))) return null;
   let normalizedPath = normalizeExtension(specifier.slice(2));
-  if (!/\.(tsx?|jsx?|mjs|cjs|mdx|css)$/.test(normalizedPath)) {
+  if (!/\.(tsx?|jsx?|mjs|cjs|mdx|css|json)$/.test(normalizedPath)) {
     normalizedPath = `${normalizedPath}.js`;
   }
   return `/_vf_modules/${normalizedPath}`;
@@ -69,7 +69,7 @@ export class AliasStrategy implements ImportRewriteStrategy {
     // but module path is "_vf_modules/components/elements/Textarea.js").
     if (ctx.moduleServerUrl) {
       let normalizedPath = normalizeExtension(path);
-      if (!/\.(tsx?|jsx?|mjs|cjs|mdx|css)$/.test(normalizedPath)) {
+      if (!/\.(tsx?|jsx?|mjs|cjs|mdx|css|json)$/.test(normalizedPath)) {
         normalizedPath = `${normalizedPath}.js`;
       }
       return {
@@ -89,7 +89,7 @@ export class AliasStrategy implements ImportRewriteStrategy {
     const prefix = depth === 0 ? "./" : "../".repeat(depth);
     let relativePath = normalizeExtension(`${prefix}${path}`);
 
-    if (!/\.(tsx?|jsx?|mjs|cjs|mdx|css)$/.test(relativePath)) {
+    if (!/\.(tsx?|jsx?|mjs|cjs|mdx|css|json)$/.test(relativePath)) {
       relativePath = `${relativePath}.js`;
     }
 

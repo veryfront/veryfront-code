@@ -163,21 +163,31 @@ describe("modules that pages import", () => {
     });
   }
 
-  for (const entry of ["pages/index.tsx", "app/page.tsx"]) {
-    it(`publishes direct and transitive JSON imports for ${entry}`, async () => {
+  for (
+    const [entry, prefix] of [
+      ["pages/index.tsx", "../lib/"],
+      ["app/page.tsx", "../lib/"],
+      ["pages/index.tsx", "@/lib/"],
+      ["app/page.tsx", "@/lib/"],
+    ]
+  ) {
+    it(`publishes direct and transitive JSON imports for ${entry} via ${prefix}`, async () => {
       const built = await buildRelease({
         config: { experimental: { rsc: true } } as VeryfrontConfig,
         files: {
           [entry]: [
             entry.startsWith("app/") ? '"use client";' : "",
-            'import labels from "../lib/labels.json" with { type: "json" };',
-            'import { clicked } from "../lib/texts.ts";',
+            `import labels from "${prefix}labels.json" with { type: "json" };`,
+            `import { clicked } from "${prefix}texts.ts";`,
             "export default function Page() {",
             "  return <button onClick={e => e.currentTarget.textContent = clicked}>{labels.ok}</button>;",
             "}",
           ].join("\n"),
           "lib/labels.json": '{"ok":"Ready"}',
-          "lib/texts.ts": 'import table from "./table.json" with { type: "json" }; ' +
+          "lib/texts.ts":
+            `import table from "${
+              prefix === "@/lib/" ? prefix : "./"
+            }table.json" with { type: "json" }; ` +
             "export const clicked = table.clicked;",
           "lib/table.json": '{"clicked":"Clicked"}',
           "app/private/page.tsx":
