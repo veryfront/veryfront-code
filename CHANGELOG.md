@@ -99,6 +99,23 @@ Affected exports
 - `src/runs/target/client#RunsOperationId changed`
 - `src/runs/target/client#RunsOutput changed`
 
+### Breaking: Include the total in environment list fixtures
+
+Set `page_info.total` on a typed `listEnvironments` response fixture to the
+number of environments that match the filters across every page.
+
+`listEnvironments` now also accepts `search`, a case-insensitive substring of
+the environment name or an attached domain, and `protected`, `"true"` for
+private and `"false"` for public environments. Existing calls need no changes.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
 ### Breaking: Include request counts in API key list fixtures
 
 Set `requests_30d` on each item in a typed `listApiKeys` response fixture.

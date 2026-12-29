@@ -280,6 +280,35 @@ describe("generated API request transport", () => {
     );
   });
 
+  it("lists environments by search and visibility with the matching total", async () => {
+    const { createRuntimeApi } = await import("./runtime.generated.ts");
+    const { config, calls } = recorder();
+    config.transport = {
+      request(path, init) {
+        calls.push({ path, init });
+        return Promise.resolve({
+          data: [],
+          page_info: { self: null, first: null, next: null, prev: null, total: 3 },
+        });
+      },
+    };
+    const page = await createRuntimeApi(config).listEnvironments({
+      path: { project_reference: "my-project" },
+      query: { search: "stag", protected: "true" },
+    });
+    const total: number = page.page_info.total;
+    assertEquals(total, 3);
+    assertEquals(
+      calls[0]?.path,
+      "/projects/my-project/environments?search=stag&protected=true",
+    );
+    // Existing callers that send only the earlier filters keep compiling.
+    await createRuntimeApi(config).listEnvironments({
+      path: { project_reference: "my-project" },
+      query: { name: "preview", sort_by: "updated_at" },
+    });
+  });
+
   it("reads conversation records without a category or responder across the execution API", async () => {
     const { createExecutionApi } = await import("./execution.generated.ts");
     type Conversation =
