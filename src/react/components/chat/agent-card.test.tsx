@@ -67,6 +67,8 @@ describe("AgentCard — composability contract", () => {
       />,
     );
     assertStringIncludes(html, "Release Agent");
+    // An agent without a picture wears its dot face, never an initial.
+    assertStringIncludes(html, "data-agent-face");
     assertStringIncludes(html, "All release checks passed.");
     // Production (the unit-test env) shows each tool call as one plain line.
     assertStringIncludes(html, "Ran check release");

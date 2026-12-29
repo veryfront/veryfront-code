@@ -23,7 +23,7 @@
  */
 import * as React from "react";
 import { cn } from "../../theme.ts";
-import { Avatar } from "../../../ui/avatar.tsx";
+import { AgentAvatar } from "./agent-avatar.tsx";
 import { Button, type ButtonProps } from "../../../ui/button.tsx";
 
 /** Props accepted by `<ChatEmptyState.Root>`. */
@@ -63,10 +63,9 @@ export interface ChatEmptyStateAvatarProps
 }
 
 /**
- * Hero agent avatar (64px). Renders the generic {@link Avatar} in `muted`
- * tone — the agent's image when `src` resolves, otherwise its initial. Same as
- * Studio's `ChatIdleView` avatar: agent identity comes from the data, not a
- * bespoke component.
+ * Hero agent avatar (64px): the agent's picture when `src` resolves, otherwise
+ * its dot face, as in Studio's `ChatIdleView`. An agent never wears a
+ * person's initial.
  */
 function EmptyStateAvatar({
   className,
@@ -76,13 +75,12 @@ function EmptyStateAvatar({
   ...props
 }: ChatEmptyStateAvatarProps): React.ReactElement {
   return (
-    <Avatar
-      name={alt}
-      avatarSrc={src}
-      tone="muted"
-      className={cn("size-16!", isCreating && "animate-pulse", className)}
+    <div
+      className={cn("size-16 shrink-0", isCreating && "animate-pulse", className)}
       {...props}
-    />
+    >
+      <AgentAvatar name={alt} avatarUrl={src} className="size-full" />
+    </div>
   );
 }
 
