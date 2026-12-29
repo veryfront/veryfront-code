@@ -736,7 +736,16 @@ function resolveProjectModuleSpecifier(
 ): string | null {
   const normalized = normalizeProjectSpecifier(specifier, logicalPath);
   if (!normalized) return null;
-  return resolveKnownModulePath(normalized, knownPaths);
+  const resolved = resolveKnownModulePath(normalized, knownPaths);
+  if (resolved) return resolved;
+
+  // AliasStrategy adds a transport suffix to JSON imports. Resolve the
+  // source key just as the module server does, without shadowing real JS
+  // modules or making JSON a candidate for extensionless imports.
+  const { path } = splitSpecifierSuffix(normalized);
+  if (!path.endsWith(".json.js")) return null;
+  const source = resolveKnownModulePath(path.slice(0, -3), knownPaths);
+  return source?.endsWith(".json") ? source : null;
 }
 
 async function collectProjectModuleImports(

@@ -778,13 +778,18 @@ describe("release asset build executor", () => {
         content: [
           'import data from "#table" with { type: "json" };',
           'export const load = () => import("../lib/table.json", { with: { type: "json" } });',
+          'export const alias = () => import("@/lib/table.json", { with: { type: "json" } });',
           "export default () => data;",
         ].join("\n"),
       },
       { path: "lib/table.json", content: '{"__proto__":"own","value":-0}' },
     ];
     const result = await runReleaseAssetBuild(
-      baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+      baseInput(
+        makeClient(files, rec),
+        (source) =>
+          Promise.resolve(source.replace("@/lib/table.json", "/_vf_modules/lib/table.json.js")),
+      ),
       await tmp(),
     );
     assertEquals(result.success, true, result.error);
@@ -809,6 +814,7 @@ describe("release asset build executor", () => {
     assertEquals(Object.getOwnPropertyDescriptor(data, "__proto__")?.value, "own");
     assert(Object.is(data.value, -0));
     assert((await page.load()).default === data);
+    assert((await page.alias()).default === data);
   });
 
   it("keeps invalid and protected JSON out of browser assets", async () => {
