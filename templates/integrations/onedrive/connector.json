@@ -80,7 +80,8 @@
     "notes": [
       "The connection requests Files.Read, Files.ReadWrite, Files.Read.All, Files.ReadWrite.All and offline_access. offline_access lets the connection refresh its access token. The .All permissions reach files shared with the user, not only their own drive.",
       "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
-      "Workbook tools require a delegated work or school connection and an .xlsx workbook. Application credentials and personal accounts do not support workbook sessions. Pass the session ID returned by Create workbook session to group operations; close it when finished."
+      "Workbook tools require a delegated work or school connection and an .xlsx workbook. Application credentials and personal accounts do not support workbook sessions. Pass the session ID returned by Create workbook session to group operations; close it when finished.",
+      "Copy returns status accepted with monitor_url, not a completed file. Track progress with the returned provider URL. A null monitor means no usable URL was returned; do not repeat the copy solely for a missing monitor."
     ],
     "documentation": "https://learn.microsoft.com/en-us/graph/auth-register-app-v2"
   },
@@ -794,6 +795,54 @@
             "headerName": "workbook-session-id",
             "description": "Workbook session ID.",
             "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "onedrive__copy_item",
+      "name": "Copy item",
+      "description": "Copy item asynchronously with monitor URL",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/copy",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "Source file or folder ID.",
+            "required": true
+          }
+        },
+        "body": {
+          "parentReference": {
+            "type": "object",
+            "required": true,
+            "description": "Destination folder reference with id and driveId. The copy inherits destination folder permissions.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "driveId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "id",
+                "driveId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "name": {
+            "type": "string",
+            "description": "Optional name for the copy. Existing destination conflicts fail instead of being overwritten."
           }
         }
       }
