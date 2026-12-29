@@ -27,6 +27,11 @@ const CHARACTERS_PER_MS = 250;
 /** Lets a check that ended while this process was busy still report its result. */
 const LATE_RESULT_MS = 500;
 const MAX_CHECK_MESSAGE = 16 * 1024;
+/** Allow formatting and inline maps, with a fixed ceiling per admitted check. */
+const MIN_CHECK_OUTPUT = 1024 * 1024;
+const MAX_CHECK_OUTPUT = 64 * 1024 * 1024;
+const OUTPUT_EXPANSION = 16;
+const MAX_READY_MESSAGE = 32;
 
 /** Every warning that esbuild 0.28 can report. */
 const WARNINGS =
@@ -294,8 +299,21 @@ export async function runCheck(run: CheckRun): Promise<string> {
   try {
     signal?.throwIfAborted();
     const printed = await new Promise<string | undefined>((resolve, reject) => {
-      const output: Uint8Array[] = [];
+      let output: Buffer | undefined;
+      const outputLimit = Math.min(
+        MAX_CHECK_OUTPUT,
+        Math.max(MIN_CHECK_OUTPUT, run.size * OUTPUT_EXPANSION),
+      );
+      let outputBytes = 0;
+      let refusedOutput = false;
       let message = "";
+      const refuseOutput = (text: string) => {
+        if (refusedOutput) return;
+        refusedOutput = true;
+        output = undefined;
+        stop();
+        reject(new SourceCheckError(text, file));
+      };
       const tooSlow = () =>
         reject(new SourceCheckError("The file takes too long to compile.", file));
       const [supervisor, ...args] = supervisorCommand([
@@ -347,9 +365,14 @@ export async function runCheck(run: CheckRun): Promise<string> {
       startClock();
       let ready = "";
       child.stdout?.on("data", (chunk: Uint8Array) => {
+        if (refusedOutput) return;
         let data = Buffer.from(chunk);
         if (!isDenoCompiled && !checkPid) {
           const end = data.indexOf(10);
+          if (ready.length + (end < 0 ? data.length : end) > MAX_READY_MESSAGE) {
+            refuseOutput("Invalid source check readiness.");
+            return;
+          }
           if (end < 0) {
             ready += data.toString("utf8");
             return;
@@ -364,7 +387,18 @@ export async function runCheck(run: CheckRun): Promise<string> {
           startClock();
           data = data.subarray(end + 1);
         }
-        if (run.output) output.push(data);
+        if (run.output) {
+          if (data.length > outputLimit - outputBytes) {
+            refuseOutput("Source check output exceeds its limit.");
+            return;
+          }
+          if (data.length > 0) {
+            // One allocation also bounds bookkeeping when output arrives in tiny chunks.
+            output ??= Buffer.alloc(outputLimit);
+            data.copy(output, outputBytes);
+            outputBytes += data.length;
+          }
+        }
       });
       abort = () => resolve(undefined);
       signal?.addEventListener("abort", abort, { once: true });
@@ -372,10 +406,15 @@ export async function runCheck(run: CheckRun): Promise<string> {
         // The process ended before it read everything. Its exit code tells why.
       });
       child.stderr?.on("data", (chunk: Uint8Array) => {
-        if (message.length < MAX_CHECK_MESSAGE) message += Buffer.from(chunk).toString("utf8");
+        if (message.length < MAX_CHECK_MESSAGE) {
+          message += Buffer.from(chunk).toString("utf8").slice(
+            0,
+            MAX_CHECK_MESSAGE - message.length,
+          );
+        }
       });
       child.once("close", (exitCode, signalName) => {
-        if (exitCode === 0) return resolve(Buffer.concat(output).toString("utf8"));
+        if (exitCode === 0) return resolve(output?.toString("utf8", 0, outputBytes) ?? "");
         // The command line adds the id of the message, such as "[assign-to-constant]".
         const text = /\[ERROR\] ([^\n]{1,300})/.exec(message)?.[1]?.replace(/ \[[\w@.-]+\]$/, "");
         const place = /\n {4}[^\n]*:(\d+):(\d+):\n/.exec(message);

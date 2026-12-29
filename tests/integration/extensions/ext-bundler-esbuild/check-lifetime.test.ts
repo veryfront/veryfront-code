@@ -37,15 +37,16 @@ describe("source check lifetime", () => {
   it("reaps a check after its parent is killed", async () => {
     const dir = await makeTempDir();
     const file = `${dir}/pid`;
-    const fixture = `await Deno.writeTextFile(${
-      JSON.stringify(file)
-    }, String(Deno.pid)); setInterval(() => {}, 1000);`;
+    const fixture =
+      `import process from "node:process"; await (await import("node:fs/promises")).writeFile(${
+        JSON.stringify(file)
+      }, String(process.pid)); setInterval(() => {}, 1000);`;
     const module = new URL(
       "../../../../extensions/ext-bundler-esbuild/src/source-check.ts",
       import.meta.url,
     ).href;
     const code = `import { runCheck } from ${JSON.stringify(module)}; await runCheck({command: ${
-      JSON.stringify([...DENO_EVAL, fixture])
+      JSON.stringify(["node", "--input-type=module", "--eval", fixture, "--"])
     }, args: [], size: 0});`;
     const parent = new Deno.Command(Deno.execPath(), {
       args: [...DENO_EVAL.slice(1), code],
@@ -90,13 +91,15 @@ describe("source check lifetime", () => {
         const file = `${dir}/${runtime}`;
         // An ordinary fixture deliberately leaves stdin unread.
         const fixture = `import process from "node:process";
-          await Deno.writeTextFile(${
+          await (await import("node:fs/promises")).writeFile(${
           JSON.stringify(file)
-        }, JSON.stringify([Deno.pid, process.ppid]));
+        }, JSON.stringify([process.pid, process.ppid]));
           setInterval(() => {}, 1000);`;
         const source = `import { runCheck } from ${JSON.stringify(module)};
           const code = "a".repeat(8 * 1024 * 1024);
-          await runCheck({command: ${JSON.stringify([...DENO_EVAL, fixture])},
+          await runCheck({command: ${
+          JSON.stringify(["node", "--input-type=module", "--eval", fixture, "--"])
+        },
             args: [], code, size: code.length});`;
         const args = runtime === "node"
           ? ["--import", "./tests/node/resolver.mjs", "--input-type=module", "--eval", source]
@@ -142,15 +145,15 @@ describe("source check lifetime", () => {
       for (let i = 0; i < 6; i++) {
         const file = `${dir}/${i}`;
         const fixture = `import process from "node:process";
-          await Deno.writeTextFile(${
+          await (await import("node:fs/promises")).writeFile(${
           JSON.stringify(file)
-        }, JSON.stringify([Deno.pid, process.ppid]));
+        }, JSON.stringify([process.pid, process.ppid]));
           process.kill(process.ppid, "SIGKILL");
           setInterval(() => {}, 1000);`;
         let supervisorPid = 0;
         const controller = new AbortController();
         const pending = runCheck({
-          command: [...DENO_EVAL, fixture],
+          command: ["node", "--input-type=module", "--eval", fixture, "--"],
           args: [],
           size: 0,
           signal: controller.signal,
@@ -185,6 +188,83 @@ describe("source check lifetime", () => {
       for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
       await Deno.remove(dir, { recursive: true });
     }
+  });
+
+  it("refuses oversized output and admits the next check after cleanup", async () => {
+    const dir = await makeTempDir();
+    const file = `${dir}/output-pid`;
+    let pid = 0;
+    try {
+      const fixture = `await Deno.writeTextFile(${JSON.stringify(file)}, String(Deno.pid));
+        console.log("x".repeat(1024 * 1024 + 1)); setInterval(() => {}, 1000);`;
+      for (let i = 0; i < 6; i++) {
+        await assertRejects(
+          () => runCheck({ command: [...DENO_EVAL, fixture], args: [], size: 0, output: true }),
+          Error,
+          "Source check output exceeds its limit",
+        );
+        pid = Number(await Deno.readTextFile(file));
+        assert(await until(() => !alive(pid)), "refused check was not reaped");
+      }
+      assertEquals(
+        await runCheck({
+          command: [...DENO_EVAL, "console.log('done')"],
+          args: [],
+          size: 0,
+          output: true,
+        }),
+        "done\n",
+      );
+    } finally {
+      if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
+  it("accepts output within the allowance and discards unrequested output", async () => {
+    const fixture = `console.log("x".repeat(1024 * 1024 - 1));`;
+    const result = await runCheck({
+      command: [...DENO_EVAL, fixture],
+      args: [],
+      size: 0,
+      output: true,
+    });
+    assertEquals(result.length, 1024 * 1024);
+    assertEquals(
+      await runCheck({
+        command: [...DENO_EVAL, fixture],
+        args: [],
+        size: 0,
+      }),
+      "",
+    );
+  });
+
+  it("counts UTF-8 bytes and allows output expansion for larger files", async () => {
+    await assertRejects(
+      () =>
+        runCheck({
+          command: [...DENO_EVAL, 'console.log("語".repeat(400_000))'],
+          args: [],
+          size: 0,
+          output: true,
+        }),
+      Error,
+      "Source check output exceeds its limit",
+    );
+    const source = "//" + "x".repeat(128 * 1024);
+    const fixture =
+      'await new Response(Deno.stdin.readable).text(); console.log("x".repeat(2 * 1024 * 1024 - 1));';
+    assertEquals(
+      (await runCheck({
+        command: [...DENO_EVAL, fixture],
+        args: [],
+        code: source,
+        size: source.length,
+        output: true,
+      })).length,
+      2 * 1024 * 1024,
+    );
   });
 
   it("runs a check from a compiled entry point", async () => {
