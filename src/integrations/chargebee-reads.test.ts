@@ -31,7 +31,9 @@ async function read(id: string, args: Record<string, unknown>, path: string, pay
   assert(tool?.endpoint, `Missing Chargebee endpoint: ${id}`);
   assertEquals(tool.id, `chargebee__${id}`);
   assertEquals(tool.kind, "read");
-  assert(!/[\u2013\u2014]/u.test(tool.endpoint.params?.site.description ?? ""));
+  const site = tool.endpoint.params?.site;
+  assert(site, `Missing Chargebee site parameter: ${id}`);
+  assert(!/[\u2013\u2014]/u.test(site.description ?? ""));
   assertEquals(tool.requiresWrite, false);
   assertEquals(toolDefinition({ ...tool, id: `chargebee__${id}` }, tool.endpoint, []).annotations, {
     readOnlyHint: true,
