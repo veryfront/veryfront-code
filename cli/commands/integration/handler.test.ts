@@ -296,6 +296,52 @@ describe("integration CLI envelopes", () => {
 
 describe("integration subcommand usage", () => {
   for (
+    const [args, expected] of [
+      [["list", "gmail"], '"gmail". veryfront integration list takes no integration name.'],
+      [
+        ["tools", "gmail", "extra"],
+        '"extra". veryfront integration tools takes one integration name.',
+      ],
+      [
+        ["call", "gmail__read", "a b", "extra"],
+        '"a b", "extra". veryfront integration call takes one canonical tool name.',
+      ],
+    ] as const
+  ) {
+    it(`identifies surplus arguments for ${args[0]}`, async () => {
+      const error = await assertRejects(
+        () => handleIntegrationCommand({ _: ["integration", ...args] }),
+        VeryfrontError,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "invalid-argument");
+      assertEquals(error.exitCode, 2);
+      assertEquals(
+        error.detail,
+        `Unexpected positional arguments: ${expected} See veryfront integration --help.`,
+      );
+    });
+  }
+
+  it("preserves the JSON usage error for surplus arguments", async () => {
+    setJsonMode(true);
+    try {
+      const error = await assertRejects(
+        () => handleIntegrationCommand({ _: ["integration", "list", "gmail"] }),
+        VeryfrontError,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.exitCode, 2);
+      assertEquals(
+        error.detail,
+        "Unexpected positional arguments. See veryfront integration --help.",
+      );
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  for (
     const [subcommand, suggestion] of [
       [undefined, undefined],
       ["lst", "list"],
