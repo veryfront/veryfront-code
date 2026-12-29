@@ -175,7 +175,9 @@ veryfront integration tools github --kind read --json
 Both filters exclude tools without a classification, including registered MCP
 server tools without a catalog entry. For connected integrations, readable output
 reports how many unclassified tools were excluded. JSON output filters `data.tools`
-or, before connection, `data.catalog_tools`, and adds no exclusion count. An empty
+and adds `data.excluded_unclassified` when the excluded count is above zero. Without
+`--kind`, or when no tools are excluded, that key is absent. Before connection,
+JSON output filters `data.catalog_tools` without adding an exclusion count. An empty
 filtered array does not prove that unclassified tools are read-only.
 List tools without `--kind` to see all discovery rows, or use
 `integration get <integration> --json` to inspect catalog write flags.

@@ -1475,6 +1475,7 @@ describe("integration tools kind filter", () => {
                   command: "integration",
                   data: {
                     tools: [rows[kind === "read" ? 0 : 1]],
+                    excluded_unclassified: 2,
                   },
                 },
                 null,
@@ -1523,7 +1524,11 @@ describe("integration tools kind filter", () => {
             json
               ? [
                 JSON.stringify(
-                  { success: true, command: "integration", data: { tools: [] } },
+                  {
+                    success: true,
+                    command: "integration",
+                    data: { tools: [], excluded_unclassified: 1 },
+                  },
                   null,
                   2,
                 ),
@@ -1539,6 +1544,42 @@ describe("integration tools kind filter", () => {
         }
       });
     }
+  }
+  for (const kind of [undefined, "read"] as const) {
+    it(`omits exclusion count when no tools are excluded (kind=${kind})`, async () => {
+      const tools = kind
+        ? [{ name: "github__read", description: "Read issues" }]
+        : [{ name: "github__unknown", description: "Unclassified action" }];
+      const output: string[] = [];
+      const prior = console.log;
+      console.log = (value) => output.push(String(value));
+      setJsonMode(true);
+      try {
+        await handleIntegrationCommand({ _: ["integration", "tools", "github"], kind }, {
+          resolveConfig: () =>
+            Promise.resolve({
+              apiUrl: "https://api.example.test",
+              apiToken: "synthetic-token",
+              projectSlug: "example",
+            }),
+          createClient: () =>
+            Promise.resolve({
+              listTools: async function* () {
+                yield* tools;
+              },
+              getIntegration: () =>
+                Promise.resolve({
+                  tools: [{ id: "read", requires_write: false }],
+                }),
+            } as unknown as IntegrationClient),
+          registerSignals: () => () => {},
+        });
+        assertEquals(JSON.parse(output[0]!).data, { tools });
+      } finally {
+        console.log = prior;
+        setJsonMode(false);
+      }
+    });
   }
   for (const value of ["delete", "", true]) {
     it(`rejects invalid kind ${JSON.stringify(value)} before resolving config`, async () => {
