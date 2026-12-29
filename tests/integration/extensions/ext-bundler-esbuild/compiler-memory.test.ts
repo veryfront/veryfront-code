@@ -1,5 +1,6 @@
 /** Small fixtures for compiler allocation boundaries. */
 import { assertEquals, assertMatch } from "#veryfront/testing/assert.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
@@ -33,7 +34,7 @@ describe("compiler allocation boundary", () => {
       "node:child_process",
     ) as typeof import("node:child_process");
     const previous = childProcess.spawn;
-    const dir = await Deno.makeTempDir();
+    const dir = await makeTempDir();
     const file = `${dir}/limits`;
     childProcess.spawn = ((...args: Parameters<typeof previous>) => {
       if (Array.isArray(args[1]) && args[1].includes("--ping")) {
@@ -69,6 +70,19 @@ describe("compiler allocation boundary", () => {
         await Deno.remove(dir, { recursive: true });
       }
     }
+  });
+
+  it("sets check runtime targets inside the kernel boundary", {
+    ignore: process.platform !== "linux",
+  }, () => {
+    const [executable, ...args] = compilerCommand([
+      "/bin/sh",
+      "-c",
+      'printf "%s\\n" "$GOMEMLIMIT" "$GOGC" "$GOMAXPROCS"; ulimit -Sd; ulimit -Hd',
+    ], "check");
+    const result = spawnSync(executable!, args, { encoding: "utf8" });
+    assertEquals(result.status, 0, result.stderr);
+    assertEquals(result.stdout.trim(), "16MiB\n10\n2\n131072\n131072");
   });
 
   it("sets the compiler boundary before exec", { ignore: process.platform !== "linux" }, () => {

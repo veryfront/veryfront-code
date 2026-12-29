@@ -64,3 +64,6 @@ On Linux, managed compiler processes inherit a bounded allocation allowance. Str
 those processes' parent are retained. The allowance applies to the shared compiler and short-lived
 checks, with a smaller allowance per check to account for concurrent work. A compiler that cannot
 allocate within its allowance returns an error. Other platforms retain their existing process limits.
+
+Compiler garbage collection starts below the kernel boundary. Short-lived checks also bound their
+compiler worker count so generated sources can complete within that boundary.

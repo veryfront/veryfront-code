@@ -17,6 +17,11 @@ export function compilerCommand(
 ): string[] {
   if (platform !== "linux") return [...command];
   const limit = mode === "check" ? CHECK_DATA_KIB : SERVICE_DATA_KIB;
+  // The Go heap target excludes runtime metadata and allocator reservations.
+  // Leave headroom under the kernel boundary, especially for short-lived checks.
+  const runtime = mode === "check"
+    ? "export GOMEMLIMIT=16MiB GOGC=10 GOMAXPROCS=2"
+    : "export GOMEMLIMIT=256MiB";
   return [
     "/bin/sh",
     "-c",
@@ -27,6 +32,7 @@ for kind in S H; do
     ulimit -$kind -d ${limit}
   fi
 done
+${runtime}
 exec "$@"`,
     "veryfront-compiler",
     ...command,
