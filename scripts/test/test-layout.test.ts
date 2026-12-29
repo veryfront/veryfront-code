@@ -2,6 +2,7 @@ import { assertEquals, assertRejects, assertThrows } from "#std/assert";
 import { ensureDir } from "#std/fs/ensure-dir";
 import { dirname, join } from "#std/path";
 import { describe, it } from "#std/testing/bdd";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import {
   classifyTestPath,
   collectExecutableTestFiles,
@@ -86,7 +87,7 @@ describe("test path executable classification", () => {
 describe("test layout cache isolation", () => {
   it("excludes generated startup copies while retaining repository tests", async () => {
     // Concurrent CLI startup copies must not become repository test inventory.
-    const root = await Deno.makeTempDir();
+    const root = await makeTempDir();
     try {
       await writeFixture(root, "src/owned.test.ts");
       await writeFixture(
