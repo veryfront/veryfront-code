@@ -412,49 +412,73 @@ describe("modules that pages import", () => {
     }
   });
 
-  it("limits previews to listed files unless a page has a computed import", async () => {
-    for (const [expression, status] of [["import(path)", 200], ["null", 404]] as const) {
+  it("limits previews and standalone servers to files that pages can load", async () => {
+    const address = '<script type="module" src={`/_vf_modules/${path}/${name}.js`} />';
+    for (
+      const [page, inPreview, onStandalone] of [
+        ["<i onClick={() => import(path)} />", 200, 200],
+        [address, 404, 200],
+        ["null", 404, 404],
+      ] as const
+    ) {
       const files: Record<string, string> = {
-        "pages/index.tsx": `export default ({ path }) => <i onClick={() => ${expression}} />;`,
+        "pages/index.tsx": `export default ({ path, name }) => ${page};`,
         "widgets/Chart.tsx": `export default () => null;`,
         "widgets/Chart.test.tsx": `export default () => null;`,
         "widgets/notes.md": `# Notes`,
         "vite.config.ts": `export default {};`,
-        "tools/find.ts": `export default 1;`,
+        "lib/find.ts": `export const find = 1;`,
+        "tools/find.ts": `import { find } from "../lib/find"; export default find;`,
       };
       const dir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+      const write = async (path: string, content: string) => {
+        await Deno.mkdir(`${dir}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
+        await Deno.writeTextFile(`${dir}/${path}`, content);
+      };
       try {
-        for (const [path, content] of Object.entries(files)) {
-          await Deno.mkdir(`${dir}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
-          await Deno.writeTextFile(`${dir}/${path}`, content);
-        }
-        const statuses: Record<string, number> = {};
-        for (const path of Object.keys(files)) {
-          const address = path.replace(/\.tsx?$/, ".js");
-          const response = await serveModule(
-            new Request(`http://localhost/_vf_modules/${address}`),
-            {
-              projectId: `computed-${status}`,
-              projectDir: dir,
-              adapter: denoAdapter,
-              dev: false,
-              mode: "preview",
-              isLocalProject: false,
-              isProxyMode: true,
-              config: {} as VeryfrontConfig,
-            },
+        for (const [path, content] of Object.entries(files)) await write(path, content);
+        using time = new FakeTime(undefined, { advanceRate: 1 });
+        for (const isProxyMode of [true, false]) {
+          const projectId = crypto.randomUUID();
+          const readStatus = async (path: string) => {
+            const response = await serveModule(
+              new Request(`http://localhost/_vf_modules/${path.replace(/\.tsx?$/, ".js")}`),
+              {
+                projectId,
+                projectDir: dir,
+                adapter: denoAdapter,
+                dev: false,
+                mode: isProxyMode ? "preview" : "production",
+                isLocalProject: false,
+                isProxyMode,
+                config: {} as VeryfrontConfig,
+              },
+            );
+            await response.body?.cancel();
+            return response.status;
+          };
+          const chart = isProxyMode ? inPreview : onStandalone;
+          const statuses: Record<string, number> = {};
+          for (const path of Object.keys(files)) statuses[path] = await readStatus(path);
+          assertEquals([page, isProxyMode, statuses], [page, isProxyMode, {
+            "pages/index.tsx": 200,
+            "widgets/Chart.tsx": chart,
+            "widgets/Chart.test.tsx": 404,
+            "widgets/notes.md": 404,
+            "vite.config.ts": 404,
+            "lib/find.ts": 404,
+            "tools/find.ts": 404,
+          }]);
+
+          // A server file that does not compile changes nothing for the browser.
+          await write("tools/find.ts", `${files["tools/find.ts"]} export default (`);
+          time.tick(31_000);
+          assertEquals(
+            [await readStatus("widgets/Chart.tsx"), await readStatus("lib/find.ts")],
+            [chart, 404],
           );
-          await response.body?.cancel();
-          statuses[path] = response.status;
+          await write("tools/find.ts", files["tools/find.ts"]!);
         }
-        assertEquals(statuses, {
-          "pages/index.tsx": 200,
-          "widgets/Chart.tsx": status,
-          "widgets/Chart.test.tsx": 404,
-          "widgets/notes.md": 404,
-          "vite.config.ts": 404,
-          "tools/find.ts": 404,
-        });
       } finally {
         await Deno.remove(dir, { recursive: true });
       }
@@ -560,6 +584,74 @@ describe("modules that pages import", () => {
       assertEquals(await validateBrowserModuleBundle(bundle, options), false);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("keeps unlisted files out of the bundles of unused client components", async () => {
+    const files: Record<string, string> = {
+      "app/page.tsx": `import Go from "../ui/Go"; export default () => <Go path="./a.js" />;`,
+      "ui/Go.tsx": `"use client"; export default ({ path }) => <i onClick={() => import(path)} />;`,
+      "lib/keys.ts": `export const key = "MARK_KEY";`,
+      "lib/size.ts": `export const size = "MARK_SIZE";`,
+      "lib/labels.json": `{"a":"MARK_LABEL"}`,
+      "lib/labels.mts": `import labels from "./labels.json"; export { labels };`,
+      "lib/keys.txt": "MARK_KEY",
+      "lib/plain": `export const key = "MARK_KEY";`,
+      "lib/more.mts": `export { key } from "./keys";`,
+      "lib/dir/index.mts": `export { key } from "../keys";`,
+      "tools/find.ts": `import { key } from "../lib/keys"; export default key;`,
+      "tools/read.ts": `import { readFileSync } from "node:fs";
+        export default ["lib/keys.txt", "lib/plain"].map(readFileSync);`,
+    };
+    const imports: Record<string, string> = {
+      Size: `import { size } from "../../lib/size"; export const a = size;`,
+      Labels: `export const a = require("../../lib/labels.json").a;`,
+      Module: `import { labels } from "../../lib/labels.mts"; export const a = labels;`,
+      Direct: `import { key } from "../../lib/keys"; export const a = key;`,
+      Helper: `import { key } from "../../lib/more.mts"; export const a = key;`,
+      Folder: `import { key } from "../../lib/dir"; export const a = key;`,
+      Required: `export const a = require("../../lib/keys").key;`,
+      Slashes: `import { key } from "//lib/keys"; export const a = key;`,
+      Template: "export const a = (name) => import(`../../lib/${name}.ts`);",
+      Joined: `export const a = (name) => import("../../lib/" + name + ".ts");`,
+      Plain: "export const a = (name) => import(`../../lib/pl${name}`);",
+      Text: "export const a = (name) => import(`../../lib/${name}.txt`);",
+      Typed:
+        "export const a = (name) => import(`../../lib/${name}.ts`, { with: { type: 'text' } });",
+    };
+    for (const [name, code] of Object.entries(imports)) {
+      files[`app/(old)/${name}.tsx`] = `"use client"; ${code} export default () => null;`;
+    }
+    const dir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      for (const [path, content] of Object.entries(files)) {
+        await Deno.mkdir(`${dir}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
+        await Deno.writeTextFile(`${dir}/${path}`, content);
+      }
+      for (const isProxyMode of [true, false]) {
+        const projectId = crypto.randomUUID();
+        for (const path of ["ui/Go", ...Object.keys(imports).map((name) => `app/(old)/${name}`)]) {
+          const response = await serveModule(
+            new Request(`http://localhost/_vf_modules/${path}.js`),
+            {
+              projectId,
+              projectDir: dir,
+              adapter: denoAdapter,
+              dev: false,
+              mode: isProxyMode ? "preview" : "production",
+              isLocalProject: false,
+              isProxyMode,
+              config: { experimental: { rsc: true } } as VeryfrontConfig,
+            },
+          );
+          const code = await response.text();
+          const isListed = /\/(?:Go|Size|Labels|Module)$/.test(path);
+          assertEquals([path, response.status], [path, isListed ? 200 : 404]);
+          assertEquals([path, code.includes("MARK_KEY")], [path, false]);
+        }
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
     }
   });
 
