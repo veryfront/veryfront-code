@@ -43,7 +43,7 @@ import { handleSchedulesCommand, listStoredSchedules } from "../schedules/handle
 import { outputTriggerRun, readJsonFile } from "../trigger-utils.ts";
 import { deleteStoredSchedule } from "./delete.ts";
 import { scheduleNotFound, showStoredSchedule } from "./get.ts";
-import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
+import { SCHEDULE_RUN_STATUSES, SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 
 const REMOTE_SCHEDULE_POLL_INTERVAL_MS = 1_000;
 const REMOTE_SCHEDULE_TIMEOUT_GRACE_MS = 30_000;
@@ -262,14 +262,7 @@ export function toScheduleAgentOptions(
 export type RemoteScheduleRun = RunsOutput<"getRun">;
 
 const REMOTE_SCHEDULE_RUN_STATUSES: ReadonlySet<string> = new Set(
-  [
-    "pending",
-    "running",
-    "waiting",
-    "completed",
-    "failed",
-    "cancelled",
-  ] as const satisfies readonly RemoteScheduleRun["status"][],
+  SCHEDULE_RUN_STATUSES satisfies readonly RemoteScheduleRun["status"][],
 );
 
 /**
@@ -515,12 +508,29 @@ const getRunPage = defineSchema((v) =>
   })
 );
 
+function parseRunStatuses(value: unknown): string[] {
+  if (value === undefined) return [];
+  const values = Array.isArray(value) ? value : [value];
+  const statuses = values.flatMap((entry) => String(entry).split(",").map((s) => s.trim()));
+  if (statuses.some((status) => !REMOTE_SCHEDULE_RUN_STATUSES.has(status))) {
+    throw INVALID_ARGUMENT.create({
+      detail: `Invalid --status. Choose from ${SCHEDULE_RUN_STATUSES.join(", ")}.`,
+    });
+  }
+  return [...new Set(statuses)];
+}
+
+interface RunFilters {
+  cursor?: string;
+  statuses: string[];
+}
+
 async function showStoredScheduleRuns(
   client: ReturnType<typeof createApiClient>,
   projectPath: string,
   scheduleId: string,
   id: string,
-  cursor?: string,
+  filters: RunFilters,
 ): Promise<void> {
   // The current project runs API filters by trigger identity and ignores schedule_id alone.
   const query = new URLSearchParams({
@@ -528,7 +538,8 @@ async function showStoredScheduleRuns(
     trigger_type: "schedule",
     trigger_id: scheduleId,
   });
-  if (cursor !== undefined) query.set("cursor", cursor);
+  if (filters.cursor !== undefined) query.set("cursor", filters.cursor);
+  for (const status of filters.statuses) query.append("status", status);
   const page = await client.get<RunsOutput<"listProjectRuns">>(`${projectPath}/runs?${query}`);
   if (!getRunPage().safeParse(page).success) {
     throw API_CLIENT_ERROR.create({ detail: `Could not read the run history for "${id}".` });
@@ -538,7 +549,8 @@ async function showStoredScheduleRuns(
     return;
   }
   if (page.data.length === 0) {
-    cliLogger.info(`No recent runs found for schedule "${id}".`);
+    const filter = filters.statuses.length ? ` with --status ${filters.statuses.join(",")}` : "";
+    cliLogger.info(`No recent runs found for schedule "${id}"${filter}.`);
   }
   for (const run of page.data) {
     cliLogger.info(
@@ -578,7 +590,7 @@ async function manageStoredSchedule(
   action: "get" | "pause" | "resume" | "runs" | "delete",
   target: { sourceId: string } | { scheduleId: string },
   yes: boolean,
-  cursor?: string,
+  filters: RunFilters,
 ): Promise<void> {
   const config = await resolveConfigWithAuthNoModule(projectDir);
   const client = createApiClient(config, createVeryfrontApiOriginBoundOutboundFetch(config.apiUrl));
@@ -593,7 +605,7 @@ async function manageStoredSchedule(
     return await showStoredSchedule(client, path, scheduleId, id);
   }
   if (action === "runs") {
-    return await showStoredScheduleRuns(client, projectPath, scheduleId, id, cursor);
+    return await showStoredScheduleRuns(client, projectPath, scheduleId, id, filters);
   }
   if (storedStatus === "deleting") {
     throw INVALID_ARGUMENT.create({
@@ -645,6 +657,10 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
     throw INVALID_ARGUMENT.create({ detail: "--cursor is only supported by schedule runs." });
   }
 
+  if (args.status !== undefined && opts.action !== "runs") {
+    throw INVALID_ARGUMENT.create({ detail: "--status is only supported by schedule runs." });
+  }
+
   // Dispatch "list" (also the default when no action is given)
   if (!opts.action || opts.action === "list") {
     await handleSchedulesCommand(args, projectDir);
@@ -674,7 +690,7 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
       opts.action,
       storedUuid ? { scheduleId: opts.id.toLowerCase() } : { sourceId: opts.id },
       args.yes === true || args.y === true,
-      opts.cursor,
+      { cursor: opts.cursor, statuses: parseRunStatuses(args.status) },
     );
   }
 
