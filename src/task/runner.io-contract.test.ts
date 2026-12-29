@@ -101,13 +101,7 @@ describe("src/task/runner io contract", () => {
   }
 });
 
-/**
- * Declared task schemas, warning phase.
- *
- * Only submitted `input` that violates `inputSchema` fails, before user code runs. A config-only
- * run whose config violates `inputSchema`, a return value that violates `outputSchema`, and a raw
- * schema that no validator can compile are recorded in `schemaViolation` and still complete.
- */
+/** Declared task schemas fail closed before a successful result is returned. */
 const ticketInputSchema = {
   type: "object",
   properties: { ticketText: { type: "string", minLength: 1 } },
@@ -139,7 +133,7 @@ function schemaTask(
   return { task, calls };
 }
 
-describe("src/task/runner declared schemas (warning phase)", () => {
+describe("src/task/runner declared schemas (enforcement)", () => {
   afterEach(() => {
     reset();
     register<SchemaValidator>("SchemaValidator", createZodAdapter());
@@ -192,49 +186,39 @@ describe("src/task/runner declared schemas (warning phase)", () => {
     assertEquals(result.schemaViolation, null);
   });
 
-  it("records, but does not reject, config that violates a declared inputSchema", async () => {
+  it("rejects config that violates a declared inputSchema without running the task", async () => {
     const { task, calls } = schemaTask({ inputSchema: ticketInputSchema });
-    const config = { ticketText: 42 };
-
-    const result = await runTask({ task, config }, createInMemoryHostRuntime());
-
-    assertEquals(calls.length, 1);
-    assertEquals(calls[0]?.input, config);
-    assertEquals(result.success, true);
-    assertEquals(result.schemaViolation?.phase, "input");
-    assertEquals(result.schemaViolation?.reason, "invalid");
-    assertEquals(
-      result.schemaViolation?.schema_sha256,
-      await schemaIdentitySha256(ticketInputSchema),
-    );
-    assertEquals(result.schemaViolation?.errors.map((error) => error.path), ["/ticketText"]);
+    const result = await runTask({ task, config: { ticketText: 42 } }, createInMemoryHostRuntime());
+    assertEquals(calls.length, 0);
+    assertEquals(result.success, false);
+    assertEquals(result.result, undefined);
+    assertEquals(result.errorCode, "INPUT_VALIDATION_FAILED");
+    assertEquals(result.errorDetail?.errors.map((error) => error.path), ["/ticketText"]);
+    assertEquals(result.schemaViolation, null);
   });
 
-  it("records, but does not fail, a return value that violates a declared outputSchema", async () => {
-    const returned = { category: "billing", confidence: "high" };
-    const { task } = schemaTask({ outputSchema: ticketOutputSchema }, returned);
-
-    const result = await runTask({ task, input: { ticketText: "x" } }, createInMemoryHostRuntime());
-
-    assertEquals(result.success, true);
-    assertEquals(result.result, returned);
-    assertEquals(result.schemaViolation?.phase, "output");
-    assertEquals(result.schemaViolation?.reason, "invalid");
-    assertEquals(
-      result.schemaViolation?.schema_sha256,
-      await schemaIdentitySha256(ticketOutputSchema),
-    );
-    assertEquals(result.schemaViolation?.errors.map((error) => error.path), ["/confidence"]);
-    assertMatch(result.schemaViolation?.detected_at ?? "", /^\d{4}-\d{2}-\d{2}T/);
+  it("fails a task whose return value violates its declared outputSchema", async () => {
+    const { task } = schemaTask({ outputSchema: ticketOutputSchema }, {
+      category: "billing",
+      confidence: "high",
+    });
+    const result = await runTask({ task }, createInMemoryHostRuntime());
+    assertEquals(result.success, false);
+    assertEquals(result.result, undefined);
+    assertEquals(result.errorCode, "OUTPUT_VALIDATION_FAILED");
+    assertEquals(result.errorDetail?.errors.map((error) => error.path), ["/confidence"]);
+    assertEquals(result.schemaViolation, null);
+    assertEquals(result.outputSchemaSha256, await schemaIdentitySha256(ticketOutputSchema));
   });
 
-  it("treats a raw JSON Schema with a __zod keyword as a raw schema, not a contract", async () => {
+  it("fails closed for an uncompilable raw JSON Schema with a __zod keyword", async () => {
     const { task } = schemaTask({ outputSchema: { type: "object", __zod: true } });
 
     const result = await runTask({ task, input: {} }, createInMemoryHostRuntime());
 
-    assertEquals(result.success, true);
-    assertEquals(result.result, { category: "billing", confidence: 0.94 });
+    assertEquals(result.success, false);
+    assertEquals(result.errorCode, "OUTPUT_VALIDATION_FAILED");
+    assertEquals(result.errorDetail?.reason, "schema_uncompilable");
   });
 
   it("returns the validated output with the sha256 identity of the canonical output schema", async () => {
@@ -270,20 +254,17 @@ describe("src/task/runner declared schemas (warning phase)", () => {
     assertEquals(result.schemaViolation, null);
   });
 
-  it("reports a raw schema no validator can compile as unenforced, never as enforced", async () => {
+  it("fails closed when no validator can compile the output schema", async () => {
     reset();
     const { compileJsonSchema: _unsupported, ...legacyAdapter } = createZodAdapter();
     register<SchemaValidator>("SchemaValidator", legacyAdapter);
-    const returned = { category: "billing", confidence: "high" };
-    const { task } = schemaTask({ outputSchema: ticketOutputSchema }, returned);
-
+    const { task } = schemaTask({ outputSchema: ticketOutputSchema });
     const result = await runTask({ task }, createInMemoryHostRuntime());
-
-    assertEquals(result.success, true);
-    assertEquals(result.result, returned);
-    assertEquals(result.schemaViolation?.phase, "output");
-    assertEquals(result.schemaViolation?.reason, "schema_uncompilable");
-    assertEquals(result.schemaViolation?.errors, []);
+    assertEquals(result.success, false);
+    assertEquals(result.result, undefined);
+    assertEquals(result.errorCode, "OUTPUT_VALIDATION_FAILED");
+    assertEquals(result.errorDetail, { reason: "schema_uncompilable", errors: [] });
+    assertEquals(result.schemaViolation, null);
   });
 
   for (

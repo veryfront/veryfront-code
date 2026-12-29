@@ -12,13 +12,12 @@ import { buildTaskContextEnv } from "#veryfront/runs/runtime-env.ts";
 import {
   formatSchemaValidationErrors,
   INPUT_VALIDATION_FAILED_CODE,
+  OUTPUT_VALIDATION_FAILED_CODE,
 } from "#veryfront/schemas/validation-errors.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import { isRetryableError } from "./errors.ts";
 import {
   checkDeclaredSchema,
-  createSchemaViolation,
-  type SchemaCheck,
   schemaIdentitySha256,
   type SchemaValidationError,
   type SchemaViolation,
@@ -260,11 +259,12 @@ export interface TaskRunResult {
   /** Machine-readable failure code, such as `INPUT_VALIDATION_FAILED`. */
   errorCode?:
     | typeof INPUT_VALIDATION_FAILED_CODE
+    | typeof OUTPUT_VALIDATION_FAILED_CODE
     | typeof TASK_FILESYSTEM_READ_ONLY_CODE
     | typeof TASK_EXECUTION_FAILED_CODE;
 
-  /** Validation errors for an `INPUT_VALIDATION_FAILED` failure. */
-  errorDetail?: { errors: SchemaValidationError[] };
+  /** Validation errors and reason for a declared schema failure. */
+  errorDetail?: { errors: SchemaValidationError[]; reason?: "invalid" | "schema_uncompilable" };
 
   /** Identity of the declared input schema, or `null` when none is declared. */
   inputSchemaSha256?: string | null;
@@ -273,8 +273,7 @@ export interface TaskRunResult {
   outputSchemaSha256?: string | null;
 
   /**
-   * A recorded, non-fatal schema mismatch (warning phase). `null` when every declared schema
-   * was enforced and matched.
+   * Legacy response field. Enforced schema failures use `errorDetail` and return `null` here.
    */
   schemaViolation?: SchemaViolation | null;
 }
@@ -301,16 +300,13 @@ function assertInjectedTaskEnvIsValid(allEnv: Record<string, string>): void {
   }
 }
 
-type FailedSchemaCheck = Exclude<SchemaCheck, { outcome: "valid" }>;
-
 type TaskInputResolution =
-  | { kind: "rejected"; errors: SchemaValidationError[] }
-  | { kind: "resolved"; value: unknown; check: FailedSchemaCheck | null };
+  | { kind: "rejected"; errors: SchemaValidationError[]; reason: "invalid" | "schema_uncompilable" }
+  | { kind: "resolved"; value: unknown };
 
 /**
- * Resolve the value passed to `run()` as `ctx.input`. Submitted input that
- * violates the declared inputSchema is rejected; config-only runs fall back to
- * `config` unchanged and return the failed check so it can be recorded.
+ * Resolve the value passed to `run()` as `ctx.input`. Input that violates
+ * the declared inputSchema is rejected, including the legacy config fallback.
  *
  * `nullIsInput` is set for a tool run: a tool is called with arguments, so an
  * explicit null is one the caller supplied and never stands for their absence.
@@ -323,13 +319,16 @@ async function resolveTaskInput(
 ): Promise<TaskInputResolution> {
   const hasInput = input !== undefined && (nullIsInput || input !== null);
   const value = hasInput ? input : config;
-  if (inputSchema === undefined) return { kind: "resolved", value, check: null };
+  if (inputSchema === undefined) return { kind: "resolved", value };
   const check = await checkDeclaredSchema(inputSchema, value);
   if (check.outcome === "valid") {
-    return { kind: "resolved", value: hasInput ? check.value : value, check: null };
+    return { kind: "resolved", value: hasInput ? check.value : value };
   }
-  if (check.outcome === "invalid" && hasInput) return { kind: "rejected", errors: check.errors };
-  return { kind: "resolved", value, check };
+  return {
+    kind: "rejected",
+    errors: check.outcome === "invalid" ? check.errors : [],
+    reason: check.outcome,
+  };
 }
 
 /**
@@ -363,22 +362,10 @@ export async function runTask(
   } = options;
   const label = targetKind === "tool" ? "Tool" : "Task";
   const start = performance.now();
-  let schemaViolation: SchemaViolation | null = null;
+  const schemaViolation: SchemaViolation | null = null;
   let inputSchemaSha256: string | null = null;
   let outputSchemaSha256: string | null = null;
   let dataDir: string | undefined;
-
-  const recordViolation = (violation: SchemaViolation): void => {
-    // One record per run: the first mismatch detected wins.
-    if (schemaViolation) return;
-    schemaViolation = violation;
-    logger.warn(`${label} schema violation recorded`, {
-      runId: runId ?? null,
-      target: `${targetKind}:${task.id}`,
-      phase: violation.phase,
-      reason: violation.reason,
-    });
-  };
 
   try {
     const definition = task.definition;
@@ -409,17 +396,13 @@ export async function runTask(
           formatSchemaValidationErrors(inputCheck.errors)
         }`,
         errorCode: INPUT_VALIDATION_FAILED_CODE,
-        errorDetail: { errors: inputCheck.errors },
+        errorDetail: { errors: inputCheck.errors, reason: inputCheck.reason },
         durationMs: elapsedMilliseconds(start),
         ...identities,
         schemaViolation: null,
       };
     }
     const taskInput = inputCheck.value;
-    // Config-only runs keep reading config unchanged; a mismatch is only recorded.
-    if (inputCheck.check) {
-      recordViolation(createSchemaViolation("input", inputCheck.check, inputSchemaSha256));
-    }
 
     const allEnv = host.env.toObject();
     assertInjectedTaskEnvIsValid(allEnv);
@@ -447,15 +430,24 @@ export async function runTask(
       try {
         check = await checkDeclaredSchema(outputSchema, result);
       } catch {
-        // Task code may have replaced built-ins the validator relies on. The task already ran,
-        // so the warning phase records the output schema as unenforced instead of failing.
+        // A validator failure must not turn an unchecked output into a successful result.
         check = { outcome: "schema_uncompilable" };
       }
       if (check.outcome === "valid") {
         result = check.value;
       } else {
-        // Warning phase: the returned value is kept unchanged and the mismatch is recorded.
-        recordViolation(createSchemaViolation("output", check, outputSchemaSha256));
+        return {
+          success: false,
+          error: `${label} "${task.id}" output failed outputSchema validation`,
+          errorCode: OUTPUT_VALIDATION_FAILED_CODE,
+          errorDetail: {
+            reason: check.outcome,
+            errors: check.outcome === "invalid" ? check.errors : [],
+          },
+          durationMs: elapsedMilliseconds(start),
+          ...identities,
+          schemaViolation: null,
+        };
       }
     }
     const durationMs = elapsedMilliseconds(start);

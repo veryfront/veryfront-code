@@ -127,7 +127,7 @@ describe("schema identity after project code replaced built-ins", () => {
 });
 
 describe("task schema checks after project code replaced built-ins", () => {
-  it("records an output violation even when the task replaced Array slice and map", async () => {
+  it("rejects invalid output even when the task replaced Array slice and map", async () => {
     const originalSlice = Reflect.getOwnPropertyDescriptor(Array.prototype, "slice")!;
     const originalMap = Reflect.getOwnPropertyDescriptor(Array.prototype, "map")!;
     const task = makeTask({
@@ -151,13 +151,13 @@ describe("task schema checks after project code replaced built-ins", () => {
       Reflect.defineProperty(Array.prototype, "map", originalMap);
     }
 
-    // The warning phase holds: the run completes with the returned value and a recorded mismatch.
-    assertEquals(result.success, true);
-    assertEquals(result.result, { category: "billing", confidence: "high" });
-    assertEquals(result.schemaViolation?.phase, "output");
+    assertEquals(result.errorCode, "OUTPUT_VALIDATION_FAILED");
+    assertEquals(result.success, false);
+    assertEquals(result.result, undefined);
+    assertEquals(result.schemaViolation, null);
   });
 
-  it("records a contract output violation even when the task replaced Array map", async () => {
+  it("rejects invalid contract output even when the task replaced Array map", async () => {
     const outputSchema = defineSchema((v) => v.object({ confidence: v.number() }))();
     const originalMap = Reflect.getOwnPropertyDescriptor(Array.prototype, "map")!;
     const task = makeTask({
@@ -177,12 +177,13 @@ describe("task schema checks after project code replaced built-ins", () => {
       Reflect.defineProperty(Array.prototype, "map", originalMap);
     }
 
-    assertEquals(result.success, true);
-    assertEquals(result.result, { confidence: "high" });
-    assertEquals(result.schemaViolation?.phase, "output");
+    assertEquals(result.errorCode, "OUTPUT_VALIDATION_FAILED");
+    assertEquals(result.success, false);
+    assertEquals(result.result, undefined);
+    assertEquals(result.schemaViolation, null);
   });
 
-  it("stamps an output violation even when the task replaced Date", async () => {
+  it("rejects invalid output even when the task replaced Date", async () => {
     const originalDate = Reflect.getOwnPropertyDescriptor(globalThis, "Date")!;
     const { task } = schemaTask({ outputSchema: ticketOutputSchema }, { confidence: "high" });
     const replacingTask = makeTask({
@@ -200,9 +201,11 @@ describe("task schema checks after project code replaced built-ins", () => {
       Reflect.defineProperty(globalThis, "Date", originalDate);
     }
 
-    assertEquals(result.success, true);
-    assertEquals(result.schemaViolation?.phase, "output");
-    assertMatch(result.schemaViolation?.detected_at ?? "", /^\d{4}-\d{2}-\d{2}T/);
+    assertEquals(result.errorCode, "OUTPUT_VALIDATION_FAILED");
+    assertEquals(result.success, false);
+    assertEquals(result.result, undefined);
+    assertEquals(result.schemaViolation, null);
+    assertEquals(result.errorDetail?.reason, "invalid");
   });
 
   it("records a raw inputSchema identity when project code replaced Array.isArray", async () => {

@@ -140,9 +140,9 @@ The task rows below describe runtimes with task schema validation. Older runtime
 | Case                                                                                  | Result                                                                                                                                                                                           |
 | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Submitted task `input` violates `inputSchema`                                         | Fails. `run()` is never called. The run ends `failed` with `error.code: "INPUT_VALIDATION_FAILED"`, the validation errors in `error.details`, and `output: null`.                                |
-| Config-only task run (no `input`) whose `config` violates `inputSchema`               | Warns. `run()` receives `config` as before. `metadata.schema_violation.phase` is `"input"`.                                                                                                      |
-| A task's `run()` returns a value that violates `outputSchema`                         | Warns. The run completes with the returned value unchanged as `output`. `metadata.schema_violation.phase` is `"output"`.                                                                         |
-| A task's raw JSON Schema that no registered validator can compile                     | Warns. The schema is reported as unenforced, never as enforced: `metadata.schema_violation.reason` is `"schema_uncompilable"`.                                                                   |
+| Config-only task run (no `input`) whose `config` violates `inputSchema`               | Fails before `run()` with `INPUT_VALIDATION_FAILED`, validation errors in `error.detail`, and `output: null`.                                                                                                      |
+| A task's `run()` returns a value that violates `outputSchema`                         | Fails with `OUTPUT_VALIDATION_FAILED`, validation errors in `error.detail`, and `output: null`.                                                                         |
+| A task's raw JSON Schema that no registered validator can compile                     | Fails closed with the input or output validation code and `error.detail.reason: "schema_uncompilable"`.                                                                   |
 | A task's execution result lacks, or differs from, the admitted output schema identity | Warns. The run completes. `metadata.schema_violation.phase` is `"identity"`.                                                                                                                     |
 | Submitted workflow `input` violates `inputSchema`                                     | Fails before the first step runs, with `error.code: "INPUT_VALIDATION_FAILED"` and the validation errors in `error.details`.                                                                     |
 | A workflow's final output violates `outputSchema`                                     | Fails before completion with `error.code: "OUTPUT_VALIDATION_FAILED"` and `{ path, message }` entries in `error.details.errors`. No output is stored, `onError` runs, and `onComplete` does not. |
@@ -155,7 +155,7 @@ validator has no JSON Schema compiler, the raw schema is still sent to the
 provider, but the output is not validated locally. The run stores a JSON
 snapshot of the parsed result, as described in [Agents](#agents).
 
-The task rows marked "Warns" record a mismatch without failing the run. A recorded mismatch has this shape. A run
+Older warning-phase task runtimes record a mismatch without failing the run. A recorded mismatch has this shape. A run
 keeps the first mismatch detected, with at most 20 errors:
 
 ```json title="schema-violation.json"
