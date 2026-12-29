@@ -3,6 +3,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
   assertExists,
+  assertInstanceOf,
   assertRejects,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
@@ -10,6 +11,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { parseCliArgs } from "#cli/shared/args";
 import type { ResolvedConfig } from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
+import { VeryfrontError } from "veryfront/errors";
 import type { WireEnvironment } from "../../shared/deployment/control-plane.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
 import type { EnvironmentTokenDependencies } from "./command.ts";
@@ -92,18 +94,28 @@ describe("handleEnvCommand", () => {
     }
   });
 
-  it("rejects an unknown subcommand as a usage error", async () => {
-    const error = await assertRejects(() =>
-      handleEnvCommand({ _: ["env", "tokens"] } as ParsedArgs, dependencies)
-    );
+  for (
+    const [subcommand, suggestion] of [
+      ["var", "Did you mean vars? "],
+      ["tokens", "Did you mean token? "],
+      ["unrelated", ""],
+    ] as const
+  ) {
+    it(`rejects ${subcommand} with the appropriate usage error`, async () => {
+      const error = await assertRejects(
+        () => handleEnvCommand({ _: ["env", subcommand] } as ParsedArgs, dependencies),
+        VeryfrontError,
+      );
 
-    assertStringIncludes(String(error), "Unknown env subcommand: tokens");
-    assertStringIncludes(
-      String(error),
-      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
-    );
-    assertEquals((error as { exitCode?: number }).exitCode, 2);
-  });
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "invalid-argument");
+      assertEquals(error.exitCode, 2);
+      assertEquals(
+        error.detail,
+        `Unknown env subcommand: ${subcommand}. ${suggestion}Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>`,
+      );
+    });
+  }
 
   it("requires a subcommand", async () => {
     const error = await assertRejects(() =>

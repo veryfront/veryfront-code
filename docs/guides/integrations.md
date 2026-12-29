@@ -152,9 +152,13 @@ veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
 veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
 ```
 
-Without `--json`, `integration tools` prints one line per tool and appends
-`[write]` to tools classified as changing data. Read tools remain unmarked. Tools
-without catalog classification, including registered MCP server tools, show
+Without `--json`, `integration tools` prints one line per tool. For connected
+integrations, each line lists any required argument names. If you see
+`(requires labelId)`, include `labelId` in the JSON object you pass to
+`integration call` with `--args`. Use `--json` for the full input schema.
+
+The CLI appends `[write]` to tools classified as changing data. Read tools remain
+unmarked. Tools without catalog classification, including registered MCP server tools, show
 `[unknown]`. Use `--kind read` or `--kind write` to list only tools with that catalog
 classification:
 
@@ -478,7 +482,8 @@ Use `--scope user` or `--scope project` to list only that scope in either output
 Without `--json`, the command prints one line per connection
 with its ID, scope (`user` or `project`), status (`connected`, `expired`, or
 `disconnected`), and connection generation ID. An empty list points you to
-`veryfront integration connect`. Use `--json` for the complete connection rows.
+`veryfront integration connect`. A list containing expired connections ends with
+one connect command per expired scope to reconnect them. Use `--json` for the complete connection rows.
 
 To remove one connection, use the ID and scope from `integration connections`.
 

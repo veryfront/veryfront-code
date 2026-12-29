@@ -55,7 +55,11 @@ import {
   ProjectBuildLimiter,
   ProjectBuildLimitError,
 } from "./source-analysis-pool.ts";
-import { analyzeSourceCapabilities, locateImportMetaSites } from "./source-capability-analyzer.ts";
+import {
+  __setSourceCapabilityParserLoaderForTests,
+  analyzeSourceCapabilities,
+  locateImportMetaSites,
+} from "./source-capability-analyzer.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { env, getEnv, setEnv } from "#veryfront/compat/process.ts";
@@ -6058,13 +6062,19 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
             [],
           )
         );
-        const parserFailure = await assertRejects(() =>
-          validateHTTPImports(
-            `export const f = 1;`,
-            [],
-            { analyze: () => Promise.resolve(null) },
-          )
+        let parserFailure: unknown;
+        __setSourceCapabilityParserLoaderForTests(() =>
+          Promise.reject(new Error("parser unavailable"))
         );
+        try {
+          parserFailure = await assertRejects(
+            () => validateHTTPImports(`export const f = 1;`, []),
+            Error,
+            "capability parser is not installed",
+          );
+        } finally {
+          __setSourceCapabilityParserLoaderForTests();
+        }
         const diagnostic = { text: (refusal as Error).message, detail: refusal };
         const pure = buildFailure([diagnostic], "/project", "/project");
         captureApplicationError(pure, { boundary: "api.modulePath" });
@@ -6308,6 +6318,39 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
           );
           captureApplicationError(fault, { boundary: "api.modulePath" });
           assert(captures.includes(fault), "genuine preparation faults must remain captured");
+        } finally {
+          setApplicationErrorReporter(undefined);
+          await fs.remove(projectDir, { recursive: true });
+        }
+      });
+    }
+
+    for (const prepare of [prepareHandlerModule, prepareDataModule, prepareRenderModule]) {
+      it(`${prepare.name} keeps invalid executable source out of application error capture`, async () => {
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "page.tsx");
+        await fs.writeTextFile(
+          modulePath,
+          "export default function Page() { const value: = 1; return <div>{value}</div>; }",
+        );
+        const captures: unknown[] = [];
+        setApplicationErrorReporter({
+          capture(error) {
+            captures.push(error);
+            return "event-id";
+          },
+          flush() {
+            return Promise.resolve(true);
+          },
+        });
+        try {
+          const error = await assertRejects(
+            () => prepare({ projectDir, modulePath, adapter, config: undefined }),
+            Error,
+            "could not parse this module",
+          );
+          captureApplicationError(error, { boundary: "api.modulePath" });
+          assertEquals(captures, [], "invalid project syntax must not become a server event");
         } finally {
           setApplicationErrorReporter(undefined);
           await fs.remove(projectDir, { recursive: true });

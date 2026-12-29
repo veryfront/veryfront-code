@@ -257,7 +257,9 @@ async function main(): Promise<number> {
   }
   if (verdict.unapproved.length > 0) {
     console.log(
-      '\nUndo the change, or approve it. See "Change the public API" in CONTRIBUTING.md.',
+      '\nUndo the change, or approve it. See "Change the public API" in CONTRIBUTING.md.' +
+        "\nIf an export only gained API response fields, approve it with --compatible." +
+        "\nUse --only to approve other changes separately.",
     );
   }
   const failed = verdict.unapproved.length + verdict.needsMajor.length;

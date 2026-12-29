@@ -8,6 +8,7 @@ import {
   finalizeAgUiEvents,
   mapRuntimeStreamEventToAgUiEvents,
 } from "./encoder.ts";
+import { AgUiKnowledgeSearch } from "./passage-citation-frames.ts";
 import type { AgentResponse } from "../types.ts";
 
 /** Public API contract for AG-UI runtime event encoder. */
@@ -32,7 +33,16 @@ export interface CreateAgUiRuntimeEventEncoderOptions {
 export function createAgUiRuntimeEventEncoder(
   options: CreateAgUiRuntimeEventEncoderOptions = {},
 ): AgUiRuntimeEventEncoder {
+  return createRuntimeEncoder(options, "client");
+}
+
+/** @internal Only the in-process eval transport consumes the full tool trace. */
+export function createRuntimeEncoder(
+  options: CreateAgUiRuntimeEventEncoderOptions,
+  audience: "client" | "eval",
+): AgUiRuntimeEventEncoder {
   const state = createAgUiEncoderState(options.timing ?? {});
+  const search = new AgUiKnowledgeSearch();
   const toolInputs = new Map<string, unknown>();
 
   Object.assign(state.metadata, options.initialMetadata ?? {});
@@ -74,7 +84,9 @@ export function createAgUiRuntimeEventEncoder(
         toolInputs.delete(event.toolCallId);
       }
 
-      return encodedEvents;
+      if (audience === "eval") return encodedEvents;
+      search.observe(event);
+      return encodedEvents.flatMap((frame) => search.clientFrame(frame) ?? []);
     },
     finalize: (response) => finalizeAgUiEvents(state, response),
   };

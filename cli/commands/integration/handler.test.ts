@@ -632,10 +632,34 @@ describe("integration connection inventory output", () => {
     "connection-c  user  disconnected  generation-c  Team GitHub account",
   ] as const;
   const empty = "No connections found. Run veryfront integration connect github --project explicit";
+  const reconnect =
+    "Run veryfront integration connect github --project explicit --scope project to reconnect expired connections.";
   for (const json of [false, true]) {
     for (
       const { scope, rows, visible, readable } of [
-        { scope: undefined, rows: connections, visible: connections, readable: lines },
+        {
+          scope: undefined,
+          rows: connections,
+          visible: connections,
+          readable: [...lines, reconnect],
+        },
+        {
+          scope: undefined,
+          rows: [second, { ...second, id: "connection-d" }],
+          visible: [second, { ...second, id: "connection-d" }],
+          readable: [lines[1], "connection-d  project  expired  generation-b", reconnect],
+        },
+        {
+          scope: undefined,
+          rows: [second, { ...first, status: "expired" }],
+          visible: [second, { ...first, status: "expired" }],
+          readable: [
+            lines[1],
+            "connection-a  user  expired  generation-a  Personal GitHub",
+            reconnect,
+            "Run veryfront integration connect github --project explicit to reconnect expired connections.",
+          ],
+        },
         { scope: undefined, rows: [], visible: [], readable: [`${empty} to connect.`] },
         {
           scope: "user",
@@ -643,7 +667,15 @@ describe("integration connection inventory output", () => {
           visible: [first, third],
           readable: [lines[0], lines[2]],
         },
-        { scope: "project", rows: connections, visible: [second], readable: [lines[1]] },
+        {
+          scope: "project",
+          rows: connections,
+          visible: [second],
+          readable: [
+            lines[1],
+            "Run veryfront integration connect github --project explicit --scope project to reconnect expired connections.",
+          ],
+        },
         {
           scope: "project",
           rows: [first],
@@ -817,10 +849,14 @@ describe("integration discovery output", () => {
             ? "slack (communication) - Team chat"
             : "slack - Team chat [unknown]",
           subcommand === "list" ? "another (dev tools)" : "another [unknown]",
-          `github__write - Change data${subcommand === "tools" ? " [write]" : ""}`,
+          subcommand === "tools"
+            ? "github__write - Change data (requires labelId) [write]"
+            : "github__write - Change data",
           `github__write_empty${subcommand === "tools" ? " [write]" : ""}`,
           "github__read - Read data",
-          `multiline - A short description here${subcommand === "tools" ? " [unknown]" : ""}`,
+          subcommand === "tools"
+            ? "multiline - A short description here (requires repo, issue number) [unknown]"
+            : "multiline - A short description here",
           `control [2Jname - A [2J description here${subcommand === "tools" ? " [unknown]" : ""}`,
         ];
         it(`renders ${subcommand} rows (json=${json}, empty=${empty})`, async () => {
@@ -838,6 +874,7 @@ describe("integration discovery output", () => {
             ...first,
             name: "github__write",
             description: "Change data",
+            inputSchema: { properties: { labelId: {}, color: {} }, required: ["labelId"] },
           }, {
             ...first,
             name: "github__write_empty",
@@ -846,10 +883,12 @@ describe("integration discovery output", () => {
             ...first,
             name: "github__read",
             description: "Read data",
+            inputSchema: { required: [] },
           }, {
             ...first,
             name: "multiline",
             description: " A short\n description\t here ",
+            inputSchema: { required: ["repo", "issue\nnumber"] },
             category: " \t\n ",
           }, {
             ...first,
@@ -1419,7 +1458,10 @@ describe("integration connection status filter", () => {
                 2,
               ),
             ]
-            : ["expired-id  user  expired  expired-generation"],
+            : [
+              "expired-id  user  expired  expired-generation",
+              "Run veryfront integration connect github --project explicit to reconnect expired connections.",
+            ],
         );
       } finally {
         console.log = prior;

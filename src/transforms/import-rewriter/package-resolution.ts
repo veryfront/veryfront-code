@@ -68,7 +68,7 @@ export function resolvePackageExportPath(exports: unknown, subpath: string): str
   );
   const template = pickPackageExportEntry(map[bestKey]);
   if (!template) return null;
-  return template.replaceAll("*", captured);
+  return template.replaceAll("*", () => captured);
 }
 
 export function resolveContainedPackagePath(

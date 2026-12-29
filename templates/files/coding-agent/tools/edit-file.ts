@@ -26,7 +26,7 @@ export default tool({
       return { error: "Search string not found in file" };
     }
 
-    await source.write(path, file.content.replace(search, replace));
+    await source.write(path, file.content.replace(search, () => replace));
     return { path, success: true };
   },
 });

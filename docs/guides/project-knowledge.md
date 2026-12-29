@@ -85,6 +85,19 @@ default limit of 8 and a maximum of 12. It does not expose a model-controlled
 project or exact-document target. Use the public lookup helper below for exact document
 reads.
 
+In AG-UI chat, the model receives the search results. The client receives
+tool progress and a result with the number of hits in `count`. Search arguments,
+raw hits and error details stay on the server. When the answer quotes a passage,
+the `DocumentCited` event carries the document title, passage and available page
+number so the reader can check it without opening a project file.
+
+Use `createAgUiHandler` or `createAgUiRuntimeHandler` for app chat. Each
+withholds tool arguments and results when a resumed stream has no tool name.
+The lower-level `createAgUiChunkEncoderBridge` and
+`mapRuntimeStreamEventToAgUiEvents` preserve the full trace. Keep their output
+on the server. A follow-up turn using only client history can refer to the
+cited passage and can search again for other passages.
+
 Hosted search applies the knowledge selection of the running agent. Missing or inaccessible source documents fail the lookup.
 
 The initial prompt does not include document bodies or the full file catalog.

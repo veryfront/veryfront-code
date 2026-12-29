@@ -150,6 +150,7 @@ import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 import { snapshotJsonSchemaObject } from "#veryfront/schemas/schema-input.ts";
 import {
+  clientRunFrame,
   createStreamTransformState,
   finalizeRunEvents,
   formatAgUiEvent,
@@ -2371,7 +2372,7 @@ export async function createRuntimeAgentStreamResponse(
               enqueueIfAttached(mappedEvent.event, mappedEvent.payload);
             };
             const emitMappedEvent = async (
-              mappedEvent: { event: string; payload: Record<string, unknown> },
+              traceEvent: { event: string; payload: Record<string, unknown> },
               occurrenceId?: string,
               observedToolResult = false,
             ) => {
@@ -2379,14 +2380,16 @@ export async function createRuntimeAgentStreamResponse(
               // a prefix skill. Replay completion can itself depend on that skill.
               // Persist while the ordered client presenter waits for replay so
               // reading the remaining admissions cannot form a circular wait.
-              if (mappedEvent.event === "RunError") {
+              if (traceEvent.event === "RunError") {
                 await providerReplayCheckpointRelay.fail();
               }
               await (managedRecovery?.writer ?? projectWriter)?.appendMappedEvent(
-                mappedEvent,
+                traceEvent,
                 occurrenceId,
                 observedToolResult,
               );
+              const mappedEvent = clientRunFrame(state, traceEvent);
+              if (!mappedEvent) return;
               if (!managedRecovery?.writer || !shouldEmitProviderReplayCheckpoints) {
                 await presentMappedEvent(mappedEvent);
                 return;

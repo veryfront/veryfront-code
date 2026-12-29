@@ -317,6 +317,14 @@ describe("templates/coding-agent file tools", () => {
       });
     });
 
+    it("writes dollar sequences literally and replaces only the first match", async () => {
+      const path = "README.md";
+      const project = hostedProject({ [path]: "before old old after" });
+      const replace = "$$ $& $` $'";
+      await editFile.execute({ path, search: "old", replace }, project.context);
+      assertEquals(project.files[path], `before ${replace} old after`);
+    });
+
     it("does not save when the search string is not in the file", async () => {
       const project = hostedProject(sampleProject());
       assertEquals(
