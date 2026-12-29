@@ -6,18 +6,24 @@ import { suggestCommand } from "../../shared/suggest.ts";
 import {
   type EnvironmentListDependencies,
   type EnvironmentTokenDependencies,
+  type EnvironmentWriteDependencies,
   listEnvironments,
   listEnvironmentVariables,
   mintEnvironmentAccessToken,
   parseEnvironmentListArgs,
   parseEnvironmentTokenArgs,
   parseEnvironmentVariablesArgs,
+  parseSetVariableArgs,
+  setEnvironmentVariable,
 } from "./command.ts";
 import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
 export async function handleEnvCommand(
   args: ParsedArgs,
-  dependencies: EnvironmentTokenDependencies & EnvironmentListDependencies = {},
+  dependencies:
+    & EnvironmentTokenDependencies
+    & EnvironmentListDependencies
+    & EnvironmentWriteDependencies = {},
 ): Promise<void> {
   const subcommand = args._[1];
   if (typeof subcommand !== "string" || subcommand.length === 0) {
@@ -68,6 +74,21 @@ export async function handleEnvCommand(
   }
 
   if (subcommand === "vars") {
+    if (args._[2] !== undefined) {
+      if (args._[2] !== "set" || args._.length !== 4) {
+        throw INVALID_ARGUMENT.create({
+          detail: "Usage: veryfront env vars set <KEY> --env <name> [--value <value>]",
+        });
+      }
+      const options = parseArgsOrThrow(parseSetVariableArgs, "env vars set", args);
+      const result = await setEnvironmentVariable(options, dependencies);
+      if (isJsonMode()) {
+        await outputJson(createSuccessEnvelope("env", result));
+        return;
+      }
+      console.log(`Set ${result.key} in ${options.environment}.`);
+      return;
+    }
     const options = parseArgsOrThrow(parseEnvironmentVariablesArgs, "env vars", args);
     const result = await listEnvironmentVariables(options, dependencies);
     const { variables, missing = [] } = result;

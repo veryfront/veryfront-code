@@ -345,6 +345,27 @@ describe("Completions Command", () => {
     });
   });
 
+  it("offers set after env vars and includes --value in each shell", () => {
+    const bash = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+    assertStringIncludes(
+      bash,
+      'if [[ $COMP_CWORD -eq 3 && "${COMP_WORDS[2]}" == vars ]]; then\n        subcommands="set"',
+    );
+    assertStringIncludes(bash, "--value");
+    const zsh = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+    assertStringIncludes(
+      zsh,
+      'if [[ $CURRENT -eq 3 && "${words[2]}" == vars && $PREFIX != -* ]]; then\n            compadd -- set',
+    );
+    assertStringIncludes(zsh, "--value[");
+    const fish = generateFishCompletions();
+    assertStringIncludes(
+      fish,
+      "test (count (commandline -opc)) -eq 3; and test (commandline -opc)[2] = env; and test (commandline -opc)[3] = vars' -f -a 'set'",
+    );
+    assertStringIncludes(fish, "__fish_seen_subcommand_from env' -l 'value'");
+  });
+
   describe("generateBashCompletions", () => {
     it("offers list, token and vars only immediately after env alongside its flags", () => {
       const branch = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";

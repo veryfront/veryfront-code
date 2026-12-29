@@ -8,6 +8,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { parseCliArgs } from "#cli/shared/args";
 import type { ResolvedConfig } from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
@@ -892,5 +893,127 @@ describe("veryfront env vars", () => {
       handleEnvCommand(parseCliArgs(["env", "vars", "--env", "nope"]), deps)
     );
     assertStringIncludes(String(error), '"nope"');
+  });
+});
+
+describe("veryfront env vars set", () => {
+  const args = ["env", "vars", "set", "LOG_LEVEL", "--env", "preview"];
+
+  function fixture(
+    names = ["preview-old", "preview"],
+    problem?: string,
+    stdin?: string,
+  ) {
+    const calls: unknown[] = [];
+    const bytes = new TextEncoder().encode(stdin);
+    const chunks = [bytes.slice(0, 2), bytes.slice(2)];
+    const deps = {
+      resolveConfig: dependencies.resolveConfig,
+      getStdinReader: () => {
+        if (stdin === undefined) throw new Error("Unexpected stdin read");
+        return {
+          read: () => Promise.resolve({ done: chunks.length === 0, value: chunks.shift() }),
+          releaseLock: () => {},
+        };
+      },
+    };
+    const run = (argv: string[]) =>
+      withMockFetch((input, init) => {
+        const { method, body } = observeFetchRequestInit(init);
+        const url = new URL(String(input));
+        calls.push([method, url.pathname + url.search, body]);
+        if (method === "GET") {
+          return Promise.resolve(Response.json({
+            data: names.map((name, i) => ({ id: `env-${i}`, name })),
+          }));
+        }
+        return Promise.resolve(
+          problem
+            ? Response.json({ detail: problem }, { status: 503 })
+            : Response.json({ key: "LOG_LEVEL", value: "debug" }),
+        );
+      }, () => handleEnvCommand(parseCliArgs(argv), deps));
+    return { calls, run };
+  }
+
+  for (const pipe of [false, true]) {
+    it(`writes once from ${pipe ? "stdin" : "--value"} without printing the value`, async () => {
+      const { calls, run } = fixture(undefined, undefined, pipe ? "debug\r\n" : undefined);
+      const output = await captureConsole(() =>
+        run([...args, "--project", "app", ...(pipe ? [] : ["--value", "debug"])])
+      );
+      assertEquals(calls, [
+        ["GET", "/api/projects/app/environments?limit=100&name=preview", undefined],
+        ["PUT", "/api/projects/app/environments/env-1/variables/LOG_LEVEL", '{"value":"debug"}'],
+      ]);
+      assertEquals(output, { stdout: ["Set LOG_LEVEL in preview."], stderr: [] });
+    });
+  }
+
+  it("preserves multiline input and returns only the key and environment id in JSON", async () => {
+    const { calls, run } = fixture(undefined, undefined, " α\nsecond line \n");
+    setJsonMode(true);
+    try {
+      const output = await captureConsole(() => run([...args, "--json"]));
+      assertEquals(calls[1], [
+        "PUT",
+        "/api/projects/my-project/environments/env-1/variables/LOG_LEVEL",
+        JSON.stringify({ value: " α\nsecond line " }),
+      ]);
+      assertEquals(output.stderr, []);
+      assertEquals(JSON.parse(output.stdout.join("")), {
+        success: true,
+        command: "env",
+        data: { key: "LOG_LEVEL", environment_id: "env-1" },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  for (
+    const [names, message] of [
+      [["preview-old"], 'Environment "preview" not found in project my-project.'],
+      [
+        ["preview", "preview"],
+        'Found 2 environments named "preview". Choose a unique environment name.',
+      ],
+    ] as const
+  ) {
+    it(message, async () => {
+      const { calls, run } = fixture([...names]);
+      await assertRejects(() => run([...args, "--value", "debug"]), Error, message);
+      assertEquals(calls.length, 1);
+    });
+  }
+
+  it("shows problem detail without echoing the value or retrying the write", async () => {
+    const { calls, run } = fixture(undefined, "Cannot store debug right now.");
+    const error = await assertRejects(() => run([...args, "--value", "debug"]));
+    assertInstanceOf(error, Error);
+    assertEquals(error.message, "Cannot store [REDACTED] right now.");
+    assertEquals(calls.length, 2);
+  });
+
+  it("refuses empty stdin without a write", async () => {
+    const { calls, run } = fixture(undefined, undefined, "");
+    await assertRejects(() => run(args), VeryfrontError, "Provide a value");
+    assertEquals(calls.length, 1);
+  });
+
+  it("rejects malformed writes before making any request", async () => {
+    const { calls, run } = fixture();
+    for (
+      const argv of [
+        ["env", "vars", "set", "--env", "preview"],
+        [...args, "extra"],
+        [...args, "--keys", "OTHER"],
+        [...args, "--value"],
+        ["env", "vars", "set", "..", "--env", "preview", "--value", "debug"],
+      ]
+    ) {
+      await assertRejects(() => run(argv), VeryfrontError);
+    }
+    assertEquals(calls, []);
   });
 });

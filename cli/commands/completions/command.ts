@@ -111,6 +111,13 @@ export function generateBashCompletions(): string {
       script += `        subcommands="${cmd.subcommands.join(" ")}"\n`;
       script += `      fi\n`;
       for (const subcommand of cmd.subcommands) {
+        const actions = cmd.nestedSubcommands?.[subcommand];
+        if (actions?.length) {
+          script +=
+            `      if [[ $COMP_CWORD -eq 3 && "\${COMP_WORDS[2]}" == ${subcommand} ]]; then\n`;
+          script += `        subcommands="${actions.join(" ")}"\n`;
+          script += `      fi\n`;
+        }
         const scopedOptions = (cmd.options ?? []).filter((o) =>
           o.subcommands?.includes(subcommand)
         );
@@ -203,6 +210,13 @@ export function generateZshCompletions(): string {
         script += `          if (( CURRENT == 2 )); then\n`;
         script += `            subcommands="${cmd.subcommands.join(" ")}"\n`;
         script += `          fi\n`;
+        for (const [subcommand, actions] of Object.entries(cmd.nestedSubcommands ?? {})) {
+          script +=
+            `          if [[ $CURRENT -eq 3 && "\${words[2]}" == ${subcommand} && $PREFIX != -* ]]; then\n`;
+          script += `            compadd -- ${actions.join(" ")}\n`;
+          script += `            return\n`;
+          script += `          fi\n`;
+        }
         for (const flag of scopedFlags) {
           const name = flag.slice(2);
           script += `          local scoped_${name}=""\n`;
@@ -246,6 +260,11 @@ export function generateFishCompletions(): string {
       const condition =
         `__fish_seen_subcommand_from ${cmd.name}; and test (count (commandline -opc)) -eq 2`;
       script += `complete -c veryfront -n '${condition}' -f -a '${cmd.subcommands.join(" ")}'\n`;
+    }
+    for (const [subcommand, actions] of Object.entries(cmd.nestedSubcommands ?? {})) {
+      const condition =
+        `test (count (commandline -opc)) -eq 3; and test (commandline -opc)[2] = ${cmd.name}; and test (commandline -opc)[3] = ${subcommand}`;
+      script += `complete -c veryfront -n '${condition}' -f -a '${actions.join(" ")}'\n`;
     }
     const flags = extractFishFlags(cmd.options ?? []);
     const flagValues = declaredFlagValues(cmd);
