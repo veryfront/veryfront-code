@@ -2771,6 +2771,33 @@ describe("release asset build executor", () => {
     assertEquals(manifest.modules["pages/index.tsx"], undefined);
   });
 
+  for (const rsc of [false, true]) {
+    it(`reports the client importing a marked module with RSC ${rsc}`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const client = makeClient([
+        {
+          path: "app/page.tsx",
+          content:
+            '"use client"; import { text } from "../lib/info.ts"; export default () => text;',
+        },
+        {
+          path: "lib/info.ts",
+          content: 'import "npm:server-only@0.0.1"; export const text = "fixture-value";',
+        },
+      ], rec);
+
+      const result = await runReleaseAssetBuild({
+        ...baseInput(client, (source) => Promise.resolve(source)),
+        loadConfig: releaseConfigLoader({ experimental: { rsc } }),
+      }, await tmp());
+
+      assertEquals(result.success, false);
+      assertStringIncludes(result.error ?? "", "app/page.tsx");
+      assertStringIncludes(result.error ?? "", "server-only");
+      assert(rec.uploads.every((upload) => !upload.text.includes("fixture-value")));
+    });
+  }
+
   it("never grants client trust to a use server module imported by a client boundary", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [

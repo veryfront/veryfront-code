@@ -1,3 +1,4 @@
+import { SERVER_MARKER } from "#veryfront/transforms/shared/package-specifier.ts";
 import { tryResolve } from "#veryfront/extensions/contracts.ts";
 import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
 import {
@@ -47,8 +48,6 @@ export async function inspectBrowserModuleBoundary(
     return { kind: "parse-error" };
   }
 }
-
-const SERVER_MARKER = /^(?:npm:)?server-only(?:@[^/]*)?$/;
 
 /** True when the source imports or re-exports the `server-only` marker package. */
 export async function hasServerOnlyMarker(source: string, path: string): Promise<boolean> {

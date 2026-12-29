@@ -21,7 +21,11 @@ successful task or workflow response omits or changes its pinned output schema
 identity. Such runs fail with no stored output. Deploy the corresponding API
 enforcement change with this runtime contract.
 
-### Breaking: Task and direct tool schemas fail invalid runs
+## 0.1.1297 - 2026-12-29
+
+### Breaking
+
+#### Task and direct tool schemas fail invalid runs
 
 A task with invalid legacy config input now fails before `run()` with
 `INPUT_VALIDATION_FAILED`. Invalid task and direct tool output fails with
@@ -37,10 +41,6 @@ before upgrading.
 Affected exports
 
 - `./task#TaskRunResult changed`
-
-## 0.1.1296 - 2026-12-29
-
-### Breaking
 
 #### Include the total in environment list fixtures
 
@@ -619,6 +619,12 @@ Affected exports
 - `./workflow no-longer-stable`
 
 ### Fixed
+
+#### Use 0.1.1297 instead of 0.1.1296
+
+Version 0.1.1296 is incomplete: its `@veryfront/ext-*` packages are on npm, but
+the matching `veryfront` package is not. If you installed an extension package
+at 0.1.1296, install `veryfront` and the extension at 0.1.1297.
 
 #### Integration flag guidance
 

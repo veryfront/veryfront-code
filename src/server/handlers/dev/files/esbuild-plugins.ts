@@ -41,7 +41,10 @@ import {
   assertNoConfiguredCommonJsBrowserImports,
   findStaticCommonJsBrowserImports,
 } from "#veryfront/transforms/import-rewriter/commonjs-policy.ts";
-import { parseBarePackageSpecifier } from "#veryfront/transforms/shared/package-specifier.ts";
+import {
+  parseBarePackageSpecifier,
+  SERVER_MARKER,
+} from "#veryfront/transforms/shared/package-specifier.ts";
 import {
   describeServerExternalBrowserViolation,
   getConfiguredServerExternalPackage,
@@ -69,6 +72,8 @@ const SCRIPT_EXTENSIONS = [
 const LOADABLE_PATH_PATTERN = /\.(?:[jt]sx?|[cm][jt]s|json)$/i;
 const JSON_PATH_PATTERN = /\.json$/i;
 const PROJECT_FS_NAMESPACE = "veryfront-project-fs";
+const COMPUTED_PROJECT_FS_NAMESPACE = "veryfront-computed-project-fs";
+export const BROWSER_COMPUTED_IMPORT_PREFIX = "veryfront-computed:";
 
 interface ProjectFsPluginData {
   absolutePath: string;
@@ -82,10 +87,16 @@ export interface RelativeFsPluginOptions {
    * supplied, the read itself replaces mutable directory-walk admission.
    */
   readBrowserModule?: (path: string) => Promise<string>;
+  /** Inspect candidates without admitting them as release dependencies. */
+  readBrowserMetadata?: (path: string) => Promise<string>;
+  /** Notify the bundle cache when a computed target becomes a throwing stub. */
+  onDeferredBrowserModule?: () => void;
   /** Transform admitted browser source before bundling. */
   transformBrowserModule?: (source: string, path: string) => Promise<string>;
   /** The same authority for files that needn't be text. */
   readBrowserFile?: (path: string) => Promise<Uint8Array>;
+  /** Resolve synthetic addresses emitted by the computed-import transformer. */
+  resolveComputedImport?: (specifier: string) => string | undefined;
 }
 
 function getLoaderForPath(path: string): EsbuildLoader {
@@ -172,7 +183,6 @@ function getProjectFsPluginPath(args: OnLoadArgs): string | null {
 async function hasServerOnlyMarker(source: string, filePath: string): Promise<boolean> {
   const parser = tryResolve<CodeParser>("CodeParser");
   if (!parser) throw new Error("Browser dependency could not be safely analyzed");
-  const marker = /^(?:npm:)?server-only(?:@[^/]*)?$/;
   let found = false;
   const ast = await parser.parse({ code: source, filePath });
   const templateString = (node: ASTNode, depth: number): string | undefined => {
@@ -215,7 +225,7 @@ async function hasServerOnlyMarker(source: string, filePath: string): Promise<bo
   };
   const inspectSpecifier = (source: unknown) => {
     const value = staticString(source);
-    if (value !== undefined && marker.test(value)) found = true;
+    if (value !== undefined && SERVER_MARKER.test(value)) found = true;
   };
   const inspect = ({ node }: NodePath) => {
     // A type-only declaration is erased from the bundle and never loads the module.
@@ -241,7 +251,7 @@ async function hasServerOnlyMarker(source: string, filePath: string): Promise<bo
     },
   });
   const required = await findStaticCommonJsBrowserImports(source, filePath);
-  return found || required.some((name) => marker.test(name));
+  return found || required.some((name) => SERVER_MARKER.test(name));
 }
 
 /** Create relative file system plugin for resolving imports via adapter's fs */
@@ -258,8 +268,14 @@ export function createRelativeFsPlugin(
       // the request context captured at plugin setup so context-scoped
       // adapters (MultiProjectFSAdapter) can resolve the project.
       build.onResolve(
-        { filter: /^(\.?\.?\/|\/)\/*/ },
+        { filter: /^(?:\.?\.?\/|\/|veryfront-computed:)/ },
         wrapWithCurrentContext(async (args: OnResolveArgs) => {
+          const computedPath = args.path.startsWith(BROWSER_COMPUTED_IMPORT_PREFIX)
+            ? options.resolveComputedImport?.(args.path)
+            : undefined;
+          if (args.path.startsWith(BROWSER_COMPUTED_IMPORT_PREFIX) && !computedPath) {
+            return { errors: [{ text: "Unknown computed browser import", location: null }] };
+          }
           // VULN-FS-6: NUL bytes are never legitimate in module paths.
           if (args.path.includes("\0")) {
             return {
@@ -267,15 +283,20 @@ export function createRelativeFsPlugin(
             };
           }
 
-          const basedir = args.resolveDir ||
-            (args.importer ? getDirectory(args.importer) : projectDir);
+          // Browser importers have project-relative identities. Keep the disk
+          // directory out of esbuild, including on transitive project loads.
+          const importer = options.enforceBrowserBoundaries
+            ? joinPath(projectDir, args.importer)
+            : args.importer;
+          const basedir = args.resolveDir || (args.importer ? getDirectory(importer) : projectDir);
           // normalizePath collapses `./` and `foo/../` segments produced by
           // `joinPath` so downstream `adapter.fs.stat` lookups match the file
           // system's canonical key. Still inside the containment check below.
           const candidate = normalizePath(
-            args.path.startsWith("/")
-              ? joinPath(projectDir, args.path)
-              : joinPath(basedir, args.path),
+            computedPath ??
+              (args.path.startsWith("/")
+                ? joinPath(projectDir, args.path)
+                : joinPath(basedir, args.path)),
           );
 
           // VULN-FS-6: refuse anything that, after joining, escapes the project
@@ -311,9 +332,11 @@ export function createRelativeFsPlugin(
                       };
                     }
                   }
+                  const deferred = Boolean(computedPath && await needsDeferredBoundary(f));
+                  if (deferred) options.onDeferredBrowserModule?.();
                   return {
                     path: getProjectModuleIdentity(projectDir, f),
-                    namespace: PROJECT_FS_NAMESPACE,
+                    namespace: deferred ? COMPUTED_PROJECT_FS_NAMESPACE : PROJECT_FS_NAMESPACE,
                     pluginData: { absolutePath: f } satisfies ProjectFsPluginData,
                   };
                 }
@@ -328,6 +351,21 @@ export function createRelativeFsPlugin(
           return undefined;
         }),
       );
+
+      // Only rejected computed targets need a separate throwing module. Browser-safe
+      // targets keep one identity, including when a static import also reaches them.
+      async function needsDeferredBoundary(filePath: string): Promise<boolean> {
+        if (JSON_PATH_PATTERN.test(filePath)) return false;
+        if (
+          !LOADABLE_PATH_PATTERN.test(filePath) &&
+          getLoaderForOtherFile({ path: filePath } as OnLoadArgs) !== "js"
+        ) return false;
+        const reader = options.readBrowserMetadata ?? options.readBrowserModule;
+        const contents = reader ? await reader(filePath) : await adapter.fs.readFile(filePath);
+        const violation = await inspectBrowserModuleBoundary(contents, filePath);
+        return violation?.kind !== "parse-error" &&
+          Boolean(violation || await hasServerOnlyMarker(contents, filePath));
+      }
 
       async function loadModule(
         filePath: string,
@@ -369,8 +407,11 @@ export function createRelativeFsPlugin(
         }
         try {
           if (readFile) return { contents: await readFile(filePath) };
-          const contents = enforceBrowserBoundaries && options.readBrowserModule
-            ? await options.readBrowserModule(filePath)
+          const reader = deferServerOnly
+            ? options.readBrowserMetadata ?? options.readBrowserModule
+            : options.readBrowserModule;
+          const contents = enforceBrowserBoundaries && reader
+            ? await reader(filePath)
             : await adapter.fs.readFile(filePath);
           if (enforceBrowserBoundaries && !JSON_PATH_PATTERN.test(filePath)) {
             try {
@@ -424,9 +465,7 @@ export function createRelativeFsPlugin(
           return {
             contents: browserSource,
             loader: getLoaderForPath(filePath),
-            ...(enforceBrowserBoundaries
-              ? { resolveDir: getDirectory(filePath), watchFiles: [filePath] }
-              : {}),
+            ...(enforceBrowserBoundaries ? { watchFiles: [filePath] } : {}),
           };
         } catch (error) {
           return {
@@ -442,48 +481,57 @@ export function createRelativeFsPlugin(
         }
       }
 
+      // Native matches and project-reader matches share loader selection.
+      // Only scripts go through the client source transforms.
+      async function loadPattern(args: OnLoadArgs, deferServerOnly = true) {
+        if (LOADABLE_PATH_PATTERN.test(args.path)) {
+          return loadModule(
+            args.path,
+            Boolean(options.enforceBrowserBoundaries),
+            undefined,
+            deferServerOnly,
+          );
+        }
+        const loader = getLoaderForOtherFile(args);
+        if (!loader) {
+          return {
+            errors: [{ text: "Browser dependency has an unsupported file type", location: null }],
+          };
+        }
+        const loaded = loader === "js"
+          ? await loadModule(args.path, true, undefined, deferServerOnly)
+          : await loadModule(args.path, false, options.readBrowserFile);
+        return "contents" in loaded ? { ...loaded, loader } : loaded;
+      }
+
       build.onLoad(
-        { filter: LOADABLE_PATH_PATTERN, namespace: "file" },
-        wrapWithCurrentContext((args: OnLoadArgs) => {
-          return loadModule(args.path, Boolean(options.enforceBrowserBoundaries), undefined, true);
-        }),
+        {
+          filter: options.enforceBrowserBoundaries ? /.*/ : LOADABLE_PATH_PATTERN,
+          namespace: "file",
+        },
+        wrapWithCurrentContext((args: OnLoadArgs) => loadPattern(args)),
       );
 
-      if (options.enforceBrowserBoundaries) {
-        // The bundler finds the files of a computed import itself. Without this loader it
-        // would also read the ones of other types itself.
+      for (const namespace of [PROJECT_FS_NAMESPACE, COMPUTED_PROJECT_FS_NAMESPACE]) {
         build.onLoad(
-          { filter: /.*/, namespace: "file" },
-          wrapWithCurrentContext(async (args: OnLoadArgs) => {
-            const loader = getLoaderForOtherFile(args);
-            if (!loader) {
+          { filter: /.*/, namespace },
+          wrapWithCurrentContext((args: OnLoadArgs) => {
+            const absolutePath = getProjectFsPluginPath(args);
+            if (!absolutePath) {
               return {
                 errors: [{
-                  text: "Browser dependency has an unsupported file type",
+                  text: "Browser dependency path metadata is unavailable",
                   location: null,
                 }],
               };
             }
-            const loaded = loader === "js"
-              ? await loadModule(args.path, true, undefined, true)
-              : await loadModule(args.path, false, options.readBrowserFile);
-            return "contents" in loaded ? { ...loaded, loader } : loaded;
+            return loadPattern(
+              { ...args, path: absolutePath },
+              namespace === COMPUTED_PROJECT_FS_NAMESPACE,
+            );
           }),
         );
       }
-
-      build.onLoad(
-        { filter: LOADABLE_PATH_PATTERN, namespace: PROJECT_FS_NAMESPACE },
-        wrapWithCurrentContext((args: OnLoadArgs) => {
-          const absolutePath = getProjectFsPluginPath(args);
-          if (!absolutePath) {
-            return {
-              errors: [{ text: "Browser dependency path metadata is unavailable", location: null }],
-            };
-          }
-          return loadModule(absolutePath, true);
-        }),
-      );
     },
   };
 }
