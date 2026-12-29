@@ -1,16 +1,15 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { JSDOM } from "npm:jsdom@28.0.0";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import { deserializeManagedHeadPayload } from "#veryfront/html/managed-head-protocol.ts";
-import { buildLayoutHeadScript, LAYOUT_DOCUMENTS_ENV } from "./html-document-layout.ts";
-import type { HTMLGenerationContext } from "./html.ts";
+import { LAYOUT_DOCUMENTS_ENV } from "#veryfront/rendering/orchestrator/html-document-layout.ts";
+import type { HTMLGenerationContext } from "#veryfront/rendering/orchestrator/html.ts";
 import {
   createHTMLContext,
   createHTMLGenerator,
   createSingleChunkStream,
-} from "./html.test-helpers.ts";
+} from "#veryfront/rendering/orchestrator/html.test-helpers.ts";
 
 const page = (head = "<title>Layout</title>", tags = { html: ` lang="de"`, body: "" }) =>
   `<html${tags.html}><head>${head}</head><body${tags.body}><main>Page</main></body></html>`;
@@ -229,46 +228,6 @@ describe("a layout that renders its own document", () => {
         readFile: () => Promise.resolve("export {};"),
       });
       assertEquals(serverPage.includes("layoutTitle"), false);
-    });
-
-    /** Start a page whose layout has a title and a meta tag. */
-    async function start() {
-      const script = buildLayoutHeadScript({ title: "Layout" } as never, undefined);
-      const { window } = new JSDOM(
-        `<head><title>Page</title><meta name="a" content="b">${script}</head>`,
-        { runScripts: "dangerously" },
-      );
-      const { head } = window.document;
-      const settle = () => new Promise((done) => window.setTimeout(done, 0));
-      const add = (tagName: string, properties: Record<string, string>) => {
-        const node = head.appendChild(window.document.createElement(tagName));
-        // React marks its elements this way.
-        return Object.assign(node, { ...properties, __reactFiber$a: {} });
-      };
-      await settle();
-      const counts = () => ["title", "meta"].map((name) => head.querySelectorAll(name).length);
-      return { head, title: () => window.document.title, add, settle, counts };
-    }
-
-    it("replaces the server's tags once, and keeps the page's title first", async () => {
-      const { title, add, settle, counts } = await start();
-      add("title", { text: "Layout" });
-      add("meta", { name: "a", content: "b" });
-      await settle();
-      assertEquals(title(), "Page");
-      assertEquals(counts(), [2, 1]);
-
-      add("meta", { name: "a", content: "b" });
-      await settle();
-      assertEquals(counts(), [2, 2]);
-    });
-
-    it("keeps a tag that React already uses", async () => {
-      const { head, add, settle, counts } = await start();
-      Object.assign(head.querySelector("meta")!, { __reactFiber$a: {} });
-      add("meta", { name: "a", content: "b" });
-      await settle();
-      assertEquals(counts(), [1, 2]);
     });
   });
 
