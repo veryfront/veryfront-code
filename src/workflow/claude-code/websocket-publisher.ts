@@ -1,10 +1,10 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 /**
  * WebSocket Event Publisher
  *
  * Provides bidirectional communication between client and agent.
  */
 
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import type {
   ApprovalRequestEvent,

@@ -1,4 +1,3 @@
-import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**
  * Cached JSX artifact lifecycle.
  *
@@ -11,6 +10,7 @@ import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
  * @module transforms/mdx/esm-module-loader/jsx-cache
  */
 
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import {
   primordialArrayFilter,
   primordialArrayMap,

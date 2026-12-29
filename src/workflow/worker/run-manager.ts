@@ -1,4 +1,3 @@
-import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**
  * Workflow run manager
  *
@@ -14,6 +13,7 @@ import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
  * - Runtime-agnostic through RunExecutor abstraction
  */
 
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import { hasWorkerSupport, type WorkflowBackend } from "../backends/types.ts";
 import type { WorkflowRun } from "../types.ts";

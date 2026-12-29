@@ -1,4 +1,3 @@
-import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**
  * Runtime/application metric hooks for project code.
  *
@@ -14,6 +13,7 @@ import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
  * ```
  */
 
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import {
   type AttributeValue,
   type Counter,

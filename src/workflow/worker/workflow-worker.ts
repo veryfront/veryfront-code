@@ -1,4 +1,3 @@
-import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**
  * Workflow Worker
  *
@@ -6,6 +5,7 @@ import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
  * Enables distributed workflow execution across multiple pods.
  */
 
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { logger as baseLogger, sleep } from "#veryfront/utils";
 import type { WorkflowBackend } from "../backends/types.ts";
 import { hasWorkerSupport } from "../backends/types.ts";

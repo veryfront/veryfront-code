@@ -1,8 +1,8 @@
-import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**
  * In-Memory Token Cache - single-instance deployments.
  */
 
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import type { CacheStats, MemoryCacheOptions, TokenCache, TokenCacheEntry } from "./types.ts";
 import { proxyLogger } from "../logger.ts";
 import { withSpan } from "../tracing.ts";

@@ -1,5 +1,6 @@
-import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /** Single-owner Redis transport for routing invalidation, with bounded startup and offline refusal. */
+
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 export interface RoutingRedisClient {
   readonly isReady?: boolean;
   connect(): Promise<unknown>;

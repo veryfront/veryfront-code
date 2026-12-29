@@ -1,4 +1,3 @@
-import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**************************
  * Memory Profiler
  *
@@ -6,6 +5,7 @@ import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
  * tracking cache sizes, and detecting memory leaks.
  **************************/
 
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { rendererLogger } from "#veryfront/utils";
 import { INVALID_ARGUMENT } from "#veryfront/errors/error-registry/general.ts";
 import {

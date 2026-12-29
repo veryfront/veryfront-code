@@ -1,10 +1,10 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 /**************************
  * Workflow Executor
  *
  * Main orchestrator for executing durable workflows
  **************************/
 
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { logger as baseLogger, sleep } from "#veryfront/utils";
 import {
   ensureError,

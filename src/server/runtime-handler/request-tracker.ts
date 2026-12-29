@@ -1,7 +1,3 @@
-import {
-  captureRequestContext,
-  runOutsideRequests,
-} from "#veryfront/utils/logger/request-context.ts";
 /**
  * In-flight request tracker for debugging stuck requests.
  *
@@ -9,6 +5,10 @@ import {
  * Helps identify when the event loop is blocked or requests are hanging.
  */
 
+import {
+  captureRequestContext,
+  runOutsideRequests,
+} from "#veryfront/utils/logger/request-context.ts";
 import { serverLogger } from "#veryfront/utils";
 import { unrefTimer } from "#veryfront/compat/process.ts";
 import { isLightweightPath, isWebSocketPath } from "./request-utils.ts";

@@ -1,4 +1,3 @@
-import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**
  * Dedicated Server Resolver
  *
@@ -9,6 +8,7 @@ import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
  * confirmed one for use while lookups fail.
  */
 
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { getErrorMessage } from "#veryfront/errors";
 import { unrefTimer } from "#veryfront/platform/compat/process.ts";
 import { isErrorAcrossRealms } from "#veryfront/platform/compat/error-introspection.ts";
