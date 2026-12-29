@@ -63,6 +63,7 @@ const SCRIPT_EXTENSIONS = [
 // esbuild loads them as empty files and the build fails.
 const LOADABLE_PATH_PATTERN = /\.(?:[jt]sx?|[cm][jt]s|json)$/i;
 const JSON_PATH_PATTERN = /\.json$/i;
+const TEXT_PATH_PATTERN = /\.txt$/i;
 const PROJECT_FS_NAMESPACE = "veryfront-project-fs";
 
 interface ProjectFsPluginData {
@@ -332,6 +333,26 @@ export function createRelativeFsPlugin(
           return loadModule(args.path, false);
         }),
       );
+
+      if (options.enforceBrowserBoundaries) {
+        // The bundler finds the files of a computed import itself, and would read the
+        // ones that no other loader takes without a check.
+        build.onLoad(
+          { filter: /.*/, namespace: "file" },
+          wrapWithCurrentContext(async (args: OnLoadArgs) => {
+            if (!TEXT_PATH_PATTERN.test(args.path)) {
+              return {
+                errors: [{
+                  text: "Browser dependency has an unsupported file type",
+                  location: null,
+                }],
+              };
+            }
+            const loaded = await loadModule(args.path, false);
+            return "contents" in loaded ? { ...loaded, loader: "text" as const } : loaded;
+          }),
+        );
+      }
 
       build.onLoad(
         { filter: LOADABLE_PATH_PATTERN, namespace: PROJECT_FS_NAMESPACE },

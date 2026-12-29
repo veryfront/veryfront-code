@@ -1,6 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { createDependencySnapshotStoreHandle } from "#veryfront/platform/adapters/dependency-snapshot-store.ts";
 import "#veryfront/transforms/plugins/__tests__/code-parser-setup.ts";
+import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import type { FSAdapter } from "#veryfront/platform/adapters/fs/veryfront/types.ts";
@@ -180,6 +182,47 @@ describe(
         () => bundleBrowserModule(entryPath, { adapter, projectDir }),
         Error,
       );
+    });
+
+    it("loads the files of a computed import through the project reader", async () => {
+      const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-browser-bundle-" }));
+      const write = async (path: string, content: string) => {
+        await Deno.mkdir(`${projectDir}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
+        await Deno.writeTextFile(`${projectDir}/${path}`, content);
+      };
+      const bundle = async (code: string) => {
+        await write("app/Entry.tsx", `"use client"; export const load = (name) => ${code};`);
+        return await bundleBrowserModuleWithMetadata(`${projectDir}/app/Entry.tsx`, {
+          adapter: denoAdapter,
+          projectDir,
+          requireClientBoundary: true,
+        });
+      };
+      try {
+        await write("texts/intro.txt", "PROJECT_TEXT");
+        await write("data/intro.json", `{"a":"PROJECT_TEXT"}`);
+        await write("images/logo.svg", "<svg />");
+        for (
+          const [code, path] of [
+            ["import(`../texts/${name}.txt`)", "/texts/intro.txt"],
+            ["require(`../texts/${name}.txt`)", "/texts/intro.txt"],
+            ["import(`../data/${name}.json`)", "/data/intro.json"],
+          ] as const
+        ) {
+          const { source, dependencies } = await bundle(code);
+          assertStringIncludes(source, "PROJECT_TEXT");
+          assertEquals(dependencies.some((file) => file.path.endsWith(path)), true);
+        }
+        for (const options of ["", ", { with: { type: 'text' } }"]) {
+          await assertRejects(
+            () => bundle("import(`../images/${name}.svg`" + options + ")"),
+            Error,
+            "unsupported file type",
+          );
+        }
+      } finally {
+        await Deno.remove(projectDir, { recursive: true });
+      }
     });
 
     it("rejects entries outside the project before reading them", async () => {
