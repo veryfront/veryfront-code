@@ -353,6 +353,15 @@ describe("server/build-routes", () => {
   });
 
   describe("collectAppRoutes", () => {
+    it("keeps server pages and leaves private subtrees out of static routes", async () => {
+      const adapter = createMockAdapter({
+        "/project/app/docs/page.tsx": "export default function Docs() {}",
+        "/project/app/docs/_parts/page.tsx": "export default function Note() {}",
+      });
+      const routes = await collectAppRoutes(adapter, "/project");
+      assertEquals(routes.map((route) => route.path), ["/docs"]);
+    });
+
     it("returns empty when no app directory", async () => {
       const adapter = createMockAdapter({});
       const routes = await collectAppRoutes(adapter, "/project");

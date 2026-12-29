@@ -25,8 +25,8 @@ import {
   joinPath,
   normalizePath,
 } from "#veryfront/utils/path-utils.ts";
+import { normalizeChunkPath } from "#veryfront/utils/constants/server.ts";
 import { isHiddenPath } from "../../handlers/request/route-visibility-policy.ts";
-import { normalizeChunkPath } from "../../utils/chunk-utils.ts";
 import { computeEtag } from "../../handlers/utils/etag.ts";
 import {
   CONTENT_TYPES,
@@ -406,11 +406,10 @@ export class StaticFileService {
   private extractManifestAssets(manifest: BuildManifest, distRoot: string): Map<string, string> {
     const assets = new Map<string, string>();
 
-    const addAsset = (requestPath: string | null | undefined): void => {
-      if (!requestPath) return;
-      const normalized = normalizePath(
-        requestPath.startsWith("/") ? requestPath : `/${requestPath}`,
-      );
+    const addAsset = (path: string | null | undefined): void => {
+      if (!path || /^https?:\/\//.test(path)) return;
+      // The splitter records every path relative to _veryfront/chunks, including chunks/*.js.
+      const normalized = normalizePath(normalizeChunkPath(path.replace(/^\.\//, "")));
       assets.set(normalized, normalizePath(joinPath(distRoot, normalized)));
     };
 
@@ -419,25 +418,25 @@ export class StaticFileService {
         if (!chunkInfo || typeof chunkInfo !== "object") continue;
 
         const chunk = chunkInfo as { file?: string; css?: string; imports?: string[] };
-        if (chunk.file) addAsset(normalizeChunkPath(chunk.file, "/_veryfront"));
-        if (chunk.css) addAsset(normalizeChunkPath(chunk.css, "/_veryfront"));
+        addAsset(chunk.file);
+        addAsset(chunk.css);
 
         if (Array.isArray(chunk.imports)) {
           for (const dependency of chunk.imports) {
-            addAsset(normalizeChunkPath(dependency, "/_veryfront/chunks"));
+            addAsset(dependency);
           }
         }
       }
 
       for (const shared of manifest.chunks.shared || []) {
-        addAsset(normalizeChunkPath(shared, "/_veryfront/chunks"));
+        addAsset(shared);
       }
     }
 
     for (const route of manifest.routes || []) {
       if (!Array.isArray(route.chunks)) continue;
       for (const chunk of route.chunks) {
-        addAsset(normalizeChunkPath(chunk, "/_veryfront/chunks"));
+        addAsset(chunk);
       }
     }
 

@@ -276,6 +276,18 @@ describe("cli/shared/args", () => {
   });
 
   describe("parseCliArgs", () => {
+    it("collects repeated status flags only for schedules, even before the command", () => {
+      const flags = ["--status", "failed", "--status=cancelled"];
+      const args = parseCliArgs([...flags, "schedule", "runs", "weekday-digest"]);
+      assertEquals(args.status, ["failed", "cancelled"]);
+      assertEquals(args._, ["schedule", "runs", "weekday-digest"]);
+      assertEquals(
+        parseCliArgs(["integration", "connections", "--status", "expired", "--status", "connected"])
+          .status,
+        "connected",
+      );
+    });
+
     it("keeps schedule run cursors as string values before or after the schedule id", () => {
       for (
         const argv of [

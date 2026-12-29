@@ -3743,6 +3743,48 @@ describe("WorkerPool runner selection", () => {
     await ownProcess.pool.shutdown();
   });
 
+  it("runs a marked page or layout only in a worker with a process of its own", async () => {
+    const marked = { ...TEST_PREPARED_MODULE, runsIn: "project-process" } as const;
+    const renders = {
+      page: { pageModule: marked, layoutModules: [TEST_PREPARED_MODULE] },
+      layout: { pageModule: TEST_PREPARED_MODULE, layoutModules: [TEST_PREPARED_MODULE, marked] },
+    };
+    const refused = "runs only in a process of its project";
+    for (const [name, modules] of Object.entries(renders)) {
+      Deno.env.delete("WORKER_ISOLATION_PROCESS");
+      const inProcess = createControlledPool();
+      await assertRejects(
+        () => inProcess.pool.execute("project-a", ["/tmp"], makeSSRRequest(name, modules)),
+        Error,
+        refused,
+      );
+      assertThrows(
+        () => inProcess.pool.executeStream("project-a", ["/tmp"], makeSSRRequest(name, modules)),
+        Error,
+        refused,
+      );
+      assertEquals(latestWorker(inProcess.workers, "project-a").requests, []);
+      assertEquals(inProcess.pool.getStats().workers["project-a"]?.activeRequests, 0);
+      await inProcess.pool.shutdown();
+
+      Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+      const ownProcess = createControlledPool();
+      const stream = ownProcess.pool.executeStream(
+        "project-a",
+        ["/tmp"],
+        makeSSRRequest(name, modules),
+      );
+      const worker = latestWorker(ownProcess.workers, "project-a");
+      const [sent] = worker.requests as RenderSSRRequest[];
+      // The worker gets the modules without the mark.
+      assertEquals(sent?.pageModule, TEST_PREPARED_MODULE);
+      assertEquals(sent?.layoutModules?.at(-1), TEST_PREPARED_MODULE);
+      worker.completeStream(name);
+      await stream.cancel();
+      await ownProcess.pool.shutdown();
+    }
+  });
+
   function recordingSpares(): {
     started: number[];
     disposed: number;

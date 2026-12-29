@@ -105,6 +105,14 @@ const CHANGING_METHODS = new Set([
   "splice",
   "unshift",
 ]);
+/** Methods of `Object` and `Reflect` that change the object they are given. */
+const PATCHING_METHODS = new Set([
+  "assign",
+  "defineProperties",
+  "defineProperty",
+  "set",
+  "setPrototypeOf",
+]);
 /** Methods that return the object they are given. */
 const SAME_OBJECT_METHODS = new Set(["assign", "freeze", "preventExtensions", "seal"]);
 /** The parts of an expression that it can stand for. */
@@ -264,6 +272,10 @@ interface Binding {
   hasChangedItems?: boolean;
   /** Whether the value can only be an object that is created for this name. */
   isOwnObject?: boolean;
+  /** Whether the value can be a method such as `Object.assign`. */
+  isPatchingMethod?: boolean;
+  /** Whether the value can be a list that is written for this name. */
+  isList?: boolean;
   /** Keys whose values are changed. */
   heldKeys?: Set<string>;
   /** Whether the value is a script element. */
@@ -1204,13 +1216,70 @@ export class CodeValues {
         this.#bind(node, [], {}, (target) => this.#changeValue(target));
       } else this.#changeValue(node);
     }
-    for (const call of this.#calls) {
-      const callee = child(call, "callee");
-      if (!isMember(callee)) continue;
-      const method = readKey(callee, "property");
-      if (CHANGING_METHODS.has(method)) this.#changeValue(child(callee, "object"));
-      if (method === "assign") this.#changeAssigned(children(call, "arguments"));
+    for (const call of this.#calls) this.#findChangesOfCall(call);
+  }
+
+  #findChangesOfCall(call: ASTNode): void {
+    const callee = child(call, "callee");
+    const values = children(call, "arguments");
+    // `const patch = Object.assign; patch(target, …)`
+    if (isType(callee, "Identifier")) {
+      if (this.#isPatchingMethod(callee)) this.#changeValue(values[0]);
+      return;
     }
+    if (!isMember(callee)) return;
+    const method = readKey(callee, "property");
+    const object = child(callee, "object");
+    if (method === "assign") this.#changeAssigned(values);
+    else if (this.#isPatchingMethod(callee)) this.#changeValue(values[0]);
+    else if (CHANGING_METHODS.has(method) || /^__define[GS]etter__$/.test(method)) {
+      this.#changeValue(object);
+    } else if (method === "call" || method === "apply") {
+      this.#findChangesOfBorrowed(object, method, values);
+    } else if (method === ANY && this.#isList(object)) this.#changeValue(object);
+  }
+
+  /** `Array.prototype.push.call(list, …)` and `Object.assign.apply(null, [target, …])` */
+  #findChangesOfBorrowed(
+    borrowed: ASTNode | undefined,
+    method: "call" | "apply",
+    values: readonly (ASTNode | undefined)[],
+  ): void {
+    if (isMember(borrowed) && CHANGING_METHODS.has(readKey(borrowed, "property"))) {
+      this.#changeValue(values[0]);
+    }
+    if (!this.#isPatchingMethod(borrowed)) return;
+    this.#changeValue(method === "call" ? values[1] : children(values[1], "elements")[0]);
+  }
+
+  /** Whether an expression is a method such as `Object.defineProperty`, also under another name. */
+  #isPatchingMethod(node: ASTNode | undefined): boolean {
+    if (isMember(node)) {
+      return this.#isPatchingOwner(child(node, "object")) &&
+        PATCHING_METHODS.has(readKey(node, "property"));
+    }
+    const binding = isType(node, "Identifier") ? this.#find(node) : undefined;
+    if (!binding) return false;
+    binding.isPatchingMethod ??= binding.sources.some(({ value, path }) =>
+      path.length === 0
+        ? isMember(value) && this.#isPatchingMethod(value)
+        : path.length === 1 && this.#isPatchingOwner(value) && PATCHING_METHODS.has(path[0]!)
+    );
+    return binding.isPatchingMethod;
+  }
+
+  #isPatchingOwner(node: ASTNode | undefined): boolean {
+    return isType(node, "Identifier") && (node.name === "Object" || node.name === "Reflect") &&
+      !this.#find(node);
+  }
+
+  #isList(node: ASTNode | undefined): boolean {
+    const binding = isType(node, "Identifier") ? this.#find(node) : undefined;
+    if (!binding) return false;
+    binding.isList ??= binding.sources.some(({ value, path }) =>
+      path.length === 0 && isType(value, "ArrayExpression")
+    );
+    return binding.isList;
   }
 
   /** Find the properties that an assignment changes, also in `[a.b] = list`. */

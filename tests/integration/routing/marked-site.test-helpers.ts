@@ -146,6 +146,24 @@ export default async function Item() { const rows = await load("${
       server("broken_api")
     }"; throw new Error("Route " + note.length); };`,
     "app/_parts/page.tsx": `export default () => <i>${server("page_part")}</i>;`,
+    // These files stay closed. Pages with other names render on the server, and the
+    // browser gets only their client components. The rest are no pages for it.
+    "app/about.tsx": `import { subject } from "../lib/mail.ts";
+import Button from "../components/Button.tsx";
+export default function About() { const note = "${
+      server("named_page")
+    }"; return <main data-size={note.length + subject.length}><Button /></main>; }`,
+    "app/mail/Welcome.tsx": `import { subject } from "../../lib/mail.ts";
+export default function Welcome() { const note = "${
+      server("mail_page")
+    }"; return <p data-size={note.length + subject.length} />; }`,
+    "app/about.test.tsx": `export default function Test() { const note = "${
+      server("page_test")
+    }"; return <p data-size={note.length} />; }`,
+    "app/team/_parts/index.tsx": `export default function Part() { const note = "${
+      server("private_part")
+    }"; return <p data-size={note.length} />; }`,
+    "lib/mail.ts": `export const subject = "${server("mail_lib")}";`,
     "components/Button.tsx": `"use client";\nimport { label } from "../lib/label.ts";
 export default function Button() { return <button>{label}</button>; }`,
     "lib/label.ts": `export const label = "${browser("label")}";`,

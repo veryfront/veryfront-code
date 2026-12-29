@@ -94,9 +94,13 @@ async function toolListingMarkers(
 function outputConnections(
   connections: IntegrationClientConnection[],
   command?: string,
-  status?: string,
+  { status, search }: { status?: string; search?: string } = {},
   commandForScope?: (scope: IntegrationClientConnection["scope"]) => string,
 ): void {
+  if (connections.length === 0 && search !== undefined) {
+    console.log("No connections match the search and selected filters.");
+    return;
+  }
   if (connections.length === 0 && status !== undefined) {
     console.log(`No connections match --status ${status}.`);
     return;
@@ -127,9 +131,16 @@ function line(value: string): string {
   return value.replace(/[\p{Cc}\s]+/gu, " ").trim();
 }
 
-function formatListingRow(name: string, description: string, marker: string): string {
+function requiredArgumentsHint(schema: unknown): string {
+  if (!schema || typeof schema !== "object" || !("required" in schema)) return "";
+  if (!Array.isArray(schema.required)) return "";
+  const names = schema.required.filter((key) => typeof key === "string").map(line).filter(Boolean);
+  return names.length ? ` (requires ${names.join(", ")})` : "";
+}
+
+function formatListingRow(name: string, description: string, suffix: string): string {
   const text = line(description);
-  return (text ? `${name} - ${text}` : name) + marker;
+  return (text ? `${name} - ${text}` : name) + suffix;
 }
 
 function catalogListingRows(target: string, tools: Record<string, unknown>[]): string[] {
@@ -283,7 +294,7 @@ export async function handleIntegrationCommand(
   }
   allowed(options.argumentsJson !== undefined, ["call"], "--args");
   allowed(options.argumentsFile !== undefined, ["call"], "--args-file");
-  allowed(options.search !== undefined, ["list", "tools"], "--search");
+  allowed(options.search !== undefined, ["list", "connections", "tools"], "--search");
   allowed(options.status !== undefined, ["connections"], "--status");
   allowed(options.category !== undefined, ["list"], "--category");
   allowed(options.kind !== undefined, ["tools"], "--kind");
@@ -357,7 +368,7 @@ export async function handleIntegrationCommand(
         outputConnections(
           rows,
           connectCommand(client, requireIntegrationTarget(options), options.scope),
-          options.status,
+          options,
           (scope) => connectCommand(client, requireIntegrationTarget(options), scope),
         );
       }
@@ -430,6 +441,27 @@ export async function handleIntegrationCommand(
         console.log(
           filters.length ? `No ${noun} match ${filters.join(" ")}.` : `No ${noun} found.`,
         );
+        if (options.subcommand === "list" && options.category !== undefined) {
+          try {
+            const categories = new Set<string>();
+            for await (const integration of client.listIntegrations()) {
+              const category = typeof integration.category === "string"
+                ? line(integration.category)
+                : "";
+              if (category) categories.add(category);
+            }
+            if (categories.size) {
+              console.log(
+                `Available categories: ${
+                  [...categories].sort((a, b) => a.localeCompare(b)).join(", ")
+                }.`,
+              );
+            }
+          } catch {
+            // Advisory only: keep the successful empty listing result.
+            controller.signal.throwIfAborted();
+          }
+        }
       }
       const markers = options.subcommand === "tools" && rows.length > 0
         ? filteredMarkers ?? await toolListingMarkers(client, requireIntegrationTarget(options))
@@ -440,7 +472,8 @@ export async function handleIntegrationCommand(
           : "";
         const name = line(row.name) + (category ? ` (${category})` : "");
         const marker = options.subcommand === "tools" ? markers.get(row.name) ?? " [unknown]" : "";
-        console.log(formatListingRow(name, row.description, marker));
+        const hint = options.subcommand === "tools" ? requiredArgumentsHint(row.inputSchema) : "";
+        console.log(formatListingRow(name, row.description, hint + marker));
       }
       if (unclassifiedCount > 0) {
         const noun = unclassifiedCount === 1 ? "tool" : "tools";

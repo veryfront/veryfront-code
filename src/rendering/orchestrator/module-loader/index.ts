@@ -1,3 +1,4 @@
+import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
 import {
   serverClientBoundaryCacheScope,
   usesServerClientBoundaries,
@@ -359,11 +360,16 @@ async function transformModuleWithDepsUnmemoized(
   const capturedRuntimeScope = capturedScope === undefined
     ? config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers!)
     : [config.runtimeScope, capturedScope].filter((value) => value !== undefined).join("\0");
+  const experimentalDecorators = config.experimentalDecorators ??
+    await projectUsesExperimentalDecorators(config.projectDir, config.adapter);
   config = {
     ...config,
+    experimentalDecorators,
     reactPeers: config.reactPeers ?? captured!.peers,
     runtimeScope: serverClientBoundaryCacheScope(
-      capturedRuntimeScope,
+      config.experimentalDecorators === undefined && experimentalDecorators
+        ? `${capturedRuntimeScope}\0experimental-decorators`
+        : capturedRuntimeScope,
       usesServerClientBoundaries(config.dependencyPinningSource),
     ),
   };
@@ -735,6 +741,8 @@ export interface ModuleLoaderConfig {
   reactVersion?: string;
   /** React peer identity captured for one recursive transformation graph. */
   runtimeScope?: string;
+  /** Project decorator semantics captured once for this recursive graph. */
+  experimentalDecorators?: boolean;
   reactPeers?: LocalReactPeerSnapshot;
   /** Absolute request origin used to identify same-origin module URLs. */
   moduleServerOrigin?: string;
@@ -909,11 +917,16 @@ export async function loadModule(
   const capturedRuntimeScope = capturedScope === undefined
     ? config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers!)
     : [config.runtimeScope, capturedScope].filter((value) => value !== undefined).join("\0");
+  const experimentalDecorators = config.experimentalDecorators ??
+    await projectUsesExperimentalDecorators(config.projectDir, config.adapter);
   config = {
     ...config,
+    experimentalDecorators,
     reactPeers: config.reactPeers ?? captured!.peers,
     runtimeScope: serverClientBoundaryCacheScope(
-      capturedRuntimeScope,
+      config.experimentalDecorators === undefined && experimentalDecorators
+        ? `${capturedRuntimeScope}\0experimental-decorators`
+        : capturedRuntimeScope,
       usesServerClientBoundaries(config.dependencyPinningSource),
     ),
   };

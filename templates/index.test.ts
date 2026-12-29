@@ -1377,6 +1377,21 @@ describe("chat starters scaffold a Markdown renderer", () => {
     }
   });
 
+  it("forwards semantic element overrides needed for inline citations", async () => {
+    for (const name of await chatTemplates()) {
+      const files = await getTemplate(name);
+      const renderer = files?.find((file) => file.path === "app/markdown-renderer.tsx");
+      assertExists(renderer);
+      assertStringIncludes(renderer.content, "source, components");
+      assertStringIncludes(renderer.content, "...components,");
+      assertEquals(
+        renderer.content.indexOf("...components,") < renderer.content.indexOf("a: ("),
+        true,
+        `${name} must preserve its link policy after accepting element overrides`,
+      );
+    }
+  });
+
   it("hardens the URLs the renderer emits", async () => {
     // Assistant answers are untrusted input. A bare `<ReactMarkdown>` renders
     // Markdown images as auto-loading `<img>` tags and links with any

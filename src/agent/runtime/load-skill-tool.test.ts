@@ -327,7 +327,7 @@ it("still rejects invalid references in both the reference and legacy forms", as
 // covers the serialized provider definition (description plus input schema) so
 // per-request context growth needs a deliberate change here. Raise it only in
 // the same pull request that grows the definition, and state the new size there.
-const LOAD_SKILL_PROVIDER_DEFINITION_MAX_CHARACTERS = 1_900;
+const LOAD_SKILL_PROVIDER_DEFINITION_MAX_CHARACTERS = 1_600;
 
 it("keeps the advertised load_skill definition within its character budget", () => {
   const definition = toolToProviderDefinition(createReferenceFixtureTool());

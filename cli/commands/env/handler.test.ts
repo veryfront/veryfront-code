@@ -3,6 +3,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
   assertExists,
+  assertInstanceOf,
   assertRejects,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
@@ -10,6 +11,8 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { parseCliArgs } from "#cli/shared/args";
 import type { ResolvedConfig } from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
+import { VeryfrontError } from "veryfront/errors";
+import type { WireEnvironment } from "../../shared/deployment/control-plane.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
 import type { EnvironmentTokenDependencies } from "./command.ts";
 import { handleEnvCommand } from "./handler.ts";
@@ -91,18 +94,28 @@ describe("handleEnvCommand", () => {
     }
   });
 
-  it("rejects an unknown subcommand as a usage error", async () => {
-    const error = await assertRejects(() =>
-      handleEnvCommand({ _: ["env", "tokens"] } as ParsedArgs, dependencies)
-    );
+  for (
+    const [subcommand, suggestion] of [
+      ["var", "Did you mean vars? "],
+      ["tokens", "Did you mean token? "],
+      ["unrelated", ""],
+    ] as const
+  ) {
+    it(`rejects ${subcommand} with the appropriate usage error`, async () => {
+      const error = await assertRejects(
+        () => handleEnvCommand({ _: ["env", subcommand] } as ParsedArgs, dependencies),
+        VeryfrontError,
+      );
 
-    assertStringIncludes(String(error), "Unknown env subcommand: tokens");
-    assertStringIncludes(
-      String(error),
-      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
-    );
-    assertEquals((error as { exitCode?: number }).exitCode, 2);
-  });
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "invalid-argument");
+      assertEquals(error.exitCode, 2);
+      assertEquals(
+        error.detail,
+        `Unknown env subcommand: ${subcommand}. ${suggestion}Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>`,
+      );
+    });
+  }
 
   it("requires a subcommand", async () => {
     const error = await assertRejects(() =>
@@ -119,7 +132,7 @@ describe("handleEnvCommand", () => {
 });
 
 describe("veryfront env list", () => {
-  const environments = [
+  const environments: WireEnvironment[] = [
     {
       id: "env-1",
       name: "production",
@@ -127,7 +140,7 @@ describe("veryfront env list", () => {
       hostname: "app.example.test",
       active_deployment: { id: "deployment-1", release_id: "release-1", status: "deployed" },
       deployment: { id: "deployment-2", release: { id: "release-2", name: "pending" } },
-      domains: ["app.example.test"],
+      domains: ["shop.example.test", "custom.example.test"],
     },
     { id: "env-2", name: "staging", protected: true, hostname: null, active_deployment: null },
   ];
@@ -189,8 +202,8 @@ describe("veryfront env list", () => {
             assertEquals(JSON.parse(output.stdout.join("\n")).data.environments, records);
           } else {
             assertEquals(output.stdout, [
-              "staging  env-2  no active deployment",
-              "production  env-1  app.example.test  release release-1",
+              "staging  env-2  no active deployment  private",
+              "production  env-1  app.example.test  release release-1  shop.example.test, custom.example.test",
             ]);
           }
         } finally {
@@ -198,6 +211,47 @@ describe("veryfront env list", () => {
         }
       });
     }
+  }
+
+  for (const flags of [[], ["--sort", "updated"]]) {
+    it(`shows UTC update times when available (${flags.join(" ") || "default order"})`, async () => {
+      const records = [
+        { ...environments[1]!, updated_at: "2026-12-28T13:00:00.123456Z" },
+        { ...environments[0]!, updated_at: "2026-12-27T09:00:00.000Z" },
+        { id: "env-3", name: "legacy", protected: false },
+        { id: "env-4", name: "unrecorded", protected: false, updated_at: null },
+      ];
+      const { listDependencies } = mockList(records);
+      const args = ["env", "list", ...flags];
+      setJsonMode(false);
+      const human = await captureConsole(() =>
+        handleEnvCommand(parseCliArgs(args), listDependencies)
+      );
+      assertEquals(human, {
+        stdout: [
+          "staging  env-2  no active deployment  private  updated 2026-12-28T13:00:00.123456Z",
+          "production  env-1  app.example.test  release release-1  shop.example.test, custom.example.test  updated 2026-12-27T09:00:00.000Z",
+          "legacy  env-3  no active deployment",
+          "unrecorded  env-4  no active deployment",
+        ],
+        stderr: [],
+      });
+
+      setJsonMode(true);
+      try {
+        const json = await captureConsole(() =>
+          handleEnvCommand(parseCliArgs([...args, "--json"]), listDependencies)
+        );
+        assertEquals(json.stderr, []);
+        assertEquals(JSON.parse(json.stdout.join("\n")), {
+          success: true,
+          command: "env",
+          data: { environments: records },
+        });
+      } finally {
+        setJsonMode(false);
+      }
+    });
   }
 
   it("rejects unknown, missing and empty sort before config or HTTP", async () => {
@@ -238,8 +292,8 @@ describe("veryfront env list", () => {
             });
           } else {
             assertEquals(output.stdout, [
-              "preview  env-1  app.example.test  release release-1",
-              "preview  env-2  no active deployment",
+              "preview  env-1  app.example.test  release release-1  shop.example.test, custom.example.test",
+              "preview  env-2  no active deployment  private",
             ]);
           }
         } finally {
@@ -248,6 +302,41 @@ describe("veryfront env list", () => {
       });
     }
   }
+
+  it("shows attached domains on a domain search result", async () => {
+    setJsonMode(false);
+    const { listDependencies } = mockList([environments[0]!]);
+    const output = await captureConsole(() =>
+      handleEnvCommand(
+        parseCliArgs(["env", "list", "--search", "custom.example.test"]),
+        listDependencies,
+      )
+    );
+    assertEquals(output, {
+      stdout: [
+        "production  env-1  app.example.test  release release-1  shop.example.test, custom.example.test",
+      ],
+      stderr: [],
+    });
+  });
+
+  it("leaves rows with empty or absent domains unchanged", async () => {
+    setJsonMode(false);
+    const { listDependencies } = mockList([
+      { ...environments[0]!, domains: [] },
+      environments[1]!,
+    ]);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "list"]), listDependencies)
+    );
+    assertEquals(output, {
+      stdout: [
+        "production  env-1  app.example.test  release release-1",
+        "staging  env-2  no active deployment  private",
+      ],
+      stderr: [],
+    });
+  });
 
   it("preserves server domain matches when domains are absent from the response", async () => {
     const matches = [environments[1]!];
@@ -259,7 +348,7 @@ describe("veryfront env list", () => {
       path: "/projects/linked-id/environments",
       params: { limit: "100", search: "example.test" },
     });
-    assertEquals(output.stdout, ["staging  env-2  no active deployment"]);
+    assertEquals(output.stdout, ["staging  env-2  no active deployment  private"]);
   });
 
   it("rejects missing and empty search as usage errors before config or HTTP", async () => {
@@ -318,7 +407,7 @@ describe("veryfront env list", () => {
     assertEquals(calls, []);
   });
 
-  it("prints each environment ID after its name across both pages", async () => {
+  it("prints environment IDs and marks only private rows across both pages", async () => {
     setJsonMode(false);
     const { calls, listDependencies } = mockList(environments);
     const output = await captureConsole(() =>
@@ -329,8 +418,8 @@ describe("veryfront env list", () => {
     );
     assertEquals(output, {
       stdout: [
-        "production  env-1  app.example.test  release release-1",
-        "staging  env-2  no active deployment",
+        "production  env-1  app.example.test  release release-1  shop.example.test, custom.example.test",
+        "staging  env-2  no active deployment  private",
       ],
       stderr: [],
     });
@@ -381,7 +470,9 @@ describe("veryfront env list", () => {
     );
     assertEquals(calls.at(-1), request);
     assertEquals(human, {
-      stdout: ["preview  env-1  app.example.test  release release-1"],
+      stdout: [
+        "preview  env-1  app.example.test  release release-1  shop.example.test, custom.example.test",
+      ],
       stderr: [],
     });
 
@@ -416,8 +507,8 @@ describe("veryfront env list", () => {
     );
     assertEquals(human, {
       stdout: [
-        "preview  env-1  app.example.test  release release-1",
-        "preview  env-2  no active deployment",
+        "preview  env-1  app.example.test  release release-1  shop.example.test, custom.example.test",
+        "preview  env-2  no active deployment  private",
       ],
       stderr: [],
     });
@@ -451,7 +542,7 @@ describe("veryfront env list", () => {
     const human = await captureConsole(() =>
       handleEnvCommand(parseCliArgs(["env", "list", "--name", "preview"]), listDependencies)
     );
-    assertEquals(human, { stdout: ["preview  env-2  no active deployment"], stderr: [] });
+    assertEquals(human, { stdout: ["preview  env-2  no active deployment  private"], stderr: [] });
     assertEquals(calls.at(-1), {
       path: "/projects/linked-id/environments",
       params: { limit: "100", name: "preview", cursor: "env-1" },

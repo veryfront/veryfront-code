@@ -145,6 +145,7 @@ export async function captureResolvedModule(
       dependencyPinningConfiguredVersions: context.dependencyPinningConfiguredVersions,
       dependencyPinningSource: context.dependencyPinningSource,
       preloadedImportMap: importMap,
+      importMapAdapter: context.adapter,
     },
     { ssrImports: "references" },
   );

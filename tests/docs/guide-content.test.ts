@@ -1323,6 +1323,13 @@ describe("guide content contracts", () => {
       // The reader must be able to create the file the sample imports.
       assertStringIncludes(guide, "app/markdown-renderer.tsx");
       assertStringIncludes(guide, "MarkdownRendererProps");
+      const renderer = firstFencedBlockContaining(guide, "export function MarkdownRenderer");
+      assert(renderer, path);
+      assertStringIncludes(renderer, "{ source, components }");
+      assert(
+        /components=\{\{\s*\.\.\.components,\s*a:[\s\S]*img:/.test(renderer),
+        path + " must forward overrides before applying its link and image policies",
+      );
 
       // "Verify it worked" must fail when the chat renders raw source,
       // otherwise the checklist passes on a visibly broken chat.

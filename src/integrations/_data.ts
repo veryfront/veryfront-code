@@ -63406,6 +63406,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.salesflare.com/contacts",
@@ -63450,6 +63451,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Contact",
       "description": "Get contact",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.salesflare.com/contacts/{contactId}",
@@ -63467,6 +63469,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.salesflare.com/contacts",
@@ -63484,6 +63487,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Contact",
       "description": "Update contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.salesflare.com/contacts/{contactId}",
@@ -63507,6 +63511,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Accounts",
       "description": "List accounts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.salesflare.com/accounts",
@@ -63531,6 +63536,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Account",
       "description": "Create account",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.salesflare.com/accounts",
@@ -63546,6 +63552,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Opportunities",
       "description": "List opportunities",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.salesflare.com/opportunities",
@@ -63567,6 +63574,328 @@ export const connectors: IntegrationConfig[] = [
             "description": "Number of opportunities to skip for pagination",
             "default": 0,
           },
+        },
+      },
+    }, {
+      "id": "salesflare__get_opportunity",
+      "name": "Get Opportunity",
+      "description": "Get opportunity",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/opportunities/{opportunityId}",
+        "params": {
+          "opportunityId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "salesflare__create_opportunity",
+      "name": "Create Opportunity",
+      "description": "Create opportunity",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.salesflare.com/opportunities",
+        "body": {
+          "account": {
+            "type": "number",
+            "description": "Account ID from List Accounts",
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Opportunity name" },
+          "stage": { "type": "number", "description": "Stage ID from List Stages" },
+          "value": { "type": "number", "description": "Deal value, not a payment" },
+          "owner": { "type": "number", "description": "Owner user ID" },
+          "assignee": { "type": "number", "description": "Assignee user ID" },
+          "close_date": { "type": "string", "description": "Close date as ISO 8601 date-time" },
+          "closed": { "type": "boolean", "description": "Whether this opportunity is closed" },
+          "probability": { "type": "number", "description": "Win probability" },
+          "main_contact": { "type": "number", "description": "Main contact ID from List Contacts" },
+        },
+      },
+    }, {
+      "id": "salesflare__update_opportunity",
+      "name": "Update Opportunity",
+      "description": "Update opportunity",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.salesflare.com/opportunities/{opportunityId}",
+        "params": {
+          "opportunityId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "account": { "type": "number", "description": "Account ID from List Accounts" },
+          "name": { "type": "string", "description": "Opportunity name" },
+          "stage": { "type": "number", "description": "Stage ID from List Stages" },
+          "value": { "type": "number", "description": "Deal value, not a payment" },
+          "owner": { "type": "number", "description": "Owner user ID" },
+          "assignee": { "type": "number", "description": "Assignee user ID" },
+          "close_date": { "type": "string", "description": "Close date as ISO 8601 date-time" },
+          "closed": { "type": "boolean", "description": "Whether this opportunity is closed" },
+          "probability": { "type": "number", "description": "Win probability" },
+          "main_contact": { "type": "number", "description": "Main contact ID from List Contacts" },
+        },
+      },
+    }, {
+      "id": "salesflare__get_account",
+      "name": "Get Account",
+      "description": "Get account",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/accounts/{accountId}",
+        "params": {
+          "accountId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "salesflare__update_account",
+      "name": "Update Account",
+      "description": "Update account",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.salesflare.com/accounts/{accountId}",
+        "params": {
+          "accountId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Account name" },
+          "domain": { "type": "string", "description": "Company domain" },
+          "website": { "type": "string", "description": "Company website URL" },
+          "description": { "type": "string", "description": "Account description" },
+          "phone_number": { "type": "string", "description": "Primary phone number" },
+          "email": { "type": "string", "description": "Primary email address" },
+          "size": { "type": "number", "description": "Employee count" },
+        },
+      },
+    }, {
+      "id": "salesflare__list_tasks",
+      "name": "List Tasks",
+      "description": "List tasks",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/tasks",
+        "params": {
+          "limit": { "type": "number", "in": "query", "description": "Maximum results per page" },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to pass before this page",
+          },
+          "search": { "type": "string", "in": "query", "description": "Search task text" },
+        },
+      },
+    }, {
+      "id": "salesflare__create_task",
+      "name": "Create Task",
+      "description": "Create task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.salesflare.com/tasks",
+        "body": {
+          "description": { "type": "string", "description": "Task description", "required": true },
+          "account": { "type": "number", "description": "Linked account ID" },
+          "reminder_date": { "type": "string", "description": "Due time as ISO 8601 date-time" },
+          "assignees": {
+            "type": "array",
+            "description": "Assignee user IDs",
+            "inputSchema": { "type": "array", "items": { "type": "number" } },
+          },
+        },
+      },
+    }, {
+      "id": "salesflare__update_task",
+      "name": "Update Task",
+      "description": "Update task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.salesflare.com/tasks/{taskId}",
+        "params": {
+          "taskId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "description": { "type": "string", "description": "Task description" },
+          "account": { "type": "number", "description": "Linked account ID" },
+          "reminder_date": { "type": "string", "description": "Due time as ISO 8601 date-time" },
+          "assignees": {
+            "type": "array",
+            "description": "Assignee user IDs",
+            "inputSchema": { "type": "array", "items": { "type": "number" } },
+          },
+          "completed": { "type": "boolean", "description": "Whether this task is complete" },
+        },
+      },
+    }, {
+      "id": "salesflare__create_note",
+      "name": "Create Internal Note",
+      "description": "Create internal note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.salesflare.com/messages",
+        "body": {
+          "account": {
+            "type": "number",
+            "description": "Account ID from List Accounts",
+            "required": true,
+          },
+          "body": { "type": "string", "description": "Internal note text", "required": true },
+          "date": { "type": "string", "description": "Note time as ISO 8601 date-time" },
+        },
+      },
+    }, {
+      "id": "salesflare__update_note",
+      "name": "Update Internal Note",
+      "description": "Update internal note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.salesflare.com/messages/{messageId}",
+        "params": {
+          "messageId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "account": {
+            "type": "number",
+            "description": "Account ID from List Accounts",
+            "required": true,
+          },
+          "body": { "type": "string", "description": "Internal note text", "required": true },
+          "date": { "type": "string", "description": "Note time as ISO 8601 date-time" },
+        },
+      },
+    }, {
+      "id": "salesflare__get_account_feed",
+      "name": "Get Account Feed",
+      "description": "Get account feed",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/accounts/{accountId}/feed",
+        "params": {
+          "accountId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return history before this ISO 8601 timestamp",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return history after this ISO 8601 timestamp",
+          },
+          "limit": { "type": "number", "in": "query", "description": "Maximum results per page" },
+        },
+      },
+    }, {
+      "id": "salesflare__list_account_messages",
+      "name": "List Account Messages",
+      "description": "List account messages",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/accounts/{accountId}/messages",
+        "params": {
+          "accountId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return history before this ISO 8601 timestamp",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return history after this ISO 8601 timestamp",
+          },
+          "limit": { "type": "number", "in": "query", "description": "Maximum results per page" },
+        },
+      },
+    }, {
+      "id": "salesflare__list_pipelines",
+      "name": "List Pipelines",
+      "description": "List pipelines",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/pipelines",
+        "params": {
+          "search": { "type": "string", "in": "query", "description": "Search pipeline names" },
+        },
+      },
+    }, {
+      "id": "salesflare__list_stages",
+      "name": "List Stages",
+      "description": "List stages",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/stages",
+        "params": {
+          "pipeline.id": {
+            "type": "number",
+            "in": "query",
+            "description": "Pipeline ID from List Pipelines",
+          },
+          "name": { "type": "string", "in": "query", "description": "Stage name" },
         },
       },
     }],
@@ -63604,6 +63933,9 @@ export const connectors: IntegrationConfig[] = [
         "The API key is sent as Authorization: Bearer <key>; Salesflare does not support OAuth",
         "List endpoints return a JSON array and paginate with limit/offset query parameters",
         "Full endpoint reference lives in the interactive docs at https://api.salesflare.com/docs",
+        "Find account and stage IDs with List Accounts, List Pipelines and List Stages before creating an opportunity.",
+        "Internal note tools do not expose mentions. Task assignees are Salesflare user IDs. Task creation accepts one task object.",
+        "History reads use before/after timestamps and limit; task lists use limit/offset. Responses retain provider records.",
       ],
       "documentation": "https://api.salesflare.com/docs",
     },
@@ -75095,7 +75427,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "stripe",
     "displayName": "Stripe",
     "icon": "stripe.svg",
-    "description": "Access Stripe payment data, customers, subscriptions, and balance information",
+    "description":
+      "Read Stripe customers, catalog, subscriptions, invoices, refunds, disputes, events and balance information",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -75386,6 +75719,357 @@ export const connectors: IntegrationConfig[] = [
             ],
             "outputFields": [{ "name": "has_more" }],
             "omitted": "payment method details, outcome data, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_product",
+      "name": "Get Product",
+      "description": "Retrieve a Stripe product",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/products/{productId}",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe product ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_price",
+      "name": "Get Price",
+      "description": "Retrieve a Stripe price",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/prices/{priceId}",
+        "params": {
+          "priceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe price ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_refund",
+      "name": "Get Refund",
+      "description": "Retrieve a Stripe refund",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/refunds/{refundId}",
+        "params": {
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe refund ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_dispute",
+      "name": "Get Dispute",
+      "description": "Retrieve a Stripe dispute",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/disputes/{disputeId}",
+        "params": {
+          "disputeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe dispute ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_event",
+      "name": "Get Event",
+      "description": "Retrieve a Stripe event",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/events/{eventId}",
+        "params": {
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe event ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_invoice",
+      "name": "Get Invoice",
+      "description": "Retrieve a Stripe invoice",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/invoices/{invoiceId}",
+        "params": {
+          "invoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe invoice ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_subscription",
+      "name": "Get Subscription",
+      "description": "Retrieve a Stripe subscription",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/subscriptions/{subscriptionId}",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe subscription ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_products",
+      "name": "List Products",
+      "description": "List Stripe products",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/products",
+        "params": {
+          "active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter active or inactive products",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_prices",
+      "name": "List Prices",
+      "description": "List Stripe prices",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/prices",
+        "params": {
+          "active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter active or inactive prices",
+          },
+          "currency": {
+            "type": "string",
+            "in": "query",
+            "description": "Three-letter currency code",
+          },
+          "product": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe product ID",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_refunds",
+      "name": "List Refunds",
+      "description": "List Stripe refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/refunds",
+        "params": {
+          "charge": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe charge ID",
+          },
+          "payment_intent": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe payment intent ID",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_disputes",
+      "name": "List Disputes",
+      "description": "List Stripe disputes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/disputes",
+        "params": {
+          "charge": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe charge ID",
+          },
+          "payment_intent": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe payment intent ID",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_events",
+      "name": "List Events",
+      "description": "List Stripe events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/events",
+        "params": {
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by event type, for example invoice.paid",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__search_customers",
+      "name": "Search Customers",
+      "description": "Search Stripe customers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/customers/search",
+        "params": {
+          "query": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Stripe customer search query. Results are eventually consistent and search is unavailable to merchants in India. Example: name:'Synthetic Customer'",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "page": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_page token from the previous search result",
           },
         },
       },
