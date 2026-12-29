@@ -33,6 +33,7 @@ import {
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { __setOAuthBrowserLauncherForTests, login, type UserInfo } from "./login.ts";
 import { setJsonMode } from "../shared/json-output.ts";
+import { stripAnsi } from "../ui/ansi.ts";
 import { resetInteractiveMode, setNonInteractive } from "../shared/interactive.ts";
 
 const STORED_CREDENTIAL_OUTAGES: ReadonlyArray<{
@@ -2836,6 +2837,124 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
   });
 
   describe("whoami", () => {
+    const key = "vf_test_secret";
+    const projectKey = {
+      id: "key-1",
+      name: "Build runner",
+      key_prefix: "vf_test",
+      scope: "project",
+      project_id: "project-1",
+      account_id: null,
+      scopes: ["read", "files:write"],
+      status: "active",
+      expires_at: "2030-01-01T00:00:00Z",
+    };
+
+    async function runKeyWhoami(body: unknown, json = false) {
+      const { whoami } = await import("./login.ts");
+      const originalLog = console.log;
+      const lines: string[] = [];
+      const paths: string[] = [];
+      try {
+        console.log = (...args) => lines.push(args.join(" "));
+        setJsonMode(json);
+        const identity = await withMockFetch(
+          (input) => {
+            const url = new URL(String(input));
+            paths.push(url.pathname + url.search);
+            if (url.pathname === "/projects") {
+              return Promise.resolve(Response.json({ data: [projectKey] }));
+            }
+            return Promise.resolve(
+              body === undefined ? new Response(null, { status: 404 }) : Response.json(body),
+            );
+          },
+          () =>
+            whoami({
+              ...testEnv,
+              apiBaseUrl: "https://auth.example.test",
+              apiUrl: undefined,
+              apiToken: key,
+            }),
+        );
+        assertEquals(
+          paths,
+          body === undefined ? ["/api-keys/self", "/projects?limit=1"] : ["/api-keys/self"],
+        );
+        const output = lines.join("\n");
+        assertEquals(output.includes(key), false);
+        assertEquals(JSON.stringify(identity).includes(key), false);
+        return { identity, output };
+      } finally {
+        console.log = originalLog;
+        setJsonMode(false);
+      }
+    }
+
+    it("shows the project key details and expiry from self", async () => {
+      const { output } = await runKeyWhoami({ ...projectKey, key });
+      assertEquals(stripAnsi(output).trim().split("\n").map((line) => line.trim()), [
+        "✓ Authenticated with an API key",
+        "Name: Build runner",
+        "Prefix: vf_test",
+        "Type: project (project-1)",
+        "Scopes: read, files:write",
+        "Expires: 2030-01-01T00:00:00Z",
+        "(via VERYFRONT_API_TOKEN)",
+      ]);
+    });
+
+    it("returns only public self fields alongside the existing JSON fields", async () => {
+      const { identity, output } = await runKeyWhoami(
+        { ...projectKey, key, user_id: "user-1" },
+        true,
+      );
+      assertEquals(identity, { authenticated: true, type: "apiKey", metadata: projectKey });
+      assertEquals(JSON.parse(output).data, {
+        authenticated: true,
+        credential_type: "api_key",
+        source: "env",
+        ...projectKey,
+      });
+    });
+
+    it("distinguishes personal and account keys with account scope and no expiry", async () => {
+      const personal = { ...projectKey, scope: "account", project_id: null, expires_at: null };
+      const { output } = await runKeyWhoami({ ...personal, account_id: undefined });
+      assertStringIncludes(output, "Type: personal");
+      assertStringIncludes(output, "Expires: never");
+      const account = await runKeyWhoami({ ...personal, account_id: "account-1" });
+      assertStringIncludes(account.output, "Type: account (account-1)");
+    });
+
+    it("neutralizes terminal controls in key names without changing the JSON name", async () => {
+      const body = { ...projectKey, name: "Build\x1b[2J runner" };
+      const { output } = await runKeyWhoami(body);
+      assertStringIncludes(output, "Name: Build runner");
+      const json = await runKeyWhoami(body, true);
+      assertEquals(JSON.parse(json.output).data.name, body.name);
+    });
+
+    it("keeps both legacy outputs when self returns 404", async () => {
+      const { output } = await runKeyWhoami(undefined);
+      assertEquals(
+        stripAnsi(output),
+        "\n  ✓ Authenticated with an API key\n  (via VERYFRONT_API_TOKEN)",
+      );
+      const json = await runKeyWhoami(undefined, true);
+      assertEquals(JSON.parse(json.output).data, {
+        authenticated: true,
+        credential_type: "api_key",
+        source: "env",
+      });
+    });
+
+    it("omits metadata if self echoes the secret in a public field", async () => {
+      const body = { ...projectKey, name: "Accidentally pasted " + key };
+      await runKeyWhoami(body);
+      await runKeyWhoami(body, true);
+    });
+
     it("should use the provided token store and API URL", async () => {
       const originalFetch = globalThis.fetch;
       let requestedUrl = "";

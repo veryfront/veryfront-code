@@ -1,5 +1,6 @@
 import { trustOperatorConfiguredVeryfrontApiOrigins } from "#cli/outbound-fetch";
 import { cliLogger, exitProcess } from "#cli/utils";
+import { sanitizeTerminalDiagnosticText } from "veryfront/errors";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 import { deleteToken, deleteTokenRejectedBy, getTokenLocation, saveToken } from "./token-store.ts";
 import { getCallbackUrl, startCallbackServer } from "./callback-server.ts";
@@ -37,6 +38,7 @@ import { cwd, getEnv } from "veryfront/internal/platform";
 const applyIntrinsic = Reflect.apply;
 const stringTrim = String.prototype.trim;
 const stringStartsWith = String.prototype.startsWith;
+const stringIncludes = String.prototype.includes;
 const stringReplace = String.prototype.replace;
 
 function trimString(value: string): string {
@@ -93,9 +95,22 @@ export interface UserInfo {
   name?: string;
 }
 
+interface ApiKeyMetadata {
+  id: string;
+  name: string;
+  key_prefix: string;
+  scope: string;
+  project_id: string | null;
+  account_id: string | null;
+  scopes: string[];
+  status: string;
+  expires_at: string | null;
+}
+
 export interface ApiKeyIdentity {
   authenticated: true;
   type: "apiKey";
+  metadata?: ApiKeyMetadata;
 }
 
 export type AuthIdentity = UserInfo | ApiKeyIdentity;
@@ -359,13 +374,30 @@ export function isApiKeyIdentity(identity: AuthIdentity): identity is ApiKeyIden
   return "type" in identity && identity.type === "apiKey";
 }
 
+// Only retain public fields. A successful response without usable metadata
+// still validates the credential, as it did before whoami displayed details.
+function apiKeyMetadata(value: unknown, token: string): ApiKeyMetadata | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { id, name, key_prefix, scope, project_id, account_id = null, scopes, status, expires_at } =
+    value as Partial<ApiKeyMetadata>;
+  const publicString = (field: unknown): field is string =>
+    typeof field === "string" && !applyIntrinsic(stringIncludes, field, [token]);
+  if (
+    !publicString(id) || !publicString(name) || !publicString(key_prefix) ||
+    !publicString(scope) || !publicString(status) ||
+    (project_id !== null && !publicString(project_id)) ||
+    (account_id !== null && !publicString(account_id)) ||
+    (expires_at !== null && !publicString(expires_at)) ||
+    !Array.isArray(scopes) || !scopes.every(publicString)
+  ) return undefined;
+  return { id, name, key_prefix, scope, project_id, account_id, scopes, status, expires_at };
+}
+
 async function validateApiKey(
   token: string,
   env: EnvironmentConfig = getEnvironmentConfig(),
   options: CredentialValidationOptions = {},
-): Promise<boolean> {
-  if (!isApiKeyToken(token)) return false;
-
+): Promise<ApiKeyIdentity | null> {
   try {
     const apiBaseUrl = options.apiBaseUrl ?? getApiUrl(env);
     const transport = options.transport ?? fetch;
@@ -375,6 +407,13 @@ async function validateApiKey(
       signal: requestSignal(options),
     };
     let response = await transport(new URL(`${base}/api-keys/self`), init);
+    const identity: ApiKeyIdentity = { authenticated: true, type: "apiKey" };
+    if (response.status === 200) {
+      const body: unknown = await response.json().catch(() => undefined);
+      const metadata = apiKeyMetadata(body, token);
+      if (metadata) identity.metadata = metadata;
+      return identity;
+    }
     await response.body?.cancel();
     if (response.status === 404) {
       response = await transport(new URL(`${base}/projects?limit=1`), init);
@@ -382,12 +421,12 @@ async function validateApiKey(
     }
     if (!response.ok) {
       handleRejectedCredentialResponse(response, options);
-      return false;
+      return null;
     }
-    return true;
+    return identity;
   } catch (e) {
     handleCredentialValidationFailure(e, options);
-    return false;
+    return null;
   }
 }
 
@@ -399,9 +438,7 @@ export async function validateCredential(
   if (!token) return null;
 
   if (isApiKeyToken(token)) {
-    return (await validateApiKey(token, env, options))
-      ? { authenticated: true, type: "apiKey" }
-      : null;
+    return validateApiKey(token, env, options);
   }
 
   return validateToken(token, env, options);
@@ -1056,6 +1093,18 @@ function reportedCredentialLocation(
   return `Token stored at: ${getTokenLocation(env)}`;
 }
 
+function printApiKeyMetadata(metadata: ApiKeyMetadata): void {
+  // Personal keys also have scope "account". Only an owner ID restricts the key.
+  let type = "personal";
+  if (metadata.project_id) type = `project (${metadata.project_id})`;
+  else if (metadata.account_id) type = `account (${metadata.account_id})`;
+  console.log("  Name: " + sanitizeTerminalDiagnosticText(metadata.name));
+  console.log("  Prefix: " + sanitizeTerminalDiagnosticText(metadata.key_prefix));
+  console.log("  Type: " + sanitizeTerminalDiagnosticText(type));
+  console.log("  Scopes: " + sanitizeTerminalDiagnosticText(metadata.scopes.join(", ") || "none"));
+  console.log("  Expires: " + sanitizeTerminalDiagnosticText(metadata.expires_at ?? "never"));
+}
+
 async function reportCredential(
   token: string,
   source: ApiTokenSource,
@@ -1090,15 +1139,15 @@ async function reportCredential(
   } else {
     if (isJsonMode()) {
       await outputJson(createSuccessEnvelope("whoami", {
-        authenticated: true,
-        credential_type: "api_key",
-        source: displayedSource,
+        ...loginIdentityData(credential, source),
+        ...credential.metadata,
       }));
-      return { authenticated: true, type: "apiKey" };
+      return credential;
     }
 
     console.log();
     console.log("  ✓ Authenticated with an API key");
+    if (credential.metadata) printApiKeyMetadata(credential.metadata);
   }
 
   console.log(
