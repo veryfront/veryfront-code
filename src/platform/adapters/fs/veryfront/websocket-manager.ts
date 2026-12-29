@@ -1,4 +1,3 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { previewPokeId, recordPreviewFreshness } from "./preview-freshness-telemetry.ts";
 import { getBaseLogger } from "#veryfront/utils/logger/logger.ts";
 import { sanitizeUrlForSpan } from "#veryfront/utils/logger/redact.ts";
@@ -652,9 +651,7 @@ export class WebSocketManager {
             wasClean: event.wasClean,
           }),
         );
-        this.wsReconnectTimer = captureRequestContext()(() =>
-          setTimeout(() => this.connect(projectId), delay)
-        );
+        this.wsReconnectTimer = setTimeout(() => this.connect(projectId), delay);
       };
 
       this.ws.onerror = (event) => {
@@ -682,9 +679,7 @@ export class WebSocketManager {
           consecutiveFailures: this.wsConsecutiveFailures,
         }),
       );
-      this.wsReconnectTimer = captureRequestContext()(() =>
-        setTimeout(() => this.connect(projectId), delay)
-      );
+      this.wsReconnectTimer = setTimeout(() => this.connect(projectId), delay);
     }
   }
 
@@ -1170,19 +1165,16 @@ export class WebSocketManager {
       debounceMs: INVALIDATION_DEBOUNCE_MS,
     });
 
-    this.invalidationTimer = captureRequestContext()(() =>
-      setTimeout(() => {
-        this.invalidationTimer = null;
-        const pending = [...this.pendingFullInvalidations.values()];
-        this.pendingFullInvalidations.clear();
-        void this.runQueuedInvalidations(
-          pending,
-          (invalidation) =>
-            this.performInvalidation(invalidation.contentContext, invalidation.token),
-          "Queued full invalidation failed",
-        );
-      }, INVALIDATION_DEBOUNCE_MS)
-    );
+    this.invalidationTimer = setTimeout(() => {
+      this.invalidationTimer = null;
+      const pending = [...this.pendingFullInvalidations.values()];
+      this.pendingFullInvalidations.clear();
+      void this.runQueuedInvalidations(
+        pending,
+        (invalidation) => this.performInvalidation(invalidation.contentContext, invalidation.token),
+        "Queued full invalidation failed",
+      );
+    }, INVALIDATION_DEBOUNCE_MS);
   }
 
   private scheduleSelectiveInvalidation(
@@ -1218,24 +1210,22 @@ export class WebSocketManager {
       debounceMs: INVALIDATION_DEBOUNCE_MS,
     });
 
-    this.selectiveInvalidationTimer = captureRequestContext()(() =>
-      setTimeout(() => {
-        this.selectiveInvalidationTimer = null;
-        const scheduled = [...this.pendingSelectiveInvalidations.values()];
-        this.pendingSelectiveInvalidations.clear();
-        void this.runQueuedInvalidations(
-          scheduled,
-          (invalidation) =>
-            this.performSelectiveInvalidation(
-              [...invalidation.changedPaths],
-              invalidation.contentContext,
-              invalidation.token,
-              invalidation.reservedDataOnly,
-            ),
-          "Queued selective invalidation failed",
-        );
-      }, INVALIDATION_DEBOUNCE_MS)
-    );
+    this.selectiveInvalidationTimer = setTimeout(() => {
+      this.selectiveInvalidationTimer = null;
+      const scheduled = [...this.pendingSelectiveInvalidations.values()];
+      this.pendingSelectiveInvalidations.clear();
+      void this.runQueuedInvalidations(
+        scheduled,
+        (invalidation) =>
+          this.performSelectiveInvalidation(
+            [...invalidation.changedPaths],
+            invalidation.contentContext,
+            invalidation.token,
+            invalidation.reservedDataOnly,
+          ),
+        "Queued selective invalidation failed",
+      );
+    }, INVALIDATION_DEBOUNCE_MS);
   }
 
   /**
@@ -1855,36 +1845,34 @@ export class WebSocketManager {
   }
 
   private startHeartbeat(projectId: string): void {
-    this.wsHeartbeatTimer = captureRequestContext()(() =>
-      setInterval(() => {
-        const timeSinceLastPong = currentTime() - this.wsLastPong;
-        if (timeSinceLastPong <= WS_HEARTBEAT_TIMEOUT_MS) return;
+    this.wsHeartbeatTimer = setInterval(() => {
+      const timeSinceLastPong = currentTime() - this.wsLastPong;
+      if (timeSinceLastPong <= WS_HEARTBEAT_TIMEOUT_MS) return;
 
-        logger.warn(
-          "WebSocket heartbeat timeout, reconnecting",
-          this.getConnectionLogContext({
-            timeSinceLastPong,
-          }),
-        );
+      logger.warn(
+        "WebSocket heartbeat timeout, reconnecting",
+        this.getConnectionLogContext({
+          timeSinceLastPong,
+        }),
+      );
 
-        // Detach onclose before closing to prevent double-reconnect:
-        // ws.close() triggers onclose asynchronously, which would increment
-        // the failure counter and schedule a separate reconnect timer.
-        if (this.ws) {
-          this.ws.onclose = null;
-          try {
-            this.ws.close();
-          } catch (error) {
-            logger.error("WebSocket close failed during heartbeat timeout", {
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
+      // Detach onclose before closing to prevent double-reconnect:
+      // ws.close() triggers onclose asynchronously, which would increment
+      // the failure counter and schedule a separate reconnect timer.
+      if (this.ws) {
+        this.ws.onclose = null;
+        try {
+          this.ws.close();
+        } catch (error) {
+          logger.error("WebSocket close failed during heartbeat timeout", {
+            error: error instanceof Error ? error.message : String(error),
+          });
         }
+      }
 
-        this.cleanupTimers();
-        this.connect(projectId);
-      }, WS_HEARTBEAT_INTERVAL_MS)
-    );
+      this.cleanupTimers();
+      this.connect(projectId);
+    }, WS_HEARTBEAT_INTERVAL_MS);
   }
 
   private cleanupTimers(): void {

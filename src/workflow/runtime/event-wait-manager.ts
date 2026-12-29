@@ -1,7 +1,4 @@
-import {
-  captureRequestContext,
-  runOutsideRequests,
-} from "#veryfront/utils/logger/request-context.ts";
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import type { PendingEventWait, WaitNodeConfig, WorkflowRun } from "../types.ts";
 import { generateId, parseDuration } from "../types.ts";
@@ -974,13 +971,11 @@ export class EventWaitManager {
         MIN_EXPIRY_RETRY_DELAY_MS * 2 ** (attempt - 1),
         DEFAULT_DELIVERY_CLAIM_RECOVERY_DELAY_MS,
       );
-    const timer = captureRequestContext()(() =>
-      setTimeout(() => {
-        this.finalizationRetryTimers.delete(event.id);
-        if (this.destroyed) return;
-        void this.finalizeDelivery(wait, event, delivered);
-      }, retryDelay)
-    );
+    const timer = setTimeout(() => {
+      this.finalizationRetryTimers.delete(event.id);
+      if (this.destroyed) return;
+      void this.finalizeDelivery(wait, event, delivered);
+    }, retryDelay);
     unrefTimer(timer);
     this.finalizationRetryTimers.set(event.id, timer);
   }
@@ -1020,20 +1015,18 @@ export class EventWaitManager {
       MIN_EXPIRY_RETRY_DELAY_MS * 2 ** (attempt - 1),
       DEFAULT_DELIVERY_CLAIM_RECOVERY_DELAY_MS,
     );
-    const timer = captureRequestContext()(() =>
-      setTimeout(() => {
-        this.committedResumeRetryTimers.delete(key);
-        if (this.destroyed) return;
-        void this.reconcileCommittedResume(wait, event).catch((error) => {
-          logger.error(
-            "Failed to resume a run after its event-wait node committed",
-            { runId: wait.runId, waitId: wait.id, nodeId: wait.nodeId },
-            error,
-          );
-          this.scheduleCommittedResumeRetry(wait, event);
-        });
-      }, retryDelay)
-    );
+    const timer = setTimeout(() => {
+      this.committedResumeRetryTimers.delete(key);
+      if (this.destroyed) return;
+      void this.reconcileCommittedResume(wait, event).catch((error) => {
+        logger.error(
+          "Failed to resume a run after its event-wait node committed",
+          { runId: wait.runId, waitId: wait.id, nodeId: wait.nodeId },
+          error,
+        );
+        this.scheduleCommittedResumeRetry(wait, event);
+      });
+    }, retryDelay);
     unrefTimer(timer);
     this.committedResumeRetryTimers.set(key, timer);
   }
@@ -1091,19 +1084,17 @@ export class EventWaitManager {
       MIN_EXPIRY_RETRY_DELAY_MS * 2 ** (attempt - 1),
       DEFAULT_DELIVERY_CLAIM_RECOVERY_DELAY_MS,
     );
-    const timer = captureRequestContext()(() =>
-      setTimeout(() => {
-        this.deliveryRetryTimers.delete(runId);
-        if (this.destroyed) return;
-        void this.drain(runId, false).then((outcome) => {
-          if (outcome.failedEventIds.size > 0) this.scheduleDeliveryRetry(runId);
-          else this.clearDeliveryRetry(runId);
-        }).catch((error) => {
-          logger.error("Failed to retry buffered event delivery", { runId }, error);
-          this.scheduleDeliveryRetry(runId);
-        });
-      }, retryDelay)
-    );
+    const timer = setTimeout(() => {
+      this.deliveryRetryTimers.delete(runId);
+      if (this.destroyed) return;
+      void this.drain(runId, false).then((outcome) => {
+        if (outcome.failedEventIds.size > 0) this.scheduleDeliveryRetry(runId);
+        else this.clearDeliveryRetry(runId);
+      }).catch((error) => {
+        logger.error("Failed to retry buffered event delivery", { runId }, error);
+        this.scheduleDeliveryRetry(runId);
+      });
+    }, retryDelay);
     unrefTimer(timer);
     this.deliveryRetryTimers.set(runId, timer);
   }
@@ -1457,15 +1448,13 @@ export class EventWaitManager {
     const expiresAt = wait.expiresAt;
     if (!expiresAt || this.destroyed) return;
     this.clearOwnedExpiry(wait.id);
-    const timer = captureRequestContext()(() =>
-      setTimeout(() => {
-        this.clearExpiry(wait.id);
-        this.expire(wait).catch((error) => {
-          logger.error("Failed to apply event wait timeout", { waitId: wait.id }, error);
-          this.scheduleExpiry(wait, MIN_EXPIRY_RETRY_DELAY_MS);
-        });
-      }, Math.max(minimumDelayMs, expiresAt.getTime() - Date.now()))
-    );
+    const timer = setTimeout(() => {
+      this.clearExpiry(wait.id);
+      this.expire(wait).catch((error) => {
+        logger.error("Failed to apply event wait timeout", { waitId: wait.id }, error);
+        this.scheduleExpiry(wait, MIN_EXPIRY_RETRY_DELAY_MS);
+      });
+    }, Math.max(minimumDelayMs, expiresAt.getTime() - Date.now()));
     // Unreferenced like the sweep interval: a deadline timer is a convenience
     // for promptness, not what keeps the wait enforceable. A process done with
     // its work, an isolated per-run executor above all, must be free to exit

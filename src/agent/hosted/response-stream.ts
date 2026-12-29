@@ -1,4 +1,3 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { type HostedLifecycleExecution, runHostedLifecycle } from "./lifecycle.ts";
 
 /** Public API contract for hosted response stream writer. */
@@ -45,18 +44,16 @@ function startHostedResponseStreamHeartbeat<TChunk>(input: {
 }): { stop: () => void } {
   const startedAt = Date.now();
   let heartbeatCount = 0;
-  const interval = captureRequestContext()(() =>
-    setInterval(() => {
-      heartbeatCount += 1;
-      input.heartbeat.onBeat?.(getHeartbeatState(startedAt, heartbeatCount));
+  const interval = setInterval(() => {
+    heartbeatCount += 1;
+    input.heartbeat.onBeat?.(getHeartbeatState(startedAt, heartbeatCount));
 
-      try {
-        input.writer.write(input.heartbeat.buildChunk());
-      } catch {
-        clearInterval(interval);
-      }
-    }, input.heartbeat.intervalMs ?? 15_000)
-  );
+    try {
+      input.writer.write(input.heartbeat.buildChunk());
+    } catch {
+      clearInterval(interval);
+    }
+  }, input.heartbeat.intervalMs ?? 15_000);
 
   return {
     stop: () => {

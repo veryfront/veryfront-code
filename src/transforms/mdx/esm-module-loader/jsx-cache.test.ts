@@ -101,7 +101,7 @@ describe("ensureCachedJsxModulePatched", () => {
     } finally {
       AsyncLocalStorage.prototype.getStore = original;
       requestContextStore.exit = originalExit;
-      await __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      __jsxCacheInternals.cancelScheduledJsxCachePrunes();
       await remove(tempDir, { recursive: true });
     }
   });
@@ -132,7 +132,7 @@ describe("ensureCachedJsxModulePatched", () => {
     } finally {
       setLogLevel(level);
       unsubscribe();
-      await __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      __jsxCacheInternals.cancelScheduledJsxCachePrunes();
       await remove(tempDir, { recursive: true });
     }
   });

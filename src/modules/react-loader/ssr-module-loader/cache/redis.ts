@@ -1,6 +1,5 @@
 /** Redis caching for cross-pod SSR module sharing */
 
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { rendererLogger } from "#veryfront/utils";
 import { getSSRModuleRedisTTL, LOCAL_DEV_SSR_MODULE_TTL_SEC } from "../constants.ts";
 import { CacheBackends, createDistributedCodeCacheAccessor } from "#veryfront/cache/backend.ts";
@@ -210,9 +209,7 @@ export async function getFromRedis(cacheKey: string): Promise<string | null> {
     reads.queue.push({ key, read, resolve });
     // Backends accept at most MAX_BATCH_SIZE keys per batch.
     if (reads.queue.length >= MAX_BATCH_SIZE) void flushReads(gateway, reads);
-    else {reads.timer ??= captureRequestContext()(() =>
-        setTimeout(() => void flushReads(gateway, reads), BATCH_DELAY_MS)
-      );}
+    else reads.timer ??= setTimeout(() => void flushReads(gateway, reads), BATCH_DELAY_MS);
     return await read;
   } catch (error) {
     logger.debug("Distributed cache get failed", { key: cacheKey, error });

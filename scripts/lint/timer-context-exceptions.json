@@ -1413,5 +1413,130 @@
     "file": "src/transforms/mdx/esm-module-loader/jsx-cache.ts",
     "source": "hostSetTimeout(() => {\n    const fired = mapGet(scheduledJsxCachePrunes, pruneKey);\n    if (fired?.timer !== timer) return;\n    // Keep the map entry as this pass's reserved timer slot. A follow-up that\n    // the pass schedules can then replace it even when every other slot is\n    // occupied, without overflowing to persistence and racing completion.\n    fired.timer = undefined;\n    const generation = jsxCachePruneGeneration;\n    // Two passes for one directory can overlap: this one holds the map entry\n    // with no timer, so a follow-up is free to arm the next one before this\n    // pass settles. Identity has to be per pass, or whichever settles first\n    // retires the other's bookkeeping and hides it from teardown.\n    const passId = nextJsxCachePrunePassId++;\n    const pass = (async () => {\n      try {\n        await revisitJsxCacheDirectory(esmCacheDir, requestDirectory, generation);\n        const followUp = mapGet(scheduledJsxCachePrunes, pruneKey);\n        if (\n          followUp?.timer === undefined &&\n          !mapHas(queuedJsxCachePrunes, pruneKey) &&\n          fired.persistedGeneration !== undefined\n        ) {\n          await retirePersistedJsxCachePruneRequest(\n            esmCacheDir,\n            fired.persistedGeneration,\n            requestDirectory,\n          );\n        }\n      } finally {\n        mapDelete(inFlightJsxCachePrunes, passId);\n        releaseInFlightJsxCachePruneKey(pruneKey);\n        // Only retire the reserved slot when it is still this pass's. A newer\n        // pass for the same directory owns its own entry, and dropping that\n        // would strand the timer it just armed.\n        if (\n          mapGet(scheduledJsxCachePrunes, pruneKey) === fired &&\n          fired.timer === undefined\n        ) {\n          mapDelete(scheduledJsxCachePrunes, pruneKey);\n        }\n        // Requesting a promotion arms the next timer, so it belongs to the\n        // generation this pass started in. After a cancellation it would hand\n        // the following test a timer it never scheduled.\n        if (generation === jsxCachePruneGeneration) {\n          requestPersistedJsxCachePrunePromotion(requestDirectory);\n        }\n      }\n    })();\n    mapSet(inFlightJsxCachePrunes, passId, pass);\n    retainInFlightJsxCachePruneKey(pruneKey);\n  }, delayMs)",
     "reason": "Shared JSX prune/promotion/persistence maintenance uses captured native scheduling so project mutation of AsyncLocalStorage methods cannot interrupt cleanup. Maintenance diagnostics use a base logger without request or trace attribution."
+  },
+  {
+    "file": "src/agent/conversation/lifecycle-run-event-adapter.ts",
+    "source": "globalThis.setTimeout(callback, flushDelayMs)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/agent/hosted/chat-execution-runtime.ts",
+    "source": "setInterval(() => {\n    input.rootStreamWatchdog.keepAlive();\n  }, intervalMs)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/agent/hosted/response-stream.ts",
+    "source": "setInterval(() => {\n    heartbeatCount += 1;\n    input.heartbeat.onBeat?.(getHeartbeatState(startedAt, heartbeatCount));\n\n    try {\n      input.writer.write(input.heartbeat.buildChunk());\n    } catch {\n      clearInterval(interval);\n    }\n  }, input.heartbeat.intervalMs ?? 15_000)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/eval/agent-service/live-evals/runner.ts",
+    "source": "setInterval(() => {\n    input.log(\n      buildProgressLine({\n        caseId: input.caseId,\n        startedAt: input.startedAt,\n        progress: latestProgress,\n      }),\n    );\n  }, input.intervalMs)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/modules/react-loader/ssr-module-loader/cache/redis.ts",
+    "source": "setTimeout(() => void flushReads(gateway, reads), BATCH_DELAY_MS)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/modules/react-loader/transformed-module-coordinator.ts",
+    "source": "setInterval(() => {\n      if (this.#heartbeatPromise !== undefined || this.#disposed) return;\n      const renewal = this.#renewAllLeases();\n      this.#heartbeatPromise = renewal;\n      void renewal.finally(() => {\n        if (Object.is(this.#heartbeatPromise, renewal)) {\n          this.#heartbeatPromise = undefined;\n        }\n      });\n    }, this.#heartbeatIntervalMs)",
+    "reason": "Project-owned transformed-module lease renewal retains native context inheritance; scheduling after lease acquisition must not consult mutable logger context methods."
+  },
+  {
+    "file": "src/platform/adapters/fs/veryfront/websocket-manager.ts",
+    "source": "setTimeout(() => this.connect(projectId), delay)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/platform/adapters/fs/veryfront/websocket-manager.ts",
+    "source": "setTimeout(() => this.connect(projectId), delay)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/platform/adapters/fs/veryfront/websocket-manager.ts",
+    "source": "setTimeout(() => {\n      this.invalidationTimer = null;\n      const pending = [...this.pendingFullInvalidations.values()];\n      this.pendingFullInvalidations.clear();\n      void this.runQueuedInvalidations(\n        pending,\n        (invalidation) => this.performInvalidation(invalidation.contentContext, invalidation.token),\n        \"Queued full invalidation failed\",\n      );\n    }, INVALIDATION_DEBOUNCE_MS)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/platform/adapters/fs/veryfront/websocket-manager.ts",
+    "source": "setTimeout(() => {\n      this.selectiveInvalidationTimer = null;\n      const scheduled = [...this.pendingSelectiveInvalidations.values()];\n      this.pendingSelectiveInvalidations.clear();\n      void this.runQueuedInvalidations(\n        scheduled,\n        (invalidation) =>\n          this.performSelectiveInvalidation(\n            [...invalidation.changedPaths],\n            invalidation.contentContext,\n            invalidation.token,\n            invalidation.reservedDataOnly,\n          ),\n        \"Queued selective invalidation failed\",\n      );\n    }, INVALIDATION_DEBOUNCE_MS)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/platform/adapters/fs/veryfront/websocket-manager.ts",
+    "source": "setInterval(() => {\n      const timeSinceLastPong = currentTime() - this.wsLastPong;\n      if (timeSinceLastPong <= WS_HEARTBEAT_TIMEOUT_MS) return;\n\n      logger.warn(\n        \"WebSocket heartbeat timeout, reconnecting\",\n        this.getConnectionLogContext({\n          timeSinceLastPong,\n        }),\n      );\n\n      // Detach onclose before closing to prevent double-reconnect:\n      // ws.close() triggers onclose asynchronously, which would increment\n      // the failure counter and schedule a separate reconnect timer.\n      if (this.ws) {\n        this.ws.onclose = null;\n        try {\n          this.ws.close();\n        } catch (error) {\n          logger.error(\"WebSocket close failed during heartbeat timeout\", {\n            error: error instanceof Error ? error.message : String(error),\n          });\n        }\n      }\n\n      this.cleanupTimers();\n      this.connect(projectId);\n    }, WS_HEARTBEAT_INTERVAL_MS)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/platform/compat/process/command.ts",
+    "source": "setInterval(() => {\n        if (processGroupHasMembers(pid)) {\n          restartChecks();\n          return;\n        }\n        onGroupEmpty();\n        // A chain of immediates can keep Deno running even the confirmation\n        // timers without polling the pipes. Such a turn is not idle. Check\n        // before scheduling our own immediate so we don't count it as work.\n        if (\n          budget.chunksReceived !== seenChunks ||\n          getNodeCompatibilityProcess()?.getActiveResourcesInfo?.().includes(\"Immediate\")\n        ) {\n          restartChecks();\n          return;\n        }\n        idleChecks += 1;\n        if (idleChecks < 2 || cancelDrainConfirmation !== undefined) return;\n        confirmDrainedThenRelease();\n      }, EXITED_CAPTURE_CHECK_MS)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/sandbox/lazy-sandbox.ts",
+    "source": "setInterval(() => {\n      void this.heartbeat().then(() => {\n        this.heartbeatFailureCount = 0;\n      }).catch((error) => {\n        this.heartbeatFailureCount++;\n        if (this.heartbeatFailureCount >= LazySandbox.HEARTBEAT_WARN_AFTER_FAILURES) {\n          logger.warn(\n            `[sandbox] Heartbeat has failed ${this.heartbeatFailureCount} consecutive time(s); ` +\n              \"sandbox may have been reclaimed. Next operation will attempt to reprovision.\",\n            error,\n          );\n        }\n      });\n    }, this.heartbeatIntervalMs)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/server/dev-server/file-watcher.ts",
+    "source": "setTimeout(() => {\n      void this.processChanges();\n    }, this.debounceMs)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/server/runtime-handler/request-tracker.ts",
+    "source": "setTimeout(() => {\n        const elapsedMs = Math.round(performance.now() - startTime);\n        logger.warn(\"Slow request detected\", {\n          requestId,\n          projectSlug,\n          path,\n          method,\n          elapsedMs,\n          inFlightCount: this.inFlight.size,\n        });\n\n        tracked.verySlowTimer = setTimeout(() => {\n          const verySlowElapsedMs = Math.round(performance.now() - startTime);\n          logger.error(\"Very slow request - likely stuck\", {\n            requestId,\n            projectSlug,\n            path,\n            method,\n            elapsedMs: verySlowElapsedMs,\n            inFlightCount: this.inFlight.size,\n          });\n        }, VERY_SLOW_REQUEST_THRESHOLD_MS - SLOW_REQUEST_THRESHOLD_MS);\n        if (tracked.verySlowTimer) unrefTimer(tracked.verySlowTimer);\n      }, SLOW_REQUEST_THRESHOLD_MS)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/server/runtime-handler/request-tracker.ts",
+    "source": "setTimeout(() => {\n          const verySlowElapsedMs = Math.round(performance.now() - startTime);\n          logger.error(\"Very slow request - likely stuck\", {\n            requestId,\n            projectSlug,\n            path,\n            method,\n            elapsedMs: verySlowElapsedMs,\n            inFlightCount: this.inFlight.size,\n          });\n        }, VERY_SLOW_REQUEST_THRESHOLD_MS - SLOW_REQUEST_THRESHOLD_MS)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/server/runtime-handler/request-tracker.ts",
+    "source": "setTimeout(resolve, Math.min(pollIntervalMs, remainingMs))",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/workflow/claude-code/websocket-publisher.ts",
+    "source": "globalThis.setInterval(() => {\n        // Stop interval if socket is no longer usable (prevents resource leak)\n        const { socket } = this.config;\n        if (this.closed || socket.readyState !== WebSocket.OPEN) {\n          this.stopPingInterval();\n          return;\n        }\n\n        // Server-side ping to keep connection alive\n        this.send({\n          type: \"pong\",\n          timestamp: Date.now(),\n          runId: this.#connectionRunId,\n        } as PongEvent);\n      }, this.config.pingInterval)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/workflow/executor/workflow-executor.ts",
+    "source": "setTimeout(() => {\n        if (!executionController.signal.aborted) executionController.abort(timeoutError);\n      }, timeoutMs)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/workflow/executor/workflow-executor.ts",
+    "source": "setTimeout(resolve, gracePeriod)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/workflow/executor/workflow-executor.ts",
+    "source": "setTimeout(() => {\n      this.cancelledWaitCleanupTimers.delete(runId);\n      void this.clearPendingEventWaits(runId);\n    }, delay)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/workflow/runtime/event-wait-manager.ts",
+    "source": "setTimeout(() => {\n      this.finalizationRetryTimers.delete(event.id);\n      if (this.destroyed) return;\n      void this.finalizeDelivery(wait, event, delivered);\n    }, retryDelay)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/workflow/runtime/event-wait-manager.ts",
+    "source": "setTimeout(() => {\n      this.committedResumeRetryTimers.delete(key);\n      if (this.destroyed) return;\n      void this.reconcileCommittedResume(wait, event).catch((error) => {\n        logger.error(\n          \"Failed to resume a run after its event-wait node committed\",\n          { runId: wait.runId, waitId: wait.id, nodeId: wait.nodeId },\n          error,\n        );\n        this.scheduleCommittedResumeRetry(wait, event);\n      });\n    }, retryDelay)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/workflow/runtime/event-wait-manager.ts",
+    "source": "setTimeout(() => {\n      this.deliveryRetryTimers.delete(runId);\n      if (this.destroyed) return;\n      void this.drain(runId, false).then((outcome) => {\n        if (outcome.failedEventIds.size > 0) this.scheduleDeliveryRetry(runId);\n        else this.clearDeliveryRetry(runId);\n      }).catch((error) => {\n        logger.error(\"Failed to retry buffered event delivery\", { runId }, error);\n        this.scheduleDeliveryRetry(runId);\n      });\n    }, retryDelay)",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/workflow/runtime/event-wait-manager.ts",
+    "source": "setTimeout(() => {\n      this.clearExpiry(wait.id);\n      this.expire(wait).catch((error) => {\n        logger.error(\"Failed to apply event wait timeout\", { waitId: wait.id }, error);\n        this.scheduleExpiry(wait, MIN_EXPIRY_RETRY_DELAY_MS);\n      });\n    }, Math.max(minimumDelayMs, expiresAt.getTime() - Date.now()))",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
   }
 ]

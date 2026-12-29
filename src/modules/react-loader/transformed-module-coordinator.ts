@@ -1,4 +1,3 @@
-import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import {
   dirname,
   extname,
@@ -827,18 +826,16 @@ export class TransformedModuleCoordinator {
 
   #startHeartbeat(): void {
     if (this.#heartbeatTimer !== undefined || this.#disposed) return;
-    this.#heartbeatTimer = runOutsideRequests(() =>
-      setInterval(() => {
-        if (this.#heartbeatPromise !== undefined || this.#disposed) return;
-        const renewal = this.#renewAllLeases();
-        this.#heartbeatPromise = renewal;
-        void renewal.finally(() => {
-          if (Object.is(this.#heartbeatPromise, renewal)) {
-            this.#heartbeatPromise = undefined;
-          }
-        });
-      }, this.#heartbeatIntervalMs)
-    );
+    this.#heartbeatTimer = setInterval(() => {
+      if (this.#heartbeatPromise !== undefined || this.#disposed) return;
+      const renewal = this.#renewAllLeases();
+      this.#heartbeatPromise = renewal;
+      void renewal.finally(() => {
+        if (Object.is(this.#heartbeatPromise, renewal)) {
+          this.#heartbeatPromise = undefined;
+        }
+      });
+    }, this.#heartbeatIntervalMs);
 
     const rawTimer: unknown = this.#heartbeatTimer;
     const timer = rawTimer as { unref?: () => void };

@@ -4,7 +4,6 @@
  * Main orchestrator for executing durable workflows
  **************************/
 
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { logger as baseLogger, sleep } from "#veryfront/utils";
 import {
   ensureError,
@@ -1048,11 +1047,9 @@ export class WorkflowExecutor {
       const timeoutError = TIMEOUT_ERROR.create({
         detail: `Workflow timed out after ${timeoutMs}ms`,
       });
-      timeoutId = captureRequestContext()(() =>
-        setTimeout(() => {
-          if (!executionController.signal.aborted) executionController.abort(timeoutError);
-        }, timeoutMs)
-      );
+      timeoutId = setTimeout(() => {
+        if (!executionController.signal.aborted) executionController.abort(timeoutError);
+      }, timeoutMs);
     }
 
     try {
@@ -1134,7 +1131,7 @@ export class WorkflowExecutor {
       () => undefined,
     );
     const graceExpired = new Promise<void>((resolve) => {
-      graceTimeoutId = captureRequestContext()(() => setTimeout(resolve, gracePeriod));
+      graceTimeoutId = setTimeout(resolve, gracePeriod);
     });
 
     try {
@@ -1297,12 +1294,10 @@ export class WorkflowExecutor {
       CANCELLED_WAIT_CLEANUP_RETRY_BASE_MS * 2 ** (attempt - 1),
       CANCELLED_WAIT_CLEANUP_RETRY_MAX_MS,
     );
-    const timer = captureRequestContext()(() =>
-      setTimeout(() => {
-        this.cancelledWaitCleanupTimers.delete(runId);
-        void this.clearPendingEventWaits(runId);
-      }, delay)
-    );
+    const timer = setTimeout(() => {
+      this.cancelledWaitCleanupTimers.delete(runId);
+      void this.clearPendingEventWaits(runId);
+    }, delay);
     unrefTimer(timer);
     this.cancelledWaitCleanupTimers.set(runId, timer);
   }

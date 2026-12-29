@@ -4,7 +4,6 @@
  * Provides bidirectional communication between client and agent.
  */
 
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import type {
   ApprovalRequestEvent,
@@ -520,23 +519,21 @@ export class WebSocketPublisher implements BidirectionalPublisher {
 
   private startPingInterval(): void {
     if (this.config.pingInterval > 0) {
-      this.pingTimer = captureRequestContext()(() =>
-        globalThis.setInterval(() => {
-          // Stop interval if socket is no longer usable (prevents resource leak)
-          const { socket } = this.config;
-          if (this.closed || socket.readyState !== WebSocket.OPEN) {
-            this.stopPingInterval();
-            return;
-          }
+      this.pingTimer = globalThis.setInterval(() => {
+        // Stop interval if socket is no longer usable (prevents resource leak)
+        const { socket } = this.config;
+        if (this.closed || socket.readyState !== WebSocket.OPEN) {
+          this.stopPingInterval();
+          return;
+        }
 
-          // Server-side ping to keep connection alive
-          this.send({
-            type: "pong",
-            timestamp: Date.now(),
-            runId: this.#connectionRunId,
-          } as PongEvent);
-        }, this.config.pingInterval)
-      );
+        // Server-side ping to keep connection alive
+        this.send({
+          type: "pong",
+          timestamp: Date.now(),
+          runId: this.#connectionRunId,
+        } as PongEvent);
+      }, this.config.pingInterval);
     }
   }
 

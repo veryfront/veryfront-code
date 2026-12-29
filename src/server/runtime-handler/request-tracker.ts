@@ -5,10 +5,7 @@
  * Helps identify when the event loop is blocked or requests are hanging.
  */
 
-import {
-  captureRequestContext,
-  runOutsideRequests,
-} from "#veryfront/utils/logger/request-context.ts";
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { serverLogger } from "#veryfront/utils";
 import { unrefTimer } from "#veryfront/compat/process.ts";
 import { isLightweightPath, isWebSocketPath } from "./request-utils.ts";
@@ -205,7 +202,7 @@ class RequestTracker {
       !isWebSocketPath(path) &&
       !isLightweightPath(path)
     ) {
-      tracked.slowTimer = captureRequestContext()(setTimeout.bind(undefined, () => {
+      tracked.slowTimer = setTimeout(() => {
         const elapsedMs = Math.round(performance.now() - startTime);
         logger.warn("Slow request detected", {
           requestId,
@@ -216,21 +213,19 @@ class RequestTracker {
           inFlightCount: this.inFlight.size,
         });
 
-        tracked.verySlowTimer = captureRequestContext()(() =>
-          setTimeout(() => {
-            const verySlowElapsedMs = Math.round(performance.now() - startTime);
-            logger.error("Very slow request - likely stuck", {
-              requestId,
-              projectSlug,
-              path,
-              method,
-              elapsedMs: verySlowElapsedMs,
-              inFlightCount: this.inFlight.size,
-            });
-          }, VERY_SLOW_REQUEST_THRESHOLD_MS - SLOW_REQUEST_THRESHOLD_MS)
-        );
+        tracked.verySlowTimer = setTimeout(() => {
+          const verySlowElapsedMs = Math.round(performance.now() - startTime);
+          logger.error("Very slow request - likely stuck", {
+            requestId,
+            projectSlug,
+            path,
+            method,
+            elapsedMs: verySlowElapsedMs,
+            inFlightCount: this.inFlight.size,
+          });
+        }, VERY_SLOW_REQUEST_THRESHOLD_MS - SLOW_REQUEST_THRESHOLD_MS);
         if (tracked.verySlowTimer) unrefTimer(tracked.verySlowTimer);
-      }, SLOW_REQUEST_THRESHOLD_MS));
+      }, SLOW_REQUEST_THRESHOLD_MS);
       if (tracked.slowTimer) unrefTimer(tracked.slowTimer);
     }
 
@@ -391,9 +386,7 @@ class RequestTracker {
 
       const remainingMs = Math.max(0, timeoutMs - (Date.now() - startTime));
       await new Promise<void>((resolve) =>
-        captureRequestContext()(
-          setTimeout.bind(undefined, resolve, Math.min(pollIntervalMs, remainingMs)),
-        )
+        setTimeout(resolve, Math.min(pollIntervalMs, remainingMs))
       );
     }
 

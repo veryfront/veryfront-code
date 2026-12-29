@@ -9,10 +9,17 @@ includes worker pool maintenance and aggregate lifecycle messages, JSX artifact
 maintenance, process metrics, cache eviction, routing refresh, retention sweeps,
 and backend maintenance and polling loops. Their log lines belong to no request.
 
-Use `captureRequestContext()(() => setTimeout(...))` for a request or project
-operation. This includes slow-request diagnostics, project connections, stream
-heartbeats and run retries when scheduling occurs before project execution. Capture at
-the point that owns the operation, before handing it to shared scheduling code.
+Use `captureRequestContext()` when a request or project callback will be invoked
+later by shared scheduling code. Capture at the point that owns the operation,
+before handing the callback to that code. Worker callbacks use this boundary.
+
+Timers scheduled immediately inside their owning request already inherit its
+context. Slow-request diagnostics, project connections, stream heartbeats, SSR
+batches, command capture drains and run retries retain native inheritance with
+exact reasoned exceptions. Adding an ambient lookup at these scheduling sites
+adds a failure point when project code replaces logger context methods. The
+transformed-module coordinator also preserves native scheduling for its
+project-owned filesystem lease renewal.
 
 The check parses server source, including bound timer aliases. Browser entrypoints,
 React components, generated bundles, test files and testing helpers are excluded.
