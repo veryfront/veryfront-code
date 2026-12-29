@@ -1,4 +1,3 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import {
   addAbortSignalListenerOnce,
   isAbortSignalAborted,
@@ -156,7 +155,7 @@ export function observeProjectRunCancellation(input: {
     const signal: AbortSignal = apply(signalGetter, controller, []);
     requestController = controller;
     let expired = false;
-    const timeout = requestTimer = scheduleWithRequestContext(() => {
+    const timeout = requestTimer = setTimer(() => {
       expired = true;
       apply(abort, controller, []);
     }, min(timeoutMs, expiresAt - now()));
@@ -179,7 +178,7 @@ export function observeProjectRunCancellation(input: {
       requestController = undefined;
       // A transport ignoring abort retains this sole slot until it settles; never overlap it.
       if (live()) {
-        pollTimer = scheduleWithRequestContext(() => {
+        pollTimer = setTimer(() => {
           ignore(poll());
         }, intervalMs);
       } else dispose();
@@ -187,11 +186,4 @@ export function observeProjectRunCancellation(input: {
   };
   if (active) ignore(poll());
   return dispose;
-}
-
-function scheduleWithRequestContext(
-  callback: () => void,
-  delayMs: number,
-): ReturnType<typeof setTimeout> {
-  return captureRequestContext()(() => setTimer(callback, delayMs));
 }

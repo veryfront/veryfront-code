@@ -1,4 +1,3 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
 import type { RecoverySessionOwner } from "./recovery-session-owner.ts";
 
@@ -33,8 +32,8 @@ export async function startManagedRecoveryLifetime(
       deadline = monotonicNow() + remaining;
       if (expiryTimer !== undefined) cancel(expiryTimer);
       if (renewalTimer !== undefined) cancel(renewalTimer);
-      expiryTimer = scheduleWithRequestContext(fail, remaining);
-      renewalTimer = scheduleWithRequestContext(() => {
+      expiryTimer = schedule(fail, remaining);
+      renewalTimer = schedule(() => {
         void chainPrivatePromise(renew(), () => {}, fail);
       }, Math.min(1_000, remaining / 2));
     } catch (error) {
@@ -57,11 +56,4 @@ export async function startManagedRecoveryLifetime(
       await renew();
     },
   };
-}
-
-function scheduleWithRequestContext(
-  callback: () => void,
-  delayMs: number,
-): ReturnType<typeof setTimeout> {
-  return captureRequestContext()(() => schedule(callback, delayMs));
 }

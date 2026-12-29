@@ -23,9 +23,10 @@ Each entry includes its file, exact call and reason: an awaited yield, deadline,
 cancellation or bounded retry belongs to its caller and does not start shared
 maintenance. Dedicated child process liveness timers have no host request context.
 Exceptions match call text and multiplicity, so a changed callback or another copy
-requires a new choice. The capability-backed run mirror keeps native timer context
-inheritance for its bounded flush and retry operations. Its listed exceptions avoid
-calling mutable AsyncLocalStorage methods while credential transport is active.
+requires a new choice. Capability-backed mirrors, stop observation, recovery and detached execution
+lifetimes, and their stream heartbeats keep native timer context inheritance.
+Their listed exceptions avoid calling mutable AsyncLocalStorage methods after
+project execution starts, so project mutations cannot stop renewal or cancellation.
 Prefer an explicit context boundary for new timers.
 
 Run `deno task lint:timer-context`. CI's lint task runs both the repository audit

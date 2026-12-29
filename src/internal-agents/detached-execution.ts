@@ -1,4 +1,3 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
 import {
   getVerifiedNativeRecoveryExecutionView,
@@ -351,8 +350,8 @@ export async function startDetachedProjectAgent(input: {
     deadline = monotonicNow() + remaining;
     if (expiryTimer !== undefined) unschedule(expiryTimer);
     if (renewalTimer !== undefined) unschedule(renewalTimer);
-    expiryTimer = scheduleWithRequestContext(lose, remaining);
-    renewalTimer = scheduleWithRequestContext(() => {
+    expiryTimer = schedule(lose, remaining);
+    renewalTimer = schedule(() => {
       void heartbeat(false).catch(lose);
     }, min(20_000, remaining / 2));
   };
@@ -399,7 +398,7 @@ export async function startDetachedProjectAgent(input: {
       if (await tryFinalize(body)) return;
       if (!active || !current || monotonicNow() >= deadline) break;
       await new Promise<void>((resolve) =>
-        scheduleWithRequestContext(resolve, min(100, max(1, deadline - monotonicNow())))
+        schedule(resolve, min(100, max(1, deadline - monotonicNow())))
       );
     }
     throw new Error("Detached execution lost finalization ownership");
@@ -505,11 +504,4 @@ export async function startDetachedProjectAgent(input: {
     }
   })();
   return acceptedResponse(await owned.acceptance);
-}
-
-function scheduleWithRequestContext(
-  callback: () => void,
-  delayMs: number,
-): ReturnType<typeof setTimeout> {
-  return captureRequestContext()(() => schedule(callback, delayMs));
 }

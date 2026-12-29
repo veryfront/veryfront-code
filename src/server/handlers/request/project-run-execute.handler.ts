@@ -1,4 +1,3 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { assertProjectModulesRunHere } from "#veryfront/discovery/host-evaluation.ts";
 import {
   readRunReply,
@@ -3305,7 +3304,7 @@ function createProjectRunObservationMirror(input: {
   };
   const startFlushTimer = () => {
     if (disabled || flushTimer !== undefined || pendingEvents.length === 0) return;
-    flushTimer = scheduleWithRequestContext(() => {
+    flushTimer = TaskSetTimeout(() => {
       flushTimer = undefined;
       schedulePendingBatches(true);
     }, PROJECT_RUN_OBSERVATION_FLUSH_DELAY_MS);
@@ -6113,11 +6112,4 @@ export class ProjectRunExecuteHandler extends BaseHandler {
       }
     });
   }
-}
-
-function scheduleWithRequestContext(
-  callback: () => void,
-  delayMs: number,
-): ReturnType<typeof setTimeout> {
-  return captureRequestContext()(() => TaskSetTimeout(callback, delayMs));
 }

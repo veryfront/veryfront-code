@@ -1253,5 +1253,50 @@
     "file": "src/agent/conversation/run-mirror.ts",
     "source": "setTimeout(() => {\n      signal.removeEventListener(\"abort\", onAbort);\n      resolve();\n    }, delayMs)",
     "reason": "Awaited request-owned mirror retry delay, cancelled by its caller. Native timer inheritance preserves context without consulting mutable AsyncLocalStorage methods in capability-backed credential transport."
+  },
+  {
+    "file": "src/server/handlers/request/project-run-cancellation-observer.ts",
+    "source": "setTimer(() => {\n      expired = true;\n      apply(abort, controller, []);\n    }, min(timeoutMs, expiresAt - now()))",
+    "reason": "Request-owned stop observation and bounded HTTP deadline; native timer inheritance avoids mutable ambient context methods during capability-backed execution."
+  },
+  {
+    "file": "src/server/handlers/request/project-run-cancellation-observer.ts",
+    "source": "setTimer(() => {\n          ignore(poll());\n        }, intervalMs)",
+    "reason": "Request-owned stop observation and bounded HTTP deadline; native timer inheritance avoids mutable ambient context methods during capability-backed execution."
+  },
+  {
+    "file": "src/internal-agents/managed-recovery-lifetime.ts",
+    "source": "schedule(fail, remaining)",
+    "reason": "Request-owned recovery lease expiry and renewal; native timer inheritance avoids mutable ambient context methods during project execution."
+  },
+  {
+    "file": "src/internal-agents/managed-recovery-lifetime.ts",
+    "source": "schedule(() => {\n        void chainPrivatePromise(renew(), () => {}, fail);\n      }, Math.min(1_000, remaining / 2))",
+    "reason": "Request-owned recovery lease expiry and renewal; native timer inheritance avoids mutable ambient context methods during project execution."
+  },
+  {
+    "file": "src/internal-agents/detached-execution.ts",
+    "source": "schedule(lose, remaining)",
+    "reason": "Request-owned detached lease expiry, renewal and bounded finalization retry; native timer inheritance avoids mutable ambient context methods during project execution."
+  },
+  {
+    "file": "src/internal-agents/detached-execution.ts",
+    "source": "schedule(() => {\n      void heartbeat(false).catch(lose);\n    }, min(20_000, remaining / 2))",
+    "reason": "Request-owned detached lease expiry, renewal and bounded finalization retry; native timer inheritance avoids mutable ambient context methods during project execution."
+  },
+  {
+    "file": "src/internal-agents/detached-execution.ts",
+    "source": "schedule(resolve, min(100, max(1, deadline - monotonicNow())))",
+    "reason": "Request-owned detached lease expiry, renewal and bounded finalization retry; native timer inheritance avoids mutable ambient context methods during project execution."
+  },
+  {
+    "file": "src/server/handlers/request/project-run-execute.handler.ts",
+    "source": "TaskSetTimeout(() => {\n      flushTimer = undefined;\n      schedulePendingBatches(true);\n    }, PROJECT_RUN_OBSERVATION_FLUSH_DELAY_MS)",
+    "reason": "Request-owned bounded observation flush; native timer inheritance avoids mutable ambient context methods during capability-backed execution."
+  },
+  {
+    "file": "src/internal-agents/run-stream.ts",
+    "source": "setInterval(\n              enqueueHeartbeatIfAttached,\n              INTERNAL_AGENT_RUNTIME_HEARTBEAT_INTERVAL_MS,\n            )",
+    "reason": "Request-owned stream heartbeat, cleared when its stream ends. Native timer inheritance preserves context without consulting mutable ambient context methods after project execution starts."
   }
 ]
