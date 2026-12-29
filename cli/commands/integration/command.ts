@@ -26,6 +26,11 @@ const schema = defineSchema((v) =>
     argumentsJson: v.string().optional(),
     argumentsFile: v.string().optional(),
     search: v.string().optional(),
+    category: v.string().regex(
+      /^[a-z0-9-]+$/,
+      "--category accepts only lowercase letters, digits and hyphens.",
+    ).optional(),
+    kind: v.enum(["read", "write"]).optional(),
     toolName: v.string().min(1).optional(),
     noBrowser: v.boolean().default(false),
     redirectUri: v.string().optional(),
@@ -44,6 +49,8 @@ export const parseIntegrationArgs = createArgParser(lazySchema(schema), {
   argumentsJson: { keys: ["args"], type: "string" },
   argumentsFile: { keys: ["args-file"], type: "string" },
   search: { keys: ["search"], type: "string" },
+  category: { keys: ["category"], type: "string" },
+  kind: { keys: ["kind"], type: "string" },
   toolName: { keys: ["tool"], type: "string" },
   noBrowser: { keys: ["no-browser"], type: "boolean" },
   redirectUri: { keys: ["redirect-uri"], type: "string" },
@@ -219,7 +226,7 @@ export async function runIntegrationOperation(
   if (options.subcommand === "list") {
     return {
       integrations: await collectIntegrationRows(
-        client.listIntegrations({ search: options.search }),
+        client.listIntegrations({ search: options.search, category: options.category }),
       ),
     };
   }

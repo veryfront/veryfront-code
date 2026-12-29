@@ -33,6 +33,59 @@ describe("Completions Command", () => {
       assertStringIncludes(line, " -r -f -a 'user project'");
     });
 
+    it("offers only read and write after --kind in bash", () => {
+      const script = generateBashCompletions();
+      assertStringIncludes(
+        script,
+        'if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --kind ]]; then\n' +
+          '        COMPREPLY=( $(compgen -W "read write" -- "${cur}") )\n',
+      );
+      assertEquals(script.split("== --kind ]]; then").length, 2);
+    });
+
+    it("declares a kind value action in zsh", () => {
+      assertMatch(generateZshCompletions(), /--kind\[[^\]\n]*\]:kind:\(read write\)/);
+    });
+
+    it("requires a kind argument and disables file candidates in fish", () => {
+      const line =
+        generateFishCompletions().split("\n").find((line) =>
+          line.includes("__fish_seen_subcommand_from integration") && line.includes("-l 'kind'")
+        ) ?? "";
+      assertStringIncludes(line, " -r -f -a 'read write'");
+    });
+
+    it("offers no declared values after free-form integration flags", () => {
+      assertEquals(generateBashCompletions().includes("== --search ]]"), false);
+      assertMatch(generateZshCompletions(), /\$'--search\[[^\]\n]*\]'/);
+      const line =
+        generateFishCompletions().split("\n").find((line) =>
+          line.includes("__fish_seen_subcommand_from integration") && line.includes("-l 'search'")
+        ) ?? "";
+      assertEquals(line.includes(" -a '"), false);
+    });
+
+    it("reads kind candidates from the help declaration in every shell", () => {
+      const option = integrationHelp.options!.find((option) => option.flag.startsWith("--kind "))!;
+      const original = option.flag;
+      try {
+        option.flag = "--kind <mutating|safe>";
+        for (
+          const generate of [
+            generateBashCompletions,
+            generateZshCompletions,
+            generateFishCompletions,
+          ]
+        ) {
+          const script = generate();
+          assertStringIncludes(script, "mutating safe");
+          assertEquals(script.includes("read write"), false);
+        }
+      } finally {
+        option.flag = original;
+      }
+    });
+
     it("reads candidates from the help declaration in every shell", () => {
       const option = integrationHelp.options!.find((option) => option.flag.startsWith("--scope "))!;
       const original = option.flag;
@@ -144,10 +197,10 @@ describe("Completions Command", () => {
   });
 
   describe("generateBashCompletions", () => {
-    it("offers list and token only immediately after env alongside its flags", () => {
+    it("offers list, token and vars only immediately after env alongside its flags", () => {
       const branch = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
-      assertStringIncludes(branch, 'subcommands="list token"');
+      assertStringIncludes(branch, 'subcommands="list token vars"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --env');
     });
 
@@ -156,6 +209,7 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
       assertStringIncludes(branch, 'subcommands="list run runs activate pause resume delete"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --input');
+      assertStringIncludes(branch, "--cursor");
     });
 
     it("adds integration subcommands only at the second argument", () => {
@@ -203,10 +257,10 @@ describe("Completions Command", () => {
   });
 
   describe("generateZshCompletions", () => {
-    it("offers list and token only immediately after env alongside its flags", () => {
+    it("offers list, token and vars only immediately after env alongside its flags", () => {
       const branch = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
-      assertStringIncludes(branch, 'subcommands="list token"');
+      assertStringIncludes(branch, 'subcommands="list token vars"');
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
       assertStringIncludes(branch, "--env[");
     });
@@ -217,6 +271,7 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, 'subcommands="list run runs activate pause resume delete"');
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
       assertStringIncludes(branch, "--input[");
+      assertStringIncludes(branch, "--cursor[");
     });
 
     it("completes the first integration argument alongside its flags", () => {
@@ -262,11 +317,11 @@ describe("Completions Command", () => {
   });
 
   describe("generateFishCompletions", () => {
-    it("offers list and token only immediately after env alongside its flags", () => {
+    it("offers list, token and vars only immediately after env alongside its flags", () => {
       const script = generateFishCompletions();
       assertStringIncludes(
         script,
-        "-n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 2' -f -a 'list token'",
+        "-n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 2' -f -a 'list token vars'",
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'env'");
     });
@@ -278,6 +333,7 @@ describe("Completions Command", () => {
         "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list run runs activate pause resume delete'",
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'input'");
+      assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'cursor'");
     });
 
     it("offers integration subcommands only immediately after integration", () => {

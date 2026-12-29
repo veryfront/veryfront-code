@@ -23,6 +23,7 @@ import { createStubModule, type DeferredImportErrorDescriptor } from "./utils/st
 import {
   findDynamicImportSpans,
   findStaticImportFromSpans,
+  findStaticSideEffectImportSpans,
   replaceSourceSpans,
   type SourceSpanReplacement,
 } from "./utils/source-spans.ts";
@@ -127,6 +128,7 @@ export function findVfModuleImports(
   start: number;
   end: number;
   isDynamic?: boolean;
+  isSideEffect?: boolean;
 }> {
   const matchVfModule = (specifier: string): string | null =>
     specifier.match(/^\/?(_vf_modules\/.+)$/)?.[1] ?? null;
@@ -141,7 +143,12 @@ export function findVfModuleImports(
     MAX_MDX_MODULE_IMPORTS_PER_FILE + 1,
   ).map((importSpan) => ({ ...importSpan, isDynamic: true }));
 
-  return [...staticImports, ...dynamicImports]
+  const sideEffectImports = findStaticSideEffectImportSpans(
+    code,
+    matchVfModule,
+    MAX_MDX_MODULE_IMPORTS_PER_FILE + 1,
+  ).map((importSpan) => ({ ...importSpan, isSideEffect: true }));
+  return [...staticImports, ...dynamicImports, ...sideEffectImports]
     .map((importSpan) => {
       const { path, suffix } = splitSpecifierSuffix(importSpan.path);
       return { ...importSpan, path, suffix };
@@ -161,6 +168,7 @@ export async function processVfModuleImports(
     start: number;
     end: number;
     isDynamic?: boolean;
+    isSideEffect?: boolean;
   }>,
   context: MdxPreparationContext,
   projectDir: string,
@@ -240,7 +248,7 @@ export async function processVfModuleImports(
 
   const results = await parallelMap(
     imports,
-    async ({ original, path, suffix, start, end, isDynamic }, index) => {
+    async ({ original, path, suffix, start, end, isDynamic, isSideEffect }, index) => {
       return await withSpan(
         SpanNames.MDX_FETCH_MODULE,
         async () => {
@@ -271,7 +279,17 @@ export async function processVfModuleImports(
             path,
             durationMs: (performance.now() - moduleStart).toFixed(1),
           });
-          return { original, start, end, filePath, path, suffix, isDynamic, deferredError };
+          return {
+            original,
+            start,
+            end,
+            filePath,
+            path,
+            suffix,
+            isDynamic,
+            isSideEffect,
+            deferredError,
+          };
         },
         {
           "mdx.module_path": path,
@@ -291,15 +309,17 @@ export async function processVfModuleImports(
 
   const replacements: SourceSpanReplacement[] = [];
   for (
-    const { original, start, end, filePath, path, suffix, isDynamic, deferredError } of results
+    const { original, start, end, filePath, path, suffix, isDynamic, isSideEffect, deferredError }
+      of results
   ) {
+    const staticPrefix = isSideEffect ? "import" : "from";
     if (filePath) {
       const importTarget = toImportStringLiteral(`${toFileUrl(filePath).href}${suffix ?? ""}`);
       replacements.push({
         start,
         end,
         expected: original,
-        replacement: isDynamic ? importTarget : `from ${importTarget}`,
+        replacement: isDynamic ? importTarget : `${staticPrefix} ${importTarget}`,
       });
       continue;
     }
@@ -342,7 +362,7 @@ export async function processVfModuleImports(
         start,
         end,
         expected: original,
-        replacement: isDynamic ? importTarget : `from ${importTarget}`,
+        replacement: isDynamic ? importTarget : `${staticPrefix} ${importTarget}`,
       });
     }
   }

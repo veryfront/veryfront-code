@@ -3,6 +3,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { type ApiConfig, type ApiResult, callOperation } from "./client.ts";
 import apiContract from "./contract/openapi.sdk.json" with { type: "json" };
 import { createProjectsApi } from "./projects.generated.ts";
+import { createRuntimeApi } from "./runtime.generated.ts";
 import type { TransportRequestInit } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
 function recorder() {
@@ -18,6 +19,101 @@ function recorder() {
   return { calls, config };
 }
 describe("generated API request transport", () => {
+  it("lists keys with the served filters and request usage", async () => {
+    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const { config, calls } = recorder();
+    config.transport = {
+      request(path, init) {
+        calls.push({ path, init });
+        return Promise.resolve({ data: [{ requests_30d: 12 }] });
+      },
+    };
+    const api = createIdentityAccessApi(config);
+    const query = {
+      search: "release reader",
+      permission: ["read", "files:write"],
+      expires: "never" as const,
+      sort_by: "expires_at" as const,
+    };
+    const page = await api.listApiKeys({ query });
+    const requests: number | null | undefined = page.data[0]?.requests_30d;
+    assertEquals(requests, 12);
+    await api.listAccountApiKeys({
+      path: { account_id: "55555555-5555-4555-8555-555555555555" },
+      query,
+    });
+    for (
+      const [index, path] of [
+        "/api-keys",
+        "/accounts/55555555-5555-4555-8555-555555555555/api-keys",
+      ].entries()
+    ) {
+      const url = new URL(calls[index]!.path, "https://example.test");
+      assertEquals(url.pathname, path);
+      assertEquals(url.searchParams.get("search"), query.search);
+      assertEquals(url.searchParams.getAll("permission"), query.permission);
+      assertEquals(url.searchParams.get("expires"), "never");
+      assertEquals(url.searchParams.get("sort_by"), "expires_at");
+      assertEquals(calls[index]?.init?.method, "GET");
+    }
+  });
+
+  it("sends execution fences on both worker renewals and session updates", async () => {
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    const { config, calls } = recorder();
+    const api = createExecutionApi(config);
+    const path = { worker_id: "22222222-2222-4222-8222-222222222222", run_id: "run-1" };
+    const execution_id = "77777777-7777-4777-8777-777777777777";
+    await api.renewAgentWorkerRunLease({
+      path,
+      body: { execution_id, lease_duration_seconds: 60 },
+    });
+    await api.renewExactAgentWorkerRunLease({ path, body: { execution_id } });
+    await api.updateAgentWorkerRunSession({
+      path,
+      body: { execution_id, session_key: "worker-session" },
+    });
+    // Older servers can still receive requests without an execution fence.
+    await api.renewAgentWorkerRunLease({ path, body: { lease_duration_seconds: 60 } });
+    await api.renewExactAgentWorkerRunLease({ path });
+    await api.updateAgentWorkerRunSession({ path, body: { session_key: "worker-session" } });
+    assertEquals(calls.map(({ init }) => init?.body), [
+      JSON.stringify({ execution_id, lease_duration_seconds: 60 }),
+      JSON.stringify({ execution_id }),
+      JSON.stringify({ execution_id, session_key: "worker-session" }),
+      JSON.stringify({ lease_duration_seconds: 60 }),
+      undefined,
+      JSON.stringify({ session_key: "worker-session" }),
+    ]);
+  });
+
+  it("declares typed 429 problems on worker claims, renewals and keep-alive", () => {
+    type Operations = import("./contract/api.generated.ts").operations;
+    const problem = { type: "about:blank", title: "Too Many Requests", status: 429 } satisfies
+      & Operations["claimAgentWorkerRun"]["responses"][429]["content"]["application/problem+json"]
+      & Operations["claimExactAgentWorkerRun"]["responses"][429]["content"][
+        "application/problem+json"
+      ]
+      & Operations["renewAgentWorkerRunLease"]["responses"][429]["content"][
+        "application/problem+json"
+      ]
+      & Operations["renewExactAgentWorkerRunLease"]["responses"][429]["content"][
+        "application/problem+json"
+      ]
+      & Operations["heartbeatAgentWorker"]["responses"][429]["content"]["application/problem+json"];
+    const routes = [
+      "/agent-workers/workers/{worker_id}/claim",
+      "/agent-workers/workers/{worker_id}/claim/exact",
+      "/agent-workers/workers/{worker_id}/runs/{run_id}/lease",
+      "/agent-workers/workers/{worker_id}/runs/{run_id}/lease/exact",
+      "/agent-workers/workers/{worker_id}/heartbeat",
+    ] as const;
+    for (const route of routes) {
+      assert("429" in apiContract.paths[route].post.responses, route);
+    }
+    assertEquals(problem.status, 429);
+  });
+
   it("reads the calling key metadata without a secret", async () => {
     const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
     const record = {
@@ -410,6 +506,30 @@ function checkTypes(config: ApiConfig) {
   projects.listProjects({ query: { limti: 1 } });
   // @ts-expect-error A project body requires its name when supplied.
   projects.createProject({ body: { description: "missing name" } });
+  const runtime = createRuntimeApi(config);
+  const path = {
+    project_reference: "example",
+    environment_id: "22222222-2222-4222-8222-222222222222",
+  };
+  runtime.listEnvironmentVariables({ path });
+  runtime.listEnvironmentVariables({
+    path,
+    query: { cursor: "33333333-3333-4333-8333-333333333333", limit: 20, sort_by: "key" },
+  });
+  runtime.listEnvironmentVariables({
+    path,
+    query: { keys: "DATABASE_URL,CACHE_URL", sort_by: "updated_at", sort_order: "asc" },
+  });
+  runtime.listEnvironmentVariables({
+    path,
+    query: { keys: "DATABASE_URL", sort_by: "updated_at", sort_order: "desc" },
+  });
+  // @ts-expect-error The list filter is comma-separated text, not an array.
+  runtime.listEnvironmentVariables({ path, query: { keys: ["DATABASE_URL"] } });
+  // @ts-expect-error Only the contracted sort fields are accepted.
+  runtime.listEnvironmentVariables({ path, query: { sort_by: "created_at" } });
+  // @ts-expect-error Only ascending and descending orders are accepted.
+  runtime.listEnvironmentVariables({ path, query: { sort_order: "ascending" } });
   const result = projects.getProject({ path: { project_reference: "example" } });
   const id: Promise<string> = result.then((project) => project.id);
   return id;
@@ -545,6 +665,46 @@ describe("contract response decoding", () => {
         assertEquals({ created_at, claimed_at, last_heartbeat_at, finished_at }, timestamps);
       }
     }
+  });
+
+  it("lists filtered environment variables with either updated_at order and existing paging options", async () => {
+    const { config, calls } = recorder();
+    const api = createRuntimeApi(config);
+    const path = {
+      project_reference: "my-project",
+      environment_id: "22222222-2222-4222-8222-222222222222",
+    };
+    const base = `/projects/my-project/environments/${path.environment_id}/variables`;
+    for (const sort_order of ["asc", "desc"] as const) {
+      await api.listEnvironmentVariables({
+        path,
+        query: {
+          keys: "DATABASE_URL,CACHE_URL",
+          sort_by: "updated_at",
+          sort_order,
+          cursor: "33333333-3333-4333-8333-333333333333",
+          limit: 2,
+        },
+      });
+      const call = calls.at(-1)!;
+      const url = new URL(call.path, "https://api.veryfront.test");
+      assertEquals(url.pathname, base);
+      assertEquals(Object.fromEntries(url.searchParams), {
+        keys: "DATABASE_URL,CACHE_URL",
+        sort_by: "updated_at",
+        sort_order,
+        cursor: "33333333-3333-4333-8333-333333333333",
+        limit: "2",
+      });
+      assertEquals(call.init?.method, "GET");
+    }
+    await api.listEnvironmentVariables({ path });
+    assertEquals(calls.at(-1)?.path, base);
+    await api.listEnvironmentVariables({
+      path,
+      query: { limit: 20, sort_by: "key", sort_order: "asc" },
+    });
+    assertEquals(calls.at(-1)?.path, `${base}?limit=20&sort_by=key&sort_order=asc`);
   });
 
   it("reads masked environment variable metadata and reports missing lookup keys", async () => {

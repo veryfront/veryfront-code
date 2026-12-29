@@ -99,7 +99,7 @@ describe("handleEnvCommand", () => {
     assertStringIncludes(String(error), "Unknown env subcommand: tokens");
     assertStringIncludes(
       String(error),
-      "Usage: veryfront env list | veryfront env token --env <name>",
+      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
     );
     assertEquals((error as { exitCode?: number }).exitCode, 2);
   });
@@ -112,7 +112,7 @@ describe("handleEnvCommand", () => {
     assertStringIncludes(String(error), "Environment subcommand is required");
     assertStringIncludes(
       String(error),
-      "Usage: veryfront env list | veryfront env token --env <name>",
+      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
     );
     assertEquals((error as { exitCode?: number }).exitCode, 2);
   });
@@ -161,7 +161,7 @@ describe("veryfront env list", () => {
     return { calls, listDependencies };
   }
 
-  it("prints names, hostnames and active release IDs across both pages", async () => {
+  it("prints each environment ID after its name across both pages", async () => {
     setJsonMode(false);
     const { calls, listDependencies } = mockList(environments);
     const output = await captureConsole(() =>
@@ -172,8 +172,8 @@ describe("veryfront env list", () => {
     );
     assertEquals(output, {
       stdout: [
-        "production  app.example.test  release release-1",
-        "staging  no active deployment",
+        "production  env-1  app.example.test  release release-1",
+        "staging  env-2  no active deployment",
       ],
       stderr: [],
     });
@@ -196,12 +196,9 @@ describe("veryfront env list", () => {
         handleEnvCommand(parseCliArgs(["env", "list", "--json"]), listDependencies)
       );
       assertEquals(output.stderr, []);
-      assertEquals(output.stdout.length, 1);
-      assertEquals(JSON.parse(output.stdout[0]!), {
-        success: true,
-        command: "env",
-        data: { environments },
-      });
+      assertEquals(output.stdout, [
+        JSON.stringify({ success: true, command: "env", data: { environments } }, null, 2),
+      ]);
       assertEquals(calls, [
         { dir: undefined },
         { projectSlug: "linked-project", projectId: "linked-id" },
@@ -211,6 +208,128 @@ describe("veryfront env list", () => {
     } finally {
       setJsonMode(false);
     }
+  });
+
+  it("requests the exact name and prints the matching record in both modes", async () => {
+    const preview = { ...environments[0]!, name: "preview" };
+    const { calls, listDependencies } = mockList([preview]);
+    const args = ["env", "list", "--name", "preview"];
+    const request = {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", name: "preview" },
+    };
+    setJsonMode(false);
+    const human = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(args), listDependencies)
+    );
+    assertEquals(calls.at(-1), request);
+    assertEquals(human, {
+      stdout: ["preview  env-1  app.example.test  release release-1"],
+      stderr: [],
+    });
+
+    setJsonMode(true);
+    try {
+      const json = await captureConsole(() =>
+        handleEnvCommand(parseCliArgs([...args, "--json"]), listDependencies)
+      );
+      assertEquals(calls.at(-1), request);
+      assertEquals(json.stderr, []);
+      assertEquals(JSON.parse(json.stdout.join("\n")), {
+        success: true,
+        command: "env",
+        data: { environments: [preview] },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("retains every exact-name match across pages in both modes", async () => {
+    const matches = environments.map((environment) => ({ ...environment, name: "preview" }));
+    const { calls, listDependencies } = mockList([
+      matches[0]!,
+      { ...environments[0]!, id: "other", name: "Preview" },
+      matches[1]!,
+    ]);
+    const args = ["env", "list", "--name", "preview"];
+    setJsonMode(false);
+    const human = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(args), listDependencies)
+    );
+    assertEquals(human, {
+      stdout: [
+        "preview  env-1  app.example.test  release release-1",
+        "preview  env-2  no active deployment",
+      ],
+      stderr: [],
+    });
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", name: "preview", cursor: "env-1" },
+    });
+    setJsonMode(true);
+    try {
+      const json = await captureConsole(() =>
+        handleEnvCommand(parseCliArgs([...args, "--json"]), listDependencies)
+      );
+      assertEquals(json.stderr, []);
+      assertEquals(JSON.parse(json.stdout.join("\n")), {
+        success: true,
+        command: "env",
+        data: { environments: matches },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("matches case exactly across pages when the API ignores the name filter", async () => {
+    const preview = { ...environments[1]!, name: "preview" };
+    const { calls, listDependencies } = mockList([
+      { ...environments[0]!, name: "Preview" },
+      preview,
+    ]);
+    setJsonMode(false);
+    const human = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "list", "--name", "preview"]), listDependencies)
+    );
+    assertEquals(human, { stdout: ["preview  env-2  no active deployment"], stderr: [] });
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", name: "preview", cursor: "env-1" },
+    });
+
+    setJsonMode(true);
+    try {
+      const json = await captureConsole(() =>
+        handleEnvCommand(
+          parseCliArgs(["env", "list", "--name", "missing", "--json"]),
+          listDependencies,
+        )
+      );
+      assertEquals(json.stderr, []);
+      assertEquals(JSON.parse(json.stdout.join("\n")), {
+        success: true,
+        command: "env",
+        data: { environments: [] },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("succeeds with an empty list for an unknown name", async () => {
+    const { calls, listDependencies } = mockList([]);
+    setJsonMode(false);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "list", "--name", "missing"]), listDependencies)
+    );
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", name: "missing" },
+    });
+    assertEquals(output, { stdout: ["No environments."], stderr: [] });
   });
 
   it("prints a clear empty result in both modes", async () => {
@@ -235,5 +354,227 @@ describe("veryfront env list", () => {
     } finally {
       setJsonMode(false);
     }
+  });
+});
+
+describe("veryfront env vars", () => {
+  const variables = [
+    {
+      key: "API_URL",
+      has_value: true,
+      secret: false,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-02T00:00:00Z",
+    },
+    {
+      key: "EMPTY",
+      has_value: false,
+      secret: true,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-03T00:00:00Z",
+    },
+  ];
+
+  function mockVars(
+    records: typeof variables,
+    environments: { id: string; name: string }[] = [{ id: "env-9", name: "preview" }],
+  ) {
+    const calls: unknown[] = [];
+    return {
+      calls,
+      deps: {
+        resolveConfig: () =>
+          Promise.resolve({
+            apiUrl: "https://control.example.test/api",
+            apiToken: "test-api-key",
+            projectSlug: "my-project",
+          }),
+        createListClient: () => ({
+          get<T>(path: string, params?: Record<string, string>): Promise<T> {
+            calls.push({ path, params });
+            if (path.endsWith("/environments")) {
+              return Promise.resolve({ data: environments, page_info: { next: null } } as T);
+            }
+            const page = params?.cursor ? { data: records.slice(1), page_info: { next: null } } : {
+              data: records.slice(0, 1),
+              page_info: { next: records.length > 1 ? "c1" : null },
+            };
+            return Promise.resolve(page as T);
+          },
+        }),
+      },
+    };
+  }
+
+  function mockLookup(records = variables, missing = ["NOT_SET"]) {
+    const { calls, deps } = mockVars([]);
+    const baseClient = deps.createListClient;
+    deps.createListClient = () => ({
+      get<T>(path: string, params?: Record<string, string>): Promise<T> {
+        if (path.endsWith("/variable-keys")) {
+          calls.push({ path, params });
+          return Promise.resolve({ data: records, missing } as T);
+        }
+        if (!path.endsWith("/environments")) throw new Error("Unexpected list request");
+        return baseClient().get<T>(path, params);
+      },
+    });
+    return { calls, deps };
+  }
+
+  it("looks up named keys and prints missing keys without values", async () => {
+    setJsonMode(false);
+    const { calls, deps } = mockLookup();
+    const output = await captureConsole(() =>
+      handleEnvCommand(
+        parseCliArgs(["env", "vars", "--env", "preview", "--keys", "API_URL,EMPTY,NOT_SET"]),
+        deps,
+      )
+    );
+    assertEquals(output, {
+      stdout: [
+        "API_URL  2026-12-02T00:00:00Z",
+        "EMPTY  no value  2026-12-03T00:00:00Z",
+        "NOT_SET  missing",
+      ],
+      stderr: [],
+    });
+    assertEquals(calls, [
+      { path: "/projects/my-project/environments", params: { limit: "100", name: "preview" } },
+      {
+        path: "/projects/my-project/environments/env-9/variable-keys",
+        params: { keys: "API_URL,EMPTY,NOT_SET" },
+      },
+    ]);
+  });
+
+  it("returns found and missing keys in the JSON envelope", async () => {
+    const { deps } = mockLookup();
+    setJsonMode(true);
+    try {
+      const output = await captureConsole(() =>
+        handleEnvCommand(
+          parseCliArgs([
+            "env",
+            "vars",
+            "--env",
+            "preview",
+            "--keys",
+            "API_URL,EMPTY,NOT_SET",
+            "--json",
+          ]),
+          deps,
+        )
+      );
+      assertEquals(JSON.parse(output.stdout[0]!), {
+        success: true,
+        command: "env",
+        data: { variables, missing: ["NOT_SET"] },
+      });
+      assertEquals(output.stderr, []);
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("prints missing keys when no requested key exists", async () => {
+    setJsonMode(false);
+    const { deps } = mockLookup([], ["NOT_SET"]);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", "--keys", "NOT_SET"]), deps)
+    );
+    assertEquals(output, { stdout: ["NOT_SET  missing"], stderr: [] });
+  });
+
+  it("rejects 101 keys before resolving config or sending any request", async () => {
+    let resolved = false;
+    const { calls, deps } = mockLookup();
+    deps.resolveConfig = () => {
+      resolved = true;
+      throw new Error("Unexpected config resolution");
+    };
+    const keys = Array.from({ length: 101 }, (_, i) => `KEY_${i}`).join(",");
+    const error = await assertRejects(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", "--keys", keys]), deps)
+    );
+    assertStringIncludes(String(error), "100");
+    assertEquals(resolved, false);
+    assertEquals(calls, []);
+  });
+
+  it("accepts exactly 100 entries without listing variables", async () => {
+    setJsonMode(false);
+    const { calls, deps } = mockLookup([], []);
+    const keys = Array.from({ length: 100 }, (_, i) => `KEY_${i}`).join(",");
+    await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", "--keys", keys]), deps)
+    );
+    assertEquals(calls.at(-1), {
+      path: "/projects/my-project/environments/env-9/variable-keys",
+      params: { keys },
+    });
+  });
+
+  it("rejects a missing or blank keys argument before HTTP", async () => {
+    for (const flags of [["--keys"], ["--keys", ""], ["--keys", " , "]]) {
+      const { calls, deps } = mockLookup();
+      await assertRejects(() =>
+        handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", ...flags]), deps)
+      );
+      assertEquals(calls, []);
+    }
+  });
+
+  it("prints keys, no value and update time across pages", async () => {
+    setJsonMode(false);
+    const { calls, deps } = mockVars(variables);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview"]), deps)
+    );
+    assertEquals(output, {
+      stdout: ["API_URL  2026-12-02T00:00:00Z", "EMPTY  no value  2026-12-03T00:00:00Z"],
+      stderr: [],
+    });
+    assertEquals(calls.slice(1), [
+      { path: "/projects/my-project/environments/env-9/variables", params: { limit: "100" } },
+      {
+        path: "/projects/my-project/environments/env-9/variables",
+        params: { limit: "100", cursor: "c1" },
+      },
+    ]);
+  });
+
+  it("returns the masked rows in the JSON envelope", async () => {
+    const { deps } = mockVars(variables);
+    setJsonMode(true);
+    try {
+      const output = await captureConsole(() =>
+        handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", "--json"]), deps)
+      );
+      assertEquals(JSON.parse(output.stdout[0]!), {
+        success: true,
+        command: "env",
+        data: { variables },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("prints No variables. for an empty environment", async () => {
+    setJsonMode(false);
+    const { deps } = mockVars([]);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview"]), deps)
+    );
+    assertEquals(output, { stdout: ["No variables."], stderr: [] });
+  });
+
+  it("names an unknown environment", async () => {
+    const { deps } = mockVars(variables, []);
+    const error = await assertRejects(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "nope"]), deps)
+    );
+    assertStringIncludes(String(error), '"nope"');
   });
 });

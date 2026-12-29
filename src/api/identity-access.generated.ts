@@ -1116,6 +1116,9 @@ export function createIdentityAccessApi(config: ApiConfig) {
           "method": "GET",
           "parameters": [
             { "name": "account_id", "in": "path", "required": true },
+            { "name": "search", "in": "query", "required": false },
+            { "name": "permission", "in": "query", "required": false },
+            { "name": "expires", "in": "query", "required": false },
             { "name": "key_type", "in": "query", "required": false },
             { "name": "status", "in": "query", "required": false },
             { "name": "sort_by", "in": "query", "required": false },
@@ -1360,6 +1363,9 @@ export function createIdentityAccessApi(config: ApiConfig) {
           "method": "GET",
           "parameters": [
             { "name": "project_reference", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
+            { "name": "permission", "in": "query", "required": false },
+            { "name": "expires", "in": "query", "required": false },
             { "name": "key_type", "in": "query", "required": false },
             { "name": "status", "in": "query", "required": false },
             { "name": "sort_by", "in": "query", "required": false },

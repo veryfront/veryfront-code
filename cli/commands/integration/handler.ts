@@ -83,7 +83,9 @@ function outputConnections(connections: IntegrationClientConnection[], command?:
     return;
   }
   for (const connection of connections) {
-    console.log(`${connection.id}  ${connection.scope}  ${connection.status}`);
+    console.log(
+      `${connection.id}  ${connection.scope}  ${connection.status}  ${connection.connection_generation_id}`,
+    );
   }
 }
 
@@ -174,6 +176,9 @@ export async function handleIntegrationCommand(
         "See veryfront integration --help.",
     });
   }
+  if (args.kind !== undefined && args.kind !== "read" && args.kind !== "write") {
+    throw INVALID_ARGUMENT.create({ detail: "--kind must be read or write." });
+  }
   const options = parseArgsOrThrow(parseIntegrationArgs, "integration", args);
   if (args._.length > (options.subcommand === "list" ? 2 : 3)) {
     throw INVALID_ARGUMENT.create({
@@ -223,6 +228,8 @@ export async function handleIntegrationCommand(
   allowed(options.argumentsJson !== undefined, ["call"], "--args");
   allowed(options.argumentsFile !== undefined, ["call"], "--args-file");
   allowed(options.search !== undefined, ["list", "tools"], "--search");
+  allowed(options.category !== undefined, ["list"], "--category");
+  allowed(options.kind !== undefined, ["tools"], "--kind");
   allowed(options.noBrowser || options.redirectUri !== undefined || args.timeout !== undefined, [
     "connect",
   ], "Connect options");
@@ -250,7 +257,7 @@ export async function handleIntegrationCommand(
       projectReference: options.projectReference ?? projectApiReference(config),
       signal: controller.signal,
     });
-    const result = options.subcommand === "connect"
+    let result = options.subcommand === "connect"
       ? await connectIntegration(client, options, dependencies, controller.signal)
       : await runIntegrationOperation(options, client, callArguments);
     controller.signal.throwIfAborted();
@@ -297,6 +304,21 @@ export async function handleIntegrationCommand(
       }
       return;
     }
+    let filteredMarkers: Map<string, string> | undefined;
+    let unclassifiedCount = 0;
+    if (options.subcommand === "tools" && options.kind) {
+      const listing = result as { tools: { name: string; description: string }[] };
+      const markers = listing.tools.length > 0
+        ? await toolListingMarkers(client, requireIntegrationTarget(options))
+        : new Map<string, string>();
+      filteredMarkers = markers;
+      const selectedMarker = options.kind === "write" ? " [write]" : "";
+      unclassifiedCount = listing.tools.filter((tool) => !markers.has(tool.name)).length;
+      result = {
+        ...listing,
+        tools: listing.tools.filter((tool) => markers.get(tool.name) === selectedMarker),
+      };
+    }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
     else if (options.subcommand === "disconnect") {
       const { id, status, providerRevoked } = result as ConnectionDeletion;
@@ -341,7 +363,7 @@ export async function handleIntegrationCommand(
         console.log(options.subcommand === "list" ? "No integrations found." : "No tools found.");
       }
       const markers = options.subcommand === "tools" && rows.length > 0
-        ? await toolListingMarkers(client, requireIntegrationTarget(options))
+        ? filteredMarkers ?? await toolListingMarkers(client, requireIntegrationTarget(options))
         : new Map<string, string>();
       for (const row of rows) {
         const name = line(row.name);
@@ -349,6 +371,12 @@ export async function handleIntegrationCommand(
         const marker = options.subcommand === "tools" ? markers.get(row.name) ?? " [unknown]" : "";
         const text = description ? `${name} - ${description}` : name;
         console.log(text + marker);
+      }
+      if (unclassifiedCount > 0) {
+        const noun = unclassifiedCount === 1 ? "tool" : "tools";
+        console.log(
+          `Excluded ${unclassifiedCount} ${noun} with unknown read/write classification.`,
+        );
       }
       if (listing.connected === false && listing.catalog_tools?.length) {
         console.log(

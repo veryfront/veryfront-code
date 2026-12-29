@@ -19,6 +19,7 @@ const getStoredPage = defineSchema((v) =>
       status: v.enum(["active", "paused", "deleting"] as const),
       health_status: v.unknown().optional(),
       next_run_at: v.unknown().optional(),
+      paused_reason: v.unknown().optional(),
       definition_source: v.enum(["manual", "source"] as const),
       source_trigger_id: v.string().nullable(),
       runtime_target_kind: v.enum(["main_branch", "environment", "preview_branch"] as const),
@@ -34,12 +35,13 @@ const getStoredHealth = defineSchema((v) =>
   })
 );
 
-const getNextRunAt = defineSchema((v) => v.string().nullable());
+const getNullableString = defineSchema((v) => v.string().nullable());
 
 type StoredPage = InferSchema<ReturnType<typeof getStoredPage>>;
 type StoredSchedule = Pick<StoredPage["data"][number], "id" | "status"> & {
   health_status?: InferSchema<ReturnType<typeof getStoredHealth>>;
   next_run_at?: string | null;
+  paused_reason?: string | null;
 };
 type ListedSchedule = ScheduleDefinition & { storedSchedule?: StoredSchedule | null };
 
@@ -72,12 +74,14 @@ function indexSourceSchedules(
     if (row.status !== "deleting" || !stored.has(id)) {
       // Optional fields must not invalidate stored status or other rows in the page.
       const health = getStoredHealth().safeParse(row.health_status);
-      const nextRunAt = getNextRunAt().safeParse(row.next_run_at);
+      const nextRunAt = getNullableString().safeParse(row.next_run_at);
+      const pausedReason = getNullableString().safeParse(row.paused_reason);
       stored.set(id, {
         id: row.id,
         status: row.status,
         ...(health.success ? { health_status: health.data } : {}),
         ...(nextRunAt.success ? { next_run_at: nextRunAt.data } : {}),
+        ...(pausedReason.success ? { paused_reason: pausedReason.data } : {}),
       });
     }
   }
@@ -109,8 +113,9 @@ export async function listStoredSchedules(
 }
 
 function formatSchedule(schedule: ListedSchedule): string {
+  const timezone = schedule.timezone ? ` ${sanitizeLogText(schedule.timezone)}` : "";
   const local =
-    `${schedule.id} -> ${schedule.target.kind}:${schedule.target.id} (${schedule.schedule})`;
+    `${schedule.id} -> ${schedule.target.kind}:${schedule.target.id} (${schedule.schedule}${timezone})`;
   const stored = schedule.storedSchedule;
   if (stored === undefined) return local;
   if (!stored) return `${local} [not stored on main]`;
@@ -123,7 +128,10 @@ function formatSchedule(schedule: ListedSchedule): string {
   const nextRun = stored.next_run_at === undefined
     ? ""
     : `, next run: ${sanitizeLogText(stored.next_run_at ?? "none")}`;
-  return `${local} [stored: ${stored.status}${health}${lastRun}${nextRun}]`;
+  const paused = typeof stored.paused_reason === "string"
+    ? `, paused: ${sanitizeLogText(stored.paused_reason)}`
+    : "";
+  return `${local} [stored: ${stored.status}${health}${lastRun}${nextRun}${paused}]`;
 }
 
 export async function handleSchedulesCommand(

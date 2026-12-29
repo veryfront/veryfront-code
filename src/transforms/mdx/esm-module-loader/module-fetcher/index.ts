@@ -1,3 +1,7 @@
+import {
+  serverClientBoundaryCacheScope,
+  usesServerClientBoundaries,
+} from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import { getModuleFetcherReactRuntimeIdentity } from "./react-runtime-identity.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 /****
@@ -504,7 +508,10 @@ async function doFetchAndCacheModule(
     : undefined;
 
   const pathCache = await getModulePathCache(esmCacheDir);
-  const runtimeScope = await identity.scope;
+  const runtimeScope = serverClientBoundaryCacheScope(
+    await identity.scope,
+    usesServerClientBoundaries(context.dependencyPinningSource),
+  );
   const versionedKey = getVersionedPathCacheKey(
     normalizedPath,
     effectiveReactVersion,

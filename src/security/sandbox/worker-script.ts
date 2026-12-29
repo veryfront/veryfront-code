@@ -2355,7 +2355,7 @@ function snapshotPreparedPageRender(
   const render = requireRecordShape(
     pageRender.value,
     ["router", "pageContext"],
-    ["nonce"],
+    ["nonce", "clientBoundaries"],
     "pageRender",
   );
   const router = requireRecordShape(
@@ -2367,6 +2367,10 @@ function snapshotPreparedPageRender(
   const isPreview = readDataProperty(router, "isPreview");
   if (typeof isPreview !== "boolean") return invalidWorkerRequest("pageRender.router");
   const nonce = readOptionalDataProperty(render, "nonce");
+  const clientBoundaries = readOptionalDataProperty(render, "clientBoundaries");
+  if (clientBoundaries.present && typeof clientBoundaries.value !== "boolean") {
+    return invalidWorkerRequest("pageRender.clientBoundaries");
+  }
   return {
     pageModule: snapshotPreparedWorkerModule(pageModule.value),
     layoutModules: layouts,
@@ -2385,6 +2389,7 @@ function snapshotPreparedPageRender(
       },
       pageContext: snapshotStructuredDataRecord(readDataProperty(render, "pageContext"), budget),
       ...(nonce.present ? { nonce: requireString(nonce.value, "pageRender.nonce", 256) } : {}),
+      ...(clientBoundaries.present ? { clientBoundaries: clientBoundaries.value as boolean } : {}),
     },
   };
 }
