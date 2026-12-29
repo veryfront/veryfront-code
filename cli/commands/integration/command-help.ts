@@ -40,6 +40,10 @@ export const integrationHelp: CommandHelp = {
       description:
         "Read a JSON object from a UTF-8 file or - for stdin. Use only with call, without --args.",
     },
+    {
+      flag: "--status <list>",
+      description: "Connections only: connected, expired or disconnected, comma-separated",
+    },
     { flag: "--search <text>", description: "Catalog search or tool-name filter" },
     { flag: "--category <name>", description: "Filter list results by one catalog category" },
     {
@@ -67,6 +71,7 @@ export const integrationHelp: CommandHelp = {
     "veryfront integration get github --project my-app --json",
     "veryfront integration connect github",
     "veryfront integration connections github --json",
+    "veryfront integration connections github --status expired,disconnected",
     "veryfront integration connections github --scope project",
     "veryfront integration disconnect github --connection 11111111-1111-4111-8111-111111111111",
     "veryfront integration tools github",
