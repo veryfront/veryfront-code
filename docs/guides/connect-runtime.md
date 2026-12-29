@@ -326,3 +326,6 @@ worker client throws a `NETWORK_ERROR`. Read `context.httpStatus` for the
 numeric HTTP status and `context.code` for the API's problem code when it
 supplies a string. For example, use `context.httpStatus` to distinguish a
 disabled worker (400) from a rate limit (429) without parsing `detail`.
+
+For a rate limit (429) with a valid whole-second `Retry-After` header, read
+`context.retryAfterSeconds` for the non-negative delay before your next request.
