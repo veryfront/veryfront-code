@@ -365,19 +365,18 @@ class RequestTracker {
         const now = performance.now();
         const remainingRequests = Array.from(this.inFlight.values()).map((r) => ({
           requestId: r.requestId,
-          projectSlug: r.projectSlug,
-          path: r.path,
-          method: r.method,
           elapsedMs: Math.round(now - r.startTime),
         }));
 
-        logger.warn(
-          "[RequestTracker] Drain timeout - forcing shutdown with in-flight requests",
-          {
-            inFlightCount: this.inFlight.size,
-            timeoutMs,
-            remainingRequests: remainingRequests.slice(0, 10),
-          },
+        runOutsideRequests(() =>
+          logger.warn(
+            "[RequestTracker] Drain timeout - forcing shutdown with in-flight requests",
+            {
+              inFlightCount: this.inFlight.size,
+              timeoutMs,
+              remainingRequests: remainingRequests.slice(0, 10),
+            },
+          )
         );
         return false;
       }

@@ -1,5 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
+import {
+  __registerLogRecordEmitter,
+  __resetLogRecordEmitterForTests,
+  type LogEntry,
+  serverLogger,
+} from "#veryfront/utils/logger/logger.ts";
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   createEventLoopStallDetector,
@@ -40,6 +47,58 @@ function harness(
 }
 
 describe("observability/event-loop-stall-detector", () => {
+  it("logs only request IDs and timings outside the active request context", () => {
+    const entries: LogEntry[] = [];
+    __registerLogRecordEmitter((entry) => entries.push(entry));
+    let tick: (() => void) | undefined;
+    let clock = 0;
+    const detector = createEventLoopStallDetector({
+      now: () => clock,
+      schedule: (callback) => {
+        tick = callback;
+        return () => (tick = undefined);
+      },
+      getInFlightRequests: () =>
+        ["alpha", "beta"].map((projectSlug) => ({
+          requestId: `request-${projectSlug}`,
+          projectSlug,
+          path: `/private-${projectSlug}`,
+          method: "POST",
+          startTime: 0,
+        })),
+    });
+    try {
+      runWithRequestContext({
+        logger: serverLogger.child({ project_id: "alpha", project_slug: "alpha" }),
+        requestId: "request-alpha",
+        projectId: "alpha",
+        projectSlug: "alpha",
+      }, () => {
+        detector.start();
+        clock = 4_000;
+        tick?.();
+      });
+      const lines = entries.filter((entry) => entry.message === "Event loop stalled");
+      assertEquals(lines.length, 1);
+      const line = lines[0]!;
+      assertEquals(line.project_id, undefined);
+      assertEquals(line.project_slug, undefined);
+      assertEquals(line.request_id, undefined);
+      assertEquals(line.context, {
+        lagMs: 3_000,
+        inFlightCount: 2,
+        inFlight: ["alpha", "beta"].map((project) => ({
+          requestId: `request-${project}`,
+          startTime: 0,
+          ageMs: 4_000,
+        })),
+      });
+    } finally {
+      detector.stop();
+      __resetLogRecordEmitterForTests();
+    }
+  });
+
   it("reports no stall while the loop keeps its cadence", () => {
     const h = harness();
     h.detector.start();
