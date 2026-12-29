@@ -209,12 +209,17 @@ recent agent, task, and workflow runs:
 
 ```sh
 veryfront schedule runs triage-new-cases
+veryfront schedule runs triage-new-cases --status failed,cancelled
 veryfront schedule runs triage-new-cases --json
 ```
 
 Each line shows the start time, status, and run ID. A run without a start time
 shows `not started`. An empty page prints that no recent runs were found.
 An unknown source ID exits with a readable error.
+
+Use `--status` to match any of `pending`, `running`, `waiting`, `completed`,
+`failed`, or `cancelled`. Repeat the flag or separate values with commas.
+Keep the same filter when you pass a cursor.
 
 With `--json`, `data` contains the project runs page unchanged, including
 `data` and `page_info.next`. Human output indicates when more runs are available.
