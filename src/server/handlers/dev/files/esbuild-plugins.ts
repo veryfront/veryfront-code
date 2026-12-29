@@ -79,6 +79,8 @@ export interface RelativeFsPluginOptions {
   readBrowserModule?: (path: string) => Promise<string>;
   /** Transform admitted browser source before bundling. */
   transformBrowserModule?: (source: string, path: string) => Promise<string>;
+  /** Files discovered through exact project patterns. */
+  computedAssets?: ReadonlySet<string>;
   /** The same authority for files that needn't be text. */
   readBrowserFile?: (path: string) => Promise<Uint8Array>;
 }
@@ -186,8 +188,12 @@ export function createRelativeFsPlugin(
             };
           }
 
-          const basedir = args.resolveDir ||
-            (args.importer ? getDirectory(args.importer) : projectDir);
+          // Browser importers have project-relative identities. Keep the disk
+          // directory out of esbuild, including on transitive project loads.
+          const importer = options.enforceBrowserBoundaries
+            ? joinPath(projectDir, args.importer)
+            : args.importer;
+          const basedir = args.resolveDir || (args.importer ? getDirectory(importer) : projectDir);
           // normalizePath collapses `./` and `foo/../` segments produced by
           // `joinPath` so downstream `adapter.fs.stat` lookups match the file
           // system's canonical key. Still inside the containment check below.
@@ -332,9 +338,7 @@ export function createRelativeFsPlugin(
           return {
             contents: browserSource,
             loader: getLoaderForPath(filePath),
-            ...(enforceBrowserBoundaries
-              ? { resolveDir: getDirectory(filePath), watchFiles: [filePath] }
-              : {}),
+            ...(enforceBrowserBoundaries ? { watchFiles: [filePath] } : {}),
           };
         } catch (error) {
           return {
@@ -350,36 +354,34 @@ export function createRelativeFsPlugin(
         }
       }
 
-      build.onLoad(
-        { filter: LOADABLE_PATH_PATTERN, namespace: "file" },
-        wrapWithCurrentContext((args: OnLoadArgs) => {
-          return loadModule(args.path, false);
-        }),
-      );
-
-      if (options.enforceBrowserBoundaries) {
-        // The bundler finds the files of a computed import itself. Without this loader it
-        // would also read the ones of other types itself.
-        build.onLoad(
-          { filter: /.*/, namespace: "file" },
-          wrapWithCurrentContext(async (args: OnLoadArgs) => {
-            const loader = getLoaderForOtherFile(args);
-            if (!loader) {
-              return {
-                errors: [{
-                  text: "Browser dependency has an unsupported file type",
-                  location: null,
-                }],
-              };
-            }
-            const loaded = await loadModule(args.path, false, options.readBrowserFile);
-            return "contents" in loaded ? { ...loaded, loader } : loaded;
-          }),
-        );
+      // Native matches and project-reader matches share loader selection.
+      // Only scripts go through the client source transforms.
+      async function loadPattern(args: OnLoadArgs) {
+        if (LOADABLE_PATH_PATTERN.test(args.path)) {
+          return loadModule(args.path, Boolean(options.enforceBrowserBoundaries));
+        }
+        const loader = getLoaderForOtherFile(args);
+        if (!loader) {
+          return {
+            errors: [{ text: "Browser dependency has an unsupported file type", location: null }],
+          };
+        }
+        const loaded = loader === "js"
+          ? await loadModule(args.path, true)
+          : await loadModule(args.path, false, options.readBrowserFile);
+        return "contents" in loaded ? { ...loaded, loader } : loaded;
       }
 
       build.onLoad(
-        { filter: LOADABLE_PATH_PATTERN, namespace: PROJECT_FS_NAMESPACE },
+        {
+          filter: options.enforceBrowserBoundaries ? /.*/ : LOADABLE_PATH_PATTERN,
+          namespace: "file",
+        },
+        wrapWithCurrentContext(loadPattern),
+      );
+
+      build.onLoad(
+        { filter: /.*/, namespace: PROJECT_FS_NAMESPACE },
         wrapWithCurrentContext((args: OnLoadArgs) => {
           const absolutePath = getProjectFsPluginPath(args);
           if (!absolutePath) {
@@ -387,7 +389,13 @@ export function createRelativeFsPlugin(
               errors: [{ text: "Browser dependency path metadata is unavailable", location: null }],
             };
           }
-          return loadModule(absolutePath, true);
+          if (options.computedAssets?.has(absolutePath)) {
+            return loadPattern({ ...args, path: absolutePath });
+          }
+          if (LOADABLE_PATH_PATTERN.test(absolutePath)) return loadModule(absolutePath, true);
+          return {
+            errors: [{ text: "Browser dependency has an unsupported file type", location: null }],
+          };
         }),
       );
     },

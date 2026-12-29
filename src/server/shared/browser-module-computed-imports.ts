@@ -8,7 +8,26 @@ import {
 
 export type ResolveBrowserImportPattern = (
   parts: string[],
+  exact?: boolean,
 ) => Promise<Array<{ specifier: string; path: string }>>;
+
+// Only duplicate literal import attributes. Computed options must still be
+// evaluated once at the original call site, before native coercion.
+function attributeLiteral(options: ASTNode): string | undefined {
+  const property = (object: ASTNode) => {
+    if (object.type !== "ObjectExpression") return;
+    const properties = object.properties as ASTNode[];
+    const item = properties[0];
+    if (properties.length !== 1 || item?.type !== "ObjectProperty" || item.computed) return;
+    const key = item.key as ASTNode;
+    return { name: key.name ?? key.value, value: item.value as ASTNode };
+  };
+  const entry = property(options);
+  if (!entry || (entry.name !== "with" && entry.name !== "assert")) return;
+  const type = property(entry.value);
+  if (type?.name !== "type" || type.value.type !== "StringLiteral") return;
+  return JSON.stringify({ [entry.name]: { type: type.value.value } });
+}
 
 /** Keep computed imports out of esbuild's host-filesystem glob expansion. */
 export async function preserveBrowserComputedImports(
@@ -18,10 +37,16 @@ export async function preserveBrowserComputedImports(
   dependencyPinningCacheKey?: string,
   resolvePattern?: ResolveBrowserImportPattern,
 ): Promise<string> {
-  if (!source.includes("import")) return source;
+  if (!source.includes("import") && !source.includes("require")) return source;
   const parser = resolve<CodeParser>("CodeParser");
   const ast = await parser.parse({ code: source, filePath });
-  const patterns: Array<{ start: number; parts: string[][] }> = [];
+  const patterns: Array<{
+    start: number;
+    end: number;
+    parts: string[][];
+    commonJS: boolean;
+    attributes?: string;
+  }> = [];
   const positions: Array<{ start: number; end: number }> = [];
   const unwrap = (node: ASTNode): ASTNode => {
     while (
@@ -44,9 +69,7 @@ export async function preserveBrowserComputedImports(
       (node.type === "BinaryExpression" && node.operator === "+" &&
         isStatic(node.left as ASTNode) && isStatic(node.right as ASTNode));
   };
-  // Keep esbuild's asset glob loaders, import attributes and dependency tracking.
-  // Script globs resolve against virtual source files when a reader is supplied.
-  // Unmatched addresses retain module-server resolution instead of host globs.
+  // Without a project reader, keep the caller's existing asset handling.
   const literalTail = (node: ASTNode): string | undefined => {
     node = unwrap(node);
     if (node.type === "TemplateLiteral") {
@@ -68,7 +91,10 @@ export async function preserveBrowserComputedImports(
       return;
     }
     const tail = literalTail(argument);
-    if (tail !== undefined && (hasOptions || !/\.(?:[cm]?[jt]sx?)(?:[?#].*)?$/i.test(tail))) return;
+    if (
+      !resolvePattern && tail !== undefined &&
+      (hasOptions || !/\.(?:[cm]?[jt]sx?)(?:[?#].*)?$/i.test(tail))
+    ) return;
     const { start, end } = argument;
     if (start === undefined || end === undefined) {
       throw new Error("Computed import positions unavailable");
@@ -92,13 +118,13 @@ export async function preserveBrowserComputedImports(
   };
   const visit = ({ node }: NodePath): void => {
     const callee = node.callee as ASTNode | undefined;
-    if (node.type === "CallExpression" && callee?.type !== "Import") return;
-    const argument = node.type === "ImportExpression"
-      ? node.source as ASTNode
-      : (node.arguments as ASTNode[])[0];
-    const hasOptions = node.type === "ImportExpression"
-      ? node.options != null
-      : (node.arguments as ASTNode[]).length > 1;
+    const commonJS = callee?.type === "Identifier" && callee.name === "require";
+    if (node.type === "CallExpression" && callee?.type !== "Import" && !commonJS) return;
+    const args = node.arguments as ASTNode[] | undefined;
+    if (commonJS && args?.length !== 1) return;
+    const argument = node.type === "ImportExpression" ? node.source as ASTNode : args?.[0];
+    const options = node.type === "ImportExpression" ? node.options as ASTNode : args?.[1];
+    const attributes = options ? attributeLiteral(options) : undefined;
     const branches = (node: ASTNode): ASTNode[] => {
       node = unwrap(node);
       return node.type === "ConditionalExpression"
@@ -108,17 +134,14 @@ export async function preserveBrowserComputedImports(
     const parts = argument
       ? branches(argument).map(patternParts).filter((part): part is string[] => !!part)
       : [];
+    const start = callee?.start ?? node.start;
+    const end = callee?.end ?? (start === undefined ? undefined : start + 6);
     if (
-      resolvePattern && !hasOptions && parts.every((part) =>
-        part.length === 1 ||
-        (/^\.\.?\//.test(part[0] ?? "") && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!))
-      ) && parts.some((part) =>
-        part.length > 1 &&
-        /^\.\.?\//.test(part[0] ?? "") && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!)
-      ) && node.start !== undefined
+      resolvePattern && (!options || attributes) && start !== undefined && end !== undefined &&
+      parts.some((part) => part.length > 1 && /^\.\.?\//.test(part[0] ?? ""))
     ) {
-      patterns.push({ start: node.start, parts });
-    } else if (argument) collect(argument, hasOptions);
+      patterns.push({ start, end, parts, commonJS, attributes });
+    } else if (argument && !commonJS) collect(argument, !!options);
   };
   parser.traverse(ast, { CallExpression: visit, ImportExpression: visit });
   if (positions.length === 0 && patterns.length === 0) return source;
@@ -143,23 +166,24 @@ export async function preserveBrowserComputedImports(
     { position: start, text: `${loader}((` },
     { position: end, text: "))" },
   ]);
-  for (const { start, parts } of patterns) {
+  for (const { start, end, parts, commonJS, attributes } of patterns) {
     const resolvePart = (part: string[]) => {
       if (part.length === 1) return [{ specifier: part[0], path: part[0] }];
-      if (/^\.\.?\//.test(part[0] ?? "") && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!)) {
-        return resolvePattern!(part);
-      }
-      return [];
+      if (!/^\.\.?\//.test(part[0] ?? "")) return [];
+      const exact = commonJS || !!attributes || !/\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!);
+      return resolvePattern!(part, exact);
     };
     const targets = (await Promise.all(parts.map(resolvePart))).flat();
+    const method = commonJS ? "require" : "import";
+    const suffix = attributes ? ", " + attributes : "";
     const cases = targets.map(({ specifier, path }) =>
-      `case ${JSON.stringify(specifier)}: return import(${JSON.stringify(path)});`
+      `case ${JSON.stringify(specifier)}: return ${method}(${JSON.stringify(path)}${suffix});`
     ).join("\n");
+    const fallback = commonJS ? "require(specifier)" : `import(${loader}(specifier)${suffix})`;
     edits.push({
       position: start,
-      remove: 6,
-      text:
-        `(specifier => { switch (specifier) { ${cases} } return import(${loader}(specifier)); })`,
+      remove: end - start,
+      text: `(specifier => { switch (specifier) { ${cases} } return ${fallback}; })`,
     });
   }
   const chunks: string[] = [];

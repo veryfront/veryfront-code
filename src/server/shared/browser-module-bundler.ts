@@ -7,7 +7,13 @@ import { basename, relative } from "#veryfront/compat/path/index.ts";
 import type { OnLoadArgs, OnResolveArgs, Plugin, PluginBuild } from "veryfront/extensions/bundler";
 import { buildImportMapJson } from "#veryfront/html";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { getDirectory, getEsbuildLoader, isWithinDirectory } from "#veryfront/utils/path-utils.ts";
+import {
+  getDirectory,
+  getEsbuildLoader,
+  isWithinDirectory,
+  joinPath,
+  normalizePath,
+} from "#veryfront/utils/path-utils.ts";
 import {
   createBareExternalPlugin,
   createHttpExternalPlugin,
@@ -185,11 +191,18 @@ export interface BrowserModuleBundleDependency {
   bytes?: true;
 }
 
+interface AssetPattern {
+  filePath: string;
+  parts: string[];
+  matches: string[];
+}
+
 export interface BrowserModuleBundle {
   source: string;
   contentHash: string;
   /** Pattern results also depend on directory membership, so rebuild instead of reusing. */
   computedPatterns?: boolean;
+  assetPatterns?: readonly AssetPattern[];
   importMapHash: string;
   dependencyPinningCacheKey?: string;
   dependencyPinningDependencies?: Readonly<Record<string, string>>;
@@ -800,6 +813,8 @@ function createComputedImportTransformer(
   signal: AbortSignal,
 ) {
   let patterns = false;
+  const assets = new Set<string>();
+  const assetPatterns: AssetPattern[] = [];
   let probes = 0;
   const chargeProbe = () => {
     throwIfAborted(signal);
@@ -816,9 +831,8 @@ function createComputedImportTransformer(
       path,
       options.projectDir,
       options.dependencyPinningCacheKey,
-      async (parts) => {
-        patterns = true;
-        return await createBrowserImportPatternResolver(
+      async (parts, exact) => {
+        const targets = await createBrowserImportPatternResolver(
           path,
           options.projectDir,
           tracked.adapter,
@@ -827,10 +841,18 @@ function createComputedImportTransformer(
           tracked.readMetadataSource,
           chargeProbe,
           options.config,
-        )(parts);
+        )(parts, exact);
+        if (exact) {
+          const matches = targets.map((target) => target.path);
+          assetPatterns.push({ filePath: path, parts, matches });
+          for (const match of matches) {
+            assets.add(normalizePath(joinPath(getDirectory(path), match)));
+          }
+        } else patterns = true;
+        return targets;
       },
     );
-  return { transform, hasPatterns: () => patterns };
+  return { transform, assets, assetPatterns, hasPatterns: () => patterns };
 }
 
 export function bundleBrowserModuleWithMetadata(
@@ -979,7 +1001,7 @@ export function bundleBrowserModuleWithMetadata(
                 absPath,
               ),
               loader: getEsbuildLoader(absPath),
-              resolveDir: getDirectory(absPath),
+              // No physical resolveDir: native pattern expansion precedes plugin resolution.
               sourcefile: getSafeBrowserModuleIdentity(absPath, options.projectDir),
             },
             plugins: [
@@ -989,6 +1011,7 @@ export function bundleBrowserModuleWithMetadata(
                 readBrowserModule: tracked.readSource,
                 transformBrowserModule: computedImports.transform,
                 readBrowserFile: tracked.readBytes,
+                computedAssets: computedImports.assets,
                 serverExternalPackages: options.config?.build?.serverExternalPackages,
               }),
               createBareExternalPlugin({
@@ -1064,6 +1087,7 @@ export function bundleBrowserModuleWithMetadata(
           source,
           contentHash,
           computedPatterns: computedImports.hasPatterns(),
+          assetPatterns: computedImports.assetPatterns,
           importMapHash,
           dependencyPinningCacheKey,
           dependencyPinningDependencies,
@@ -1102,6 +1126,23 @@ export async function validateBrowserModuleBundle(
   try {
     throwIfAborted(signal);
     tracked = createTrackingAdapter(options.adapter, options.projectDir, limits, signal);
+    let probes = 0;
+    for (const { filePath, parts, matches } of bundle.assetPatterns ?? []) {
+      const current = await createBrowserImportPatternResolver(
+        filePath,
+        options.projectDir,
+        tracked.adapter,
+        tracked.readMetadataSource,
+        () => {
+          throwIfAborted(signal);
+          if (++probes > limits.maxResolutionProbes) throw new RangeError("Asset probe limit");
+        },
+        options.importMap?.config,
+      )(parts, true);
+      if (current.length !== matches.length || current.some(({ path }, i) => path !== matches[i])) {
+        return false;
+      }
+    }
     if (options.importMap) {
       const importMapJson = await buildTrackedImportMapJson(
         { adapter: options.adapter, projectDir: options.projectDir, ...options.importMap },
