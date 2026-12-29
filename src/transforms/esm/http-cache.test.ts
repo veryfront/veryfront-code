@@ -135,6 +135,7 @@ describe("compact library HTTP graphs", () => {
       "antd@5.22.0",
       "react-syntax-highlighter@15.6.1",
       "@ant-design/icons@5.5.0",
+      "lucide-react@0.468.0",
     ]
   ) {
     it(`materializes and reuses a complete bundled graph for ${specifier}`, async () => {
@@ -145,7 +146,10 @@ describe("compact library HTTP graphs", () => {
         requests.push(url.toString());
         if (url.pathname === `/${specifier}`) {
           assertEquals(url.searchParams.get("bundle"), "");
-          assertEquals(url.searchParams.get("external"), "react,react-dom");
+          assertEquals(
+            url.searchParams.get("external"),
+            "react,react-dom",
+          );
           return Promise.resolve(new Response(`export * from "${artifactPath}";`));
         }
         assertEquals(url.pathname, artifactPath);
