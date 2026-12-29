@@ -93,6 +93,40 @@ describe("test:file task command", () => {
     assertEquals(groups[1]!.slice(-2), ["--filter", "audit"]);
   });
 
+  it("runs explicit quiet-process targets apart from other source files", () => {
+    const quiet = "src/platform/compat/process/command.test.ts";
+    const groups = buildTestFileCommandArgGroups([
+      "src/server/reload-notifier.test.ts",
+      quiet,
+      "src/utils/singleflight.test.ts",
+      "--filter",
+      "runCommand",
+      "--junit-path",
+      "reports/affected.xml",
+    ]);
+    assertEquals(groups.length, 3);
+    for (
+      const [index, target] of [
+        "src/server/reload-notifier.test.ts",
+        quiet,
+        "src/utils/singleflight.test.ts",
+      ].entries()
+    ) {
+      assertEquals(groups[index]!.includes(target), true);
+      assertEquals(groups[index]!.slice(-4), [
+        "--filter",
+        "runCommand",
+        "--junit-path",
+        "reports/affected.xml",
+      ]);
+    }
+    assertEquals(
+      groups[1]!.includes("src/server/reload-notifier.test.ts"),
+      false,
+    );
+    assertEquals(groups[1]!.includes("src/utils/singleflight.test.ts"), false);
+  });
+
   it("uses distinct temporary JUnit reports for split mixed target runs", () => {
     const groups = buildTestFileCommandArgGroups([
       "src/config/cicd-coverage-workflow.test.ts",
