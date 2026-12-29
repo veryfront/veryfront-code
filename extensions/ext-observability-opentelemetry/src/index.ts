@@ -587,9 +587,15 @@ function mergeHeaders(
 
 function resolveMetricsTemporalityPreference(
   value: string | undefined,
+  endpoint: string | undefined,
 ): "delta" | "cumulative" | "lowmemory" {
   const normalized = value?.toLowerCase();
-  if (normalized === "cumulative" || normalized === "lowmemory") return normalized;
+  if (normalized === "delta" || normalized === "cumulative" || normalized === "lowmemory") {
+    return normalized;
+  }
+  // Direct Grafana Cloud exports have no collector to convert delta sums and histograms.
+  const host = endpoint && URL.parse(endpoint)?.hostname;
+  if (host && /^otlp-gateway-[a-z0-9-]+\.grafana\.net$/.test(host)) return "cumulative";
   return "delta";
 }
 
@@ -651,6 +657,7 @@ export function resolveOtlpExtensionConfig(
       : 60_000,
     metricsTemporalityPreference: resolveMetricsTemporalityPreference(
       read("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"),
+      metricsEndpoint,
     ),
   };
 }

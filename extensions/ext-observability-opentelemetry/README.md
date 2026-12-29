@@ -92,7 +92,12 @@ The extension reads the standard OpenTelemetry env vars at setup time:
 | `OTEL_METRICS_ENABLED` / `OTEL_METRICS_EXPORTER=otlp`     | No               | Enables metric export                                             |
 | `OTEL_LOGS_ENABLED` / `OTEL_LOGS_EXPORTER=otlp`           | No               | Enables log export                                                |
 | `OTEL_METRIC_EXPORT_INTERVAL`                             | No               | Metric export interval in milliseconds                            |
-| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` | No               | Metrics temporality. Dedicated service defaults to `delta`.       |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`       | No               | Choose `delta`, `cumulative`, or `lowmemory`.                       |
+
+Platform metrics default to `cumulative` for direct Grafana Cloud OTLP gateways
+(`otlp-gateway-*.grafana.net`) and `delta` elsewhere. The metrics endpoint takes
+precedence over the base endpoint. An explicit preference overrides the default.
+The dedicated Node service still defaults to `delta`.
 
 Platform export reads process `OTEL_*` environment variables. Hosted application trace export uses a separate authenticated project environment snapshot, as described below. The extension does not accept `ctx.config.otel` overrides for the platform exporter.
 

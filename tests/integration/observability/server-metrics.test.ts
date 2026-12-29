@@ -7,11 +7,13 @@ import {
   recordReleaseAssetBuild,
 } from "#veryfront/observability/metrics/index.ts";
 import { withEnvOverrides, withTempProjectDir } from "../core/bootstrap.test-helpers.ts";
+import { resolveOtlpExtensionConfig } from "../../../extensions/ext-observability-opentelemetry/src/index.ts";
 
+type Aggregation = { aggregationTemporality: number };
 type Payload = {
   resourceMetrics: {
     resource: { attributes: { key: string; value: { stringValue?: string } }[] };
-    scopeMetrics: { metrics: { name: string }[] }[];
+    scopeMetrics: { metrics: { name: string; sum?: Aggregation; histogram?: Aggregation }[] }[];
   }[];
 };
 
@@ -26,6 +28,12 @@ describe("server OpenTelemetry metrics", () => {
           return Response.json({});
         },
       );
+      // Use the hosted gateway's temporality while delivering only to the local collector.
+      const hosted = resolveOtlpExtensionConfig((name) =>
+        name === "OTEL_EXPORTER_OTLP_ENDPOINT"
+          ? "https://otlp-gateway-prod-eu-west-2.grafana.net/otlp"
+          : undefined
+      );
       const restore = withEnvOverrides({
         OTEL_TRACES_ENABLED: "false",
         OTEL_LLMOBS_ENABLED: "false",
@@ -34,6 +42,7 @@ describe("server OpenTelemetry metrics", () => {
         OTEL_METRICS_ENABLED: String(enabled),
         OTEL_METRICS_EXPORTER: "otlp",
         OTEL_METRIC_EXPORT_INTERVAL: "60000",
+        OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: hosted.metricsTemporalityPreference,
         OTEL_SERVICE_NAME: "veryfront-server-build",
         OTEL_EXPORTER_OTLP_HEADERS: undefined,
         OTEL_EXPORTER_OTLP_METRICS_HEADERS: undefined,
@@ -66,6 +75,18 @@ describe("server OpenTelemetry metrics", () => {
           )
         );
         assertEquals(services, enabled ? ["veryfront-server-build"] : []);
+        const metrics = deliveries.flatMap((payload) =>
+          payload.resourceMetrics.flatMap((resource) =>
+            resource.scopeMetrics.flatMap((scope) => scope.metrics)
+          )
+        );
+        // OTLP encodes AGGREGATION_TEMPORALITY_CUMULATIVE as 2.
+        if (enabled) {
+          for (const suffix of ["builds", "build.duration", "build.dependencies"]) {
+            const metric = metrics.find((m) => m.name === `veryfront.release_asset.${suffix}`);
+            assertEquals((metric?.sum ?? metric?.histogram)?.aggregationTemporality, 2, suffix);
+          }
+        }
         if (!enabled) assertEquals(deliveries, []);
       } finally {
         restore();
