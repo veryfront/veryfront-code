@@ -16,7 +16,7 @@ import type {
 import { Buffer } from "node:buffer";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, extname, isAbsolute, parse, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, parse, relative, resolve, sep } from "node:path";
 import process from "node:process";
 
 const REFUSED_FILE =
@@ -25,11 +25,29 @@ const REFUSED_SETTINGS =
   "The build cannot use this file. It is not in a folder that was named for the build.";
 /** The last reference to a source map counts. This one never leads to a file. */
 const NO_SOURCE_MAP = "sourceMappingURL=/dev/null/none";
+/** A source map that is part of the last line of a file. */
+const OWN_SOURCE_MAP =
+  /\n[ \t]*\/[/*][#@][ \t]*sourceMappingURL=data:application\/json;(?:charset=[\w-]+;)?base64,([\w+/]+=*)[ \t]*(?:\*\/)?\s*$/;
 /** The bundler changes a path with one of these names to another path. */
 const REWRITTEN_PATH = /[\\/](?:__virtual__|\$\$virtual)(?:[\\/]|$)/i;
 const SCRIPTS = new Set(["js", "jsx", "ts", "tsx"]);
 const STYLES = new Set(["css", "global-css", "local-css"]);
-const CODE_EXTENSION = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
+/** The loaders that the bundler uses when the caller sets none. */
+const LOADERS: Record<string, string> = {
+  "": "js",
+  ".js": "js",
+  ".mjs": "js",
+  ".cjs": "js",
+  ".jsx": "jsx",
+  ".ts": "ts",
+  ".mts": "ts",
+  ".cts": "ts",
+  ".tsx": "tsx",
+  ".css": "css",
+  ".module.css": "local-css",
+};
+/** Files that the bundler reads itself while it resolves an import. */
+const SETTINGS_FILE = /^(?:package|tsconfig|jsconfig)\.json$/i;
 
 function isInside(folder: string, path: string): boolean {
   const relation = relative(folder, path);
@@ -52,10 +70,50 @@ async function namedFolder(folder: string): Promise<string | null> {
 function textOfDataUrl(url: string): string {
   const comma = url.indexOf(",");
   const data = url.slice(comma + 1);
-  if (/;base64$/i.test(url.slice(0, comma))) return Buffer.from(data, "base64").toString("utf8");
+  if (/;base64$/.test(url.slice(0, comma))) return Buffer.from(data, "base64").toString("utf8");
   const bytes = Buffer.from(data, "utf8").toString("latin1")
     .replace(/%([\da-f]{2})/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
   return Buffer.from(bytes, "latin1").toString("utf8");
+}
+
+/** The reference to use for the source map of a file. It never leads to another file. */
+function mapReference(code: string): string {
+  const own = OWN_SOURCE_MAP.exec(code)?.[1];
+  if (!own) return NO_SOURCE_MAP;
+  try {
+    const { sources, sourcesContent, names, mappings, sourceRoot } = JSON.parse(
+      Buffer.from(own, "base64").toString("utf8"),
+    );
+    // The bundler reads a source from disk when the map does not have its contents.
+    const isComplete = Array.isArray(sources) && Array.isArray(sourcesContent) &&
+      sources.every((source, index) =>
+        typeof source === "string" && typeof sourcesContent[index] === "string"
+      );
+    if (!isComplete) return NO_SOURCE_MAP;
+    const map = { version: 3, sources, sourcesContent, names, mappings, sourceRoot };
+    const encoded = Buffer.from(JSON.stringify(map)).toString("base64");
+    return `sourceMappingURL=data:application/json;base64,${encoded}`;
+  } catch {
+    return NO_SOURCE_MAP;
+  }
+}
+
+function isCode(loader: string): boolean {
+  return SCRIPTS.has(loader) || STYLES.has(loader);
+}
+
+/**
+ * Leave out a source map that is not complete by itself. A build that writes source maps reads
+ * the maps of its files, and the sources they name, without asking a plugin.
+ */
+function withOwnMap(code: string, loader: string): string {
+  if (!code.includes("sourceMappingURL=")) return code;
+  const reference = mapReference(code);
+  // The last reference counts. It cannot be part of anything else in a valid script.
+  if (SCRIPTS.has(loader)) return `${code}\n//# ${reference}\n`;
+  // An invalid style can end inside a text or a comment, so its references are changed.
+  const style = code.replaceAll("sourceMappingURL=", "sourceMappingURL ");
+  return reference === NO_SOURCE_MAP ? style : `${style}\n/*# ${reference} */\n`;
 }
 
 /** Failures of the bundler carry their messages. */
@@ -120,12 +178,12 @@ export class FileAccess {
           if (!await this.allows(args.path)) return { errors: [{ text: REFUSED_FILE }] };
           if (!this.#options.sourcemap || args.with?.type) return null;
           const loader = this.#loaderOf(args.path);
-          if (!SCRIPTS.has(loader) && !STYLES.has(loader)) return null;
+          if (!isCode(loader)) return null;
           const code = await readFile(args.path, "utf8").catch(() => null);
           if (code === null) return null; // esbuild reports a file that it cannot read.
-          const contents = this.#withoutMap(code, loader);
+          const contents = withOwnMap(code, loader);
           if (contents === code) return null;
-          return await load({ contents, loader: "default" }, args);
+          return await load({ contents, loader } as OnLoadResult, args);
         });
         if (!this.#options.sourcemap) return;
         build.onLoad({ filter: /.*/, namespace: "dataurl" }, (args: OnLoadArgs) => {
@@ -135,9 +193,7 @@ export class FileAccess {
             ? "js"
             : "";
           if (args.with?.type || !loader) return null;
-          const code = textOfDataUrl(args.path);
-          const contents = this.#withoutMap(code, loader);
-          return contents === code ? null : { contents, loader };
+          return { contents: withOwnMap(textOfDataUrl(args.path), loader), loader };
         });
       },
     };
@@ -147,21 +203,27 @@ export class FileAccess {
   ofPlugin(result: OnLoadResult, args: OnLoadArgs): OnLoadResult {
     const { contents } = result;
     if (contents === undefined || contents === null) return result;
-    this.#loaded.add(
-      args.namespace === "file" ? resolve(this.#cwd, args.path) : `${args.namespace}:${args.path}`,
-    );
+    const isFile = args.namespace === "file";
+    const name = isFile ? resolve(this.#cwd, args.path) : `${args.namespace}:${args.path}`;
+    if (!isFile || !SETTINGS_FILE.test(basename(name))) this.#loaded.add(name);
     if (!this.#options.sourcemap) return result;
     const code = typeof contents === "string" ? contents : Buffer.from(contents).toString("utf8");
-    const loader = result.loader === "default" ? this.#loaderOf(args.path) : result.loader ?? "js";
-    const checked = this.#withoutMap(code, loader);
-    return checked === code ? result : { ...result, contents: checked };
+    const loader = result.loader === "default" ? this.#loaderOf(args.path) : result.loader || "js";
+    const checked = isCode(loader) ? withOwnMap(code, loader) : code;
+    return checked === code ? result : { ...result, contents: checked, loader } as OnLoadResult;
   }
 
   /** Prepare the source that is part of the options. */
   ofOptions(): BundleOptions["stdin"] {
     const { stdin, sourcemap } = this.#options;
     if (!stdin || !sourcemap) return stdin;
-    return { ...stdin, contents: this.#withoutMap(stdin.contents, stdin.loader ?? "js") };
+    const given = stdin.loader as string | undefined;
+    const loader = given === "default"
+      ? this.#loaderOf(stdin.sourcefile ?? "") || "js"
+      : given || "js";
+    if (!isCode(loader)) return stdin;
+    const contents = withOwnMap(stdin.contents, loader);
+    return contents === stdin.contents ? stdin : { ...stdin, contents, loader } as typeof stdin;
   }
 
   /**
@@ -207,12 +269,30 @@ export class FileAccess {
   }
 
   async #mayQuote(name: string): Promise<boolean> {
-    const { stdin } = this.#options;
+    if (name.startsWith("<data:")) return true;
     const file = name.replace(/#sourceMappingURL$/, "").replace(/ with \{.*\}$/s, "");
-    if (stdin && (file === "<stdin>" || file === stdin.sourcefile)) return true;
+    if (this.#isStdin(file) || this.#isLoaded(file)) return true;
     const path = resolve(this.#cwd, file);
-    if (stdin?.sourcefile && path === resolve(this.#cwd, stdin.sourcefile)) return true;
-    return this.#loaded.has(file) || this.#loaded.has(path) || await this.allows(path);
+    if (await realPathOrNull(path) !== null) return await this.allows(path);
+    // An import can add a query to the name of a file.
+    const plain = file.replace(/[?#].*$/s, "");
+    return plain !== file &&
+      (this.#isLoaded(plain) || await this.allows(resolve(this.#cwd, plain)));
+  }
+
+  #isLoaded(file: string): boolean {
+    return this.#loaded.has(file) || this.#loaded.has(resolve(this.#cwd, file));
+  }
+
+  #isStdin(file: string): boolean {
+    const { stdin } = this.#options;
+    if (!stdin) return false;
+    const { sourcefile = "<stdin>", resolveDir = "" } = stdin;
+    if (file === "<stdin>") return true;
+    if (SETTINGS_FILE.test(basename(sourcefile))) return false;
+    const path = resolve(this.#cwd, file);
+    return file === sourcefile || path === resolve(this.#cwd, sourcefile) ||
+      path === resolve(this.#cwd, resolveDir, sourcefile);
   }
 
   get #cwd(): string {
@@ -220,25 +300,18 @@ export class FileAccess {
     return typeof absWorkingDir === "string" ? absWorkingDir : process.cwd();
   }
 
-  /** The loader that the bundler uses for a file. */
+  /** The loader that the bundler uses for a file, or an empty text when it has none. */
   #loaderOf(path: string): string {
-    const name = basename(path);
-    const loaders = (this.#options.loader ?? {}) as Record<string, string>;
+    const loaders = {
+      ...LOADERS,
+      ...this.#options.loader as Record<string, string> | undefined,
+    };
+    const name = /[^\\/]*$/.exec(path)![0];
+    if (!name.includes(".")) return loaders[""]!;
     for (let dot = name.indexOf("."); dot !== -1; dot = name.indexOf(".", dot + 1)) {
       const loader = loaders[name.slice(dot)];
       if (loader) return loader;
     }
-    if (extname(name) === "") return loaders[""] ?? "js";
-    return CODE_EXTENSION.test(name) ? "js" : /\.css$/i.test(name) ? "css" : "";
-  }
-
-  /**
-   * Leave out the source map of a file. A build that writes source maps reads the maps of its
-   * files, and the sources they name, without asking a plugin.
-   */
-  #withoutMap(code: string, loader: string): string {
-    if (!code.includes("sourceMappingURL=")) return code;
-    if (SCRIPTS.has(loader)) return `${code}\n//# ${NO_SOURCE_MAP}\n`;
-    return STYLES.has(loader) ? `${code}\n/*# ${NO_SOURCE_MAP} */\n` : code;
+    return "";
   }
 }

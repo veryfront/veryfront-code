@@ -77,6 +77,13 @@ function computedImport(from: string): string {
   return `() => import(\`${path}/\${globalThis.name}.txt\`)`;
 }
 
+/** An adapter that has the files of a project whose folder on this computer is empty. */
+function projectElsewhere(files: Record<string, string>) {
+  const adapter = createMockAdapter();
+  for (const [path, contents] of Object.entries(files)) adapter.fs.files.set(path, contents);
+  return adapter;
+}
+
 beforeAll(async () => {
   await ensureDefaultBundlerContracts();
   register("ContentProcessor", new MdxContentProcessor());
@@ -235,11 +242,32 @@ describe("source maps that a build reads", () => {
     });
   }
 
+  it("keeps a map that has all its sources", async () => {
+    const reference = embedded(map("../src/own.ts", { sourcesContent: ["own source"] }));
+    for (const loader of ["js", "css"] as const) {
+      const contents = loader === "js"
+        ? `export const value = 1;\n//# sourceMappingURL=${reference}\n`
+        : `a { color: red }\n/*# sourceMappingURL=${reference} */\n`;
+      const text = await outcome(() =>
+        bundle({ stdin: { contents, loader }, outdir: root, sourcemap: "inline" })
+      );
+      assert(text.includes("own source"), text);
+    }
+  });
+
   it("leaves out maps of styles and of very large files", async () => {
     const reference = embedded(map(join(other, "note.txt")));
     const large = `export const large = [${"1,".repeat(80_000)}];\n${contentsWith(reference)}`;
     const files = [
       await write(join(project, "large.js"), large),
+      await write(
+        join(project, ".css"),
+        `a { color: red }\n/*# sourceMappingURL=${reference} */`,
+      ),
+      await write(
+        join(project, "open.css"),
+        `a { color: red }\n/*# sourceMappingURL=${reference} */\nb { content: "x\\`,
+      ),
       await write(
         join(project, "mapped.css"),
         `a { color: red }\n/*# sourceMappingURL=${reference} */`,
@@ -247,7 +275,12 @@ describe("source maps that a build reads", () => {
     ];
     for (const file of files) {
       const text = await outcome(() =>
-        bundle({ entryPoints: [file], sourcemap: "inline", readableFolders: [project] })
+        bundle({
+          entryPoints: [file],
+          outdir: root,
+          sourcemap: "inline",
+          readableFolders: [project],
+        })
       );
       assert(text.includes("sourceMappingURL=data:"), text.slice(0, 500));
       assert(!text.includes(NOTE));
@@ -324,6 +357,33 @@ describe("messages of a build", () => {
     assert(loaded.includes("let = = 1"), loaded);
   });
 
+  it("quotes the source of an agent or a tool that is not on disk", async () => {
+    const file = join(root, "stored", "tools", "broken.ts");
+    const adapter = projectElsewhere({ [file]: "export let = = 1;" });
+    const text = await outcome(() =>
+      importModule(`file://${file}`, {
+        platform: "deno",
+        baseDir: join(root, "stored"),
+        allowHostProjectCodeExecution: true,
+        fsAdapter: adapter.fs,
+      } as never)
+    );
+    assert(!text.includes("The build cannot use this file"), text);
+    assert(text.includes("Expected identifier"), text);
+  });
+
+  it("quotes files whose import has a query", async () => {
+    await write(join(project, "wrong.js"), "export let = = 1;");
+    for (
+      const contents of ['import "./wrong.js?a#b";', 'import "data:text/javascript,let = = 1";']
+    ) {
+      const text = await outcome(() =>
+        bundle({ stdin: { contents, resolveDir: project }, readableFolders: [project] })
+      );
+      assert(text.includes("= = 1"), text);
+    }
+  });
+
   it("reports the files of one import once", async () => {
     const many = join(root, "many");
     for (let index = 0; index < 20; index++) await write(join(many, `${index}.js`), "");
@@ -342,13 +402,6 @@ describe("messages of a build", () => {
 });
 
 describe("builds of project code", () => {
-  /** An adapter that has the files of a project whose folder on this computer is empty. */
-  function projectElsewhere(files: Record<string, string>) {
-    const adapter = createMockAdapter();
-    for (const [path, contents] of Object.entries(files)) adapter.fs.files.set(path, contents);
-    return adapter;
-  }
-
   it("keeps a package to its own modules", async () => {
     const text = `const name = globalThis.name; export default ${computedImport(process.cwd())};`;
     const source = createEsmShDependencySource({
