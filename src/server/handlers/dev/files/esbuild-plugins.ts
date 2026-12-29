@@ -220,6 +220,13 @@ async function hasServerOnlyMarker(source: string, filePath: string): Promise<bo
   const inspect = ({ node }: NodePath) => {
     // A type-only declaration is erased from the bundle and never loads the module.
     if (node.importKind === "type" || node.exportKind === "type") return;
+    const specifiers = node.specifiers as ASTNode[] | undefined;
+    if (
+      specifiers?.length &&
+      specifiers.every((specifier) =>
+        specifier.importKind === "type" || specifier.exportKind === "type"
+      )
+    ) return;
     inspectSpecifier(node.source);
   };
   parser.traverse(ast, {

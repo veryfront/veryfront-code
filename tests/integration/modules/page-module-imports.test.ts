@@ -668,6 +668,22 @@ export default "import server-only";`,
         'import type {} from "server-only"; export type { T } from "server-only"; export default "VIEW";',
       );
       await Deno.writeTextFile(
+        `${projectDir}/ui/InlineImport.ts`,
+        'import { type T } from "server-only"; export default "INLINE_IMPORT";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/InlineExport.ts`,
+        'export { type T } from "server-only"; export default "INLINE_EXPORT";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/CommonJs`,
+        'if (module.parent) return; module.exports = "COMMONJS";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/ServerCommonJs`,
+        'if (module.parent) return; require("server-only"); module.exports = "SERVER_COMMONJS_MARKER";',
+      );
+      await Deno.writeTextFile(
         `${projectDir}/ui/Data.ts`,
         'require("server-only"); export default "SERVER_REQUIRED_MARKER";',
       );
@@ -684,6 +700,12 @@ export default "import server-only";`,
         assertEquals(source.includes("SERVER_REQUIRED_MARKER"), false, call);
         const module = await import(`data:text/javascript,${encodeURIComponent(source)}`);
         assertEquals((await module.load("Types.ts")).default, "VIEW");
+        assertEquals((await module.load("InlineImport.ts")).default, "INLINE_IMPORT");
+        assertEquals((await module.load("InlineExport.ts")).default, "INLINE_EXPORT");
+        const commonJs = await module.load("CommonJs");
+        assertEquals(call === "require" ? commonJs : commonJs.default, "COMMONJS");
+        assertEquals(source.includes("SERVER_COMMONJS_MARKER"), false, call);
+        await assertRejects(async () => await module.load("ServerCommonJs"), Error);
         await assertRejects(async () => await module.load("Data.ts"), Error);
       }
     } finally {
