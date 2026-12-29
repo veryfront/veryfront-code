@@ -69,6 +69,37 @@ describe("rendering/page-rendering", () => {
     assertEquals(pageBundle.compiledCode, serverModuleCode);
   });
 
+  it("resolves hosted MDX relative imports through the project alias resolver", async () => {
+    for (const path of ["/project/pages/probe.mdx", "pages/probe.mdx"]) {
+      for (
+        const specifier of [
+          "@/lib/Counter",
+          "@/lib/Counter.tsx",
+          "../lib/Counter",
+          "../lib/Counter.tsx",
+        ]
+      ) {
+        const pageInfo = createMDXPageInfo(
+          `import { Counter } from "${specifier}";\n\n<Counter />`,
+        );
+        pageInfo.entity.path = path;
+        const { serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project", {
+          isLocalProject: false,
+        });
+        assertStringIncludes(serverModuleCode, `"@/lib/${specifier.split("/").at(-1)}"`);
+      }
+    }
+  });
+
+  it("refuses hosted MDX relative imports outside the project root", async () => {
+    const pageInfo = createMDXPageInfo('import Value from "../../outside.ts";\n\n<Value />');
+    await assertRejects(
+      () => prepareMDXPageBundles(pageInfo, "/project", { isLocalProject: false }),
+      Error,
+      "within the project directory",
+    );
+  });
+
   it("preserves a precompiled browser bundle without leaking it into SSR", async () => {
     const pageInfo = createMDXPageInfo(
       [
