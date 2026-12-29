@@ -205,13 +205,16 @@ describe(
     it("canonicalizes project import-map targets without changing other targets", async () => {
       for (
         const [specifier, target, expected] of [
-          ["@/lib/state.ts", "/_vf_modules/", "/_vf_modules/lib/state.js"],
+          ["@/lib/state.ts", "/_vf_modules/", "/_vf_modules/lib/state.ts.js"],
           ["@/lib/state", "/_vf_modules/", "/_vf_modules/lib/state.js"],
-          ["@/lib/state.ts?raw#x", "/_vf_modules/", "/_vf_modules/lib/state.js?raw#x"],
+          ["@/lib/state.tsx", "/_vf_modules/", "/_vf_modules/lib/state.tsx.js"],
+          ["@/lib/state.jsx", "/_vf_modules/", "/_vf_modules/lib/state.jsx.js"],
+          ["@/lib/state.js", "/_vf_modules/", "/_vf_modules/lib/state.js"],
+          ["@/lib/state.ts?raw#x", "/_vf_modules/", "/_vf_modules/lib/state.ts.js?raw#x"],
           [
             "@/lib/state.ts",
             "/_vf_modules/_pins/on%3Asnapshot/",
-            "/_vf_modules/_pins/on%3Asnapshot/lib/state.js",
+            "/_vf_modules/_pins/on%3Asnapshot/lib/state.ts.js",
           ],
           ["@/lib/data.json", "/_vf_modules/", "@/lib/data.json"],
           ["@/lib/style.css", "/_vf_modules/", "@/lib/style.css"],
