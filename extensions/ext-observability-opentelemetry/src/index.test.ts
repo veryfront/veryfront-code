@@ -101,6 +101,25 @@ describe("ext-observability-opentelemetry config helpers", () => {
     );
   });
 
+  it("defaults only the effective Grafana Cloud metrics gateway to cumulative", () => {
+    const gateway = "https://otlp-gateway-prod-eu-west-2.grafana.net/otlp";
+    const collector = "https://collector.example/otlp";
+    const preference = (base: string, metrics?: string, override?: string) =>
+      resolveOtlpExtensionConfig(env({
+        OTEL_EXPORTER_OTLP_ENDPOINT: base,
+        ...(metrics && { OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: metrics }),
+        ...(override && { OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: override }),
+      })).metricsTemporalityPreference;
+
+    assertEquals(preference(gateway), "cumulative");
+    assertEquals(preference(collector, gateway + "/v1/metrics"), "cumulative");
+    assertEquals(preference(gateway, collector), "delta");
+    assertEquals(preference("https://otlp-gateway-prod.grafana.net.example"), "delta");
+    assertEquals(preference(collector, gateway, "DELTA"), "delta");
+    assertEquals(preference(collector, gateway, "lowmemory"), "lowmemory");
+    assertEquals(preference(collector, undefined, "cumulative"), "cumulative");
+  });
+
   it("resolves metrics without requiring trace export", () => {
     const config = resolveOtlpExtensionConfig(env({
       OTEL_TRACES_ENABLED: "false",
