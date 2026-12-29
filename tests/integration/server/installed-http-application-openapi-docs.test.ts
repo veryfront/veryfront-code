@@ -57,25 +57,28 @@ async function getDocs(openapi: { title: string } | { docs: false }) {
       await runtime.close();
     }
   } finally {
-    const { projectIsolation } = await import(
-      "#veryfront/server/runtime-handler/project-isolation.ts"
-    );
-    projectIsolation.shutdown();
-    await __resetPoolForTests();
-    __setProjectBuildLimiterForTests(undefined)?.close();
-    await cleanupBundler();
-    await remove(projectDir, { recursive: true });
+    try {
+      const { projectIsolation } = await import(
+        "#veryfront/server/runtime-handler/project-isolation.ts"
+      );
+      projectIsolation.shutdown();
+      await __resetPoolForTests();
+      __setProjectBuildLimiterForTests(undefined)?.close();
+      await cleanupBundler();
+    } finally {
+      await remove(projectDir, { recursive: true });
+    }
   }
 }
 
 describe("installed HTTP application OpenAPI docs", () => {
-  it("serves GET /_docs by default with the escaped title and JSON spec URL", async () => {
+  it("refuses GET /_docs when isolated OpenAPI generation is unavailable", async () => {
     const { status, headers, body } = await getDocs({ title: "Orders & <Returns>" });
-    assertEquals(status, 200);
-    assertEquals(headers.get("content-type"), "text/html; charset=utf-8");
-    assertEquals(headers.get("cache-control"), "public, max-age=3600");
-    assertStringIncludes(body, "<title>Orders &amp; &lt;Returns&gt;</title>");
-    assertStringIncludes(body, 'data-url="/_openapi.json"');
+    assertEquals(status, 503);
+    assertEquals(headers.get("content-type"), "application/json; charset=utf-8");
+    assertEquals(headers.get("cache-control"), "no-cache, no-store, must-revalidate");
+    assertEquals(JSON.parse(body), { error: "Isolated OpenAPI generation is unavailable" });
+    assertEquals(body.includes('data-url="/_openapi.json"'), false);
   });
 
   it("falls through to the not-found page for GET /_docs when docs are disabled", async () => {

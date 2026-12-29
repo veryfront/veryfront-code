@@ -9,15 +9,12 @@
 
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
-import { HTTP_OK, PRIORITY_HIGH_DEV } from "#veryfront/utils/constants/index.ts";
+import { HTTP_OK, HTTP_UNAVAILABLE, PRIORITY_HIGH_DEV } from "#veryfront/utils/constants/index.ts";
 import { buildNonceAttribute, escapeHtml } from "#veryfront/html/html-escape.ts";
 
 /** Default paths */
 const DEFAULT_DOCS_PATH = "/_docs";
 const DEFAULT_JSON_PATH = "/_openapi.json";
-
-/** Cache duration for production docs pages (1 hour) */
-const DOCS_CACHE_MAX_AGE_SECONDS = 3_600;
 
 export class OpenAPIDocsHandler extends BaseHandler {
   metadata: HandlerMetadata = {
@@ -36,12 +33,19 @@ export class OpenAPIDocsHandler extends BaseHandler {
   handle(req: Request, ctx: HandlerContext): Promise<HandlerResult> {
     if (!this.shouldHandle(req, ctx)) return Promise.resolve(this.continue());
 
-    const isDev = !!ctx.isLocalProject;
+    // The docs page depends on the spec, which is unavailable outside local projects.
+    if (ctx.isLocalProject !== true) {
+      const response = this.createResponseBuilder(ctx)
+        .withCache("no-cache")
+        .json({ error: "Isolated OpenAPI generation is unavailable" }, HTTP_UNAVAILABLE);
+      return Promise.resolve(this.respond(response));
+    }
+
     const builder = this.createResponseBuilder(ctx);
     const html = this.generateDocsPage(ctx, builder.nonce);
 
     const response = builder
-      .withCache(isDev ? "no-cache" : { maxAge: DOCS_CACHE_MAX_AGE_SECONDS, public: true })
+      .withCache("no-cache")
       .withSecurity(ctx.securityConfig ?? undefined, req)
       .withContentType("text/html; charset=utf-8", html, HTTP_OK);
 
