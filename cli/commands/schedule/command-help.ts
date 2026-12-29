@@ -74,7 +74,7 @@ export const scheduleHelp: CommandHelp = {
     "Listings show the schedule timezone after the cron expression when the definition sets one.",
     "Use get <id> with a stored schedule UUID or a main-branch source ID. Details show status and the next run time in UTC, or none when unavailable. JSON data contains the original schedule returned by the API.",
     'For get and update, "Paused:" shows the reason when available. "Last failure:" shows the time and optional code if the failure is newer than the last success or no success is recorded.',
-    "Use runs <source-id> to read one page of recent agent, task, and workflow runs (start time, status, run ID). When another page is available, the last line shows the command to read it with the same --status and --limit values. JSON data contains the original REST page and its next cursor.",
+    "Use runs <source-id> to read one page of recent agent, task, and workflow runs (start time, status, run ID). When another page is available, the last line shows the command to read it with the same --status, --limit and --dir values. JSON data contains the original REST page and its next cursor.",
     "After runs, pause, resume, or delete, pass the source ID of a stored main-branch schedule as a positional argument.",
     "Deletion runs in the background. Pass --yes with --json or when no prompt is available.",
     "Listings show the stored schedule status and health on the main branch when available.",

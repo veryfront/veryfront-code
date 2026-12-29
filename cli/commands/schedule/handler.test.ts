@@ -2,11 +2,13 @@ import "#veryfront/schemas/_test-setup.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
   assertEquals,
+  assertExists,
   assertInstanceOf,
   assertRejects,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { withCwd } from "#veryfront/testing/cwd.ts";
 import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
 import { clearProjectAgentRuntimeRegistries } from "../../../src/agent/project/agent-runtime.ts";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
@@ -14,7 +16,7 @@ import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import { VeryfrontError } from "veryfront/errors";
 import type { CreateScheduleRunFromSourceResult, VeryfrontRunsClient } from "veryfront/runs";
 import type { ScheduleDefinition } from "veryfront/schedule";
-import { cliLogger } from "#cli/utils";
+import { cliLogger, isQuiet, setQuietMode } from "#cli/utils";
 import { parseCliArgs } from "../../shared/args.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
 import type { ParsedArgs } from "../../shared/types.ts";
@@ -491,13 +493,17 @@ describe("schedule command", () => {
           return response instanceof Response ? response : jsonResponse(response);
         }) as typeof fetch,
       );
-      await handleScheduleCommand({
+      const args = {
         ...parseCliArgs(["schedule", action, id, ...flags]),
-        "project-dir": dir,
         json,
         yes,
         ...(cursor === undefined ? {} : { cursor }),
-      });
+      };
+      if (action === "runs") {
+        await withCwd(dir, () => handleScheduleCommand(args));
+      } else {
+        await handleScheduleCommand({ ...args, "project-dir": dir });
+      }
       return { requests, output, stdout };
     } finally {
       cliLogger.info = info;
@@ -897,16 +903,19 @@ describe("schedule command", () => {
     const first = await statusCommand("runs", [
       schedulePage,
       { data: [{ run_id: "run_first", status: "failed" }], page_info: { next: "page-two" } },
-    ], { flags: ["--status", "failed", "--status", "cancelled", "--limit", "1"] });
+    ], { flags: ["-d", ".", "--status", "failed", "--status", "cancelled", "--limit", "1"] });
     // A logger prefix would make the copied line invalid in a shell.
-    const command = first.stdout.at(-1)!;
+    const command = first.stdout.at(-1);
+    assertExists(command);
     assertEquals(first.output.at(-1), command);
     assertEquals(
       command,
-      "veryfront schedule runs weekday-digest --cursor page-two --status failed,cancelled --limit 1",
+      "veryfront schedule runs weekday-digest --cursor page-two --status failed,cancelled --limit 1 --dir .",
     );
 
     const [, , action, id, ...flags] = command.split(" ");
+    assertExists(action);
+    assertExists(id);
     const second = await statusCommand(action, [
       schedulePage,
       { data: [{ run_id: "run_second", status: "cancelled" }], page_info: { next: null } },
@@ -916,6 +925,33 @@ describe("schedule command", () => {
       `GET ${runsUrl}&cursor=page-two&status=failed&status=cancelled&limit=1`,
     ]);
     assertEquals(second.output, ["not started  cancelled  run_second"]);
+  });
+
+  for (const flag of ["--dir", "-d", "--project-dir"]) {
+    it(`keeps the explicit ${flag} directory in the next-page command`, async () => {
+      const result = await statusCommand("runs", [
+        { data: [stored], page_info: { next: null } },
+        { data: [], page_info: { next: "page-two" } },
+      ], { flags: [flag, "project files", "--limit", "3"] });
+      assertEquals(
+        result.stdout.at(-1),
+        "veryfront schedule runs weekday-digest --cursor page-two --limit 3 --dir 'project files'",
+      );
+    });
+  }
+
+  it("suppresses the next-page command in quiet mode", async () => {
+    const quiet = isQuiet();
+    try {
+      setQuietMode(true);
+      const result = await statusCommand("runs", [
+        { data: [stored], page_info: { next: null } },
+        { data: [{ run_id: "run_first", status: "failed" }], page_info: { next: "page-two" } },
+      ]);
+      assertEquals(result.stdout, []);
+    } finally {
+      setQuietMode(quiet);
+    }
   });
 
   it("quotes shell punctuation and keeps a leading dash in the cursor value", async () => {
@@ -1367,7 +1403,7 @@ describe("schedule command", () => {
     const notes = scheduleHelp.notes?.join(" ");
     assertEquals(notes?.includes("Paused:"), true);
     assertEquals(notes?.includes("Last failure:"), true);
-    assertEquals(notes?.includes("the same --status and --limit values"), true);
+    assertEquals(notes?.includes("the same --status, --limit and --dir values"), true);
     assertEquals(
       scheduleHelp.usage,
       "veryfront schedule <list|get|update|run|runs|activate|pause|resume|delete> [options]",
