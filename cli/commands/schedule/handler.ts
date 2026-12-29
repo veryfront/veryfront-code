@@ -541,6 +541,20 @@ interface RunFilters {
   statuses: string[];
 }
 
+function nextRunsCommand(id: string, next: string, filters: RunFilters): string {
+  const cursor = sanitizeLogText(next);
+  // Keep opaque cursors in one shell argument, even when they look like another flag.
+  const value = /^[A-Za-z0-9._+/-]+$/.test(cursor)
+    ? cursor
+    : `'${cursor.replaceAll("'", "'\\''")}'`;
+  const args = ["veryfront", "schedule", "runs", id];
+  if (cursor.startsWith("-")) args.push(`--cursor=${value}`);
+  else args.push("--cursor", value);
+  if (filters.statuses.length) args.push("--status", filters.statuses.join(","));
+  if (filters.limit !== undefined) args.push("--limit", String(filters.limit));
+  return args.join(" ");
+}
+
 async function showStoredScheduleRuns(
   client: ReturnType<typeof createApiClient>,
   projectPath: string,
@@ -575,9 +589,8 @@ async function showStoredScheduleRuns(
     );
   }
   if (page.page_info.next) {
-    cliLogger.info(
-      "More runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
-    );
+    // Keep the command copyable without the CLI logger prefix.
+    console.log(nextRunsCommand(id, page.page_info.next, filters));
   }
 }
 

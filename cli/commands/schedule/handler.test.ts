@@ -461,6 +461,7 @@ describe("schedule command", () => {
     const dir = await makeTempDirWithOptions({ prefix: "vf-schedule-status-" });
     const requests: string[] = [];
     const output: string[] = [];
+    const stdout: string[] = [];
     const info = cliLogger.info;
     try {
       await Deno.writeTextFile(
@@ -473,7 +474,11 @@ describe("schedule command", () => {
       Deno.env.set("XDG_CONFIG_HOME", dir);
       _resetEnvironmentConfig();
       setJsonMode(json);
-      console.log = (...args: unknown[]) => output.push(args.map(String).join(" "));
+      console.log = (...args: unknown[]) => {
+        const line = args.map(String).join(" ");
+        stdout.push(line);
+        output.push(line);
+      };
       cliLogger.info = (message) => output.push(String(message));
       installMockFetch(
         (async (input: string | URL | Request, init?: RequestInit) => {
@@ -493,7 +498,7 @@ describe("schedule command", () => {
         yes,
         ...(cursor === undefined ? {} : { cursor }),
       });
-      return { requests, output };
+      return { requests, output, stdout };
     } finally {
       cliLogger.info = info;
       await Deno.remove(dir, { recursive: true });
@@ -883,8 +888,45 @@ describe("schedule command", () => {
       `2026-12-28T10:00:00Z  completed  ${runId}`,
       "not started  pending  run_task",
       "2026-12-28T09:00:00Z  running  run_workflow",
-      "More runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
+      "veryfront schedule runs weekday-digest --cursor another-page",
     ]);
+  });
+
+  it("reads the next page with the printed status and limit filters", async () => {
+    const schedulePage = { data: [stored], page_info: { next: null } };
+    const first = await statusCommand("runs", [
+      schedulePage,
+      { data: [{ run_id: "run_first", status: "failed" }], page_info: { next: "page-two" } },
+    ], { flags: ["--status", "failed", "--status", "cancelled", "--limit", "1"] });
+    // A logger prefix would make the copied line invalid in a shell.
+    const command = first.stdout.at(-1)!;
+    assertEquals(first.output.at(-1), command);
+    assertEquals(
+      command,
+      "veryfront schedule runs weekday-digest --cursor page-two --status failed,cancelled --limit 1",
+    );
+
+    const [, , action, id, ...flags] = command.split(" ");
+    const second = await statusCommand(action, [
+      schedulePage,
+      { data: [{ run_id: "run_second", status: "cancelled" }], page_info: { next: null } },
+    ], { id, flags });
+    assertEquals(second.requests, [
+      lookup,
+      `GET ${runsUrl}&cursor=page-two&status=failed&status=cancelled&limit=1`,
+    ]);
+    assertEquals(second.output, ["not started  cancelled  run_second"]);
+  });
+
+  it("quotes shell punctuation and keeps a leading dash in the cursor value", async () => {
+    const result = await statusCommand("runs", [
+      { data: [stored], page_info: { next: null } },
+      { data: [], page_info: { next: "-page+/=?&'x" } },
+    ]);
+    assertEquals(
+      result.output.at(-1),
+      "veryfront schedule runs weekday-digest --cursor='-page+/=?&'\\''x'",
+    );
   });
 
   for (const json of [false, true]) {
@@ -1084,11 +1126,7 @@ describe("schedule command", () => {
       ]);
       assertEquals(result.output, [
         'No recent runs found for schedule "weekday-digest".',
-        ...(next
-          ? [
-            "More runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
-          ]
-          : []),
+        ...(next ? ["veryfront schedule runs weekday-digest --cursor next-page"] : []),
       ]);
     }
   });
@@ -1329,6 +1367,7 @@ describe("schedule command", () => {
     const notes = scheduleHelp.notes?.join(" ");
     assertEquals(notes?.includes("Paused:"), true);
     assertEquals(notes?.includes("Last failure:"), true);
+    assertEquals(notes?.includes("the same --status and --limit values"), true);
     assertEquals(
       scheduleHelp.usage,
       "veryfront schedule <list|get|update|run|runs|activate|pause|resume|delete> [options]",
