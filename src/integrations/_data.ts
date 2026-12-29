@@ -63406,6 +63406,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.salesflare.com/contacts",
@@ -63450,6 +63451,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Contact",
       "description": "Get contact",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.salesflare.com/contacts/{contactId}",
@@ -63467,6 +63469,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.salesflare.com/contacts",
@@ -63484,6 +63487,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Contact",
       "description": "Update contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.salesflare.com/contacts/{contactId}",
@@ -63507,6 +63511,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Accounts",
       "description": "List accounts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.salesflare.com/accounts",
@@ -63531,6 +63536,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Account",
       "description": "Create account",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.salesflare.com/accounts",
@@ -63546,6 +63552,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Opportunities",
       "description": "List opportunities",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.salesflare.com/opportunities",
@@ -63567,6 +63574,328 @@ export const connectors: IntegrationConfig[] = [
             "description": "Number of opportunities to skip for pagination",
             "default": 0,
           },
+        },
+      },
+    }, {
+      "id": "salesflare__get_opportunity",
+      "name": "Get Opportunity",
+      "description": "Get opportunity",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/opportunities/{opportunityId}",
+        "params": {
+          "opportunityId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "salesflare__create_opportunity",
+      "name": "Create Opportunity",
+      "description": "Create opportunity",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.salesflare.com/opportunities",
+        "body": {
+          "account": {
+            "type": "number",
+            "description": "Account ID from List Accounts",
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Opportunity name" },
+          "stage": { "type": "number", "description": "Stage ID from List Stages" },
+          "value": { "type": "number", "description": "Deal value, not a payment" },
+          "owner": { "type": "number", "description": "Owner user ID" },
+          "assignee": { "type": "number", "description": "Assignee user ID" },
+          "close_date": { "type": "string", "description": "Close date as ISO 8601 date-time" },
+          "closed": { "type": "boolean", "description": "Whether this opportunity is closed" },
+          "probability": { "type": "number", "description": "Win probability" },
+          "main_contact": { "type": "number", "description": "Main contact ID from List Contacts" },
+        },
+      },
+    }, {
+      "id": "salesflare__update_opportunity",
+      "name": "Update Opportunity",
+      "description": "Update opportunity",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.salesflare.com/opportunities/{opportunityId}",
+        "params": {
+          "opportunityId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "account": { "type": "number", "description": "Account ID from List Accounts" },
+          "name": { "type": "string", "description": "Opportunity name" },
+          "stage": { "type": "number", "description": "Stage ID from List Stages" },
+          "value": { "type": "number", "description": "Deal value, not a payment" },
+          "owner": { "type": "number", "description": "Owner user ID" },
+          "assignee": { "type": "number", "description": "Assignee user ID" },
+          "close_date": { "type": "string", "description": "Close date as ISO 8601 date-time" },
+          "closed": { "type": "boolean", "description": "Whether this opportunity is closed" },
+          "probability": { "type": "number", "description": "Win probability" },
+          "main_contact": { "type": "number", "description": "Main contact ID from List Contacts" },
+        },
+      },
+    }, {
+      "id": "salesflare__get_account",
+      "name": "Get Account",
+      "description": "Get account",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/accounts/{accountId}",
+        "params": {
+          "accountId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "salesflare__update_account",
+      "name": "Update Account",
+      "description": "Update account",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.salesflare.com/accounts/{accountId}",
+        "params": {
+          "accountId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Account name" },
+          "domain": { "type": "string", "description": "Company domain" },
+          "website": { "type": "string", "description": "Company website URL" },
+          "description": { "type": "string", "description": "Account description" },
+          "phone_number": { "type": "string", "description": "Primary phone number" },
+          "email": { "type": "string", "description": "Primary email address" },
+          "size": { "type": "number", "description": "Employee count" },
+        },
+      },
+    }, {
+      "id": "salesflare__list_tasks",
+      "name": "List Tasks",
+      "description": "List tasks",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/tasks",
+        "params": {
+          "limit": { "type": "number", "in": "query", "description": "Maximum results per page" },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to pass before this page",
+          },
+          "search": { "type": "string", "in": "query", "description": "Search task text" },
+        },
+      },
+    }, {
+      "id": "salesflare__create_task",
+      "name": "Create Task",
+      "description": "Create task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.salesflare.com/tasks",
+        "body": {
+          "description": { "type": "string", "description": "Task description", "required": true },
+          "account": { "type": "number", "description": "Linked account ID" },
+          "reminder_date": { "type": "string", "description": "Due time as ISO 8601 date-time" },
+          "assignees": {
+            "type": "array",
+            "description": "Assignee user IDs",
+            "inputSchema": { "type": "array", "items": { "type": "number" } },
+          },
+        },
+      },
+    }, {
+      "id": "salesflare__update_task",
+      "name": "Update Task",
+      "description": "Update task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.salesflare.com/tasks/{taskId}",
+        "params": {
+          "taskId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "description": { "type": "string", "description": "Task description" },
+          "account": { "type": "number", "description": "Linked account ID" },
+          "reminder_date": { "type": "string", "description": "Due time as ISO 8601 date-time" },
+          "assignees": {
+            "type": "array",
+            "description": "Assignee user IDs",
+            "inputSchema": { "type": "array", "items": { "type": "number" } },
+          },
+          "completed": { "type": "boolean", "description": "Whether this task is complete" },
+        },
+      },
+    }, {
+      "id": "salesflare__create_note",
+      "name": "Create Internal Note",
+      "description": "Create internal note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.salesflare.com/messages",
+        "body": {
+          "account": {
+            "type": "number",
+            "description": "Account ID from List Accounts",
+            "required": true,
+          },
+          "body": { "type": "string", "description": "Internal note text", "required": true },
+          "date": { "type": "string", "description": "Note time as ISO 8601 date-time" },
+        },
+      },
+    }, {
+      "id": "salesflare__update_note",
+      "name": "Update Internal Note",
+      "description": "Update internal note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.salesflare.com/messages/{messageId}",
+        "params": {
+          "messageId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "account": {
+            "type": "number",
+            "description": "Account ID from List Accounts",
+            "required": true,
+          },
+          "body": { "type": "string", "description": "Internal note text", "required": true },
+          "date": { "type": "string", "description": "Note time as ISO 8601 date-time" },
+        },
+      },
+    }, {
+      "id": "salesflare__get_account_feed",
+      "name": "Get Account Feed",
+      "description": "Get account feed",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/accounts/{accountId}/feed",
+        "params": {
+          "accountId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return history before this ISO 8601 timestamp",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return history after this ISO 8601 timestamp",
+          },
+          "limit": { "type": "number", "in": "query", "description": "Maximum results per page" },
+        },
+      },
+    }, {
+      "id": "salesflare__list_account_messages",
+      "name": "List Account Messages",
+      "description": "List account messages",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/accounts/{accountId}/messages",
+        "params": {
+          "accountId": {
+            "type": "number",
+            "in": "path",
+            "description": "Salesflare resource ID",
+            "required": true,
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return history before this ISO 8601 timestamp",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return history after this ISO 8601 timestamp",
+          },
+          "limit": { "type": "number", "in": "query", "description": "Maximum results per page" },
+        },
+      },
+    }, {
+      "id": "salesflare__list_pipelines",
+      "name": "List Pipelines",
+      "description": "List pipelines",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/pipelines",
+        "params": {
+          "search": { "type": "string", "in": "query", "description": "Search pipeline names" },
+        },
+      },
+    }, {
+      "id": "salesflare__list_stages",
+      "name": "List Stages",
+      "description": "List stages",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.salesflare.com/stages",
+        "params": {
+          "pipeline.id": {
+            "type": "number",
+            "in": "query",
+            "description": "Pipeline ID from List Pipelines",
+          },
+          "name": { "type": "string", "in": "query", "description": "Stage name" },
         },
       },
     }],
@@ -63604,6 +63933,9 @@ export const connectors: IntegrationConfig[] = [
         "The API key is sent as Authorization: Bearer <key>; Salesflare does not support OAuth",
         "List endpoints return a JSON array and paginate with limit/offset query parameters",
         "Full endpoint reference lives in the interactive docs at https://api.salesflare.com/docs",
+        "Find account and stage IDs with List Accounts, List Pipelines and List Stages before creating an opportunity.",
+        "Internal note tools do not expose mentions. Task assignees are Salesflare user IDs. Task creation accepts one task object.",
+        "History reads use before/after timestamps and limit; task lists use limit/offset. Responses retain provider records.",
       ],
       "documentation": "https://api.salesflare.com/docs",
     },
