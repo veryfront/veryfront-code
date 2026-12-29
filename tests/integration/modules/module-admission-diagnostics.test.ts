@@ -9,6 +9,7 @@ import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defau
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { stop } from "#veryfront/extensions/bundler/index.ts";
 import { serveModule } from "#veryfront/modules/server/module-server.ts";
+import { snippetCacheKey, snippetScope } from "#veryfront/rendering/snippet-renderer.ts";
 
 Deno.test("module admission returns a public MDX size diagnostic", async () => {
   await ensureDefaultParserContracts();
@@ -63,11 +64,14 @@ Deno.test("local SSR snippet reports the import-map prefix limit", async () => {
     await withEnv({ VF_CACHE_BACKEND: "disk", VF_DISK_CACHE_DIR: projectDir }, async () => {
       const projectId = "snippet-admission";
       const hash = "a790edeba13ccca8";
+      const scope = snippetScope({ isLocalProject: true });
       const cache = await createCacheBackend({ keyPrefix: "snippet" });
       await cache.set(
-        `${projectId}:${hash}`,
+        snippetCacheKey(projectId, hash, scope),
         JSON.stringify({
           projectId,
+          scope,
+          filePath: "pages/reference",
           projectSlug: projectId,
           frontmatter: {},
           code: `import "pkg/${"a".repeat(8189)}";`,
