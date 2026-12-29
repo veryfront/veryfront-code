@@ -29,9 +29,10 @@ async function read(id: string, args: Record<string, unknown>, path: string, pay
   const connector = connectors.find((candidate) => candidate.name === "chargebee");
   const tool = connector?.tools.find((candidate) => candidate.id === `chargebee__${id}`);
   assert(tool?.endpoint, `Missing Chargebee endpoint: ${id}`);
+  assertEquals(tool.id, `chargebee__${id}`);
   assertEquals(tool.kind, "read");
   assertEquals(tool.requiresWrite, false);
-  assertEquals(toolDefinition(tool, tool.endpoint, []).annotations, {
+  assertEquals(toolDefinition({ ...tool, id: `chargebee__${id}` }, tool.endpoint, []).annotations, {
     readOnlyHint: true,
     destructiveHint: false,
   });
