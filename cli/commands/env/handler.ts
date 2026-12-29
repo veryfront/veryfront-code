@@ -10,6 +10,7 @@ import {
   type EnvironmentRenameDependencies,
   type EnvironmentTokenDependencies,
   type EnvironmentWriteDependencies,
+  getEnvironmentVariable,
   listEnvironments,
   listEnvironmentVariables,
   mintEnvironmentAccessToken,
@@ -18,6 +19,7 @@ import {
   parseEnvironmentRenameArgs,
   parseEnvironmentTokenArgs,
   parseEnvironmentVariablesArgs,
+  parseGetVariableArgs,
   parseRenameVariableArgs,
   parseSetVariableArgs,
   renameEnvironment,
@@ -45,7 +47,7 @@ export async function handleEnvCommand(
   if (typeof subcommand !== "string" || subcommand.length === 0) {
     throw INVALID_ARGUMENT.create({
       detail:
-        "Environment subcommand is required. Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
+        "Environment subcommand is required. Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
     });
   }
   if (!ENV_SUBCOMMANDS.some((command) => command === subcommand)) {
@@ -53,7 +55,7 @@ export async function handleEnvCommand(
     throw INVALID_ARGUMENT.create({
       detail: `Unknown env subcommand: ${subcommand}. ` +
         (suggestion ? `Did you mean ${suggestion}? ` : "") +
-        "Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
+        "Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
     });
   }
 
@@ -135,6 +137,29 @@ export async function handleEnvCommand(
   }
 
   if (subcommand === "vars") {
+    if (args._[2] === "get") {
+      if (args._.length !== 4) {
+        throw INVALID_ARGUMENT.create({
+          detail: "Usage: veryfront env vars get <KEY> --env <name>",
+        });
+      }
+      const options = parseArgsOrThrow(parseGetVariableArgs, "env vars get", args);
+      const variable = await getEnvironmentVariable(options, dependencies);
+      if (isJsonMode()) {
+        await outputJson(createSuccessEnvelope("env", variable));
+        return;
+      }
+      console.log(
+        [
+          variable.key,
+          `has_value=${variable.has_value}`,
+          `value=${variable.value}`,
+          variable.created_at && `created_at=${variable.created_at}`,
+          variable.updated_at && `updated_at=${variable.updated_at}`,
+        ].filter(Boolean).join("  "),
+      );
+      return;
+    }
     if (args._[2] === "rename") {
       if (args._.length !== 5) {
         throw INVALID_ARGUMENT.create({

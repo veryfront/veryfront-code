@@ -33,6 +33,11 @@ export const scheduleHelp: CommandHelp = {
       description: "Read the next page of runs using the previous page cursor (runs only)",
     },
     {
+      flag: "--limit <n>",
+      description: "Maximum runs per page, 1 to 100 (runs only; default: 20)",
+      subcommands: ["runs"],
+    },
+    {
       flag: `--status <${SCHEDULE_RUN_STATUSES.join("|")}>`,
       subcommands: ["runs"],
       description:
@@ -68,6 +73,7 @@ export const scheduleHelp: CommandHelp = {
     "Use update <id> with a stored schedule UUID or main-branch source ID and at least one of --name, --cron, or --timezone. Only supplied fields change. The updated schedule uses the same output as get.",
     "Listings show the schedule timezone after the cron expression when the definition sets one.",
     "Use get <id> with a stored schedule UUID or a main-branch source ID. Details show status and the next run time in UTC, or none when unavailable. JSON data contains the original schedule returned by the API.",
+    'For get and update, "Paused:" shows the reason when available. "Last failure:" shows the time and optional code if the failure is newer than the last success or no success is recorded.',
     "Use runs <source-id> to read one page of recent agent, task, and workflow runs (start time, status, run ID). JSON data contains the original REST page and its next cursor. Pass that cursor with --cursor <value> to read the next page.",
     "After runs, pause, resume, or delete, pass the source ID of a stored main-branch schedule as a positional argument.",
     "Deletion runs in the background. Pass --yes with --json or when no prompt is available.",
@@ -91,6 +97,7 @@ export const scheduleHelp: CommandHelp = {
     "veryfront schedule get <SCHEDULE_ID> --json",
     "veryfront schedule runs daily-triage",
     "veryfront schedule runs daily-triage --status failed",
+    "veryfront schedule runs daily-triage --limit 5",
     "veryfront schedule runs daily-triage --json",
     "veryfront schedule runs daily-triage --cursor <CURSOR> --json",
     "veryfront schedule run daily-triage",
