@@ -275,6 +275,43 @@ describe("InlineCitation", () => {
     }
   });
 
+  it("still highlights a quote written with the same markdown as the passage", async () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><body><div id="root"></div></body></html>',
+      { url: "https://example.com/" },
+    );
+    const restore = installComponentDom(dom, DOM_OPTIONS);
+
+    try {
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "Expected root element to exist");
+      const root = createRoot(rootElement);
+
+      flushSync(() => {
+        root.render(
+          <InlineCitation
+            index={0}
+            source={{
+              title: "House Sitter Guide",
+              page: 3,
+              snippet: "Avoid having the **front door** open",
+            }}
+            quotes={["the **front door**"]}
+          />,
+        );
+      });
+
+      const trigger = document.querySelector("button");
+      assert(trigger, "Expected citation trigger to render");
+      flushSync(() => trigger.click());
+      assertEquals(document.querySelector("blockquote mark")?.textContent, "the front door");
+
+      await unmountReactRoot(root);
+    } finally {
+      restore();
+    }
+  });
+
   it("highlights the quoted words in the passage and pages through every passage the chip cites", () => {
     const dom = new JSDOM(
       '<!doctype html><html><body><div id="root"></div></body></html>',

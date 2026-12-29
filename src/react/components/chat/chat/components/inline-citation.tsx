@@ -297,6 +297,8 @@ function scrollToFirstQuote(node: HTMLQuoteElement | null): (() => void) | undef
 
 function InlineCitationCardBody(): React.ReactElement | null {
   const { sources, quotes, active } = useInlineCitation();
+  // The passage shows as plain text, so its quotes are matched as plain text too.
+  const plainQuotes = quotes.map(snippetText);
   const source = sources[active];
   if (!source) return null;
   const isDocument = source.page != null;
@@ -349,7 +351,7 @@ function InlineCitationCardBody(): React.ReactElement | null {
             !isDocument && "line-clamp-4",
           )}
         >
-          {highlightQuotes(snippetText(source.snippet), quotes).map((segment, i) =>
+          {highlightQuotes(snippetText(source.snippet), plainQuotes).map((segment, i) =>
             segment.quoted
               ? (
                 <mark
