@@ -343,12 +343,15 @@ describe("sanitized project run ingress errors", () => {
         () => prepareProjectRunBrokerIngress(request, f.context),
         BrokerIngressError,
       );
-      const status = scenario === "signature" ? 401 : scenario === "size" ? 413 : 400;
-      const code = scenario === "signature"
-        ? "BROKER_INGRESS_AUTH_INVALID"
-        : scenario === "size"
-        ? "BROKER_INGRESS_BODY_TOO_LARGE"
-        : "BROKER_INGRESS_INVALID_BODY";
+      let status = 400;
+      let code = "BROKER_INGRESS_INVALID_BODY";
+      if (scenario === "signature") {
+        status = 401;
+        code = "BROKER_INGRESS_AUTH_INVALID";
+      } else if (scenario === "size") {
+        status = 413;
+        code = "BROKER_INGRESS_BODY_TOO_LARGE";
+      }
       if (!(error instanceof BrokerIngressError)) {
         throw new Error("Expected sanitized broker refusal");
       }
