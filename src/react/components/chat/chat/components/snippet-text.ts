@@ -17,7 +17,7 @@ export function snippetText(markdown: string): string {
     .replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/gm, "")
     // Rules and table pipes.
     .replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, "")
-    .replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-*:?[ \t]*$/gm, "")
+    .replace(/^[ \t|:-]*-{3,}[ \t|:-]*$/gm, "")
     .replace(/[ \t]*\|[ \t]*/g, " ")
     // Bold, italic, strike and code, at word edges only, so snake_case stays.
     .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, "$2")

@@ -13,7 +13,8 @@ import { useChatRowContext } from "../contexts/chat-context.tsx";
 import { useMessageContext } from "../contexts/message-context.tsx";
 import { AgentAvatar } from "./agent-avatar.tsx";
 
-function metadataString(
+/** A message metadata value when it is a non-empty string. */
+export function metadataString(
   metadata: ChatMessage["metadata"] | undefined,
   key: string,
 ): string | undefined {
