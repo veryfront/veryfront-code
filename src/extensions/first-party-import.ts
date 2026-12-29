@@ -477,12 +477,16 @@ function matchReportedMissingSpecifier(message: string): string | undefined {
   // need the importer to resolve relative paths before matching the source.
   const bunResolveMessage = ReflectApply(
     RegExpPrototypeExec,
-    /^(?:ResolveMessage:\s+)?Cannot find module\s+["']([^"']+)["']\s+(?:from\s+["']([^"']+)["']|imported from\s+(\/.+))$/,
+    /^(?:ResolveMessage:\s+)?Cannot find module\s+["']([^"']+)["']\s+from\s+["']([^"']+)["']$/,
+    [message],
+  ) as RegExpExecArray | null ?? ReflectApply(
+    RegExpPrototypeExec,
+    /^(?:ResolveMessage:\s+)?Cannot find module\s+["']([^"']+)["']\s+imported from\s+(\/.+)$/,
     [message],
   ) as RegExpExecArray | null;
   if (bunResolveMessage) {
     const specifier = bunResolveMessage[1]!;
-    const importer = bunResolveMessage[2] ?? bunResolveMessage[3]!;
+    const importer = bunResolveMessage[2]!;
     if (
       (specifier.startsWith("./") || specifier.startsWith("../")) &&
       importer.startsWith("/")
