@@ -130,13 +130,11 @@ export async function withStoredSite(
       : { sourceType: "branch", projectSlug, branch },
   );
   await adapter.initialize();
-  if (release) {
-    const { manifest } = release;
-    registerManifestFetcherForRelease(
-      releaseId,
-      () => Promise.resolve({ state: "ready", manifest_version: 1, manifest }),
-    );
-  }
+  const manifest = release?.manifest;
+  const removeManifest = manifest && registerManifestFetcherForRelease(
+    releaseId,
+    () => Promise.resolve({ state: "ready", manifest_version: 1, manifest }),
+  );
   const ctx: HandlerContext = {
     projectDir,
     projectSlug,
@@ -153,8 +151,10 @@ export async function withStoredSite(
   const projectMiddleware = new ProjectMiddlewareRuntime({
     loadMiddleware: () => Promise.resolve(middleware ? [middleware] : []),
   });
-  const { registry } = createHandlerRegistry(projectDir, ctx.adapter);
-  const handlers = allHandlers ? registry.getHandlers() : [
+  const registry = allHandlers
+    ? createHandlerRegistry(projectDir, ctx.adapter).registry
+    : undefined;
+  const handlers = registry?.getHandlers() ?? [
     new ModuleHandler(),
     new RSCHandler(),
     new ApiHandlerWrapper(projectDir, ctx.adapter),
@@ -163,7 +163,7 @@ export async function withStoredSite(
     new SSRHandler(),
   ];
   const answer = async (request: Request): Promise<Response | undefined> => {
-    if (allHandlers) return await registry.execute(request, ctx) ?? undefined;
+    if (registry) return await registry.execute(request, ctx) ?? undefined;
     for (const handler of handlers) {
       const { response } = await handler.handle(request, ctx);
       if (response) return response;
@@ -184,6 +184,7 @@ export async function withStoredSite(
       return response ?? new Response(null, { status: 404 });
     }, handlers);
   } finally {
+    removeManifest?.();
     adapter.dispose();
   }
 }

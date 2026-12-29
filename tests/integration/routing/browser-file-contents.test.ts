@@ -370,9 +370,11 @@ describe("the files a browser receives", () => {
           ? await buildRelease({ config: { router, experimental: { rsc } }, files })
           : undefined;
         const expected = expectedText(router, rsc, environment, computed);
-        const checked = new Set(
-          Object.entries(files).filter(([file]) => !computed || isAlwaysChecked(file))
-            .flatMap(([, text]) => markers(text)),
+        // Text that the run-time import variant does not check.
+        const open = new Set(
+          Object.entries(files).filter(([file]) => computed && !isAlwaysChecked(file))
+            .flatMap(([, text]) => markers(text))
+            .filter((marker) => marker.startsWith("server ")),
         );
         const seen: Record<string, Set<string>> = {};
         const wrong = new Set<string>();
@@ -382,7 +384,7 @@ describe("the files a browser receives", () => {
             if (expected[by]?.includes(marker)) {
               seen[by] ??= new Set();
               seen[by].add(marker);
-            } else if (marker.startsWith("browser ") || checked.has(marker)) {
+            } else if (by !== "ModuleHandler" || !open.has(marker)) {
               wrong.add(`${marker} from ${by} at ${address}`);
             }
           }
@@ -442,11 +444,11 @@ describe("the files a browser receives", () => {
               for (const [method, address] of requests) await get(address, method);
             }
 
-            const open = ["/", "/text", "/items/7", ...(router === "app" ? ["/client"] : [])];
-            for (const address of open) {
+            const pages = ["/", "/text", "/items/7", ...(router === "app" ? ["/client"] : [])];
+            for (const address of pages) {
               assertEquals((await get(address)).length > 0, true, `${address} opens`);
             }
-            await followLinks(open, assets, get);
+            await followLinks(pages, assets, get);
             assertEquals(
               HANDLER_NAMES.filter((name) => !answered.has(name)),
               HANDLER_NAMES.filter((name) => isSilent(name, environment)),
