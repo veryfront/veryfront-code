@@ -3,6 +3,7 @@ import { createStrictContext } from "../../../create-strict-context.ts";
 import { Floating } from "../../../ui/floating.tsx";
 import type { Source } from "./sources.tsx";
 import { cn } from "../../theme.ts";
+import { snippetText } from "./snippet-text.ts";
 
 /** Props accepted by inline citation. */
 export interface InlineCitationProps {
@@ -348,7 +349,7 @@ function InlineCitationCardBody(): React.ReactElement | null {
             !isDocument && "line-clamp-4",
           )}
         >
-          {highlightQuotes(source.snippet, quotes).map((segment, i) =>
+          {highlightQuotes(snippetText(source.snippet), quotes).map((segment, i) =>
             segment.quoted
               ? (
                 <mark

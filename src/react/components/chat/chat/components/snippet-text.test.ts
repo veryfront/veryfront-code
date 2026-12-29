@@ -1,0 +1,39 @@
+import { assertEquals } from "#veryfront/testing/assert";
+import { describe, it } from "#veryfront/testing/bdd";
+import { snippetText } from "./snippet-text.ts";
+
+describe("snippetText", () => {
+  it("reads a heading as its words", () => {
+    assertEquals(
+      snippetText("## Wind Safety Tip – Avoid having the front door open"),
+      "Wind Safety Tip – Avoid having the front door open",
+    );
+  });
+
+  it("drops bold, italic, code and link marks but keeps their text", () => {
+    assertEquals(
+      snippetText(
+        "Turn **off** the _main_ valve, see `valve_a` in [the manual](https://x.test/m).",
+      ),
+      "Turn off the main valve, see valve_a in the manual.",
+    );
+  });
+
+  it("drops list and quote marks at the start of a line", () => {
+    assertEquals(
+      snippetText("- Water the ferns\n1. Feed the cat\n> Lock up"),
+      "Water the ferns\nFeed the cat\nLock up",
+    );
+  });
+
+  it("keeps snake_case words, sums and plain asterisks", () => {
+    assertEquals(snippetText("Set max_retries to 2 * 3 today"), "Set max_retries to 2 * 3 today");
+  });
+
+  it("reads a table row as its cells", () => {
+    assertEquals(
+      snippetText("| Day | Bin |\n| --- | --- |\n| Tue | Green |"),
+      "Day Bin\n\nTue Green",
+    );
+  });
+});
