@@ -15,7 +15,8 @@ import type {
   RunEventAppend,
 } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { startRequestTiming } from "#veryfront/platform/compat/http/request-timing.ts";
-import { getBaseLogger } from "#veryfront/utils";
+import { getBaseLogger, serverLogger } from "#veryfront/utils";
+import { addActiveSpanEvent } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { ORCHESTRATION_ERROR } from "#veryfront/errors";
 import {
@@ -163,15 +164,21 @@ export async function cancelAcknowledgementBody({ body }: RunEgressReply): Promi
 
 const REJECTION_BODY_MAX_BYTES = 4096;
 const REJECTION_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
+// Platform error codes are upper snake case with at least two words. Requiring the underscore keeps
+// out single-token secrets that happen to be upper case, such as a cloud access key id.
+const OPERATOR_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
+const OPERATOR_ERROR_CODE_MAX_LENGTH = 64;
 
 /**
- * Whether a value is a short machine identifier, such as `RUN_STORE_UNAVAILABLE`.
+ * Whether an error code may go to operator logs and traces.
  *
- * The grammar has no spaces, slashes or `@`, so an accepted value cannot carry a message, path or
- * URL. Anything else must stay out of errors that reach a caller.
+ * It is a strict check: lower case, hyphens, dots, colons and slashes are refused, so API keys,
+ * tokens, host:port values and connection strings never qualify. It only gates the server-side
+ * record. Callers never see the code.
  */
-export function isSafeErrorCode(value: unknown): value is string {
-  return typeof value === "string" && testPrivateRegExp(REJECTION_CODE_PATTERN, value);
+function isOperatorErrorCode(value: unknown): value is string {
+  return typeof value === "string" && value.length <= OPERATOR_ERROR_CODE_MAX_LENGTH &&
+    testPrivateRegExp(OPERATOR_ERROR_CODE_PATTERN, value);
 }
 
 /**
@@ -203,7 +210,9 @@ export async function readRejectionCode(reply: RunEgressReply): Promise<string |
     const code = typeof flat === "string"
       ? flat
       : readOwnDataProperty(readOwnDataProperty(parsed, "error"), "code");
-    return isSafeErrorCode(code) ? code : undefined;
+    return typeof code === "string" && testPrivateRegExp(REJECTION_CODE_PATTERN, code)
+      ? code
+      : undefined;
   } catch {
     return undefined;
   } finally {
@@ -214,4 +223,17 @@ export async function readRejectionCode(reply: RunEgressReply): Promise<string |
     }
     reader.releaseLock();
   }
+}
+
+/**
+ * A run failure observed without a public cause reaches the caller as a generic message only.
+ * Operators get the original code, when it passes the strict check, in the log and on the active
+ * span. A value that fails the check is dropped, never logged.
+ */
+export function recordGenericObservationFailureCode(code: unknown): void {
+  if (!isOperatorErrorCode(code)) return;
+  serverLogger.warn("[project-run-execute] Observed run failure reported as a generic failure", {
+    errorCode: code,
+  });
+  addActiveSpanEvent("project_run.observation_failure", { "error.code": code });
 }
