@@ -21,6 +21,10 @@ export const envHelp: CommandHelp = {
       description: "Filter the list by a name or domain substring (case-insensitive)",
     },
     {
+      flag: "--sort <name|updated>",
+      description: "Sort the list by name ascending or most recently updated",
+    },
+    {
       flag: "--name <name>",
       description: "Filter the list by exact environment name",
     },
@@ -41,6 +45,7 @@ export const envHelp: CommandHelp = {
     "veryfront env list",
     "veryfront env list --name preview",
     "veryfront env list --search prev",
+    "veryfront env list --sort updated",
     "veryfront env list --project my-app --json",
     "veryfront env vars --env preview",
     "veryfront env vars --env preview --json",

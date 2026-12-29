@@ -41,6 +41,7 @@ const getEnvironmentListArgsSchema = defineSchema((v) =>
   v.object({
     name: v.string().min(1).optional(),
     search: v.string().min(1).optional(),
+    sort: v.enum(["name", "updated"]).optional(),
     projectReference: v.string().min(1).optional(),
     projectDir: v.string().optional(),
   })
@@ -51,6 +52,7 @@ export type EnvironmentListOptions = InferSchema<ReturnType<typeof getEnvironmen
 export const parseEnvironmentListArgs = createArgParser(lazySchema(getEnvironmentListArgsSchema), {
   name: { keys: ["name"], type: "string" },
   search: { keys: ["search"], type: "string" },
+  sort: { keys: ["sort"], type: "string" },
   projectReference: CommonArgs.projectSlug,
   projectDir: CommonArgs.projectDir,
 }, { rejectUnknown: true });
@@ -143,6 +145,7 @@ export async function listEnvironments(
       options.name,
       undefined,
       options.search,
+      options.sort,
     )
   ) {
     // Older APIs can ignore the name filter.

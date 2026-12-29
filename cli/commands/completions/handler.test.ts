@@ -228,6 +228,7 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, 'subcommands="list token vars"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --env');
       assertStringIncludes(branch, "--search");
+      assertStringIncludes(branch, "--sort");
     });
 
     it("offers schedule actions only at the second argument", () => {
@@ -290,6 +291,7 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
       assertStringIncludes(branch, "--env[");
       assertStringIncludes(branch, "--search[");
+      assertStringIncludes(branch, "--sort[");
     });
 
     it("offers schedule actions only at the second argument", () => {
@@ -352,6 +354,7 @@ describe("Completions Command", () => {
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'env'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'search'");
+      assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'sort'");
     });
 
     it("offers schedule actions only at the second argument", () => {

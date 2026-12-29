@@ -318,6 +318,7 @@ export async function* readEnvironments(
   name?: string,
   signal?: AbortSignal,
   search?: string,
+  sort?: "name" | "updated",
 ): AsyncIterable<WireEnvironment> {
   let cursor: string | null | undefined;
   do {
@@ -325,6 +326,10 @@ export async function* readEnvironments(
     const params: Record<string, string> = { limit: "100" };
     if (name !== undefined) params.name = name;
     if (search !== undefined) params.search = search;
+    if (sort !== undefined) {
+      params.sort_by = sort === "updated" ? "updated_at" : "name";
+      params.sort_order = sort === "updated" ? "desc" : "asc";
+    }
     if (cursor) params.cursor = cursor;
 
     const response = await client.get<ListEnvironmentsResponse>(
