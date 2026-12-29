@@ -86,6 +86,17 @@ export const RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG =
 export const RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG =
   "VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING";
 
+/**
+ * Percentage of projects the hosted vendoring flag applies to. Unset means all
+ * projects; a malformed value means none.
+ */
+export const RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT_ENV =
+  "VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT";
+
+/** Comma-separated project IDs the hosted vendoring flag applies to at any percentage. */
+export const RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS_ENV =
+  "VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS";
+
 /** Extension contract that supplies the hosted HTTP dependency vendor. */
 export const RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT = "ReleaseAssetHttpDependencyVendor";
 

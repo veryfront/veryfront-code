@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import type {
   ApprovalDecision,
@@ -1074,14 +1075,16 @@ export class ApprovalManager {
       clearTimeout(this.decisionClaimRecoveryTimer);
     }
     this.decisionClaimRecoveryAt = dueAt;
-    this.decisionClaimRecoveryTimer = setTimeout(() => {
-      this.decisionClaimRecoveryTimer = undefined;
-      this.decisionClaimRecoveryAt = undefined;
-      if (this.destroyed || this.shuttingDown) return;
-      void this.checkApprovalDecisionClaims().catch((error) => {
-        logger.error("Approval decision claim recovery failed", error);
-      });
-    }, Math.max(1, dueAt - Date.now()));
+    this.decisionClaimRecoveryTimer = runOutsideRequests(() =>
+      setTimeout(() => {
+        this.decisionClaimRecoveryTimer = undefined;
+        this.decisionClaimRecoveryAt = undefined;
+        if (this.destroyed || this.shuttingDown) return;
+        void this.checkApprovalDecisionClaims().catch((error) => {
+          logger.error("Approval decision claim recovery failed", error);
+        });
+      }, Math.max(1, dueAt - Date.now()))
+    );
     unrefTimer(this.decisionClaimRecoveryTimer);
   }
 
@@ -1375,17 +1378,21 @@ export class ApprovalManager {
   }
 
   private startExpirationChecker(): void {
-    this.expirationTimer = setInterval(() => {
-      void this.runMaintenance();
-    }, this.config.expirationCheckInterval);
+    this.expirationTimer = runOutsideRequests(() =>
+      setInterval(() => {
+        void this.runMaintenance();
+      }, this.config.expirationCheckInterval)
+    );
   }
 
   private startDecisionClaimChecker(): void {
-    this.decisionClaimCheckTimer = setInterval(() => {
-      void this.checkApprovalDecisionClaims().catch((error) => {
-        logger.error("Approval decision claim recovery failed", error);
-      });
-    }, this.config.decisionClaimCheckInterval);
+    this.decisionClaimCheckTimer = runOutsideRequests(() =>
+      setInterval(() => {
+        void this.checkApprovalDecisionClaims().catch((error) => {
+          logger.error("Approval decision claim recovery failed", error);
+        });
+      }, this.config.decisionClaimCheckInterval)
+    );
     unrefTimer(this.decisionClaimCheckTimer);
   }
 

@@ -402,6 +402,29 @@ export { __clearInFlightHttpFetches };
 export { embedSourceUrl, extractSourceUrl };
 export { __injectCachesForTests };
 
+/** Refresh shared local content under the current project's publication scope. */
+function refreshLocalHttpBundle(
+  hash: string,
+  path: string,
+  cacheDir: string,
+  normalizedUrl: string,
+  identityMetadata: Awaited<ReturnType<typeof buildHttpCacheIdentityMetadata>>,
+  graphRoot: boolean,
+): void {
+  refreshDistributedCacheAsync(
+    hash,
+    async () => {
+      const bundle = await readCachedHttpBundleFile(createFileSystem(), path);
+      if (!bundle || isDegradedArtifact(bundle.code)) return null;
+      return { code: bundle.code, hints: graphRoot ? bundlePrefetchHints(bundle.code) : [] };
+    },
+    cacheDir,
+    normalizedUrl,
+    identityMetadata,
+    getLastDistributedRefresh,
+  );
+}
+
 async function cacheHttpModuleInternal(url: string, options: CacheOptions): Promise<string | null> {
   options.abortSignal?.throwIfAborted();
   const normalizedUrl = normalizeHttpUrl(url);
@@ -438,6 +461,7 @@ async function cacheHttpModuleInternal(url: string, options: CacheOptions): Prom
       await exists(existing) &&
       await trackCachedBundleGraph(hash, normalizedUrl, existing, cacheDir)
     ) {
+      refreshLocalHttpBundle(hash, existing, cacheDir, normalizedUrl, identityMetadata, graphRoot);
       return existing;
     }
     getCachedPaths().delete(cacheKey);
@@ -523,6 +547,16 @@ async function cacheHttpModuleInternal(url: string, options: CacheOptions): Prom
         result === null ||
         await trackCachedBundleGraph(hash, normalizedUrl, result, cacheDir)
       ) {
+        if (result !== null) {
+          refreshLocalHttpBundle(
+            hash,
+            result,
+            cacheDir,
+            normalizedUrl,
+            identityMetadata,
+            graphRoot,
+          );
+        }
         return result;
       }
     }

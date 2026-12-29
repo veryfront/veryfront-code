@@ -140,22 +140,24 @@ The task rows below describe runtimes with task schema validation. Older runtime
 | Case                                                                                  | Result                                                                                                                                                                                           |
 | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Submitted task `input` violates `inputSchema`                                         | Fails. `run()` is never called. The run ends `failed` with `error.code: "INPUT_VALIDATION_FAILED"`, the validation errors in `error.details`, and `output: null`.                                |
-| Config-only task run (no `input`) whose `config` violates `inputSchema`               | Fails before `run()` with `INPUT_VALIDATION_FAILED`, validation errors in `error.details`, and `output: null`.                                                                                                      |
-| A task's `run()` returns a value that violates `outputSchema`                         | Fails with `OUTPUT_VALIDATION_FAILED`, validation errors in `error.details`, and `output: null`.                                                                         |
-| A task's raw JSON Schema that no registered validator can compile                     | Fails closed with the input or output validation code and `error.details.reason: "schema_uncompilable"`.                                                                   |
-| A task's execution result lacks, or differs from, the admitted output schema identity | Warns. The run completes. `metadata.schema_violation.phase` is `"identity"`.                                                                                                                     |
+| Config-only task run (no `input`) whose `config` violates `inputSchema`               | Fails before `run()` with `INPUT_VALIDATION_FAILED`, validation errors in `error.details`, and `output: null`.                                                                                   |
+| A task's `run()` returns a value that violates `outputSchema`                         | Fails with `OUTPUT_VALIDATION_FAILED`, validation errors in `error.details`, and `output: null`.                                                                                                 |
+| A task's raw JSON Schema that no registered validator can compile                     | Fails closed with the input or output validation code and `error.details.reason: "schema_uncompilable"`.                                                                                         |
+| A task's execution result lacks, or differs from, the admitted output schema identity | Fails with `OUTPUT_SCHEMA_IDENTITY_MISMATCH`, `output: null`, and diagnostics in `error.details`.                                                                                                |
 | Submitted workflow `input` violates `inputSchema`                                     | Fails before the first step runs, with `error.code: "INPUT_VALIDATION_FAILED"` and the validation errors in `error.details`.                                                                     |
 | A workflow's final output violates `outputSchema`                                     | Fails before completion with `error.code: "OUTPUT_VALIDATION_FAILED"` and `{ path, message }` entries in `error.details.errors`. No output is stored, `onError` runs, and `onComplete` does not. |
 | An agent's final text does not parse or validate against `outputSchema`               | Fails. The run stores no partial output. A run that stops at its step limit completes only with a valid structured result; otherwise it fails with `error.code: "agent-step-budget-exhausted"`.  |
 | Submitted eval `input` violates `inputSchema`                                         | Fails before evaluation with `error.code: "INPUT_VALIDATION_FAILED"`, structured validation errors, and `output: null`.                                                                          |
 
-An agent's raw JSON Schema `outputSchema` that the registered validator fails
-to compile fails the run before the model is called. When the registered
-validator has no JSON Schema compiler, the raw schema is still sent to the
-provider, but the output is not validated locally. The run stores a JSON
-snapshot of the parsed result, as described in [Agents](#agents).
+Direct agent `generate()` and `stream()` calls reject a raw JSON Schema `outputSchema`
+before calling the model when the registered validator has no compiler or compilation throws.
+The thrown error has `code: "OUTPUT_VALIDATION_FAILED"` and
+`detail.reason: "schema_uncompilable"`. No provider call is made and no unvalidated
+output is returned. Hosted agent responses and stored workflow step errors can normalize
+this setup error; they do not guarantee the same code and detail.
 
-Older warning-phase task runtimes record a mismatch without failing the run. A recorded mismatch has this shape. A run
+Older warning-phase task runtimes record a mismatch in `metadata.schema_violation`
+without failing the run. A recorded mismatch has this shape. A run
 keeps the first mismatch detected, with at most 20 errors:
 
 ```json title="schema-violation.json"

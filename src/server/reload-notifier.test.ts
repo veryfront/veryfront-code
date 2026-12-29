@@ -1,3 +1,8 @@
+import {
+  getRequestContext,
+  runWithRequestContext,
+} from "#veryfront/utils/logger/request-context.ts";
+import { serverLogger } from "#veryfront/utils";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { ReloadNotifier, type ReloadProjectInfo } from "./reload-notifier.ts";
@@ -21,6 +26,23 @@ const preview: ReloadProjectInfo = {
 describe("ReloadNotifier", () => {
   afterEach(() => {
     ReloadNotifier.reset();
+  });
+
+  it("broadcasts coalesced reloads outside the request that starts the timer", async () => {
+    const observed = Promise.withResolvers<string | undefined>();
+    const unsubscribe = ReloadNotifier.subscribe(() =>
+      observed.resolve(getRequestContext()?.projectId)
+    );
+    try {
+      runWithRequestContext({
+        logger: serverLogger,
+        requestId: "reload-request",
+        projectId: "project-1",
+      }, () => ReloadNotifier.triggerReload(["app/page.tsx"], preview));
+      assertEquals(await observed.promise, undefined);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("keeps a prepared style artifact when a coalesced reload for the same project has none", async () => {

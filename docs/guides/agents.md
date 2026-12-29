@@ -881,6 +881,9 @@ Pass `outputSchema` to `generate()` or `stream()` to constrain a single request
 instead; a per-call schema replaces the configured one. `generate()` returns
 `data` typed from the per-call schema when you pass one. A raw JSON Schema
 object is accepted in both places and is sent to the provider unchanged.
+The registered validator must compile it. A missing or failing compiler rejects
+the request before the model is called, with `OUTPUT_VALIDATION_FAILED` and
+`detail.reason: "schema_uncompilable"`.
 
 A requested schema is never dropped silently. A model runtime that does not
 support structured output rejects the request, and output that does not parse or

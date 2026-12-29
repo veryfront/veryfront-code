@@ -8,6 +8,7 @@
  * confirmed one for use while lookups fail.
  */
 
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { getErrorMessage } from "#veryfront/errors";
 import { unrefTimer } from "#veryfront/platform/compat/process.ts";
 import { isErrorAcrossRealms } from "#veryfront/platform/compat/error-introspection.ts";
@@ -424,7 +425,9 @@ export class ServerResolver {
         60_000,
         Math.max(1_000, this.cacheTtlMs),
       );
-      this.cleanupTimer = setInterval(() => this.cleanup(), cleanupInterval);
+      this.cleanupTimer = runOutsideRequests(() =>
+        setInterval(() => this.cleanup(), cleanupInterval)
+      );
       unrefTimer(this.cleanupTimer);
     }
   }
