@@ -614,7 +614,11 @@ describe("modules that pages import", () => {
           .filter(({ path }) => path === font),
         [{ path: font, byteLength: 100_000, bytes: true }],
       );
+      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      await Deno.writeFile(`${projectDir}/fonts/new.bin`, content);
       assertEquals(await validateBrowserModuleBundle(bundle, options), false);
+      await Deno.remove(`${projectDir}/fonts/new.bin`);
+      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
       // Exercise byte-content validation separately from pattern invalidation.
       const contentOnlyBundle = { ...bundle, computedPatterns: false };
       assertEquals(await validateBrowserModuleBundle(contentOnlyBundle, options), true);
