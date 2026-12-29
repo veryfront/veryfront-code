@@ -792,7 +792,7 @@ export async function invalidateMdxEsmModuleForCachedPath(
 }
 
 function extractNormalizedCachedModulePath(cachedKey: string): string {
-  const normalizedPath = cachedKey.match(/(?:^|:)(_vf_modules\/.*)$/)?.[1] ?? cachedKey;
+  const normalizedPath = /(?:^|:)(_vf_modules\/.*)$/.exec(cachedKey)?.[1] ?? cachedKey;
   return normalizeModuleSourcePath(
     normalizedPath.replace(/^_vf_modules\//, "").replace(/[?#].*$/s, "").replace(/\.js$/, ""),
   );
