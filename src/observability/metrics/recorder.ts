@@ -223,7 +223,7 @@ export class MetricsRecorder {
   recordReleaseAssetBuild(
     input: {
       dependencyMode: "source" | "immutable";
-      outcome: "success" | "failure";
+      outcome: "success" | "failure" | "fallback";
       durationMs: number;
       dependencyCount?: number;
       failureCode?: string;

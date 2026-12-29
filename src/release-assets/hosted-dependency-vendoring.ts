@@ -20,6 +20,10 @@ import { RELEASE_DEPENDENCY_VENDOR_MISSING } from "#veryfront/errors/error-regis
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import { recordReleaseAssetBuild } from "#veryfront/observability/metrics/index.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import {
+  parseDependencyPinningCohortConfig,
+  resolveDependencyPinningCohort,
+} from "#veryfront/transforms/esm/dependency-pinning-cohort.ts";
 import { serverLogger } from "#veryfront/utils";
 import {
   type ReleaseAssetBuildClient,
@@ -31,6 +35,8 @@ import {
 import {
   RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT,
   RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG,
+  RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS_ENV,
+  RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT_ENV,
 } from "./constants.ts";
 import type { ReleaseAssetDependencyMode } from "./manifest-schema.ts";
 
@@ -52,11 +58,24 @@ export type HostedReleaseAssetDependencySelection =
     readonly vendorHttpImports: ReleaseAssetHttpDependencyVendor;
   };
 
-/** Whether the hosted dependency vendoring gate is on. Default off. */
+/**
+ * Whether the hosted dependency vendoring gate is on for a project. Default off.
+ * With the flag on, an unset percentage covers every project.
+ */
 export function isHostedDependencyVendoringEnabled(
+  projectId: string,
   readEnv: (name: string) => string | undefined = getHostEnv,
 ): boolean {
-  return readEnv(RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG) === "1";
+  if (readEnv(RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG) !== "1") return false;
+  return resolveDependencyPinningCohort(
+    projectId,
+    parseDependencyPinningCohortConfig({
+      rolloutPercent: readEnv(RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT_ENV) ??
+        "100",
+      projectAllowlist: readEnv(RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS_ENV),
+    }),
+    "hosted-dependency-vendoring-rollout",
+  );
 }
 
 /** Resolve the registered hosted dependency vendor, if any. */
@@ -187,7 +206,7 @@ function canRetryInSourceMode(attempt: HostedBuildAttempt): boolean {
  * mode, outcome, duration, dependency count, and failure code.
  *
  * An immutable build that fails before it publishes anything runs again in
- * source mode. Both attempts are recorded.
+ * source mode. The first attempt is recorded as `fallback`, not as a failure.
  *
  * Throws the typed `release-dependency-vendor-missing` error when the gate is
  * on and no vendor is registered; the build is not started in that case.
@@ -200,13 +219,17 @@ export async function runHostedReleaseAssetBuild(
   const now = deps.now ?? Date.now;
   const record = deps.record ?? recordReleaseAssetBuild;
   const run = deps.run ?? runReleaseAssetBuild;
-  const enabled = deps.enabled ?? isHostedDependencyVendoringEnabled();
+  const enabled = deps.enabled ?? isHostedDependencyVendoringEnabled(input.projectId);
 
   async function runAttempt(
     dependencyMode: ReleaseAssetDependencyMode,
     select: () => HostedReleaseAssetDependencySelection,
     resumedStart?: ReleaseAssetBuildStart,
-  ): Promise<{ result: ReleaseAssetBuildResult; attempt: HostedBuildAttempt }> {
+  ): Promise<{
+    result: ReleaseAssetBuildResult;
+    attempt: HostedBuildAttempt;
+    willRetry: boolean;
+  }> {
     const startedAt = now();
     try {
       const selection = select();
@@ -216,14 +239,16 @@ export async function runHostedReleaseAssetBuild(
       });
       const result = await run({ ...input, client: attempt.client, ...selection }, tempDir);
       const dependencyCount = attempt.publishedDependencyCount;
+      const willRetry = !result.success && dependencyMode === "immutable" &&
+        canRetryInSourceMode(attempt);
       record({
         dependencyMode,
-        outcome: result.success ? "success" : "failure",
+        outcome: result.success ? "success" : willRetry ? "fallback" : "failure",
         durationMs: now() - startedAt,
         ...(result.success && dependencyCount !== undefined ? { dependencyCount } : {}),
-        ...(result.success ? {} : { failureCode: RELEASE_ASSET_BUILD_FAILED_CODE }),
+        ...(result.success || willRetry ? {} : { failureCode: RELEASE_ASSET_BUILD_FAILED_CODE }),
       });
-      return { result, attempt };
+      return { result, attempt, willRetry };
     } catch (error) {
       record({
         dependencyMode,
@@ -235,7 +260,7 @@ export async function runHostedReleaseAssetBuild(
     }
   }
 
-  const { result, attempt } = await runAttempt(
+  const { result, attempt, willRetry } = await runAttempt(
     enabled ? "immutable" : "source",
     () =>
       selectHostedReleaseAssetDependencyMode({
@@ -243,7 +268,7 @@ export async function runHostedReleaseAssetBuild(
         resolveVendor: deps.resolveVendor ?? resolveHostedDependencyVendor,
       }),
   );
-  if (!enabled || result.success || !canRetryInSourceMode(attempt)) return result;
+  if (!willRetry) return result;
 
   logger.warn("Immutable release build failed; building in source mode", {
     projectId: input.projectId,

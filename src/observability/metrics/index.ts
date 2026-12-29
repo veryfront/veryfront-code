@@ -151,7 +151,7 @@ export function recordDependencyArtifactBuild(input: {
 /** Record one hosted release asset build outcome. */
 export function recordReleaseAssetBuild(input: {
   dependencyMode: "source" | "immutable";
-  outcome: "success" | "failure";
+  outcome: "success" | "failure" | "fallback";
   durationMs: number;
   dependencyCount?: number;
   failureCode?: string;
