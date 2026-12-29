@@ -888,7 +888,7 @@ describe(
           assertStringIncludes(code, "/*__vf_dependency_pinned__*/");
           assertStringIncludes(
             code,
-            `"/_vf_modules/_pins/${encodedSnapshot}/components/Parent.js"`,
+            `"/_vf_modules/_pins/${encodedSnapshot}/components/Parent.ts.js"`,
           );
           assertEquals(code.includes("?pins="), false);
 
