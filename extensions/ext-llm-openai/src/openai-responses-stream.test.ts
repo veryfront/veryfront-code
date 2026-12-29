@@ -155,6 +155,145 @@ describe("ext-llm-openai/openai-responses-stream", () => {
     ]);
   });
 
+  it("accepts an output item introduced in a settled state", async () => {
+    // veryfront-issue-inbox#7751: a Responses stream introduced a message that
+    // already carried a settled status, the parser refused the stream as
+    // `added message was not in its initial state`, and the run failed with
+    // PROVIDER_STREAM_PROTOCOL_ERROR instead of answering. The terminal event
+    // still rejects an item that never completes, so the status at the item
+    // boundary is a snapshot, not the lifecycle.
+    for (const status of ["completed", "incomplete"] as const) {
+      const message = { id: "msg_settled", type: "message", role: "assistant" };
+      const content = [{ type: "output_text", text: "Done", annotations: [] }];
+      const parts = await collectParts(streamFromText([
+        data({
+          type: "response.output_item.added",
+          output_index: 0,
+          item: { ...message, status, content },
+        }),
+        data({
+          type: "response.output_item.done",
+          output_index: 0,
+          item: { ...message, status, content },
+        }),
+        data({ type: "response.completed", response: { status: "completed" } }),
+      ].join("")));
+      assertEquals(parts.filter((p) => (p as { type: string }).type === "text-delta"), [
+        { type: "text-delta", delta: "Done" },
+      ]);
+      assertEquals((parts.at(-1) as { type: string }).type, "finish");
+    }
+    const reasoning = { id: "rs_settled", type: "reasoning", summary: [], content: [] };
+    const call = { id: "fc_settled", type: "function_call", call_id: "call_1", name: "lookup" };
+    const settled = await collectParts(streamFromText([
+      data({
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { ...reasoning, status: "completed" },
+      }),
+      data({
+        type: "response.output_item.done",
+        output_index: 0,
+        item: { ...reasoning, status: "completed" },
+      }),
+      data({
+        type: "response.output_item.added",
+        output_index: 1,
+        item: { ...call, status: "completed", arguments: "" },
+      }),
+      data({
+        type: "response.output_item.done",
+        output_index: 1,
+        item: { ...call, status: "completed", arguments: "{}" },
+      }),
+      data({ type: "response.completed", response: { status: "completed" } }),
+    ].join("")));
+    assertEquals(
+      settled.filter((p) => (p as { type: string }).type === "tool-call"),
+      [{ type: "tool-call", toolCallId: "call_1", toolName: "lookup", input: "{}" }],
+    );
+  });
+
+  it("rejects an unsupported status on an added output item", async () => {
+    const message = { id: "msg_status", type: "message", role: "assistant" };
+    for (const status of ["queued", "failed", "", 1]) {
+      const error = await assertRejects(
+        () =>
+          collectParts(streamFromText(data({
+            type: "response.output_item.added",
+            output_index: 0,
+            item: { ...message, status },
+          }))),
+        ProviderStreamProtocolError,
+        "added output item status was malformed",
+      );
+      const causes = summarizeErrorCausesForLog(createRuntimeProviderStreamFailure(error));
+      assertEquals(
+        causes?.find((cause) => cause.streamIssue)?.streamIssue,
+        "added output item status was malformed",
+      );
+    }
+    // A settled web-search call reports `failed`, exactly as its completion
+    // does, so the stream below is refused for ending early and not for its
+    // status.
+    const search = { id: "ws_failed", type: "web_search_call" };
+    await assertRejects(
+      () =>
+        collectParts(
+          streamFromText(data({
+            type: "response.output_item.added",
+            output_index: 0,
+            item: { ...search, status: "failed" },
+          })),
+          { webSearchToolName: "web_search" },
+        ),
+      ProviderStreamProtocolError,
+      "stream ended before a terminal response event",
+    );
+  });
+
+  it("keeps rejecting added items whose payload is already populated", async () => {
+    const populated = [
+      {
+        item: {
+          id: "fc_populated",
+          type: "function_call",
+          call_id: "call_2",
+          name: "lookup",
+          arguments: "{}",
+        },
+        issue: "added function call was not in its initial state",
+      },
+      {
+        item: {
+          id: "rs_populated",
+          type: "reasoning",
+          summary: [{ type: "summary_text", text: "Thought" }],
+        },
+        issue: "added reasoning item was not in its initial state",
+      },
+      {
+        item: { id: "ws_populated", type: "web_search_call", action: { type: "search" } },
+        issue: "added web-search call was not in its initial state",
+      },
+    ];
+    for (const { item, issue } of populated) {
+      await assertRejects(
+        () =>
+          collectParts(
+            streamFromText(data({
+              type: "response.output_item.added",
+              output_index: 0,
+              item: { ...item, status: "completed" },
+            })),
+            { webSearchToolName: "web_search" },
+          ),
+        ProviderStreamProtocolError,
+        issue,
+      );
+    }
+  });
+
   it("keeps validation and bounds for content supplied on added messages", async () => {
     const item = { id: "msg_invalid", type: "message", role: "assistant" };
     for (
