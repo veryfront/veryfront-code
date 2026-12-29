@@ -1,4 +1,6 @@
 import { assertEquals } from "#std/assert";
+import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
+import { fileURLToPath } from "node:url";
 import {
   isProcessIsolatedTestFile,
   UNIT_CWD_EXCLUSION_FILES,
@@ -144,9 +146,9 @@ Deno.test("the working-directory scan follows wrappers and the commands that cal
 });
 
 Deno.test("the working-directory scan ignores CLI copies that other tests create and delete", async () => {
-  const copies = new URL(`${STARTUP_COPIES}/`, REPOSITORY_ROOT);
+  const copies = fileURLToPath(new URL(`${STARTUP_COPIES}/`, REPOSITORY_ROOT));
   await Deno.mkdir(copies, { recursive: true });
-  const copy = await Deno.makeTempDir({ dir: copies.pathname, prefix: "case-" });
+  const copy = await makeTempDirWithOptions({ dir: copies, prefix: "case-" });
   try {
     await Deno.writeTextFile(`${copy}/router.ts`, "export {};\n");
     const files: string[] = [];
