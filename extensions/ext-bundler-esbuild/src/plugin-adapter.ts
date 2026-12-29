@@ -32,6 +32,23 @@ export function toEsbuildPlugin(
   checkMessages: (messages: BundlerMessage[]) => Promise<BundlerMessage[]>,
   wasAsked: (args: Pick<OnResolveArgs, "resolveDir">) => boolean,
 ): EsbuildPlugin {
+  const resolveImport = async (
+    args: OnResolveArgs,
+    callback: Parameters<BundlerPluginBuild["onResolve"]>[1],
+  ) => {
+    const resolveArgs: OnResolveArgs = {
+      path: args.path,
+      importer: args.importer,
+      namespace: args.namespace,
+      resolveDir: args.resolveDir,
+      kind: args.kind,
+      pluginData: args.pluginData,
+    };
+    const result = await callback(resolveArgs);
+    if (result == null) return result ?? null;
+    if (result.path) onResolved(result.path);
+    return result as OnResolveResult;
+  };
   return {
     name: plugin.name,
     // deno-lint-ignore no-explicit-any
@@ -51,21 +68,7 @@ export function toEsbuildPlugin(
           // deno-lint-ignore no-explicit-any
           build.onResolve(options, (args: any) => {
             // This plugin has already had its say about the import.
-            if (wasAsked(args)) return null;
-            return runInContext(async () => {
-              const resolveArgs: OnResolveArgs = {
-                path: args.path,
-                importer: args.importer,
-                namespace: args.namespace,
-                resolveDir: args.resolveDir,
-                kind: args.kind,
-                pluginData: args.pluginData,
-              };
-              const result = await callback(resolveArgs);
-              if (result == null) return result ?? null;
-              if (result.path) onResolved(result.path);
-              return result as OnResolveResult;
-            });
+            return wasAsked(args) ? null : runInContext(() => resolveImport(args, callback));
           });
         },
         onLoad(options, callback) {

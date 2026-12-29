@@ -197,7 +197,7 @@ describe("imports that are only known when they run", () => {
     const { errors, warnings, asked, code } = await build(source, { external: ["pkg"] });
     assertEquals(errors, []);
     assertEquals(warnings, []);
-    assertEquals(asked.sort(), ["project/lib/one.js", "project/two.js"]);
+    assertEquals(asked.toSorted(), ["project/lib/one.js", "project/two.js"]);
     assertStringIncludes(code, "import(folder + name)");
   });
 
@@ -226,28 +226,30 @@ describe("imports that are only known when they run", () => {
   });
 
   it("find no files in a script that is part of an address", async () => {
-    for (const path of ["./", "../", "./lib/"]) {
-      for (const sourcemap of [false, "inline"] as const) {
-        for (const end of ["", `;"${"x".repeat(100_000)}"`]) {
-          const code = `export const it = (name) => import(\`${path}\${name}.js\`)${end}`;
-          for (
-            const address of [
-              `data:text/javascript,${encodeURIComponent(code)}`,
-              `data:text/javascript;base64,${btoa(code)}`,
-            ]
-          ) {
-            const source = `export * from ${JSON.stringify(address)};`;
-            const { asked, code: built, errors } = await build(source, { sourcemap });
-            assertEquals(asked, []);
-            if (path === "./lib/") {
-              assertEquals(errors, ['Could not resolve import("./lib/**/*.js")']);
-            } else {
-              assertEquals(errors, []);
-              assertStringIncludes(built, "Module not found in bundle");
-            }
-          }
-        }
-      }
+    const ends = ["", `;"${"x".repeat(100_000)}"`];
+    const scripts = ["./", "../", "./lib/"].flatMap((path) =>
+      ends.map((end) => ({
+        path,
+        code: `export const it = (name) => import(\`${path}\${name}.js\`)${end}`,
+      }))
+    );
+    const cases = scripts.flatMap(({ path, code }) =>
+      [
+        `data:text/javascript,${encodeURIComponent(code)}`,
+        `data:text/javascript;base64,${btoa(code)}`,
+      ].flatMap((address) => [
+        { path, address, sourcemap: false as const },
+        { path, address, sourcemap: "inline" as const },
+      ])
+    );
+    assertEquals(cases.length, 24);
+    for (const { path, address, sourcemap } of cases) {
+      const source = `export * from ${JSON.stringify(address)};`;
+      const { asked, code: built, errors } = await build(source, { sourcemap });
+      const isNamed = path === "./lib/";
+      assertEquals(asked, []);
+      assertEquals(errors, isNamed ? ['Could not resolve import("./lib/**/*.js")'] : []);
+      assertEquals(built.includes("Module not found in bundle"), !isNamed);
     }
   });
 

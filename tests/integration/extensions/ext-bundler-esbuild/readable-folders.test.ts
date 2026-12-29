@@ -120,7 +120,7 @@ describe("folders that a build reads", () => {
       const stdin = { contents: source(), resolveDir: project, sourcefile: "entry.js" };
       for (const readableFolders of [undefined, [], [project]]) {
         const text = await outcome(() => bundle({ stdin, readableFolders }));
-        const isFound = readableFolders?.length || !name.startsWith("a computed");
+        const isFound = (readableFolders?.length ?? 0) > 0 || !name.startsWith("a computed");
         assert(text.includes(isFound ? REFUSED : NOT_FOUND), text);
         assert(!text.includes(NOTE), text);
       }

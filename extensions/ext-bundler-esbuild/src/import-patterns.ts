@@ -117,6 +117,11 @@ function missingPath(text: string): string | undefined {
   }
 }
 
+/** The bundler treats an empty setting as one that is left out. */
+function isEmpty(setting: string | undefined): setting is "" | undefined {
+  return setting === undefined || setting === "";
+}
+
 function isAnswer(error: unknown): error is Answer {
   return Array.isArray((error as Answer | null)?.errors);
 }
@@ -205,7 +210,8 @@ export class ImportPatterns {
     const { contents, loader, resolveDir } = result;
     if (contents === undefined || contents === null) return result;
     // Without a folder, the bundler uses the one of the file.
-    const folder = resolveDir || (args.namespace === "file" ? dirname(args.path) : "");
+    const ownFolder = args.namespace === "file" ? dirname(args.path) : "";
+    const folder = isEmpty(resolveDir) ? ownFolder : resolveDir;
     const code = typeof contents === "string" ? contents : Buffer.from(contents).toString("utf8");
     try {
       const start = await this.#startOf(code, loader, args.path, folder);
@@ -236,7 +242,8 @@ export class ImportPatterns {
     folder: string,
   ): Promise<string | null> {
     if (this.#hasLocalFiles || !this.#options.bundle || !this.#mayCompute(code)) return null;
-    const kind = loader === "default" ? this.#loaderOf(path) : loader || "js";
+    const named = isEmpty(loader) ? "js" : loader;
+    const kind = named === "default" ? this.#loaderOf(path) : named;
     if (!SCRIPTS.has(kind)) return null;
     const { patterns, required } = await this.#find(code, kind, path);
     if (patterns.length === 0) return null;
@@ -262,7 +269,7 @@ export class ImportPatterns {
 
   #loaderOf(path: string): string {
     const loaders = this.#options.loader as Record<string, string> | undefined;
-    if (!basename(path).includes(".")) return loaders?.[""] || "js";
+    if (!basename(path).includes(".")) return loaders?.[""] ?? "js";
     return loaderForPath(path, this.#options) ?? "";
   }
 
