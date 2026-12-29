@@ -46,7 +46,7 @@ import {
   VeryfrontError,
 } from "#veryfront/errors";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
-import { getDiscoveryRuntimeModules } from "./runtime-modules.ts";
+import { loadDiscoveryRuntimeModules } from "./runtime-modules.ts";
 import { isExplicitHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
 import { LOCKFILE_CLIENTS, type PackageClient } from "#veryfront/utils/package-client.ts";
 
@@ -107,7 +107,8 @@ let veryfrontGlobalsInitialized = false;
 async function ensureVeryfrontGlobals(): Promise<void> {
   if (veryfrontGlobalsInitialized || !isDenoCompiled) return;
 
-  (globalThis as Record<string, unknown>).__VERYFRONT_MODULES__ = getDiscoveryRuntimeModules();
+  (globalThis as Record<string, unknown>).__VERYFRONT_MODULES__ =
+    await loadDiscoveryRuntimeModules();
 
   veryfrontGlobalsInitialized = true;
 }

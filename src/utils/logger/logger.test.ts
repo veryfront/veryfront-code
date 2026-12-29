@@ -59,6 +59,35 @@ function withJsonLogFormat<T>(fn: () => T): T {
 }
 
 describe("logger", () => {
+  it("omits nullish structured fields and aliases without losing present values", () => {
+    const capture = captureConsoleLog();
+    try {
+      withJsonLogFormat(() => {
+        for (const missing of [undefined, null]) {
+          getBaseLogger("TEST").info("absent identities", {
+            release_id: missing,
+            project_id: missing,
+            run_id: missing,
+            runId: "run-resolved",
+            agentId: missing,
+            duration_ms: 0,
+          });
+          const entry = JSON.parse(capture.getOutput());
+          assertEquals("release_id" in entry, false);
+          assertEquals("project_id" in entry, false);
+          assertEquals("agent_id" in entry, false);
+          assertEquals(entry.run_id, "run-resolved");
+          assertEquals(entry.duration_ms, 0);
+          assertEquals(entry.context, undefined);
+        }
+        getBaseLogger("TEST").info("resolved release", { release_id: "release-resolved" });
+        assertEquals(JSON.parse(capture.getOutput()).release_id, "release-resolved");
+      });
+    } finally {
+      capture.restore();
+    }
+  });
+
   it("emits the request environment as a structured filter field", () => {
     const entries: LogEntry[] = [];
     const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));

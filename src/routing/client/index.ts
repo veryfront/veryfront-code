@@ -6,6 +6,7 @@
 
 export {
   applyHeadDirectives,
+  documentRequiresFullNavigation,
   executeScripts,
   extractPageDataFromScript,
   findAnchorElement,

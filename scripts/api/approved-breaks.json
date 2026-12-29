@@ -568,6 +568,28 @@
     }
   },
   {
+    "reason": "Release builds need lookupReleaseAssets() on the API client to skip uploading files the project already published.",
+    "migration": "None. The change only adds a method; existing calls and types keep working.",
+    "compatible": true,
+    "breaks": [
+      "src/platform/adapters/veryfront-api-client/operations#VeryfrontAPIOperations changed"
+    ],
+    "digests": {
+      "src/platform/adapters/veryfront-api-client/operations#VeryfrontAPIOperations changed": "6bf951d1dad6"
+    }
+  },
+  {
+    "reason": "Release builds need lookupReleaseAssets() on the API client to skip uploading files the project already published.",
+    "migration": "None. The change only adds a method; existing calls and types keep working.",
+    "compatible": true,
+    "breaks": [
+      "src/platform/adapters/veryfront-api-client/client#VeryfrontApiClient changed"
+    ],
+    "digests": {
+      "src/platform/adapters/veryfront-api-client/client#VeryfrontApiClient changed": "f55669389517"
+    }
+  },
+  {
     "reason": "Message accepts an optional status node shown under a streaming reply's header, and Message.Tokens' prop types moved unchanged to their own module.",
     "migration": "None. The status prop is optional, and MessageTokensProps and TokenRowProps keep their shape and their ./chat export.",
     "compatible": true,

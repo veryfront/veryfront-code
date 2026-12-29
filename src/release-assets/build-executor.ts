@@ -89,6 +89,7 @@ import { computeHashBytes } from "#veryfront/utils";
 import {
   RELEASE_ASSET_BASE_PATH,
   RELEASE_ASSET_CONTENT_TYPES,
+  RELEASE_ASSET_LOOKUP_BATCH_SIZE,
   RELEASE_ASSET_MANIFEST_LIMITS,
   RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
   RELEASE_ASSET_MAX_PENDING_BYTES,
@@ -287,6 +288,14 @@ export interface ReleaseAssetBuildClient {
   listAllReleaseFiles(
     version: string,
   ): Promise<Array<{ path: string; content?: string }>>;
+  /**
+   * Which of the given content hashes the project already has stored. Optional:
+   * without it, or when it fails, the build uploads every asset.
+   */
+  lookupReleaseAssets?(
+    version: string,
+    contentHashes: readonly string[],
+  ): Promise<readonly string[]>;
   uploadReleaseAsset(
     version: string,
     contentHash: string,
@@ -3662,6 +3671,8 @@ async function runBuildInner(
   const clientTrustedPaths = new Set<string>();
   const moduleQueue: string[] = [];
   const queuedModules = new Set<string>();
+  // Reject over-budget sources before browser discovery sends them to the compiler.
+  const importedCssPaths = scanModuleCssImports(sourceByPath, projectImportAliases, knownPaths);
   const browserModules = await collectBrowserModules({
     sources: { paths: knownPaths, read: (path) => Promise.resolve(sourceByPath.get(path)!) },
     config: releaseConfig,
@@ -3872,11 +3883,7 @@ async function runBuildInner(
     pushGap(gaps, `stylesheet-missing:${stylesheetPath}`);
     assertCompleteReleaseAssetCoverage(gaps, moduleGaps, failureReasons);
   }
-  const stylesheet = await mergeModuleCssImports(
-    sourceByPath,
-    resolvedStylesheet,
-    projectImportAliases,
-  );
+  const stylesheet = mergeModuleCssImports(sourceByPath, resolvedStylesheet, importedCssPaths);
   assertCompleteReleaseAssetCoverage(gaps, moduleGaps, failureReasons);
   const cssRequested = candidates.size > 0 || stylesheet !== undefined;
   if (cssRequested) {
@@ -4027,7 +4034,8 @@ async function runBuildInner(
 
   // Upload only after coverage is proven complete, so failed builds do not
   // leave unreferenced immutable assets behind.
-  await uploadWithConcurrency(uploadQueue, RELEASE_ASSET_UPLOAD_CONCURRENCY, async (asset) => {
+  let uploadedCount = 0;
+  const uploadAsset = async (asset: PreparedAsset): Promise<void> => {
     const stored = requirePendingAsset(pendingBytes, asset);
     const acknowledgement = await client.uploadReleaseAsset(
       input.releaseVersionRef,
@@ -4045,7 +4053,16 @@ async function runBuildInner(
       throw new Error("Release asset upload was not acknowledged");
     }
     forgetPendingAsset(pendingBytes, asset);
-  });
+    uploadedCount++;
+  };
+  const storedHashes = await findStoredAssetHashes(client, input, uploadQueue);
+  // Skipped assets keep their pending bytes until the API accepts the manifest.
+  const skippedAssets = uploadQueue.filter((asset) => storedHashes.has(asset.contentHash));
+  await uploadWithConcurrency(
+    uploadQueue.filter((asset) => !storedHashes.has(asset.contentHash)),
+    RELEASE_ASSET_UPLOAD_CONCURRENCY,
+    uploadAsset,
+  );
 
   // 6. Assemble and PUT the manifest.
   const manifest: ReleaseAssetManifest = {
@@ -4082,10 +4099,25 @@ async function runBuildInner(
   if (!verifiedManifest) {
     throw new Error("Release asset manifest failed internal validation");
   }
-  const result = await client.putReleaseAssetManifest(
-    input.releaseVersionRef,
-    verifiedManifest,
-  );
+  const putManifest = () =>
+    client.putReleaseAssetManifest(input.releaseVersionRef, verifiedManifest);
+  let result: Awaited<ReturnType<typeof putManifest>>;
+  try {
+    result = await putManifest();
+  } catch (error) {
+    // The API answers 400 when a manifest names an asset that is not stored.
+    // Upload what was skipped and put the same manifest once more. No other
+    // failure can be fixed by an upload.
+    const refused = error instanceof VeryfrontError && error.status === 400;
+    if (skippedAssets.length === 0 || !refused) throw error;
+    logger.warn("Release asset manifest was refused; uploading the skipped assets", {
+      releaseId: input.releaseId,
+      skippedCount: skippedAssets.length,
+      error: sanitizeError(error),
+    });
+    await uploadWithConcurrency(skippedAssets, RELEASE_ASSET_UPLOAD_CONCURRENCY, uploadAsset);
+    result = await putManifest();
+  }
   const acknowledgedState = readOwnDataProperty(result, "state");
   const acknowledgedManifestVersion = readOwnDataProperty(result, "manifest_version");
   if (
@@ -4102,6 +4134,8 @@ async function runBuildInner(
     moduleCount: Object.keys(modules).length,
     cssCount: css.length,
     routeCount: Object.keys(routes).length,
+    uploadedCount,
+    skippedCount: uploadQueue.length - uploadedCount,
     state: "ready",
   });
 
@@ -4113,6 +4147,37 @@ async function runBuildInner(
     routeCount: Object.keys(routes).length,
     coverageFailures: [],
   };
+}
+
+/**
+ * Content hashes in the queue that the project already has stored.
+ *
+ * Only saves uploads: a failed lookup leaves every asset to be uploaded, and
+ * the API still checks that each asset is stored before it accepts a manifest.
+ */
+async function findStoredAssetHashes(
+  client: ReleaseAssetBuildClient,
+  input: ReleaseAssetBuildInput,
+  uploadQueue: readonly PreparedAsset[],
+): Promise<ReadonlySet<string>> {
+  if (typeof client.lookupReleaseAssets !== "function") return new Set();
+  const hashes = [...new Set(uploadQueue.map((asset) => asset.contentHash))];
+  const stored = new Set<string>();
+  try {
+    for (let start = 0; start < hashes.length; start += RELEASE_ASSET_LOOKUP_BATCH_SIZE) {
+      const batch = hashes.slice(start, start + RELEASE_ASSET_LOOKUP_BATCH_SIZE);
+      for (const hash of await client.lookupReleaseAssets(input.releaseVersionRef, batch)) {
+        stored.add(hash);
+      }
+    }
+  } catch (error) {
+    logger.warn("Stored release asset lookup failed; uploading every asset", {
+      releaseId: input.releaseId,
+      error: sanitizeError(error),
+    });
+    return new Set();
+  }
+  return stored;
 }
 
 async function releaseFileSetSignature(sourceByPath: Map<string, string>): Promise<string> {
@@ -4256,23 +4321,12 @@ function collectModuleCssPaths(
   }
 }
 
-/**
- * Merge plain CSS files imported by project modules (`import "./styles.css"`
- * in a layout or component) into the resolved stylesheet. The production SSR
- * pipeline includes these imports per page at render time; release assets are
- * compiled once per release, so the merge happens here instead — mirroring the
- * dev /_vf_styles route.
- *
- * CSS Module selectors are rewritten with the same project-relative identity
- * used by the transform and HTML aggregation paths.
- */
-async function mergeModuleCssImports(
+function scanModuleCssImports(
   sourceByPath: Map<string, string>,
-  stylesheet: { content: string; path: string } | undefined,
   projectImportAliases: ReadonlyMap<string, string>,
-): Promise<string | undefined> {
+  knownPaths: Set<string>,
+): Set<string> {
   const importedPaths = new Set<string>();
-  const knownPaths = new Set(sourceByPath.keys());
   for (const [path, content] of sourceByPath) {
     if (!CSS_IMPORTING_SOURCE_EXTENSIONS.some((ext) => path.endsWith(ext))) continue;
     const specifiers = collectModuleCssSpecifiers(path, content, projectImportAliases, knownPaths);
@@ -4285,7 +4339,24 @@ async function mergeModuleCssImports(
       importedPaths,
     );
   }
+  return importedPaths;
+}
 
+/**
+ * Merge plain CSS files imported by project modules (`import "./styles.css"`
+ * in a layout or component) into the resolved stylesheet. The production SSR
+ * pipeline includes these imports per page at render time; release assets are
+ * compiled once per release, so the merge happens here instead — mirroring the
+ * dev /_vf_styles route.
+ *
+ * CSS Module selectors are rewritten with the same project-relative identity
+ * used by the transform and HTML aggregation paths.
+ */
+function mergeModuleCssImports(
+  sourceByPath: Map<string, string>,
+  stylesheet: { content: string; path: string } | undefined,
+  importedPaths: ReadonlySet<string>,
+): string | undefined {
   const segments: string[] = [];
   let moduleCount = 0;
   let regularCount = 0;

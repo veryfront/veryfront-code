@@ -652,7 +652,7 @@ describe("integration connection inventory output", () => {
           filters: { search, status: "expired" },
           rows: [second],
           visible: [],
-          readable: ["No connections match the search and selected filters."],
+          readable: [`No connections match --search ${search} --status expired --scope user.`],
         },
         {
           scope: undefined,
@@ -679,6 +679,38 @@ describe("integration connection inventory output", () => {
         },
         { scope: undefined, rows: [], visible: [], readable: [`${empty} to connect.`] },
         {
+          scope: undefined,
+          flags: ["--search", "acme"],
+          filters: { search: "acme" },
+          rows: [],
+          visible: [],
+          readable: ["No connections match --search acme."],
+        },
+        {
+          scope: undefined,
+          flags: ["--search", "acme", "--status", "connected"],
+          filters: { search: "acme", status: "connected" },
+          rows: [],
+          visible: [],
+          readable: ["No connections match --search acme --status connected."],
+        },
+        {
+          scope: "project",
+          flags: ["--status", "connected"],
+          filters: { status: "connected" },
+          rows: [],
+          visible: [],
+          readable: ["No connections match --status connected --scope project."],
+        },
+        {
+          scope: undefined,
+          flags: ["--search", "two\nwords\t\u001b[0m"],
+          filters: { search: "two\nwords\t\u001b[0m" },
+          rows: [],
+          visible: [],
+          readable: ["No connections match --search two words [0m."],
+        },
+        {
           scope: "user",
           rows: connections,
           visible: [first, third],
@@ -697,7 +729,7 @@ describe("integration connection inventory output", () => {
           scope: "project",
           rows: [first],
           visible: [],
-          readable: [`${empty} --scope project to connect.`],
+          readable: ["No connections match --scope project."],
         },
       ]
     ) {
@@ -844,7 +876,7 @@ describe("integration discovery output", () => {
     {
       id: tool.name,
       name: "Get Current User",
-      description: tool.description,
+      description: "Get current user",
       input_schema: { required: [] },
       requires_write: false,
     },
@@ -864,21 +896,24 @@ describe("integration discovery output", () => {
     { name: "Unnamed ID", description: null, requires_write: false },
     { description: "Missing identifier" },
   ];
+  const readRow = "github__get_current_user - Get current user";
   function registerDiscoveryTests(json: boolean) {
     for (const subcommand of ["list", "tools"] as const) {
       for (const empty of [false, true]) {
         const first = subcommand === "list" ? integration : tool;
         const emptyMessage = subcommand === "list" ? "No integrations found." : "No tools found.";
         const textRows = empty ? [emptyMessage] : [
-          `${first.name} - ${first.description}${subcommand === "tools" ? " [unknown]" : ""}`,
+          subcommand === "tools" ? readRow : `${first.name} - ${first.description}`,
           subcommand === "list"
             ? "slack (communication) - Team chat"
             : "slack - Team chat [unknown]",
           subcommand === "list" ? "another (dev tools)" : "another [unknown]",
           subcommand === "tools"
-            ? "github__write - Change data (requires labelId) [write]"
+            ? "github__write - Update label (requires labelId) [write]"
             : "github__write - Change data",
-          `github__write_empty${subcommand === "tools" ? " [write]" : ""}`,
+          subcommand === "tools"
+            ? "github__write_empty - Add label [write]"
+            : "github__write_empty",
           "github__read - Read data",
           subcommand === "tools"
             ? "multiline - A short description here (requires repo, issue number) [unknown]"
@@ -944,9 +979,14 @@ describe("integration discovery output", () => {
                     assertEquals(empty, false);
                     return Promise.resolve({
                       tools: [
-                        { id: "write", requires_write: true },
-                        { id: "github__write_empty", requires_write: true },
-                        { id: "read", requires_write: false },
+                        catalogTools[0],
+                        { id: "write", description: " Update\nlabel ", requires_write: true },
+                        {
+                          id: "github__write_empty",
+                          description: "Add label",
+                          requires_write: true,
+                        },
+                        { id: "read", description: " \t", requires_write: false },
                       ],
                     });
                   },
@@ -974,7 +1014,6 @@ describe("integration discovery output", () => {
         });
       }
     }
-    const readRow = "github__get_current_user - Get the current user";
     const writeRow = "github__create_issue - Create issue (requires owner, repo, title) [write]";
     const catalogCases = [
       {
@@ -1072,6 +1111,56 @@ describe("integration discovery output", () => {
 });
 
 describe("integration get output", () => {
+  for (const json of [false, true]) {
+    for (
+      const { category, suffix } of [
+        { category: "development", suffix: " (development)" },
+        { category: " dev\n\x07tools ", suffix: " (dev tools)" },
+        { category: undefined, suffix: "" },
+        { category: null, suffix: "" },
+        { category: " \t\n ", suffix: "" },
+      ]
+    ) {
+      for (const description of ["Browse repositories", ""]) {
+        it(`renders detail category (json=${json}, category=${JSON.stringify(category)}, description=${description})`, async () => {
+          const details = { name: "github", category, description };
+          const output: string[] = [];
+          const prior = console.log;
+          console.log = (value) => output.push(String(value));
+          setJsonMode(json);
+          try {
+            await handleIntegrationCommand({ _: ["integration", "get", "github"] }, {
+              resolveConfig: () =>
+                Promise.resolve({
+                  apiUrl: "https://api.example.test",
+                  apiToken: "synthetic-token",
+                  projectSlug: "example",
+                }),
+              createClient: () =>
+                Promise.resolve({
+                  getIntegration: () => Promise.resolve(details),
+                } as unknown as IntegrationClient),
+              registerSignals: () => () => {},
+            });
+            assertEquals(
+              output,
+              json
+                ? [
+                  JSON.stringify({ success: true, command: "integration", data: details }, null, 2),
+                ]
+                : [
+                  "github" + suffix + (description ? " - " + description : ""),
+                  "Tools: 0. Run veryfront integration tools github to list tools.",
+                ],
+            );
+          } finally {
+            console.log = prior;
+            setJsonMode(false);
+          }
+        });
+      }
+    }
+  }
   const cases = [
     {
       minimal: false,
@@ -1304,9 +1393,9 @@ describe("integration tools kind filter", () => {
                   getIntegration: () =>
                     Promise.resolve({
                       tools: [
-                        { id: "read", requires_write: false },
-                        { id: "github__write", requires_write: true },
-                        { id: "unknown" },
+                        { id: "read", description: "Read issues", requires_write: false },
+                        { id: "github__write", description: "Create issue", requires_write: true },
+                        { id: "unknown", description: "Unclassified action" },
                       ],
                     }),
                 } as unknown as IntegrationClient),
@@ -1328,7 +1417,9 @@ describe("integration tools kind filter", () => {
                 2,
               )]
               : [
-                `github__${kind} - ${kind}${kind === "write" ? " [write]" : ""}`,
+                kind === "write"
+                  ? "github__write - Create issue [write]"
+                  : "github__read - Read issues",
                 "Excluded 2 tools with unknown read/write classification.",
               ],
           );

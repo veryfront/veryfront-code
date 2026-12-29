@@ -4954,6 +4954,90 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(requests.some((request) => request.startsWith("PUT ")), true);
   });
 
+  it("skips assets the project has, and uploads them after the API refuses the manifest", async () => {
+    const body = {
+      runId: "run_release_asset_lookup",
+      kind: "task",
+      target: "task:release-asset-build",
+      projectId: "proj-1",
+      config: { release_id: "release-1", release_version: 1 },
+    };
+    const signed = await signedRequest(
+      "/api/control-plane/runs/run_release_asset_lookup/execute",
+      body,
+      { "x-token": "test-token" },
+    );
+    const ctx = createCtx(signed.publicKeyPem);
+    ctx.config = {};
+    const requests: string[] = [];
+    let manifestPuts = 0;
+
+    const result = await withMockFetch(
+      (async (input, init) => {
+        const url = String(input);
+        requests.push(`${observeFetchRequestInit(init).method ?? "GET"} ${url}`);
+        if (url.endsWith("/asset-manifest/builds")) {
+          return new Response(
+            JSON.stringify({ id: "build-1", manifest_version: 1, state: "building" }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.includes("/releases/release-1/files?")) {
+          return new Response(
+            JSON.stringify({
+              data: [{
+                id: "file-1",
+                version_id: "version-1",
+                path: "pages/index.tsx",
+                content: "export default function Page() { return null; }",
+                type: "page",
+                size: 49,
+                updated_at: "2026-09-30T00:00:00.000Z",
+              }],
+              page_info: { self: null, first: null, next: null, prev: null },
+              release_id: "release-1",
+              release_version: "1",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/asset-manifest/assets/lookup")) {
+          const { content_hashes } = JSON.parse(String(observeFetchRequestInit(init).body));
+          return Response.json({ stored_content_hashes: content_hashes });
+        }
+        if (url.endsWith("/asset-manifest/assets")) {
+          return new Response(JSON.stringify({ stored: true, existed: false }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.endsWith("/asset-manifest")) {
+          if (++manifestPuts === 1) {
+            return Response.json({ title: "Validation failed", status: 400 }, { status: 400 });
+          }
+          return new Response(JSON.stringify({ state: "ready", manifest_version: 1 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      }) as typeof fetch,
+      async () => await new ProjectRunExecuteHandler().handle(signed.request, ctx),
+    );
+
+    assertExists(result.response);
+    const payload = await result.response.json();
+    assertEquals(payload.success, true, payload.error);
+    assertEquals(payload.result.state, "ready");
+    const steps = requests
+      .map((request) => request.split("/asset-manifest")[1])
+      .filter((path): path is string => path !== undefined);
+    assertEquals(steps.slice(0, 3), ["/builds", "/assets/lookup", ""]);
+    assertEquals(steps.slice(3, -1).every((path) => path === "/assets"), true);
+    assert(steps.length > 4);
+    assertEquals(steps.at(-1), "");
+  });
+
   it("completes every built-in build on a shared runtime that refuses project code", async () => {
     const marker = "__buildRanProjectCode";
     const globals = globalThis as Record<string, unknown>;
@@ -13931,7 +14015,16 @@ describe("project run inference credential header", () => {
   it("withholds nested exception diagnostics and reconstructs public provider errors", async () => {
     const privateDetail =
       "finalize failed: postgres://synthetic:private@db.internal/test /internal/runtime.ts";
-    for (const code of [undefined, privateDetail, "OVERLOADED_ERROR"]) {
+    for (
+      const code of [
+        undefined,
+        privateDetail,
+        "OVERLOADED_ERROR",
+        // Logged for operators, never part of the caller-visible error.
+        "RUN_CONTEXT_UNAVAILABLE",
+        "sk-ant-abc123DEF",
+      ]
+    ) {
       const runId = "run_nested_private_failure";
       const canonicalRunId = "11111111-1111-4111-8111-111111111111";
       const projectId = "22222222-2222-4222-8222-222222222222";

@@ -30,6 +30,7 @@ export {
 
 export type { RouteData, SpaPageData } from "./client/index.ts";
 export {
+  documentRequiresFullNavigation,
   extractPageDataFromScript,
   NavigationHandlers,
   PageLoader,

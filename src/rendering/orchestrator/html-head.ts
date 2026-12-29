@@ -18,6 +18,7 @@ import {
   type ManagedHeadAttribute,
   managedHeadContentHash,
   type ManagedHeadDescriptor,
+  MAX_MANAGED_HEAD_ENTRIES,
   normalizeManagedHeadString,
   scriptIdentityKeysFromRecord,
   serializeManagedHeadPayload,
@@ -429,16 +430,23 @@ export function buildCollectedHeadDescriptors(
   return descriptors;
 }
 
-/** Describe the whole head of a page for navigation in the browser. */
+/**
+ * Describe the whole head of a page for navigation in the browser. The page's
+ * metadata and `<Head>` entries replace the `authored` tags of its layout.
+ */
 export function buildManagedHeadPayload(
   metadata: HTMLMetadata,
   title: string,
   head: CollectedHead | undefined,
+  authored: readonly ManagedHeadDescriptor[] = [],
 ): string {
-  return serializeManagedHeadPayload([
+  const own = [
     ...buildStructuredManagedHeadDescriptors(metadata, title),
     ...buildCollectedHeadDescriptors(head),
-  ]);
+  ];
+  // The layout's tags must not take the page over the limit.
+  const room = Math.max(0, MAX_MANAGED_HEAD_ENTRIES - own.length);
+  return serializeManagedHeadPayload([...authored.slice(0, room), ...own]);
 }
 
 function hasPlaceholder(template: string, name: string): boolean {
@@ -466,7 +474,7 @@ const NAMED_ENTITIES: Readonly<Record<string, string>> = {
 };
 
 /** Decode numeric character references and the names that escape markup. */
-function decodeAttribute(value: string): string {
+export function decodeAttribute(value: string): string {
   return value.replace(
     /&(?:#(\d+)|#x([\da-f]+)|(amp|apos|gt|lt|quot));/gi,
     (reference, decimal?: string, hex?: string, name?: string) => {
@@ -477,12 +485,28 @@ function decodeAttribute(value: string): string {
   );
 }
 
-/** Keys of an element that another element with the same key replaces. */
-function headElementKeys({ tagName, attributes }: DocumentHeadElement): readonly string[] {
-  if (tagName === "title") return ["title"];
-  const record = Object.fromEntries(
+function headElementRecord({ attributes }: DocumentHeadElement): Record<string, string> {
+  return Object.fromEntries(
     Object.entries(attributes).map(([name, value]) => [name, decodeAttribute(value)]),
   );
+}
+
+/** Describe the author's metadata and links that a page can replace. */
+export function describeAuthoredHead(
+  elements: readonly DocumentHeadElement[],
+): ManagedHeadDescriptor[] {
+  return elements
+    .filter(({ tagName }) => tagName === "meta" || tagName === "link")
+    .map((element) => descriptorFromManagedHeadRecord(element.tagName, headElementRecord(element)))
+    .filter((descriptor) => descriptor !== null)
+    .filter((descriptor) => descriptor.singletonKey !== undefined);
+}
+
+/** Keys of an element that another element with the same key replaces. */
+export function headElementKeys(element: DocumentHeadElement): readonly string[] {
+  const { tagName } = element;
+  if (tagName === "title") return ["title"];
+  const record = headElementRecord(element);
   if (tagName === "script") return scriptIdentityKeysFromRecord(record);
   let key: string | undefined;
   if (tagName === "meta") key = headMetaSingletonKeyFromRecord(record);
@@ -513,6 +537,8 @@ export function applyHeadToDocument(
      * tags. Only for documents that React does not hydrate as a whole.
      */
     readonly adoptAuthoredTags: boolean;
+    /** The framework's own head comes first, and the author's tags follow it. */
+    readonly followsFrameworkHead?: boolean;
   },
 ): string {
   const { headEnd, headElements } = readDocumentStructure(html);
@@ -524,6 +550,10 @@ export function applyHeadToDocument(
   const authored = headElements.map((element) => ({ element, keys: headElementKeys(element) }));
   const authoredKeys = new Set(authored.flatMap(({ keys }) => keys));
   const headKeys = new Set(buildCollectedHeadDescriptors(head).flatMap(descriptorKeys));
+  const setsViewport = options.followsFrameworkHead === true &&
+    (metadata.meta ?? []).some((entry) =>
+      headMetaSingletonKeyFromRecord(entry as Record<string, string>) === "meta:viewport"
+    );
   // The author's tag stays when it already shows the value, or when there is only a default.
   const keepsAuthored = (key: string) => {
     if (!authoredKeys.has(key)) return false;
@@ -531,15 +561,23 @@ export function applyHeadToDocument(
       return title === DEFAULT_DOCUMENT_TITLE || hasPlaceholder(options.template, "title");
     }
     if (key === "meta:description") return hasPlaceholder(options.template, "description");
-    return key === "meta:viewport" && typeof metadata.viewport !== "string";
+    return key === "meta:viewport" && typeof metadata.viewport !== "string" && !setsViewport;
   };
 
   const metadataTags = generateSelectedHeadTags(metadata, title, (descriptor) => {
     const keys = descriptorKeys(descriptor);
     return !keys.some((key) => headKeys.has(key) || keepsAuthored(key));
-  });
+  }, options.followsFrameworkHead ? nonce : undefined);
   const { scripts, other } = buildHeadElementTags(head, nonce);
-  let tags = [...metadataTags, ...scripts, ...other].map(({ descriptor, html }) => ({
+  const isReplaced = (key: string | undefined, index: number) =>
+    options.followsFrameworkHead === true && key !== undefined &&
+    metadataTags.slice(index + 1).some(({ descriptor }) => descriptor.singletonKey === key);
+  let tags = [
+    // The author's entry follows the framework's default with the same key.
+    ...metadataTags.filter(({ descriptor }, index) => !isReplaced(descriptor.singletonKey, index)),
+    ...scripts,
+    ...other,
+  ].map(({ descriptor, html }) => ({
     keys: descriptorKeys(descriptor),
     html,
     // A module runs after the document is read, and needs the import map before it.
@@ -557,13 +595,22 @@ export function applyHeadToDocument(
   }
   const replacedKeys = new Set(tags.flatMap(({ keys }) => keys));
 
+  const addsImportMap = head?.scripts.some(({ type }) => type?.toLowerCase() === "importmap");
+  const lastImportMapEnd = headElements.reduce(
+    (last, { tagName, attributes, end }) =>
+      tagName === "script" && attributes.type?.toLowerCase() === "importmap" ? end : last,
+    0,
+  );
+
   let result = "";
   let index = 0;
   for (const { element, keys } of authored) {
     const { tagName, start, end } = element;
     if (keys.some((key) => replacedKeys.has(key))) {
       const takesPosition = (tag: typeof tags[number]) =>
-        !tag.isModule && tag.keys.some((key) => keys.includes(key));
+        (!tag.isModule ||
+          (options.followsFrameworkHead && !addsImportMap && lastImportMapEnd <= start)) &&
+        tag.keys.some((key) => keys.includes(key));
       result += html.slice(index, start) +
         tags.filter(takesPosition).map((tag) => tag.html).join("\n");
       tags = tags.filter((tag) => !takesPosition(tag));

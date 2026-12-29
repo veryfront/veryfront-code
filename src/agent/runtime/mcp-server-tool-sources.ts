@@ -69,6 +69,7 @@ import {
   isInlineMcpServersBlockedInContext,
 } from "./remote-tool-source-context.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import { withPlatformToolSchemaLimit } from "#veryfront/tool/remote-mcp.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
@@ -799,7 +800,7 @@ function createVeryfrontApiMcpServerToolSource(
   const configuredHeaders = remoteConfig.headers;
   const createSource = dependencies.createRemoteToolSource ?? createRemoteMCPToolSource;
   const source = createSource({
-    ...remoteConfig,
+    ...withPlatformToolSchemaLimit(remoteConfig),
     // Direct application routes use the server bootstrap identity. Request
     // payloads must not replace the MCP credential through tool context.
     ...(configuredHeaders

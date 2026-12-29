@@ -9,6 +9,7 @@
 
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
+import { stat } from "node:fs/promises";
 import { CheckRetries } from "./check-retries.ts";
 import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
@@ -279,15 +280,33 @@ import { resolve as resolvePath } from "node:path"; await (${runCheckSupervisor.
 
 const checkRetries = new CheckRetries();
 
-/** Disk files may change without their request changing, so only key in-memory work. */
-function retryKey(run: CheckRun): string | undefined {
-  if (run.code === undefined) return;
+/** Include the current disk identity without retaining another copy of the source. */
+async function retryKey(run: CheckRun): Promise<string | undefined> {
+  let input = run.code;
+  if (input === undefined) {
+    // Disk checks name their actual input first; file can instead name its diagnostic alias.
+    const path = run.args[0];
+    if (!run.file || !path || path.startsWith("--")) return;
+    try {
+      const current = await stat(resolvePath(run.cwd ?? process.cwd(), path), { bigint: true });
+      input = [current.dev, current.ino, current.size, current.mtimeNs, current.ctimeNs].join(":");
+    } catch {
+      // Let the compiler report inaccessible or missing input through its normal path.
+      return;
+    }
+  }
   return createHash("sha256")
     .update(
-      JSON.stringify([run.command, run.args, resolvePath(run.cwd ?? process.cwd()), !!run.output]),
+      JSON.stringify([
+        run.command,
+        run.args,
+        resolvePath(run.cwd ?? process.cwd()),
+        !!run.output,
+        run.code === undefined,
+      ]),
     )
     .update("\0")
-    .update(run.code)
+    .update(input)
     .digest("hex");
 }
 
@@ -295,7 +314,7 @@ function retryKey(run: CheckRun): string | undefined {
 export async function runCheck(run: CheckRun): Promise<string> {
   const { command: [executable, ...prefix], file, signal } = run;
   signal?.throwIfAborted();
-  const key = retryKey(run);
+  let key: string | undefined;
   const leavePlace = await takeCheckPlace(run.size, signal);
   let hasPlace = true;
   let isSlow = false;
@@ -316,6 +335,9 @@ export async function runCheck(run: CheckRun): Promise<string> {
     if (!exited) child.kill("SIGKILL");
   };
   try {
+    signal?.throwIfAborted();
+    // Inspect disk identity after admission, including edits made while this waited.
+    key = await retryKey(run);
     signal?.throwIfAborted();
     // Recheck after admission: earlier queued work may have failed while this waited.
     if (key && checkRetries.has(key)) {
@@ -448,7 +470,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
         const place = /\n {4}([^\n]*):(\d+):(\d+):\n/.exec(message);
         if (!text) {
           reject(
-            new Error(`[ext-bundler-esbuild] Source check ended with ${exitCode ?? signalName}`),
+            new SourceCheckError(`Source check ended with ${exitCode ?? signalName}`, file),
           );
           return;
         }

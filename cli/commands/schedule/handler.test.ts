@@ -511,6 +511,153 @@ describe("schedule command", () => {
     health_status: { state: "healthy", last_run_at: null },
   };
 
+  for (
+    const [flag, field, value] of [
+      ["--name", "name", "Updated digest"],
+      ["--cron", "schedule", "0 8 * * *"],
+      ["--timezone", "timezone", "UTC"],
+    ]
+  ) {
+    it(`updates only ${field} in one request`, async () => {
+      const result = await statusCommand("update", [detail], {
+        id: scheduleId,
+        flags: [flag!, value!],
+        json: true,
+      });
+      assertEquals(result.requests, [
+        `PATCH ${schedulesUrl}/${scheduleId} ${JSON.stringify({ [field!]: value })}`,
+      ]);
+      assertEquals(JSON.parse(result.output.join("\n")), {
+        success: true,
+        command: "schedule",
+        data: detail,
+      });
+    });
+  }
+
+  it("updates all three fields together and prints schedule details", async () => {
+    const updated = { ...detail, name: "Morning", cron: "0 8 * * *", timezone: "UTC" };
+    const result = await statusCommand("update", [updated], {
+      id: scheduleId,
+      flags: ["--name", "Morning", "--cron", "0 8 * * *", "--timezone", "UTC"],
+    });
+    assertEquals(result.requests, [
+      `PATCH ${schedulesUrl}/${scheduleId} {"name":"Morning","schedule":"0 8 * * *","timezone":"UTC"}`,
+    ]);
+    assertEquals(result.output.slice(0, 3), [
+      `Morning (${scheduleId})`,
+      "Cron: 0 8 * * *",
+      "Timezone: UTC",
+    ]);
+  });
+
+  it("resolves a source ID before updating it", async () => {
+    const result = await statusCommand("update", [
+      { data: [stored], page_info: { next: null } },
+      detail,
+    ], { flags: ["--name", "Morning"] });
+    assertEquals(result.requests, [
+      lookup,
+      `PATCH ${schedulesUrl}/${scheduleId} {"name":"Morning"}`,
+    ]);
+  });
+
+  it("rejects updates without flags before any request", async () => {
+    await assertRejects(
+      () => statusCommand("update", [], { id: scheduleId }),
+      VeryfrontError,
+      "Provide at least one of --name, --cron, or --timezone.",
+    );
+  });
+
+  for (const flag of ["--name", "--cron", "--timezone"]) {
+    it(`rejects a missing ${flag} value before any request`, async () => {
+      await assertRejects(
+        () => statusCommand("update", [], { id: scheduleId, flags: [flag] }),
+        VeryfrontError,
+        flag,
+      );
+    });
+  }
+
+  for (const action of ["get", "pause", "resume", "run", "activate", "list", "delete"]) {
+    it(`rejects update flags on ${action} before any request`, async () => {
+      await assertRejects(
+        () => statusCommand(action, [], { flags: ["--name", "Morning"] }),
+        VeryfrontError,
+        "only supported by schedule update",
+      );
+    });
+  }
+
+  it("rejects malformed or mismatched update responses", async () => {
+    for (const response of [null, {}, { ...detail, id: projectId }]) {
+      await assertRejects(
+        () => statusCommand("update", [response], { id: scheduleId, flags: ["--name", "Morning"] }),
+        VeryfrontError,
+        "Could not confirm the update",
+      );
+    }
+  });
+
+  it("refuses to update a deleting source schedule before PATCH", async () => {
+    await assertRejects(
+      () =>
+        statusCommand("update", [
+          { data: [{ ...stored, status: "deleting" }], page_info: { next: null } },
+        ], { flags: ["--name", "Morning"] }),
+      VeryfrontError,
+      'Schedule "weekday-digest" is being deleted. You cannot update it.',
+    );
+  });
+
+  it("classifies update 404s for both stored and source IDs", async () => {
+    for (const id of [scheduleId, "weekday-digest"]) {
+      const responses = id === scheduleId ? [] : [
+        { data: [stored], page_info: { next: null } },
+      ];
+      const error = await assertRejects(
+        () =>
+          statusCommand("update", [...responses, jsonResponse({}, 404)], {
+            id,
+            flags: ["--name", "Morning"],
+          }),
+        VeryfrontError,
+        `Schedule "${id}" not found`,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "resource-not-found");
+    }
+  });
+
+  it("explains how to confirm an update with an unreadable response", async () => {
+    for (const response of [new Response("<html>"), jsonResponse({})]) {
+      const error = await assertRejects(
+        () =>
+          statusCommand("update", [response], {
+            id: scheduleId,
+            flags: ["--name", "Morning"],
+          }),
+        VeryfrontError,
+        `Could not confirm the update of schedule "${scheduleId}". Run \`veryfront schedule get ${scheduleId}\` to check it.`,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "api-client-error");
+    }
+  });
+
+  it("preserves the API problem detail when an update is refused", async () => {
+    await assertRejects(
+      () =>
+        statusCommand("update", [jsonResponse({ detail: "Invalid cron expression" }, 422)], {
+          id: scheduleId,
+          flags: ["--cron", "invalid"],
+        }),
+      Error,
+      "Invalid cron expression",
+    );
+  });
+
   it("reads a stored UUID directly and shows the runtime destination", async () => {
     const result = await statusCommand("get", [{
       ...detail,
@@ -1071,7 +1218,7 @@ describe("schedule command", () => {
   it("lists stored schedule commands in schedule help", () => {
     assertEquals(
       scheduleHelp.usage,
-      "veryfront schedule <list|get|run|runs|activate|pause|resume|delete> [options]",
+      "veryfront schedule <list|get|update|run|runs|activate|pause|resume|delete> [options]",
     );
   });
 

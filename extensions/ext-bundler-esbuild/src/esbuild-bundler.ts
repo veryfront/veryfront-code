@@ -28,6 +28,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 
+import { compilerCommand } from "./compiler-command.ts";
 import { ensureEsbuildBinary } from "./binary.ts";
 import { type AnswerLimits, guardAnswers } from "./answer-guard.ts";
 import { FileAccess } from "./file-access.ts";
@@ -667,8 +668,16 @@ function invokeEsbuild<T extends Promise<unknown>>(operation: () => T): T {
   // --ping, so keep interception to this operation and restore the shared
   // binding with compare-and-swap.
   const trackedSpawn = ((...spawnArgs: unknown[]) => {
-    const child = Reflect.apply(originalSpawn, childProcess, spawnArgs) as ChildProcess;
-    if (isEsbuildServiceSpawn(spawnArgs)) {
+    const isService = isEsbuildServiceSpawn(spawnArgs);
+    const boundedArgs = isService
+      ? (() => {
+        const [executable, args, options] = spawnArgs as [string, string[], unknown];
+        const [bounded, ...boundedArguments] = compilerCommand([executable, ...args]);
+        return [bounded, boundedArguments, options];
+      })()
+      : spawnArgs;
+    const child = Reflect.apply(originalSpawn, childProcess, boundedArgs) as ChildProcess;
+    if (isService) {
       const service = trackServiceChild(child);
       const [executable, args] = spawnArgs as [string, string[]];
       esbuildCommand = [
@@ -772,7 +781,7 @@ function toOutput(f: any): BundleOutput {
 async function getEsbuildCommand(esbuild: EsbuildModule): Promise<readonly string[]> {
   if (!esbuildCommand) await invokeEsbuild(() => esbuild.transform("", {}));
   if (!esbuildCommand) throw new Error("[ext-bundler-esbuild] esbuild did not start");
-  return esbuildCommand;
+  return compilerCommand(esbuildCommand, "check");
 }
 
 type RunInContext = ReturnType<typeof AsyncLocalStorage.snapshot>;

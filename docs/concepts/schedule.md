@@ -187,6 +187,18 @@ when the API reports no next fire, including for a paused schedule. With
 `--json`, `data` contains the complete schedule
 returned by the API. If the schedule is missing, the command exits with an error.
 
+## Update a stored schedule
+
+Use `veryfront schedule update <id>` with a stored schedule UUID or main-branch
+source ID to change its `--name`, `--cron`, or `--timezone`. Supply at least one
+flag. The CLI sends only the supplied fields and prints the updated schedule;
+`--json` returns the API response in the schedule envelope.
+
+```sh
+veryfront schedule update daily-support-triage --cron "0 8 * * *" --timezone UTC
+veryfront schedule update <SCHEDULE_ID> --name "Morning triage" --json
+```
+
 ## Pause or resume a stored schedule
 
 Use the same source ID you used to activate the schedule. Pausing stops

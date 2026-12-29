@@ -36,11 +36,19 @@ export function buildRenderCachePrefix(
    * manifest-rewritten HTML is cached separately from JIT HTML.
    */
   manifestVersion?: number,
+  /**
+   * Whether the server merges documents that layouts render
+   * (`VERYFRONT_LAYOUT_DOCUMENTS`). The setting changes the HTML of a render,
+   * so servers with different settings must not share cached renders. Off
+   * adds nothing, so existing keys stay the same.
+   */
+  layoutDocuments = false,
 ): string {
   const base = `${projectId}:${environment}:${releaseKey}:${VERSION}:${
     RENDER_COMPILE_MODE_SEGMENTS[compileMode]
   }`;
-  return manifestVersion === undefined ? base : `${base}:m${manifestVersion}`;
+  const withManifest = manifestVersion === undefined ? base : `${base}:m${manifestVersion}`;
+  return layoutDocuments ? `${withManifest}:ld` : withManifest;
 }
 
 /**

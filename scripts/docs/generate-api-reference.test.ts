@@ -665,10 +665,9 @@ describe("generate-api-reference", () => {
         cliReference,
         "### AI & Automation",
       );
-      // whoami checks an API key against /projects; /me is session-only.
       assertStringIncludes(
         cliReference,
-        "`veryfront whoami` validates an API key by listing projects (`GET /projects`), because the current user endpoint (`GET /me`) accepts only sign-in sessions.",
+        "`veryfront whoami` uses `GET /api-keys/self` to show the key name, prefix, type, scopes and expiry.",
       );
 
       for await (const entry of Deno.readDir(`${outputDir}/veryfront`)) {
