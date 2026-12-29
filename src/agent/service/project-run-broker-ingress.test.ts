@@ -1,6 +1,5 @@
 import { FakeTime } from "#std/testing/time";
 import { BrokerIngressError } from "./broker-ingress.ts";
-import { dispatchAdmittedProjectRun } from "./admitted-project-run-dispatch.ts";
 import { sealIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
 import {
   consumeControlPlaneExecuteIngress,
@@ -15,6 +14,15 @@ import {
 } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { prepareProjectRunBrokerIngress } from "./project-run-broker-ingress.ts";
+
+// Dispatch and admission capture Date.now at module load. Capture FakeTime's
+// clock, which follows the active test clock and uses real time outside it.
+async function loadDispatch() {
+  using _time = new FakeTime();
+  return await import("./admitted-project-run-dispatch.ts");
+}
+const { dispatchAdmittedProjectRun } = await loadDispatch();
+
 const projectId = "11111111-1111-4111-8111-111111111111";
 const path = "/api/control-plane/runs/run-captured/execute";
 function body() {
@@ -70,7 +78,8 @@ async function fixture(value = body(), altered = false) {
 describe("admitted project dispatch ordering", () => {
   it("aborts active dispatch when read-only ownership is refused without consuming again", async () => {
     const f = await fixture(), owner = new AbortController();
-    using time = new FakeTime();
+    // Start more than a grant behind wall time so a real-clock expiry check fails.
+    using time = new FakeTime(Date.now() - 2_000);
     const dispatched = Promise.withResolvers<void>();
     let admissions = 0, observations = 0;
     const request = new Request(f.request, { signal: owner.signal });
@@ -97,10 +106,8 @@ describe("admitted project dispatch ordering", () => {
           attempt_id: body().executionAttemptId,
           request_sha256: JSON.parse(String(init?.body)).request_sha256,
           runtime_configuration: body().runtimeConfiguration,
-          // Admission captures real Date.now before FakeTime is installed.
-          // Leave real-clock headroom, then advance only the observation timer.
-          expires_at: new Date(Date.now() + 60_000).toISOString(),
-          execution_expires_at: new Date(Date.now() + 600_000).toISOString(),
+          expires_at: new Date(Date.now() + 1_000).toISOString(),
+          execution_expires_at: new Date(Date.now() + 10_000).toISOString(),
         }));
       },
       dispatch(_source, _selected, _deadline, signal) {
@@ -113,7 +120,7 @@ describe("admitted project dispatch ordering", () => {
     try {
       await Promise.race([dispatched.promise, work]);
       assertEquals(observations, 0);
-      await time.tickAsync(5_000);
+      await time.tickAsync(500);
       await work;
       assertEquals(admissions, 1);
       assertEquals(observations, 1);
