@@ -133,7 +133,10 @@ import { materializeReleaseDependencyGraph } from "./dependency-artifact-graph.t
 import { createProjectDiscoveryConfig } from "#veryfront/discovery/project-discovery-config.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { classifyBrowserModuleSourcePath } from "#veryfront/modules/server/browser-module-admission.ts";
-import { collectBrowserModules } from "#veryfront/modules/server/browser-modules.ts";
+import {
+  collectBrowserModules,
+  getAppRouterRole,
+} from "#veryfront/modules/server/browser-modules.ts";
 import {
   describeBrowserModuleBoundaryViolation,
   inspectBrowserModuleBoundary,
@@ -3669,7 +3672,9 @@ async function runBuildInner(
     throw new Error("Release browser modules could not be listed");
   }
   const browserSeeds = [...sourceByPath.keys()].filter((logicalPath) =>
-    isBrowserModule(logicalPath, routeDirectories, releaseRscEnabled)
+    isBrowserModule(logicalPath, routeDirectories, releaseRscEnabled) ||
+    (getAppRouterRole(logicalPath, releaseConfig) === "named" &&
+      isTrustedAppRouterBrowserModule(sourceByPath.get(logicalPath)!, logicalPath))
   );
   const seedRank = (logicalPath: string): number => {
     const source = sourceByPath.get(logicalPath) ?? "";

@@ -436,6 +436,44 @@ describe("release asset build executor", () => {
     assertEquals(manifest.modules["app/page.tsx"], undefined);
   });
 
+  for (const rsc of [false, true]) {
+    for (const appRoot of ["app", "site"]) {
+      it(`publishes named client pages under ${appRoot} with RSC ${rsc}`, async () => {
+        const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+        const files = [
+          { path: "pages/index.tsx", content: "export default () => null;" },
+          { path: `${appRoot}/open.tsx`, content: '"use client"; export default () => null;' },
+          {
+            path: `${appRoot}/nested/index.tsx`,
+            content: '"use client"; export default () => null;',
+          },
+          { path: `${appRoot}/counter.client.tsx`, content: "export default () => null;" },
+          { path: `${appRoot}/closed.tsx`, content: "export default () => null;" },
+          {
+            path: `${appRoot}/_private/hidden.tsx`,
+            content: '"use client"; export default () => null;',
+          },
+          { path: `${appRoot}/open.test.tsx`, content: '"use client"; export default () => null;' },
+        ];
+        const result = await runReleaseAssetBuild({
+          ...baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+          loadConfig: releaseConfigLoader({
+            directories: { app: appRoot, pages: "pages" },
+            experimental: { rsc },
+          }),
+        }, await tmp());
+        assertEquals(result.success, true, result.error);
+        const manifest = parseReleaseAssetManifest(rec.manifest);
+        for (const path of ["open.tsx", "nested/index.tsx", "counter.client.tsx"]) {
+          assertExists(manifest.modules[`${appRoot}/${path}`], path);
+        }
+        for (const path of ["closed.tsx", "_private/hidden.tsx", "open.test.tsx"]) {
+          assertEquals(manifest.modules[`${appRoot}/${path}`], undefined, path);
+        }
+      });
+    }
+  }
+
   for (const appRoot of ["app", "site"]) {
     it(`publishes browser-reachable reserved components under ${appRoot}`, async () => {
       const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
@@ -1452,18 +1490,18 @@ describe("release asset build executor", () => {
       {
         path: "app/helper.mjs",
         content:
-          'import Client from "./mjs-client.tsx"; export const renderClient = () => Client();',
+          'import Client from "./_components/mjs-client.tsx"; export const renderClient = () => Client();',
       },
       {
         path: "app/helper.mdx",
-        content: 'import Client from "./mdx-client.tsx"\n\n<Client />',
+        content: 'import Client from "./_components/mdx-client.tsx"\n\n<Client />',
       },
       {
-        path: "app/mjs-client.tsx",
+        path: "app/_components/mjs-client.tsx",
         content: '"use client"; export default function Client() { return null; }',
       },
       {
-        path: "app/mdx-client.tsx",
+        path: "app/_components/mdx-client.tsx",
         content: '"use client"; export default function Client() { return null; }',
       },
     ];
@@ -1476,8 +1514,8 @@ describe("release asset build executor", () => {
     assertEquals(result.success, true, result.error);
     const manifest = parseReleaseAssetManifest(rec.manifest);
     assertExists(manifest);
-    assertEquals(manifest.routes["/"]?.modules, ["app/mjs-client.tsx"]);
-    assertEquals(manifest.modules["app/mdx-client.tsx"], undefined);
+    assertEquals(manifest.routes["/"]?.modules, ["app/_components/mjs-client.tsx"]);
+    assertEquals(manifest.modules["app/_components/mdx-client.tsx"], undefined);
   });
 
   it("uses hosted extension priority for relative server imports", async () => {
@@ -1489,19 +1527,19 @@ describe("release asset build executor", () => {
       },
       {
         path: "app/helper.mdx",
-        content: 'import Client from "./mdx-client.tsx"\n\n<Client />',
+        content: 'import Client from "./_components/mdx-client.tsx"\n\n<Client />',
       },
       {
         path: "app/helper.tsx",
         content:
-          'import Client from "./tsx-client.tsx"; export const renderClient = () => Client();',
+          'import Client from "./_components/tsx-client.tsx"; export const renderClient = () => Client();',
       },
       {
-        path: "app/mdx-client.tsx",
+        path: "app/_components/mdx-client.tsx",
         content: '"use client"; export default function Client() { return null; }',
       },
       {
-        path: "app/tsx-client.tsx",
+        path: "app/_components/tsx-client.tsx",
         content: '"use client"; export default function Client() { return null; }',
       },
     ];
@@ -1514,8 +1552,8 @@ describe("release asset build executor", () => {
     assertEquals(result.success, true, result.error);
     const manifest = parseReleaseAssetManifest(rec.manifest);
     assertExists(manifest);
-    assertEquals(manifest.routes["/"]?.modules, ["app/mdx-client.tsx"]);
-    assertEquals(manifest.modules["app/tsx-client.tsx"], undefined);
+    assertEquals(manifest.routes["/"]?.modules, ["app/_components/mdx-client.tsx"]);
+    assertEquals(manifest.modules["app/_components/tsx-client.tsx"], undefined);
   });
 
   it("redacts paths outside the project and keeps project paths readable", () => {
