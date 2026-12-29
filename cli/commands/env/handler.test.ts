@@ -201,7 +201,7 @@ describe("veryfront env list", () => {
             assertEquals(JSON.parse(output.stdout.join("\n")).data.environments, records);
           } else {
             assertEquals(output.stdout, [
-              "staging  env-2  no active deployment",
+              "staging  env-2  no active deployment  private",
               "production  env-1  app.example.test  release release-1",
             ]);
           }
@@ -251,7 +251,7 @@ describe("veryfront env list", () => {
           } else {
             assertEquals(output.stdout, [
               "preview  env-1  app.example.test  release release-1",
-              "preview  env-2  no active deployment",
+              "preview  env-2  no active deployment  private",
             ]);
           }
         } finally {
@@ -271,7 +271,7 @@ describe("veryfront env list", () => {
       path: "/projects/linked-id/environments",
       params: { limit: "100", search: "example.test" },
     });
-    assertEquals(output.stdout, ["staging  env-2  no active deployment"]);
+    assertEquals(output.stdout, ["staging  env-2  no active deployment  private"]);
   });
 
   it("rejects missing and empty search as usage errors before config or HTTP", async () => {
@@ -330,7 +330,7 @@ describe("veryfront env list", () => {
     assertEquals(calls, []);
   });
 
-  it("prints each environment ID after its name across both pages", async () => {
+  it("prints environment IDs and marks only private rows across both pages", async () => {
     setJsonMode(false);
     const { calls, listDependencies } = mockList(environments);
     const output = await captureConsole(() =>
@@ -342,7 +342,7 @@ describe("veryfront env list", () => {
     assertEquals(output, {
       stdout: [
         "production  env-1  app.example.test  release release-1",
-        "staging  env-2  no active deployment",
+        "staging  env-2  no active deployment  private",
       ],
       stderr: [],
     });
@@ -429,7 +429,7 @@ describe("veryfront env list", () => {
     assertEquals(human, {
       stdout: [
         "preview  env-1  app.example.test  release release-1",
-        "preview  env-2  no active deployment",
+        "preview  env-2  no active deployment  private",
       ],
       stderr: [],
     });
@@ -463,7 +463,7 @@ describe("veryfront env list", () => {
     const human = await captureConsole(() =>
       handleEnvCommand(parseCliArgs(["env", "list", "--name", "preview"]), listDependencies)
     );
-    assertEquals(human, { stdout: ["preview  env-2  no active deployment"], stderr: [] });
+    assertEquals(human, { stdout: ["preview  env-2  no active deployment  private"], stderr: [] });
     assertEquals(calls.at(-1), {
       path: "/projects/linked-id/environments",
       params: { limit: "100", name: "preview", cursor: "env-1" },
