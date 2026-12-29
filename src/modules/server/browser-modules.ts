@@ -13,6 +13,7 @@
  * @module modules/server/browser-modules
  */
 
+import { SERVER_MARKER } from "#veryfront/transforms/shared/package-specifier.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { getEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import {
@@ -151,8 +152,6 @@ const LAYOUT_FILE = /(?:^|\/)layout\.(?:mdx|md|tsx|jsx|ts|js)$/;
 const APP_ROUTER_FILE =
   /(?:^|\/)(?:page|layout|template|loading|error|global-error|not-found|default)\.(?:mdx|md|tsx|jsx|ts|js)$/;
 const MDX_PROJECT_DIR = "/project";
-/** Importing this package marks a file that only server code may use. */
-const SERVER_MARKER = /^(?:npm:)?server-only(?:@[^/]*)?$/;
 
 type AppRouterRole = "reserved" | "named" | "shared";
 
