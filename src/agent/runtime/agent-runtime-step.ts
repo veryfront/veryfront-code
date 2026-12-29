@@ -311,6 +311,13 @@ function reserveToolSlots(
   return Math.max(0, maxTools - reservedToolSlots);
 }
 
+/** Measure complete preparation separately from model and event delivery. */
+export async function prepareTracedAgentRuntimeStep(
+  input: PrepareAgentRuntimeStepInput,
+): Promise<PreparedAgentRuntimeStep> {
+  return await withSpan("chat.prepareStep", () => prepareAgentRuntimeStep(input));
+}
+
 /** Resolve per-step runtime state and the tools visible for that step. */
 export async function prepareAgentRuntimeStep(
   input: PrepareAgentRuntimeStepInput,

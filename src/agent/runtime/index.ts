@@ -355,7 +355,7 @@ import {
 import { runWithRemoteIntegrationToolDiscoveryScope } from "#veryfront/integrations/remote-tools.ts";
 import {
   isFinalAnswerStep,
-  prepareAgentRuntimeStep,
+  prepareTracedAgentRuntimeStep,
   resolveStepToolChoice,
   startsUserTurn,
   withIntegrationToolDiscoveryStatus,
@@ -5278,7 +5278,7 @@ export class AgentRuntime {
           ? markSubmittedFormInputRuntimeContext(currentRuntimeContext)
           : currentRuntimeContext;
 
-        const preparedStep = await prepareAgentRuntimeStep({
+        const preparedStep = await prepareTracedAgentRuntimeStep({
           agentId: this.id,
           activeSkillId: hasToolReplacements ? undefined : skillState.activeSkillId,
           activeSkillToolAvailability: hasToolReplacements
@@ -6567,7 +6567,7 @@ export class AgentRuntime {
         ? markSubmittedFormInputRuntimeContext(currentRuntimeContext)
         : currentRuntimeContext;
 
-      const preparedStep = await prepareAgentRuntimeStep({
+      const preparedStep = await prepareTracedAgentRuntimeStep({
         agentId: this.id,
         activeSkillId: skillState.activeSkillId,
         activeSkillToolAvailability: skillState.activeSkillToolAvailability,
