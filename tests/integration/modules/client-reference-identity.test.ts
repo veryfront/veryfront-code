@@ -49,8 +49,6 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
   ) {
     it({
       name: `serves the referenced ${clientExt} with a ${siblingExt} sibling in ${runtime.name}`,
-      sanitizeOps: false,
-      sanitizeResources: false,
     }, async () => {
       const projectDir = await Deno.makeTempDir({ prefix: "vf-reference-identity-" });
       try {

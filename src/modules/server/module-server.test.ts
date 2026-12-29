@@ -2683,6 +2683,33 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     }
   });
 
+  it("adds a default export for source-qualified browser modules", async () => {
+    const projectDir = await Deno.makeTempDir({ prefix: "vf-client-default-module-" });
+
+    try {
+      await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await Deno.writeTextFile(
+        `${projectDir}/components/PlatformOverview.ts`,
+        `export const PlatformOverview = () => "ok";\n`,
+      );
+
+      const response = await serve(
+        new Request("http://localhost:3000/_vf_modules/components/PlatformOverview.ts.js"),
+        projectDir,
+      );
+
+      assertEquals(response.status, 200);
+      const text = await response.text();
+      assertStringIncludes(text, "export { PlatformOverview as default };");
+      assertEquals(
+        /export \{ PlatformOverview as default \};\n\/\/# sourceMappingURL=/.test(text),
+        true,
+      );
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
   it("adds a default export for preview provider modules outside components", async () => {
     const projectDir = await Deno.makeTempDir({ prefix: "vf-provider-default-module-" });
 
