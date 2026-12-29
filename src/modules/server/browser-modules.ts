@@ -387,6 +387,38 @@ function findValueEnd(code: string): number | null {
   return null;
 }
 
+const REG_EXP = /\/(?:[^/\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\//y;
+
+/** Read what a `/` starts. Null when it can hold a quote or brace that is plain text. */
+function readSlash(code: string, start: number): string | null {
+  // After a value, it divides.
+  if (/[\w$)\]]$/.test(code.slice(Math.max(0, start - 20), start).trimEnd())) {
+    return /^\/[/*]/.test(code.slice(start, start + 2)) ? null : "/";
+  }
+  REG_EXP.lastIndex = start;
+  const literal = REG_EXP.exec(code)?.[0] ?? null;
+  // Braces in pairs, as in `x{2}` and `\p{L}`, close themselves.
+  const text = literal?.replace(/\\./g, "").replace(/\{[^{}"'`]*\}/g, "") ?? "";
+  return /["'`{}]/.test(text) ? null : literal;
+}
+
+/** Whether a regular expression or a comment in code can hold a quote or brace. */
+function hasPlainQuotes(code: string): boolean {
+  const tokens = /\\.|["'`/]/gs;
+  let quote = "";
+  for (let match = tokens.exec(code); match; match = tokens.exec(code)) {
+    const { 0: token, index } = match;
+    if (quote) {
+      if (token === quote) quote = "";
+    } else if (token === "/") {
+      const text = readSlash(code, index);
+      if (text === null) return true;
+      tokens.lastIndex = index + text.length;
+    } else if (!token.startsWith("\\")) quote = token;
+  }
+  return false;
+}
+
 /**
  * Read what a template adds to an address, such as `${name}.js`. Null when a method
  * changes the template.
@@ -397,8 +429,7 @@ function readTemplateEnd(code: string): string | null {
   while (rest.startsWith("${")) {
     const name = TEMPLATE_NAME.exec(rest);
     const close = name ? name[0].length - 1 : findObjectEnd(rest, 1);
-    // A `/` can start a regular expression, which can hold a brace or a quote.
-    if (close === 1 || (!name && rest.slice(2, close).includes("/"))) return end + UNREAD_REST;
+    if (close === 1 || (!name && hasPlainQuotes(rest.slice(2, close)))) return end + UNREAD_REST;
     const text = TEMPLATE_TEXT.exec(rest.slice(close + 1))![0];
     end += COMPUTED_PART + text;
     rest = rest.slice(close + 1 + text.length);

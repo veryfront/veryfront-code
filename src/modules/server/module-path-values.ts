@@ -1993,7 +1993,7 @@ export class CodeValues {
   /** All uses of a name have the same values, and there can be many of both. */
   #readBinding(binding: Binding, path: Path): Texts {
     const known = this.#listKnown(binding);
-    const key = this.#getReadKey(path.join("\0"));
+    const key = this.#getReadKey([path.length, ...path].join("\0"));
     const found = known.get(key);
     if (found) return found;
     const cycles = this.#cycles;

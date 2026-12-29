@@ -182,6 +182,11 @@ describe("browser modules", () => {
         ["`T${name}`.trim()", false],
         ['name.replace(/\\[/g, "")', false],
         ['name.replace(/}/g, "")', false],
+        ["`${name.split('/')[0]}`", true],
+        ["`${name ? 'x/y' : ''}Tabs`", true],
+        ["`${index / 2}`", true],
+        ["`${(index + 1) / 2}`", true],
+        ["`${name /* ' */}`", true],
         ["`${name.replace(/}/g, '')}`", false],
         ["`${name.replace(/`/g, '')}`", false],
         [unread, false],
@@ -196,6 +201,40 @@ describe("browser modules", () => {
         ? ["widgets/Tabs/main.ts"]
         : Object.keys(files).filter((path) => path.startsWith("widgets/"));
       assertEquals([value, [...paths].sort()], [value, ["pages/index.tsx", ...listed].sort()]);
+    }
+  });
+
+  it("reads slashes in the template of a module address", async () => {
+    const files = {
+      "widgets/a.view.ts": `export {};`,
+      "widgets/other.ts": `export {};`,
+      "widgets/deep/b.view.ts": `export {};`,
+    };
+    for (
+      const [value, isRead] of [
+        ['name.split("/")[0]', true],
+        ['name ? "x/y" : ""', true],
+        ["name ? `a/${name}` : name", true],
+        ["index / 2", true],
+        ["(index + 1) / 2 + list[0] / 2", true],
+        ['name.replace(/x/g, "")', true],
+        ['name.replace(/x{2}y{1,}z{1,3}/g, "")', true],
+        [String.raw`name.replace(/[^\p{L}\p{N}]+/gu, "-")`, true],
+        ['name.replace(/[{}]/g, "")', true],
+        [String.raw`name.replace(/\{x}/g, "")`, false],
+        [String.raw`name.replace(/[/\\]\}/g, "")`, true],
+        ['name.replace(/}/g, "")', false],
+        ["name.replace(/['/]/g, '')", false],
+        ["name /* ' */", true],
+      ] as const
+    ) {
+      const listed = isRead ? ["widgets/a.view.ts"] : Object.keys(files).sort();
+      const page = `export default ({ name, index, list }) =>
+        <script src={\`/_vf_modules/widgets/\${${value}}.view.js\`} />;`;
+      assertEquals(
+        [value, await collectPaths({ ...files, "pages/index.tsx": page })],
+        [value, ["pages/index.tsx", ...listed].sort()],
+      );
     }
   });
 
