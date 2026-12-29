@@ -1,7 +1,7 @@
 import { logger as baseLogger } from "#veryfront/utils";
 import { type Span, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { getEnv, getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { isDevelopment } from "#veryfront/platform/environment.ts";
 import type { CacheBackend } from "../types.ts";
 import {
@@ -29,9 +29,10 @@ export interface CacheBackendConfig {
   circuitBreakerName?: string;
 }
 
+// Backend selection belongs to the process, never to the first project request.
 export function isApiCacheAvailable(): boolean {
-  const proxyMode = getEnv("PROXY_MODE");
-  const nodeEnv = getEnv("NODE_ENV");
+  const proxyMode = getHostEnv("PROXY_MODE");
+  const nodeEnv = getHostEnv("NODE_ENV");
   const apiUrl = getHostEnv("VERYFRONT_API_BASE_URL");
 
   const isProduction = proxyMode === "1" ||
@@ -51,7 +52,7 @@ export function isMemoryCacheConfigured(): boolean {
 }
 
 export function isDiskCacheConfigured(): boolean {
-  return getEnv("VF_CACHE_BACKEND") === "disk" || !!getEnv("VF_DISK_CACHE_DIR");
+  return getHostEnv("VF_CACHE_BACKEND") === "disk" || !!getHostEnv("VF_DISK_CACHE_DIR");
 }
 
 /**
@@ -67,7 +68,7 @@ export function isDiskCacheConfigured(): boolean {
  * anything other than a development environment keeps its current backend.
  */
 export function isLocalDevDiskCacheEnabled(): boolean {
-  if (getEnv("VF_CACHE_BACKEND") || isDiskCacheConfigured()) return false;
+  if (getHostEnv("VF_CACHE_BACKEND") || isDiskCacheConfigured()) return false;
   return isDevelopment() && !isApiCacheAvailable() && !isRedisConfigured();
 }
 
@@ -91,7 +92,7 @@ export function isPersistentLocalCacheEnabled(): boolean {
  */
 export function localDevCodeCacheBackend(): CacheBackendConfig["preferredBackend"] {
   if (isMemoryCacheConfigured()) return "memory";
-  const configured = getEnv("VF_CACHE_BACKEND");
+  const configured = getHostEnv("VF_CACHE_BACKEND");
   if (
     configured === "api" || configured === "redis" || configured === "disk" ||
     configured === "memory"
@@ -135,7 +136,7 @@ export function createCacheBackend(config: CacheBackendConfig = {}): Promise<Cac
       const shouldUseDisk = preferredBackend === "disk" ||
         (!preferredBackend && isDiskCacheConfigured());
       if (shouldUseDisk) {
-        const diskDir = getEnv("VF_DISK_CACHE_DIR") || undefined;
+        const diskDir = getHostEnv("VF_DISK_CACHE_DIR") || undefined;
         logger.debug("Using disk backend");
         span?.setAttribute("cache.backend.type", "disk");
         return new DiskCacheBackend(diskDir, keyPrefix || undefined);

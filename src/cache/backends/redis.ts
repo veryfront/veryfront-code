@@ -6,6 +6,7 @@ import {
   isRedisConfigured,
   type RedisClient,
 } from "#veryfront/utils/redis-client.ts";
+import { getHostEnv } from "#veryfront/platform/compat/process/env.ts";
 import type { CacheBackend } from "../types.ts";
 import { buildBatchResults } from "../batch-results.ts";
 
@@ -36,7 +37,7 @@ export class RedisCacheBackend implements CacheBackend {
       SpanNames.CACHE_REDIS_INIT,
       async (span?: Span) => {
         try {
-          this.client = await getRedisClient();
+          this.client = await getRedisClient({ url: getHostEnv("REDIS_URL") });
           span?.setAttribute("cache.redis.connected", true);
           return true;
         } catch (error) {
