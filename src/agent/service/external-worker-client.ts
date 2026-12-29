@@ -17,6 +17,10 @@ import {
 
 const DateParse = Date.parse;
 const NumberIsFinite = Number.isFinite;
+const NativeNumber = Number;
+const NumberIsSafeInteger = Number.isSafeInteger;
+const regExpExec = RegExp.prototype.exec;
+const RETRY_AFTER_SECONDS = /^\d+$/;
 
 /** Public API contract for external agent worker. */
 export interface ExternalAgentWorker {
@@ -668,9 +672,9 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       if (httpStatus === 429) {
         const headers = apply(responseHeaders, response, []) as Headers;
         const retryAfter = apply(headersGet, headers, ["Retry-After"]) as string | null;
-        if (retryAfter !== null && /^\d+$/.test(retryAfter)) {
-          const seconds = Number(retryAfter);
-          if (Number.isSafeInteger(seconds)) context.retryAfterSeconds = seconds;
+        if (retryAfter !== null && apply(regExpExec, RETRY_AFTER_SECONDS, [retryAfter]) !== null) {
+          const seconds = NativeNumber(retryAfter);
+          if (NumberIsSafeInteger(seconds)) context.retryAfterSeconds = seconds;
         }
       }
       throw NETWORK_ERROR.create({
