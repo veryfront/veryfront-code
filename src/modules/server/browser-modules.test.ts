@@ -2973,6 +2973,21 @@ describe("browser modules", () => {
           `const { Worker } = await import("node:worker_threads"); const v = new Worker("./lib/secret.ts");`,
           {},
         ],
+        [
+          "the data of a worker",
+          `import { Worker } from "node:worker_threads"; const v = new Worker("./w.js", { workerData: "../lib/secret.ts" });`,
+          {},
+        ],
+        [
+          "the code of a worker",
+          'import { Worker } from "node:worker_threads"; const v = new Worker(`import("./lib/secret.ts")`, { eval: true });',
+          {},
+        ],
+        [
+          "the address of a worker",
+          `const v = new Worker(new URL("./lib/secret.ts", "file://" + process.cwd() + "/"));`,
+          {},
+        ],
         ["a renamed worker", `const W = Worker; const v = new W("./lib/secret.ts");`, {}],
         [
           "a child process",

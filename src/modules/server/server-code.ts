@@ -26,7 +26,8 @@ const LOADS_CODE = /\b(?:require|createRequire|Worker)\b/;
 const WORKER_NAME = /\bWorker(?: as |:\s*)([\w$]+)/g;
 const WORKER_MODULE = /\bworker_threads\b/;
 /** Code that can load a file by a path in any of its texts. */
-const NAMES_PATHS = /\bimport\s*\.\s*meta\b|\b(?:__dirname|__filename|child_process|Deno)\b/;
+const NAMES_PATHS =
+  /\bimport\s*\.\s*meta\b|\b(?:__dirname|__filename|child_process|worker_threads|Deno)\b/;
 const SCRIPT_PATH = /["'`}]([^\s"'`$\\{}]{1,500})(?=["'`])/g;
 const SCRIPT_NAME = /\.(?:[cm]?[jt]s|[jt]sx|json)$/;
 const ACTION = /\{(?:["'][^"'\\]{0,100}["'];){0,5}["']use server["']/;
@@ -77,8 +78,8 @@ class LoadedCodeReader {
   readonly specifiers: string[] = [];
   readonly paths: string[] = [];
   unknown = 0;
-  /** Whether code uses the class of a worker in other ways than to start one. */
-  passesWorker = false;
+  /** Whether any text of the code can be the path of a worker. */
+  namesPaths = false;
   readonly #workers: ReadonlySet<string>;
   readonly #usesWorkerModule: boolean;
 
@@ -124,17 +125,16 @@ class LoadedCodeReader {
     const others = properties.filter(({ key, value }) =>
       !isNamed(key, "Worker") || readName(value) === null
     );
-    if (others.length < properties.length) this.passesWorker = true;
+    if (others.length < properties.length) this.namesPaths = true;
     return others;
   }
 
   #readWorker(first: ASTNode | undefined): void {
     const text = readText(first);
     if (text !== null) this.paths.push(text);
-    // The texts of a file with an address of its own count anyway.
-    else if (first && first.type !== "ObjectExpression" && !isNamed(first.callee, "URL")) {
-      this.unknown++;
-    }
+    // The path is one of the texts of the file.
+    else if (isNamed(first?.callee, "URL")) this.namesPaths = true;
+    else if (first && first.type !== "ObjectExpression") this.unknown++;
   }
 
   /** Whether code passes on something that can load a file by any name. */
@@ -144,7 +144,7 @@ class LoadedCodeReader {
     if (isNamed(node, "createRequire")) return true;
     if (isNamed(node, "require")) return !isPropertyName(node, parent);
     if (!this.#isWorker(node) || /^(?:Import|Export|Binary)/.test(parent?.type ?? "")) return false;
-    this.passesWorker = true;
+    this.namesPaths = true;
     return this.#usesWorkerModule;
   }
 
@@ -162,7 +162,7 @@ export async function readServerCode(code: string): Promise<ServerCode> {
     const program = await parseCode(code);
     const reader = new LoadedCodeReader(code);
     loaded = program ? reader.read(program) : { specifiers: [], unknown: 1, paths: [] };
-    namesPaths ||= reader.passesWorker;
+    namesPaths ||= reader.namesPaths;
   }
   const paths = namesPaths
     ? Array.from(code.matchAll(SCRIPT_PATH), (match) => match[1]!)
