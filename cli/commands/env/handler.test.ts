@@ -161,6 +161,68 @@ describe("veryfront env list", () => {
     return { calls, listDependencies };
   }
 
+  for (const json of [false, true]) {
+    for (const name of [undefined, "preview"]) {
+      it(`forwards search on both pages (json=${json}, name=${name})`, async () => {
+        const matches = environments.map((environment) => ({ ...environment, name: "preview" }));
+        const { calls, listDependencies } = mockList(matches);
+        setJsonMode(json);
+        try {
+          const args = ["env", "list", "--search", "prev"];
+          if (name) args.push("--name", name);
+          if (json) args.push("--json");
+          const output = await captureConsole(() =>
+            handleEnvCommand(parseCliArgs(args), listDependencies)
+          );
+          const params = { limit: "100", search: "prev", ...(name ? { name } : {}) };
+          assertEquals(calls.slice(2), [
+            { path: "/projects/linked-id/environments", params },
+            { path: "/projects/linked-id/environments", params: { ...params, cursor: "env-1" } },
+          ]);
+          assertEquals(output.stderr, []);
+          if (json) {
+            assertEquals(JSON.parse(output.stdout.join("\n")), {
+              success: true,
+              command: "env",
+              data: { environments: matches },
+            });
+          } else {
+            assertEquals(output.stdout, [
+              "preview  env-1  app.example.test  release release-1",
+              "preview  env-2  no active deployment",
+            ]);
+          }
+        } finally {
+          setJsonMode(false);
+        }
+      });
+    }
+  }
+
+  it("preserves server domain matches when domains are absent from the response", async () => {
+    const matches = [environments[1]!];
+    const { calls, listDependencies } = mockList(matches);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "list", "--search", "example.test"]), listDependencies)
+    );
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", search: "example.test" },
+    });
+    assertEquals(output.stdout, ["staging  env-2  no active deployment"]);
+  });
+
+  it("rejects missing and empty search as usage errors before config or HTTP", async () => {
+    for (const flags of [["--search"], ["--search", ""], ["--search="]]) {
+      const { calls, listDependencies } = mockList(environments);
+      const error = await assertRejects(() =>
+        handleEnvCommand(parseCliArgs(["env", "list", ...flags]), listDependencies)
+      );
+      assertEquals((error as { exitCode?: number }).exitCode, 2);
+      assertEquals(calls, []);
+    }
+  });
+
   it("prints each environment ID after its name across both pages", async () => {
     setJsonMode(false);
     const { calls, listDependencies } = mockList(environments);

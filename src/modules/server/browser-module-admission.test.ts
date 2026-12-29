@@ -2,10 +2,14 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  admitBrowserModulePath,
   classifyBrowserModuleAbsoluteSourcePath,
   classifyBrowserModuleSourcePath,
-  isProtectedBrowserModulePath,
 } from "./browser-module-admission.ts";
+
+function isProtectedBrowserModulePath(...args: Parameters<typeof admitBrowserModulePath>): boolean {
+  return admitBrowserModulePath(...args) === null;
+}
 
 describe("browser module admission", () => {
   it("protects project metadata and environment files", () => {
@@ -21,6 +25,22 @@ describe("browser module admission", () => {
       ]
     ) {
       assertEquals(classifyBrowserModuleSourcePath(path).protectionReason, "metadata", path);
+    }
+  });
+
+  it("accepts no path that still has an alias", () => {
+    for (const path of ["@/lib/a.ts", "/@//lib/a.ts", "./@/lib/a.ts", "x/../@/lib/a.ts", "@"]) {
+      assertEquals(classifyBrowserModuleSourcePath(path).protectionReason, "invalid-path", path);
+      assertEquals(isProtectedBrowserModulePath(path), true, path);
+    }
+    for (
+      const [path, admitted] of [
+        ["lib/@/a.ts", "lib/@/a.ts"],
+        ["lib//./x/../a.ts", "lib/a.ts"],
+        ["lib/a/", "lib/a/"],
+      ] as const
+    ) {
+      assertEquals(admitBrowserModulePath(path), admitted, path);
     }
   });
 

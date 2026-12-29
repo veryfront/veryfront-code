@@ -11,13 +11,25 @@ Deno.test({
     const projectDir = await makeTempDirWithOptions({ prefix: "vf-processing-" });
     const imports: Record<string, string> = {};
     for (let i = 0; i < 5000; i++) imports[`alias${i}/`] = `./lib/${i}/`;
-    await Deno.mkdir(`${projectDir}/components`);
+    await Deno.mkdir(`${projectDir}/pages`);
     await Deno.writeTextFile(`${projectDir}/deno.json`, JSON.stringify({ imports }));
-    async function serve(name: string, source: string): Promise<number> {
-      await Deno.writeTextFile(`${projectDir}/components/${name}`, source);
+    const listImports = (host: string) =>
+      Array.from(
+        { length: 16000 },
+        (_, i) => `import "https://${host}/example${i}@1.0.0/module.js";`,
+      ).join("\n");
+    const sources = {
+      "warmup.js": "export default 1;",
+      "urls.js": listImports("example.org"),
+      "packages.js": listImports("esm.sh"),
+    };
+    for (const [name, source] of Object.entries(sources)) {
+      await Deno.writeTextFile(`${projectDir}/pages/${name}`, source);
+    }
+    async function serve(name: string): Promise<number> {
       const start = performance.now();
       const response = await serveModule(
-        new Request(`http://localhost/_vf_modules/components/${name}`),
+        new Request(`http://localhost/_vf_modules/pages/${name}`),
         { projectId: "processing-test", projectDir, adapter: denoAdapter, dev: true },
       );
       const body = await response.text();
@@ -25,14 +37,11 @@ Deno.test({
       return performance.now() - start;
     }
     try {
-      await serve("warmup.js", "export default 1;");
-      for (const [name, host] of [["urls.js", "example.org"], ["packages.js", "esm.sh"]]) {
-        const source = Array.from(
-          { length: 16000 },
-          (_, i) => `import "https://${host}/example${i}@1.0.0/module.js";`,
-        ).join("\n");
-        const elapsed = await serve(name!, source);
-        console.log(`${name}: ${source.length} characters in ${Math.round(elapsed)}ms`);
+      const listed = await serve("warmup.js");
+      console.log(`warmup.js: ${Math.round(listed)}ms`);
+      for (const name of ["urls.js", "packages.js"] as const) {
+        const elapsed = await serve(name);
+        console.log(`${name}: ${sources[name].length} characters in ${Math.round(elapsed)}ms`);
         assert(elapsed < 3000, `${name} processing took ${Math.round(elapsed)}ms`);
       }
     } finally {

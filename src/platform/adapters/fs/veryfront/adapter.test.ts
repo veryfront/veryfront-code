@@ -27,7 +27,9 @@ import {
 } from "./adapter.test-helpers.ts";
 import type { ResolvedContentContext } from "./types.ts";
 import {
+  addOwnedPendingInvalidation,
   addPendingInvalidation,
+  addPendingPathInvalidations,
   clearAllPendingInvalidations,
   removePendingInvalidation,
 } from "./invalidation-state.ts";
@@ -1196,6 +1198,42 @@ describe("VeryfrontFSAdapter", () => {
         path: "feature.css",
         content: "feature",
       }]);
+    });
+  });
+
+  describe("listed content during an invalidation", () => {
+    it("leaves out content that may be from before the edit", async () => {
+      const adapter = createAdapter({
+        veryfront: {
+          apiBaseUrl: "https://api.example.com",
+          apiToken: "test-token",
+          projectSlug: "test-project",
+          cache: { enabled: true },
+        },
+      });
+      const { cache } = adapter as unknown as {
+        cache: { set(key: string, value: Array<{ path: string; content: string }>): void };
+      };
+      const context: ResolvedContentContext = {
+        sourceType: "branch",
+        projectSlug: "test-project",
+        branch: "main",
+      };
+      const files = [{ path: "a.ts", content: "a" }, { path: "b.ts", content: "b" }];
+      adapter.setContentContext(context);
+      cache.set(buildFileListCacheKey(context), files);
+      const list = () => adapter.getAllSourceFiles({ omitStaleContent: true });
+      const source = buildFileCacheKeyPrefix(context);
+
+      assertEquals(await list(), files);
+      const releasePaths = addPendingPathInvalidations(source, ["a.ts"]);
+      assertEquals(await list(), [{ path: "a.ts" }, { path: "b.ts", content: "b" }]);
+      releasePaths();
+      const releaseSource = addOwnedPendingInvalidation(source);
+      assertEquals(await list(), [{ path: "a.ts" }, { path: "b.ts" }]);
+      assertEquals(await adapter.getAllSourceFiles(), files);
+      releaseSource();
+      assertEquals(await list(), files);
     });
   });
 

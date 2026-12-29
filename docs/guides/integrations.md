@@ -142,7 +142,8 @@ PROJECT_ID=$(curl -sS -o /dev/null -D - \
 ```
 
 In the CLI, search the catalog by name, then use the integration name from
-`data.integrations` to list its tools. To filter by one category, run
+`data.integrations` to list its tools. Without `--json`, `integration list` shows
+the category in parentheses after the name when available. To filter by one category, run
 `veryfront integration list --category communication`. You can combine
 `--category` with `--search`.
 
