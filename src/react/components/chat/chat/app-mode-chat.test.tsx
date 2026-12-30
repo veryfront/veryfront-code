@@ -21,6 +21,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { JSDOM } from "npm:jsdom@28.0.0";
+import { Buffer } from "node:buffer";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import type * as React from "react";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
@@ -30,7 +31,7 @@ import {
   restoreMockFetch,
   withMockFetch,
 } from "#veryfront/testing/mock-fetch.ts";
-import { useAppAgent } from "#veryfront/agent/react/use-app-agent.ts";
+import { getTemplate } from "#veryfront/templates/index.ts";
 import { AGENT_CHECK_HEADER } from "#veryfront/agent/ag-ui/agent-check.ts";
 import { CsrfHandler } from "#veryfront/security/http/csrf/csrf-handler.ts";
 import { applyCsrfCookie } from "#veryfront/security/csrf/helpers.ts";
@@ -469,17 +470,80 @@ describe("ConversationBoundChat — app agent resolution", () => {
     }
   }
 
-  function AgentChat() {
-    const { agent } = useAppAgent();
-    return (
-      <ConversationBoundChat
-        agentId={agent?.id}
-        placeholder={agent ? `Ask ${agent.name}…` : undefined}
-      />
+  async function loadAgentChat(): Promise<React.ComponentType> {
+    const files = await getTemplate("ai-agent");
+    const page = files?.find((file) => file.path === "app/page.tsx");
+    assert(page);
+    // Render the shipped page. Only the starter's Markdown parser dependencies
+    // are absent here, and an empty thread has no Markdown to render.
+    const source = page.content.replace(
+      'import { MarkdownRenderer } from "./markdown-renderer.tsx";',
+      "const MarkdownRenderer = () => null;",
     );
+    // Base64 keeps source dots out of the URL path, so Bun does not infer an
+    // asset loader from the encoded page's contents.
+    const module = await import(`data:text/tsx;base64,${Buffer.from(source).toString("base64")}`);
+    assertEquals(typeof module.default, "function", "the generated page loads as a component");
+    return module.default;
   }
 
+  it("holds the AI agent starter on a skeleton through discovery and metadata loading", async () => {
+    const AgentChat = await loadAgentChat();
+    const agent = {
+      id: "book-buddy",
+      name: "Book Buddy",
+      avatar_url: "/book.svg",
+      description: null,
+      suggestions: {
+        suggestions: [{ type: "prompt", title: "Who is Ishmael?", prompt: "Describe Ishmael." }],
+      },
+    };
+    const list = Promise.withResolvers<Response>();
+    const metadata = Promise.withResolvers<Response>();
+    const restoreDom = installDom();
+    const element = document.getElementById("root")!;
+    const root = createRoot(element);
+    const assertPending = () => {
+      assert(element.querySelector('[aria-busy="true"]'));
+      assert(
+        !element.querySelector('textarea[placeholder="Type a message..."]'),
+        "the generic composer must not flash before the agent resolves",
+      );
+      assert(!element.querySelector("h2"));
+    };
+    try {
+      await withMockFetch((input) => {
+        if (String(input) === "/api/agents") return list.promise;
+        if (String(input) === "/api/agents/book-buddy") return metadata.promise;
+        return Promise.resolve(new Response(null, { status: 404 }));
+      }, async () => {
+        flushSync(() => root.render(<AgentChat />));
+        assertPending();
+        assert(!element.querySelector("textarea"));
+
+        list.resolve(Response.json({ agents: [agent] }));
+        await settle();
+        assertPending();
+        assertEquals(element.querySelector("textarea")?.placeholder, "Ask Book Buddy…");
+
+        metadata.resolve(Response.json({ agent }));
+        await settle();
+        assert(!element.querySelector('[aria-busy="true"]'));
+        const heading = element.querySelector("h2");
+        assertEquals(heading?.textContent, agent.name);
+        const hero = heading?.parentElement;
+        assert(hero);
+        assertEquals(hero.querySelector("img")?.getAttribute("src"), agent.avatar_url);
+        assertStringIncludes(hero.textContent ?? "", "Who is Ishmael?");
+      });
+    } finally {
+      await unmountReactRoot(root);
+      restoreDom();
+    }
+  });
+
   it("shows the resolved agent on an empty thread and sends the selected prompt", async () => {
+    const AgentChat = await loadAgentChat();
     const titles = ["Who is Ishmael?", "What is Queequeg like?", "What happens in chapter 1?"];
     const suggestions = titles.map((title) => ({
       type: "prompt" as const,
@@ -515,6 +579,7 @@ describe("ConversationBoundChat — app agent resolution", () => {
   });
 
   it("keeps the default composer placeholder when no app agent resolves", async () => {
+    const AgentChat = await loadAgentChat();
     await renderChat([], <AgentChat />, (root) => {
       assertEquals(root.querySelector("textarea")?.placeholder, "Type a message...");
       assertStringIncludes(root.textContent ?? "", UNAVAILABLE);

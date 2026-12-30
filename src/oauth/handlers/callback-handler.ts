@@ -1,4 +1,5 @@
-import { getBaseLogger, logger as baseLogger } from "#veryfront/utils";
+import { logger as baseLogger } from "#veryfront/utils";
+import { reportProjectNotice } from "#veryfront/utils/logger/project-notice.ts";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
 import {
   type EnvironmentConfig,
@@ -30,8 +31,6 @@ import { readOAuthBrowserTransaction } from "./browser-transaction.ts";
 import type { GetUserIdFn } from "./init-handler.ts";
 
 const logger = baseLogger.component("o-auth");
-// Request loggers can include the callback URL and current user.
-const transactionLogger = getBaseLogger("VERYFRONT").component("o-auth");
 
 /** Options accepted by oauth callback handler. */
 export interface OAuthCallbackHandlerOptions {
@@ -235,10 +234,10 @@ function createOAuthCallbackRuntime(
   }
 
   function rejectTransaction(): Promise<Response> {
-    transactionLogger.warn(
-      "OAuth callback transaction cookie missing or unmatched",
-      defaultErrorServiceId === undefined ? {} : { serviceId: defaultErrorServiceId },
-    );
+    reportProjectNotice({
+      kind: "oauth-transaction-unmatched",
+      serviceId: defaultErrorServiceId,
+    });
     return handleError("invalid_state", defaultErrorServiceId);
   }
 
@@ -333,13 +332,14 @@ function createOAuthCallbackRuntime(
 
     try {
       if (getUserId !== undefined && await getUserId(request) !== storedState.userId) {
-        transactionLogger.warn("OAuth callback current user does not match the initiating user", {
+        reportProjectNotice({
+          kind: "oauth-user-mismatch",
           serviceId,
         });
         return handleError("invalid_state", serviceId);
       }
     } catch {
-      transactionLogger.error("OAuth user lookup failed", { serviceId });
+      reportProjectNotice({ kind: "oauth-user-lookup-failed", serviceId });
       return handleError("callback_error", serviceId);
     }
 

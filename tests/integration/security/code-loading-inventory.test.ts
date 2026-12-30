@@ -290,6 +290,11 @@ const CODE_LOADERS: Record<string, CodeLoader> = {
     loads: "The source analysis worker",
     count: 1,
   },
+  "src/routing/api/module-loader/thread-memory.ts": {
+    code: "framework",
+    loads: "A fixed expression that reads the engine's garbage collector",
+    count: 1,
+  },
   "src/security/guarded-worker-threads.ts": {
     code: "framework",
     loads: "Nothing: re-exports node:worker_threads with a guarded Worker",

@@ -17,6 +17,12 @@ import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
 import {
+  getProjectNoticeLevel,
+  parseProjectNotice,
+  type ProjectNotice,
+  writeProjectNotice,
+} from "#veryfront/utils/logger/project-notice.ts";
+import {
   getLoggedLevel,
   getWorkerConsoleLevelMask,
   isWorkerConsoleLevelEnabled,
@@ -24,6 +30,7 @@ import {
   WORKER_CONSOLE_MESSAGE_LIMIT,
   WORKER_CONSOLE_UNLOGGED_LIMIT,
   WorkerConsoleBudget,
+  type WorkerConsoleLevel,
 } from "./worker-console.ts";
 import { serverLogger } from "#veryfront/utils";
 import { getActiveTraceparent, withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -344,6 +351,7 @@ export interface ProjectWorkerOptions {
 interface PendingRequest {
   consoleLogger?: Logger;
   consoleProject?: string;
+  consoleProjectSlug?: string;
   resolve: (value: WorkerResponse) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -470,6 +478,20 @@ function isOversizedSSRHtml(value: string): boolean {
 function readOwnDataProperty(value: object, key: string): unknown {
   const descriptor = getOwnPropertyDescriptor(value, key);
   return descriptor && "value" in descriptor ? descriptor.value : undefined;
+}
+
+/** Undefined for the project's own output, and null for an invalid notice. */
+function readProjectNotice(
+  notice: unknown,
+  level: WorkerConsoleLevel,
+): ProjectNotice | null | undefined {
+  if (notice === undefined) return undefined;
+  if (typeof notice !== "object" || notice === null) return null;
+  const known = parseProjectNotice(
+    readOwnDataProperty(notice, "kind"),
+    readOwnDataProperty(notice, "serviceId"),
+  );
+  return known && getProjectNoticeLevel(known.kind) === level ? known : null;
 }
 
 const HEAD_COMMIT_TOKEN_PATTERN = /^[a-f0-9]{48}$/;
@@ -641,7 +663,7 @@ export class ProjectWorker {
   /** Logs of the last requests, whose project code can print after its result. */
   private readonly recentConsoles = new Map<
     string,
-    Pick<PendingRequest, "consoleLogger" | "consoleProject">
+    Pick<PendingRequest, "consoleLogger" | "consoleProject" | "consoleProjectSlug">
   >();
   /** Cancelled work whose project code still runs, by request id. */
   private readonly lingeringWork = new Map<string, () => void>();
@@ -951,6 +973,7 @@ export class ProjectWorker {
             timer,
             expectedTypes: expectedResponseTypes(request),
             consoleProject: getRequestContext()?.projectId ?? this.projectId,
+            consoleProjectSlug: getRequestContext()?.projectSlug,
             consoleLogger: hasRequestConsole(request)
               ? getRequestLogger()?.child({
                 ...(traceparent
@@ -1445,12 +1468,12 @@ export class ProjectWorker {
 
   private rememberConsole(
     id: string,
-    { consoleLogger, consoleProject }: PendingRequest,
+    { consoleLogger, consoleProject, consoleProjectSlug }: PendingRequest,
   ): void {
     if (this.recentConsoles.size >= MAX_RECENT_CONSOLES) {
       this.recentConsoles.delete(this.recentConsoles.keys().next().value!);
     }
-    this.recentConsoles.set(id, { consoleLogger, consoleProject });
+    this.recentConsoles.set(id, { consoleLogger, consoleProject, consoleProjectSlug });
   }
 
   private handleMessage(data: unknown): void {
@@ -1509,6 +1532,8 @@ export class ProjectWorker {
       const limited = readOwnDataProperty(data, "limited");
       if (limited !== undefined && limited !== true) return;
       if (limited && (level !== "warn" || message !== WORKER_CONSOLE_LIMIT_MESSAGE)) return;
+      const notice = readProjectNotice(readOwnDataProperty(data, "notice"), level);
+      if (notice === null) return;
       const isLogged = isWorkerConsoleLevelEnabled(level);
       // Other workers of the project share this budget.
       const accepted = consoleBudget.take(
@@ -1519,6 +1544,11 @@ export class ProjectWorker {
       if (!accepted && !isLogged) return;
       if (limited || !accepted) {
         if (consoleBudget.warnOnce(project)) requestLogger.warn(WORKER_CONSOLE_LIMIT_MESSAGE);
+        return;
+      }
+      if (notice) {
+        const projectSlug = pending?.consoleProjectSlug;
+        writeProjectNotice(notice, { projectId: project, projectSlug });
         return;
       }
       requestLogger[getLoggedLevel(level)](message);

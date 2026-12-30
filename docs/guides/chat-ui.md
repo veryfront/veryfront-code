@@ -97,23 +97,26 @@ import { Chat, useAppAgent } from "veryfront/chat";
 import { Head } from "veryfront/head";
 
 export default function ChatPage() {
-  const { agent } = useAppAgent();
+  const { agent, isLoading } = useAppAgent();
   return (
     <>
       <Head>
         <title>{agent?.name ?? "Chat"}</title>
       </Head>
-      <Chat
-        className="h-screen"
-        agentId={agent?.id}
-        placeholder={agent ? `Ask ${agent.name}…` : undefined}
-      />
+      {isLoading ? <Chat.Skeleton className="block h-screen" /> : (
+        <Chat
+          className="h-screen"
+          agentId={agent?.id}
+          placeholder={agent ? `Ask ${agent.name}…` : undefined}
+        />
+      )}
     </>
   );
 }
 ```
 
-The result depends on how many agents your app lists.
+The page shows a skeleton while it loads the agent list. Once the list arrives,
+the result depends on how many agents your app lists.
 
 - With one listed agent, the empty chat shows its name, avatar and prompt
   suggestions. Select a suggestion to send its full prompt. For an agent named
