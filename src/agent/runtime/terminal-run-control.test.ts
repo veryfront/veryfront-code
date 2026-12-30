@@ -770,9 +770,7 @@ for (const { name, request, status } of terminalCalls) {
   for (const shape of ["wrapped", "flat"] as const) {
     it(`${name} accepts the ${shape} arguments and sends the expected MCP arguments`, async () => {
       const control = createAdmittedControl({ runId: "run-current" });
-      const key = name.includes("finalize") && shape === "flat"
-        ? {}
-        : { idempotency_key: "outcome-key" };
+      const key = { idempotency_key: "outcome-key" };
       const args = shape === "wrapped" ? { input: { ...request }, ...key } : { ...request, ...key };
       const sent: unknown[] = [];
       const error = await assertRejects(() =>
@@ -796,6 +794,9 @@ for (const { name, request, status } of terminalCalls) {
         { input: { ...request, run_id: "other" } },
         { input: { ...request, idempotency_key: "outcome-key" } },
         { input: { ...request }, idempotency_key: "" },
+        { ...request, idempotency_key: "" },
+        { ...request, idempotency_key: 1 },
+        { ...request, run_id: "other" },
         { input: null },
         { input: [request] },
       ]

@@ -547,13 +547,15 @@ export async function executeTerminalRunTool(
   // Accept both caller shapes while older clients still wrap the outcome in input.
   const envelope = Object.hasOwn(input, "input");
   if (envelope) validateTerminalEnvelope(action, input);
-  const request = (envelope ? input.input : input) as Record<string, unknown>;
-  if (envelope || action !== "finalize") validateIdempotencyKey(action, input.idempotency_key);
+  validateIdempotencyKey(action, input.idempotency_key);
+  // The key travels beside the outcome, never inside it, in either shape.
+  const { idempotency_key: _key, ...flat } = input;
+  const request = (envelope ? input.input : flat) as Record<string, unknown>;
+  // The caller sees the validated outcome in the arguments it passed.
+  const callerOutcome = (envelope ? request : input) as Record<string, unknown>;
   if (action === "succeed_run" || action === "fail_run") {
     const field = action === "succeed_run" ? "output" : "error";
-    if (
-      Object.keys(request).some((key) => key !== field && (envelope || key !== "idempotency_key"))
-    ) {
+    if (Object.keys(request).some((key) => key !== field)) {
       throw new Error(`${action} accepts only ${field}, without a run ID or status`);
     }
     const terminalInput: Record<string, unknown> = {
@@ -562,7 +564,7 @@ export async function executeTerminalRunTool(
     };
     return control.fail(terminalInput, context, () => {
       // Output schema validation and JSON snapshotting happen before transport.
-      request[field] = terminalInput[field];
+      callerOutcome[field] = terminalInput[field];
       return execute(terminalArguments(input, { [field]: terminalInput[field] }));
     });
   }
@@ -572,6 +574,7 @@ export async function executeTerminalRunTool(
     const outcome = request.status === "completed"
       ? { status: request.status, output: request.output }
       : { status: request.status, error: request.error };
+    Object.assign(callerOutcome, outcome);
     return execute(
       terminalArguments(input, bareName === "finalize" ? { input: outcome } : outcome),
     );
