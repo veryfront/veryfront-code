@@ -44,6 +44,18 @@ describe("AliasStrategy", () => {
   });
 
   describe("rewrite", () => {
+    it("uses the JSON transport suffix for browser preview, local dev and SSR", () => {
+      for (
+        const [ctx, expected] of [
+          [makeCtx(), "../lib/data.json.js"],
+          [makeCtx({ moduleServerUrl: "/_vf_modules" }), "/_vf_modules/lib/data.json.js"],
+          [makeCtx({ target: "ssr" }), "/_vf_modules/lib/data.json.js"],
+        ] as const
+      ) {
+        assertEquals(aliasStrategy.rewrite(makeInfo("@/lib/data.json"), ctx).specifier, expected);
+      }
+    });
+
     it("should rewrite @/ to relative path from root-level file", () => {
       const result = aliasStrategy.rewrite(
         makeInfo("@/components/Button"),

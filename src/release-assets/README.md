@@ -53,6 +53,12 @@ content identities and are each acknowledged independently. Public URLs use:
 
 `releaseAssetUrl()` rejects malformed hashes and unsupported extensions.
 
+A browser module can import a project JSON file with
+`import data from "./data.json" with { type: "json" };`. The manifest keeps
+the `.json` source path. The release builder emits a JavaScript module with
+a default export and removes the JSON attribute from imports of that asset.
+A file imported only by server code stays out of the browser manifest.
+
 ### Build acknowledgement
 
 `runReleaseAssetBuild()` fails closed when:
