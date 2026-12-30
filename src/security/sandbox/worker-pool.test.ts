@@ -295,21 +295,23 @@ class ControlledWorker {
     });
   }
 
-  complete(id: string): void {
+  complete(id: string, response?: WorkerResponse): void {
     const pending = this.pending.get(id);
     assertExists(pending, `request "${id}" must be pending`);
     this.pending.delete(id);
     this.updateIdle();
-    pending.resolve({
-      type: "result",
-      id,
-      response: {
-        status: 200,
-        statusText: "OK",
-        headers: [],
-        body: null,
+    pending.resolve(
+      response ?? {
+        type: "result",
+        id,
+        response: {
+          status: 200,
+          statusText: "OK",
+          headers: [],
+          body: null,
+        },
       },
-    });
+    );
   }
 
   reject(id: string, error: Error): void {
@@ -710,6 +712,38 @@ testSuite("WorkerPool", () => {
     gate.resolve();
     await first;
     assertEquals(settled, true);
+  });
+
+  it("keeps disposable admission until a failed module's delayed shutdown completes", async () => {
+    const gate = deferred<void>();
+    const controlled = createControlledPool({}, { shutdownCompletion: gate.promise });
+    await pool.shutdown();
+    pool = controlled.pool;
+    const request = makeWorkRequest("disposable") as Extract<WorkerRequest, { type: "run-work" }>;
+    const pending = pool.executeDisposable("project-a", ["/tmp"], request);
+    for (let turn = 0; turn < 20 && controlled.workers.size === 0; turn++) await Promise.resolve();
+    const worker = [...controlled.workers.values()][0][0];
+    worker.complete("disposable", {
+      type: "error",
+      id: "disposable",
+      moduleFailed: true,
+      error: { name: "Error", message: "cannot load" },
+    });
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    for (let turn = 0; turn < 20 && worker.terminateCalls === 0; turn++) await Promise.resolve();
+    try {
+      assertEquals(worker.terminateCalls, 1);
+      assertEquals(settled, false);
+      assertEquals(pool.getStats().poolSize, 1);
+    } finally {
+      gate.resolve();
+    }
+    await pending;
+    assertEquals(settled, true);
+    assertEquals(pool.getStats().poolSize, 0);
   });
 
   it("rejects execute when modulePath is outside allowed read paths", async () => {

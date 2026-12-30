@@ -1007,6 +1007,7 @@ export class WorkerPool {
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
   private readonly queue: QueuedAdmission[] = [];
+  private readonly disposableEntries = new Map<string, Set<PoolEntry>>();
   private queueSequence = 0;
   private pumping = false;
   private pumpAgain = false;
@@ -1334,6 +1335,7 @@ export class WorkerPool {
       this.handleWorkerIdle(projectId, entry);
     });
     this.pool.set(projectId, entry);
+    this.disposableEntries.get(callerWorkerKey(projectId))?.add(entry);
 
     logger.debug("Worker created", {
       ...describeWorkerKey(projectId, projectKey),
@@ -1595,6 +1597,34 @@ export class WorkerPool {
       releaseAdmission();
       releaseReader();
       throw error;
+    }
+  }
+
+  /** Runs one request in a fresh worker and stops it before returning to the caller. */
+  async executeDisposable(
+    projectId: string,
+    readPaths: string[],
+    request: Extract<WorkerRequest, { type: "run-work" }>,
+    options: WorkerExecuteOptions = {},
+  ): Promise<WorkerResponse> {
+    const workerId = `work-ephemeral-${crypto.randomUUID()}`;
+    const entries = new Set<PoolEntry>();
+    this.disposableEntries.set(workerId, entries);
+    try {
+      return await this.execute(workerId, readPaths, request, {
+        ...options,
+        projectKey: options.projectKey ?? projectKeyOf(projectId, normalizeReadPaths(readPaths)),
+        waitForStop: true,
+      });
+    } finally {
+      try {
+        for (const entry of entries) {
+          this.requestRetirement(entry.workerKey, entry, "explicit");
+          await this.terminateEntry(entry);
+        }
+      } finally {
+        this.disposableEntries.delete(workerId);
+      }
     }
   }
 
@@ -2587,6 +2617,11 @@ export class WorkerPool {
     } finally {
       signal?.removeEventListener("abort", onAbort);
       const settled = released ? workerSettled?.then(() => lingers) : lingers;
+      // A disposable call keeps its admission until the private worker has stopped.
+      if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) {
+        await this.terminateEntry(entry);
+        this.disposableEntries.get(callerWorkerKey(projectId))?.delete(entry);
+      }
       this.completeAfter(projectId, entry, bodyEnded ?? settled);
       if (waitForStop) await settled;
     }
@@ -2856,6 +2891,8 @@ export class WorkerPool {
   }
 
   private tryFinalizeRetirement(projectId: string, entry: PoolEntry): boolean {
+    // Hold disposable admission until the runner's asynchronous shutdown has finished.
+    if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) return false;
     if (this.pool.get(projectId) !== entry) return true;
     if (!this.isTerminal(entry) && this.isBusy(entry)) return false;
 
