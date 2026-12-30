@@ -262,7 +262,19 @@ function pendingRequestKey(
   return JSON.stringify([caller ?? null, sessionId ?? null, typeof requestId, requestId]);
 }
 
-async function callerKey(token: string): Promise<string> {
+// Parse strictly: accept only "Bearer <token>" (scheme case-insensitive) and
+// reject other/no-scheme headers rather than passing a malformed value on.
+function readBearerToken(request: Request): string | undefined {
+  const authHeader = request.headers.get("Authorization");
+  if (!authHeader) return undefined;
+  const bearerMatch = /^Bearer\s+(\S.*)$/i.exec(authHeader.trim());
+  const token = (bearerMatch?.[1] ?? "").trim();
+  return token || undefined;
+}
+
+async function identifyCaller(request: Request): Promise<string | undefined> {
+  const token = readBearerToken(request);
+  if (!token) return undefined;
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   return `bearer:${
     Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")
@@ -298,6 +310,28 @@ function isListedFor(tool: Tool, caller: string | undefined): boolean {
   if (tool.mcp?.enabled === false) return false;
   if (tool.ownerAgentId !== undefined) return false;
   return tool.mcp?.requiresAuth !== true || caller !== undefined;
+}
+
+function respond(
+  request: JSONRPCRequest,
+  dispatch: () => Promise<unknown>,
+): Promise<JSONRPCResponse> {
+  return withSpan(
+    "mcp.handleRequest",
+    async () => {
+      try {
+        const result = await dispatch();
+        return { jsonrpc: "2.0", id: request.id, result };
+      } catch (error) {
+        return {
+          jsonrpc: "2.0",
+          id: request.id,
+          error: { code: errorCode(error), message: errorMessage(error) },
+        };
+      }
+    },
+    { "mcp.method": request.method },
+  );
 }
 
 /** Implement mcpserver. */
@@ -416,38 +450,13 @@ export class MCPServer {
     request: JSONRPCRequest,
     context?: ToolExecutionContext,
     sessionId?: string,
-    caller?: string,
   ): Promise<JSONRPCResponse> {
-    return withSpan(
-      "mcp.handleRequest",
-      async () => {
-        try {
-          const result = await this.dispatch(
-            request.method,
-            request.params,
-            context,
-            request.id,
-            sessionId,
-            caller,
-          );
-          return { jsonrpc: "2.0", id: request.id, result };
-        } catch (error) {
-          return {
-            jsonrpc: "2.0",
-            id: request.id,
-            error: { code: errorCode(error), message: errorMessage(error) },
-          };
-        }
-      },
-      { "mcp.method": request.method },
-    );
+    return respond(request, () => this.dispatch(request, context, sessionId));
   }
 
   private dispatch(
-    method: string,
-    params: JSONRPCParams | undefined,
+    { method, params, id: requestId }: JSONRPCRequest,
     context?: ToolExecutionContext,
-    requestId?: string | number,
     sessionId?: string,
     caller?: string,
   ): Promise<unknown> {
@@ -589,8 +598,7 @@ export class MCPServer {
 
     // Tools disabled for MCP are hidden from tools/list; reject calls to them
     // too so a client can't invoke a capability it was never offered.
-    // Tools that require authentication are offered only to an authenticated
-    // caller, and are refused like an unknown tool otherwise.
+    // Apply the same rule to tools that require authentication.
     if (tool.mcp?.enabled === false || (tool.mcp?.requiresAuth === true && caller === undefined)) {
       throw new JsonRpcError(-32601, `Unknown tool: ${toolName}`);
     }
@@ -986,9 +994,9 @@ export class MCPServer {
       authEnabled: this.config.auth.type !== "none",
       getCORSHeaders: (requestOrigin) => this.getCORSHeaders(requestOrigin),
       validateAuth: (request) => this.validateAuth(request),
-      identifyCaller: (request) => this.identifyCaller(request),
+      identifyCaller,
       handleRequest: (request, context, sessionId, caller) =>
-        this.handleRequest(request, context, sessionId, caller),
+        respond(request, () => this.dispatch(request, context, sessionId, caller)),
       extractRequestContext: (request) => this.extractRequestContext(request),
       isOriginAllowed: (requestOrigin) => this.isOriginAllowed(requestOrigin),
       sessionCapabilities: this.sessionCapabilities,
@@ -1026,31 +1034,11 @@ export class MCPServer {
     return isLoopbackOrigin(requestOrigin);
   }
 
-  // Parse strictly: accept only "Bearer <token>" (scheme case-insensitive) and
-  // reject other/no-scheme headers rather than passing a malformed value on.
-  private static readBearerToken(request: Request): string | undefined {
-    const authHeader = request.headers.get("Authorization");
-    if (!authHeader) return undefined;
-    const bearerMatch = /^Bearer\s+(\S.*)$/i.exec(authHeader.trim());
-    const token = (bearerMatch?.[1] ?? "").trim();
-    return token || undefined;
-  }
-
-  /**
-   * Key for the authenticated caller: a digest of its bearer token, so the
-   * token itself is never retained. Undefined on an unauthenticated server.
-   */
-  private async identifyCaller(request: Request): Promise<string | undefined> {
-    if (this.config.auth.type === "none") return undefined;
-    const token = MCPServer.readBearerToken(request);
-    return token === undefined ? undefined : await callerKey(token);
-  }
-
   private async validateAuth(request: Request): Promise<boolean> {
     const auth = this.config.auth;
     if (auth.type === "none") return true;
 
-    const token = MCPServer.readBearerToken(request);
+    const token = readBearerToken(request);
     if (!token) return false;
 
     // When bearer auth is configured without a validate function, reject all requests

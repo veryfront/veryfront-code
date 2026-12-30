@@ -111,7 +111,7 @@ describe("mcp/server callers", () => {
   beforeEach(() => clearMCPRegistry());
   afterEach(() => clearMCPRegistry());
 
-  it("answers task requests for the token that started the task", async () => {
+  it("returns task metadata and results through HTTP", async () => {
     registerEcho("test:echo");
     const server = bearerServer();
     const handler = server.createHTTPHandler();
@@ -142,7 +142,7 @@ describe("mcp/server callers", () => {
     }
   });
 
-  it("cancels a task only for the token that started it", async () => {
+  it("handles task cancellation through HTTP", async () => {
     const release = registerBlocking("test:wait");
     const server = bearerServer();
     const handler = server.createHTTPHandler();
@@ -167,7 +167,7 @@ describe("mcp/server callers", () => {
     await server.waitForPendingTasks();
   });
 
-  it("accepts a session only with the token that opened it", async () => {
+  it("handles HTTP session reuse and cleanup", async () => {
     registerEcho("test:echo");
     const handler = bearerServer().createHTTPHandler();
     const sessionA = await initialize(handler, "token-a");
@@ -189,7 +189,7 @@ describe("mcp/server callers", () => {
     await afterDelete.body?.cancel();
   });
 
-  it("offers requiresAuth tools only to an authenticated caller", async () => {
+  it("applies tool configuration to direct and HTTP requests", async () => {
     registerEcho("test:private", { enabled: true, requiresAuth: true });
     registerEcho("test:public", { enabled: true });
 
@@ -210,8 +210,15 @@ describe("mcp/server callers", () => {
     });
     assertEquals(refused.error?.code, -32601);
 
-    const handler = bearerServer().createHTTPHandler();
+    const server = bearerServer();
+    const handler = server.createHTTPHandler();
     const sessionA = await initialize(handler, "token-a");
+    const direct = await server.handleRequest(
+      { jsonrpc: "2.0", id: 3, method: "tools/list" },
+      undefined,
+      sessionA,
+    );
+    assertEquals(direct.result, listed.result);
     const authed = await rpcBody(handler, "token-a", sessionA, "tools/list");
     assertEquals(
       (resultOf(authed).tools as Array<{ name: string }>).map((t) => t.name).sort(),

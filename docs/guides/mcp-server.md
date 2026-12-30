@@ -96,7 +96,15 @@ The HTTP transport is session-based:
 - subsequent requests send that header back
 - `DELETE` with the session header ends the session
 
+For bearer authentication, use the same token throughout a session and
+until you finish collecting task results. After rotating the token, initialize
+a new session. The new token cannot resume earlier tasks.
+
 ## Tools
+
+Set `mcp.requiresAuth` to `true` to offer a tool only through authenticated
+HTTP requests. Servers configured with `auth.type: "none"` and direct
+`handleRequest()` calls cannot list or invoke that tool.
 
 Tools defined in `tools/` are automatically available via MCP:
 
