@@ -357,15 +357,20 @@ there were when the gate started.
 | shellcheck   | Shell scripts                                       |
 | gitleaks     | Credentials in new lines                            |
 
-To run it locally, install the [qlty CLI](https://github.com/qltysh/qlty/releases)
-at the version `scripts/ci/install-qlty.sh` pins, commit your change, and run:
+Before you request review, commit your changes and run the separate qlty
+check from a clean working tree. Use macOS arm64 or Linux x86_64 or arm64
+with Bash, curl, and tar with xz support.
 
 ```bash
 git fetch origin main
-qlty check --upstream origin/main
+deno task lint:qlty
 ```
 
-The first run downloads the pinned tools and takes a few minutes.
+The task checks lines changed since your branch diverged from `origin/main`.
+It downloads the same CLI version as CI, verifies the archive checksum,
+and caches the executable. To install it separately, run
+`bash scripts/ci/install-qlty.sh --local`. The first check also downloads
+the pinned tools and can take a few minutes.
 
 Fix a finding when you can. Suppress it only when the rule cannot see what
 makes the code safe, and say what that is in the comment: `// NOSONAR: reason`
