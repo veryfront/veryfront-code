@@ -152,6 +152,8 @@ describe("deeply nested code", () => {
       const [source, expected] of [
         [variables("eval"), true],
         [functions, false],
+        [`v0(); ${lines(1_500, (i) => `let v${i} = v${i + 1};`)}`, false],
+        [`v0.a(); ${lines(1_000, (i) => `let v${i} = { a: v${i + 1}.a };`)}`, false],
       ] as const
     ) {
       const analysis = await analyzeSourceCapabilities(source);
@@ -162,6 +164,12 @@ describe("deeply nested code", () => {
 });
 
 describe("the step limit", () => {
+  it("limits what it keeps for a very long chain", async () => {
+    const chain = Array.from({ length: 50_000 }, (_, i) => `let v${i} = v${i + 1};`);
+    const analysis = await analyzeSourceCapabilities(`v0(); ${chain.join("\n")}`);
+    assertEquals(analysis?.tooComplex, true);
+  });
+
   beforeEach(() => __setStepLimitForTests(1_000_000));
   afterEach(() => __setStepLimitForTests());
 

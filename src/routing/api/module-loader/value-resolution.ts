@@ -26,8 +26,9 @@ export interface BindingIdentity {
 }
 
 /**
- * The most steps one module may take. Ordinary modules, including large
- * bundled packages, need far less.
+ * The most steps one module may take. It bounds the time and the memory of an
+ * analysis. Modules people write need far less; the largest bundled packages
+ * can need more.
  */
 export const MAX_RESOLUTION_STEPS = 100_000_000;
 
@@ -41,10 +42,16 @@ const MAX_ANSWERS_PER_QUESTION = 16;
  * Entries one generation of answers may hold together. The previous generation
  * is kept as well, so twice this number bounds the memory.
  */
-const MAX_GENERATION_ENTRIES = 2_000_000;
+const MAX_GENERATION_ENTRIES = 8_000_000;
 
 /** What an entry kept until the end counts for, which bounds their memory. */
 const STEPS_PER_RECORDED_ENTRY = 100;
+
+/** What each part of the state kept for a postponed lookup counts for. */
+const STEPS_PER_POSTPONED_ENTRY = 32;
+
+/** What each entry of an answer that a postponed lookup waits for counts for. */
+const STEPS_PER_AWAITED_ENTRY = 4;
 
 /** What each value in a list counts for, which bounds the length of the lists. */
 const STEPS_PER_LISTED_VALUE = 8;
@@ -139,6 +146,8 @@ let nestedLookups = 0;
 type Answers = WeakMap<ASTNode, Map<string, Answer[]>>;
 let answers: Answers = new WeakMap();
 let previousAnswers: Answers = new WeakMap();
+/** Answers a postponed lookup waits for. They stay until the outermost one is resolved. */
+let awaitedAnswers: Answers = new WeakMap();
 let keptEntries = 0;
 let recordingBindings = true;
 let activeExpressions = new Map<string, ActiveExpressions>();
@@ -177,6 +186,7 @@ export function remainingResolutionSteps(): number {
 export function forgetResolvedValues(): void {
   answers = new WeakMap();
   previousAnswers = new WeakMap();
+  awaitedAnswers = new WeakMap();
   keptEntries = 0;
 }
 
@@ -326,7 +336,7 @@ function answerSize(answer: Answer): number {
 /** The outer lookup depends on everything the inner one depended on. */
 function noteDependencies(answer: Answer): void {
   if (recording === null) return;
-  countResolutionSteps(1 + dependencyCount(answer));
+  countResolutionSteps(1 + (dependencyCount(answer) >> 2));
   answer.onPath.forEach(noteBinding);
   answer.offPath.forEach(noteBinding);
   for (const { active, inProgress, idle } of answer.expressions) {
@@ -360,6 +370,21 @@ function findAnswer(
   return from.get(node)?.get(question)?.find((answer) => answerHolds(answer, scope, path));
 }
 
+/** The list of answers kept for a question about a node. */
+function answersAbout(kept: Answers, question: string, node: ASTNode): Answer[] {
+  let questions = kept.get(node);
+  if (questions === undefined) {
+    questions = new Map();
+    kept.set(node, questions);
+  }
+  let known = questions.get(question);
+  if (known === undefined) {
+    known = [];
+    questions.set(question, known);
+  }
+  return known;
+}
+
 function keepAnswer(question: string, node: ASTNode, answer: Answer): void {
   keptEntries += answerSize(answer);
   if (keptEntries > MAX_GENERATION_ENTRIES) {
@@ -367,16 +392,7 @@ function keepAnswer(question: string, node: ASTNode, answer: Answer): void {
     answers = new WeakMap();
     keptEntries = answerSize(answer);
   }
-  let questions = answers.get(node);
-  if (questions === undefined) {
-    questions = new Map();
-    answers.set(node, questions);
-  }
-  const known = questions.get(question);
-  if (known === undefined) {
-    questions.set(question, [answer]);
-    return;
-  }
+  const known = answersAbout(answers, question, node);
   if (known.length === MAX_ANSWERS_PER_QUESTION) {
     keptEntries -= answerSize(known.pop() as Answer);
   }
@@ -399,7 +415,8 @@ export function resolveLookup<T>(
   countResolutionSteps();
   let answer = findAnswer(answers, question, node, scope, path);
   if (answer === undefined) {
-    answer = findAnswer(previousAnswers, question, node, scope, path);
+    answer = findAnswer(previousAnswers, question, node, scope, path) ??
+      findAnswer(awaitedAnswers, question, node, scope, path);
     if (answer !== undefined) keepAnswer(question, node, answer);
   }
   if (answer !== undefined) {
@@ -412,6 +429,7 @@ export function resolveLookup<T>(
     return resolveDeepestFirst({ question, node, scope, path, inProgress: [], resolve }) as T;
   }
   if (nestedLookups === MAX_NESTED_LOOKUPS) {
+    countResolutionSteps((1 + path.size) * STEPS_PER_POSTPONED_ENTRY);
     throw new DeeperLookupError({
       question,
       node,
@@ -421,7 +439,7 @@ export function resolveLookup<T>(
       resolve,
     });
   }
-  return recordAnswer({ question, node, scope, path, resolve }) as T;
+  return recordAnswer({ question, node, scope, path, resolve }).value as T;
 }
 
 /**
@@ -437,9 +455,14 @@ function resolveDeepestFirst(outermost: PendingLookup): unknown {
     const resumed = lookup.inProgress.filter(({ active, expression }) => !active.has(expression));
     for (const { active, expression, startedAt } of resumed) active.set(expression, startedAt);
     try {
-      const value = recordAnswer(lookup);
+      const answer = recordAnswer(lookup);
       pending.pop();
-      if (pending.length === 0) return value;
+      if (pending.length === 0) {
+        awaitedAnswers = new WeakMap();
+        return answer.value;
+      }
+      countResolutionSteps(answerSize(answer) * STEPS_PER_AWAITED_ENTRY);
+      answersAbout(awaitedAnswers, lookup.question, lookup.node).push(answer);
     } catch (error) {
       if (!(error instanceof DeeperLookupError)) throw error;
       recording = null;
@@ -460,12 +483,12 @@ function expressionsInProgress(): InProgressExpression[] {
       inProgress.push({ active, expression, startedAt });
     }
   }
-  countResolutionSteps(inProgress.length);
+  countResolutionSteps(inProgress.length * STEPS_PER_POSTPONED_ENTRY);
   return inProgress;
 }
 
 /** Resolve a lookup and keep its answer with everything it depended on. */
-function recordAnswer(lookup: Omit<PendingLookup, "inProgress">): unknown {
+function recordAnswer(lookup: Omit<PendingLookup, "inProgress">): Answer {
   const { node, path, question, scope } = lookup;
   const parent = recording;
   const pathSize = path.size;
@@ -491,5 +514,5 @@ function recordAnswer(lookup: Omit<PendingLookup, "inProgress">): unknown {
   nestedLookups--;
   noteDependencies(answer);
   keepAnswer(question, node, answer);
-  return answer.value;
+  return answer;
 }
