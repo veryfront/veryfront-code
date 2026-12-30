@@ -821,7 +821,7 @@
   },
   {
     "file": "src/server/handlers/request/project-run-execute.handler.ts",
-    "source": "setTimeout(() => {\n            signal.removeEventListener(\"abort\", forwardCancellation);\n            ReflectApply(TaskAbort, pollingStopped, []);\n            resolve({ timedOut: true });\n          }, deps.workflowResumeTimeoutMs ?? DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS)",
+    "source": "setTimeout(() => {\n            signal.removeEventListener(\"abort\", forwardCancellation);\n            ReflectApply(TaskAbort, pollingStopped, []);\n            resolve({ timedOut: true });\n          }, deps.workflowResumeTimeoutMs ?? DEFAULT_WORKFLOW_RESUME_TIMEOUT_MS)",
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },
   {
