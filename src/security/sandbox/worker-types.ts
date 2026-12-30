@@ -619,7 +619,7 @@ export interface WorkerErrorResponse {
   type: "error";
   id: string;
   error: SerializedError;
-  /** The module of a work request failed to load, and this worker keeps that failure. */
+  /** A prepared module failed to load. Retire this worker once its other calls finish. */
   moduleFailed?: boolean;
 }
 

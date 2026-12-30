@@ -4455,13 +4455,10 @@ async function processWorkerRequest(
         preparedFailure.failed ? preparedFailure.cause : error,
         dataModuleDigest,
       ),
-      // Other work of this worker may run for minutes, so the host replaces it.
-      ...(preparedFailure.failed && request.type === "run-work" ? { moduleFailed: true } : {}),
+      // The failed import stays cached. The pool retires this worker after its other calls finish.
+      ...(preparedFailure.failed ? { moduleFailed: true } : {}),
     };
     sendControlMessage(errorResponse);
-    if (preparedFailure.failed && request.type !== "run-work") {
-      closeWorkerProcess?.();
-    }
   } finally {
     if (route) apply(mapDelete, activeRouteRequests, [request.id]);
   }
