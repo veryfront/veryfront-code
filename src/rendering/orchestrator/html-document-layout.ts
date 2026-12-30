@@ -250,7 +250,8 @@ export function findOverriddenLayoutTags(
  * - The page's title, or the inner layout's if the page has none, stays before
  *   the titles of the layouts. React would write a layout's title into the
  *   first title it finds, except into one with an itemprop attribute, as on the
- *   titles that `Head` manages.
+ *   titles that `Head` manages. A title that React adds for the page later is
+ *   the page's title from then on.
  * - React's copy of a tag that the page or an inner layout replaced loses its
  *   attributes and has no effect, as long as the page has another such tag.
  *
@@ -292,6 +293,7 @@ export function buildLayoutHeadScript(
       if(e===title)title=node;
       return false;
     });
+    if(node.tagName==="TITLE"&&!isLayoutTitle)title=node;
     var first=head.querySelector("title[${HEAD_REACT_MANAGED_ATTRIBUTE}]")||title;
     if(isLayoutTitle&&first&&first.parentNode===head&&first!==head.querySelector("title"))head.insertBefore(first,head.querySelector("title"));
   }

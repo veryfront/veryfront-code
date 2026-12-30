@@ -191,6 +191,23 @@ describe("the head of a layout that also runs in the browser", () => {
     }
   });
 
+  it("keeps a newer title of the page when a layout's arrives late", async () => {
+    const { part, show } = latePart(TAGS[0]);
+    await render([TAGS[1], React.createElement("title", { key: "page" }, "Other"), part]);
+    assertEquals(dom.window.document.title, "Other");
+    show();
+    await settle();
+    assertEquals(dom.window.document.title, "Other");
+  });
+
+  it("shows a new title of the page that is the same as a layout's", async () => {
+    const title = (text: string) => React.createElement("title", { key: text }, text);
+    await render([TAGS[1], title("Tab 1")]);
+    assertEquals(dom.window.document.title, "Tab 1");
+    await render([TAGS[1], title("Layout")]);
+    assertEquals(dom.window.document.title, "Layout");
+  });
+
   it("shows the title of a layout that React moves and then changes", async () => {
     await stop();
     await start("<title>Layout</title>");
@@ -313,7 +330,11 @@ describe("the head of a layout that also runs in the browser", () => {
   it("knows a tag of the page that names its kind in another way", async () => {
     const tags: [string, Record<string, string>][] = [
       ['<meta property="og:title" content="page">', { name: "og:title", content: "layout" }],
-      ['<meta name="DESCRIPTION" content="page">', { name: "description", content: "layout" }],
+      ['<meta name=" DESCRIPTION " content="page">', { name: "description", content: "layout" }],
+      [
+        '<meta property="og:title" name="other" content="page">',
+        { name: "og:title", content: "layout" },
+      ],
       [
         '<meta name="theme-color" media="print " content="page">',
         { name: "theme-color", media: "print", content: "layout" },
