@@ -328,7 +328,7 @@ For data that loads after the page renders, fetch in a client component:
 import { useEffect, useState } from "react";
 
 export default function Search() {
-  const [results, setResults] = useState([]);
+  const [results, setResults] = useState<{ id: string; title: string }[]>([]);
 
   useEffect(() => {
     fetch("/api/search?q=react")

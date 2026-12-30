@@ -202,11 +202,11 @@ export async function GET() {
 `getMemoryStats()` returns:
 
 ```ts
-{
+const stats = {
   totalMessages: 24,
   estimatedTokens: 3200,
-  type: "buffer"
-}
+  type: "buffer",
+};
 ```
 
 ## Native run events

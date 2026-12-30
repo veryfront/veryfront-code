@@ -224,7 +224,7 @@ import { usePageContext } from "veryfront/context";
 
 function PageTitle() {
   const { frontmatter } = usePageContext();
-  return <h1>{frontmatter.title}</h1>;
+  return <h1>{String(frontmatter.title ?? "")}</h1>;
 }
 ```
 

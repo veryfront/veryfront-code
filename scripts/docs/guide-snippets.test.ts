@@ -5,6 +5,7 @@ import {
   extractFences,
   extractGraphqlHeredocs,
   extractNodeFirstCall,
+  findExampleErrors,
   findPublicImports,
   findSecretLiterals,
   findUnknownIntegrationSubcommands,
@@ -79,6 +80,11 @@ describe("guide snippet checks", () => {
       { lang: "bash", code: "echo 1", line: 2 },
       { lang: "ts", code: "const a = 1;", line: 6 },
     ]);
+  });
+
+  it("extracts a fence indented inside a list item, without its indent", () => {
+    const fences = extractFences("- item:\n\n  ```ts\n  if (a) {\n    b();\n  }\n  ```\n");
+    assertEquals(fences, [{ lang: "ts", code: "if (a) {\n  b();\n}", line: 3 }]);
   });
 
   it("flags unquoted placeholders but accepts quoted ones and heredoc bodies", () => {
@@ -393,5 +399,29 @@ describe("SDL description parsing", () => {
       kind: "OBJECT",
       fields: { value: { type: "String", args: {} } },
     });
+  });
+});
+
+describe("findExampleErrors", () => {
+  const missingName = "TS2304 [ERROR]: Cannot find name 'agent'.\n    at guide.md:1";
+  const wrongField =
+    "TS2339 [ERROR]: Property 'content' does not exist on type 'Message'.\n    at guide.md:2";
+
+  it("reports a wrong field and ignores a name the excerpt leaves out", () => {
+    assertEquals(
+      findExampleErrors(
+        `Check guide.ts\n${missingName}\n\n${wrongField}\n\nFound 2 errors.\n\nerror: Type checking failed.`,
+      ),
+      [wrongField],
+    );
+  });
+
+  it("reports nothing when every error comes from the excerpt", () => {
+    assertEquals(findExampleErrors(missingName), []);
+  });
+
+  it("reports the whole output when the check stopped before types", () => {
+    const output = "error: SyntaxError: Expected ';'\n    at guide.md:3";
+    assertEquals(findExampleErrors(output), [output]);
   });
 });
