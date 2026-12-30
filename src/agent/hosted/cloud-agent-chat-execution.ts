@@ -235,8 +235,9 @@ export function buildLocalTools(
  * local wrapper uses. The private runner enforces the signed wrapper grant.
  * Model inventory allow lists do not restrict it; service ceilings and
  * explicit denials do. A delegated grant that carries `deployments.promote`
- * closes `create_deployment` here as on the run's own servers, so a wrapper
- * cannot deploy around the approval card.
+ * closes `create_deployment` here as on the run's own servers, and one that
+ * carries `evals.run` closes `create_eval_run`, so a wrapper cannot deploy or
+ * run an eval around the approval card.
  */
 export function platformDependencyMcpServers(
   options: Parameters<typeof resolveMcpServers>[0],
@@ -346,7 +347,7 @@ export async function createAgentRuntime(
             context.options,
             agentConfig,
             // The root run's own wrappers act in the run that holds the grant, so
-            // they lose create_deployment too; a child agent's scope keeps it.
+            // they lose create_deployment and create_eval_run too; a child agent's scope keeps them.
             owner === terminalRequest ? delegatedUserApi?.capabilities() ?? [] : [],
           );
           return createHostedProjectRemoteToolSources({
@@ -376,6 +377,8 @@ export async function createAgentRuntime(
     ? createHostedDelegatedUserTools(delegatedUserApi, {
       // The admin tools link the account's Billing and members pages in Studio.
       studioOrigin: resolveStudioOrigin(config.VERYFRONT_API_URL, getHostBootEnv("STUDIO_URL")),
+      // user_eval_run acts only in the project the run is in.
+      projectId: options.projectId,
     })
     : undefined;
   let turnEndRequested = false;
@@ -414,8 +417,8 @@ export async function createAgentRuntime(
               apiUrl: config.VERYFRONT_API_URL,
               apiMcpUrl: config.VERYFRONT_MCP_URL,
               studioMcpUrl: config.VERYFRONT_STUDIO_MCP_URL,
-              // A grant with deployments.promote closes create_deployment, so a
-              // deployment this run makes waits on the person's approval card.
+              // A grant with deployments.promote closes create_deployment, and one with
+              // evals.run closes create_eval_run, so each waits on the person's approval card.
               mcpServers: withDelegatedUserPlatformToolPolicy(
                 resolveMcpServers(context.options, options.liveProjectSteering?.agent),
                 delegatedUserApi?.capabilities() ?? [],
