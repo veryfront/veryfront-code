@@ -38,6 +38,7 @@ import {
   _setClockForTest,
   _setDependencyResolutionPosterForTest,
 } from "../esm/npm-registry-client.ts";
+import { computeDepsHash } from "../../cache/dependency-graph.ts";
 import { computeConfigHash } from "../../cache/config-hash.ts";
 import { computeShortContentHash } from "../esm/transform-utils.ts";
 import { FRAMEWORK_SRC_DIR } from "#veryfront/platform/compat/framework-source-resolver.ts";
@@ -321,6 +322,48 @@ describe(
         assertEquals((await render()).cached, true);
       } finally {
         destroyTransformCache();
+      }
+    });
+
+    it("does not cache transforms when an imported source cannot be read", async () => {
+      const page = "/project/unreadable.ts";
+      const source = 'import "./card.js"; import "../shared/x.ts"; export const value = 1;';
+      let card = "export const value = 1;";
+      const readFile = async (path: string) => {
+        if (path === page) return source;
+        if (path === "/project/card.js") return card;
+        throw new Error("Dependency unavailable");
+      };
+      const render = () =>
+        runPipeline(source, page, "/project", {
+          projectId: "unreadable-dependency-project",
+          ssr: true,
+          readFile,
+        });
+      try {
+        destroyTransformCache();
+        assertEquals((await render()).cached, false);
+        assertEquals((await render()).cached, false);
+        card = "export const value = 2;";
+        assertEquals((await render()).cached, false);
+      } finally {
+        destroyTransformCache();
+      }
+    });
+
+    it("tracks compiled fallback dependencies through the native canonical reader", async () => {
+      const projectDir = await makeTempDir({ prefix: "vf-pipeline-fallback-" });
+      const mainFile = join(projectDir, "main.ts");
+      const depFile = join(projectDir, "helper.js");
+      try {
+        await writeTextFile(mainFile, 'import "./helper.ts"; export const value = 1;');
+        await writeTextFile(depFile, "export const helper = 1;");
+        const readFile = pipelineInternals.buildReadFile(undefined, projectDir);
+        const before = await computeDepsHash(mainFile, readFile, projectDir);
+        await writeTextFile(depFile, "export const helper = 2;");
+        assertEquals(await computeDepsHash(mainFile, readFile, projectDir) === before, false);
+      } finally {
+        await remove(projectDir, { recursive: true });
       }
     });
 

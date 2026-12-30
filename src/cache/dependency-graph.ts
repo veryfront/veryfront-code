@@ -12,6 +12,9 @@ import {
   getLoaderFromPath,
 } from "#veryfront/transforms/esm/transform-utils.ts";
 import { isEsbuildSourceDiagnostic } from "#veryfront/transforms/shared/source-diagnostics.ts";
+import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
+import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
 const logger = baseLogger.component("dependency-graph");
@@ -263,11 +266,24 @@ export async function computeDepsHash(
   getContent: (path: string) => Promise<string>,
   projectDir: string,
   cache: DependencyHashCache = createDependencyHashCache(),
+  adapter?: RuntimeAdapter,
 ): Promise<string> {
   await enqueueDependencyGraphBuild(cache, async () => {
     const visited = new Set<string>();
     try {
-      await buildDependencyGraph(filePath, cache, getContent, projectDir, visited);
+      const experimentalDecorators = await projectUsesExperimentalDecorators(
+        projectDir,
+        adapter,
+        cache,
+      );
+      await buildDependencyGraph(
+        filePath,
+        cache,
+        getContent,
+        projectDir,
+        visited,
+        experimentalDecorators,
+      );
     } catch (error) {
       // A sibling may have finished while another branch was still building
       // their shared dependency. Discard only this traversal's partial work.
@@ -308,6 +324,7 @@ async function buildDependencyGraph(
   getContent: (path: string) => Promise<string>,
   projectDir: string,
   visited: Set<string>,
+  experimentalDecorators: boolean,
   source?: string,
 ): Promise<void> {
   if (cache.completedModules.has(filePath)) return;
@@ -334,6 +351,7 @@ async function buildDependencyGraph(
     getContent,
     projectDir,
     visited,
+    experimentalDecorators,
     source,
   );
   cache.inProgressModules.set(filePath, buildPromise);
@@ -351,38 +369,30 @@ async function buildDependencyGraphFresh(
   getContent: (path: string) => Promise<string>,
   projectDir: string,
   visited: Set<string>,
+  experimentalDecorators: boolean,
   source?: string,
 ): Promise<void> {
   let content: string;
   try {
     content = source ?? await getContent(filePath);
   } catch (error) {
-    // A read failure may be transient (e.g., the file is mid-write during a hot
-    // reload). Record an empty dependency set for this traversal but do NOT mark
-    // the module completed, so the next computeDepsHash call re-scans it instead
-    // of permanently serving a wrong/empty dependency hash until process restart.
-    cache.graph.addModule(filePath, []);
+    // A partial graph cannot safely key a transform. Leave the traversal retryable
+    // and let the caller avoid caching this build.
     logger.debug("Dependency read failed; will re-scan on next build", { filePath, error });
-    return;
+    throw error;
   }
 
   cache.contentHashes.set(filePath, await computeHash(content));
 
   let code: string;
   try {
-    code = await compileForImportScan(content, filePath);
+    code = await compileForImportScan(content, filePath, projectDir, experimentalDecorators);
   } catch (error) {
-    // Infrastructure failures must unwind the traversal before this module or
-    // its ancestors are marked complete. The pipeline can retry on its next build.
-    if (!isEsbuildSourceDiagnostic(error)) throw error;
-    // A parse failure is deterministic for this exact content, so recording empty
-    // deps and marking completed is safe — re-parsing identical bytes would fail
-    // the same way. (If the file later changes, its content hash changes and the
-    // transform cache key changes regardless.)
-    cache.graph.addModule(filePath, []);
-    cache.completedModules.add(filePath);
+    // A failed scan cannot prove the graph complete, even for deterministic
+    // source diagnostics. Let the transform report the source error and avoid
+    // reusing an output keyed by an empty dependency set.
     logger.debug("Dependency parse failed", { filePath, error });
-    return;
+    throw error;
   }
 
   const imports = filterLocalImports(await extractImports(code));
@@ -406,7 +416,15 @@ async function buildDependencyGraphFresh(
   // Drain sibling writes before the next queued build can reuse the cache.
   const results = await Promise.allSettled(
     deps.map((dep) =>
-      buildDependencyGraph(dep.path, cache, getContent, projectDir, visited, dep.source)
+      buildDependencyGraph(
+        dep.path,
+        cache,
+        getContent,
+        projectDir,
+        visited,
+        experimentalDecorators,
+        dep.source,
+      )
     ),
   );
   for (const result of results) {
@@ -416,7 +434,34 @@ async function buildDependencyGraphFresh(
   cache.completedModules.add(filePath);
 }
 
-async function compileForImportScan(content: string, filePath: string): Promise<string> {
+async function compileForImportScan(
+  content: string,
+  filePath: string,
+  projectDir: string,
+  experimentalDecorators: boolean,
+): Promise<string> {
+  // Keep the existing raw Markdown scan where possible. Closing JSX tags in
+  // MDX require the content compiler before JavaScript import lexing.
+  if (/\.mdx?$/i.test(filePath)) {
+    try {
+      await extractImports(content);
+      return content;
+    } catch (error) {
+      if (/\.md$/i.test(filePath)) throw error;
+      const compiled = await compileContent(
+        "development",
+        projectDir,
+        content,
+        undefined,
+        filePath,
+        "server",
+        undefined,
+        undefined,
+        true,
+      );
+      content = compiled.compiledCode;
+    }
+  }
   // A .js path can still return authored JSX. Lower it before import lexing.
   const loader = getLoaderFromPath(filePath);
   if (loader === "css" || loader === "json") return "";
@@ -429,7 +474,7 @@ async function compileForImportScan(content: string, filePath: string): Promise<
     jsx: "automatic" as const,
     treeShaking: false,
     // Keep value imports even when they have no local references.
-    tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
+    tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true, experimentalDecorators } },
   };
   const { code } = await esbuild.transform(content, options).catch((error: unknown) => {
     // Normalization also erases .ts: an angle assertion is valid TypeScript

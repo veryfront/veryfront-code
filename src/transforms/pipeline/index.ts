@@ -308,15 +308,19 @@ export function runPipeline(
             projectDir,
             effectiveOptions.readFile,
             effectiveOptions.dependencyHashCache,
+            effectiveOptions.importMapAdapter,
           ),
         ]);
-        cacheKey = generateCacheKey(
-          filePath,
-          ctx.contentHash,
-          effectiveOptions.ssr ?? false,
-          effectiveOptions.studioEmbed ?? false,
-          { depsHash, configHash, projectId: effectiveOptions.projectId },
-        );
+        // An incomplete dependency scan cannot safely identify reusable output.
+        if (!effectiveOptions.readFile || depsHash !== undefined) {
+          cacheKey = generateCacheKey(
+            filePath,
+            ctx.contentHash,
+            effectiveOptions.ssr ?? false,
+            effectiveOptions.studioEmbed ?? false,
+            { depsHash, configHash, projectId: effectiveOptions.projectId },
+          );
+        }
       }
 
       const cached = cacheKey ? await getCachedTransformAsync(cacheKey) : undefined;
@@ -479,11 +483,18 @@ async function computeDepsHashSafe(
   projectDir: string,
   readFile?: (path: string) => Promise<string>,
   dependencyHashCache?: TransformOptions["dependencyHashCache"],
+  importMapAdapter?: RuntimeAdapter,
 ): Promise<string | undefined> {
   if (!readFile) return undefined;
 
   try {
-    return await computeDepsHash(filePath, readFile, projectDir, dependencyHashCache);
+    return await computeDepsHash(
+      filePath,
+      readFile,
+      projectDir,
+      dependencyHashCache,
+      importMapAdapter,
+    );
   } catch (err) {
     logger.debug("depsHash computation failed, skipping", {
       file: filePath.slice(-60),
@@ -586,8 +597,8 @@ function buildReadFile(adapter: unknown, projectDir: string): (path: string) => 
         canonicalProjectRoot,
         canonicalize(candidatePath),
       ]);
-    } catch {
-      throw new Error("Transform dependency reader cannot verify project containment");
+    } catch (cause) {
+      throw new Error("Transform dependency reader cannot verify project containment", { cause });
     }
     if (!isWithinDirectory(canonicalRoot, canonicalCandidate)) rejectOutsideProject();
     return canonicalCandidate;
