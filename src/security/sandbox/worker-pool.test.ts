@@ -33,6 +33,7 @@ import {
 import type {
   ExecuteAppRouteRequest,
   RenderSSRRequest,
+  RunWorkRequest,
   WorkerPoolConfig,
   WorkerRequest,
   WorkerResponse,
@@ -120,7 +121,7 @@ function makeRequest(
   };
 }
 
-function makeWorkRequest(id: string, timeoutMs = 60_000): WorkerRequest {
+function makeWorkRequest(id: string, timeoutMs = 60_000): RunWorkRequest {
   return {
     type: "run-work",
     id,
@@ -712,38 +713,6 @@ testSuite("WorkerPool", () => {
     gate.resolve();
     await first;
     assertEquals(settled, true);
-  });
-
-  it("keeps disposable admission until a failed module's delayed shutdown completes", async () => {
-    const gate = deferred<void>();
-    const controlled = createControlledPool({}, { shutdownCompletion: gate.promise });
-    await pool.shutdown();
-    pool = controlled.pool;
-    const request = makeWorkRequest("disposable") as Extract<WorkerRequest, { type: "run-work" }>;
-    const pending = pool.executeDisposable("project-a", ["/tmp"], request);
-    for (let turn = 0; turn < 20 && controlled.workers.size === 0; turn++) await Promise.resolve();
-    const worker = [...controlled.workers.values()][0][0];
-    worker.complete("disposable", {
-      type: "error",
-      id: "disposable",
-      moduleFailed: true,
-      error: { name: "Error", message: "cannot load" },
-    });
-    let settled = false;
-    void pending.then(() => {
-      settled = true;
-    });
-    for (let turn = 0; turn < 20 && worker.terminateCalls === 0; turn++) await Promise.resolve();
-    try {
-      assertEquals(worker.terminateCalls, 1);
-      assertEquals(settled, false);
-      assertEquals(pool.getStats().poolSize, 1);
-    } finally {
-      gate.resolve();
-    }
-    await pending;
-    assertEquals(settled, true);
-    assertEquals(pool.getStats().poolSize, 0);
   });
 
   it("rejects execute when modulePath is outside allowed read paths", async () => {
@@ -2015,6 +1984,123 @@ async function limitRejection(promise: Promise<unknown>): Promise<WorkerPoolLimi
 function sampleMemory(pool: WorkerPool): void {
   (pool as unknown as { sampleMemory(): void }).sampleMemory();
 }
+
+testSuite("WorkerPool - disposable calls", () => {
+  let pool: WorkerPool | undefined;
+
+  afterEach(async () => {
+    await pool?.shutdown();
+    pool = undefined;
+  });
+
+  it("queues parallel disposable calls within one CPU and charges waiting to each call", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool(
+      { maxQueuedRequestsPerProject: 6, queueTimeoutMs: 1_500 },
+      {},
+      { resolveCpuBudget: () => ({ cpus: 1, source: "default" }) },
+    );
+    pool = controlled.pool;
+    const calls = Array.from(
+      { length: 6 },
+      (_, index) =>
+        controlled.pool.executeDisposable("project", ["/tmp"], makeWorkRequest(String(index))),
+    );
+    const results = Promise.allSettled(calls);
+    for (let index = 0; index < calls.length; index++) {
+      assertEquals(controlled.workers.size, index + 1);
+      const worker = latestWorker(controlled.workers, item([...controlled.workers.keys()], index));
+      const request = item(worker.requests, 0);
+      assert(request.type === "run-work");
+      assertEquals(request.timeoutMs, 60_000 - index * 2_000);
+      await time.tickAsync(2_000);
+      assertEquals(pool.getMetrics().queuedRequests, calls.length - index - 1);
+      worker.complete(String(index));
+      await item(calls, index);
+      assertEquals(worker.terminateCalls, 1);
+    }
+    assert((await results).every((result) => result.status === "fulfilled"));
+    assertEquals(pool.getStats().poolSize, 0);
+  });
+
+  it("removes expired and cancelled disposable calls before they can start", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool({
+      maxWorkerThreadsPerProject: 1,
+      maxQueuedRequestsPerProject: 2,
+    });
+    pool = controlled.pool;
+    const active = pool.executeDisposable("project", ["/tmp"], makeWorkRequest("active"));
+    const expired = limitRejection(
+      pool.executeDisposable("project", ["/tmp"], makeWorkRequest("expired", 500)),
+    );
+    const controller = new AbortController();
+    const cancelled = pool.executeDisposable("project", ["/tmp"], makeWorkRequest("cancelled"), {
+      signal: controller.signal,
+    });
+    controller.abort(new Error("caller stopped"));
+    await assertRejects(() => cancelled, Error, "caller stopped");
+    await time.tickAsync(500);
+    assertEquals(pool.getMetrics().queuedRequests, 0);
+    assertEquals((await expired).reason, "queue_timeout");
+    latestWorker(controlled.workers, item([...controlled.workers.keys()], 0)).complete("active");
+    await active;
+    assertEquals(controlled.workers.size, 1);
+  });
+
+  it("allows abort cleanup until the disposable worker settles or reaches its grace limit", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool({ streamCancelGraceMs: 100 });
+    pool = controlled.pool;
+    for (const [index, cooperative] of [true, false].entries()) {
+      const controller = new AbortController();
+      const pending = pool.executeDisposable("project", ["/tmp"], makeWorkRequest("cleanup"), {
+        signal: controller.signal,
+      });
+      const stopped = assertRejects(() => pending, Error, "caller stopped");
+      const worker = latestWorker(controlled.workers, item([...controlled.workers.keys()], index));
+      controller.abort(new Error("caller stopped"));
+      await time.tickAsync(60);
+      assertEquals(worker.terminateCalls, 0);
+      if (cooperative) worker.complete("cleanup");
+      else await time.tickAsync(40);
+      await stopped;
+      assertEquals(worker.terminateCalls, 1);
+      assertEquals(pool.getStats().poolSize, 0);
+    }
+  });
+
+  it("keeps disposable admission until a failed module's delayed shutdown completes", async () => {
+    const gate = deferred<void>();
+    const controlled = createControlledPool({}, { shutdownCompletion: gate.promise });
+    pool = controlled.pool;
+    const request = makeWorkRequest("disposable");
+    const pending = pool.executeDisposable("project-a", ["/tmp"], request);
+    for (let turn = 0; turn < 20 && controlled.workers.size === 0; turn++) await Promise.resolve();
+    const worker = latestWorker(controlled.workers, item([...controlled.workers.keys()], 0));
+    worker.complete("disposable", {
+      type: "error",
+      id: "disposable",
+      moduleFailed: true,
+      error: { name: "Error", message: "cannot load" },
+    });
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    for (let turn = 0; turn < 20 && worker.terminateCalls === 0; turn++) await Promise.resolve();
+    try {
+      assertEquals(worker.terminateCalls, 1);
+      assertEquals(settled, false);
+      assertEquals(pool.getStats().poolSize, 1);
+    } finally {
+      gate.resolve();
+    }
+    await pending;
+    assertEquals(settled, true);
+    assertEquals(pool.getStats().poolSize, 0);
+  });
+});
 
 testSuite("WorkerPool - per-project limits", () => {
   let pool: WorkerPool | undefined;

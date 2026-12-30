@@ -243,7 +243,7 @@ export interface WorkerPoolLimitConfig extends RouteStreamLimits {
   maxQueuedRequestsPerProject: number;
   /** Most requests queued across all projects (default: 64). */
   maxQueuedRequests: number;
-  /** Longest a queued request waits for admission (default: 10_000). */
+  /** Admission timeout (default: 10_000). Disposable work shares its own deadline with the queue. */
   queueTimeoutMs: number;
   /**
    * Wall-time budget of one admitted request; on expiry the project's worker
@@ -1400,7 +1400,13 @@ export class WorkerPool {
           }
 
           let entry: PoolEntry;
+          let queuedAt: number | undefined;
           try {
+            // A private worker cannot multiplex slow calls. Let them queue within
+            // the call budget, subject to the same queue, CPU and worker limits.
+            const callBudget = isWork && this.disposableEntries.has(projectId)
+              ? request.timeoutMs
+              : undefined;
             const admitted = this.acquire(
               projectId,
               admittedReadPaths,
@@ -1408,7 +1414,9 @@ export class WorkerPool {
               projectKey,
               kind,
               signal,
+              callBudget,
             );
+            if (callBudget !== undefined && admitted instanceof Promise) queuedAt = Date.now();
             // Immediate admission stays synchronous so the worker receives the
             // request in the caller's turn; only queued admissions await.
             entry = admitted instanceof Promise ? await admitted : admitted;
@@ -1435,6 +1443,7 @@ export class WorkerPool {
             signal,
             options.hostServices,
             options.waitForStop,
+            queuedAt,
           );
 
           if (response.type !== "prepared-module-capacity") return response;
@@ -2345,6 +2354,7 @@ export class WorkerPool {
     projectKey: string,
     kind: WorkerWorkKind,
     signal?: AbortSignal,
+    queueTimeoutMs = this.config.queueTimeoutMs,
   ): PoolEntry | Promise<PoolEntry> {
     let waitReason: Error;
     try {
@@ -2402,10 +2412,10 @@ export class WorkerPool {
         reject(
           new WorkerPoolLimitError(
             "queue_timeout",
-            `Request waited ${this.config.queueTimeoutMs}ms for a worker without admission`,
+            `Request waited ${queueTimeoutMs}ms for a worker without admission`,
           ),
         );
-      }, this.config.queueTimeoutMs);
+      }, queueTimeoutMs);
       // A cancelled request leaves the queue and is never admitted.
       if (signal) {
         const onAbort = () => {
@@ -2560,6 +2570,7 @@ export class WorkerPool {
     signal: AbortSignal | undefined,
     hostServices?: WorkerHostServices,
     waitForStop = false,
+    queuedAt?: number,
   ): Promise<WorkerResponse> {
     const release = Promise.withResolvers<never>();
     release.promise.catch(ignoreSettlement);
@@ -2596,6 +2607,13 @@ export class WorkerPool {
     };
     try {
       signal?.throwIfAborted();
+      if (queuedAt !== undefined && request.type === "run-work") {
+        const timeoutMs = request.timeoutMs - Math.max(0, Date.now() - queuedAt);
+        if (timeoutMs <= 0) {
+          throw new WorkerPoolLimitError("queue_timeout", "Tool deadline expired during admission");
+        }
+        request = { ...request, timeoutMs };
+      }
       signal?.addEventListener("abort", onAbort, { once: true });
       const response = await this.runAdmitted(
         projectId,
@@ -2619,11 +2637,23 @@ export class WorkerPool {
       const settled = released ? workerSettled?.then(() => lingers) : lingers;
       // A disposable call keeps its admission until the private worker has stopped.
       if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) {
+        if (settled) await this.waitForCleanup(settled);
         await this.terminateEntry(entry);
         this.disposableEntries.get(callerWorkerKey(projectId))?.delete(entry);
       }
       this.completeAfter(projectId, entry, bodyEnded ?? settled);
       if (waitForStop) await settled;
+    }
+  }
+
+  /** Let the abort handler finish, even if the worker has yet to acknowledge cancellation. */
+  private async waitForCleanup(settled: Promise<void>): Promise<void> {
+    const grace = Promise.withResolvers<void>();
+    const timer = setTimeout(grace.resolve, this.config.streamCancelGraceMs);
+    try {
+      await Promise.race([settled, grace.promise]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 

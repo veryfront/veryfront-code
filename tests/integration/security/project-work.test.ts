@@ -161,7 +161,7 @@ workerSuite("project work in a project worker", () => {
       assert(answer.type === "work-result");
       assertEquals(JSON.parse(answer.output).result.calls, 1);
       assertEquals(workers.at(-1)!.status, "terminated");
-      assertEquals(workers[0].status, "idle");
+      assertEquals(workers[0]!.status, "idle");
     }
   });
 
@@ -173,7 +173,7 @@ workerSuite("project work in a project worker", () => {
       callRequest("fails"),
     );
     assertEquals(answer.type, "error");
-    assertEquals(workers[0].status, "terminated");
+    assertEquals(workers[0]!.status, "terminated");
   });
 
   it("stops a cancelled disposable tool before rejecting without stopping another worker", async () => {
@@ -190,7 +190,7 @@ workerSuite("project work in a project worker", () => {
     controller.abort(new Error("cancelled"));
     await assertRejects(() => pending);
     assertEquals(workers.at(-1)!.status, "terminated");
-    assertEquals(workers[0].status, "idle");
+    assertEquals(workers[0]!.status, "idle");
   });
 
   /** Runs a tool that never ends, and settles once its code has started. */
