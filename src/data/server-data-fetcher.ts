@@ -37,7 +37,10 @@ import {
 } from "#veryfront/security/sandbox/worker-generation.ts";
 import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
 import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
-import type { ProjectEnvSnapshot } from "#veryfront/platform/compat/process/project-env-contract.ts";
+import {
+  isProjectEnvUnavailable,
+  type ProjectEnvSnapshot,
+} from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { INITIALIZATION_ERROR, PROJECT_EXECUTION_UNAVAILABLE } from "#veryfront/errors";
 import { readBodyBytesWithLimit } from "#veryfront/security/input-validation/limits.ts";
 import { createApplicationRequestHeaders } from "#veryfront/security/http/application-request.ts";
@@ -112,6 +115,11 @@ export async function resolveDataWorkerAdmission(
 ): Promise<DataWorkerAdmission> {
   const sourceIntegrationPolicy = requireActiveSourceIntegrationPolicy();
   const projectEnv = getTrustedProjectEnvSnapshot();
+  if (isProjectEnvUnavailable(projectEnv)) {
+    throw PROJECT_EXECUTION_UNAVAILABLE.create({
+      detail: "The project environment is unavailable",
+    });
+  }
   const skills = snapshotWorkerSkillCatalog();
   const hasScope = options.workerScope !== undefined;
   const hasGeneration = options.sourceGeneration !== undefined;

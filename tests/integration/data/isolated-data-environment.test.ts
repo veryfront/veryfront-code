@@ -6,14 +6,18 @@ import "#veryfront/schemas/_test-setup.ts";
  * @module tests/integration/data/isolated-data-environment
  */
 
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { waitFor } from "#veryfront/testing/deno-compat.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join } from "#veryfront/compat/path";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
-import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { markProjectEnvUnavailable } from "#veryfront/platform/compat/process/project-env-contract.ts";
+import {
+  getProjectEnvSnapshot,
+  runWithTrustedProjectEnv,
+} from "#veryfront/server/project-env/storage.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
 import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
@@ -130,12 +134,14 @@ async function read(
   projectDir: string,
   slug: string,
   env: Record<string, string>,
+  prepare = () => {},
 ): Promise<unknown> {
   const url = new URL(`http://localhost/${slug}`);
   const html = await runWithExactSourceIntegrationPolicy(
     { schemaVersion: 1, mode: "unrestricted" },
     () =>
       runWithTrustedProjectEnv(env, {}, async () => {
+        prepare();
         const renderer = await createRenderer({ projectDir, mode: "production" });
         const result = await renderer.renderPage(slug, {
           url,
@@ -249,6 +255,15 @@ describe("the environment of page data in the project's own worker", () => {
             new Set([names[index]]),
           );
         }
+      });
+    });
+
+    it(`does not run without knowing the environment (${place})`, async () => {
+      await inProject(flags, async (projectDir) => {
+        const error = await assertRejects(() =>
+          read(projectDir, "later", {}, () => markProjectEnvUnavailable(getProjectEnvSnapshot()!))
+        );
+        assertStringIncludes(String(error), "project environment is unavailable");
       });
     });
 

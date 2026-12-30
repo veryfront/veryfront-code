@@ -316,6 +316,10 @@ try {
       assertEquals(options.status, 204);
       assertEquals(options.headers.get("x-authored"), String(pid));
 
+      // Without a known environment, the route doesn't run.
+      const noEnvironment = { headers: { "x-environment-id": "", "x-environment-name": "" } };
+      await assertUnavailable("/api/where", noEnvironment);
+
       const missing = await request("/api/missing");
       await missing.body?.cancel();
       assertEquals(missing.status, 404);
@@ -383,6 +387,10 @@ try {
         await assertUnavailable(`/api/where?mode=${mode}`, {}, "Project middleware gave no answer");
       }
       assertEquals((await read("/api/where")).status, 200);
+
+      // Without a known environment, middleware doesn't run.
+      const noEnvironment = { headers: { "x-environment-id": "", "x-environment-name": "" } };
+      await assertUnavailable("/api/where?mode=blocked", noEnvironment);
 
       const { stat } = adapter.fs;
       adapter.fs.stat = (path) =>
