@@ -103,12 +103,9 @@ function bringsValue(target: ASTNode): boolean {
 }
 
 function hasPattern(target: ASTNode): boolean {
-  const inner = target.type === "AssignmentPattern"
-    ? target.left
-    : target.type === "RestElement"
-    ? target.argument
-    : target;
-  return isPattern(inner);
+  if (target.type === "AssignmentPattern") return isPattern(target.left);
+  if (target.type === "RestElement") return isPattern(target.argument);
+  return isPattern(target);
 }
 
 /** Whether the parameters from this one on have to be written as reads. */

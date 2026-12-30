@@ -132,7 +132,8 @@ describe("routing/api/module-loader the second source check", () => {
         ["1,".repeat(5_000), "[x, ...[y, ...[z, ...r]]]"],
       ]
     ) {
-      const source = `const a = [${list}];${`{ const ${pattern} = a; }`.repeat(1_000)}`;
+      const blocks = `{ const ${pattern} = a; }`.repeat(1_000);
+      const source = `const a = [${list}];${blocks}`;
       const started = performance.now();
       assertEquals(await analyzePatterns(source, {}), null);
       assertEquals(performance.now() - started < 5_000, true);

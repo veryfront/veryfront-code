@@ -197,21 +197,26 @@ async function isAccepted(
   }
 }
 
+/** Modules that declare `env` inside and outside the function that uses it. */
+function environmentModules(declared: string, use: string): string[] {
+  const inside = declared.startsWith("import")
+    ? declared.replace(/;(.*)$/, `; export function f(k) { $1 ${use} }`)
+    : `export function f(k) { ${declared} ${use} }`;
+  return [inside, `${declared} export function f(k) { ${use} }`];
+}
+
 describe("routing/api/module-loader values taken out by a pattern", () => {
   for (const [name, [pattern, reads]] of Object.entries(FORMS)) {
     it(`treats ${name} like the same property read`, async () => {
       const differences: string[] = [];
-      for (const value of VALUES) {
-        for (const use of USES) {
-          for (const acceptVariableKeys of [false, true]) {
-            if (ANOTHER_VALUE.has(name) && DATA.has(value)) continue;
-            const source = moduleSource(pattern, value, use);
-            const accepted = await isAccepted(source, acceptVariableKeys);
-            if (!accepted) continue;
-            const same = await isAccepted(moduleSource(reads, value, use), acceptVariableKeys);
-            if (!same) differences.push(source);
-          }
-        }
+      const values = VALUES.filter((value) => !ANOTHER_VALUE.has(name) || !DATA.has(value));
+      const cases = values.flatMap((value) =>
+        USES.flatMap((use) => [false, true].map((keys) => ({ value, use, keys })))
+      );
+      for (const { value, use, keys } of cases) {
+        const source = moduleSource(pattern, value, use);
+        if (!await isAccepted(source, keys)) continue;
+        if (!await isAccepted(moduleSource(reads, value, use), keys)) differences.push(source);
       }
       assertEquals(differences, []);
     });
@@ -487,21 +492,12 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
     it(`leaves environment variables from ${name} to the first check`, async () => {
       const differences: string[] = [];
       let accepted = 0;
-      for (const use of ENVIRONMENT_USES) {
-        for (
-          const source of [
-            declared.startsWith("import")
-              ? declared.replace(/;(.*)$/, `; export function f(k) { $1 ${use} }`)
-              : `export function f(k) { ${declared} ${use} }`,
-            `${declared} export function f(k) { ${use} }`,
-          ]
-        ) {
-          for (const acceptVariableKeys of [false, true]) {
-            if (!await isAccepted(source, acceptVariableKeys, FIRST_CHECK_ONLY)) continue;
-            accepted++;
-            if (!await isAccepted(source, acceptVariableKeys)) differences.push(source);
-          }
-        }
+      const cases = ENVIRONMENT_USES.flatMap((use) => environmentModules(declared, use))
+        .flatMap((source) => [false, true].map((keys) => ({ source, keys })));
+      for (const { source, keys } of cases) {
+        if (!await isAccepted(source, keys, FIRST_CHECK_ONLY)) continue;
+        accepted++;
+        if (!await isAccepted(source, keys)) differences.push(source);
       }
       assertEquals(differences, []);
       assert(accepted > 0);
