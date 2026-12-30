@@ -164,6 +164,13 @@ describe("hosted runtime with a delegated user grant that carries deployments.pr
     return { ...result, renewals };
   }
 
+  const EVAL_START_NAMES = [
+    "veryfront__create_eval_run",
+    "create_eval_run",
+    "veryfront__run_eval",
+    "run_eval",
+  ];
+
   async function offeredToolsWithApi(
     capabilities: readonly string[],
   ): Promise<{ offered: string[]; executed: string[] }> {
@@ -184,6 +191,8 @@ describe("hosted runtime with a delegated user grant that carries deployments.pr
               config.id === "veryfront-mcp"
                 ? [
                   definition("veryfront__create_deployment"),
+                  definition("veryfront__create_eval_run"),
+                  definition("veryfront__run_eval"),
                   definition("veryfront__list_deployments"),
                 ]
                 : [],
@@ -248,8 +257,14 @@ describe("hosted runtime with a delegated user grant that carries deployments.pr
           stream: new ReadableStream<unknown>({
             start(controller) {
               if (modelCallCount === 1) {
-                // A model that calls create_deployment anyway, under both names.
-                for (const toolName of ["veryfront__create_deployment", "create_deployment"]) {
+                // A model that calls the closed tools anyway, under every name.
+                for (
+                  const toolName of [
+                    "veryfront__create_deployment",
+                    "create_deployment",
+                    ...EVAL_START_NAMES,
+                  ]
+                ) {
                   controller.enqueue({
                     type: "tool-call",
                     toolCallId: `call-${toolName}`,
@@ -316,6 +331,19 @@ describe("hosted runtime with a delegated user grant that carries deployments.pr
       [],
     );
     assertEquals(executed.filter((name) => name.endsWith("create_deployment")), []);
+  });
+
+  it("does not offer or run create_eval_run or run_eval under any name", async () => {
+    const startsEvals = (name: string) => EVAL_START_NAMES.includes(name);
+    const { offered, executed } = await offeredTools(["evals.run", "approvals.read"]);
+    assert(offered.includes("veryfront__list_deployments"), offered.join(","));
+    assertEquals(offered.filter(startsEvals), []);
+    assertEquals(executed.filter(startsEvals), []);
+
+    // Without evals.run they stay, so the check above can fail.
+    const open = await offeredTools(["deployments.promote", "approvals.read"]);
+    assert(open.offered.some(startsEvals), open.offered.join(","));
+    assert(open.executed.some(startsEvals), open.executed.join(","));
   });
 
   it("offers user_eval_run for the run's own project when the grant carries evals.run", async () => {

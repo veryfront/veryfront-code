@@ -2416,8 +2416,17 @@ describe("agent/hosted/delegated-user-tools platform tool policy", () => {
   const API_SERVER = { kind: "veryfront-api" } as const;
   const STUDIO_SERVER = { kind: "veryfront-studio" } as const;
 
-  /** A platform catalog listing create_deployment under both spellings, beside other tools. */
-  function platformSource(executed: string[]): RemoteToolSource {
+  const DEPLOY_NAMES = ["create_deployment", "veryfront__create_deployment"];
+  /** create_eval_run and run_eval, the name an older API still serves it under. */
+  const EVAL_NAMES = [
+    "create_eval_run",
+    "veryfront__create_eval_run",
+    "run_eval",
+    "veryfront__run_eval",
+  ];
+
+  /** A platform catalog listing `closable` beside another tool. */
+  function platformSource(executed: string[], closable: readonly string[]): RemoteToolSource {
     const definition = (name: string): ToolDefinition => ({
       name,
       description: name,
@@ -2427,8 +2436,7 @@ describe("agent/hosted/delegated-user-tools platform tool policy", () => {
       id: "veryfront-mcp",
       listTools: () =>
         Promise.resolve([
-          definition("create_deployment"),
-          definition("veryfront__create_deployment"),
+          ...closable.map(definition),
           definition("veryfront__list_deployments"),
         ]),
       executeTool: (name) => {
@@ -2440,15 +2448,16 @@ describe("agent/hosted/delegated-user-tools platform tool policy", () => {
 
   async function visible(
     server: AgentServiceMcpServerConfig,
+    closable: readonly string[] = DEPLOY_NAMES,
   ): Promise<{ names: string[]; refused: string[]; executed: string[] }> {
     const executed: string[] = [];
     const source = wrapRemoteToolSourceWithMcpPolicy(
-      platformSource(executed),
+      platformSource(executed, closable),
       withPlatformMcpPolicyAliases(server.toolPolicy),
     );
     const names = (await source.listTools()).map((tool) => tool.name);
     const refused: string[] = [];
-    for (const name of ["create_deployment", "veryfront__create_deployment"]) {
+    for (const name of closable) {
       try {
         await source.executeTool(name, {});
       } catch {
@@ -2489,6 +2498,25 @@ describe("agent/hosted/delegated-user-tools platform tool policy", () => {
       for (const name of server.toolPolicy?.deny ?? []) {
         assert(policed!.toolPolicy?.deny?.includes(name));
       }
+    }
+  });
+
+  it("hides create_eval_run and run_eval, bare and prefixed, when the grant carries evals.run", async () => {
+    for (
+      const toolPolicy of [undefined, { allow: [...EVAL_NAMES, "veryfront__list_deployments"] }]
+    ) {
+      const server: AgentServiceMcpServerConfig = {
+        kind: "veryfront-api",
+        ...(toolPolicy ? { toolPolicy } : {}),
+      };
+      const [policed] = withDelegatedUserPlatformToolPolicy([server], ["evals.run"]);
+      const { names, refused, executed } = await visible(policed!, EVAL_NAMES);
+      assertEquals(names, ["veryfront__list_deployments"], JSON.stringify(server));
+      assertEquals(refused, EVAL_NAMES);
+      assertEquals(executed, []);
+
+      const [open] = withDelegatedUserPlatformToolPolicy([server], ["deployments.promote"]);
+      assertEquals((await visible(open!, EVAL_NAMES)).executed, EVAL_NAMES);
     }
   });
 

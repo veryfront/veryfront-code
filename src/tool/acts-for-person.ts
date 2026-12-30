@@ -218,6 +218,11 @@ for (const group of GROUP_NAMES) {
   for (const capability of GROUPS[group]) GROUP_OF.set(capability, group);
 }
 const FORBIDDEN = new Set<string>(ACTS_FOR_PEOPLE_FORBIDDEN_CAPABILITIES);
+/** Why a forbidden capability cannot be declared, where it is not an account admin capability. */
+const FORBIDDEN_REASONS = new Map<string, string>([
+  ["input_requests.answer", "an agent cannot answer the person's own approval cards"],
+  ["evals.run", "only the Veryfront Agent can run evals for people"],
+]);
 
 function invalid(owner: string, detail: string): never {
   throw CONFIG_INVALID.create({ detail: `${owner} ${detail}` });
@@ -235,14 +240,9 @@ function readCapability(owner: string, field: string, value: unknown): ActsForPe
     );
   }
   if (FORBIDDEN.has(value)) {
-    invalid(
-      owner,
-      value === "input_requests.answer"
-        ? `"${field}" cannot declare "input_requests.answer": an agent cannot answer the person's own approval cards.`
-        : value === "evals.run"
-        ? `"${field}" cannot declare "evals.run": only the Veryfront Agent can run evals for people.`
-        : `"${field}" cannot declare "${value}": agents cannot act for people with account admin capabilities.`,
-    );
+    const reason = FORBIDDEN_REASONS.get(value) ??
+      "agents cannot act for people with account admin capabilities";
+    invalid(owner, `"${field}" cannot declare "${value}": ${reason}.`);
   }
   if (!GROUP_OF.has(value)) {
     invalid(owner, `"${field}" names an unknown delegated capability "${value}".`);
