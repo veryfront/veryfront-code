@@ -4,7 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import type { ModuleNamespace, RuntimeWindow } from "./env.ts";
 import type { RuntimeLogging } from "./shared.ts";
-import type { SnapshotModuleImporter } from "./snapshot-modules.ts";
+import type { AllowDocumentReload, SnapshotModuleImporter } from "./snapshot-modules.ts";
 import { type ComponentLoader, createComponentLoader } from "./component-loader.ts";
 
 const MODULE_SERVER_URL = "/_vf_modules";
@@ -30,7 +30,7 @@ interface LoaderHarness {
 function createLoaderHarness(
   importSnapshotBoundModule?: (
     moduleUrl: string,
-    allowDocumentReload?: boolean,
+    allowDocumentReload?: AllowDocumentReload,
   ) => Promise<ModuleNamespace>,
 ): LoaderHarness {
   const importedUrls: string[] = [];

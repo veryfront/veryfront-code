@@ -6,6 +6,7 @@ import {
   ensureAbsoluteDir,
   fingerprintImportMap,
   getCanonicalReactEsmVersion,
+  getEffectiveHttpCacheRequest,
   hashHttpCacheIdentity,
   hasIncompatibleFilePaths,
   isExternalScheme,
@@ -315,9 +316,9 @@ describe("transforms/esm/http-cache-helpers", () => {
         URLSearchParams.prototype,
         "append",
       );
-      const baselineUrl = "https://esm.sh/pkg@1?dup=one&dup=two&encoded=a%2Bb&q=a+b";
+      const baselineUrl = "https://esm.sh/antd@5.22.0?dup=one&dup=two&encoded=a%2Bb&q=a+b";
       const expectedNormalized =
-        "https://esm.sh/pkg@1?dup=one&dup=two&encoded=a%2Bb&external=react,react-dom&q=a+b&target=es2022";
+        "https://esm.sh/antd@5.22.0?bundle=&dup=one&dup=two&encoded=a%2Bb&external=react,react-dom&q=a+b&target=es2022";
       const baselineIdentity = await buildHttpCacheIdentity(baselineUrl, { importMap });
       let iteratorCalls = 0;
       let appendCalls = 0;
@@ -641,6 +642,70 @@ describe("transforms/esm/http-cache-helpers", () => {
   });
 
   describe("normalizeHttpUrl", () => {
+    it("requests compact bundles for high-fan-out UI libraries", () => {
+      for (
+        const specifier of [
+          "antd@5.22.0",
+          "react-syntax-highlighter@15.6.1",
+          "@ant-design/icons@5.5.0",
+          "lucide-react@0.468.0",
+          "v135/antd@5.22.0",
+          "stable/antd@5.22.0",
+        ]
+      ) {
+        const normalized = normalizeHttpUrl(`https://esm.sh/${specifier}?target=node`);
+        const url = new URL(normalized);
+        assertEquals(url.searchParams.get("bundle"), "", specifier);
+        assertEquals(
+          url.searchParams.get("external"),
+          "react,react-dom",
+          specifier,
+        );
+        assertEquals(url.searchParams.get("target"), "node", specifier);
+        assertEquals(normalizeHttpUrl(normalized), normalized);
+      }
+    });
+
+    it("shares an authored style provider without selecting an incompatible default version", () => {
+      const raw = "https://esm.sh/antd@5.22.0?target=node";
+      const options = {
+        importMap: {
+          imports: {
+            "@ant-design/cssinjs": "https://esm.sh/@ant-design/cssinjs@1.21.1?target=node",
+          },
+        },
+      };
+      const effective = getEffectiveHttpCacheRequest(raw, options);
+      assertEquals(
+        new URL(effective.url).searchParams.get("external"),
+        "react,react-dom,@ant-design/cssinjs",
+      );
+      assertEquals(normalizeHttpUrl(effective.url), effective.url);
+      assertEquals(getEffectiveHttpCacheRequest(effective.url, options).url, effective.url);
+      assertEquals(new URL(normalizeHttpUrl(raw)).searchParams.get("external"), "react,react-dom");
+      const explicit = getEffectiveHttpCacheRequest(`${raw}&bundle=false`, options);
+      assertEquals(new URL(explicit.url).searchParams.get("external"), "react,react-dom");
+    });
+
+    it("preserves explicit build modes and resolved library artifacts", () => {
+      for (const suffix of ["?bundle=false", "?raw", "?standalone", "?no-bundle", "?bundle-deps"]) {
+        const url = new URL(normalizeHttpUrl(`https://esm.sh/antd@5.22.0${suffix}`));
+        assertEquals(url.searchParams.has("bundle"), suffix === "?bundle=false");
+      }
+      for (const path of ["dist/reset.css", "es/button/index.js", "node/antd.bundle.mjs"]) {
+        const artifact = new URL(normalizeHttpUrl(`https://esm.sh/antd@5.22.0/${path}`));
+        assertEquals(artifact.searchParams.has("bundle"), false, path);
+      }
+      const artifact = new URL(normalizeHttpUrl(
+        "https://esm.sh/antd@5.22.0/X-ZXJlYWN0/node/antd.bundle.mjs",
+      ));
+      assertEquals(artifact.searchParams.has("bundle"), false);
+      assertEquals(
+        new URL(normalizeHttpUrl("https://esm.sh/react@19.2.4")).searchParams.has("bundle"),
+        false,
+      );
+    });
+
     it("normalizes esm.sh URLs with target param", () => {
       const result = normalizeHttpUrl("https://esm.sh/lodash@4");
       assertEquals(result.includes("target=es2022"), true);

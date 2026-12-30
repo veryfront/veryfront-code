@@ -18,6 +18,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, parse, relative, resolve, sep } from "node:path";
 import process from "node:process";
+import { IMPORT_PATTERNS, mayComputeImports } from "./import-patterns.ts";
 
 const REFUSED_FILE =
   "The build may not read this file. It is not in a folder that was named for the build.";
@@ -113,6 +114,14 @@ function isCode(loader: string): boolean {
 }
 
 /**
+ * Change the references to source maps in a style. Each of them starts a comment. The escape has
+ * the same value in a text.
+ */
+export function withoutMapReferences(style: string): string {
+  return style.replace(/(\/\*[#@]\s*sourceMappingURL)=/g, "$1\\3d ");
+}
+
+/**
  * Leave out a source map that is not complete by itself. A build that writes source maps reads
  * the maps of its files, and the sources they name, without asking a plugin.
  */
@@ -121,9 +130,8 @@ function withOwnMap(code: string, loader: string): string {
   const reference = mapReference(code);
   // The last reference counts. It cannot be part of anything else in a valid script.
   if (SCRIPTS.has(loader)) return `${code}\n//# ${reference}\n`;
-  // An invalid style can end inside a text or a comment, so its references are changed. The
-  // escape has the same value in a text, and makes no reference in a comment.
-  const style = code.replace(/([#@]\s*sourceMappingURL)=/g, "$1\\3d ");
+  // An invalid style can end inside a text or a comment, so its references are changed.
+  const style = withoutMapReferences(code);
   return reference === NO_SOURCE_MAP ? style : `${style}\n/*# ${reference} */\n`;
 }
 
@@ -190,9 +198,7 @@ export class FileAccess {
           return result?.contents === undefined ? result : await load(result, args);
         };
         build.onLoad({ filter: /.*/, namespace: "file" }, onLoad);
-        if (this.#options.sourcemap) {
-          build.onLoad({ filter: /.*/, namespace: "dataurl" }, onLoad);
-        }
+        build.onLoad({ filter: /.*/, namespace: "dataurl" }, onLoad);
       },
     };
   }
@@ -213,10 +219,12 @@ export class FileAccess {
 
   #readDataUrl({ path, with: attributes }: OnLoadArgs): OnLoadResult | null {
     const type = /^data:text\/(css|javascript)[;,]/i.exec(path)?.[1]?.toLowerCase();
-    if (!this.#options.sourcemap || attributes?.type || !type) return null;
+    if (attributes?.type || !type) return null;
     const loader = type === "css" ? "css" : "js";
     const code = textOfDataUrl(path);
-    return code === null ? null : { contents: withOwnMap(code, loader), loader };
+    if (code === null) return null;
+    if (this.#options.sourcemap) return { contents: withOwnMap(code, loader), loader };
+    return loader === "js" && mayComputeImports(code) ? { contents: code, loader } : null;
   }
 
   /** Prepare what a plugin loaded. */
@@ -258,7 +266,8 @@ export class FileAccess {
   async messages(messages: readonly BundlerMessage[]): Promise<BundlerMessage[]> {
     const checked: BundlerMessage[] = [];
     let isRefused = false;
-    for (const message of messages) {
+    for (const given of messages) {
+      const message = given.pluginName === IMPORT_PATTERNS ? { ...given, pluginName: "" } : given;
       // An import can match many files. One message is enough.
       if (message.text === REFUSED_FILE) {
         if (isRefused) continue;

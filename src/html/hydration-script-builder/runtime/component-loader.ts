@@ -7,7 +7,7 @@ import { isLocalDocumentIsland } from "./hydration-data.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import type { ModuleNamespace, PageDataPayload, RuntimeWindow } from "./env.ts";
 import type { RuntimeLogging } from "./shared.ts";
-import type { SnapshotModuleImporter } from "./snapshot-modules.ts";
+import type { AllowDocumentReload, SnapshotModuleImporter } from "./snapshot-modules.ts";
 import { isDependencySnapshotConflict } from "./snapshot-modules.ts";
 import {
   appendDependencyPinningVersion,
@@ -29,7 +29,7 @@ export interface ComponentLoader {
   loadComponent(
     path: string | undefined,
     moduleData?: PageDataPayload,
-    options?: { allowDocumentReload?: boolean },
+    options?: { allowDocumentReload?: AllowDocumentReload },
   ): Promise<unknown>;
   pathToModuleUrl(
     path: string,
@@ -166,7 +166,7 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
   async function loadComponent(
     path: string | undefined,
     moduleData?: PageDataPayload,
-    options: { allowDocumentReload?: boolean } = {},
+    options: { allowDocumentReload?: AllowDocumentReload } = {},
   ): Promise<unknown> {
     if (!path) return null;
 
@@ -187,7 +187,7 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
         log("Loading component:", moduleUrl);
         const module: ModuleNamespace = await deps.snapshotModules.importSnapshotBoundModule(
           moduleUrl,
-          options.allowDocumentReload !== false,
+          options.allowDocumentReload ?? true,
         );
 
         // Prefer MDXLayout/MainLayout over default for MDX files. MDXContent

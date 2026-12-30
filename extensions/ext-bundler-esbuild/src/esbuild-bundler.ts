@@ -18,6 +18,8 @@ import type {
   BundleResult,
   BundlerMessage,
   Metafile,
+  OnLoadArgs,
+  OnLoadResult,
   TransformOptions,
   TransformResult,
 } from "veryfront/extensions/bundler";
@@ -32,6 +34,7 @@ import { compilerCommand } from "./compiler-command.ts";
 import { ensureEsbuildBinary } from "./binary.ts";
 import { type AnswerLimits, guardAnswers } from "./answer-guard.ts";
 import { FileAccess } from "./file-access.ts";
+import { ImportPatterns } from "./import-patterns.ts";
 import { ShortLines } from "./short-lines.ts";
 import { toEsbuildPlugin } from "./plugin-adapter.ts";
 import { checkSource, needsSourceCheck, withoutWarnings } from "./source-check.ts";
@@ -100,9 +103,11 @@ interface OperationScope {
 interface MappedBundleOptions {
   fileAccess: FileAccess;
   options: Record<string, unknown>;
-  activatePluginDisposals: () => void;
+  /** After the service was lost, esbuild itself schedules no callback. */
+  activatePluginDisposals: (isServiceLost?: boolean) => void;
   disposePluginGeneration: () => Promise<void>;
   shortLines: ShortLines;
+  importPatterns: ImportPatterns;
 }
 
 let esbuildModule: EsbuildModule | null = null;
@@ -299,7 +304,7 @@ function leaveStopBarrier(): void {
 
 function createPluginDisposalBarrier(scope: OperationScope): {
   wrap: (callback: () => unknown) => () => void;
-  activate: () => void;
+  activate: (isServiceLost?: boolean) => void;
   dispose: () => Promise<void>;
 } {
   const callbacks: Array<{
@@ -391,10 +396,13 @@ function createPluginDisposalBarrier(scope: OperationScope): {
         else state.scheduled = true;
       };
     },
-    activate() {
+    activate(isServiceLost = false) {
       if (activated) return;
       activated = true;
       if (callbacks.length === 0 || callbacks.every((callback) => callback.settled)) return;
+      if (isServiceLost) {
+        for (const callback of callbacks) callback.scheduled = true;
+      }
 
       holdingOperation = true;
       beginOperation();
@@ -798,6 +806,7 @@ function mapOptions(
     signal: _signal,
     typescriptDecoratorOptions,
     readableFolders: _readableFolders,
+    hasLocalFiles = (options.readableFolders?.length ?? 0) > 0,
     ...rest
   } = options;
   // Messages are checked before they are printed.
@@ -824,29 +833,38 @@ function mapOptions(
     () => getEsbuildCommand(esbuild),
     (path) => fileAccess.allows(path),
   );
+  const importPatterns = new ImportPatterns(
+    { ...mapped, signal: options.signal },
+    (request) => buildOnce(esbuild, request, options.signal),
+    hasLocalFiles,
+  );
+  const prepare = async (result: OnLoadResult, args: OnLoadArgs) =>
+    await importPatterns.ofPlugin(await shortLines.ofPlugin(result, args), args);
   // esbuild answers every build from one long-lived process, whose messages
   // arrive in the context of the build that started it. Plugins run in the
   // context of their own build instead.
   const runInOperationScope = <T>(callback: () => T): T =>
     runInBuildContext(() => operationScopes.run(scope, callback));
   mapped.plugins = [
+    ...(options.bundle && !hasLocalFiles ? [importPatterns.plugin()] : []),
     ...(plugins ?? []).map((plugin) =>
       toEsbuildPlugin(
         plugin,
         runInOperationScope,
         pluginDisposals.wrap,
-        async (result, args) =>
-          await shortLines.ofPlugin(await fileAccess.ofPlugin(result, args), args),
+        async (result, args) => await prepare(await fileAccess.ofPlugin(result, args), args),
         (path) => shortLines.onResolved(path),
         (messages) => fileAccess.messages(messages),
+        (args) => importPatterns.isMoved(args),
       )
     ),
-    fileAccess.plugin((result, args) => shortLines.ofPlugin(result, args)),
-    shortLines.plugin(),
+    fileAccess.plugin(prepare),
+    shortLines.plugin((result, args) => importPatterns.ofPlugin(result, args)),
   ];
   return {
     fileAccess,
     shortLines,
+    importPatterns,
     options: mapped,
     activatePluginDisposals: pluginDisposals.activate,
     disposePluginGeneration: pluginDisposals.dispose,
@@ -855,9 +873,12 @@ function mapOptions(
 
 /** esbuild calls no plugin for the source that is part of the options. */
 async function prepareStdin(
-  { options, fileAccess, shortLines }: MappedBundleOptions,
+  { options, fileAccess, shortLines, importPatterns }: MappedBundleOptions,
 ): Promise<void> {
-  if (options.stdin) options.stdin = await shortLines.ofOptions(fileAccess.ofOptions());
+  if (!options.stdin) return;
+  options.stdin = await importPatterns.ofOptions(
+    await shortLines.ofOptions(fileAccess.ofOptions()),
+  );
 }
 
 /** Print the messages of a build, as esbuild does. */
@@ -918,6 +939,8 @@ async function runBuild(
       metafile: result.metafile as Metafile | undefined,
     };
   } catch (error) {
+    // A build that was cancelled fails with the reason of the caller.
+    if (!options.signal?.aborted) recordServiceLoss(error);
     await fileAccess.failure(error);
     const { errors, warnings } = error as Partial<BundleResult>;
     // A failure to print must not hide why the build failed.
@@ -968,16 +991,21 @@ async function retryAfterRefusedAnswer<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-async function finalizePluginDisposals(mapped: MappedBundleOptions): Promise<void> {
+/** Record that the service is lost as soon as it is known, before the events of its process. */
+function recordServiceLoss(error?: unknown): void {
   const service = esbuildService;
-  if (
-    esbuildServiceLost ||
-    (service && !service.expectedClose && !isLiveService(service))
-  ) {
-    await mapped.disposePluginGeneration();
-    return;
-  }
-  mapped.activatePluginDisposals();
+  if (!service) return;
+  const isStopped = error instanceof Error &&
+    /^The service (?:was stopped|is no longer running)/.test(error.message);
+  if (!isStopped && isLiveService(service)) return;
+  const { exitCode, signalCode } = service.child;
+  recordUnexpectedManagedServiceLoss(service, exitCode, signalCode);
+}
+
+async function finalizePluginDisposals(mapped: MappedBundleOptions): Promise<void> {
+  await mapped.importPatterns.dispose();
+  recordServiceLoss();
+  mapped.activatePluginDisposals(esbuildServiceLost);
 }
 
 /**
@@ -1039,6 +1067,7 @@ export class EsbuildBundler implements Bundler {
         await prepareStdin(next);
         return await invokeEsbuild(() => current.context(next.options)).catch(
           async (error: unknown) => {
+            recordServiceLoss(error);
             await next.fileAccess.failure(error);
             throw error;
           },
@@ -1056,6 +1085,7 @@ export class EsbuildBundler implements Bundler {
         if (contextGeneration === esbuildServiceGeneration) return ctx;
         contextRefresh ??= (async () => {
           if (contextGeneration === esbuildServiceGeneration) return;
+          await mapped.importPatterns.dispose();
           await mapped.disposePluginGeneration();
           const nextMapped = mapContextOptions();
           const currentEsbuild = await getEsbuild();
@@ -1095,6 +1125,7 @@ export class EsbuildBundler implements Bundler {
             try {
               if (contextGeneration === esbuildServiceGeneration) await ctx.dispose();
             } finally {
+              await mapped.importPatterns.dispose();
               if (contextGeneration === esbuildServiceGeneration) {
                 mapped.activatePluginDisposals();
               } else {

@@ -53,6 +53,8 @@ export interface WorkerMiddlewareOptions {
   request: Request;
   /** Address the middleware checks if the project normalizes addresses. */
   url?: string;
+  /** The requested address, if it differs from the one of `request`. */
+  requestedUrl?: string;
   denyHeaders?: readonly string[];
   identity: ApplicationIdentity | null;
   next: () => Promise<Response | undefined>;
@@ -311,7 +313,7 @@ export async function runMiddlewareInWorker(
   const input: WorkerMiddlewareInput = {
     sourceFile,
     url: options.url ?? request.url,
-    ...(options.url === undefined ? {} : { originalUrl: request.url }),
+    ...(options.url === undefined ? {} : { originalUrl: options.requestedUrl ?? request.url }),
     method: request.method,
     headers: [...createApplicationRequestHeaders(request.headers, { denyHeaders })] as [
       string,

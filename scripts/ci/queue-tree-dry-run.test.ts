@@ -144,8 +144,14 @@ describe("queue tree dry run", () => {
   });
   it("does not echo an unvalidated tree into the miss line", async () => {
     const { options } = fixture();
-    const message = await measureQueueTree({ ...options, tree: "bad\n::error::forged" });
-    assertEquals(message, "would not reuse: unsupported queue identity; full pipeline retained");
+    const message = await measureQueueTree({
+      ...options,
+      tree: "bad\n::error::forged",
+    });
+    assertEquals(
+      message,
+      "would not reuse: unsupported queue identity; full pipeline retained",
+    );
   });
   it("escapes the notice so a message cannot start another workflow command", () => {
     assertEquals(
@@ -285,6 +291,76 @@ describe("weekly queue tree audit", () => {
     assertEquals(report.passedHits, 100);
     assertEquals(report.failedHits.map((entry) => entry.run), [101]);
     assertEquals(report.verdict, "blocked");
+  });
+
+  it("splits capped searches into disjoint windows and retains a failed hit", async () => {
+    const runs = Array.from({ length: 1102 }, (_, i) => run(i + 1));
+    const windows: string[] = [];
+    const report = await auditQueueTrees(day, (args) => {
+      if (args[0] === "graphql") {
+        return Promise.resolve({
+          data: {
+            nodes: runs.filter((r) => args.includes(`ids[]=${r.check_suite_node_id}`))
+              .map((r) => suite(r.id, [hit], r.id === 1102)),
+          },
+        });
+      }
+      const window = /created=([^&]+)/.exec(args[0]!)![1]!;
+      windows.push(window);
+      if (windows.length === 1) {
+        return Promise.resolve([
+          { total_count: 1102, workflow_runs: runs.slice(0, 1000) },
+          { total_count: 0, workflow_runs: [] },
+        ]);
+      }
+      const selected = windows.length === 2 ? runs.slice(0, 551) : runs.slice(551);
+      return Promise.resolve([{ total_count: 551, workflow_runs: selected }]);
+    });
+    assertEquals(windows, [
+      "2026-12-16..2026-12-22",
+      "2026-12-16T00:00:00Z..2026-12-19T11:59:59Z",
+      "2026-12-19T12:00:00Z..2026-12-22T23:59:59Z",
+    ]);
+    assertEquals(report.total, 1102);
+    assertEquals(report.passedHits, 1101);
+    assertEquals(report.failedHits.map((entry) => entry.run), [1102]);
+    assertEquals(report.verdict, "blocked");
+  });
+
+  it("rejects incomplete or overlapping split results", async () => {
+    for (
+      const right of [[run(1000)], [run(1000), run(1)], [{
+        ...run(1000),
+        check_suite_node_id: "suite-1",
+      }, run(1001)]]
+    ) {
+      let calls = 0;
+      await assertRejects(
+        () =>
+          auditQueueTrees(day, () => {
+            calls++;
+            if (calls === 1) return Promise.resolve([{ total_count: 1001, workflow_runs: [] }]);
+            const entries = calls === 2 ? Array.from({ length: 999 }, (_, i) => run(i + 1)) : right;
+            return Promise.resolve([{ total_count: entries.length, workflow_runs: entries }]);
+          }),
+        Error,
+        "Incomplete or duplicated workflow run list",
+      );
+    }
+  });
+
+  it("fails closed if a single second still reaches the search cap", async () => {
+    let calls = 0;
+    await assertRejects(
+      () =>
+        auditQueueTrees(day, () => {
+          calls++;
+          return Promise.resolve([{ total_count: 1001, workflow_runs: [] }]);
+        }),
+      Error,
+      "Workflow search cap reached within one second",
+    );
+    assertEquals(calls < 25, true);
   });
 
   it("rejects partial, duplicated or mismatched results", async () => {

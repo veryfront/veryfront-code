@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, withEnv } from "#veryfront/testing";
 import { createExecutorHttpApplicationRuntime } from "#veryfront/server/isolated-http/application-runtime.ts";
 import type { ExecutorHttpInstall } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
+import { createApplicationRequestHeaders } from "#veryfront/security/http/application-request.ts";
 import { mkdir, readTextFile, remove, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { cleanupBundler } from "#veryfront/rendering/cleanup.ts";
 
@@ -124,5 +125,21 @@ describe("installed HTTP application middleware", () => {
     assertEquals(response.status, 200);
     assertStringIncludes(response.headers.get("content-type") ?? "", "text/html");
     assertStringIncludes(await response.text(), "Installed page");
+  });
+
+  it("answers a click with the page's data or the redirect", async () => {
+    const open = (path: string) => {
+      // The project's server gets the headers that an application may see.
+      const headers = createApplicationRequestHeaders(
+        new Headers({ "x-vf-page-data": "page-address", "x-veryfront-navigation": "spa" }),
+      );
+      return runtime.handle(new Request(`${origin}${path}?__vf_page_data=1`, { headers }));
+    };
+    const moved = await open("/old");
+    assertEquals(moved.status, 200);
+    assertEquals(await moved.json(), { redirect: { destination: "/current", permanent: false } });
+    const current = await open("/current");
+    assertEquals([current.status, (await current.json()).slug], [200, "current"]);
+    assertEquals(current.headers.get("cache-control"), "private, no-store");
   });
 });

@@ -23394,6 +23394,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Meetings",
       "description": "List meetings",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.fathom.ai/external/v1/meetings",
@@ -23455,6 +23456,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Transcript",
       "description": "Get transcript",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.fathom.ai/external/v1/recordings/{recordingId}/transcript",
@@ -23472,6 +23474,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Summary",
       "description": "Get summary",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.fathom.ai/external/v1/recordings/{recordingId}/summary",
@@ -23489,6 +23492,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Teams",
       "description": "List teams",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.fathom.ai/external/v1/teams",
@@ -23505,6 +23509,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Team Members",
       "description": "List team members",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.fathom.ai/external/v1/team_members",
@@ -23513,6 +23518,167 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "Pagination cursor from next_cursor in a previous response",
+          },
+        },
+      },
+    }, {
+      "id": "fathom__list_meeting_types",
+      "name": "List Meeting Types",
+      "description": "List active and inactive meeting types",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fathom.ai/external/v1/meeting_types",
+        "params": {
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from next_cursor in the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "fathom__list_users",
+      "name": "List Users",
+      "description": "List account users (admin key required)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fathom.ai/external/v1/users",
+        "params": {
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from next_cursor in the previous response",
+          },
+          "team": { "type": "string", "in": "query", "description": "Team name to filter by" },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "User status: active, deactivated or invited. Do not combine invited with settings_access.",
+          },
+          "settings_access": {
+            "type": "string",
+            "in": "query",
+            "description": "Settings access: none, team_admin or account_admin",
+          },
+        },
+      },
+    }, {
+      "id": "fathom__request_recording_download",
+      "name": "Request Recording Download",
+      "description": "Start private recording download generation",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.fathom.ai/external/v1/recordings/{recordingId}/download",
+        "params": {
+          "recordingId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Recording ID from List Meetings; download access requires ownership or a standard/admin share",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "fathom__get_recording_download",
+      "name": "Get Recording Download",
+      "description": "Get recording download status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fathom.ai/external/v1/recordings/{recordingId}/downloads/{downloadId}",
+        "params": {
+          "recordingId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Recording ID from List Meetings; download access requires ownership or a standard/admin share",
+            "required": true,
+          },
+          "downloadId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "download_id returned by Request Recording Download; use the same API client and poll until completed. Signed file URLs expire after about 24 hours.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "fathom__create_webhook",
+      "name": "Create Webhook",
+      "description": "Send meeting summaries to webhook",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.fathom.ai/external/v1/webhooks",
+        "body": {
+          "destination_url": {
+            "type": "string",
+            "description":
+              "Destination URL that receives meeting summaries (always included), plus any optional content selected below",
+            "inputSchema": { "type": "string", "format": "uri" },
+            "required": true,
+          },
+          "triggered_for": {
+            "type": "array",
+            "description": "Recording categories to deliver to the destination",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "my_recordings",
+                  "shared_external_recordings",
+                  "my_shared_with_team_recordings",
+                  "shared_team_recordings",
+                ],
+              },
+            },
+            "required": true,
+          },
+          "include_summary": {
+            "type": "boolean",
+            "description": "Always include summaries so every webhook delivers content",
+            "default": true,
+            "fixed": true,
+          },
+          "include_transcript": { "type": "boolean", "description": "Include meeting transcripts" },
+          "include_action_items": {
+            "type": "boolean",
+            "description": "Include meeting action items",
+          },
+          "include_crm_matches": {
+            "type": "boolean",
+            "description": "Include matches from your linked CRM or your team's linked CRM",
+          },
+        },
+      },
+    }, {
+      "id": "fathom__delete_webhook",
+      "name": "Delete Webhook",
+      "description": "Delete meeting webhook",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.fathom.ai/external/v1/webhooks/{webhookId}",
+        "params": {
+          "webhookId": {
+            "type": "string",
+            "in": "path",
+            "description": "Webhook ID returned by Create Webhook",
+            "required": true,
           },
         },
       },
@@ -23557,6 +23723,10 @@ export const connectors: IntegrationConfig[] = [
         "Fathom authenticates with an 'X-Api-Key' request header",
         "Rate limit is 60 requests per 60-second window",
         "Transcript and summary endpoints can also deliver asynchronously to a destination_url; these tools fetch the data directly",
+        "List Meeting Types returns active and inactive types; pass a returned name as the meeting_type filter to List Meetings",
+        "List Users requires an account-admin API key; other keys receive 403",
+        "Request Recording Download uses polling rather than a callback destination; pass its download_id to Get Recording Download",
+        "Create Webhook always sends summaries and can also send transcripts, action items or CRM matches; Delete Webhook stops future deliveries",
       ],
       "documentation": "https://developers.fathom.ai",
     },
@@ -29096,6 +29266,389 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "events" },
+      },
+    }, {
+      "id": "gocardless__get_customer",
+      "name": "Get customer",
+      "description": "Get customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless customer ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_customer_bank_account",
+      "name": "Get customer bank account",
+      "description": "Get customer bank account",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/customer_bank_accounts/{bankAccountId}",
+        "params": {
+          "bankAccountId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless bankAccount ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_mandate",
+      "name": "Get mandate",
+      "description": "Get mandate",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/mandates/{mandateId}",
+        "params": {
+          "mandateId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless mandate ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_subscription",
+      "name": "Get subscription",
+      "description": "Get subscription",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/subscriptions/{subscriptionId}",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless subscription ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_refund",
+      "name": "Get refund",
+      "description": "Get refund",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/refunds/{refundId}",
+        "params": {
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless refund ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_payout",
+      "name": "Get payout",
+      "description": "Get payout",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/payouts/{payoutId}",
+        "params": {
+          "payoutId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless payout ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_event",
+      "name": "Get event",
+      "description": "Get event",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/events/{eventId}",
+        "params": {
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless event ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__list_customer_bank_accounts",
+      "name": "List customer bank accounts",
+      "description": "List customer bank accounts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/customer_bank_accounts",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "customer": { "type": "string", "in": "query", "description": "Filter by customer" },
+        },
+      },
+    }, {
+      "id": "gocardless__list_subscriptions",
+      "name": "List subscriptions",
+      "description": "List subscriptions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/subscriptions",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "customer": { "type": "string", "in": "query", "description": "Filter by customer" },
+          "mandate": { "type": "string", "in": "query", "description": "Filter by mandate" },
+          "status": { "type": "string", "in": "query", "description": "Filter by status" },
+        },
+      },
+    }, {
+      "id": "gocardless__list_refunds",
+      "name": "List refunds",
+      "description": "List refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/refunds",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "payment": { "type": "string", "in": "query", "description": "Filter by payment" },
+          "mandate": { "type": "string", "in": "query", "description": "Filter by mandate" },
+          "refund_type": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by refund type",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__list_payouts",
+      "name": "List payouts",
+      "description": "List payouts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/payouts",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "creditor": { "type": "string", "in": "query", "description": "Filter by creditor" },
+          "creditor_bank_account": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by creditor bank account",
+          },
+          "currency": { "type": "string", "in": "query", "description": "Filter by currency" },
+          "status": { "type": "string", "in": "query", "description": "Filter by status" },
+        },
+      },
+    }, {
+      "id": "gocardless__list_payout_items",
+      "name": "List payout items",
+      "description": "List payout items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/payout_items",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "payout": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Required payout ID; only payouts from the last six months are available",
+            "required": true,
+          },
+        },
       },
     }],
     "prompts": [{

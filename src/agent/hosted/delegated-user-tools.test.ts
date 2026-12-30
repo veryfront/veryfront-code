@@ -235,6 +235,27 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
     assertEquals(calls.length, 1);
   });
 
+  it("returns a project's budget limit in credits only", async () => {
+    const legacyProject = {
+      id: PROJECT_ID,
+      slug: "bright-mountain",
+      name: "Bright Mountain",
+      budget: { monthly_limit_usd: 25, monthly_limit_credits: 2500 },
+    };
+    const projects: unknown[] = [legacyProject, { ...legacyProject, budget: null }];
+    const { client } = delegatedApi(() => Response.json(projects.shift()));
+    const tools = createHostedDelegatedUserTools(client);
+
+    assertEquals(await execute(tools, "user_project_get", { project_reference: PROJECT_ID }), {
+      ...legacyProject,
+      budget: { monthly_limit_credits: 2500 },
+    });
+    assertEquals(await execute(tools, "user_project_get", { project_reference: PROJECT_ID }), {
+      ...legacyProject,
+      budget: null,
+    });
+  });
+
   it("requires exactly one scope for input requests", async () => {
     const { calls, client } = delegatedApi(() => Response.json({}));
     const tools = createHostedDelegatedUserTools(client);
@@ -3283,7 +3304,6 @@ describe("agent/hosted/delegated-user-tools account admin tools", () => {
         budget: {
           id: BUDGET_ID,
           monthly_limit_credits: 750,
-          monthly_limit_usd: 7.5,
           scope: { kind: "project", project_id: PROJECT_ID, user_id: null, api_key_id: null },
           status: { used: 10, remaining: 740, resets_at: "2027-01-01T00:00:00.000Z" },
         },
@@ -3679,10 +3699,16 @@ describe("agent/hosted/delegated-user-tools account admin tools", () => {
   });
 
   it("lists the account's budgets without a card", async () => {
-    const { calls, tools } = approvalApi([() => approvalStatus("pending")]);
+    const { monthly_limit_usd: _legacyLimit, ...legacyCredits } = budget(BUDGET_ID, 500);
+    const { monthly_limit_usd: _removedLimit, ...creditsOnly } = budget(OTHER_BUDGET_ID, 750);
+    const pageInfo = { next: "next-page" };
+    const { calls, tools } = approvalApi([() => approvalStatus("pending")], {
+      read: () =>
+        Response.json({ data: [budget(BUDGET_ID, 500), creditsOnly], page_info: pageInfo }),
+    });
     assertEquals(
       await execute(tools, "user_account_budgets_list", { account_id: ACCOUNT_ID, limit: 20 }),
-      { data: [budget(BUDGET_ID, 500)], page_info: { next: null } },
+      { data: [legacyCredits, creditsOnly], page_info: pageInfo },
     );
     assertEquals(calls.map((call) => [call.method, call.url.pathname, call.url.search]), [
       ["GET", BUDGETS_PATH, "?limit=20"],
