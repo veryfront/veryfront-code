@@ -416,6 +416,8 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       `import { g } from "./g.ts"; export function f(k) { let { o } = { o: g() }; o = { ...o }; return o[k]; }`,
     "the versions of a process":
       `export function f(k) { let { versions } = process; if (!versions) versions = {}; return versions[k]; }`,
+    "a property that another object is given a function for":
+      `const s = { o: {} }; export function f(button, k) { button.o = () => 1; let { o } = s; o = { ...o }; return o[k]; }`,
     "a property with an imported default and a new value":
       `import { defaults } from "./d.ts"; export function f(data, k) { let { o = defaults } = data; o = { ...o, n: 1 }; return o[k]; }`,
     "an assigned property with a type and a new value":

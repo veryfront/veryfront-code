@@ -233,8 +233,8 @@ function sourceOf(value: ASTNode, reads: Reads): Source {
  * name again, in any scope, or assigns to it: its value is then not certain.
  */
 class Literals extends Map<string, ASTNode | null> {
-  /** What the module assigns to properties, by the property's name. */
-  readonly assigned = new Map<string, ASTNode[]>();
+  /** Assignments to properties, by the property's name. */
+  readonly assigned = new Map<string, { object: unknown; value: unknown }[]>();
 }
 
 const WRAPPER_TYPES = new Set([
@@ -318,7 +318,7 @@ function noteAssignedProperty(node: ASTNode, literals: Literals): void {
   const name = propertyName({ ...target, key: target.property });
   if (name === null) return;
   const values = literals.assigned.get(name) ?? [];
-  values.push(node.right as ASTNode);
+  values.push({ object: target.object, value: node.right });
   literals.assigned.set(name, values);
 }
 
@@ -429,6 +429,7 @@ class HeldValues {
   /** Whether `value` can hold a function, a class or a global that is worth following. */
   leads(value: unknown): boolean {
     for (const held of this.of(value)) {
+      countLooked(1);
       if (typeof held === "string" ? held !== "environment" : this.contentLeads(held)) return true;
     }
     return false;
@@ -550,7 +551,10 @@ class HeldValues {
       ? [entries[Number(name)]]
       : entries.filter((entry) => isList || mayBeNamed(entry, name));
     const values = own.filter((entry) => !isSpread(entry)).map(contentOf);
-    if (name !== null) values.push(...this.literals.assigned.get(name) ?? []);
+    for (const { object, value } of this.literals.assigned.get(name ?? "") ?? []) {
+      countLooked(1);
+      if (this.of(object).has(owner)) values.push(value);
+    }
     const all = new Set(this.all(values));
     const spread = own.filter(isSpread).map((entry) => entry.argument);
     for (const source of [...spread, owner.superClass]) {

@@ -172,6 +172,16 @@ describe("routing/api/module-loader the second source check", () => {
     }
   });
 
+  it("has nothing to add when many defaults share many possible values", async () => {
+    const takes = Array.from({ length: 20_000 }, (_, n) => `let { z: q${n} = A } = l;`);
+    const source = `const o = { ${"p: {}, ".repeat(100_000)} };
+      export function z() { const A = o.p; }
+      export function w(l) { ${takes.join(" ")} }`;
+    const started = performance.now();
+    assertEquals(await analyzePatterns(source, {}), null);
+    assertEquals(performance.now() - started < 10_000, true);
+  });
+
   it("does not stand in the way of a very long list", async () => {
     const source = `export const words = [${"1,".repeat(150_000)}];`;
     const analysis = await analyzeAndFindPatterns(source, {}, new BabelParseOnlyParser());
