@@ -856,24 +856,27 @@ function parseWorkflowProgressStore(
   return { workflow_progress_store: value };
 }
 
-function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecuteRequest & {
-  runtimeTargetReleaseId?: string;
-} {
-  if (!isRecord(value)) throw INPUT_VALIDATION_FAILED.create({ detail: "Expected object" });
-
-  const runId = value.runId;
-  const canonicalRunId = parseCanonicalProjectRunId(value.canonicalRunId);
-  const executionAttemptId = parseCanonicalProjectRunId(value.executionAttemptId);
-  const kind = value.kind;
-  const target = value.target;
-  const projectId = value.projectId;
-
-  if (typeof runId !== "string" || !runId) {
-    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid runId" });
+function parseExecutionSource(
+  value: Record<string, unknown>,
+  kind: ProjectRunExecuteRequest["kind"],
+) {
+  // A distinct wire kind makes older receivers reject the request instead of ignoring its
+  // release precondition. Execution and workflow storage retain the environment selector.
+  if (value.runtimeTargetKind !== "environment_release") {
+    if (value.runtimeTargetReleaseId !== undefined) {
+      throw INPUT_VALIDATION_FAILED.create({ detail: "Unexpected runtimeTargetReleaseId" });
+    }
+    return { runtimeTargetKind: parseRuntimeTargetKind(value.runtimeTargetKind) };
   }
-  if (runId !== pathRunId) {
-    throw INPUT_VALIDATION_FAILED.create({ detail: "Run id does not match request path" });
-  }
+  const runtimeTargetReleaseId = value.runtimeTargetReleaseId;
+  if (
+    typeof runtimeTargetReleaseId !== "string" || !runtimeTargetReleaseId.trim() ||
+    kind === "tool" || value.runtimeConfiguration !== undefined
+  ) throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid release-bound runtime target" });
+  return { runtimeTargetKind: "environment" as const, runtimeTargetReleaseId };
+}
+
+function parseExecutionKind(kind: unknown): ProjectRunExecuteRequest["kind"] {
   if (kind === "eval") {
     throw new ControlPlaneRequestError(
       400,
@@ -883,12 +886,14 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
   if (kind !== "task" && kind !== "workflow" && kind !== "tool") {
     throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid run kind" });
   }
-  if (typeof target !== "string" || !target) {
-    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid target" });
-  }
-  if (typeof projectId !== "string" || !projectId) {
-    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid projectId" });
-  }
+  return kind;
+}
+
+function validateExecutionTarget(
+  kind: ProjectRunExecuteRequest["kind"],
+  target: string,
+  schemaProtocol: unknown,
+) {
   if (kind === "task" && !target.startsWith("task:")) {
     throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid task target" });
   }
@@ -899,31 +904,45 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
     throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid tool target" });
   }
 
-  if (kind === "tool" && value.schema_snapshot_protocol !== undefined) {
+  if (kind === "tool" && schemaProtocol !== undefined) {
     throw INPUT_VALIDATION_FAILED.create({
       detail: "Schema snapshot protocol is unavailable for tool runs",
     });
   }
+}
+
+function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecuteRequest & {
+  runtimeTargetReleaseId?: string;
+} {
+  if (!isRecord(value)) throw INPUT_VALIDATION_FAILED.create({ detail: "Expected object" });
+
+  const runId = value.runId;
+  const canonicalRunId = parseCanonicalProjectRunId(value.canonicalRunId);
+  const executionAttemptId = parseCanonicalProjectRunId(value.executionAttemptId);
+  const target = value.target;
+  const projectId = value.projectId;
+
+  if (typeof runId !== "string" || !runId) {
+    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid runId" });
+  }
+  if (runId !== pathRunId) {
+    throw INPUT_VALIDATION_FAILED.create({ detail: "Run id does not match request path" });
+  }
+  const kind = parseExecutionKind(value.kind);
+  if (typeof target !== "string" || !target) {
+    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid target" });
+  }
+  if (typeof projectId !== "string" || !projectId) {
+    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid projectId" });
+  }
+  validateExecutionTarget(kind, target, value.schema_snapshot_protocol);
 
   const deadlineAt = parseProjectRunDeadline(value.deadlineAt);
 
   const attempt = parseProjectRunAttempt(value.attempt);
 
-  // A distinct wire kind makes older receivers reject the request instead of ignoring its
-  // release precondition. Execution and workflow storage retain the environment selector.
-  const releaseBound = value.runtimeTargetKind === "environment_release";
-  const runtimeTargetReleaseId = value.runtimeTargetReleaseId;
-  if (releaseBound) {
-    if (
-      typeof runtimeTargetReleaseId !== "string" || !runtimeTargetReleaseId.trim() ||
-      kind === "tool" || value.runtimeConfiguration !== undefined
-    ) throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid release-bound runtime target" });
-  } else if (runtimeTargetReleaseId !== undefined) {
-    throw INPUT_VALIDATION_FAILED.create({ detail: "Unexpected runtimeTargetReleaseId" });
-  }
-  const runtimeTargetKind = releaseBound
-    ? "environment"
-    : parseRuntimeTargetKind(value.runtimeTargetKind);
+  const source = parseExecutionSource(value, kind);
+  const { runtimeTargetKind } = source;
   const runtimeTargetEnvironmentId = parseOptionalNullableString(
     value.runtimeTargetEnvironmentId,
     "runtimeTargetEnvironmentId",
@@ -948,7 +967,7 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
   });
   return {
     ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
-    ...(typeof runtimeTargetReleaseId === "string" ? { runtimeTargetReleaseId } : {}),
+    ...source,
     runId,
     ...(value.schema_snapshot_protocol === undefined
       ? {}
@@ -960,7 +979,6 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
     target,
     projectId,
     runtimeAgUiEndpoint: parseOptionalUrl(value.runtimeAgUiEndpoint, "runtimeAgUiEndpoint"),
-    runtimeTargetKind,
     runtimeTargetEnvironmentId,
     runtimeTargetBranchId,
     deadlineAt,
