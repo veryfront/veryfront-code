@@ -349,6 +349,13 @@ describe("source maps that a build reads", () => {
     assert(text.includes("own.css") && text.includes("xxx"), text.slice(0, 500));
   });
 
+  it("keeps the values of a large style without maps", async () => {
+    const value = "\\/*# sourceMappingURL=a";
+    const contents = `/*${"x".repeat(9_000)}*/\nb { --note: ${value}; }`;
+    const text = await bundle({ stdin: { contents, loader: "css" }, outdir: root });
+    assert(text.includes("sourceMappingURL=a"), text);
+  });
+
   it("keeps the value of a custom property", async () => {
     const value = "#sourceMappingURL=a @sourceMappingURL=b";
     const contents = `a { --note: ${value}; color: red }`;

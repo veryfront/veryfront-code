@@ -939,7 +939,8 @@ async function runBuild(
       metafile: result.metafile as Metafile | undefined,
     };
   } catch (error) {
-    recordServiceLoss(error);
+    // A build that was cancelled fails with the reason of the caller.
+    if (!options.signal?.aborted) recordServiceLoss(error);
     await fileAccess.failure(error);
     const { errors, warnings } = error as Partial<BundleResult>;
     // A failure to print must not hide why the build failed.

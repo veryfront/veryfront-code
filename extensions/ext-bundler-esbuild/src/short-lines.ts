@@ -200,7 +200,7 @@ export class ShortLines {
         if (!settings || await this.#mayRead(settings)) throw error;
         throw new SourceCheckError(REFUSED_SETTINGS, file.path);
       });
-    if (STYLES.has(loader)) contents = withOwnReference(contents);
+    if (this.#settings.sourcemap && STYLES.has(loader)) contents = withOwnReference(contents);
     // A TypeScript file stays a module when all it imports and exports are types.
     if (
       loader.startsWith("ts") && MODULE_SYNTAX.test(code) && !MODULE_SYNTAX.test(contents) &&
