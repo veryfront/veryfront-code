@@ -66,7 +66,6 @@ import {
   serializeLayoutProps,
   serializeLayouts,
 } from "./pipeline-helpers.ts";
-import { join } from "#veryfront/compat/path";
 import type { EntityInfo, LayoutItem, MdxBundle, PageBundle } from "#veryfront/types";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -106,7 +105,7 @@ import {
 } from "#veryfront/data/response-metadata.ts";
 import { clearSSRModuleCacheForProject } from "#veryfront/modules/react-loader/index.ts";
 import { setupSSRGlobals } from "../ssr-globals.ts";
-import { LAYOUT_EXTENSIONS } from "../layouts/types.ts";
+import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
 import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
 import {
   type ProgressTimeoutControl,
@@ -2211,14 +2210,9 @@ export class RenderPipeline {
   }
 
   private async resolveAppPath(): Promise<string | undefined> {
-    for (const ext of LAYOUT_EXTENSIONS) {
-      const candidatePath = join(this.config.projectDir, `components/app.${ext}`);
-      if (await this.config.adapter.fs.exists(candidatePath)) {
-        return extractRelativePathShared(candidatePath, this.config.projectDir);
-      }
-    }
-
-    return undefined;
+    const { projectDir, adapter, config } = this.config;
+    const path = await resolveAppComponentPath(projectDir, adapter, config);
+    return path ? extractRelativePathShared(path, projectDir) : undefined;
   }
 
   private resolveProjectUpdatedAt(): string | undefined {
