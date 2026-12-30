@@ -16,6 +16,8 @@ import {
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join } from "#veryfront/compat/path";
+import { build } from "veryfront/extensions/bundler";
+import { createIsolatedPageEntrySource } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import {
   __resetPoolForTests,
@@ -508,6 +510,27 @@ settings {settings.state}
       assertEquals(metadata, { title: "Own" });
       assertEquals(getWorkerPool().getStats().poolSize, 0);
     });
+  });
+
+  it("builds a page without metadata without warnings", async () => {
+    const { warnings } = await build({
+      stdin: { contents: createIsolatedPageEntrySource("./page.md", ["./layout.mdx"]) },
+      bundle: true,
+      write: false,
+      format: "esm",
+      logLevel: "silent",
+      plugins: [{
+        name: "content-modules",
+        setup(plugin) {
+          plugin.onResolve({ filter: /^\.\// }, ({ path }) => ({ path, namespace: "content" }));
+          plugin.onResolve({ filter: /^react$/ }, () => ({ external: true }));
+          plugin.onLoad({ filter: /.*/, namespace: "content" }, () => ({
+            contents: "export default function MDXContent() { return null; }",
+          }));
+        },
+      }],
+    });
+    assertEquals((warnings ?? []).map(({ text }) => text), []);
   });
 
   it("refuses a page whose metadata the server did not expect", async () => {

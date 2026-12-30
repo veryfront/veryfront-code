@@ -212,8 +212,9 @@ function contentLayout(namespace) {
   return ({ children }) =>
     Layout ? createElement(Layout, { components: {} }, children) : children;
 }
-const exportsMetadata = ${isContentModulePath(pageSpecifier)} &&
-  Boolean(Module0.metadata || Module0.generateMetadata);
+// Read in a function: the bundler warns about a direct read of a missing export.
+const hasMetadata = (namespace) => Boolean(namespace.metadata || namespace.generateMetadata);
+const exportsMetadata = ${isContentModulePath(pageSpecifier)} && hasMetadata(Module0);
 const [Page, ...layouts] = [${components.join(", ")}];
 export default function VeryfrontIsolatedPage(props) {
   if (props[${metadataKey}]) {
