@@ -696,6 +696,38 @@ describe("the head of a layout that also runs in the browser", () => {
     assertEquals(named(), ["layout"]);
   });
 
+  it("keeps the place of a tag that moves in the head", async () => {
+    await stop();
+    const layoutTag = { name: "description", content: "layout" };
+    await start("", [{ tagName: "meta", attributes: Object.entries(layoutTag) }]);
+    await render([
+      React.createElement("title", { key: "older" }, "Older"),
+      React.createElement("title", { key: "newer" }, "Newer"),
+      React.createElement("meta", { ...layoutTag, key: "l" }),
+    ]);
+    const { document } = dom.window;
+    for (const tag of [...document.head.querySelectorAll("title, meta")].toReversed()) {
+      document.head.append(tag);
+    }
+    await settle();
+    assertEquals(document.title, "Newer");
+    assertEquals(document.head.querySelector("meta")?.getAttribute("name"), "description");
+  });
+
+  it("prefers the inner of two tags that were equal at first", async () => {
+    await stop();
+    const layoutTag = { name: "description", content: "same" };
+    await start("", [{ tagName: "meta", attributes: Object.entries(layoutTag) }]);
+    const tag = (key: string, content: string) =>
+      React.createElement("meta", { name: "description", content, key });
+    const page = tag("page", "page");
+    await render([page, tag("outer", "same"), tag("inner", "same")]);
+    await render([page, tag("outer", "outer updated"), tag("inner", "same")]);
+    await render([tag("outer", "outer updated"), tag("inner", "same")]);
+    const named = dom.window.document.head.querySelector('[name="description"]');
+    assertEquals(named?.getAttribute("content"), "same");
+  });
+
   it("leaves other tags alone when a tag loses its name", async () => {
     await stop();
     const layoutTag = { name: "description", content: "layout" };

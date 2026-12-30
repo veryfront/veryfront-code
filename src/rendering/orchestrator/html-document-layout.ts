@@ -260,8 +260,9 @@ export function findOverriddenLayoutTags(
  * - Of the tags that name the same thing, such as the canonical address, one has
  *   an effect: the page's, or else the innermost layout's. In the others the
  *   attribute that names it has another value until that one goes away or names
- *   something else. A browser can apply a viewport or referrer tag as soon as it changes, so
- *   the one that has an effect is applied again after that.
+ *   something else. Of equal tags the newest counts as the innermost. A browser can
+ *   apply a viewport or referrer tag as soon as it changes, so the one that has an
+ *   effect is applied again after that.
  *
  * The last two go on after the start, because a layout's tags may arrive late.
  * A tag that React uses always stays. The script ignores its own changes and tags
@@ -293,7 +294,7 @@ export function buildLayoutHeadScript(
       return plain(node).isEqualNode(e);
     });
     if(place<0)return false;
-    replaceable.push({node:node,place:place,names:{}});
+    replaceable.unshift({node:node,place:place,names:{}});
     return hasOther(kind(node),[node]);
   }
   var OFF="vf-replaced",NAMES=["rel","name","property"];
@@ -333,6 +334,7 @@ export function buildLayoutHeadScript(
   }
   function added(node){
     if(node.parentNode!==head||!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||!usedByReact(node))return;
+    if(titles.concat(replaceable).some(function(t){return t.node===node}))return;
     if(trackReplaceable(node))return;
     var place=node.tagName==="TITLE"?layoutTitles.lastIndexOf(node.text):-1,isLayoutTitle=place>=0,replaced=null;
     if(!started||isLayoutTitle)own=own.filter(function(e){
