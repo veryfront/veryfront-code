@@ -57,6 +57,53 @@ describe("rendering/layouts/utils/discovery", () => {
         },
       } as unknown as RuntimeAdapter);
 
+    it("reuses wrapper lookups only within an adapter source snapshot", async () => {
+      clearLayoutDiscoveryCache();
+      let version: number | undefined = 1;
+      let calls = 0;
+      let failure = false;
+      const files = new Set<string>();
+      const adapter = {
+        fs: {
+          getSourceSnapshotVersion: () => version,
+          stat: (path: string) => {
+            calls++;
+            if (failure) return Promise.reject(new Error("Temporarily unavailable"));
+            if (files.has(path)) return Promise.resolve({ isFile: true });
+            return Promise.reject(FILE_NOT_FOUND.create({ detail: "File not found" }));
+          },
+        },
+      } as unknown as RuntimeAdapter;
+      const check = () => mayHaveWrapper("pages/blog/open.tsx", "/app", adapter);
+      assertEquals(await check(), false);
+      const firstCalls = calls;
+      assertEquals(firstCalls > 0, true);
+      assertEquals(await check(), false);
+      assertEquals(calls, firstCalls, "same snapshot must not repeat missing-file searches");
+      files.add("/app/pages/layout.tsx");
+      version++;
+      assertEquals(await check(), true);
+      assertEquals(calls > firstCalls, true);
+      files.clear();
+      clearLayoutDiscoveryCache("/app");
+      assertEquals(await check(), false);
+      version++;
+      failure = true;
+      assertEquals(await check(), true, "uncertain lookups must remain wrapped");
+      failure = false;
+      assertEquals(await check(), false, "lookup failures must be retried");
+      version = undefined;
+      assertEquals(await check(), false);
+      files.add("/app/components/app.tsx");
+      assertEquals(await check(), true, "mutable sources without snapshots must not cache");
+      const otherAdapter = createMockAdapter();
+      otherAdapter.fs.stat = () =>
+        Promise.reject(FILE_NOT_FOUND.create({ detail: "File not found" }));
+      otherAdapter.fs.getSourceSnapshotVersion = () => 1;
+      assertEquals(await mayHaveWrapper("pages/blog/open.tsx", "/app", otherAdapter), false);
+      clearLayoutDiscoveryCache();
+    });
+
     it("is false only if every file is known to be missing", async () => {
       assertEquals(await check(null), false);
       assertEquals(await check(null, undefined, "pages/blog/open.tsx"), false);

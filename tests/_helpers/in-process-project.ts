@@ -132,7 +132,7 @@ interface PipelineHandle {
  * closing them once the pipeline is torn down is what lets tests on this
  * harness keep the sanitizers on.
  */
-function trackMessageChannels(): () => void {
+export function trackMessageChannels(): () => void {
   const NativeMessageChannel = globalThis.MessageChannel;
   const opened: MessageChannel[] = [];
   globalThis.MessageChannel = class TrackedMessageChannel extends NativeMessageChannel {
