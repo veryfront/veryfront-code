@@ -27,8 +27,9 @@ token never authenticates you to Veryfront.
 
 ## Credentials versus grants
 
-Four independent controls decide whether a call runs. No integration policy
-setup is required.
+Four independent controls decide whether a project call runs. No integration
+policy setup is required. For shared agents, see
+[Personal connections in account chat](#personal-connections-in-account-chat).
 
 1. **Platform credential:** A Veryfront API key or login token. It identifies the
    caller and is limited by its own scopes.
@@ -104,6 +105,8 @@ For Outlook app-only access, use `createOutlookServiceAccountToolSource`. See
 
 ## Connection scope
 
+When you connect an integration in a project, choose one of these scopes.
+
 | Scope     | Owner                       | Who can use it                            | Create it with                                                                               |
 | --------- | --------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `user`    | One user inside one project | That user's calls and runs in the project | `veryfront integration connect "<NAME>" --project "<PROJECT_SLUG>"` (default scope)          |
@@ -113,6 +116,33 @@ The default scope is always `user`; Veryfront never creates a shared connection
 unless you ask for `project`. The REST API still accepts the legacy value
 `endUser` as `user`, and responses always use `user`. The CLI and the TypeScript
 client accept only `user` and `project`.
+
+### Personal connections in account chat
+
+When a shared agent asks you to connect Gmail, choose the Google account you
+want the agent to use. The connection belongs to you in that Veryfront account.
+Other members connect their own accounts. You do not need access to the
+agent's source project.
+
+1. Sign in to Veryfront and open the shared agent in account chat.
+2. On the waiting reply, select **Connect** and approve access with the provider.
+   Once Studio confirms the connection, it asks the agent to resume the same reply.
+3. If you already connected and the reply still offers **Continue**, select it.
+   If the card says **Reconnect**, approve access again.
+
+A personal connection has `scope: "user"`. It does not give a schedule,
+webhook or channel access to your provider account.
+
+To check or remove your connection, use your signed-in session with the
+account API. Replace `{account_id}` with the Veryfront account ID and
+`{integration_name}` with the connector name, such as `gmail`.
+
+- Check `GET /accounts/{account_id}/integrations/{integration_name}/connection-status`.
+  A connected account returns `connected: true` and a `connection_id`.
+- List connections with `GET /connections?account_id={account_id}` using the
+  same account ID. Your account chat connection has `project: null`.
+- To disconnect, use the `connection_id` from the status response in
+  `DELETE /accounts/{account_id}/integrations/{integration_name}/connections/{connection_id}`.
 
 ## Selection and schema reference
 
