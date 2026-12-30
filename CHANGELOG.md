@@ -6,6 +6,24 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Update agent route inputs
+
+Pass route context with `agent.respond(request, { context })`. The one-argument
+form still works and ignores the body's `context` field. Keep system instructions
+on the agent. HTTP routes leave system messages out of conversation history.
+Send at least one other message with them. `useChat` keeps system messages in
+local history and leaves them out of the request.
+
+When `allowedModels` is nonempty, use a listed override for `generate()`,
+`stream()`, and HTTP requests. Omit the override to use the configured default.
+
+Knowledge search uses `context.apiUrl` only when `context.authToken` is set too.
+Otherwise it uses `VERYFRONT_API_URL`. Pass both, or neither.
+
+Affected exports
+
+- `./agent#Agent changed`
+
 ### Breaking: Agent memory lasts for one request, tool call or workflow step
 
 If you set `memory` on an agent, send the full conversation with each request to
@@ -39,6 +57,30 @@ for the optional settings.
 Affected exports
 
 - `./embedding#UploadHandlerConfig changed`
+
+### Breaking: Set the request size for large API uploads
+
+This affects only apps that you host yourself. Sites that Veryfront hosts accept
+the same requests as before.
+
+Self-hosted API routes that run in the server process now default to 1 MiB per
+body, and workflow HTTP handlers to 10 MiB. Larger bodies receive HTTP 413.
+Before upgrading, [set `maxBodySize` in bytes](docs/guides/api-routes.md#set-a-request-body-limit)
+on routes that accept larger requests. For workflow requests over 10 MiB, set it
+in the `createWorkflowHandler` options too.
+
+This also applies to routes that mount `createChatUploadHandler` or
+`createUploadHandler`. Match the route export to the factory's complete
+multipart budget. The chat and RAG guides and the docs-agent template include
+the required export. Factory options alone do not change the route limit.
+
+Self-hosted in-process routes now buffer the full body before invoking the handler.
+Request-body streams become available after the upload finishes.
+
+Affected exports
+
+- `.#APIRoute changed`
+- `./workflow#WorkflowHandlerOptions changed`
 
 ## 0.1.1298 - 2026-12-30
 

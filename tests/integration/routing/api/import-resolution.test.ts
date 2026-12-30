@@ -109,6 +109,18 @@ const PLAIN = (value: string) => `export const value = "${value}";`;
 const projects = [["hosted", hostedProject], ["local", localProject]] as const;
 
 describe("integration/routing/api import resolution", () => {
+  it("keeps local route settings alongside the method exports", async () => {
+    const project = await localProject({
+      [ROUTE]: "export const maxBodySize = 42; export function POST() { return new Response(); }",
+    });
+    const loaded = await loadHandlerModule({
+      ...project,
+      modulePath: join(project.projectDir, ROUTE),
+      allowHostProjectCodeExecution: true,
+    });
+    assertEquals(loaded?.maxBodySize, 42);
+  });
+
   for (const [kind, project] of projects) {
     describe(`${kind} project`, () => {
       for (const specifier of ["@/lib/typed", "../../../lib/typed"]) {

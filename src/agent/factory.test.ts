@@ -1,3 +1,4 @@
+import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
 import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
@@ -1826,6 +1827,87 @@ description: Excluded skill
         "the schema rejection is reported separately from malformed JSON",
       );
     });
+
+    for (const hosted of [false, true]) {
+      it(`passes route options to tools in a ${hosted ? "hosted" : "local"} run`, async () => {
+        const observed: unknown[] = [];
+        const lookup = tool({
+          id: "lookup",
+          description: "Read the current locale.",
+          inputSchema: defineSchema((v) => v.object({}))(),
+          execute: (_input, context) => {
+            observed.push([context?.userId, context?.locale, context?.extra]);
+            return "done";
+          },
+        });
+        const model = scriptedModel([
+          { toolCalls: [{ id: "lookup-1", name: "lookup", input: {} }] },
+          { text: "complete" },
+        ]);
+        const assistant = agent({
+          system: "Use lookup.",
+          model: "host/default",
+          allowedModels: ["host/one"],
+          tools: { lookup },
+          toolLoading: "eager",
+          maxSteps: 2,
+          resolveModelTransport: () => ({ model }),
+        });
+        const run = async () => {
+          const response = await assistant.respond(
+            new Request("https://agent.example.test/", {
+              method: "POST",
+              body: JSON.stringify({
+                messages: [{ id: "m", role: "user", parts: [{ type: "text", text: "Hello" }] }],
+                context: { locale: "fr", extra: true },
+              }),
+            }),
+            { context: { userId: "fixture-user", locale: "en" } },
+          );
+          assertStringIncludes(await response.text(), "complete");
+        };
+        if (hosted) await runWithRequestContext({ projectSlug: "acme", token: "fixture" }, run);
+        else await run();
+        assertEquals(observed, [["fixture-user", "en", undefined]]);
+      });
+    }
+
+    it("checks the message contract before the model", async () => {
+      const assistant = agent({
+        system: "Stay helpful.",
+        allowedModels: ["host/one"],
+      });
+      const response = await assistant.respond(
+        new Request("https://agent.example.test/", {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [{ id: "m", role: "system", parts: [{ type: "text", text: "Hello" }] }],
+            model: "host/two",
+          }),
+        }),
+      );
+      assertEquals(response.status, 400);
+      assertEquals((await response.json()).error, "Invalid agent request");
+    });
+
+    for (const method of ["stream", "generate"] as const) {
+      it(`applies configured choices to ${method}`, async () => {
+        const assistant = agent({
+          system: "Stay helpful.",
+          model: "host/default",
+          allowedModels: ["host/one"],
+          resolveModelTransport: () => {
+            throw new Error("Unexpected transport call");
+          },
+        });
+        const input = { input: "Hello", model: "host/two" };
+        await assertRejects(
+          async () => await assistant[method](input),
+          Error,
+          'Model "host/two" is not allowed',
+        );
+      });
+    }
 
     it("rejects a model override outside the configured allowlist", async () => {
       const assistant = agent({

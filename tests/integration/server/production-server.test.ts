@@ -12,7 +12,7 @@
 
 import { ensureTestSchemaValidator } from "#veryfront/schemas/_test-setup.ts";
 
-import { assert, assertEquals, assertExists } from "#veryfront/testing/assert";
+import { assert, assertEquals, assertExists, assertStringIncludes } from "#veryfront/testing/assert";
 import { join } from "#veryfront/compat/path";
 import { afterAll, describe, it } from "#veryfront/testing/bdd";
 import { mkdir, writeTextFile } from "#veryfront/testing/deno-compat";
@@ -852,14 +852,9 @@ describe(
             const html = await response.text();
 
             assertEquals(response.status, 404, "Should return 404 status");
-            assert(
-              html.includes("Page Not Found") || html.includes("404"),
-              "Should show 404 message",
-            );
-            assert(
-              html.includes("non-existent-page") || html.includes("/non-existent-page"),
-              "Should include requested path",
-            );
+            assertStringIncludes(html, '<h1 class="title">Not Found</h1>', "Should show 404 heading");
+            assertStringIncludes(html, "<title>Not found</title>", "Should use a neutral title");
+            assertStringIncludes(html, "non-existent-page", "Should include requested path");
           });
         });
 

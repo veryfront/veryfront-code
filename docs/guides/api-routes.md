@@ -155,6 +155,46 @@ export async function GET(ctx: APIContext) {
 
 ## Request parsing
 
+### Set a request body limit
+
+Self-hosted app and pages routes that run in the server process accept up to
+1 MiB (1,048,576 bytes) by default. Veryfront counts bytes as it reads the
+body. If the body exceeds the limit, Veryfront returns HTTP 413 before
+calling the route handler.
+
+Veryfront buffers the complete body before calling an in-process route.
+A route that reads `request.body` receives buffered bytes after the upload
+finishes.
+
+Export `maxBodySize` as a non-negative integer in bytes to change the limit
+for one route. Include form fields and multipart boundaries when you size an
+upload route. This route accepts up to 5 MiB.
+
+```ts
+// app/api/size/route.ts
+export const maxBodySize = 5 * 1024 * 1024;
+
+export async function POST(request: Request) {
+  const body = await request.arrayBuffer();
+  return Response.json({ bytes: body.byteLength });
+}
+```
+
+On sites that Veryfront hosts, the 1 MiB default does not apply, and a route
+without `maxBodySize` can read `request.body` while the upload is running. An
+exported `maxBodySize` applies there when the route runs in the server process.
+
+Isolated workers keep their separate 10 MiB limit. For workflow requests,
+`createWorkflowHandler` also applies a 10 MiB default. To accept larger
+workflow inputs, set `maxBodySize` in the handler options and on the route
+that mounts it. The smaller limit applies.
+
+Routes that mount `createChatUploadHandler` or `createUploadHandler` also need
+this export. Set it to the factory's complete multipart budget, including
+form fields and boundaries. A factory option does not change the route limit.
+See the [chat upload example](./chat-ui.md) and
+[RAG upload example](./build-a-rag-app.md).
+
 ### JSON body
 
 ```ts

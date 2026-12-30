@@ -78,7 +78,7 @@ export const scheduleHelp: CommandHelp = {
     "Use runs <source-id> to read one page of recent agent, task, and workflow runs (start time, status, run ID). When another page is available, the last line shows the command to read it with the same --status, --limit and --dir values. JSON data contains the original REST page and its next cursor.",
     "After runs, pause, resume, or delete, pass the source ID of a stored main-branch schedule as a positional argument.",
     "Deletion runs in the background. Pass --yes with --json or when no prompt is available.",
-    "Listings show the stored schedule status and health on the main branch when available.",
+    "Listings show status and health on main and by environment ID. JSON keeps main in storedSchedule and lists environmentSchedules separately.",
     'Each line shows the last run start time when available, or "never" if no start was recorded.',
     "In JSON, storedSchedule contains id, status, and optional health_status with state and last_run_at.",
     "The last_run_at field is null if no run start was recorded.",

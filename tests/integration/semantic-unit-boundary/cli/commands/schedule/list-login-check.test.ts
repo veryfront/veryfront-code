@@ -516,6 +516,17 @@ describe("schedule and webhook listings skip the linked-login check", () => {
       const dir = await linkedProject(["daily", "local", "old", "weekly"]);
       const daily = stored("daily", "active");
       const old = stored("old", "deleting");
+      const env = {
+        ...stored("local", "active"),
+        runtime_target_kind: "environment",
+        runtime_target_environment_id: crypto.randomUUID(),
+      };
+      const paused = {
+        ...env,
+        id: crypto.randomUUID(),
+        status: "paused",
+        source_trigger_id: "daily",
+      };
       const weekly = stored("weekly", "paused");
       const requests: string[] = [];
       installMockFetch(
@@ -526,14 +537,18 @@ describe("schedule and webhook listings skip the linked-login check", () => {
           return Promise.resolve(Response.json(
             url.searchParams.has("cursor")
               ? {
-                data: [old, weekly, stored("daily", "deleting")],
+                data: [old, weekly, stored("daily", "deleting"), paused, {
+                  ...env,
+                  id: crypto.randomUUID(),
+                  status: "deleting",
+                }],
                 page_info: { next: null },
               }
               : {
                 data: [
                   daily,
                   stored("weekly", "deleting"),
-                  { ...stored("local", "paused"), runtime_target_kind: "environment" },
+                  env,
                   {
                     ...stored("local", "active"),
                     definition_source: "manual",
@@ -562,10 +577,20 @@ describe("schedule and webhook listings skip the linked-login check", () => {
           ["weekly", { id: weekly.id, status: "paused" }],
         ],
       );
+      assertEquals(data.items[0].environmentSchedules, [{
+        id: paused.id,
+        status: "paused",
+        runtime_target_environment_id: env.runtime_target_environment_id,
+      }]);
+      assertEquals(data.items[1].environmentSchedules, [{
+        id: env.id,
+        status: "active",
+        runtime_target_environment_id: env.runtime_target_environment_id,
+      }]);
       assertEquals(data.errors, []);
       assertEquals(requests, [
-        "GET /projects/linked-project/schedules?runtime_target_kind=main_branch&limit=200",
-        `GET /projects/linked-project/schedules?runtime_target_kind=main_branch&limit=200&cursor=${daily.id}`,
+        "GET /projects/linked-project/schedules?limit=200",
+        `GET /projects/linked-project/schedules?limit=200&cursor=${daily.id}`,
       ]);
 
       setJsonMode(false);
@@ -573,8 +598,8 @@ describe("schedule and webhook listings skip the linked-login check", () => {
       cliLogger.info = (line) => lines.push(String(line));
       await list(dir);
       assertEquals(lines, [
-        "daily -> task:digest (0 8 * * *) [stored: active]",
-        "local -> task:digest (0 8 * * *) [not stored on main]",
+        `daily -> task:digest (0 8 * * *) [stored: active] [environment ${env.runtime_target_environment_id}: paused]`,
+        `local -> task:digest (0 8 * * *) [environment ${env.runtime_target_environment_id}: active]`,
         "old -> task:digest (0 8 * * *) [stored: deleting]",
         "weekly -> task:digest (0 8 * * *) [stored: paused]",
       ]);

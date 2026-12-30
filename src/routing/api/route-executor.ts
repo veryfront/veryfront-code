@@ -1,6 +1,13 @@
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import type { FileSystemAdapter, RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { formAnswerHeader } from "#veryfront/chat/form-answer.ts";
+import {
+  isRequestBodyTooLargeError,
+  readBodyBytesWithLimit,
+} from "#veryfront/security/input-validation/limits.ts";
+import { isHostedServer } from "#veryfront/security/host-execution-policy.ts";
+import { assertNativeRequestDefaults } from "#veryfront/security/http/native-request-processing.ts";
+import { inheritIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
 import { createContext, normalizeParams, parseCookies } from "./context-builder.ts";
 import type { RouteMatch } from "./api-route-matcher.ts";
 import {
@@ -1723,6 +1730,35 @@ export async function resolvePreparedRouteMethods(
   }
 }
 
+/**
+ * Bound the bytes before either the raw request or a context reader can consume them.
+ * On a hosted server, a route without its own limit gets the request unread.
+ */
+export async function prepareRouteRequest(
+  request: Request,
+  route: APIRoute,
+): Promise<Request | Response> {
+  if (!getRequestBody(request)) return request;
+  const maxBodySize = readOwnDataProperty(route, "maxBodySize");
+  if (maxBodySize !== undefined && typeof maxBodySize !== "number") {
+    throw new TypeError("maxBodySize must be a non-negative safe integer");
+  }
+  if (maxBodySize === undefined && isHostedServer()) return request;
+  let bytes: Uint8Array;
+  try {
+    bytes = await readBodyBytesWithLimit(request, maxBodySize);
+  } catch (error) {
+    if (isRequestBodyTooLargeError(error)) {
+      return Response.json({ message: "Request body too large" }, { status: 413 });
+    }
+    throw error;
+  }
+  assertNativeRequestDefaults();
+  const bounded = new NativeRequest(request, { body: bytes as BodyInit });
+  inheritLocalAdmission(request, bounded);
+  return inheritIngressCredentials(request, bounded);
+}
+
 export function executeAppRoute(
   handler: APIRoute,
   request: Request,
@@ -1784,13 +1820,15 @@ export function executeAppRoute(
 
         if (!resolvedFn) return createAppRouteMethodNotAllowed(handlerModule);
 
+        const bounded = await prepareRouteRequest(request, handler);
+        if (bounded instanceof Response) return bounded;
         const appContext: AppRouteContext = {
           params: normalizeParams(match.params),
           identity: routeOptions.applicationIdentity,
           env: snapshotProjectEnvForWorker() ?? EMPTY_PROJECT_ENV,
         };
         const pendingResult = runWithRouteConsoleCapture(() =>
-          runInProjectDir(routeOptions.projectDir, () => resolvedFn(request, appContext))
+          runInProjectDir(routeOptions.projectDir, () => resolvedFn(bounded, appContext))
         );
         const result = isTrustedRouteResponsePromise(pendingResult)
           ? await pendingResult
@@ -1872,9 +1910,11 @@ export function executePagesRoute(
           return createPagesRouteMethodNotAllowed(handler as Record<string, unknown>);
         }
 
+        const bounded = await prepareRouteRequest(request, handler);
+        if (bounded instanceof Response) return bounded;
         const fs = projectDir ? createProjectScopedFs(adapter.fs, projectDir) : adapter.fs;
         const ctx = createContext(
-          request,
+          bounded,
           match,
           fs,
           snapshotProjectEnvForWorker() ?? EMPTY_PROJECT_ENV,
