@@ -132,15 +132,31 @@ export function hasTrackedPattern(program: ASTNode): boolean {
   return false;
 }
 
+/**
+ * What one module's rewritten form may add. Copies are made before the
+ * analysis counts its steps, and running out of memory would end the process.
+ */
+const MAX_ADDED_NODES = 200_000;
+
+let addedNodes = 0;
+
+function countAdded(count: number): void {
+  addedNodes += count;
+  // The analysis treats this like a module that is too complex.
+  if (addedNodes > MAX_ADDED_NODES) throw new RangeError("too many patterns");
+}
+
 function copy<T>(value: T): T {
   if (Array.isArray(value)) return value.map(copy) as T;
   if (!isNode(value)) return value;
+  countAdded(1);
   return Object.fromEntries(
     Object.entries(value).map(([key, part]) => [key, SKIPPED_KEYS.has(key) ? part : copy(part)]),
   ) as T;
 }
 
 function make(type: string, at: ASTNode, fields: Record<string, unknown>): ASTNode {
+  countAdded(1);
   return { type, loc: at.loc, ...fields } as ASTNode;
 }
 
@@ -197,7 +213,7 @@ function sourceOf(value: ASTNode, reads: Reads): Source {
 }
 
 /** What the module writes for each name it declares once. */
-type Literals = ReadonlyMap<string, ASTNode | null>;
+type Literals = Map<string, ASTNode | null>;
 
 function literalsOf(program: ASTNode): Literals {
   const literals = new Map<string, ASTNode | null>();
@@ -235,6 +251,80 @@ function literalBehind(
   return value;
 }
 
+const GLOBAL_NAMES = new Set([
+  "Bun",
+  "Deno",
+  "Function",
+  "Object",
+  "Reflect",
+  "Worker",
+  "global",
+  "globalThis",
+  "module",
+  "process",
+  "require",
+  "self",
+  "window",
+]);
+
+/**
+ * Whether the module itself says what `value` is. It does not for a parameter,
+ * an import or the result of a call.
+ */
+function isKnownValue(
+  value: ASTNode,
+  literals: Literals,
+  hops: number = MAX_LITERAL_HOPS,
+): boolean {
+  if (hops === 0) return true;
+  const known = (part: unknown) => isNode(part) && isKnownValue(part, literals, hops - 1);
+  switch (value.type) {
+    case "Identifier": {
+      const name = value.name as string;
+      const written = literals.get(name);
+      return written ? known(written) : written === null || GLOBAL_NAMES.has(name);
+    }
+    case "MemberExpression":
+      return known(value.object);
+    case "LogicalExpression":
+      return known(value.left) || (known(value.right) && !isPlainValue(value.right as ASTNode));
+    case "AwaitExpression":
+      return known(value.argument);
+    case "CallExpression":
+    case "NewExpression":
+    case "ThisExpression":
+      return false;
+    default:
+      return true;
+  }
+}
+
+/**
+ * `{ a: target } = o` for a read `o.a` of a value the module says nothing
+ * about. The analysis judges it as it judges any such pattern.
+ */
+function unknownRead(target: ASTNode, value: ASTNode, literals: Literals): [ASTNode, ASTNode] {
+  const read = value.type === "LogicalExpression" && isPlainValue(value.right as ASTNode)
+    ? value.left as ASTNode
+    : value;
+  const key = read.property as ASTNode;
+  if (
+    (read.computed === true && !/^(?:String|Numeric)Literal$/.test(key.type)) ||
+    target.type !== "Identifier" || read.type !== "MemberExpression" ||
+    isKnownValue(read.object as ASTNode, literals)
+  ) return [target, value];
+  const property = make("ObjectProperty", target, {
+    // The analysis knows an index only as text in a pattern.
+    key: key.type === "NumericLiteral"
+      ? make("StringLiteral", key, { value: String(key.value) })
+      : key,
+    value: target,
+    computed: false,
+    shorthand: false,
+  });
+  return [make("ObjectPattern", target, { properties: [property] }), read.object as ASTNode];
+}
+
 /** What `...rest` receives. Leaves out what the pattern took if that is certain. */
 function restOf(source: Source, pattern: ASTNode, at: ASTNode): ASTNode {
   const isList = pattern.type === "ArrayPattern";
@@ -248,6 +338,7 @@ function restOf(source: Source, pattern: ASTNode, at: ASTNode): ASTNode {
 function itemsLeft(source: Source, pattern: ASTNode, at: ASTNode): unknown[] | null {
   if (source.value.type !== "ArrayExpression") return null;
   const items = source.value.elements as Array<ASTNode | null>;
+  countAdded(items.length);
   const taken = (pattern.elements as unknown[]).length - 1;
   if (items.slice(0, taken).some((item) => item?.type === "SpreadElement")) return null;
   if (!source.named) return copy(items.slice(taken));
@@ -263,6 +354,7 @@ function propertiesLeft(source: Source, pattern: ASTNode, at: ASTNode): ASTNode[
     .map(propertyName);
   if (taken.includes(null)) return null;
   const written = nodes(source.value.properties);
+  countAdded(written.length);
   const left = written.filter((entry) =>
     entry.type === "SpreadElement" || !taken.includes(propertyName(entry))
   );
@@ -338,6 +430,12 @@ class PatternWriter {
     return `${TEMPORARY_PREFIX}${++this.names}`;
   }
 
+  private nameFor(value: ASTNode): string {
+    const name = this.name();
+    this.literals.set(name, value);
+    return name;
+  }
+
   write(node: ASTNode): ASTNode | ASTNode[] {
     const container = FUNCTION_TYPES.has(node.type) || node.type === "Program" ||
       node.type === "StaticBlock";
@@ -366,7 +464,7 @@ class PatternWriter {
       takeOut(child.left as ASTNode, child.right as ASTNode, {
         literals: this.literals,
         keep: (value) => {
-          const name = this.name();
+          const name = this.nameFor(value);
           body.push(declaration(child, "const", [this.declarator(name, value)]));
           return identifier(name, value);
         },
@@ -412,11 +510,14 @@ class PatternWriter {
     takeOut(pattern, value, {
       literals: this.literals,
       keep: (kept) => {
-        const name = this.name();
+        const name = this.nameFor(kept);
         list.push(this.declarator(name, kept));
         return identifier(name, kept);
       },
-      give: (id, init) => list.push(make("VariableDeclarator", id, { id, init })),
+      give: (target, read) => {
+        const [id, init] = unknownRead(target, read, this.literals);
+        list.push(make("VariableDeclarator", target, { id, init }));
+      },
     });
     return list;
   }
@@ -424,7 +525,7 @@ class PatternWriter {
   private writeAssignment(node: ASTNode): ASTNode {
     const expressions: ASTNode[] = [];
     const keep = (value: ASTNode) => {
-      const name = this.name();
+      const name = this.nameFor(value);
       this.hoisted.at(-1)!.push(name);
       expressions.push(assign(identifier(name, value), value));
       return identifier(name, value);
@@ -553,6 +654,7 @@ function renumber(node: ASTNode, position: { next: number }): void {
 
 /** Rewrite the tracked patterns of `program`, which this changes in place. */
 export function writePatternsAsReads(program: ASTNode): void {
+  addedNodes = 0;
   new PatternWriter(literalsOf(program)).write(program);
   renumber(program, { next: 0 });
 }

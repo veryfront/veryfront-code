@@ -123,6 +123,21 @@ describe("routing/api/module-loader the second source check", () => {
     assertEquals(await analyzePatterns("export const b = 2;", {}), null);
   });
 
+  it("has nothing to add when the reads would take too much memory", async () => {
+    for (
+      const [list, pattern] of [
+        ["1,".repeat(5_000), "[x, ...r]"],
+        [",".repeat(5_000), "[x, ...r]"],
+        ["1,".repeat(5_000), "[...[...[...r]]]"],
+      ]
+    ) {
+      const source = `const a = [${list}];${`{ const ${pattern} = a; }`.repeat(1_000)}`;
+      const started = performance.now();
+      assertEquals(await analyzePatterns(source, {}), null);
+      assertEquals(performance.now() - started < 5_000, true);
+    }
+  });
+
   it("answers for names that stand for each other", async () => {
     const source = "var a = b.c.d; var b = a.c.d; var { x, ...r } = a; export { r }; require.main;";
     assertEquals(await analyzePatterns(source, {}) === null, false);

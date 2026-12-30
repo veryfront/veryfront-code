@@ -294,6 +294,12 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       `export const f = (o = {}, k) => { o = { ...o }; return o[k]; };`,
     "a parameter's nested default with a new value":
       `export const f = ({ a: { x = {} } = {} }, k) => { x = {}; return x[k]; };`,
+    "a declared property with a new value":
+      `export const f = (l, k) => { let { o } = l; if (!o) o = {}; return o[k]; };`,
+    "a declared property copied into itself":
+      `export const f = (l, k) => { let { o = {}, n = 1 } = l; o = { ...o, n }; return o[k]; };`,
+    "a nested property with a new value":
+      `import { l } from "./l.ts"; export const f = (k) => { let { a: { o } } = l; o = {}; return o[k]; };`,
     "a default that reads a replaced property":
       `const o = { b: Object }; o.b = 1; const { x = o.b } = {}; const [y = o.b] = []; export { x, y };`,
     "a variable that starts as its parameter":
