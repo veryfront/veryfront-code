@@ -254,8 +254,19 @@ interface PendingTaskRun {
   abortController: AbortController;
 }
 
-function pendingRequestKey(requestId: string | number, sessionId?: string): string {
-  return JSON.stringify([sessionId ?? null, typeof requestId, requestId]);
+function pendingRequestKey(
+  requestId: string | number,
+  sessionId?: string,
+  caller?: string,
+): string {
+  return JSON.stringify([caller ?? null, sessionId ?? null, typeof requestId, requestId]);
+}
+
+async function callerKey(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return `bearer:${
+    Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")
+  }`;
 }
 
 /**
@@ -393,6 +404,7 @@ export class MCPServer {
     request: JSONRPCRequest,
     context?: ToolExecutionContext,
     sessionId?: string,
+    caller?: string,
   ): Promise<JSONRPCResponse> {
     return withSpan(
       "mcp.handleRequest",
@@ -404,6 +416,7 @@ export class MCPServer {
             context,
             request.id,
             sessionId,
+            caller,
           );
           return { jsonrpc: "2.0", id: request.id, result };
         } catch (error) {
@@ -424,12 +437,13 @@ export class MCPServer {
     context?: ToolExecutionContext,
     requestId?: string | number,
     sessionId?: string,
+    caller?: string,
   ): Promise<unknown> {
     switch (method) {
       case "tools/list":
-        return this.listTools(params);
+        return this.listTools(caller);
       case "tools/call":
-        return this.callTool(params, context, requestId, sessionId);
+        return this.callTool(params, context, requestId, sessionId, caller);
       case "resources/list":
         return this.listResources(params);
       case "resources/read":
@@ -445,19 +459,19 @@ export class MCPServer {
       case "notifications/initialized":
         return Promise.resolve({});
       case "notifications/cancelled":
-        return this.cancelRequest(params, sessionId);
+        return this.cancelRequest(params, sessionId, caller);
       case "completion/complete":
         return this.complete(params);
       case "logging/setLevel":
         return this.setLogLevel(params);
       case "tasks/get":
-        return this.getTask(params);
+        return this.getTask(params, caller);
       case "tasks/result":
-        return this.getTaskResult(params);
+        return this.getTaskResult(params, caller);
       case "tasks/cancel":
-        return this.cancelTask(params);
+        return this.cancelTask(params, caller);
       case "tasks/list":
-        return this.listTasks();
+        return this.listTasks(caller);
       default:
         throw toError(
           createError({
@@ -500,7 +514,7 @@ export class MCPServer {
     });
   }
 
-  private async listTools(_params?: JSONRPCParams): Promise<{ tools: ToolListEntry[] }> {
+  private async listTools(caller?: string): Promise<{ tools: ToolListEntry[] }> {
     const registry = getMCPRegistry();
     const tools: ToolListEntry[] = [];
 
@@ -510,6 +524,7 @@ export class MCPServer {
       // have no agent identity, so owned capabilities are invisible here
       // (and rejected at execution time by the registry executor).
       if (tool.ownerAgentId !== undefined) continue;
+      if (tool.mcp?.requiresAuth === true && caller === undefined) continue;
 
       const entry: ToolListEntry = {
         name: id,
@@ -543,6 +558,7 @@ export class MCPServer {
     context?: ToolExecutionContext,
     requestId?: string | number,
     sessionId?: string,
+    caller?: string,
   ): Promise<Record<string, unknown>> {
     const p = toParamsRecord(params);
     const { name, arguments: args } = p;
@@ -566,7 +582,9 @@ export class MCPServer {
 
     // Tools disabled for MCP are hidden from tools/list; reject calls to them
     // too so a client can't invoke a capability it was never offered.
-    if (tool.mcp?.enabled === false) {
+    // Tools that require authentication are offered only to an authenticated
+    // caller, and are refused like an unknown tool otherwise.
+    if (tool.mcp?.enabled === false || (tool.mcp?.requiresAuth === true && caller === undefined)) {
       throw new JsonRpcError(-32601, `Unknown tool: ${toolName}`);
     }
 
@@ -591,7 +609,7 @@ export class MCPServer {
       const MAX_TTL = 3_600_000; // 1 hour
       const rawTtl = typeof taskParam.ttl === "number" ? taskParam.ttl : 60000;
       const ttl = Math.max(MIN_TTL, Math.min(MAX_TTL, rawTtl));
-      const task = this.taskStore.create(ttl);
+      const task = this.taskStore.create(ttl, caller);
       const abortController = new AbortController();
       const outerAbortSignal = readSignal(toolContext);
       const abortFromOuterSignal = () => abortController.abort();
@@ -613,7 +631,7 @@ export class MCPServer {
             const result = await executeTool(toolName, args, taskToolContext);
             this.taskStore.complete(task.taskId, await formatToolResult(tool, result));
           } catch (error) {
-            if (this.taskStore.get(task.taskId)?.status === "cancelled") {
+            if (this.taskStore.get(task.taskId, caller)?.status === "cancelled") {
               return;
             }
             const message = error instanceof Error ? error.message : String(error);
@@ -648,7 +666,7 @@ export class MCPServer {
             outerAbortSignal?.addEventListener("abort", abortFromOuterSignal, { once: true });
           }
           this.pendingRequestAbortControllers.set(
-            pendingRequestKey(requestId!, sessionId),
+            pendingRequestKey(requestId!, sessionId, caller),
             abortController,
           );
         }
@@ -667,7 +685,9 @@ export class MCPServer {
           };
         } finally {
           if (requestId !== undefined) {
-            this.pendingRequestAbortControllers.delete(pendingRequestKey(requestId, sessionId));
+            this.pendingRequestAbortControllers.delete(
+              pendingRequestKey(requestId, sessionId, caller),
+            );
           }
           outerAbortSignal?.removeEventListener("abort", abortFromOuterSignal);
         }
@@ -879,60 +899,74 @@ export class MCPServer {
   private cancelRequest(
     params: JSONRPCParams | undefined,
     sessionId?: string,
+    caller?: string,
   ): Promise<Record<string, unknown>> {
     const { requestId } = toParamsRecord(params);
     if (typeof requestId !== "string" && typeof requestId !== "number") {
       return Promise.resolve({});
     }
 
-    this.pendingRequestAbortControllers.get(pendingRequestKey(requestId, sessionId))?.abort();
+    this.pendingRequestAbortControllers.get(pendingRequestKey(requestId, sessionId, caller))
+      ?.abort();
     return Promise.resolve({});
   }
 
-  private getTask(params: JSONRPCParams | undefined): Promise<Record<string, unknown>> {
+  private getTask(
+    params: JSONRPCParams | undefined,
+    caller?: string,
+  ): Promise<Record<string, unknown>> {
     const { taskId } = toParamsRecord(params);
     if (!taskId) {
       throw new JsonRpcError(-32602, "taskId is required");
     }
-    const task = this.taskStore.get(String(taskId));
+    const task = this.taskStore.get(String(taskId), caller);
     if (!task) {
       throw new JsonRpcError(-32602, `Task not found: ${taskId}`);
     }
     return Promise.resolve({ ...task });
   }
 
-  private getTaskResult(params: JSONRPCParams | undefined): Promise<Record<string, unknown>> {
+  private getTaskResult(
+    params: JSONRPCParams | undefined,
+    caller?: string,
+  ): Promise<Record<string, unknown>> {
     const { taskId } = toParamsRecord(params);
     if (!taskId) {
       throw new JsonRpcError(-32602, "taskId is required");
     }
-    const task = this.taskStore.get(String(taskId));
+    const task = this.taskStore.get(String(taskId), caller);
     if (!task) {
       throw new JsonRpcError(-32602, `Task not found: ${taskId}`);
     }
-    const result = this.taskStore.getResult(String(taskId));
+    const result = this.taskStore.getResult(String(taskId), caller);
     if (result === undefined) {
       throw new JsonRpcError(-32002, "Task result is not yet available");
     }
     return Promise.resolve(result as Record<string, unknown>);
   }
 
-  private cancelTask(params: JSONRPCParams | undefined): Promise<Record<string, unknown>> {
+  private cancelTask(
+    params: JSONRPCParams | undefined,
+    caller?: string,
+  ): Promise<Record<string, unknown>> {
     const { taskId } = toParamsRecord(params);
     if (!taskId) {
       throw new JsonRpcError(-32602, "taskId is required");
     }
     const id = String(taskId);
-    const task = this.taskStore.get(id);
-    if (!task || !this.taskStore.cancel(id)) {
+    const task = this.taskStore.get(id, caller);
+    if (!task) {
+      throw new JsonRpcError(-32602, `Task not found: ${taskId}`);
+    }
+    if (!this.taskStore.cancel(id, caller)) {
       throw new JsonRpcError(-32002, `Cannot cancel task: ${taskId}`);
     }
     this.pendingTasks.get(id)?.abortController.abort();
     return Promise.resolve({ ...task });
   }
 
-  private listTasks(): Promise<Record<string, unknown>> {
-    return Promise.resolve({ tasks: this.taskStore.list() });
+  private listTasks(caller?: string): Promise<Record<string, unknown>> {
+    return Promise.resolve({ tasks: this.taskStore.list(caller) });
   }
 
   /** Wait for all background task executions to settle. Useful in tests. */
@@ -945,8 +979,9 @@ export class MCPServer {
       authEnabled: this.config.auth.type !== "none",
       getCORSHeaders: (requestOrigin) => this.getCORSHeaders(requestOrigin),
       validateAuth: (request) => this.validateAuth(request),
-      handleRequest: (request, context, sessionId) =>
-        this.handleRequest(request, context, sessionId),
+      identifyCaller: (request) => this.identifyCaller(request),
+      handleRequest: (request, context, sessionId, caller) =>
+        this.handleRequest(request, context, sessionId, caller),
       extractRequestContext: (request) => this.extractRequestContext(request),
       isOriginAllowed: (requestOrigin) => this.isOriginAllowed(requestOrigin),
       sessionCapabilities: this.sessionCapabilities,
@@ -984,18 +1019,31 @@ export class MCPServer {
     return isLoopbackOrigin(requestOrigin);
   }
 
+  // Parse strictly: accept only "Bearer <token>" (scheme case-insensitive) and
+  // reject other/no-scheme headers rather than passing a malformed value on.
+  private static readBearerToken(request: Request): string | undefined {
+    const authHeader = request.headers.get("Authorization");
+    if (!authHeader) return undefined;
+    const bearerMatch = /^Bearer\s+(\S.*)$/i.exec(authHeader.trim());
+    const token = (bearerMatch?.[1] ?? "").trim();
+    return token || undefined;
+  }
+
+  /**
+   * Key for the authenticated caller: a digest of its bearer token, so the
+   * token itself is never retained. Undefined on an unauthenticated server.
+   */
+  private async identifyCaller(request: Request): Promise<string | undefined> {
+    if (this.config.auth.type === "none") return undefined;
+    const token = MCPServer.readBearerToken(request);
+    return token === undefined ? undefined : await callerKey(token);
+  }
+
   private async validateAuth(request: Request): Promise<boolean> {
     const auth = this.config.auth;
     if (auth.type === "none") return true;
 
-    const authHeader = request.headers.get("Authorization");
-    if (!authHeader) return false;
-
-    // Parse strictly: accept only "Bearer <token>" (scheme case-insensitive) and
-    // reject other/no-scheme headers rather than passing a malformed value on.
-    const bearerMatch = /^Bearer\s+(\S.*)$/i.exec(authHeader.trim());
-    if (!bearerMatch) return false;
-    const token = (bearerMatch[1] ?? "").trim();
+    const token = MCPServer.readBearerToken(request);
     if (!token) return false;
 
     // When bearer auth is configured without a validate function, reject all requests
