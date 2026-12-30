@@ -224,7 +224,7 @@ const cases = [
       "end_date": "2026-12-15",
       "aggregated_by": "day",
       "timezone": "Europe/Berlin",
-      "group_by": "ab_variation_id",
+      "group_by": "ab_variation,ab_phase",
       "page_size": 10,
       "page_token": "next",
     },
@@ -233,7 +233,7 @@ const cases = [
       "end_date": "2026-12-15",
       "aggregated_by": "day",
       "timezone": "Europe/Berlin",
-      "group_by": "ab_variation_id",
+      "group_by": "ab_variation,ab_phase",
       "page_size": "10",
       "page_token": "next",
     },
@@ -418,6 +418,87 @@ describe("SendGrid high-priority operations", () => {
       assertEquals(result, fixture);
     });
   }
+  for (const id of ["create_single_send", "update_single_send"]) {
+    it(`preserves explicit null settings and omits absent fields in ${id}`, async () => {
+      const spec = connector.tools.find((t) => t.id === `sendgrid__${id}`)!;
+      const email_config = {
+        ip_pool: null,
+        sender_id: null,
+        suppression_group_id: null,
+        custom_unsubscribe_url: "https://example.com/unsubscribe",
+      };
+      for (
+        const settings of [email_config, { suppression_group_id: 2, custom_unsubscribe_url: null }]
+      ) {
+        const body = { name: "Draft", email_config: settings };
+        const result = await executeLocalIntegrationEndpoint({
+          connectorName: "sendgrid",
+          toolId: spec.id!,
+          endpoint: spec.endpoint!,
+          args: id === "update_single_send" ? { singleSendId: "fixture", ...body } : body,
+          authHeaders: {},
+          allowedOrigin: "https://api.sendgrid.com",
+          transport: (request) =>
+            Promise.resolve(Response.json(JSON.parse(request.init.body as string))),
+        });
+        assertEquals(result, body);
+      }
+    });
+  }
+
+  it("advertises only supported A/B dimensions", () => {
+    const spec = connector.tools.find((t) => t.id === "sendgrid__get_single_send_stats")!;
+    const definition = toolDefinition({ ...spec, id: spec.id! }, spec.endpoint!, []);
+    const grouping = definition.parameters.properties!.group_by!;
+    assertExists(grouping.pattern);
+    const pattern = new RegExp(grouping.pattern);
+    for (const value of ["ab_variation", "ab_phase", "ab_phase,ab_variation"]) {
+      assertEquals(pattern.test(value), true);
+    }
+    for (const value of ["ab_variation_id", "ab_phase_id"]) {
+      assertEquals(pattern.test(value), false);
+      assertEquals(grouping.description?.includes(value), false);
+    }
+  });
+
+  for (
+    const [id, invalid] of [
+      ["get_single_send_stats", [{ group_by: "ab_phase_id" }, { group_by: "ab_variation_id" }]],
+      ["create_list", [{ name: "" }, { name: "x".repeat(101) }]],
+      ["update_list", [{ name: "" }, { name: "x".repeat(101) }]],
+      ["search_contacts_by_emails", [{ emails: [] }, { emails: ["x".repeat(101)] }]],
+      ["create_single_send", [{ email_config: { sender_id: 1.5 } }, {
+        email_config: { ip_pool: 2 },
+      }]],
+      ["update_single_send", [{ email_config: { suppression_group_id: 1.5 } }, {
+        email_config: { custom_unsubscribe_url: "invalid" },
+      }]],
+    ] as const
+  ) {
+    it(`rejects invalid ${id} values before transport`, async () => {
+      const spec = connector.tools.find((t) => t.id === `sendgrid__${id}`)!;
+      const args = cases.find(([tool]) => tool === id)![3];
+      for (const fields of invalid) {
+        let sent = false;
+        await assertRejects(() =>
+          executeLocalIntegrationEndpoint({
+            connectorName: "sendgrid",
+            toolId: spec.id!,
+            endpoint: spec.endpoint!,
+            args: { ...args, ...fields },
+            authHeaders: {},
+            allowedOrigin: "https://api.sendgrid.com",
+            transport: () => {
+              sent = true;
+              return Promise.resolve(Response.json({}));
+            },
+          })
+        );
+        assertEquals(sent, false);
+      }
+    });
+  }
+
   it("rejects missing required inputs before transport", async () => {
     for (const [id, , , args] of cases) {
       const spec = connector.tools.find((t) => t.id === `sendgrid__${id}`)!;

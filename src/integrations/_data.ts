@@ -70005,7 +70005,12 @@ export const connectors: IntegrationConfig[] = [
           "emails": {
             "type": "array",
             "description": "Primary or alternate email addresses to find",
-            "inputSchema": { "type": "array", "items": { "type": "string" } },
+            "inputSchema": {
+              "type": "array",
+              "description": "Primary or alternate email addresses to find",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1, "maxLength": 100 },
+            },
             "required": true,
           },
         },
@@ -70023,7 +70028,7 @@ export const connectors: IntegrationConfig[] = [
           "page_size": {
             "type": "number",
             "in": "query",
-            "description": "Page size within the provider endpoint limit",
+            "description": "Lists per page (1-1000, default 100)",
           },
           "page_token": {
             "type": "string",
@@ -70058,7 +70063,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "sendgrid__create_list",
       "name": "Create List",
-      "description": "create list",
+      "description": "Create a contact list",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -70068,6 +70073,12 @@ export const connectors: IntegrationConfig[] = [
           "name": {
             "type": "string",
             "description": "List name (1-100 characters)",
+            "inputSchema": {
+              "type": "string",
+              "description": "List name (1-100 characters)",
+              "minLength": 1,
+              "maxLength": 100,
+            },
             "required": true,
           },
         },
@@ -70075,7 +70086,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "sendgrid__update_list",
       "name": "Update List",
-      "description": "update list",
+      "description": "Rename a contact list",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -70093,6 +70104,12 @@ export const connectors: IntegrationConfig[] = [
           "name": {
             "type": "string",
             "description": "List name (1-100 characters)",
+            "inputSchema": {
+              "type": "string",
+              "description": "List name (1-100 characters)",
+              "minLength": 1,
+              "maxLength": 100,
+            },
             "required": true,
           },
         },
@@ -70110,7 +70127,7 @@ export const connectors: IntegrationConfig[] = [
           "page_size": {
             "type": "number",
             "in": "query",
-            "description": "Page size within the provider endpoint limit",
+            "description": "Number of Single Sends per page (integer)",
           },
           "page_token": {
             "type": "string",
@@ -70171,9 +70188,10 @@ export const connectors: IntegrationConfig[] = [
           },
           "send_to": {
             "type": "object",
-            "description": "send_to",
+            "description": "Choose recipient lists, segments, or all contacts for this draft",
             "inputSchema": {
               "type": "object",
+              "description": "Choose recipient lists, segments, or all contacts for this draft",
               "properties": {
                 "list_ids": {
                   "type": "array",
@@ -70198,9 +70216,10 @@ export const connectors: IntegrationConfig[] = [
           },
           "email_config": {
             "type": "object",
-            "description": "email_config",
+            "description": "Configure draft content, sender, IP pool and unsubscribe settings",
             "inputSchema": {
               "type": "object",
+              "description": "Configure draft content, sender, IP pool and unsubscribe settings",
               "properties": {
                 "subject": {
                   "type": "string",
@@ -70236,23 +70255,23 @@ export const connectors: IntegrationConfig[] = [
                 "suppression_group_id": {
                   "description":
                     "The ID of the Suppression Group to allow recipients to unsubscribe — you must provide this or the `custom_unsubscribe_url`.",
-                  "type": "number",
+                  "type": ["integer", "null"],
                 },
                 "custom_unsubscribe_url": {
                   "description":
                     "The URL allowing recipients to unsubscribe — you must provide this or the `suppression_group_id`.",
                   "format": "uri",
-                  "type": "string",
+                  "type": ["string", "null"],
                 },
                 "sender_id": {
                   "description":
                     "The ID of the verified Sender. You can retrieve a verified Sender's ID from the [\"Get Verified Senders\" endpoint](https://www.twilio.com/docs/sendgrid/api-reference/sender-verification/get-all-verified-senders) or by pulling it from the Sender's detail page URL in the SendGrid App.",
-                  "type": "number",
+                  "type": ["integer", "null"],
                 },
                 "ip_pool": {
                   "description":
                     "The name of the IP Pool from which the Single Send emails are sent.",
-                  "type": "string",
+                  "type": ["string", "null"],
                 },
               },
               "additionalProperties": false,
@@ -70302,9 +70321,10 @@ export const connectors: IntegrationConfig[] = [
           },
           "send_to": {
             "type": "object",
-            "description": "send_to",
+            "description": "Choose recipient lists, segments, or all contacts for this draft",
             "inputSchema": {
               "type": "object",
+              "description": "Choose recipient lists, segments, or all contacts for this draft",
               "properties": {
                 "list_ids": {
                   "type": "array",
@@ -70329,9 +70349,12 @@ export const connectors: IntegrationConfig[] = [
           },
           "email_config": {
             "type": "object",
-            "description": "email_config",
+            "description":
+              "Configure draft content, sender, IP pool and unsubscribe settings. Use null to clear a nullable setting and omit it to keep its current value.",
             "inputSchema": {
               "type": "object",
+              "description":
+                "Configure draft content, sender, IP pool and unsubscribe settings. Use null to clear a nullable setting and omit it to keep its current value.",
               "properties": {
                 "subject": {
                   "type": "string",
@@ -70367,23 +70390,23 @@ export const connectors: IntegrationConfig[] = [
                 "suppression_group_id": {
                   "description":
                     "The ID of the Suppression Group to allow recipients to unsubscribe — you must provide this or the `custom_unsubscribe_url`.",
-                  "type": "number",
+                  "type": ["integer", "null"],
                 },
                 "custom_unsubscribe_url": {
                   "description":
                     "The URL allowing recipients to unsubscribe — you must provide this or the `suppression_group_id`.",
                   "format": "uri",
-                  "type": "string",
+                  "type": ["string", "null"],
                 },
                 "sender_id": {
                   "description":
                     "The ID of the verified Sender. You can retrieve a verified Sender's ID from the [\"Get Verified Senders\" endpoint](https://www.twilio.com/docs/sendgrid/api-reference/sender-verification/get-all-verified-senders) or by pulling it from the Sender's detail page URL in the SendGrid App.",
-                  "type": "number",
+                  "type": ["integer", "null"],
                 },
                 "ip_pool": {
                   "description":
                     "The name of the IP Pool from which the Single Send emails are sent.",
-                  "type": "string",
+                  "type": ["string", "null"],
                 },
               },
               "additionalProperties": false,
@@ -70409,7 +70432,7 @@ export const connectors: IntegrationConfig[] = [
           "page_size": {
             "type": "number",
             "in": "query",
-            "description": "Page size within the provider endpoint limit",
+            "description": "Statistics per page (1-50, default 25)",
           },
           "page_token": {
             "type": "string",
@@ -70437,7 +70460,7 @@ export const connectors: IntegrationConfig[] = [
           "page_size": {
             "type": "number",
             "in": "query",
-            "description": "Page size within the provider endpoint limit",
+            "description": "Statistics per page (1-50, default 25)",
           },
           "page_token": {
             "type": "string",
@@ -70459,7 +70482,9 @@ export const connectors: IntegrationConfig[] = [
           "group_by": {
             "type": "string",
             "in": "query",
-            "description": "Comma-separated groups: ab_variation_id, ab_phase_id",
+            "description":
+              "Group A/B statistics by ab_variation, ab_phase, or both separated by a comma",
+            "pattern": "^(ab_variation|ab_phase)(,(ab_variation|ab_phase))?$",
           },
         },
       },
@@ -70710,7 +70735,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 3,
         "title": "Create an API key",
         "description":
-          "Open Settings → API Keys (https://app.sendgrid.com/settings/api_keys) and create a key with Full Access, or Restricted Access including Mail Send, Marketing, Template Engine, and Stats.",
+          "Open Settings → API Keys (https://app.sendgrid.com/settings/api_keys) and create a Restricted Access key. Enable the permissions your tools need for Mail Send, Marketing, Template Engine and Stats. Include read access to Suppressions and Email Activity when using those tools.",
       }, {
         "step": 4,
         "title": "Set the environment variable",
@@ -70726,7 +70751,7 @@ export const connectors: IntegrationConfig[] = [
         "Mail Send returns HTTP 202 with an empty body on success",
         "Upsert Contacts is asynchronous — changes can take a few minutes to appear in List Contacts",
         "Single Send creation and updates only edit drafts; these tools do not schedule or send campaigns. Only edit unsent drafts.",
-        "Email Activity requires access to the provider Email Activity feature. Restricted API keys must allow the endpoints you use.",
+        "Email Activity requires access to the feature on your SendGrid plan.",
       ],
       "documentation": "https://www.twilio.com/docs/sendgrid/api-reference",
     },
