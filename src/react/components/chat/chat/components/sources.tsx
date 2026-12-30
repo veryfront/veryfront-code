@@ -1,6 +1,7 @@
 import * as React from "react";
 import { cn } from "../../theme.ts";
 import { createStrictContext } from "../../../create-strict-context.ts";
+import { CitationButton, InlineCitation } from "./inline-citation.tsx";
 import { snippetText } from "./snippet-text.ts";
 
 /** Public API contract for source. */
@@ -11,7 +12,7 @@ export interface Source {
   url?: string;
   /** Relevance score (0-1); colors the pill's trailing dot. */
   score?: number;
-  /** Short excerpt shown in the hover preview popover. */
+  /** Short excerpt shown in the citation card or hover preview. */
   snippet?: string;
   /** Page of a document source, shown after its title (`report.pdf · p. 4`). */
   page?: number;
@@ -56,7 +57,7 @@ export const useSources = useSourcesContext;
 
 /**
  * Read the enclosing `Sources` state if present, or `null` outside one. Lets a
- * leaf like `Message.Source` opt into the row's `onSourceClick` without failing
+ * leaf like `Sources.Pill` opt into the row's `onSourceClick` without failing
  * when rendered standalone.
  *
  * @example
@@ -127,7 +128,7 @@ export interface SourcesListProps {
 function SourcesList(
   { className, renderItem, children, ref }: SourcesListProps,
 ): React.JSX.Element {
-  const { sources, onSourceClick } = useSources();
+  const { sources } = useSources();
   return (
     <div ref={ref} className={cn("flex flex-wrap gap-2", className)}>
       {children ?? sources.map((source, index) =>
@@ -142,7 +143,6 @@ function SourcesList(
               key={`${source.title}-${index}`}
               source={source}
               index={index}
-              onClick={onSourceClick ? () => onSourceClick(source, index) : undefined}
             />
           )
       )}
@@ -157,7 +157,7 @@ export interface SourcePillProps {
   source: Source;
   /** Zero-based position in the list; rendered as the pill's `index + 1` badge. */
   index: number;
-  /** Click handler for the pill; when omitted the pill is non-interactive. */
+  /** Override the row handler or the default citation card for paged sources. */
   onClick?: () => void;
   className?: string;
   /** React 19: ref is a regular prop, forwarded to the pill's root wrapper. */
@@ -169,43 +169,64 @@ export function SourcePill(
   { source, index, onClick, className, ref }: SourcePillProps,
 ): React.ReactElement {
   const [showPreview, setShowPreview] = React.useState(false);
+  const onSourceClick = useSourcesOptional()?.onSourceClick;
+  const handleClick = onClick ?? (onSourceClick ? () => onSourceClick(source, index) : undefined);
+
+  const openCitation = !handleClick && source.page != null;
+  const classes = cn(
+    "inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--outline-border)] py-1 pl-1 pr-2 text-xs no-underline",
+    "bg-transparent text-[var(--foreground)]",
+    "transition-colors hover:bg-[var(--tertiary)]",
+    handleClick || openCitation ? "cursor-pointer" : "cursor-default",
+    className,
+  );
+  const label = (
+    <>
+      <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--outline-border)] text-xs font-medium">
+        {index + 1}
+      </span>
+      <span className="ml-0.5 max-w-[150px] truncate">{source.title}</span>
+      {source.page != null && (
+        <span className="shrink-0 text-[var(--soft)]">{`· p. ${source.page}`}</span>
+      )}
+      {source.score != null && (
+        <span className="ml-0.5 flex shrink-0 items-center gap-1">
+          <span
+            className={cn(
+              "size-1.5 rounded-full",
+              source.score >= 0.7
+                ? "bg-emerald-500"
+                : source.score >= 0.4
+                ? "bg-amber-500"
+                : "bg-neutral-400",
+            )}
+          />
+        </span>
+      )}
+    </>
+  );
+
+  if (openCitation) {
+    return (
+      <span ref={ref} className="relative">
+        <InlineCitation index={index} source={source}>
+          <CitationButton className={classes}>{label}</CitationButton>
+          <InlineCitation.Card />
+        </InlineCitation>
+      </span>
+    );
+  }
 
   return (
     <span ref={ref} className="relative">
       <button
         type="button"
-        onClick={onClick}
+        onClick={handleClick}
         onMouseEnter={() => setShowPreview(true)}
         onMouseLeave={() => setShowPreview(false)}
-        className={cn(
-          "inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--outline-border)] py-1 pl-1 pr-2 text-xs no-underline",
-          "bg-transparent text-[var(--foreground)]",
-          "transition-colors hover:bg-[var(--tertiary)]",
-          onClick ? "cursor-pointer" : "cursor-default",
-          className,
-        )}
+        className={classes}
       >
-        <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--outline-border)] text-xs font-medium">
-          {index + 1}
-        </span>
-        <span className="ml-0.5 max-w-[150px] truncate">{source.title}</span>
-        {source.page != null && (
-          <span className="shrink-0 text-[var(--soft)]">{`· p. ${source.page}`}</span>
-        )}
-        {source.score != null && (
-          <span className="ml-0.5 flex shrink-0 items-center gap-1">
-            <span
-              className={cn(
-                "size-1.5 rounded-full",
-                source.score >= 0.7
-                  ? "bg-emerald-500"
-                  : source.score >= 0.4
-                  ? "bg-amber-500"
-                  : "bg-neutral-400",
-              )}
-            />
-          </span>
-        )}
+        {label}
       </button>
 
       {/* Hover preview */}

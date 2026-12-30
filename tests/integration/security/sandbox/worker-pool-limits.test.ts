@@ -331,7 +331,100 @@ testSuite("WorkerPool on a one-CPU host with real workers", () => {
     });
   });
 
+  it("retires the render worker after a prepared page import fails", async () => {
+    await withTempDir(async (tempDir) => {
+      const dir = await Deno.realPath(tempDir);
+      pool = new WorkerPool({}, {
+        resolveIsolatedSsrRendererProvider: () => ({
+          moduleUrl:
+            new URL("../../../../extensions/ext-react-ssr/src/worker-renderer.ts", import.meta.url)
+              .href,
+          readRootUrls: [
+            new URL("../../../../extensions/ext-react-ssr/src/", import.meta.url).href,
+          ],
+        }),
+      });
+      const page = await writeModule(dir, "page.mjs", 'throw new Error("broken page");');
+      const result = await pool.execute("render", [dir], {
+        type: "render-ssr",
+        id: "broken-page",
+        pageModulePath: page.modulePath,
+        pageModule: page.module,
+        layoutModulePaths: [],
+        layoutModules: [],
+        layoutProps: [],
+        pageProps: {},
+        pageRender: {
+          router: {
+            domain: "http://localhost",
+            path: "/",
+            pathname: "/",
+            params: {},
+            query: {},
+            isPreview: false,
+          },
+          pageContext: {},
+        },
+        delivery: "string",
+        sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+      });
+      assert(result.type === "error", JSON.stringify(result));
+      assert(result.error.message.includes("broken page"), result.error.message);
+      assertEquals(result.moduleFailed, true);
+      assertEquals(pool.getStats().poolSize, 0);
+    });
+  });
+
   for (const runner of ["worker", "process"]) {
+    it(`answers a healthy API call before a stream ends after a failed import in a ${runner}`, async () => {
+      await withEnv({ WORKER_ISOLATION_PROCESS: runner === "process" ? "1" : "0" }, async () => {
+        await withTempDir(async (tempDir) => {
+          const dir = await Deno.realPath(tempDir);
+          const running = createOneCpuPool();
+          pool = running;
+          const finish = Promise.withResolvers<void>();
+          server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, async () => {
+            await finish.promise;
+            return new Response("end");
+          });
+          const url = `http://127.0.0.1:${server.addr.port}/`;
+          const run = async (name: string, source: string) =>
+            running.execute(API_SCOPE, [dir], await apiRequest(dir, name, source, url), PROJECT);
+          try {
+            const stream = await run(
+              "stream.mjs",
+              `export function GET() {
+              return new Response(new ReadableStream({
+                async start(controller) {
+                  controller.enqueue(new TextEncoder().encode("start-"));
+                  const response = await fetch(${JSON.stringify(url)});
+                  controller.enqueue(new Uint8Array(await response.arrayBuffer()));
+                  controller.close();
+                }
+              }));
+            }`,
+            );
+            assert(stream.type === "route-stream", JSON.stringify(stream));
+            const broken = await run("broken.mjs", 'throw new Error("broken route");');
+            assert(broken.type === "error" && broken.moduleFailed);
+            const healthy = await run(
+              "healthy.mjs",
+              "export function GET() { return Response.json({ ok: true }); }",
+            );
+            assertEquals(responseJson(healthy), { ok: true });
+            assertEquals(running.getStats().poolSize, 1);
+            assertEquals(running.getStats().workers[API_SCOPE]?.activeRequests, 1);
+            finish.resolve();
+            assertEquals(await new Response(stream.response.body).text(), "start-end");
+            await stream.completion;
+            assertEquals(running.getStats().poolSize, 0);
+          } finally {
+            finish.resolve();
+          }
+        });
+      });
+    });
+
     it(`keeps an active data request when another page cannot load in a ${runner}`, async () => {
       await withEnv({
         WORKER_ISOLATION_ENABLED: "1",
@@ -379,10 +472,11 @@ testSuite("WorkerPool on a one-CPU host with real workers", () => {
           server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, async () => {
             const denied = await run(broken);
             if (denied.type === "error") failure = denied.error.message;
-            // Submit the prepared request before releasing the active one.
+            // The first page cannot finish until this request answers.
             later = run(next);
             queued = running.getMetrics().queuedRequests;
             retiring = running.getStats().workers[DATA_SCOPE]?.retiring;
+            await later.catch(() => {}); // The test observes the rejection below.
             return Response.json({ finished: true });
           });
           const url = `http://127.0.0.1:${server.addr.port}/`;
@@ -400,10 +494,14 @@ testSuite("WorkerPool on a one-CPU host with real workers", () => {
           );
           assert(response.type === "data-result", JSON.stringify(response));
           assertEquals(response.result, { props: { finished: true } });
-          const afterDrain = await later;
-          assert(afterDrain?.type === "data-result", JSON.stringify(afterDrain));
-          assertEquals(afterDrain.result, { props: { later: true } });
-          assertEquals({ queued, retiring }, { queued: 1, retiring: true });
+          const duringDrain = await later;
+          assert(duringDrain?.type === "data-result", JSON.stringify(duringDrain));
+          assertEquals(duringDrain.result, { props: { later: true } });
+          assertEquals({ queued, retiring }, { queued: 0, retiring: true });
+          assertEquals(running.getStats().poolSize, 0);
+          const fresh = await run(next);
+          assert(fresh.type === "data-result");
+          assertEquals(fresh.result, { props: { later: true } });
           assertEquals(running.getStats().workers[DATA_SCOPE]?.requestCount, 1);
         });
       });

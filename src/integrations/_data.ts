@@ -69852,6 +69852,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Email",
       "description": "Send email",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.sendgrid.com/v3/mail/send",
@@ -69882,6 +69883,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.sendgrid.com/v3/marketing/contacts",
@@ -69905,6 +69907,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Contacts",
       "description": "Search contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.sendgrid.com/v3/marketing/contacts/search",
@@ -69922,6 +69925,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Upsert Contacts",
       "description": "Start contact upsert",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.sendgrid.com/v3/marketing/contacts",
@@ -69942,6 +69946,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Templates",
       "description": "List templates",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.sendgrid.com/v3/templates",
@@ -69970,6 +69975,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Email Stats",
       "description": "Get email stats",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.sendgrid.com/v3/stats",
@@ -69991,6 +69997,735 @@ export const connectors: IntegrationConfig[] = [
             "description": "Aggregation period: day, week, or month",
             "default": "day",
           },
+        },
+      },
+    }, {
+      "id": "sendgrid__get_contact",
+      "name": "Get Contact",
+      "description": "Get contact details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/marketing/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Marketing contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__search_contacts_by_emails",
+      "name": "Find Contacts by Email",
+      "description": "Find contacts by email",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.sendgrid.com/v3/marketing/contacts/search/emails",
+        "body": {
+          "emails": {
+            "type": "array",
+            "description": "Primary or alternate email addresses to find",
+            "inputSchema": {
+              "type": "array",
+              "description": "Primary or alternate email addresses to find",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1, "maxLength": 100 },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__list_lists",
+      "name": "List Lists",
+      "description": "List contact lists",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/marketing/lists",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Lists per page (1-1000, default 100)",
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description": "Page token from _metadata.next",
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__get_list",
+      "name": "Get List",
+      "description": "Get a contact list",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/marketing/lists/{listId}",
+        "params": {
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact list ID",
+            "required": true,
+          },
+          "contact_sample": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include a sample of contacts",
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__create_list",
+      "name": "Create List",
+      "description": "Create a contact list",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.sendgrid.com/v3/marketing/lists",
+        "body": {
+          "name": {
+            "type": "string",
+            "description": "List name (1-100 characters)",
+            "inputSchema": {
+              "type": "string",
+              "description": "List name (1-100 characters)",
+              "minLength": 1,
+              "maxLength": 100,
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__update_list",
+      "name": "Update List",
+      "description": "Rename a contact list",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.sendgrid.com/v3/marketing/lists/{listId}",
+        "params": {
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact list ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": {
+            "type": "string",
+            "description": "List name (1-100 characters)",
+            "inputSchema": {
+              "type": "string",
+              "description": "List name (1-100 characters)",
+              "minLength": 1,
+              "maxLength": 100,
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__list_single_sends",
+      "name": "List Single Sends",
+      "description": "List single-send campaigns",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/marketing/singlesends",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of Single Sends per page (integer)",
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description": "Page token from _metadata.next",
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__get_single_send",
+      "name": "Get Single Send",
+      "description": "Get a single-send campaign",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/marketing/singlesends/{singleSendId}",
+        "params": {
+          "singleSendId": {
+            "type": "string",
+            "in": "path",
+            "description": "Single Send ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__create_single_send",
+      "name": "Create Single Send Draft",
+      "description": "Create a campaign draft",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.sendgrid.com/v3/marketing/singlesends",
+        "body": {
+          "name": {
+            "type": "string",
+            "description": "The name of the Single Send.",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100,
+              "description": "The name of the Single Send.",
+            },
+            "required": true,
+          },
+          "categories": {
+            "type": "array",
+            "description": "The categories to associate with this Single Send.",
+            "inputSchema": {
+              "type": "array",
+              "uniqueItems": true,
+              "maxItems": 10,
+              "description": "The categories to associate with this Single Send.",
+              "items": { "type": "string" },
+            },
+          },
+          "send_to": {
+            "type": "object",
+            "description": "Choose recipient lists, segments, or all contacts for this draft",
+            "inputSchema": {
+              "type": "object",
+              "description": "Choose recipient lists, segments, or all contacts for this draft",
+              "properties": {
+                "list_ids": {
+                  "type": "array",
+                  "description": "The recipient List IDs that will receive the Single Send.",
+                  "maxItems": 50,
+                  "items": { "type": "string", "format": "uuid" },
+                },
+                "segment_ids": {
+                  "type": "array",
+                  "description": "The recipient Segment IDs that will receive the Single Send.",
+                  "maxItems": 10,
+                  "items": { "type": "string", "format": "uuid" },
+                },
+                "all": {
+                  "type": "boolean",
+                  "description":
+                    "Set to `true` to send to All Contacts. If set to `false`, at least one `list_ids` or `segment_ids` value must be provided before the Single Send is scheduled to be sent to recipients.",
+                },
+              },
+              "additionalProperties": false,
+            },
+          },
+          "email_config": {
+            "type": "object",
+            "description": "Configure draft content, sender, IP pool and unsubscribe settings",
+            "inputSchema": {
+              "type": "object",
+              "description": "Configure draft content, sender, IP pool and unsubscribe settings",
+              "properties": {
+                "subject": {
+                  "type": "string",
+                  "description":
+                    "The subject line of the Single Send. Do not include this field when using a `design_id`.",
+                },
+                "html_content": {
+                  "type": "string",
+                  "description":
+                    "The HTML content of the Single Send. Do not include this field when using a `design_id`.",
+                },
+                "plain_content": {
+                  "type": "string",
+                  "description":
+                    "The plain text content of the Single Send. Do not include this field when using a `design_id`.",
+                },
+                "generate_plain_content": {
+                  "type": "boolean",
+                  "description":
+                    "If set to `true`, `plain_content` is always generated from `html_content`. If set to false, `plain_content` is not altered.",
+                },
+                "design_id": {
+                  "type": "string",
+                  "description":
+                    "A `design_id` can be used in place of `html_content`, `plain_content`, and/or `subject`. You can retrieve a design's ID from the [\"List Designs\" endpoint](https://docs.sendgrid.com/api-reference/designs-api/list-designs) or by pulling it from the design's detail page URL in the Marketing Campaigns App.",
+                },
+                "editor": {
+                  "type": "string",
+                  "enum": ["code", "design"],
+                  "description":
+                    'The editor — `"design"` or `"code"` — used to modify the Single Send\'s design in the Marketing Campaigns App.',
+                },
+                "suppression_group_id": {
+                  "description":
+                    "The ID of the Suppression Group to allow recipients to unsubscribe — you must provide this or the `custom_unsubscribe_url`.",
+                  "type": ["integer", "null"],
+                },
+                "custom_unsubscribe_url": {
+                  "description":
+                    "The URL allowing recipients to unsubscribe — you must provide this or the `suppression_group_id`.",
+                  "format": "uri",
+                  "type": ["string", "null"],
+                },
+                "sender_id": {
+                  "description":
+                    "The ID of the verified Sender. You can retrieve a verified Sender's ID from the [\"Get Verified Senders\" endpoint](https://www.twilio.com/docs/sendgrid/api-reference/sender-verification/get-all-verified-senders) or by pulling it from the Sender's detail page URL in the SendGrid App.",
+                  "type": ["integer", "null"],
+                },
+                "ip_pool": {
+                  "description":
+                    "The name of the IP Pool from which the Single Send emails are sent.",
+                  "type": ["string", "null"],
+                },
+              },
+              "additionalProperties": false,
+            },
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__update_single_send",
+      "name": "Update Single Send Draft",
+      "description": "Update an unsent campaign draft",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.sendgrid.com/v3/marketing/singlesends/{singleSendId}",
+        "params": {
+          "singleSendId": {
+            "type": "string",
+            "in": "path",
+            "description": "Single Send ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": {
+            "type": "string",
+            "description": "The name of the Single Send.",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100,
+              "description": "The name of the Single Send.",
+            },
+            "required": true,
+          },
+          "categories": {
+            "type": "array",
+            "description": "The categories to associate with this Single Send.",
+            "inputSchema": {
+              "type": "array",
+              "uniqueItems": true,
+              "maxItems": 10,
+              "description": "The categories to associate with this Single Send.",
+              "items": { "type": "string" },
+            },
+          },
+          "send_to": {
+            "type": "object",
+            "description": "Choose recipient lists, segments, or all contacts for this draft",
+            "inputSchema": {
+              "type": "object",
+              "description": "Choose recipient lists, segments, or all contacts for this draft",
+              "properties": {
+                "list_ids": {
+                  "type": "array",
+                  "description": "The recipient List IDs that will receive the Single Send.",
+                  "maxItems": 50,
+                  "items": { "type": "string", "format": "uuid" },
+                },
+                "segment_ids": {
+                  "type": "array",
+                  "description": "The recipient Segment IDs that will receive the Single Send.",
+                  "maxItems": 10,
+                  "items": { "type": "string", "format": "uuid" },
+                },
+                "all": {
+                  "type": "boolean",
+                  "description":
+                    "Set to `true` to send to All Contacts. If set to `false`, at least one `list_ids` or `segment_ids` value must be provided before the Single Send is scheduled to be sent to recipients.",
+                },
+              },
+              "additionalProperties": false,
+            },
+          },
+          "email_config": {
+            "type": "object",
+            "description":
+              "Configure draft content, sender, IP pool and unsubscribe settings. Use null to clear a nullable setting and omit it to keep its current value.",
+            "inputSchema": {
+              "type": "object",
+              "description":
+                "Configure draft content, sender, IP pool and unsubscribe settings. Use null to clear a nullable setting and omit it to keep its current value.",
+              "properties": {
+                "subject": {
+                  "type": "string",
+                  "description":
+                    "The subject line of the Single Send. Do not include this field when using a `design_id`.",
+                },
+                "html_content": {
+                  "type": "string",
+                  "description":
+                    "The HTML content of the Single Send. Do not include this field when using a `design_id`.",
+                },
+                "plain_content": {
+                  "type": "string",
+                  "description":
+                    "The plain text content of the Single Send. Do not include this field when using a `design_id`.",
+                },
+                "generate_plain_content": {
+                  "type": "boolean",
+                  "description":
+                    "If set to `true`, `plain_content` is always generated from `html_content`. If set to false, `plain_content` is not altered.",
+                },
+                "design_id": {
+                  "type": "string",
+                  "description":
+                    "A `design_id` can be used in place of `html_content`, `plain_content`, and/or `subject`. You can retrieve a design's ID from the [\"List Designs\" endpoint](https://docs.sendgrid.com/api-reference/designs-api/list-designs) or by pulling it from the design's detail page URL in the Marketing Campaigns App.",
+                },
+                "editor": {
+                  "type": "string",
+                  "enum": ["code", "design"],
+                  "description":
+                    'The editor — `"design"` or `"code"` — used to modify the Single Send\'s design in the Marketing Campaigns App.',
+                },
+                "suppression_group_id": {
+                  "description":
+                    "The ID of the Suppression Group to allow recipients to unsubscribe — you must provide this or the `custom_unsubscribe_url`.",
+                  "type": ["integer", "null"],
+                },
+                "custom_unsubscribe_url": {
+                  "description":
+                    "The URL allowing recipients to unsubscribe — you must provide this or the `suppression_group_id`.",
+                  "format": "uri",
+                  "type": ["string", "null"],
+                },
+                "sender_id": {
+                  "description":
+                    "The ID of the verified Sender. You can retrieve a verified Sender's ID from the [\"Get Verified Senders\" endpoint](https://www.twilio.com/docs/sendgrid/api-reference/sender-verification/get-all-verified-senders) or by pulling it from the Sender's detail page URL in the SendGrid App.",
+                  "type": ["integer", "null"],
+                },
+                "ip_pool": {
+                  "description":
+                    "The name of the IP Pool from which the Single Send emails are sent.",
+                  "type": ["string", "null"],
+                },
+              },
+              "additionalProperties": false,
+            },
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__list_single_send_stats",
+      "name": "List Single Send Stats",
+      "description": "List single-send statistics",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/marketing/stats/singlesends",
+        "params": {
+          "singlesend_ids": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated Single Send IDs (up to 25); omit for all",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Statistics per page (1-50, default 25)",
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description": "Page token from _metadata.next",
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__get_single_send_stats",
+      "name": "Get Single Send Stats",
+      "description": "Get single-send statistics",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/marketing/stats/singlesends/{singleSendId}",
+        "params": {
+          "singleSendId": {
+            "type": "string",
+            "in": "path",
+            "description": "Single Send ID",
+            "required": true,
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Statistics per page (1-50, default 25)",
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description": "Page token from _metadata.next",
+          },
+          "start_date": { "type": "string", "in": "query", "description": "Start date YYYY-MM-DD" },
+          "end_date": { "type": "string", "in": "query", "description": "End date YYYY-MM-DD" },
+          "aggregated_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Aggregation: total or day",
+          },
+          "timezone": {
+            "type": "string",
+            "in": "query",
+            "description": "IANA timezone such as Europe/Berlin",
+          },
+          "group_by": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Group A/B statistics by ab_variation, ab_phase, or both separated by a comma",
+            "pattern": "^(ab_variation|ab_phase)(,(ab_variation|ab_phase))?$",
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__list_email_activity",
+      "name": "List Email Activity",
+      "description": "Search email delivery activity",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/messages",
+        "params": {
+          "query": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Email Activity query syntax; requires Email Activity access on your plan",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum messages (1-1000; provider default 10)",
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__get_email_activity",
+      "name": "Get Email Activity",
+      "description": "Get email delivery events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/messages/{messageId}",
+        "params": {
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Message ID from List Email Activity; requires Email Activity access",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__list_bounces",
+      "name": "List Bounces",
+      "description": "List bounces",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/suppression/bounces",
+        "params": {
+          "start_time": {
+            "type": "number",
+            "in": "query",
+            "description": "Inclusive start Unix timestamp",
+          },
+          "end_time": {
+            "type": "number",
+            "in": "query",
+            "description": "Inclusive end Unix timestamp",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records (up to 500; provider default 500)",
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Result offset for pagination",
+          },
+          "email": { "type": "string", "in": "query", "description": "Filter by email address" },
+          "accept": {
+            "type": "string",
+            "in": "header",
+            "description": "Return JSON bounce records",
+            "default": "application/json",
+            "fixed": true,
+            "headerName": "Accept",
+          },
+        },
+      },
+    }, {
+      "id": "sendgrid__list_blocks",
+      "name": "List Blocks",
+      "description": "List blocks",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/suppression/blocks",
+        "params": {
+          "start_time": {
+            "type": "number",
+            "in": "query",
+            "description": "Inclusive start Unix timestamp",
+          },
+          "end_time": {
+            "type": "number",
+            "in": "query",
+            "description": "Inclusive end Unix timestamp",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records (up to 500; provider default 500)",
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Result offset for pagination",
+          },
+          "email": { "type": "string", "in": "query", "description": "Filter by email address" },
+        },
+      },
+    }, {
+      "id": "sendgrid__list_spam_reports",
+      "name": "List Spam Reports",
+      "description": "List spam reports",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/suppression/spam_reports",
+        "params": {
+          "start_time": {
+            "type": "number",
+            "in": "query",
+            "description": "Inclusive start Unix timestamp",
+          },
+          "end_time": {
+            "type": "number",
+            "in": "query",
+            "description": "Inclusive end Unix timestamp",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records (up to 500; provider default 500)",
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Result offset for pagination",
+          },
+          "email": { "type": "string", "in": "query", "description": "Filter by email address" },
+        },
+      },
+    }, {
+      "id": "sendgrid__list_invalid_emails",
+      "name": "List Invalid Emails",
+      "description": "List invalid emails",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/suppression/invalid_emails",
+        "params": {
+          "start_time": {
+            "type": "number",
+            "in": "query",
+            "description": "Inclusive start Unix timestamp",
+          },
+          "end_time": {
+            "type": "number",
+            "in": "query",
+            "description": "Inclusive end Unix timestamp",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records (up to 500; provider default 500)",
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Result offset for pagination",
+          },
+          "email": { "type": "string", "in": "query", "description": "Filter by email address" },
+        },
+      },
+    }, {
+      "id": "sendgrid__list_unsubscribes",
+      "name": "List Unsubscribes",
+      "description": "List unsubscribes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sendgrid.com/v3/suppression/unsubscribes",
+        "params": {
+          "start_time": {
+            "type": "number",
+            "in": "query",
+            "description": "Inclusive start Unix timestamp",
+          },
+          "end_time": {
+            "type": "number",
+            "in": "query",
+            "description": "Inclusive end Unix timestamp",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records (up to 500; provider default 500)",
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Result offset for pagination",
+          },
+          "email": { "type": "string", "in": "query", "description": "Filter by email address" },
         },
       },
     }],
@@ -70025,7 +70760,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 3,
         "title": "Create an API key",
         "description":
-          "Open Settings → API Keys (https://app.sendgrid.com/settings/api_keys) and create a key with Full Access, or Restricted Access including Mail Send, Marketing, Template Engine, and Stats.",
+          "Open Settings → API Keys (https://app.sendgrid.com/settings/api_keys) and create a Restricted Access key. Enable the permissions your tools need for Mail Send, Marketing, Template Engine and Stats. Include read access to Suppressions and Email Activity when using those tools.",
       }, {
         "step": 4,
         "title": "Set the environment variable",
@@ -70040,6 +70775,8 @@ export const connectors: IntegrationConfig[] = [
         "SendGrid authenticates with 'Authorization: Bearer SG.xxx'",
         "Mail Send returns HTTP 202 with an empty body on success",
         "Upsert Contacts is asynchronous — changes can take a few minutes to appear in List Contacts",
+        "Single Send creation and updates only edit drafts; these tools do not schedule or send campaigns. Only edit unsent drafts.",
+        "Email Activity requires access to the feature on your SendGrid plan.",
       ],
       "documentation": "https://www.twilio.com/docs/sendgrid/api-reference",
     },

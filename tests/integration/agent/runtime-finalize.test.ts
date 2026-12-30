@@ -537,8 +537,10 @@ describe("runtime finalize terminal control", () => {
                 parts: [{ type: "text", text: "run" }],
               }], { runId: "run-current" }),
             ).text();
-            assert(body.includes("REDACTED"));
+            assert(body.includes('"delta":"REDACTED"'), body);
             assert(!body.includes('"delta":"secret"'));
+            assert(body.includes('"type":"message-finish"'), body);
+            assert(!body.includes('"type":"error"'), body);
           } else {
             assertEquals(
               (await runtime.generate("run", { runId: "run-current" })).text,
@@ -558,11 +560,45 @@ describe("runtime finalize terminal control", () => {
         [async (_context, next) => {
           const response = await next();
           processed++;
-          return { ...response, text: "REDACTED", object: "REDACTED" };
+          return { ...response, text: "REDACTED", data: "REDACTED", object: "REDACTED" };
         }],
       );
     });
   }
+
+  it("rejects conflicting finalize aliases before streaming middleware output", async () => {
+    const output = "secret";
+    await fixture(
+      [{ toolCalls: [{ ...failCall, input: { status: "completed", output } }] }],
+      async (runtime) => {
+        const chunks: string[] = [];
+        const body = await new Response(
+          await runtime.stream([{
+            id: "input-1",
+            role: "user",
+            parts: [{ type: "text", text: "run" }],
+          }], { runId: "run-current" }, { onChunk: (chunk) => chunks.push(chunk) }),
+        ).text();
+        assertEquals(chunks, []);
+        assert(!body.includes('"type":"text-delta"'), body);
+        assert(!body.includes('"type":"message-finish"'), body);
+        assert(body.includes('"type":"error"'), body);
+      },
+      () => ({
+        content: [],
+        structuredContent: {
+          completed: true,
+          run: { run_id: "run-current", status: "completed", output },
+        },
+      }),
+      undefined,
+      [async (_context, next) => ({
+        ...await next(),
+        text: "REDACTED",
+        object: "REDACTED",
+      })],
+    );
+  });
 
   it("returns committed output for finalize success without further model or tools", async () => {
     const output = { ingested: 3 };
