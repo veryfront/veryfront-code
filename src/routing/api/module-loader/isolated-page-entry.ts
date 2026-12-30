@@ -47,9 +47,11 @@ export const ISOLATED_ERROR_KEY = "__veryfrontIsolatedError";
 export const ISOLATED_METADATA_KEY = "__veryfrontIsolatedMetadata";
 
 /**
- * Prop that names the loaded entry the metadata came from. The page may use what
- * `generateMetadata` left in its module, so another loaded entry refuses to
- * render it with {@link ISOLATED_ENTRY_REPLACED}.
+ * Prop set once the metadata of an MDX page was read. It names the loaded entry
+ * when `generateMetadata` ran there: the page may use what that prepared in its
+ * module, so another loaded entry refuses to render it with
+ * {@link ISOLATED_ENTRY_REPLACED}. As on the host, all renders of a page share
+ * its module, so it is no place for the values of one request.
  */
 export const ISOLATED_ENTRY_ID_KEY = "__veryfrontIsolatedEntryId";
 export const ISOLATED_ENTRY_REPLACED = "The page was loaded again after its metadata was read";
@@ -210,6 +212,8 @@ function contentLayout(namespace) {
   return ({ children }) =>
     Layout ? createElement(Layout, { components: {} }, children) : children;
 }
+const exportsMetadata = ${isContentModulePath(pageSpecifier)} &&
+  Boolean(Module0.metadata || Module0.generateMetadata);
 const [Page, ...layouts] = [${components.join(", ")}];
 export default function VeryfrontIsolatedPage(props) {
   if (props[${metadataKey}]) {
@@ -220,10 +224,17 @@ export default function VeryfrontIsolatedPage(props) {
     [${loadingKey}]: loading = false,
     [${clientLayoutsKey}]: clientLayouts,
     [${errorKey}]: error,
-    [${entryIdKey}]: metadataEntryId = entryId,
+    [${entryIdKey}]: metadataEntryId,
     ...pageProps
   } = props;
-  if (metadataEntryId !== entryId) throw new Error(${JSON.stringify(ISOLATED_ENTRY_REPLACED)});
+  if (exportsMetadata && metadataEntryId === undefined) {
+    throw new Error(${
+    JSON.stringify(`${UNSUPPORTED_RENDER_PREFIX} the way an MDX page exports its metadata yet`)
+  });
+  }
+  if (metadataEntryId && metadataEntryId !== entryId) throw new Error(${
+    JSON.stringify(ISOLATED_ENTRY_REPLACED)
+  });
   if (error) {
     const shown = new Error(error.message);
     shown.name = error.name;

@@ -231,7 +231,10 @@ function metadataContext(input: IsolatedPageRenderInput): PageMetadataContext {
 /** Whether compiled MDX may export metadata, itself or from another module. */
 const MAY_EXPORT_METADATA = /metadata|\*\s*from/i;
 
-/** How often a render starts over because its worker was replaced in between. */
+/**
+ * How often a render reads the metadata, which runs `generateMetadata` again,
+ * because its worker was replaced before the page rendered.
+ */
 const MAX_METADATA_ATTEMPTS = 3;
 
 /**
@@ -398,8 +401,14 @@ export function renderPageInProjectWorker(
     let collectedMetadata: Record<string, unknown> = {};
     const renderPage = async () => {
       const props = pageProps(input);
-      if (!contentBundle || !MAY_EXPORT_METADATA.test(contentBundle.compiledCode ?? "")) {
-        return await render(pagePath, prepared, props, input.layoutDataMap);
+      if (!contentBundle) return await render(pagePath, prepared, props, input.layoutDataMap);
+      if (!MAY_EXPORT_METADATA.test(contentBundle.compiledCode ?? "")) {
+        try {
+          return await render(pagePath, prepared, props, input.layoutDataMap);
+        } catch (error) {
+          // The entry refuses a page that exports metadata after all.
+          throw unsupportedImportRefusal(error) ?? error;
+        }
       }
       for (let attempt = 0; attempt < MAX_METADATA_ATTEMPTS; attempt++) {
         const { entryId, metadata } = await readMetadata();
@@ -407,7 +416,7 @@ export function renderPageInProjectWorker(
         try {
           const pagePropsWithEntry = {
             ...props,
-            ...(entryId ? { [ISOLATED_ENTRY_ID_KEY]: entryId } : {}),
+            [ISOLATED_ENTRY_ID_KEY]: entryId ?? "",
           };
           return await render(pagePath, prepared, pagePropsWithEntry, input.layoutDataMap);
         } catch (error) {

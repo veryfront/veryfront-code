@@ -430,85 +430,94 @@ calls: {calls.total}
     });
   });
 
-  it("renders the page in the module that its metadata came from", async () => {
+  it("renders the page in the module that generateMetadata prepared", async () => {
     await inProject({
       "app/layout.tsx": ROOT_LAYOUT,
-      "app/guide/page.mdx": `export const read = { by: "nobody" };
-export function generateMetadata({ query }) {
-  read.by = query.tab;
-  return { title: "Read" };
+      "app/guide/page.mdx": `export const settings = { state: "missing" };
+export async function generateMetadata() {
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  settings.state = "loaded";
+  return { title: "Own" };
 }
 
-read by {read.by}
+settings {settings.state}
 `,
     }, async (projectDir) => {
       Deno.env.set("WORKER_MAX_REQUESTS_PER_WORKER", "3");
       try {
         // Every other render needs a new worker between its two requests.
-        const pages = await withRenderer(projectDir, "guide", true, async (renderer) => {
-          const htmls = [];
-          for (let tab = 0; tab < 5; tab++) {
-            const url = new URL(`http://localhost/guide?tab=${tab}`);
+        const pages = await withRenderer(projectDir, "guide", true, async (renderer, options) => {
+          const states = [];
+          for (let round = 0; round < 5; round++) {
             const { html } = await renderer.renderPage("guide", {
-              url,
-              request: new Request(url),
+              ...options,
               skipCacheCheck: true,
               skipCachePersist: true,
             });
-            htmls.push(/read by <!-- -->(\w+)/.exec(html)?.[1]);
+            states.push(/settings <!-- -->(\w+)/.exec(html)?.[1]);
           }
-          return htmls;
+          return states;
         });
-        assertEquals(pages, ["0", "1", "2", "3", "4"]);
+        assertEquals(pages, Array(5).fill("loaded"));
       } finally {
         Deno.env.delete("WORKER_MAX_REQUESTS_PER_WORKER");
       }
     });
   });
 
+  /**
+   * Render `pages/guide.mdx` without a source generation, so in a worker of its
+   * own, with `content` as what the server compiled.
+   */
+  async function renderAlone(projectDir: string, content: string) {
+    await setIsolation(true);
+    let metadata: unknown;
+    const assembleIsolatedDocument = (
+      html: string,
+      _head: unknown,
+      context: { collectedMetadata: unknown },
+    ) => {
+      metadata = context.collectedMetadata;
+      return Promise.resolve({ html });
+    };
+    const path = join(projectDir, "pages/guide.mdx");
+    const input = {
+      slug: "guide",
+      pageInfo: { entity: { path, slug: "guide", content, frontmatter: {} } },
+      nestedLayouts: [],
+      options: {},
+      layoutDataMap: new Map(),
+      resolvedParams: {},
+      projectDir,
+      adapter: denoAdapter,
+      pageRenderer: { getRegisteredComponentNames: () => [] },
+      ssrOrchestrator: { assembleIsolatedDocument },
+    } as unknown as IsolatedPageRenderInput;
+    const { ssrResult } = await runWithExactSourceIntegrationPolicy(
+      { schemaVersion: 1, mode: "unrestricted" },
+      () => renderPageInProjectWorker(input),
+    );
+    return { document: JSON.stringify(ssrResult), metadata };
+  }
+
   it("keeps a worker for one render until its page has rendered", async () => {
     const source = `export const generateMetadata = () => ({ title: "Own" });\n\n# Page\n`;
-    await inProject({
-      "pages/guide.mdx": source,
-    }, async (projectDir) => {
-      await setIsolation(true);
-      let metadata: unknown;
-      // Without a source generation, every render has a worker of its own.
-      const output = await runWithExactSourceIntegrationPolicy(
-        { schemaVersion: 1, mode: "unrestricted" },
-        () =>
-          renderPageInProjectWorker({
-            slug: "guide",
-            pageInfo: {
-              entity: {
-                path: join(projectDir, "pages/guide.mdx"),
-                slug: "guide",
-                content: source,
-                frontmatter: {},
-              },
-            },
-            nestedLayouts: [],
-            options: {},
-            layoutDataMap: new Map(),
-            resolvedParams: {},
-            projectDir,
-            adapter: denoAdapter,
-            pageRenderer: { getRegisteredComponentNames: () => [] },
-            ssrOrchestrator: {
-              assembleIsolatedDocument: (
-                html: string,
-                _head: unknown,
-                context: { collectedMetadata: unknown },
-              ) => {
-                metadata = context.collectedMetadata;
-                return Promise.resolve({ html });
-              },
-            },
-          } as unknown as IsolatedPageRenderInput),
-      );
-      assertStringIncludes(JSON.stringify(output.ssrResult), "Page</h1>");
+    await inProject({ "pages/guide.mdx": source }, async (projectDir) => {
+      const { document, metadata } = await renderAlone(projectDir, source);
+      assertStringIncludes(document, "Page</h1>");
       assertEquals(metadata, { title: "Own" });
       assertEquals(getWorkerPool().getStats().poolSize, 0);
+    });
+  });
+
+  it("refuses a page whose metadata the server did not expect", async () => {
+    await inProject({
+      "pages/guide.mdx": `export const metadata = { title: "Own" };\n\n# Page\n`,
+    }, async (projectDir) => {
+      const error = await assertRejects(() => renderAlone(projectDir, "# Page\n"), Error);
+      const failure = resolveSSRFailure(error, { isLocalProject: false });
+      assert(failure.kind === "overloaded", String(error));
+      assertStringIncludes(failure.error.message, "the way an MDX page exports its metadata");
     });
   });
 
