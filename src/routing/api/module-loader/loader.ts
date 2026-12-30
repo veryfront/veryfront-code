@@ -2443,6 +2443,25 @@ function isProjectSourceDiagnostic(
   );
 }
 
+function formatBuildDiagnostic(
+  diagnostic: BuildMessage | undefined,
+  projectDir: string,
+  workingDir: string,
+): string {
+  // Drop an esbuild namespace such as `http-url:`, but not a URL's own scheme.
+  const location = diagnostic?.location?.file;
+  const file = location === undefined
+    ? undefined
+    : replaceMatches(location, /^[a-z][a-z-]+:(?!\/\/)/g, () => "");
+  const where = file
+    ? `${buildLocationLabel(file, pathHelper.resolve(projectDir), workingDir)}:` +
+      // esbuild columns are zero-based; editors count from one.
+      `${diagnostic?.location?.line}:${(diagnostic?.location?.column ?? 0) + 1}: `
+    : "";
+  const text = diagnostic?.text ?? "";
+  return where + redactFreeText(text.length > 0 ? text : "unknown error");
+}
+
 /**
  * A failed build, reported by its first error with a project-relative
  * location. esbuild's own failure message gives the location relative to the
@@ -2462,20 +2481,8 @@ export function buildFailure(
   projectDir: string,
   workingDir: string,
 ): Error {
-  const first = errors[0];
-  // Drop an esbuild namespace such as `http-url:`, but not a URL's own scheme.
-  const location = first?.location?.file;
-  const file = location === undefined
-    ? undefined
-    : replaceMatches(location, /^[a-z][a-z-]+:(?!\/\/)/g, () => "");
-  const where = file
-    ? `${buildLocationLabel(file, pathHelper.resolve(projectDir), workingDir)}:` +
-      // esbuild columns are zero-based; editors count from one.
-      `${first?.location?.line}:${(first?.location?.column ?? 0) + 1}: `
-    : "";
-  const text = first?.text ?? "";
-  const message = `[API] handler build failed: ${where}${
-    redactFreeText(text.length > 0 ? text : "unknown error")
+  const message = `[API] handler build failed: ${
+    formatBuildDiagnostic(errors[0], projectDir, workingDir)
   }`;
   return errors.length > 0 &&
       errors.every((error) =>
@@ -2938,7 +2945,9 @@ function buildTranspiledModuleSourceUncached(options: {
           throw error;
         });
         if (frameworkLinkage === "host") {
-          for (const warning of result.warnings ?? []) logger.warn(redactFreeText(warning.text));
+          for (const warning of result.warnings ?? []) {
+            logger.warn(formatBuildDiagnostic(warning, projectDir, workingDir));
+          }
         }
         if (result.errors?.length) throw buildFailure(result.errors, projectDir, workingDir);
         return result;

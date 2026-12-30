@@ -331,9 +331,14 @@ HTTP method handler is not exported.
 ## Use Zod in a local API route
 
 The local API loader cannot validate the remote bundles at `https://esm.sh/zod@3`
-and `https://esm.sh/zod@4`. Run `npm install zod@3` or `npm install zod@4` in
-your project to match the version you use. Replace the URL import with
-`import { z } from "zod"`.
+and `https://esm.sh/zod@4`. To use the installed package instead, follow these steps.
+
+1. Remove any import map entry that maps `zod` to esm.sh. Check `imports` in
+   `deno.json` or the file it names in `importMap`. The mapping takes precedence
+   over the installed package.
+2. Run `npm install zod@3` or `npm install zod@4` in your project to match the
+   major version you use.
+3. Use `import { z } from "zod"` in your route.
 
 ## Reduce an oversized route
 

@@ -360,14 +360,15 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
           }
 
           // These two bundles exceed the source analysis budget or use computed
-          // reads it cannot verify. Keep the host checker strict and tell the
-          // project how to use the same major without fetching the bundle.
+          // reads it cannot verify. Only match the two confirmed major URLs.
+          // Pinned versions and other paths can serve different code.
           if (
             opts.hostExecution && u.origin === "https://esm.sh" &&
             (u.pathname === "/zod@3" || u.pathname === "/zod@4")
           ) {
             const dependency = u.pathname.slice(1);
             const text = `Veryfront cannot validate the remote bundle for esm.sh/${dependency}. ` +
+              "Remove any import map entry that maps `zod` to esm.sh. " +
               `Run \`npm install ${dependency}\` in your project and use \`import { z } from "zod"\`.`;
             return { errors: [{ text, detail: createApiImportRejection(text) }] };
           }

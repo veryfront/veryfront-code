@@ -7,11 +7,14 @@ import { loadHandlerModule } from "#veryfront/routing/api/module-loader/loader.t
 import {
   assertEquals,
   assertInstanceOf,
+  assertMatch,
   assertRejects,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDir, withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
 
 describe("local API route Zod imports", () => {
   afterAll(async () => {
@@ -19,11 +22,18 @@ describe("local API route Zod imports", () => {
     await stop();
   });
 
-  async function rejectedImport(specifier: string, remoteHosts = ["https://esm.sh"]) {
-    const projectDir = await Deno.realPath(await Deno.makeTempDir());
+  async function rejectedImport(
+    specifier: string,
+    remoteHosts = ["https://esm.sh"],
+    imports?: Record<string, string>,
+  ) {
+    const projectDir = await Deno.realPath(await makeTempDir());
     const modulePath = join(projectDir, "route.ts");
     let requests = 0;
     try {
+      if (imports) {
+        await Deno.writeTextFile(join(projectDir, "deno.json"), JSON.stringify({ imports }));
+      }
       installMockFetch(
         (() => {
           requests++;
@@ -67,6 +77,54 @@ describe("local API route Zod imports", () => {
       }
     });
   }
+
+  it("explains how to stop an import map from overriding the installed package", async () => {
+    const { requests, message } = await rejectedImport("zod", undefined, {
+      zod: "https://esm.sh/zod@3?token=private#hidden",
+    });
+    assertEquals(requests, 0);
+    assertStringIncludes(message, "esm.sh/zod@3");
+    assertStringIncludes(message, "npm install zod@3");
+    assertStringIncludes(message, "Remove any import map entry that maps `zod` to esm.sh");
+    assertEquals(/token|private|hidden/.test(message), false);
+  });
+
+  it("keeps other esm.sh versions subject to source analysis", async () => {
+    const { requests, message } = await rejectedImport("https://esm.sh/zod@3.23.8");
+    assertEquals(requests, 1);
+    assertStringIncludes(message, "dynamic code generation cannot be checked");
+  });
+
+  it("reports host warning locations without echoing URL queries or project paths", async () => {
+    await withTempDir(async (dir) => {
+      const projectDir = await Deno.realPath(dir);
+      const modulePath = join(projectDir, "route.ts");
+      await Deno.writeTextFile(
+        modulePath,
+        `import "server-only";
+        export function GET() {
+          return Response.json({"https://example.org/?private": 1, "https://example.org/?private": 2});
+        }`,
+      );
+      const messages: string[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => messages.push(entry.message));
+      try {
+        await loadHandlerModule({
+          projectDir,
+          modulePath,
+          adapter: denoAdapter,
+          config: undefined,
+          allowHostProjectCodeExecution: true,
+        });
+        const warning = messages.find((line) => line.includes("Duplicate key")) ?? "";
+        assertMatch(warning, /route\.ts:3:\d+: Duplicate key/);
+        assertEquals(warning.includes(projectDir), false);
+        assertEquals(warning.includes("private"), false);
+      } finally {
+        unsubscribe();
+      }
+    });
+  });
 
   it("reports a blocked host before suggesting a package", async () => {
     const { requests, message } = await rejectedImport("https://esm.sh/zod@3", []);
