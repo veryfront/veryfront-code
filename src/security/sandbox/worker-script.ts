@@ -2923,7 +2923,8 @@ function buildModuleSemanticIdentity(
     }
   }
 
-  identity += "env;";
+  // Modules see an empty environment and none at all differently.
+  identity += env ? "env;" : "no-env;";
   if (env) {
     const envKeys = sortedOwnKeys(env);
     for (let index = 0; index < envKeys.length; index++) {
@@ -3353,34 +3354,40 @@ async function handleFetchData(
 ): Promise<{ result: SerializedDataResult; fetcher: DataFunctionKind }> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
-    async () => {
+    () => {
       applyWorkerSkillCatalog(req.skills);
-      const mod = req.module
-        ? await loadPreparedModule(req.module, {
-          logicalModuleId: req.modulePath,
-          sourceIntegrationPolicy: req.sourceIntegrationPolicy,
-          projectEnv: req.projectEnv,
-          kind: "page",
-        })
-        : await loadModule(req.modulePath);
-      const selected = selectDataFunction(mod, req.select);
-      if (!selected.fn) return { result: { props: {} }, fetcher: "none" };
-
-      const context = deserializeDataContext(req.context);
-      // Signals cannot cross the worker boundary. The pool terminates the
-      // worker on cancellation, including fetches using this local signal.
-      const signal = context.request.signal;
-      const dataContext = selected.kind === "static"
-        ? { params: context.params, url: context.url, signal }
-        : { ...context, signal };
-      return {
-        result: snapshotDataResultForBoundary(
-          await runServerData(selected.fn, dataContext),
-        ),
-        fetcher: selected.kind,
-      };
+      return runWithRequestEnvironment(req.projectEnv, () => fetchModuleData(req));
     },
   );
+}
+
+async function fetchModuleData(
+  req: FetchDataRequest,
+): Promise<{ result: SerializedDataResult; fetcher: DataFunctionKind }> {
+  const mod = req.module
+    ? await loadPreparedModule(req.module, {
+      logicalModuleId: req.modulePath,
+      sourceIntegrationPolicy: req.sourceIntegrationPolicy,
+      projectEnv: req.projectEnv,
+      kind: "page",
+    })
+    : await loadModule(req.modulePath);
+  const selected = selectDataFunction(mod, req.select);
+  if (!selected.fn) return { result: { props: {} }, fetcher: "none" };
+
+  const context = deserializeDataContext(req.context);
+  // Signals cannot cross the worker boundary. The pool terminates the
+  // worker on cancellation, including fetches using this local signal.
+  const signal = context.request.signal;
+  const dataContext = selected.kind === "static"
+    ? { params: context.params, url: context.url, signal }
+    : { ...context, signal };
+  return {
+    result: snapshotDataResultForBoundary(
+      await runServerData(selected.fn, dataContext),
+    ),
+    fetcher: selected.kind,
+  };
 }
 
 async function handlePagesRoute(
@@ -3503,6 +3510,18 @@ async function handleInspectApiRouteMethods(
 // ---------------------------------------------------------------------------
 // SSR Rendering Handler
 // ---------------------------------------------------------------------------
+
+/** Run page code with the request's project environment as its environment, if it has one. */
+async function runWithRequestEnvironment<T>(
+  projectEnv: Record<string, string> | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (projectEnv === undefined) return await run();
+  // Loaded only here, as for project work: it puts the project environment
+  // behind this process's own environment readers.
+  const { runWithTrustedProjectEnv } = await import("#veryfront/server/project-env/storage.ts");
+  return await runWithTrustedProjectEnv(projectEnv, {}, run);
+}
 
 /**
  * Handle SSR rendering in the isolated Worker.
