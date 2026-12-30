@@ -406,6 +406,8 @@ export async function rewriteUnboundCommonJsDynamicRequire(
   } catch (error) {
     if (isTooComplexError(error)) return null;
     throw error;
+  } finally {
+    forgetResolvedValues();
   }
 }
 
@@ -6360,6 +6362,8 @@ export async function analyzeSourceCapabilities(
   } catch (error) {
     if (isTooComplexError(error)) return TOO_COMPLEX_ANALYSIS;
     throw error;
+  } finally {
+    forgetResolvedValues();
   }
 }
 

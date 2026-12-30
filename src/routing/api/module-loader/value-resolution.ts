@@ -39,10 +39,13 @@ export const MAX_RESOLUTION_STEPS = 100_000_000;
 const MAX_ANSWERS_PER_QUESTION = 16;
 
 /**
- * Entries one generation of answers may hold together. The previous generation
- * is kept as well, so twice this number bounds the memory.
+ * Entries one generation of costly answers may hold together. The previous
+ * generation is kept as well, so twice this number bounds the memory.
  */
-const MAX_GENERATION_ENTRIES = 8_000_000;
+const MAX_COSTLY_ENTRIES = 8_000_000;
+
+/** The same for all other answers, which mostly help the lookups right after them. */
+const MAX_RECENT_ENTRIES = 200_000;
 
 /** What an entry kept until the end counts for, which bounds their memory. */
 const STEPS_PER_RECORDED_ENTRY = 100;
@@ -51,10 +54,16 @@ const STEPS_PER_RECORDED_ENTRY = 100;
 const STEPS_PER_POSTPONED_ENTRY = 32;
 
 /** What each entry of an answer that a postponed lookup waits for counts for. */
-const STEPS_PER_AWAITED_ENTRY = 4;
+const STEPS_PER_AWAITED_ENTRY = 2;
 
 /** What each value in a list counts for, which bounds the length of the lists. */
 const STEPS_PER_LISTED_VALUE = 8;
+
+/** Steps from which an answer stays longer than the latest ones. */
+const COSTLY_ANSWER_STEPS = 100;
+
+/** Entries that take as much memory as an answer without any values. */
+const ENTRIES_PER_ANSWER = 100;
 
 /** The analysis stopped because the module needs more steps than allowed. */
 export class ResolutionLimitError extends Error {
@@ -71,6 +80,9 @@ export class ResolutionStoppedError extends Error {
     this.name = "ResolutionStoppedError";
   }
 }
+
+/** Shared by all answers, because most lists of an answer are empty. */
+const NOTHING: readonly never[] = [];
 
 interface Answer {
   readonly scope: ScopeIdentity;
@@ -114,13 +126,13 @@ class DeeperLookupError extends Error {
   }
 }
 
-/** What the lookup being resolved asked for so far. */
+/** What the lookup being resolved asked for so far. Many ask for nothing. */
 interface Recording {
   readonly path: BindingPath;
   readonly pathSize: number;
   readonly startedAt: number;
-  readonly bindings: Map<BindingIdentity, boolean>;
-  readonly expressions: Map<ActiveExpressions, Map<ASTNode, boolean>>;
+  bindings: Map<BindingIdentity, boolean> | undefined;
+  expressions: Map<ActiveExpressions, Map<ASTNode, boolean>> | undefined;
 }
 
 /** Expressions one kind of lookup is resolving now, with the time each started. */
@@ -143,12 +155,13 @@ let stopFlag: Int32Array | undefined;
 let clock = 0;
 let recording: Recording | null = null;
 let nestedLookups = 0;
-type Answers = WeakMap<ASTNode, Map<string, Answer[]>>;
-let answers: Answers = new WeakMap();
-let previousAnswers: Answers = new WeakMap();
+/** The answers to each question, by node. */
+type Answers = Map<string, Map<ASTNode, Answer[]>>;
+/** Answers that took many steps, and the latest of all others. */
+let costlyAnswers: AnswerCache;
+let recentAnswers: AnswerCache;
 /** Answers a postponed lookup waits for. They stay until the outermost one is resolved. */
-let awaitedAnswers: Answers = new WeakMap();
-let keptEntries = 0;
+let awaitedAnswers: Answers = new Map();
 let recordingBindings = true;
 let activeExpressions = new Map<string, ActiveExpressions>();
 
@@ -184,10 +197,9 @@ export function remainingResolutionSteps(): number {
 
 /** Forget every answer, because what the analysis knows about a binding changed. */
 export function forgetResolvedValues(): void {
-  answers = new WeakMap();
-  previousAnswers = new WeakMap();
-  awaitedAnswers = new WeakMap();
-  keptEntries = 0;
+  costlyAnswers = new AnswerCache(MAX_COSTLY_ENTRIES);
+  recentAnswers = new AnswerCache(MAX_RECENT_ENTRIES);
+  awaitedAnswers = new Map();
 }
 
 /**
@@ -254,8 +266,8 @@ export class BindingPath {
   }
 
   /** @internal The bindings added since the path had `size` of them. */
-  addedSince(size: number): BindingIdentity[] {
-    return size === this.positions.size ? [] : [...this.positions.keys()].slice(size);
+  addedSince(size: number): readonly BindingIdentity[] {
+    return size === this.positions.size ? NOTHING : [...this.positions.keys()].slice(size);
   }
 
   /** @internal Forget the bindings added since the path had `size` of them. */
@@ -265,12 +277,14 @@ export class BindingPath {
 }
 
 function noteBinding(binding: BindingIdentity): void {
-  if (recording === null || recording.bindings.has(binding)) return;
+  if (recording === null || recording.bindings?.has(binding)) return;
+  recording.bindings ??= new Map();
   recording.bindings.set(binding, recording.path.hadBefore(binding, recording.pathSize));
 }
 
 function noteExpression(active: ActiveExpressions, expression: ASTNode): void {
   if (recording === null) return;
+  recording.expressions ??= new Map();
   let noted = recording.expressions.get(active);
   if (noted === undefined) {
     noted = new Map();
@@ -315,10 +329,11 @@ function answerHolds(answer: Answer, scope: ScopeIdentity, path: BindingPath): b
 }
 
 /** What a recording marked with `mark`. */
-function markedAs<T>(mark: boolean, marks: ReadonlyMap<T, boolean>): T[] {
+function markedAs<T>(mark: boolean, marks?: ReadonlyMap<T, boolean>): readonly T[] {
+  if (marks === undefined) return NOTHING;
   const marked: T[] = [];
   for (const [item, value] of marks) if (value === mark) marked.push(item);
-  return marked;
+  return marked.length === 0 ? NOTHING : marked;
 }
 
 function dependencyCount(answer: Answer): number {
@@ -330,7 +345,7 @@ function dependencyCount(answer: Answer): number {
 /** Entries an answer holds: itself, its values and what it depends on. */
 function answerSize(answer: Answer): number {
   const values = Array.isArray(answer.value) ? answer.value.length : 0;
-  return 8 + values + answer.added.length + dependencyCount(answer);
+  return ENTRIES_PER_ANSWER + values + answer.added.length + dependencyCount(answer);
 }
 
 /** The outer lookup depends on everything the inner one depended on. */
@@ -367,36 +382,58 @@ function findAnswer(
   scope: ScopeIdentity,
   path: BindingPath,
 ): Answer | undefined {
-  return from.get(node)?.get(question)?.find((answer) => answerHolds(answer, scope, path));
+  return from.get(question)?.get(node)?.find((answer) => answerHolds(answer, scope, path));
 }
 
 /** The list of answers kept for a question about a node. */
 function answersAbout(kept: Answers, question: string, node: ASTNode): Answer[] {
-  let questions = kept.get(node);
-  if (questions === undefined) {
-    questions = new Map();
-    kept.set(node, questions);
+  let byNode = kept.get(question);
+  if (byNode === undefined) {
+    byNode = new Map();
+    kept.set(question, byNode);
   }
-  let known = questions.get(question);
+  let known = byNode.get(node);
   if (known === undefined) {
     known = [];
-    questions.set(question, known);
+    byNode.set(node, known);
   }
   return known;
 }
 
-function keepAnswer(question: string, node: ASTNode, answer: Answer): void {
-  keptEntries += answerSize(answer);
-  if (keptEntries > MAX_GENERATION_ENTRIES) {
-    previousAnswers = answers;
-    answers = new WeakMap();
-    keptEntries = answerSize(answer);
+/** Answers in two generations. The older one goes when the newer one is full. */
+class AnswerCache {
+  private answers: Answers = new Map();
+  private previous: Answers = new Map();
+  private entries = 0;
+
+  constructor(private readonly maxEntries: number) {}
+
+  find(
+    question: string,
+    node: ASTNode,
+    scope: ScopeIdentity,
+    path: BindingPath,
+  ): Answer | undefined {
+    const answer = findAnswer(this.answers, question, node, scope, path);
+    if (answer !== undefined) return answer;
+    const older = findAnswer(this.previous, question, node, scope, path);
+    if (older !== undefined) this.keep(question, node, older);
+    return older;
   }
-  const known = answersAbout(answers, question, node);
-  if (known.length === MAX_ANSWERS_PER_QUESTION) {
-    keptEntries -= answerSize(known.pop() as Answer);
+
+  keep(question: string, node: ASTNode, answer: Answer): void {
+    this.entries += answerSize(answer);
+    if (this.entries > this.maxEntries) {
+      this.previous = this.answers;
+      this.answers = new Map();
+      this.entries = answerSize(answer);
+    }
+    const known = answersAbout(this.answers, question, node);
+    if (known.length === MAX_ANSWERS_PER_QUESTION) {
+      this.entries -= answerSize(known.pop() as Answer);
+    }
+    known.unshift(answer);
   }
-  known.unshift(answer);
 }
 
 /**
@@ -413,12 +450,9 @@ export function resolveLookup<T>(
   resolve: (path: BindingPath) => T,
 ): T {
   countResolutionSteps();
-  let answer = findAnswer(answers, question, node, scope, path);
-  if (answer === undefined) {
-    answer = findAnswer(previousAnswers, question, node, scope, path) ??
-      findAnswer(awaitedAnswers, question, node, scope, path);
-    if (answer !== undefined) keepAnswer(question, node, answer);
-  }
+  const answer = recentAnswers.find(question, node, scope, path) ??
+    costlyAnswers.find(question, node, scope, path) ??
+    findAnswer(awaitedAnswers, question, node, scope, path);
   if (answer !== undefined) {
     noteDependencies(answer);
     for (const binding of answer.added) path.add(binding);
@@ -458,7 +492,7 @@ function resolveDeepestFirst(outermost: PendingLookup): unknown {
       const answer = recordAnswer(lookup);
       pending.pop();
       if (pending.length === 0) {
-        awaitedAnswers = new WeakMap();
+        awaitedAnswers = new Map();
         return answer.value;
       }
       countResolutionSteps(answerSize(answer) * STEPS_PER_AWAITED_ENTRY);
@@ -492,27 +526,36 @@ function recordAnswer(lookup: Omit<PendingLookup, "inProgress">): Answer {
   const { node, path, question, scope } = lookup;
   const parent = recording;
   const pathSize = path.size;
-  const bindings = new Map<BindingIdentity, boolean>();
-  const expressions = new Map<ActiveExpressions, Map<ASTNode, boolean>>();
-  recording = { path, pathSize, startedAt: clock, bindings, expressions };
+  const stepsBefore = remainingSteps;
+  const own: Recording = {
+    path,
+    pathSize,
+    startedAt: clock,
+    bindings: undefined,
+    expressions: undefined,
+  };
+  recording = own;
   nestedLookups++;
   const resolved = lookup.resolve(path);
   countValues(resolved);
   const answer: Answer = {
     scope,
     value: withoutRepeats(resolved),
-    onPath: markedAs(true, bindings),
-    offPath: markedAs(false, bindings),
-    expressions: Array.from(expressions, ([active, marks]) => ({
-      active,
-      inProgress: markedAs(true, marks),
-      idle: markedAs(false, marks),
-    })),
+    onPath: markedAs(true, own.bindings),
+    offPath: markedAs(false, own.bindings),
+    expressions: own.expressions === undefined
+      ? NOTHING
+      : Array.from(own.expressions, ([active, marks]) => ({
+        active,
+        inProgress: markedAs(true, marks),
+        idle: markedAs(false, marks),
+      })),
     added: path.addedSince(pathSize),
   };
   recording = parent;
   nestedLookups--;
   noteDependencies(answer);
-  keepAnswer(question, node, answer);
+  const costly = stepsBefore - remainingSteps >= COSTLY_ANSWER_STEPS;
+  (costly ? costlyAnswers : recentAnswers).keep(question, node, answer);
   return answer;
 }
