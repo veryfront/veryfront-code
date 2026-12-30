@@ -30,7 +30,22 @@ import { prepareComponentModule } from "#veryfront/routing/api/module-loader/loa
 import { waitFor } from "#veryfront/testing/deno-compat.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
 import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
+import { ResponseBuilder } from "#veryfront/security/index.ts";
+import {
+  __clearPageDataEndpointCacheForTests,
+  handlePageDataEndpoint,
+} from "../../../src/server/handlers/request/module/page-data-endpoint-handler.ts";
+import type { HandlerContext } from "../../../src/server/handlers/types.ts";
+import {
+  destroyRendererAdapter,
+  type RendererInitializer,
+  setRendererInitializer,
+} from "../../../src/server/shared/renderer/index.ts";
+import type { CachePayload, CacheStore } from "../../../src/rendering/cache/types.ts";
+import type { RenderContext } from "../../../src/rendering/context/render-context.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
+import { Renderer } from "../../../src/rendering/renderer.ts";
+import { ContextAwareCacheCoordinator } from "../../../src/rendering/shared/context-aware-cache.ts";
 import { resolveSSRFailure } from "../../../src/rendering/ssr-outcome.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 
@@ -111,6 +126,26 @@ function collectPrinted(lines: string[], isPrinted = false): Logger {
     time: (_label, fn) => fn(),
     child: (fields) => collectPrinted(lines, isPrinted || fields?.event_kind === "route_console"),
     component: () => collectPrinted(lines, isPrinted),
+  };
+}
+
+/** A renderer whose page data shows the environment and how often it was made. */
+function createDataRenderer(): RendererInitializer {
+  let count = 0;
+  const renderer = {
+    resolvePageData: (slug: string) =>
+      Promise.resolve({
+        slug,
+        props: { value: Deno.env.get("GREETING"), count: ++count },
+        frontmatter: {},
+        ignoresLeftOutParams: true,
+      }),
+  } as unknown as Renderer;
+  return {
+    initialize: () => Promise.resolve(renderer),
+    isInitialized: () => true,
+    get: () => renderer,
+    destroy: () => Promise.resolve(),
   };
 }
 
@@ -314,6 +349,75 @@ export default function Page() {
       );
       assertStringIncludes(String(refusal), "project environment is unavailable");
     });
+  });
+
+  it("keeps stored page data of different environments apart", async () => {
+    await setIsolation(true);
+    setRendererInitializer(createDataRenderer());
+    const ctx = {
+      projectDir: "/project",
+      projectSlug: "stored-data",
+      projectId: "stored-data",
+      releaseId: "release-1",
+      resolvedEnvironment: "production",
+      config: {},
+      adapter: denoAdapter,
+      securityConfig: null,
+    } as unknown as HandlerContext;
+    const request = new Request("http://localhost/_veryfront/page-data/about.json");
+    const read = (env: Record<string, string>) =>
+      runWithTrustedProjectEnv(env, {}, async () => {
+        const { response } = await handlePageDataEndpoint(
+          request,
+          new URL(request.url).pathname,
+          ctx,
+          () => new ResponseBuilder(),
+          (response) => ({ response, continue: false }),
+          String,
+        );
+        return (await response!.json()).props;
+      });
+    try {
+      assertEquals(await read({ GREETING: "one" }), { value: "one", count: 1 });
+      assertEquals(await read({ GREETING: "two" }), { value: "two", count: 2 });
+      assertEquals(await read({ GREETING: "one" }), { value: "one", count: 1 });
+    } finally {
+      __clearPageDataEndpointCacheForTests();
+      await destroyRendererAdapter();
+      setRendererInitializer();
+    }
+  });
+
+  it("clears the pages that another renderer stored for any environment", async () => {
+    await setIsolation(true);
+    const data = new Map<string, CachePayload>();
+    // Can't delete by prefix, so it takes the way for plain key-value stores.
+    const store: CacheStore = {
+      get: (key) => Promise.resolve(data.get(key)),
+      set: (key, value) => Promise.resolve(void data.set(key, value)),
+      delete: (key) => Promise.resolve(void data.delete(key)),
+      clear: () => Promise.resolve(data.clear()),
+      destroy: () => Promise.resolve(),
+    };
+    const ctx = { projectId: "cleared", cachePrefix: "cleared:production:one" } as RenderContext;
+    const stored = ["a", "b"].map((name) => ({
+      ...ctx,
+      cachePrefix: `${ctx.cachePrefix}:env-${name}`,
+    }));
+    const writer = new ContextAwareCacheCoordinator({ store });
+    const hits = () =>
+      Promise.all(
+        stored.map(async (own) => (await writer.checkCache("page", own, undefined, "alias")).hit),
+      );
+    for (const slug of [undefined, "page"]) {
+      for (const own of stored) {
+        const result = { html: "page", frontmatter: {}, stream: null };
+        await writer.persistResult(result, "page", own, undefined, "alias");
+      }
+      assertEquals(await hits(), [true, true]);
+      await new Renderer({ cache: { store } }).clearCache(ctx, slug);
+      assertEquals(await hits(), [false, false]);
+    }
   });
 
   it("tells an empty environment from none", async () => {

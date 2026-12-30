@@ -2405,7 +2405,7 @@ export class RenderPipeline {
     slug: string,
     options: RenderOptions | undefined,
     dependencyPinningCacheKey: string,
-    environmentSuffix: string,
+    environmentSuffix = "",
   ): string | null {
     const url = options?.url ?? (options?.request ? new URL(options.request.url) : undefined);
     const composition: RenderCacheKeyComposition = {

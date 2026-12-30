@@ -1543,8 +1543,13 @@ export class Renderer {
   }
 
   async clearCache(ctx: RenderContext, slug?: string): Promise<void> {
-    // Each environment has its own copies of an isolated page, so all pages go.
-    if (slug && !isSSRIsolationEnabled()) {
+    // Each environment has its own copies of an isolated page, whose names this
+    // context doesn't know, so everything stored for the project goes.
+    if (isSSRIsolationEnabled()) {
+      await this.cache.clearForProject(ctx.projectId);
+      return;
+    }
+    if (slug) {
       await this.cache.clearSlug(slug, ctx);
       return;
     }
