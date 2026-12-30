@@ -19,6 +19,7 @@ import { dirname, join } from "#veryfront/compat/path";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import {
   __resetPoolForTests,
+  getWorkerPool,
   isSSRIsolationEnabled,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
@@ -466,8 +467,9 @@ read by {read.by}
   });
 
   it("keeps a worker for one render until its page has rendered", async () => {
+    const source = `export const generateMetadata = () => ({ title: "Own" });\n\n# Page\n`;
     await inProject({
-      "pages/guide.mdx": `export const metadata = { title: "Own" };\n\n# Page\n`,
+      "pages/guide.mdx": source,
     }, async (projectDir) => {
       await setIsolation(true);
       let metadata: unknown;
@@ -481,7 +483,7 @@ read by {read.by}
               entity: {
                 path: join(projectDir, "pages/guide.mdx"),
                 slug: "guide",
-                content: `export const metadata = { title: "Own" };\n\n# Page\n`,
+                content: source,
                 frontmatter: {},
               },
             },
@@ -506,6 +508,31 @@ read by {read.by}
       );
       assertStringIncludes(JSON.stringify(output.ssrResult), "Page</h1>");
       assertEquals(metadata, { title: "Own" });
+      assertEquals(getWorkerPool().getStats().poolSize, 0);
+    });
+  });
+
+  it("renders pages without generateMetadata when every request has a new worker", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/text/page.mdx": "# About metadata\n",
+      "app/markdown/page.md": "# About metadata\n",
+      "app/constant/page.mdx": `export const metadata = { title: "Own" };\n\n# About metadata\n`,
+      "app/generated/page.mdx":
+        `export const generateMetadata = () => ({ title: "Own" });\n\n# About metadata\n`,
+    }, async (projectDir) => {
+      Deno.env.set("WORKER_MAX_REQUESTS_PER_WORKER", "1");
+      try {
+        for (const slug of ["text", "markdown", "constant"]) {
+          assertStringIncludes(await render(projectDir, slug, true), "About metadata</h1>");
+        }
+        const error = await assertRejects(() => render(projectDir, "generated", true), Error);
+        const failure = resolveSSRFailure(error, { isLocalProject: false });
+        assert(failure.kind === "overloaded", String(error));
+        assertStringIncludes(failure.error.message, "replaced after so few requests");
+      } finally {
+        Deno.env.delete("WORKER_MAX_REQUESTS_PER_WORKER");
+      }
     });
   });
 

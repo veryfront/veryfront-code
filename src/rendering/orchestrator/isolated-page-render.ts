@@ -45,6 +45,7 @@ import {
   type PageMetadataContext,
   readIsolatedPageMetadata,
 } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
+import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
 import {
   createRenderBudget,
@@ -324,7 +325,6 @@ export function renderPageInProjectWorker(
       { module }: PreparedRenderModule,
       props: Record<string, unknown>,
       layoutData: ReadonlyMap<string, Record<string, unknown>>,
-      keepWorker = false,
     ) =>
       renderPreparedModuleInWorker({
         admission,
@@ -340,7 +340,7 @@ export function renderPageInProjectWorker(
           ...(clientPage ? { [ISOLATED_CLIENT_LAYOUTS_KEY]: clientLayoutCount } : {}),
         },
         render: pageRenderContext(input, pageBundle),
-        keepWorker,
+        keepWorker: true,
         signal,
       });
 
@@ -384,7 +384,7 @@ export function renderPageInProjectWorker(
     const readMetadata = async () => {
       const props = { [ISOLATED_METADATA_KEY]: metadataContext(input) };
       try {
-        const { html } = await render(pagePath, prepared, props, new Map(), true);
+        const { html } = await render(pagePath, prepared, props, new Map());
         return readIsolatedPageMetadata(html);
       } catch (error) {
         const refusal = unsupportedImportRefusal(error);
@@ -405,7 +405,10 @@ export function renderPageInProjectWorker(
         const { entryId, metadata } = await readMetadata();
         collectedMetadata = metadata;
         try {
-          const pagePropsWithEntry = { ...props, [ISOLATED_ENTRY_ID_KEY]: entryId };
+          const pagePropsWithEntry = {
+            ...props,
+            ...(entryId ? { [ISOLATED_ENTRY_ID_KEY]: entryId } : {}),
+          };
           return await render(pagePath, prepared, pagePropsWithEntry, input.layoutDataMap);
         } catch (error) {
           const replaced = error instanceof ProjectRenderError &&
@@ -414,7 +417,7 @@ export function renderPageInProjectWorker(
         }
       }
       throw isolatedRenderUnsupported(
-        "MDX metadata in a worker that is replaced after each request",
+        "generateMetadata in MDX when workers are replaced after so few requests",
       );
     };
 
@@ -431,6 +434,8 @@ export function renderPageInProjectWorker(
       rendered = await renderErrorComponent(errorPath, error);
       shownErrorPath = errorPath;
       errorBoundaryCause = error;
+    } finally {
+      if (!admission.reusable) getWorkerPool().evictWorker(admission.workerId);
     }
 
     const collectedHead = collectHeadFromWorkerRegistrations(rendered.head);

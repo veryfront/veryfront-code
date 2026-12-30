@@ -101,17 +101,23 @@ function decodeMetadata(encoded: unknown): unknown {
   throw new TypeError("Unknown metadata value");
 }
 
-/** The output of an entry rendered with {@link ISOLATED_METADATA_KEY}. */
+/**
+ * The output of an entry rendered with {@link ISOLATED_METADATA_KEY}. Only a
+ * page with a `generateMetadata` has an entry that it must render in.
+ */
 export function readIsolatedPageMetadata(
   html: string,
-): { entryId: string; metadata: Record<string, unknown> } {
+): { entryId?: string; metadata: Record<string, unknown> } {
   try {
     // React may add tags of its own, such as for a preload the page asked for.
     const encoded = /<p>([^<]*)<\/p>/.exec(html)![1]!;
     const [entryId, value] = JSON.parse(decodeURIComponent(encoded));
     const metadata = decodeMetadata(value);
-    if (typeof entryId === "string" && metadata && typeof metadata === "object") {
-      return { entryId, metadata: metadata as Record<string, unknown> };
+    if (metadata && typeof metadata === "object") {
+      return {
+        ...(typeof entryId === "string" ? { entryId } : {}),
+        metadata: metadata as Record<string, unknown>,
+      };
     }
   } catch {
     // Reported below: the project's process wrote this, so its text stays out.
@@ -172,10 +178,12 @@ const entryId = crypto.randomUUID();
 const encodeMetadata = ${encodeMetadata.toString()};
 async function readMetadata(namespace, context) {
   let collected = {};
+  let usedEntry = null;
   try {
     const { metadata } = namespace;
     if (metadata && typeof metadata === "object") collected = { ...metadata };
     if (typeof namespace.generateMetadata === "function") {
+      usedEntry = entryId;
       const generated = await namespace.generateMetadata(context);
       if (generated && typeof generated === "object") collected = { ...collected, ...generated };
     }
@@ -187,7 +195,7 @@ async function readMetadata(namespace, context) {
   }
   try {
     // A quote is the one character that this leaves and markup escapes.
-    return encodeURIComponent(JSON.stringify([entryId, encodeMetadata(collected)]))
+    return encodeURIComponent(JSON.stringify([usedEntry, encodeMetadata(collected)]))
       .replaceAll("'", "%27");
   } catch {
     throw new Error(${
