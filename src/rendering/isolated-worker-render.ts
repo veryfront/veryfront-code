@@ -156,6 +156,8 @@ export interface WorkerRenderInput {
   module: PreparedRenderModule["module"];
   props: Record<string, unknown>;
   render: IsolatedPageRenderContext;
+  /** The caller may send more requests and removes a worker of its own afterwards. */
+  keepWorker?: boolean;
   signal?: AbortSignal;
 }
 
@@ -232,7 +234,7 @@ export async function renderPreparedModuleInWorker(
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
-    if (!admission.reusable) pool.evictWorker(admission.workerId);
+    if (!admission.reusable && !input.keepWorker) pool.evictWorker(admission.workerId);
   }
   throwIfAborted(signal);
   if (response.type === "error") {
