@@ -1479,7 +1479,7 @@ describe("ext-llm-google/google-provider", () => {
       content: [{ type: "text", text: "Solve this" }],
     } as const;
 
-    function createGoogleCaptureRuntime(modelId = "gemini-2.5-pro") {
+    function createGoogleCaptureRuntime(modelId = "gemini-2.5-pro", streaming = false) {
       let capturedBody: Record<string, unknown> | null = null;
       const runtime = createGoogleModelRuntime({
         apiKey: "test-google-key",
@@ -1487,21 +1487,22 @@ describe("ext-llm-google/google-provider", () => {
         fetch: (_input, init) => {
           const raw = readRequestBody(init);
           capturedBody = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+          const payload = JSON.stringify({
+            candidates: [{
+              content: { role: "model", parts: [{ text: "ok" }] },
+              finishReason: "STOP",
+            }],
+            usageMetadata: {
+              promptTokenCount: 1,
+              candidatesTokenCount: 1,
+              totalTokenCount: 2,
+            },
+          });
           return Promise.resolve(
-            new Response(
-              JSON.stringify({
-                candidates: [{
-                  content: { role: "model", parts: [{ text: "ok" }] },
-                  finishReason: "STOP",
-                }],
-                usageMetadata: {
-                  promptTokenCount: 1,
-                  candidatesTokenCount: 1,
-                  totalTokenCount: 2,
-                },
-              }),
-              { status: 200, headers: { "content-type": "application/json" } },
-            ),
+            new Response(streaming ? `data: ${payload}\n\n` : payload, {
+              status: 200,
+              headers: { "content-type": streaming ? "text/event-stream" : "application/json" },
+            }),
           );
         },
       }, modelId);
@@ -1547,7 +1548,44 @@ describe("ext-llm-google/google-provider", () => {
       assertEquals(body.generationConfig.thinkingConfig.thinkingBudget, 4096);
     });
 
-    it("omits Google thinkingConfig when reasoning is disabled", async () => {
+    for (
+      const { model, thinkingConfig } of [
+        { model: "gemini-2.5-flash", thinkingConfig: { thinkingBudget: 0 } },
+        { model: "gemini-3.5-flash", thinkingConfig: { thinkingLevel: "MINIMAL" } },
+      ]
+    ) {
+      it(`sends the minimum thinking setting for explicitly disabled ${model}`, async () => {
+        const { runtime, getBody } = createGoogleCaptureRuntime(model);
+        await runtime.doGenerate({
+          prompt: [userPrompt],
+          reasoning: { enabled: false },
+        });
+        const body = getBody() as {
+          generationConfig?: { thinkingConfig?: unknown };
+        };
+        assertEquals(body.generationConfig?.thinkingConfig, thinkingConfig);
+      });
+    }
+
+    for (
+      const [model, thinkingConfig] of [
+        ["gemini-2.5-flash", { thinkingBudget: 0 }],
+        ["gemini-3.5-flash", { thinkingLevel: "MINIMAL" }],
+      ] as const
+    ) {
+      it(`streams with the minimum thinking setting for explicitly disabled ${model}`, async () => {
+        const { runtime, getBody } = createGoogleCaptureRuntime(model, true);
+        const { stream } = await runtime.doStream({
+          prompt: [userPrompt],
+          reasoning: { enabled: false },
+        });
+        for await (const _chunk of stream) { /* Drain fixture. */ }
+        const body = getBody() as { generationConfig?: { thinkingConfig?: unknown } };
+        assertEquals(body.generationConfig?.thinkingConfig, thinkingConfig);
+      });
+    }
+
+    it("omits Google thinkingConfig when reasoning is omitted", async () => {
       const { runtime, getBody } = createGoogleCaptureRuntime();
       await runtime.doGenerate({ prompt: [userPrompt] });
       const body = getBody() as {

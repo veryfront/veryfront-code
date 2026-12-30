@@ -2357,6 +2357,22 @@ describe("model call request projection", () => {
     }
   });
 
+  it("records native Google zero budgets and matching MINIMAL controls as thinking off", () => {
+    for (
+      const [modelId, thinkingConfig] of [
+        ["gemini-2.5-flash", { thinkingBudget: 0 }],
+        ["gemini-3.5-flash", { thinkingLevel: "MINIMAL" }],
+      ] as const
+    ) {
+      const projected = buildModelCallContextRequest({ provider: "google", modelId }, {
+        prompt,
+        reasoning: { enabled: false },
+        providerOptions: { google: { generationConfig: { thinkingConfig } } },
+      });
+      assertEquals(projected?.reasoning, { enabled: false });
+    }
+  });
+
   it("uses Google's replacement generationConfig for controls and representable thinking", () => {
     for (
       const thinkingConfig of [undefined, { thinkingBudget: 512 }, { thinkingBudget: -1 }, {
