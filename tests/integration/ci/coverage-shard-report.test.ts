@@ -46,46 +46,73 @@ describe("coverage shard report", () => {
 describe("coverage shard collection", () => {
   const batches = [["a.test.ts"], ["b.test.ts"]];
 
-  it("repeats every batch once and reports only the fresh collection", async () => {
+  it("collects both idle route analysis workers before the test process exits", async () => {
     await withTempDir(async (root) => {
-      const dir = `${root}/shard`;
+      const fixture = join(root, "idle.test.ts");
+      const pool = new URL(
+        "../../../src/routing/api/module-loader/source-analysis-pool.ts",
+        import.meta.url,
+      );
+      const entry = new URL("./source-analysis-worker-entry.ts", pool);
+      // Small requests leave the shared pool warm. The last test file has no
+      // later work to keep the process alive while its native workers exit.
+      await Deno.writeTextFile(
+        fixture,
+        `
+        import { getProjectBuildLimiter } from ${JSON.stringify(pool.href)};
+        Deno.test("idle pool", async () => {
+          await Promise.all(["a", "b"].map((key) =>
+            getProjectBuildLimiter().run(key, async ({ analyze }) => {
+              const result = await analyze.locateImportMeta("export const here = import.meta.url");
+              if (result?.sites.length !== 1) throw new Error("Missing import.meta site");
+            })
+          ));
+        });
+        `,
+      );
+      let entries = 0;
+      await runShardBatches(join(root, "coverage"), [[fixture]], undefined, async (dir) => {
+        for await (const file of Deno.readDir(dir)) {
+          const profile = JSON.parse(await Deno.readTextFile(join(dir, file.name)));
+          if (profile.url === entry.href) entries++;
+        }
+      });
+      assertEquals(entries, 2);
+    });
+  });
+
+  it("reports all batches once from a single collection", async () => {
+    await withTempDir(async (dir) => {
       const runs: string[] = [];
       const reports: string[][] = [];
       await runShardBatches(dir, batches, async (args) => {
         assert(args.includes(`--coverage=${dir}`));
         runs.push(args.at(-1)!);
-        await Deno.mkdir(dir, { recursive: true });
-        await Deno.writeTextFile(`${dir}/${runs.length}.json`, runs.length === 1 ? "" : "{}");
+        await Deno.writeTextFile(`${dir}/${runs.length}.json`, "{}");
       }, async (path) => {
         reports.push((await Array.fromAsync(Deno.readDir(path))).map((f) => f.name).sort());
       });
-      assertEquals(runs, ["a.test.ts", "b.test.ts", "a.test.ts", "b.test.ts"]);
-      assertEquals(reports, [["3.json", "4.json"]]);
-      const saved = (await Array.fromAsync(Deno.readDir(root))).filter((f) => f.name !== "shard");
-      assertEquals(saved.length, 1);
-      const original = `${root}/${saved[0]!.name}`;
-      assertEquals(await Deno.readTextFile(`${original}/1.json`), "");
-      assertEquals(await Deno.readTextFile(`${original}/2.json`), "{}");
+      assertEquals(runs, ["a.test.ts", "b.test.ts"]);
+      assertEquals(reports, [["1.json", "2.json"]]);
     });
   });
 
-  it("fails on a second truncated collection and names every broken profile", async () => {
-    await withTempDir(async (root) => {
-      const dir = `${root}/shard`;
+  it("names and preserves every malformed profile without rerunning tests", async () => {
+    await withTempDir(async (dir) => {
       let runs = 0;
       const error = await assertRejects(
         () =>
           runShardBatches(dir, batches, async () => {
-            await Deno.mkdir(dir, { recursive: true });
-            await Deno.writeTextFile(`${dir}/${++runs}.json`, '{"scriptId":');
+            await Deno.writeTextFile(`${dir}/${++runs}.json`, runs === 1 ? "" : '{"scriptId":');
           }),
         Error,
-        "3.json",
+        "1.json",
       );
       assert(error instanceof Error);
-      assertStringIncludes(error.message, "4.json");
-      assertEquals(runs, 4);
-      assertEquals(await Deno.readTextFile(`${dir}/3.json`), '{"scriptId":');
+      assertStringIncludes(error.message, "2.json");
+      assertEquals(runs, 2);
+      assertEquals(await Deno.readTextFile(`${dir}/1.json`), "");
+      assertEquals(await Deno.readTextFile(`${dir}/2.json`), '{"scriptId":');
       await assertRejects(() => Deno.stat(`${dir}/lcov.info`), Deno.errors.NotFound);
     });
   });
