@@ -345,9 +345,9 @@ testSuite("WorkerPool on a one-CPU host with real workers", () => {
           const outside = await writeModule(root, "outside.mjs", "export default 1;");
           const running = createOneCpuPool();
           pool = running;
-          const run = async (name: string, source: string) => {
+          const dataRequest = async (name: string, source: string): Promise<WorkerRequest> => {
             const url = "http://localhost/" + name;
-            return running.execute(DATA_SCOPE, [dir], {
+            return {
               type: "fetch-data",
               id: name,
               ...await writeModule(dir, name, source),
@@ -358,33 +358,42 @@ testSuite("WorkerPool on a one-CPU host with real workers", () => {
                 url,
               },
               sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
-            }, PROJECT);
+            };
           };
+          const run = (request: WorkerRequest) =>
+            running.execute(DATA_SCOPE, [dir], request, PROJECT);
+          const broken = await dataRequest(
+            "broken.mjs",
+            `await import(${JSON.stringify(toFileUrl(outside.modulePath).href)});`,
+          );
+          const next = await dataRequest(
+            "later.mjs",
+            "export function getServerData() { return { props: { later: true } }; }",
+          );
 
           // The first page awaits this response until the second import has failed.
           let failure: string | undefined;
+          let queued: number | undefined;
+          let retiring: boolean | undefined;
           let later: ReturnType<typeof run> | undefined;
           server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, async () => {
-            const denied = await run(
-              "broken.mjs",
-              `await import(${JSON.stringify(toFileUrl(outside.modulePath).href)});`,
-            );
+            const denied = await run(broken);
             if (denied.type === "error") failure = denied.error.message;
-            // Arrives while the failed worker drains; it waits for the active request.
-            later = run(
-              "later.mjs",
-              "export function getServerData() { return { props: { later: true } }; }",
-            );
+            // Submit the prepared request before releasing the active one.
+            later = run(next);
+            queued = running.getMetrics().queuedRequests;
+            retiring = running.getStats().workers[DATA_SCOPE]?.retiring;
             return Response.json({ finished: true });
           });
           const url = `http://127.0.0.1:${server.addr.port}/`;
-          const response = await run(
+          const healthy = await dataRequest(
             "healthy.mjs",
             `export async function getServerData() {
               const res = await fetch(${JSON.stringify(url)});
               return { props: await res.json() };
             }`,
           );
+          const response = await run(healthy);
           assert(
             failure?.includes("Requires read access"),
             `expected a denied import, got ${failure}`,
@@ -394,6 +403,8 @@ testSuite("WorkerPool on a one-CPU host with real workers", () => {
           const afterDrain = await later;
           assert(afterDrain?.type === "data-result", JSON.stringify(afterDrain));
           assertEquals(afterDrain.result, { props: { later: true } });
+          assertEquals({ queued, retiring }, { queued: 1, retiring: true });
+          assertEquals(running.getStats().workers[DATA_SCOPE]?.requestCount, 1);
         });
       });
     });
