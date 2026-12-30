@@ -1824,7 +1824,12 @@ export function processStreamInternal(
 
         const part = next.value;
         throwIfAborted(abortSignal);
-        if (requiredFinishPolicy) {
+        // A tool-input status part is synthesized locally on a timer, so it is
+        // not provider activity and must not keep a stalled stream alive.
+        if (
+          requiredFinishPolicy &&
+          !(isRecord(part) && part.type === TOOL_CALL_STATUS_PART_TYPE)
+        ) {
           requiredFinishDeadline = requiredFinishPolicy.clock.nowMs() +
             requiredFinishPolicy.attemptTimeoutMs;
         }

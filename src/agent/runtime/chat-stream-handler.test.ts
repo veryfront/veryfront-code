@@ -1799,6 +1799,22 @@ describe("chat-stream-handler", () => {
                       value: { type: "text-delta", text: "partial " },
                     });
                   }
+                  if (reads === 2) {
+                    // The local status wrapper emits these on a timer while the
+                    // provider is silent; they are not provider activity.
+                    now = 1_300;
+                    return Promise.resolve({
+                      done: false,
+                      value: {
+                        type: "data-tool-call-status",
+                        data: {
+                          toolCallId: "call-1",
+                          toolCallName: "lookup",
+                          status: "pending_input",
+                        },
+                      },
+                    });
+                  }
                   return pending.promise;
                 },
                 return: () => Promise.resolve({ done: true, value: undefined }),
@@ -1831,9 +1847,10 @@ describe("chat-stream-handler", () => {
       processing.catch(() => {});
       try {
         await new Promise((resolve) => setTimeout(resolve, 0));
-        // The quiet read gets the whole budget from the last part, not what was
-        // left of a budget that started with the stream.
-        assertEquals(delays, [1_000, 1_000]);
+        // The read after the provider's last part gets the whole budget, not what
+        // was left of a budget that started with the stream. The synthetic status
+        // part does not restart it.
+        assertEquals(delays, [1_000, 1_000, 100]);
         fireDeadline!();
         const error = await assertRejects(() => processing) as Error;
         assertEquals(error.name, "RuntimeProviderStreamFailure");
