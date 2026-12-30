@@ -118,7 +118,7 @@ async function findBatchProjectSource(
   const paths = batchSourceCandidates(modulePath).map((path) => join(projectDir, path));
   const matches = (await Promise.all(paths.map((path) => findFirstExistingFile(secureFs, [path]))))
     .filter((path): path is string => path !== null);
-  return matches.length === 1 ? matches[0] : null;
+  return matches.length === 1 ? matches[0] ?? null : null;
 }
 
 /** Identity a batch transform is cached under. */
