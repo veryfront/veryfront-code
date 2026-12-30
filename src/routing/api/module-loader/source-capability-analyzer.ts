@@ -66,6 +66,7 @@ interface Binding {
   enumerableProtoPropertyDefined: boolean;
   processModuleObjectImport: boolean;
   processExecveImport: boolean;
+  processGetBuiltinModuleImport: boolean;
 }
 
 interface PropertyInitializerContext {
@@ -1309,6 +1310,7 @@ function ensureBinding(scope: Scope, name: string): Binding {
     enumerableProtoPropertyDefined: false,
     processModuleObjectImport: false,
     processExecveImport: false,
+    processGetBuiltinModuleImport: false,
   };
   scope.bindings.set(name, binding);
   return binding;
@@ -1646,6 +1648,7 @@ function registerImportBindings(scope: Scope, node: ASTNode): void {
         binding.processModuleObjectImport ||= importedName === null || importedName === "default" ||
           importedName === "process";
         binding.processExecveImport ||= importedName === "execve";
+        binding.processGetBuiltinModuleImport ||= importedName === "getBuiltinModule";
       }
     }
   }
@@ -2967,13 +2970,15 @@ function resolvesToMemberNamed(
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen = new BindingPath(),
+  includeUnknownProperties = true,
 ): boolean {
   return resolveLookup(
-    `resolvesToMemberNamed:${propertyName}`,
+    `resolvesToMemberNamed:${propertyName}:${includeUnknownProperties}`,
     node,
     scope,
     seen,
-    (path) => followsToMemberNamed(node, propertyName, scope, nodeScopes, path),
+    (path) =>
+      followsToMemberNamed(node, propertyName, scope, nodeScopes, path, includeUnknownProperties),
   );
 }
 
@@ -2983,23 +2988,27 @@ function followsToMemberNamed(
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen: BindingPath,
+  includeUnknownProperties: boolean,
 ): boolean {
   const expression = unwrapExpression(node);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
     const binding = resolveBinding(scope, expression.name);
     if (binding === null || seen.has(binding)) return false;
     seen.add(binding);
-    return binding.memberInitializers.some((initializer) =>
-      initializer.propertyName === null || initializer.propertyName === propertyName
-    ) || binding.initializers.some((initializer) =>
-      resolvesToMemberNamed(
-        initializer,
-        propertyName,
-        nodeScopes.get(initializer) ?? binding.scope,
-        nodeScopes,
-        seen,
-      )
-    );
+    return propertyName === "getBuiltinModule" && binding.processGetBuiltinModuleImport ||
+      binding.memberInitializers.some((initializer) =>
+        includeUnknownProperties && initializer.propertyName === null ||
+        initializer.propertyName === propertyName
+      ) || binding.initializers.some((initializer) =>
+        resolvesToMemberNamed(
+          initializer,
+          propertyName,
+          nodeScopes.get(initializer) ?? binding.scope,
+          nodeScopes,
+          seen,
+          includeUnknownProperties,
+        )
+      );
   }
   if (isMemberExpressionWithObject(expression)) {
     if (!enterExpression("resolvesToMemberNamed", propertyName, expression)) return false;
@@ -3018,11 +3027,19 @@ function followsToMemberNamed(
         nodeScopes.get(value) ?? scope,
         nodeScopes,
         new BindingPath(seen),
+        includeUnknownProperties,
       )
     )
   ) return true;
   if (isAliasAssignmentExpression(expression)) {
-    return resolvesToMemberNamed(expression.right, propertyName, scope, nodeScopes, seen);
+    return resolvesToMemberNamed(
+      expression.right,
+      propertyName,
+      scope,
+      nodeScopes,
+      seen,
+      includeUnknownProperties,
+    );
   }
   const branches = expressionBranches(expression);
   if (branches !== null) {
@@ -3032,12 +3049,14 @@ function followsToMemberNamed(
       scope,
       nodeScopes,
       new BindingPath(seen),
+      includeUnknownProperties,
     ) || followsToMemberNamed(
       branches[1],
       propertyName,
       scope,
       nodeScopes,
       new BindingPath(seen),
+      includeUnknownProperties,
     );
   }
   return false;
@@ -6103,6 +6122,49 @@ function applySubprocessConstructionCapability(
   }
 }
 
+function isTrackedModuleLoaderInvocationUse(
+  node: ASTNode,
+  parents: WeakMap<ASTNode, ParentLink>,
+): boolean {
+  const link = significantParentLink(node, parents);
+  return link !== undefined && link.key === "object" &&
+    isMemberExpressionWithObject(link.parent) &&
+    ["call", "apply", "bind"].includes(memberPropertyName(link.parent) ?? "") &&
+    isCallExpressionCallee(link.parent, parents);
+}
+
+function applyModuleLoaderReferenceCapability(
+  node: ASTNode,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  parents: WeakMap<ASTNode, ParentLink>,
+  analysis: MutableSourceCapabilityAnalysis,
+): void {
+  if (node.type === "Identifier") {
+    if (!isIdentifierReference(node, parents)) return;
+  } else if (!isMemberExpressionWithObject(node)) return;
+  if (
+    isCallExpressionCallee(node, parents) ||
+    isTrackedModuleLoaderInvocationUse(node, parents) ||
+    isInertCapabilityInspection(node, parents) ||
+    isAliasInitializerUse(node, parents) ||
+    isMutationTarget(node, parents)
+  ) return;
+  // An unknown destructuring key is conservative evidence for an invocation,
+  // but does not identify a loader value escaping from an ordinary object.
+  if (
+    resolvesToMemberNamed(node, "getBuiltinModule", scope, nodeScopes, new BindingPath(), false)
+  ) {
+    analysis.hasDynamicCodeGeneration = true;
+  }
+  if (
+    !isMemberObjectUse(node, parents) &&
+    resolvesToUnboundIdentifier(node, "require", scope, nodeScopes)
+  ) {
+    analysis.hasUnconstrainedDynamicImport = true;
+  }
+}
+
 function applySubprocessReferenceCapability(
   node: ASTNode,
   scope: Scope,
@@ -6340,6 +6402,25 @@ function applyExportedCapabilityAlias(
   nodeScopes: WeakMap<ASTNode, Scope>,
   analysis: MutableSourceCapabilityAnalysis,
 ): void {
+  if (
+    (node.type === "ExportAllDeclaration" || node.type === "ExportNamedDeclaration") &&
+    node.exportKind !== "type" && isNode(node.source) &&
+    isProcessModuleSpecifier(staticString(node.source)) &&
+    hasRuntimeSpecifiers(node, "exportKind")
+  ) {
+    const specifiers = Array.isArray(node.specifiers) ? node.specifiers : [];
+    if (
+      node.type === "ExportAllDeclaration" || specifiers.some((specifier) => {
+        if (!isNode(specifier) || specifier.exportKind === "type") return false;
+        if (specifier.type === "ExportNamespaceSpecifier") return true;
+        if (!isNode(specifier.local)) return false;
+        const name = specifier.local.type === "Identifier"
+          ? specifier.local.name
+          : staticString(specifier.local);
+        return name === "getBuiltinModule" || name === "default" || name === "process";
+      })
+    ) analysis.hasDynamicCodeGeneration = true;
+  }
   if (node.type !== "ExportNamedDeclaration" && node.type !== "ExportDefaultDeclaration") return;
   const candidates = node.type === "ExportDefaultDeclaration" && isNode(node.declaration)
     ? [node.declaration]
@@ -6448,6 +6529,7 @@ function analyzeProgram(program: ASTNode): SourceCapabilityAnalysis {
     applyObjectPatternCapability(node, scope, nodeScopes, parents, analysis);
     applyWorkerConstructionCapability(node, scope, nodeScopes, analysis);
     applySubprocessConstructionCapability(node, scope, nodeScopes, analysis);
+    applyModuleLoaderReferenceCapability(node, scope, nodeScopes, parents, analysis);
     applySubprocessReferenceCapability(node, scope, nodeScopes, parents, analysis);
     applyPrototypeMutatorReferenceCapability(
       node,
