@@ -3,7 +3,6 @@
  * and the release/Studio/HMR switches that decide which URL a path maps to.
  */
 
-import { isLocalDocumentIsland } from "./hydration-data.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import type { ModuleNamespace, PageDataPayload, RuntimeWindow } from "./env.ts";
 import type { RuntimeLogging } from "./shared.ts";
@@ -133,12 +132,13 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     const suffix = /[?#].*$/s.exec(path)?.[0] ?? "";
     let request = normalized;
     if (!endpoint) {
-      // Prefer a project-relative source over any nested directory of the
-      // same name. Only prefixed paths need their leading directory removed.
+      // Hydration data is already project-relative, including configured
+      // roots such as src/pages. Only legacy absolute paths need trimming.
       const source =
-        /(?:^|\/)((?:pages|components|app|lib|layouts|shared|features)\/.+\.(?:tsx?|jsx?|mdx|mjs))$/;
-      const local = moduleData && isLocalDocumentIsland(moduleData);
-      const logicalPath = local ? normalized : source.exec(normalized)?.[1] ?? normalized;
+        /\/((?:pages|components|app|lib|layouts|shared|features)\/.+\.(?:tsx?|jsx?|mdx|mjs))$/;
+      const logicalPath = path.startsWith("/")
+        ? source.exec("/" + normalized)?.[1] ?? normalized
+        : normalized;
       request = logicalPath + ".js";
     }
     let url = moduleServerUrl + "/" + request + suffix;

@@ -114,6 +114,16 @@ describe("client/spa/path-utils", () => {
   });
 
   describe("pathToModuleUrl", () => {
+    it("preserves configured roots that contain a conventional directory", () => {
+      for (const resolve of [pathToModuleUrl, runGeneratedPathToModuleUrl]) {
+        for (
+          const path of ["src/pages/index.js", "custom/app/layout.mjs", "project/app/layout.tsx"]
+        ) {
+          assertEquals(resolve(path), `/_vf_modules/${path}.js`);
+        }
+      }
+    });
+
     it("keeps nested project directories in native and generated URLs", () => {
       for (const resolve of [pathToModuleUrl, runGeneratedPathToModuleUrl]) {
         const path = "pages/components/index.js";

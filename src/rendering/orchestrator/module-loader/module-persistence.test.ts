@@ -3,7 +3,7 @@ import { getMdxModuleCacheVariant } from "#veryfront/transforms/mdx/esm-module-l
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertNotEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { basename, dirname, join } from "#veryfront/compat/path/index.ts";
+import { basename, dirname, join, toFileUrl } from "#veryfront/compat/path/index.ts";
 import { getLocalAdapter } from "#veryfront/platform/adapters/registry.ts";
 import {
   makeTempDir,
@@ -904,6 +904,39 @@ describe("module-loader/module-persistence", () => {
       await remove(tmpDir, { recursive: true });
     }
   });
+
+  for (const ending of ["js", "mjs"]) {
+    it(`imports the current shared ${ending} artifact after an edit`, async () => {
+      const projectDir = await makeTempDir({ prefix: "vf-publish-edit-" });
+      const tmpDir = await makeTempDir({ prefix: "vf-publish-output-" });
+      const localAdapter = await getLocalAdapter();
+      const filePath = join(projectDir, `app/page.${ending}`);
+      try {
+        const publish = (version: number) =>
+          persistTransformedModule({
+            filePath,
+            projectDir,
+            tmpDir,
+            transformedCode: `export const version = ${version};`,
+            localAdapter,
+            moduleCache: new Map(),
+            cacheKey: filePath,
+            contentSourceId: "preview-main",
+          });
+        const first = await publish(1);
+        assertEquals((await import(toFileUrl(first).href)).version, 1);
+        const second = await publish(2);
+        assertEquals((await import(toFileUrl(second).href)).version, 2);
+        assertNotEquals(first, second);
+        assertEquals(await readTextFile(first), "export const version = 1;");
+        assertEquals(await publish(2), second);
+      } finally {
+        await drainModulePathCacheSaves();
+        await remove(projectDir, { recursive: true });
+        await remove(tmpDir, { recursive: true });
+      }
+    });
+  }
 
   it("writes JavaScript at its authored path", async () => {
     const projectDir = await makeTempDir({ prefix: "vf-module-persist-project-" });

@@ -61,6 +61,15 @@ function createLoaderHarness(
 
 describe("hydration-script-builder/runtime/component-loader", () => {
   describe("pathToModuleUrl", () => {
+    it("preserves configured roots that contain a conventional directory", () => {
+      const { loader } = createLoaderHarness();
+      for (
+        const path of ["src/pages/index.js", "custom/app/layout.mjs", "project/app/layout.tsx"]
+      ) {
+        assertEquals(loader.pathToModuleUrl(path), `/_vf_modules/${path}.js`);
+      }
+    });
+
     it("keeps the first project directory when source directories are nested", () => {
       const { loader } = createLoaderHarness();
       for (const extension of ["js", "mjs", "ts", "tsx", "jsx"]) {
@@ -109,7 +118,7 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       const { loader } = createLoaderHarness();
       assertEquals(loader.pathToModuleUrl("pages/blog.mdx"), "/_vf_modules/pages/blog.mdx.js");
       assertEquals(
-        loader.pathToModuleUrl("project/app/layout.tsx"),
+        loader.pathToModuleUrl("/project/app/layout.tsx"),
         "/_vf_modules/app/layout.tsx.js",
       );
     });

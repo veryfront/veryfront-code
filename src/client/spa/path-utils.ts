@@ -28,9 +28,6 @@ const MAX_MODULE_BASE_URL_LENGTH = MAX_MODULE_PATH_LENGTH * 2;
 /** Precomputed regex for absolute paths containing a source directory */
 const ABSOLUTE_SOURCE_PATH_PATTERN = new RegExp(`/${SOURCE_PATH_PATTERN.source}`);
 
-/** Precomputed regex for relative paths starting with a source directory */
-const RELATIVE_SOURCE_PATH_PATTERN = new RegExp(`^${SOURCE_PATH_PATTERN.source}`);
-
 type ReleaseAssetGlobal = typeof globalThis & {
   __veryfrontReleaseAssetModules?: unknown;
   __veryfrontStudioEmbed?: boolean;
@@ -180,8 +177,7 @@ function normalizeExistingModuleRequestPath(path: string): string {
 
 function normalizeLogicalModulePath(path: string): string {
   const parts = splitModulePathSuffix(path);
-  const match = RELATIVE_SOURCE_PATH_PATTERN.exec(parts.path) ??
-    ABSOLUTE_SOURCE_PATH_PATTERN.exec(parts.path);
+  const match = parts.path.startsWith("/") ? ABSOLUTE_SOURCE_PATH_PATTERN.exec(parts.path) : null;
 
   if (!match) return `${stripModuleServerPrefix(parts.path)}${parts.suffix}`;
   return `${match[1]}/${match[2]}.${match[3]}${parts.suffix}`;
@@ -370,8 +366,7 @@ export function getPathToModuleUrlScript(): string {
       `(${SOURCE_DIRS.join("|")})/(.+)\\.(${SOURCE_EXTENSIONS.join("|")})$`,
     )
   });
-      const match = new RegExp('^' + pattern.source).exec(parts.path) ||
-        new RegExp('/' + pattern.source).exec(parts.path);
+      const match = parts.path.startsWith('/') ? new RegExp('/' + pattern.source).exec(parts.path) : null;
       if (!match) return stripModuleServerPrefix(parts.path) + parts.suffix;
       return match[1] + '/' + match[2] + '.' + match[3] + parts.suffix;
     }
