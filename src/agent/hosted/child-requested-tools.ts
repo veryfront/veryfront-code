@@ -19,7 +19,6 @@ import {
   PROJECT_STEERING_FILE_MUTATION_TOOL_NAMES,
   type ProjectSteeringPaths,
 } from "../project/steering-mutation.ts";
-import { compareStrings } from "#veryfront/utils/compare.ts";
 
 const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const objectHasOwn = Object.hasOwn;
@@ -297,7 +296,7 @@ export function selectHostedChildForkRuntimeTools(input: {
       ok: false,
       errorMessage: `Requested fork tools not available in runtime: ${
         unavailableRequested.join(", ")
-      }. Available: ${[...availableNames].sort(compareStrings).join(", ")}.`,
+      }.`,
     };
   }
 

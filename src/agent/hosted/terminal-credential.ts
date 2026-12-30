@@ -1,3 +1,4 @@
+import { type ProjectChildSelection, runProjectChild } from "./project-child-run.ts";
 import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
 import { hostedRunProjectId } from "./hosted-project-id.ts";
 import { MAX_ROOT_RUN_EVENT_WRITER_TOKEN_BYTES } from "../conversation/run-event-limits.ts";
@@ -436,6 +437,7 @@ type HostedInheritedRunAdmitter<Result> = (toolCallId: string, prompt: string) =
   input: Omit<Parameters<typeof createConversationAgentRun>[0], "conversationId"> & {
     conversationId?: string;
     acceptedTaskInputReceipt?: HostedAcceptedTaskInputReceipt;
+    projectChild?: ProjectChildSelection;
   },
 ) => Promise<Result>;
 type InheritedAdmissionTransport = { apiUrl: string; fetch?: typeof globalThis.fetch };
@@ -458,6 +460,7 @@ export function hostedInheritedRunAdmitter(
 ): HostedInheritedRunAdmitter<ConversationRunProjection | InheritedRunResult> | undefined {
   const parent = credentials.get(request);
   if (!parent?.authToken) return undefined;
+  const authToken = parent.authToken;
   const parentId = terminalRoute(parent.token, parent.runId).id;
   const send = transport.fetch ?? hostFetch;
   return (toolCallId, prompt) => async (input) => {
@@ -470,14 +473,49 @@ export function hostedInheritedRunAdmitter(
       input.agentId,
     );
     const childProjectId = input.projectId ?? parent.projectId;
+    const idempotencyKey = `inherited:${await computeHash(
+      inheritedInvocationIdentity(parentId, toolCallId),
+    )}`;
+    if (
+      input.projectChild && parent.agentId === "veryfront" && childProjectId === parent.projectId &&
+      !acceptedReference && !input.conversationId && input.runtimeTargetKind !== "environment"
+    ) {
+      if (input.runtimeTargetKind === "preview_branch" && !input.branchId) {
+        throw new Error("Missing project preview branch.");
+      }
+      const result = await runProjectChild({
+        apiUrl: transport.apiUrl,
+        authToken,
+        fetch: send,
+        projectId: childProjectId,
+        parentId,
+        agentId: input.agentId,
+        toolCallId,
+        prompt,
+        branchId: input.branchId,
+        idempotencyKey,
+        selection: input.projectChild,
+      });
+      if (result) {
+        const { output, error, ...ids } = result;
+        const run: ConversationRunProjection = {
+          ...ids,
+          latestEventId: 0,
+          latestExternalEventSequence: 0,
+          waitingToolCallId: null,
+          waitingToolName: null,
+          streamProtocolVersion: 2,
+        };
+        recordInheritedTerminalReceipt(run, { status: result.status, output, error }, undefined);
+        return run;
+      }
+    }
     const response = await send(`${transport.apiUrl}/runs`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${parent.authToken}`,
         "Content-Type": "application/json",
-        "Idempotency-Key": `inherited:${await computeHash(
-          inheritedInvocationIdentity(parentId, toolCallId),
-        )}`,
+        "Idempotency-Key": idempotencyKey,
         "X-Veryfront-Run-Execution-Mode": "inherited",
         Accept: "application/vnd.veryfront.inherited-run+json",
         [RUN_TERMINAL_TOKEN_HEADER]: parent.token,
