@@ -66,8 +66,9 @@ the same requests as before.
 Self-hosted API routes that run in the server process now default to 1 MiB per
 body, and workflow HTTP handlers to 10 MiB. Larger bodies receive HTTP 413.
 Before upgrading, [set `maxBodySize` in bytes](docs/guides/api-routes.md#set-a-request-body-limit)
-on routes that accept larger requests. For workflow requests over 10 MiB, set it
-in the `createWorkflowHandler` options too.
+on routes that accept larger requests, including the route that mounts
+`createWorkflowHandler`. For workflow requests over 10 MiB, set it in the options
+of `createWorkflowHandler` too.
 
 This also applies to routes that mount `createChatUploadHandler` or
 `createUploadHandler`. Match the route export to the factory's complete
