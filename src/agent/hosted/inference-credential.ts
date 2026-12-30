@@ -1,3 +1,6 @@
+import { loadVeryfrontCloudCatalog } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
+import { requireVeryfrontCloudBootstrap } from "#veryfront/provider/veryfront-cloud/shared.ts";
+import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { createVeryfrontCloudInferenceModel } from "#veryfront/provider/veryfront-cloud/provider.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 
@@ -30,6 +33,10 @@ export type HostedInferenceAuthorityOwner =
   | StartAgentRuntimeForkInput
   | StartAgentRuntimeForkWithHostToolsInput;
 
+const inferenceCatalogLoads = createPrivateWeakStore<
+  AgentModelRuntimeResolver,
+  (() => Promise<void>) | undefined
+>();
 const inferenceCredentials = createPrivateWeakStore<object, string>();
 const VERYFRONT_CLOUD_MODEL_PREFIX = "veryfront-cloud/";
 const IntrinsicReflectApply = Reflect.apply;
@@ -77,6 +84,7 @@ export function createVeryfrontCloudInferenceModelResolver(
   };
   registerModelRuntimeResolverRevoker(resolver, () => {
     active = false;
+    inferenceCatalogLoads.set(resolver, undefined);
   });
   return resolver;
 }
@@ -87,12 +95,30 @@ export function createHostedInferenceModelResolver(
   options: { apiBaseUrl?: string } = {},
 ): AgentModelRuntimeResolver | undefined {
   const storedCredential = inferenceCredentials.get(request);
-  return typeof storedCredential === "string"
-    ? createVeryfrontCloudInferenceModelResolver(storedCredential, {
-      ...options,
-      projectSlug: request.projectSlug ?? "",
-    })
-    : undefined;
+  if (typeof storedCredential !== "string") return undefined;
+  const scope = { ...options, projectSlug: request.projectSlug ?? "" };
+  const resolver = createVeryfrontCloudInferenceModelResolver(storedCredential, scope);
+  // Only the root resolver owns a fixed, verified credential. Never warm a
+  // rotating credential or substitute the callback catalog used for aliases.
+  inferenceCatalogLoads.set(resolver, async () => {
+    const bootstrap = requireVeryfrontCloudBootstrap(
+      storedCredential,
+      scope.apiBaseUrl,
+      scope.projectSlug,
+    );
+    await loadVeryfrontCloudCatalog({ ...bootstrap, fresh: true });
+  });
+  return resolver;
+}
+
+/** @internal Let provider preparation join the same scoped load or read its fresh result. */
+export function preloadHostedInferenceCatalog(resolver: AgentModelRuntimeResolver): void {
+  if (!inferenceCatalogLoads.get(resolver)) return;
+  // Check again inside the span in case the resolver has since been revoked.
+  // Bootstrap errors still belong to model construction, never tool assembly.
+  void withSpan("chat.preloadInferenceCatalog", async () => {
+    await inferenceCatalogLoads.get(resolver)?.();
+  }).catch(() => {});
 }
 
 const inheritedInferenceFactories = createPrivateWeakStore<
