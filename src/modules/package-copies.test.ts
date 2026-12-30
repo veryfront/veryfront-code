@@ -1,18 +1,24 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertNotEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertMatch,
+  assertNotEquals,
+  assertRejects,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { getHttpBundleCacheDir, getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
 import { embedSourceUrl } from "#veryfront/transforms/esm/source-url-embed.ts";
+import { isMissingModuleError } from "#veryfront/rendering/orchestrator/module-loader/index.ts";
 import { setPackageCopy } from "./package-copies.ts";
 
 const id = crypto.randomUUID();
 let files = 0;
 
 /** A package file from `source`, and a page module of each project that loads it. */
-async function writePackage(source: string | undefined): Promise<string> {
+async function writePackage(source: string | undefined, extra?: "url"): Promise<string> {
   const name = `http-${id.replaceAll("-", "")}${files++}.mjs`;
-  const code = "export const state = {};";
+  const code = `export const state = {};${extra ? "export const url = import.meta.url;" : ""}`;
   await mkdir(getHttpBundleCacheDir(), { recursive: true });
   await writeTextFile(
     `${getHttpBundleCacheDir()}/${name}`,
@@ -21,7 +27,7 @@ async function writePackage(source: string | undefined): Promise<string> {
   return `file://${getHttpBundleCacheDir()}/${name}`;
 }
 
-async function load(project: string, address: string): Promise<{ state: object }> {
+async function load(project: string, address: string): Promise<{ state: object; url?: string }> {
   const folder = `${getMdxEsmCacheDir()}/${project}/release-1`;
   await mkdir(folder, { recursive: true });
   const file = `${folder}/${files++}.mjs`;
@@ -70,11 +76,23 @@ describe("modules/package-copies", () => {
     await assertRejects(() => load(first!, address), Error, "where it comes from");
   });
 
-  it("doesn't take a copy that a module names itself", async () => {
+  it("gives a module its own copy, whichever one it names", async () => {
     start();
-    const address = await writePackage("https://esm.sh/example@3.0.0/index.mjs");
+    const address = await writePackage("https://esm.sh/example@3.0.0/index.mjs", "url");
     const own = await load(first!, address);
-    const named = await load(second!, `${address}?copy=${first}`);
+    assertNotEquals(own.url, address);
+    const named = await load(second!, own.url!);
+    assertNotEquals(named.url, own.url);
     assertEquals(named.state === own.state, false);
+    const unknown = own.url!.replace(/copy-[^/]+/, "copy-unknown");
+    assertEquals((await load(first!, unknown)).state === own.state, true);
+  });
+
+  it("reports a missing package file as a missing module", async () => {
+    start();
+    const missing = `file://${getHttpBundleCacheDir()}/http-${"0".repeat(64)}.mjs`;
+    const error = await load(first!, missing).catch((error: Error) => error) as Error;
+    assertEquals(isMissingModuleError(error), true);
+    assertMatch(error.message, /veryfront-http-bundle\/http-0{64}\.mjs/);
   });
 });
