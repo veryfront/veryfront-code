@@ -127,6 +127,11 @@ export interface InlineCitationTriggerProps extends React.ButtonHTMLAttributes<H
 /** Citation chip: the cited page (`p. 52`), or the citation number when there is no page. */
 function InlineCitationTrigger({
   className,
+  children,
+  onClick,
+  onMouseEnter,
+  onMouseLeave,
+  ref,
   ...props
 }: InlineCitationTriggerProps): React.ReactElement {
   const { triggerClasses } = useInlineCitation();
@@ -134,6 +139,10 @@ function InlineCitationTrigger({
     <span className="relative inline-block">
       <CitationButton
         {...props}
+        onClick={onClick}
+        onMouseEnter={onMouseEnter}
+        onMouseLeave={onMouseLeave}
+        ref={ref}
         className={cn(
           "inline-flex items-center justify-center",
           "h-4 min-w-4 px-1.5 rounded-full border border-[var(--outline-border)] text-[10px] font-semibold leading-none tabular-nums whitespace-nowrap",
@@ -143,7 +152,9 @@ function InlineCitationTrigger({
           triggerClasses,
           className,
         )}
-      />
+      >
+        {children}
+      </CitationButton>
     </span>
   );
 }
