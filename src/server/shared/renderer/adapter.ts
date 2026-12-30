@@ -32,6 +32,7 @@ import type {
 } from "#veryfront/rendering/orchestrator/types.ts";
 import type { MdxBundle } from "#veryfront/types";
 import { APICacheStore } from "#veryfront/rendering/cache/stores/api-store.ts";
+import type { DocumentState } from "#veryfront/routing/page-data-address.ts";
 import { computeContentSourceId } from "#veryfront/cache/keys.ts";
 import { isExtendedFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
@@ -47,6 +48,11 @@ const RENDER_CACHE_LOCAL_MAX_ENTRIES = 200;
 export interface RendererAdapter {
   renderPage(slug: string, options?: RenderOptions): Promise<RenderResult>;
   resolvePageData(slug: string, options?: RenderOptions): Promise<PageDataResponse>;
+  opensAsDocument(
+    slug: string,
+    documentState: DocumentState,
+    abortSignal?: AbortSignal,
+  ): Promise<boolean>;
   getAllPages(): Promise<string[]>;
   clearCache(slug?: string): void;
   clearAllState(): void;
@@ -411,6 +417,17 @@ class RendererAdapterImpl implements RendererAdapter {
     return runWithProjectContext(
       this.handlerCtx,
       () => this.renderer.resolvePageData(slug, this.ctx, options),
+    );
+  }
+
+  opensAsDocument(
+    slug: string,
+    documentState: DocumentState,
+    abortSignal?: AbortSignal,
+  ): Promise<boolean> {
+    return runWithProjectContext(
+      this.handlerCtx,
+      () => this.renderer.opensAsDocument(slug, this.ctx, documentState, abortSignal),
     );
   }
 

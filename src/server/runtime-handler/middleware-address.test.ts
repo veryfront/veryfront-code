@@ -3,9 +3,10 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts";
 import type { MiddlewareHandler } from "#veryfront/middleware/core/types.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { HandlerContext } from "#veryfront/types";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
-import { getPageAddress } from "./middleware-address.ts";
+import { getPageAddress, toPageDataAnswer } from "./middleware-address.ts";
 import { ProjectMiddlewareRuntime } from "./project-middleware.ts";
 import { runMiddlewareInWorker } from "./worker-middleware.ts";
 import { connectWorkerMiddleware } from "./worker-middleware.test-helpers.ts";
@@ -27,7 +28,7 @@ const inServer: Run = (middleware, request, next = page) =>
     request,
     handlerContext: {
       projectDir: "/app",
-      adapter: { fs: {}, env: { toObject: () => ({}) } },
+      adapter: createMockAdapter(),
       isLocalProject: true,
       config: { middleware: { normalizeUrl: true } },
     } as unknown as HandlerContext,
@@ -295,7 +296,7 @@ describe("redirect that adds the slash", () => {
           handlerContext: {
             projectDir: "/app",
             projectId,
-            adapter: { fs: {}, env: { toObject: () => ({}) } },
+            adapter: createMockAdapter(),
             isLocalProject: true,
             config: { middleware: { normalizeUrl: true } },
           } as unknown as HandlerContext,
@@ -332,5 +333,13 @@ describe("redirect that adds the slash", () => {
     ]);
     assertEquals(logged.length, 57);
     assertEquals(JSON.stringify(warnings).includes("private"), false);
+  });
+
+  it("names the document's packages in a redirect, which the browser compares", async () => {
+    const headers = { "x-veryfront-dependency-pins": "on:abc" };
+    const request = new Request(`${SITE}/_veryfront/page-data/old.json`, { headers });
+    const redirect = Response.redirect(`${SITE}/new`);
+    const answer = toPageDataAnswer(redirect, false, request, `${SITE}/old`);
+    assertEquals((await answer?.json())?.dependencyPinningCacheKey, "on:abc");
   });
 });

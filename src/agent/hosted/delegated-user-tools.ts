@@ -304,6 +304,13 @@ function projectSearchSummary(body: unknown): unknown {
   };
 }
 
+/** A project as the model reads it: its budget limit in credits only, without the deprecated USD limit. */
+function projectCreditsOnly(body: unknown): unknown {
+  if (!isPlainRecord(body) || !isPlainRecord(body.budget)) return body;
+  const { monthly_limit_usd: _legacyLimit, ...budget } = body.budget;
+  return { ...body, budget };
+}
+
 type ProjectAccountCount = { account_id: string; account_name?: string; count: number };
 
 /** The running tally of a project count: each project once, and the count in each account. */
@@ -2402,7 +2409,7 @@ export function createHostedDelegatedUserTools(
           api,
           `/projects/${requirePathSegment(input.project_reference, "project_reference")}`,
           context,
-        ),
+        ).then(projectCreditsOnly),
     }),
     user_runs_list: tool<RunsListInput, unknown>({
       id: "user_runs_list",

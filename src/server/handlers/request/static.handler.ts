@@ -18,8 +18,10 @@ import {
   PRIORITY_MEDIUM_STATIC,
 } from "#veryfront/utils/constants/index.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { StaticFileService } from "../../services/static/index.ts";
+import { type StaticFileOptions, StaticFileService } from "../../services/static/index.ts";
 import { addNonceToHtmlTags } from "#veryfront/html/nonce-injection.ts";
+import { isVirtualFilesystem } from "#veryfront/platform/adapters/fs/wrapper.ts";
+import { normalizePath } from "#veryfront/utils/path-utils.ts";
 import { computeEtag } from "../utils/etag.ts";
 import { isVersionedProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-scripts.ts";
 
@@ -46,6 +48,85 @@ function isDynamicBuildFallbackPath(pathname: string): boolean {
     pathname.startsWith("/_veryfront/data/");
 }
 
+/** Whether static files answer at an address. */
+function servesStaticFiles(pathname: string): boolean {
+  if (pathname.startsWith("/_") && !isProductionBuildAssetPath(pathname)) return false;
+  // Documents redirect a doubled slash to the file's own address.
+  return !pathname.includes("//");
+}
+
+function getStaticFileOptions(ctx: HandlerContext): StaticFileOptions {
+  const isLocalProject = !!ctx.isLocalProject;
+  return {
+    projectDir: ctx.projectDir,
+    adapter: ctx.adapter,
+    isPreviewMode: ctx.requestContext?.mode === "preview" && !isLocalProject,
+    isLocalProject,
+    buildOutDir: ctx.config?.build?.outDir,
+  };
+}
+
+const INDEX_FILE = "/index.html";
+/** A name of an HTML file, also with the endings that Windows ignores. */
+const HTML_NAME = /\.html?\.*(?::[^/]*)?$/i;
+
+/** Whether every name in an address is written as in the file system, letter case included. */
+async function hasExactNames(
+  ctx: HandlerContext,
+  pathname: string,
+  filePath: string,
+): Promise<boolean> {
+  const names = normalizePath(pathname).replace(/\/$/, "");
+  const opened = filePath.endsWith(names) ? names : names + INDEX_FILE;
+  if (!filePath.endsWith(opened)) return false;
+  let directory = filePath.slice(0, -opened.length);
+  for (const name of names.split("/").filter(Boolean)) {
+    let isListed = false;
+    for await (const entry of ctx.adapter.fs.readDir(directory)) {
+      isListed = entry.name === name;
+      if (isListed) break;
+    }
+    if (!isListed) return false;
+    directory += `/${name}`;
+  }
+  return true;
+}
+
+/**
+ * The one address of static HTML: that of the folder for an `index.html`. Undefined if the
+ * address opens no static HTML or is the only one, and null for another way to write the
+ * names, which a file system that ignores letter case accepts.
+ */
+export async function getStaticPageAddress(
+  ctx: HandlerContext,
+  pathname: string,
+): Promise<string | null | undefined> {
+  if (!servesStaticFiles(pathname)) return undefined;
+  const service = new StaticFileService();
+  const folder = /^(.*)\/index\.html$/i.exec(pathname)?.[1];
+  // A project that isn't on a disk is stored with exact names.
+  const hasLooseNames = !isVirtualFilesystem(ctx.adapter.fs);
+  const isHtmlName = HTML_NAME.test(pathname);
+  const mayBeLoose = hasLooseNames && (isHtmlName || service.shouldProbeIndexPage(pathname));
+  if (folder === undefined && !mayBeLoose) return undefined;
+
+  // A file can't be told apart from another one after a failed read.
+  const options = { ...getStaticFileOptions(ctx), failOnAnyError: true };
+  const file = await service.resolveFile(pathname, options);
+  if (!file) return undefined;
+  if (!isHtmlName && !isHtmlResponse(file.contentType)) return undefined;
+  if (hasLooseNames && !await hasExactNames(ctx, pathname, file.path)) return null;
+  if (folder === undefined) return undefined;
+
+  const address = folder || "/";
+  const index = await service.resolveFile(address, options);
+  if (!index) return undefined;
+  if (index.path === file.path) return address;
+  if (!hasLooseNames || index.path.toLowerCase() !== file.path.toLowerCase()) return undefined;
+  // The same file under its own name, unless the folder has both names.
+  return await hasExactNames(ctx, folder + INDEX_FILE, index.path) ? undefined : address;
+}
+
 export class StaticHandler extends BaseHandler {
   metadata: HandlerMetadata = {
     name: "StaticHandler",
@@ -64,12 +145,7 @@ export class StaticHandler extends BaseHandler {
 
     const url = new URL(req.url);
     const { pathname } = url;
-    if (pathname.startsWith("/_") && !isProductionBuildAssetPath(pathname)) {
-      return Promise.resolve(this.continue());
-    }
-
-    // Documents redirect a doubled slash to the file's own address.
-    if (pathname.includes("//")) return Promise.resolve(this.continue());
+    if (!servesStaticFiles(pathname)) return Promise.resolve(this.continue());
 
     return this.withProxyContext(ctx, async () => {
       const response = await this.tryServeStatic(req, url, ctx);
@@ -88,17 +164,9 @@ export class StaticHandler extends BaseHandler {
       async () => {
         const method = req.method.toUpperCase();
         const isHead = method === "HEAD";
-        const isLocal = !!ctx.isLocalProject;
-        const isPreviewMode = ctx.requestContext?.mode === "preview" && !isLocal;
         const builder = this.createResponseBuilder(ctx)
           .withCORS(req, ctx.securityConfig?.cors);
-        const resolveOptions = {
-          projectDir: ctx.projectDir,
-          adapter: ctx.adapter,
-          isPreviewMode,
-          isLocalProject: isLocal,
-          buildOutDir: ctx.config?.build?.outDir,
-        };
+        const resolveOptions = getStaticFileOptions(ctx);
 
         const result = await this.staticService.resolveFile(pathname, resolveOptions);
 

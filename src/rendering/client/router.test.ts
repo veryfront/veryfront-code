@@ -89,6 +89,21 @@ function spyOnLoaders(router: VeryfrontRouter): string[] {
   return loads;
 }
 
+/** Collects the addresses that the browser is asked to load a document from. */
+function watchDocumentLoads(): string[] {
+  const loads: string[] = [];
+  const real = globalThis.location;
+  const load = (url = "reload") => loads.push(`${real.pathname}${real.search} -> ${url}`);
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: new Proxy({}, {
+      get: (_, key) =>
+        ["assign", "replace", "reload"].includes(String(key)) ? load : Reflect.get(real, key, real),
+    }),
+  });
+  return loads;
+}
+
 describe("rendering/client/VeryfrontRouter — soft same-route navigation", () => {
   it("restores host global descriptors without changing unrelated globals", () => {
     const previous = new Map(
@@ -260,6 +275,176 @@ describe("rendering/client/VeryfrontRouter — soft same-route navigation", () =
     } finally {
       if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation);
       else delete (globalThis as Record<string, unknown>).location;
+      restore();
+    }
+  });
+
+  it("opens a page with a hash once when the server sends only pages, and stays for a hash of the same page", async () => {
+    const restore = installDom("https://example.com/current?a=1");
+    const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+    try {
+      const completed: string[] = [];
+      const router = new VeryfrontRouter({
+        baseUrl: "https://example.com",
+        onComplete: (url) => completed.push(url),
+      });
+      for (const path of ["/scripted#part", "/current?a=1#part", "/current?a=2#part", "#part"]) {
+        // deno-lint-ignore no-explicit-any
+        (router as any).pageLoader.setCache(path, { requiresFullDocumentNavigation: true });
+      }
+      // deno-lint-ignore no-explicit-any
+      (router as any).pageLoader.opensDocuments = true;
+      const opened = watchDocumentLoads();
+      const target = document.createElement("p");
+      target.id = "part";
+      let scrolls = 0;
+      target.scrollIntoView = () => scrolls++;
+      document.body.append(target);
+
+      await router.navigate("/current?a=1#part");
+      await router.navigate("#part");
+      assertEquals([opened, completed, scrolls], [[], ["/current?a=1#part", "#part"], 2]);
+
+      await router.navigate("/scripted#part");
+      // The browser loads a document only if the address differs in more than the hash.
+      assertEquals(opened, [
+        "/current?a=1 -> https://example.com/scripted#part",
+      ]);
+      await router.navigate("/current?a=2#part");
+      assertEquals(opened.slice(1), [
+        "/current?a=1 -> https://example.com/current?a=2#part",
+      ]);
+      assertEquals([completed.length, scrolls], [2, 2]);
+    } finally {
+      if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation);
+      restore();
+    }
+  });
+
+  it("opens a relative address once, and stays when only the hash changes on the way back", async () => {
+    const restore = installDom("https://example.com/docs/start");
+    const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+    try {
+      const router = new VeryfrontRouter({ baseUrl: "https://example.com" });
+      // deno-lint-ignore no-explicit-any
+      const internals = router as any;
+      internals.pageLoader.opensDocuments = true;
+      for (const path of ["guide/x", "#", "/docs/start", "/slow#part", "/other"]) {
+        internals.pageLoader.setCache(path, { requiresFullDocumentNavigation: true });
+      }
+      const opened = watchDocumentLoads();
+      globalThis.scrollTo = () => {};
+      const goBack = async (path: string) => {
+        history.replaceState({}, "", path);
+        internals.navigationHandlers.isPopStateNav = true;
+        await router.navigate(path, { history: "none" });
+      };
+
+      await router.navigate("#");
+      await goBack("/docs/start");
+      assertEquals(opened, []);
+
+      // A link to the shown page itself loads it, and so does going back from an error.
+      await router.navigate("/docs/start");
+      internals.showsError = true;
+      await goBack("/docs/start");
+      const reload = "/docs/start -> https://example.com/docs/start";
+      assertEquals(opened.splice(0), [reload, reload]);
+
+      const click = new Event("click");
+      Object.defineProperty(globalThis, "event", { value: click, configurable: true });
+      await router.navigate("guide/x");
+      Reflect.deleteProperty(globalThis, "event");
+      const sequence = router.navigationSequence;
+      const isOpening = (url: string, event: unknown, since = sequence) =>
+        router.isOpening(url, { event, sequence: since });
+      assertEquals(isOpening("/docs/guide/x#part", click, sequence - 1), true);
+      assertEquals(isOpening("/docs/start", click), false);
+      // Another click, or a call of the page, may ask for the same address again.
+      assertEquals(isOpening("/docs/guide/x", new Event("click")), false);
+      assertEquals(isOpening("/docs/guide/x", undefined), false);
+      // An earlier click has nothing to open any more.
+      assertEquals(isOpening("/docs/start", new Event("click"), sequence - 1), true);
+      assertEquals(opened.splice(0), ["/docs/guide/x -> https://example.com/docs/guide/x"]);
+
+      // The page of the first click never came. Its entry has its address again.
+      history.replaceState({}, "", "/docs/start");
+      await router.navigate("/slow#part");
+      assertEquals(globalThis.location.pathname, "/docs/start");
+      const { replaceState } = history;
+      const replaced: unknown[] = [];
+      history.replaceState = (data, unused, url) => {
+        replaced.push(url);
+        replaceState.call(history, data, unused, url);
+      };
+      await router.navigate("/other");
+      await router.navigate("/other");
+      assertEquals(replaced, ["https://example.com/slow#part"]);
+
+      // A link within the shown page leaves the entry of that page alone.
+      history.replaceState({}, "", "/docs/start");
+      await router.navigate("/slow#part");
+      replaced.length = 0;
+      await router.navigate("#");
+      await router.navigate("/other");
+      assertEquals(replaced, []);
+    } finally {
+      if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation);
+      restore();
+    }
+  });
+
+  it("asks the server again for the shown page when it sends only pages", async () => {
+    const restore = installDom("https://example.com/start");
+    const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+    try {
+      const router = new VeryfrontRouter({ baseUrl: "https://example.com" });
+      // deno-lint-ignore no-explicit-any
+      const internals = router as any;
+      internals.pageLoader.setCache("/start", { html: "<main>Start</main>" });
+      const opened = watchDocumentLoads();
+      const click = new Event("click");
+      Object.defineProperty(globalThis, "event", { value: click, configurable: true });
+      const isOpening = () => router.isOpening("/start", { event: click, sequence: 0 });
+
+      // Not known yet: the stored page is shown, and the other router asks.
+      await router.navigate("/start");
+      assertEquals([opened.length, isOpening()], [0, false]);
+
+      internals.pageLoader.opensDocuments = true;
+      await router.navigate("/start");
+      assertEquals(opened, ["/start -> https://example.com/start"]);
+      assertEquals(isOpening(), true);
+    } finally {
+      Reflect.deleteProperty(globalThis, "event");
+      if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation);
+      restore();
+    }
+  });
+
+  it("asks again after a page that the visitor went forward to never opened", async () => {
+    const restore = installDom("https://example.com/start");
+    const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+    try {
+      const router = new VeryfrontRouter({ baseUrl: "https://example.com" });
+      // deno-lint-ignore no-explicit-any
+      const internals = router as any;
+      internals.pageLoader.opensDocuments = true;
+      internals.pageLoader.setCache("/start", { html: "<main>Start</main>" });
+      internals.pageLoader.setCache("/empty", { html: "<main>Empty</main>" });
+      const opened = watchDocumentLoads();
+
+      globalThis.history.replaceState({}, "", "/empty");
+      internals.navigationHandlers.isPopStateNav = true;
+      await router.navigate("/empty", { history: "none" });
+      globalThis.history.replaceState({}, "", "/start");
+      await router.navigate("/start");
+      assertEquals(opened, [
+        "/empty -> https://example.com/empty",
+        "/start -> https://example.com/start",
+      ]);
+    } finally {
+      if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation);
       restore();
     }
   });

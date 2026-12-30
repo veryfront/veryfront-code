@@ -6,6 +6,7 @@
  */
 
 import {
+  assert,
   assertEquals,
   assertExists,
   assertRejects,
@@ -13,11 +14,13 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
+import process from "node:process";
 import { createRequire } from "node:module";
 import { Buffer } from "node:buffer";
 import type { BuildContext } from "veryfront/extensions/bundler";
 
 import {
+  __getServiceGenerationForTests,
   __markEsbuildSourceDiagnosticForTests,
   __recordOwnershipErrorForTests,
   __resetOwnershipErrorForTests,
@@ -1551,6 +1554,110 @@ describe("EsbuildBundler service crash recovery", () => {
       }
     }
   });
+
+  it("keeps the service when a caller cancels a build", async () => {
+    const bundler = new EsbuildBundler();
+    const generation = __getServiceGenerationForTests();
+    const loadStarted = Promise.withResolvers<void>();
+    const cancelling = new AbortController();
+    const reason = new Error("The service was stopped by its owner");
+
+    try {
+      const bundling = bundler.bundle({
+        stdin: { contents: 'import "held:entry";', loader: "ts" },
+        bundle: true,
+        write: false,
+        signal: cancelling.signal,
+        plugins: [{
+          name: "held",
+          setup(build) {
+            build.onResolve({ filter: /^held:/ }, () => ({ path: "entry", namespace: "held" }));
+            build.onLoad({ filter: /.*/, namespace: "held" }, async () => {
+              loadStarted.resolve();
+              await new Promise((resolve) => cancelling.signal.addEventListener("abort", resolve));
+              return { contents: "export {};", loader: "ts" };
+            });
+          },
+        }],
+      });
+      const failing = assertRejects(() => bundling, Error, reason.message);
+      await loadStarted.promise;
+      cancelling.abort(reason);
+      await failing;
+      await bundler.transform({ code: "export const next = 1;", loader: "ts" });
+      assertEquals(__getServiceGenerationForTests(), generation);
+    } finally {
+      await bundler.stop();
+    }
+  });
+
+  for (const isReported of [true, false]) {
+    const moment = isReported ? "" : " before its process reports that it ended";
+    it(`cleans up a plugin after the caller learns that the service was lost${moment}`, async () => {
+      const observation = observeEsbuildServices();
+      const { services } = observation;
+      const bundler = new EsbuildBundler();
+      const loadStarted = Promise.withResolvers<void>();
+      const releaseLoad = Promise.withResolvers<void>();
+      const events: string[] = [];
+      // The streams of the service do not keep the test running.
+      const keepAlive = setInterval(() => {}, 1_000);
+
+      try {
+        const bundling = bundler.bundle({
+          stdin: { contents: 'import "held:entry";', loader: "ts" },
+          bundle: true,
+          format: "esm",
+          write: false,
+          plugins: [{
+            name: "held",
+            setup(build) {
+              build.onResolve({ filter: /^held:/ }, () => ({ path: "entry", namespace: "held" }));
+              build.onLoad({ filter: /.*/, namespace: "held" }, async () => {
+                loadStarted.resolve();
+                await releaseLoad.promise;
+                return { contents: "export {};", loader: "ts" };
+              });
+              build.onDispose(() => {
+                events.push("cleaned up");
+                throw new Error("clean-up failed");
+              });
+            },
+          }],
+        }).catch((error: unknown) => {
+          events.push("build failed");
+          return error as Error;
+        });
+        await loadStarted.promise;
+        const managedService = services[0]!;
+        managedService.child.ref();
+        if (isReported) {
+          managedService.child.kill("SIGKILL");
+          await managedService.close;
+        } else {
+          process.kill(managedService.child.pid!, "SIGKILL");
+        }
+        releaseLoad.resolve();
+
+        const error = await bundling as Error;
+        assert(!error.message.includes("disposal"), error.message);
+        // The next build waits for the clean-up, and shutdown reports that it failed.
+        await bundler.transform({ code: "export const next = 1;", loader: "ts" });
+        assertEquals(events, ["build failed", "cleaned up"]);
+        await assertRejects(() => bundler.stop(), Error, "Plugin disposal failed");
+      } finally {
+        clearInterval(keepAlive);
+        releaseLoad.resolve();
+        await bundler.stop().catch(() => undefined);
+        __resetServiceRecoveryForTests();
+        try {
+          await bundler.stop();
+        } finally {
+          observation.restore();
+        }
+      }
+    });
+  }
 
   it("disposes stale plugin resources before recreating a crashed context", async () => {
     const observation = observeEsbuildServices();

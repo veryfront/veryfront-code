@@ -34,6 +34,12 @@ import { warnAboutUnsupportedAuthoring } from "./unsupported-authoring.ts";
 import { preparedSourceGeneration, unsupportedImportRefusal } from "../isolated-worker-render.ts";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
+import {
+  CLIENT_PAGE_CONTAINER,
+  type DocumentState,
+  findBuildChange,
+  PAGE_CONTAINER,
+} from "#veryfront/routing/page-data-address.ts";
 import { createBuildVersion } from "#veryfront/utils/version.ts";
 import { profilePhase, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -141,10 +147,11 @@ import {
 import {
   type ClientPageIslandPlan,
   hasUseClientDirective,
-  isAppRouterPath,
   isClientLayout,
   planClientPageIsland,
+  startsAsAppRouterPage,
 } from "#veryfront/rendering/rsc/page-island.ts";
+import { mayHaveWrapper } from "../layouts/utils/discovery.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
 
 // Extracted modules
@@ -421,6 +428,15 @@ function throwFetchedDataError(error: Error, responseMetadata: DataResponseMetad
   throw error;
 }
 
+/**
+ * Whether a layout renders its own <html> is known only once the page is rendered, so with
+ * layout documents on every route is entered by a document load, which applies the layout's
+ * head as a direct visit does.
+ */
+function requiresDocument(plan: ClientPageIslandPlan | null, clientBoundaries: boolean): boolean {
+  return Boolean(plan?.loadsDocument) || clientBoundaries || isLayoutDocumentsEnabled();
+}
+
 function buildClientPageIslandOptions(pageIslandPlan: ClientPageIslandPlan | null) {
   return pageIslandPlan
     ? {
@@ -508,7 +524,7 @@ export class RenderPipeline {
     nestedLayouts: LayoutItem[],
   ): Promise<boolean> {
     const serverPage = isRSCEnabled(this.config.config) &&
-      isAppRouterPath(
+      startsAsAppRouterPage(
         pageInfo.entity.path,
         this.config.projectDir,
         this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
@@ -559,6 +575,9 @@ export class RenderPipeline {
         isLocalProject: this.config.isLocalProject,
         environment: options?.environment,
       }),
+      isWrapped: async () =>
+        nestedLayouts.length > 0 || Boolean(this.config.config?.app) ||
+        await mayHaveWrapper(pageInfo.entity.path, this.config.projectDir, this.config.adapter),
     });
   }
 
@@ -842,7 +861,12 @@ export class RenderPipeline {
         pagePath,
       });
 
-      const extracted = extractRouteParamsShared(pagePath, slug, this.config.directories);
+      const extracted = extractRouteParamsShared(
+        pagePath,
+        slug,
+        this.config.directories,
+        this.config.projectDir,
+      );
       if (extracted.matched) {
         params = extracted.params;
         renderPageLog.debug("Extracted route params", { slug, params });
@@ -862,7 +886,11 @@ export class RenderPipeline {
 
     const fileExtension = getExtensionName(pagePath);
     const isComponentPage = ["tsx", "jsx", "ts", "js"].includes(fileExtension);
-    const routerPath = extractRouterBasePath(pagePath, this.config.directories);
+    const routerPath = extractRouterBasePath(
+      pagePath,
+      this.config.directories,
+      this.config.projectDir,
+    );
 
     const modulesToLoad = collectModulesToLoad(
       pagePath,
@@ -1836,6 +1864,34 @@ export class RenderPipeline {
     return await queryReads.run(() => this.resolvePageDataAttempt(slug, queryReads, options));
   }
 
+  /**
+   * Whether only a document load can show the page. The browser would find out from its data,
+   * but this can be asked before any code of the project runs for the visitor.
+   */
+  async opensAsDocument(
+    slug: string,
+    documentState: DocumentState,
+    options?: RenderOptions,
+  ): Promise<boolean> {
+    if (isLayoutDocumentsEnabled()) return true;
+    const { build, containers } = documentState;
+    const currentBuild = createBuildVersion(this.resolveProjectUpdatedAt());
+    if (build && findBuildChange(build, currentBuild)) return true;
+    const signal = options?.abortSignal;
+    const { projectDir } = this.config;
+    const pageInfo = await this.config.pageResolver.resolvePage(slug, { signal });
+    const { nestedLayouts } = isDotPath({ slug, filePath: pageInfo.entity.path, projectDir })
+      ? EMPTY_LAYOUT_RESULT
+      : await this.config.layoutOrchestrator.collectLayouts(pageInfo, signal);
+    const plan = await this.planClientPageIsland(pageInfo, nestedLayouts, options);
+    const container = plan ? CLIENT_PAGE_CONTAINER : PAGE_CONTAINER;
+    if (containers && !containers.includes(container)) return true;
+    return requiresDocument(
+      plan,
+      await this.usesServerClientBoundaries(pageInfo, nestedLayouts),
+    );
+  }
+
   private async resolvePageDataAttempt(
     slug: string,
     queryReads: QueryReads,
@@ -2003,13 +2059,8 @@ export class RenderPipeline {
       () => this.resolvePageDataCss(slug, options, projectUpdatedAt, dataResolution),
     );
 
-    // Whether a layout renders its own <html> is known only once the page is
-    // rendered, so with layout documents on every route is entered by a
-    // document load, which applies the layout's head as a direct visit does.
-    const requiresFullDocumentNavigation = pageIslandPlan?.serverLayouts.length ||
-        clientBoundaries || isLayoutDocumentsEnabled()
-      ? true
-      : undefined;
+    const requiresFullDocumentNavigation = requiresDocument(pageIslandPlan, clientBoundaries) ||
+      undefined;
 
     resolvePageDataLog.debug("Resolved page data", {
       slug,
