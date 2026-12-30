@@ -141,6 +141,11 @@ export interface SourceCapabilityAnalysis {
    * ordinary code hits most, so the caller can name it in its error.
    */
   readonly unresolvedComputedRead?: SourceLocation;
+  /** Where the module first destructures with a key that is refused, such as `{ [key]: text }`. */
+  readonly refusedPatternKey?: Pick<SourceLocation, "line" | "column"> & {
+    /** The pattern takes a runtime global apart, so the same read is refused too. */
+    readonly ofRuntimeGlobal: boolean;
+  };
   readonly workers: readonly WorkerUrlClassification[];
   readonly moduleSpecifiers: readonly string[];
   readonly hasUnconstrainedDynamicImport: boolean;
@@ -4928,6 +4933,7 @@ interface MutableSourceCapabilityAnalysis {
   computedImports?: ComputedImportSite[];
   readsVariableKey: boolean;
   unresolvedComputedRead?: ASTNode;
+  refusedPatternKey?: SourceCapabilityAnalysis["refusedPatternKey"];
   workers: WorkerUrlClassification[];
   moduleSpecifiers: string[];
   hasUnconstrainedDynamicImport: boolean;
@@ -6043,17 +6049,19 @@ function applyObjectPatternCapability(
   const key = staticPropertyKey(node);
   if (!destructuredKeyMayExposeGenerator(key)) return;
   const source = objectPatternSource(node, parents);
-  if (source === undefined) {
-    analysis.hasDynamicCodeGeneration = true;
-    return;
-  }
-  if (isGlobalObject(source, scope, nodeScopes)) {
-    analysis.hasDynamicCodeGeneration = true;
-    return;
-  }
-  if ((key === null || key === "constructor") && !isPlainObjectValue(source, scope, nodeScopes)) {
-    analysis.hasDynamicCodeGeneration = true;
-  }
+  const ofGlobalObject = source !== undefined && isGlobalObject(source, scope, nodeScopes);
+  const mayReadConstructor = key === null || key === "constructor";
+  if (
+    source !== undefined && !ofGlobalObject &&
+    (!mayReadConstructor || isPlainObjectValue(source, scope, nodeScopes))
+  ) return;
+  analysis.hasDynamicCodeGeneration = true;
+  if (key !== null) return;
+  analysis.refusedPatternKey ??= {
+    ...sourcePosition(node),
+    ofRuntimeGlobal: ofGlobalObject ||
+      source !== undefined && isRuntimeGlobal(source, scope, nodeScopes),
+  };
 }
 
 function destructuredKeyMayExposeGenerator(key: string | null): boolean {
@@ -6504,6 +6512,7 @@ function analyzeProgram(program: ASTNode): SourceCapabilityAnalysis {
     hasDynamicCodeGeneration: analysis.hasDynamicCodeGeneration || analysis.readsVariableKey,
     onlyReadsVariableKeys: analysis.readsVariableKey && !analysis.hasDynamicCodeGeneration,
     ...(read ? { unresolvedComputedRead: sourceLocation(read) } : {}),
+    refusedPatternKey: analysis.refusedPatternKey,
     workers: analysis.workers,
     moduleSpecifiers: analysis.moduleSpecifiers,
     ...(analysis.computedImports ? { computedImports: analysis.computedImports } : {}),
