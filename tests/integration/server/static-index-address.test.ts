@@ -109,7 +109,7 @@ for (const place of ["server", "worker"] as const) {
           return next();
         });
         assertEquals(await response?.text(), "<p>public/docs/index.html</p>", address);
-        assertEquals(response?.headers.get("cache-control"), "private, max-age=3600");
+        assertEquals(response?.headers.get("cache-control"), "private, no-cache");
         assertEquals(asked, ["/docs", `${SITE}${address}`]);
       }
       const team = await open(place, "/Team/index.html", allow);
