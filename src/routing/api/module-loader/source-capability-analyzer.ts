@@ -6122,14 +6122,15 @@ function applySubprocessConstructionCapability(
   }
 }
 
-function isTrackedModuleLoaderInvocationUse(
+function isNonEscapingModuleLoaderMemberUse(
   node: ASTNode,
   parents: WeakMap<ASTNode, ParentLink>,
 ): boolean {
   const link = significantParentLink(node, parents);
-  return link !== undefined && link.key === "object" &&
-    isMemberExpressionWithObject(link.parent) &&
-    ["call", "apply", "bind"].includes(memberPropertyName(link.parent) ?? "") &&
+  if (link?.key !== "object" || !isMemberExpressionWithObject(link.parent)) return false;
+  const property = memberPropertyName(link.parent);
+  if (property === "name" || property === "length") return true;
+  return (property === "call" || property === "apply" || property === "bind") &&
     isCallExpressionCallee(link.parent, parents);
 }
 
@@ -6145,7 +6146,7 @@ function applyModuleLoaderReferenceCapability(
   } else if (!isMemberExpressionWithObject(node)) return;
   if (
     isCallExpressionCallee(node, parents) ||
-    isTrackedModuleLoaderInvocationUse(node, parents) ||
+    isNonEscapingModuleLoaderMemberUse(node, parents) ||
     isInertCapabilityInspection(node, parents) ||
     isAliasInitializerUse(node, parents) ||
     isMutationTarget(node, parents)
