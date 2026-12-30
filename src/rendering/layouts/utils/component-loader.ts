@@ -1,3 +1,4 @@
+import { getModuleSourceId } from "#veryfront/modules/environment-source.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import {
@@ -304,8 +305,12 @@ export async function loadTSXComponent(
     signal,
   );
   const hash = await computeHash(source);
-  const legacyCacheKey =
-    buildLayoutComponentCacheKey(projectId, componentPath, hash, contentSourceId) +
+  const legacyCacheKey = buildLayoutComponentCacheKey(
+    projectId,
+    componentPath,
+    hash,
+    getModuleSourceId(projectId, contentSourceId),
+  ) +
     ":" + (reactVersion ?? "default");
   const cacheVariant = buildDependencyPinningCacheVariant(
     dependencySnapshot.cacheKey,

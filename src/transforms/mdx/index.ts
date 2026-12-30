@@ -1,3 +1,4 @@
+import { getModuleSourceId } from "#veryfront/modules/environment-source.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 /**
@@ -182,7 +183,7 @@ export class MDXRenderer {
       projectId,
       projectDir,
       projectSlug,
-      contentSourceId,
+      contentSourceId: getModuleSourceId(projectId ?? projectDir ?? "", contentSourceId),
       mode,
       reactVersion,
       reactPeers,

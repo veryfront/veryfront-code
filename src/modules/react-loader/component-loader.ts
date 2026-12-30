@@ -1,3 +1,4 @@
+import { getModuleSourceId } from "#veryfront/modules/environment-source.ts";
 import { join } from "#veryfront/compat/path/index.ts";
 import type * as React from "react";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -66,7 +67,7 @@ export async function loadModuleFromSource(
           projectSlug: options?.projectSlug,
           adapter,
           dev,
-          contentSourceId: options?.contentSourceId,
+          contentSourceId: getModuleSourceId(projectId, options?.contentSourceId),
           reactVersion: options?.reactVersion,
           reactPeers: options?.reactPeers,
           serverExternalPackages: options?.serverExternalPackages,

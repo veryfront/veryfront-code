@@ -1,0 +1,81 @@
+/**
+ * Gives loaded project modules their own place for each project environment.
+ *
+ * A module keeps what it read from the environment while it loaded, and a runtime keeps
+ * every loaded module. So modules are only used again with the same variables.
+ *
+ * @module modules/environment-source
+ */
+
+import {
+  isProjectEnvUnavailable,
+  type ProjectEnvSnapshot,
+} from "#veryfront/platform/compat/process/project-env-contract.ts";
+import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
+import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
+import { rendererLogger } from "#veryfront/utils";
+
+const logger = rendererLogger.component("module-environment");
+const SEPARATOR = ".env-";
+const MANY_COPIES = 10;
+
+/** What modules were loaded with: variables, none of a project's own, or not known. */
+type Variables = Readonly<Record<string, string>> | "host" | "unknown";
+
+interface Source {
+  copies: Variables[];
+  /** Copies by snapshot, so that most requests compare no values. */
+  known: WeakMap<ProjectEnvSnapshot, number>;
+}
+
+// Never shortened: the runtime keeps the modules, too, so a place can't be given out again.
+const sources = new Map<string, Source>();
+
+function hasSameVariables(a: Variables, b: Variables): boolean {
+  if (typeof a === "string" || typeof b === "string") return a === b;
+  const names = Object.keys(a);
+  return names.length === Object.keys(b).length &&
+    names.every((name) => Object.hasOwn(b, name) && a[name] === b[name]);
+}
+
+function getCopy(projectId: string, sourceId: string): number {
+  const key = JSON.stringify([projectId, sourceId]);
+  let source = sources.get(key);
+  if (!source) sources.set(key, source = { copies: [], known: new WeakMap() });
+  const snapshot = getTrustedProjectEnvSnapshot();
+  const known = snapshot && source.known.get(snapshot);
+  if (known !== undefined) return known;
+
+  const variables = snapshot === undefined
+    ? "host"
+    : isProjectEnvUnavailable(snapshot)
+    ? "unknown"
+    : withoutServerOnlyVariables(snapshot);
+  let copy = source.copies.findIndex((other) => hasSameVariables(other, variables)) + 1;
+  if (copy === 0) {
+    copy = source.copies.push(variables);
+    if (copy >= MANY_COPIES) {
+      logger.warn("Project modules are loaded for many environments", {
+        projectId,
+        contentSourceId: sourceId,
+        copies: copy,
+      });
+    }
+  }
+  if (snapshot) source.known.set(snapshot, copy);
+  return copy;
+}
+
+/**
+ * The content source under which modules load for the environment of this request. The
+ * first environment has the plain one, and each other set of variables gets a number.
+ */
+export function getModuleSourceId<T extends string | undefined>(projectId: string, sourceId: T): T {
+  if (sourceId === undefined) return sourceId;
+  const copy = getCopy(projectId, sourceId);
+  // A source that has such an ending itself always gets a number, so no two share a place.
+  const place = copy === 1 && !sourceId.includes(SEPARATOR)
+    ? sourceId
+    : `${sourceId}${SEPARATOR}${copy}`;
+  return place as T;
+}

@@ -1,3 +1,4 @@
+import { getModuleSourceId } from "#veryfront/modules/environment-source.ts";
 import { createDependencyHashCache } from "#veryfront/cache/dependency-graph.ts";
 import { buildReadFile } from "#veryfront/transforms/pipeline/index.ts";
 import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
@@ -931,6 +932,10 @@ export async function loadModule(
     await projectUsesExperimentalDecorators(config.projectDir, config.adapter);
   config = {
     ...config,
+    contentSourceId: getModuleSourceId(
+      config.projectId ?? config.projectDir,
+      config.contentSourceId,
+    ),
     experimentalDecorators,
     reactPeers: config.reactPeers ?? captured!.peers,
     runtimeScope: serverClientBoundaryCacheScope(
