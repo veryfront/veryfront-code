@@ -1732,7 +1732,7 @@ export async function resolvePreparedRouteMethods(
 /** Bound the bytes before either the raw request or a context reader can consume them. */
 export async function prepareRouteRequest(
   request: Request,
-  route: object,
+  route: APIRoute,
 ): Promise<Request | Response> {
   if (!getRequestBody(request)) return request;
   const maxBodySize = readOwnDataProperty(route, "maxBodySize");
