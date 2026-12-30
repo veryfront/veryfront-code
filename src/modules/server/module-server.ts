@@ -98,6 +98,7 @@ import {
 import { isProjectInDependencyPinningCohort } from "#veryfront/transforms/esm/dependency-pinning-cohort.ts";
 import {
   appendDependencyPinningPathKey,
+  crossProjectSourcePath,
   extractDependencyPinningPathKey,
 } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -739,7 +740,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
 
         // The remote project's configuration is unavailable here, so enforce
         // the framework-owned default private roots before any registry fetch.
-        const crossPath = admitBrowserModulePath(kind.path);
+        const crossPath = admitBrowserModulePath(crossProjectSourcePath(kind.path));
         if (crossPath === null) {
           logger.warn("Rejected protected cross-project browser module path", {
             project: crossProjectSlug,
@@ -1468,8 +1469,14 @@ function createSSRTargetCacheBusterResolver(options: {
     if (!promise) {
       promise = (async () => {
         if (options.crossProjectRef) {
-          const source = await fetchCrossProjectSource(options.crossProjectRef, targetPath);
-          return source === null ? undefined : await sha256Short(`${targetPath}\0${source}`);
+          const prefix = `_cross/${options.crossProjectRef}/@/`;
+          const child = targetPath.startsWith(prefix)
+            ? targetPath.slice(prefix.length)
+            : targetPath;
+          const path = admitBrowserModulePath(crossProjectSourcePath(child));
+          if (path === null) return undefined;
+          const source = await fetchCrossProjectSource(options.crossProjectRef, path);
+          return source === null ? undefined : await sha256Short(`${path}\0${source}`);
         }
 
         const findResult = await findSourceFile(

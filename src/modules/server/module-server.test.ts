@@ -1320,6 +1320,75 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     }
   });
 
+  it("uses the authored cross-project child for pinned browser and SSR reads", async () => {
+    await withTempDir(async (projectDir) => {
+      const fetched: string[] = [];
+      const base = "/remote@1.0.0/@/components/";
+      const origin = "http://localhost:3000";
+      const serveCross = (path: string) => serve(new Request(origin + path), projectDir);
+      await withMockFetch(
+        (input) => {
+          const path = new URL(input instanceof Request ? input.url : input).pathname;
+          fetched.push(path);
+          if (path === base + "Parent.js") {
+            return Promise.resolve(new Response('export { child } from "./Child.ts";'));
+          }
+          return Promise.resolve(
+            new Response(
+              path === base + "Child.ts"
+                ? 'export const child: string = "selected-child";'
+                : 'export const child = "different-child";',
+            ),
+          );
+        },
+        async () => {
+          setEnv(DEPENDENCY_PINNING_ENV_FLAG, "1");
+          const snapshot = await getDependencyPinningSnapshot(projectDir);
+          const pinned = "/_vf_modules/_pins/" + encodeURIComponent(snapshot.cacheKey) + "/_cross" +
+            base;
+          const browserParent = await serveCross(pinned + "Parent.js");
+          assertStringIncludes(await browserParent.text(), "Child.ts.js");
+          const browserChild = await serveCross(pinned + "Child.ts.js");
+          assertStringIncludes(await browserChild.text(), "selected-child");
+          assertEquals(fetched, [base + "Parent.js", base + "Child.ts"]);
+          setEnv(DEPENDENCY_PINNING_ENV_FLAG, "0");
+          fetched.length = 0;
+          const ssr = "/_vf_modules/_cross" + base;
+          const ssrParent = await serveCross(ssr + "Parent.js?ssr=true");
+          assertStringIncludes(await ssrParent.text(), ssr + "Child.ts.js");
+          assertEquals(fetched, [base + "Parent.js", base + "Child.ts"]);
+          const ssrChild = await serveCross(ssr + "Child.ts.js?ssr=true");
+          assertStringIncludes(await ssrChild.text(), "selected-child");
+          assertEquals(fetched.at(-1), base + "Child.ts");
+        },
+      );
+    });
+  });
+
+  it("strips one transport ending only for qualified cross-project addresses", async () => {
+    const fetched: string[] = [];
+    await withTempDir(async (projectDir) => {
+      await withMockFetch(
+        (input) => {
+          fetched.push(new URL(input instanceof Request ? input.url : input).pathname);
+          return Promise.resolve(new Response("", { status: 404 }));
+        },
+        async () => {
+          for (const ending of ["ts.js", "tsx.js", "jsx.js", "mdx.js", "js", "ts.js.js", "tsx"]) {
+            await serve(
+              new Request("http://localhost:3000/_vf_modules/_cross/demo/@/Child." + ending),
+              projectDir,
+            );
+          }
+        },
+      );
+    });
+    assertEquals(
+      fetched,
+      ["ts", "tsx", "jsx", "mdx", "js", "ts.js", "tsx"].map((ending) => "/demo/@/Child." + ending),
+    );
+  });
+
   it("fetches the normalized path of a cross-project module", async () => {
     const { serveModule } = await import("./module-server.ts");
     const fetched: string[] = [];

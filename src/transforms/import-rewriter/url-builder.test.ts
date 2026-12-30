@@ -406,6 +406,13 @@ describe("transforms/import-rewriter/url-builder", () => {
   });
 
   describe("buildCrossProjectUrl", () => {
+    it("escapes authored filenames resembling qualified children", () => {
+      assertEquals(
+        buildCrossProjectUrl("demo", null, "Child.ts.js?raw#part"),
+        "/_vf_modules/_cross/demo/@/Child.ts.js.js?raw#part",
+      );
+    });
+
     it("should build cross-project URL with version", () => {
       assertEquals(
         buildCrossProjectUrl("my-project", "1.0.0", "components/Button.tsx"),
