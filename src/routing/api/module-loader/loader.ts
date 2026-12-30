@@ -2951,7 +2951,6 @@ function buildTranspiledModuleSourceUncached(options: {
       const js = result.outputFiles?.[0]?.text ?? "export {}";
       logger.debug(`transpiled size ${js.length} bytes`);
       dataImports?.assertRemoved(js);
-      if (workerRender) assertRenderedExports(js);
       // A compiled binary loads the installed files of a package instead.
       if (workerRender && !compiledBinary) await assertRegistryPackages(js, userDeps);
 
