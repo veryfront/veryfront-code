@@ -5,7 +5,6 @@
  */
 
 import { INVALID_ARGUMENT, ORCHESTRATION_ERROR } from "#veryfront/errors";
-import { INGRESS_RUN_EVENT_TOKEN_HEADER } from "#veryfront/security/http/ingress-credentials.ts";
 import {
   type SavedWorkflowProgress,
   type WorkflowProgressCommit,
@@ -19,6 +18,11 @@ const RETRY_WINDOW_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 const FIRST_RETRY_MS = 250;
 const LONGEST_RETRY_MS = 5_000;
+/**
+ * The control plane refuses a larger request by closing the connection, which would look like a
+ * lost answer. Values are text inside JSON, so a save can grow well beyond the sum of its values.
+ */
+const REQUEST_LIMIT_BYTES = 10 * 1024 * 1024 - 4096;
 /** A page is read again from the start when the version changes; only a stale execution sees that. */
 const LOAD_ATTEMPTS = 3;
 
@@ -26,7 +30,7 @@ export interface WorkflowProgressStoreConfig {
   apiUrl: string;
   /** UUID of the run. */
   runId: string;
-  authToken: string;
+  /** The run event credential of this attempt. */
   eventToken: string;
   fetch: typeof fetch;
   sleep: (ms: number) => Promise<void>;
@@ -74,6 +78,18 @@ async function refusal(response: Response): Promise<Error> {
   });
 }
 
+function tooLarge(changes: WorkflowProgressCommit, bytes: number): Error {
+  const largest = changes.put.reduce((left, right) =>
+    right.value.length > left.value.length ? right : left
+  );
+  return INVALID_ARGUMENT.create({
+    detail: `Workflow progress is too large to save. One save would be ${bytes} bytes; ` +
+      `the limit is ${REQUEST_LIMIT_BYTES} bytes. The largest entry is ${largest.kind} "${
+        largest.key.slice(0, 200)
+      }".`,
+  });
+}
+
 export function createWorkflowProgressStore(
   config: WorkflowProgressStoreConfig,
 ): WorkflowProgressStore {
@@ -91,8 +107,7 @@ export function createWorkflowProgressStore(
           redirect: "error",
           headers: {
             Accept: "application/json",
-            Authorization: `Bearer ${config.authToken}`,
-            [INGRESS_RUN_EVENT_TOKEN_HEADER]: config.eventToken,
+            Authorization: `Bearer ${config.eventToken}`,
             ...(body === undefined ? {} : { "Content-Type": "application/json" }),
           },
           ...(body === undefined ? {} : { body }),
@@ -139,16 +154,16 @@ export function createWorkflowProgressStore(
       throw new WorkflowProgressOwnershipLostError();
     },
     async commit(changes: WorkflowProgressCommit) {
-      const answer = await request(
-        `${base}/commits`,
-        JSON.stringify({
-          commit_id: crypto.randomUUID(),
-          base_version: changes.baseVersion,
-          format: changes.format,
-          put: changes.put,
-          delete: changes.delete,
-        }),
-      ) as { version: number };
+      const body = JSON.stringify({
+        commit_id: crypto.randomUUID(),
+        base_version: changes.baseVersion,
+        format: changes.format,
+        put: changes.put,
+        delete: changes.delete,
+      });
+      const bytes = new TextEncoder().encode(body).byteLength;
+      if (bytes > REQUEST_LIMIT_BYTES) throw tooLarge(changes, bytes);
+      const answer = await request(`${base}/commits`, body) as { version: number };
       return { version: answer.version };
     },
   };

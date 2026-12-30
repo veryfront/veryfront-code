@@ -19,7 +19,6 @@ function store(answers: (() => Response | Promise<Response>)[]) {
   const progress = createWorkflowProgressStore({
     apiUrl: "https://api.example.test",
     runId: RUN_ID,
-    authToken: "synthetic-auth",
     eventToken: "synthetic-event",
     now: () => clock,
     sleep: (ms) => {
@@ -44,14 +43,13 @@ const offline = () => {
 };
 
 describe("workflow progress store", () => {
-  it("saves with both credentials of the run", async () => {
+  it("saves with the run event credential", async () => {
     const { progress, requests } = store([json({ version: 4 })]);
     assertEquals(await progress.commit(changes), { version: 4 });
     const [{ url, init, body }] = requests as [typeof requests[number]];
     assertEquals(url, `https://api.example.test/runs/${RUN_ID}/workflow-progress/commits`);
     const headers = new Headers(init.headers);
-    assertEquals(headers.get("authorization"), "Bearer synthetic-auth");
-    assertEquals(headers.get("x-veryfront-run-event-token"), "synthetic-event");
+    assertEquals(headers.get("authorization"), "Bearer synthetic-event");
     assertEquals(body?.base_version, 3);
     assertEquals(body?.put, changes.put);
     assertEquals(body?.delete, changes.delete);
@@ -100,10 +98,25 @@ describe("workflow progress store", () => {
       'Entry node "report" is 5 bytes',
     );
     await assertRejects(
-      () => store([json({ code: "workflow_progress_store_off" }, 409)]).progress.commit(changes),
+      () => store([json({ code: "synthetic_refusal" }, 409)]).progress.commit(changes),
       VeryfrontError,
-      "workflow_progress_store_off",
+      "synthetic_refusal",
     );
+  });
+
+  it("refuses a save that would exceed the request limit without sending it", async () => {
+    const { progress, requests } = store([json({ version: 4 })]);
+    // Quotes double inside JSON: 6 MB of them become 12 MB.
+    const put = [
+      { kind: "node" as const, key: "small", value: "1" },
+      { kind: "node" as const, key: "report", value: '"'.repeat(6_000_000) },
+    ];
+    await assertRejects(
+      () => progress.commit({ ...changes, put }),
+      VeryfrontError,
+      'The largest entry is node "report"',
+    );
+    assertEquals(requests.length, 0);
   });
 
   it("reads all pages of one version, and starts again when it changes", async () => {

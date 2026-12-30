@@ -319,6 +319,47 @@ describe("ControlPlaneWorkflowBackend", () => {
     assertEquals(plane.text().includes("stale"), false);
   });
 
+  for (const ending of ["completed", "failed"] as const) {
+    it(`does not run the workflow's callbacks when a run that ${ending} was lost`, async () => {
+      const plane = new FakeControlPlane();
+      const callbacks: string[] = [];
+      const definition = workflow({
+        id: "lost",
+        steps: [step("only", {
+          tool: tool("only", () => {
+            // The control plane gives the run away while the step works.
+            plane.take();
+            if (ending === "failed") throw new Error("synthetic");
+            return 1;
+          }),
+          retry: { maxAttempts: 1 },
+        })],
+        onComplete: () => void callbacks.push("complete"),
+        onError: () => void callbacks.push("error"),
+      });
+      const { backend, client } = await start(plane, definition);
+      await finished(backend);
+      assertEquals(callbacks, []);
+      await client.destroy();
+    });
+  }
+
+  it("answers an ending it could not save as not applied, unless the run was cancelled", async () => {
+    for (
+      const [status, applied] of [["completed", false], ["failed", false], [
+        "cancelled",
+        true,
+      ]] as const
+    ) {
+      const plane = new FakeControlPlane();
+      const { backend } = await opened(plane);
+      await backend.createRun(record());
+      plane.take();
+      assertEquals(await backend.updateRunIfStatus(RUN_ID, ["running"], { status }), applied);
+      assertEquals((await backend.getRun(RUN_ID))?.status, status);
+    }
+  });
+
   it("forgets a change that could not be saved, so the run can still fail", async () => {
     const plane = new FakeControlPlane();
     const { backend } = await opened(plane);

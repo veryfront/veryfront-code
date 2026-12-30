@@ -1318,7 +1318,6 @@ function createProgressBackendOpener(input: {
       store: createWorkflowProgressStore({
         apiUrl,
         runId: canonicalRunId,
-        authToken,
         eventToken,
         fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
         sleep: deps.sleep,
@@ -2175,6 +2174,22 @@ function isRecoverableManualPauseBoundary(
       ]) === true;
 }
 
+/**
+ * Whether a run whose progress the control plane keeps was left in the middle of a step. No other
+ * execution can still be working on it: this one owns the run now. Only a manual pause may leave it
+ * `running`, between two steps.
+ */
+async function wasLeftRunning(
+  client: WorkflowClientView,
+  runId: string,
+  resume: WorkflowResumeSignal,
+): Promise<boolean> {
+  const run = await client.getRun(runId);
+  if (run?.status !== "running" && run?.status !== "pending") return false;
+  return resume.type !== "manual" ||
+    !isRecoverableManualPauseBoundary(run, await readPendingWaits(client, runId, run));
+}
+
 async function resumeManuallyPausedRun(
   client: WorkflowClientView,
   runId: string,
@@ -2497,6 +2512,14 @@ async function runDiscoveredWorkflow(
 
     let run: WorkflowRunView;
     if (request.resume) {
+      if (openProgressBackend && await wasLeftRunning(client, request.runId, request.resume)) {
+        return {
+          success: false,
+          error: "The workflow stopped before it saved a pause, so it cannot be continued",
+          logs: null,
+          duration_ms: Math.max(0, deps.now() - startedAt),
+        };
+      }
       const resumeRequest = new TaskAbortController();
       const pollingStopped = new TaskAbortController();
       let cancellation: Promise<void> | undefined;
@@ -2559,6 +2582,9 @@ async function runDiscoveredWorkflow(
       const resumed = await Promise.race([
         operation,
         new Promise<{ timedOut: true }>((resolve) => {
+          // Another dispatch would take the run away from this execution, so it stays attached
+          // until the workflow settles or the control plane ends the request.
+          if (openProgressBackend) return;
           timer = setTimeout(() => {
             signal.removeEventListener("abort", forwardCancellation);
             ReflectApply(TaskAbort, pollingStopped, []);

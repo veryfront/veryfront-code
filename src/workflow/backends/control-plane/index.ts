@@ -67,6 +67,15 @@ function endsRun(patch: WorkflowRunUpdate): boolean {
   return patch.status !== undefined && TERMINAL.has(patch.status);
 }
 
+/**
+ * The answer to an ending that could not be saved because the run belongs to someone else. A
+ * cancelled execution may finish cleanly. For any other ending the answer is "not applied", so
+ * that the workflow's completion and error callbacks do not run for it.
+ */
+function unsavedEnding(patch: WorkflowRunUpdate): boolean {
+  return patch.status === "cancelled";
+}
+
 function onlyHeartbeat(patch: WorkflowRunUpdate): boolean {
   const fields = Object.keys(patch);
   return fields.length === 1 && fields[0] === "heartbeatAt";
@@ -128,13 +137,20 @@ export class ControlPlaneWorkflowBackend implements WorkflowBackend {
   }
 
   /**
-   * Apply a change and save it. `ending` changes still work on this server after it lost the run,
-   * so that a cancelled execution can finish cleanly; the control plane has its own outcome.
+   * Apply a change and save it. With `whenLost`, the change ends the run: it is then applied here
+   * even after this server lost the run, so that nothing keeps waiting for it, and `whenLost` is
+   * the answer. The control plane has its own outcome.
    */
-  #change<T>(operation: (memory: MemoryBackend) => Promise<T>, ending = false): Promise<T> {
+  #change<T>(
+    operation: (memory: MemoryBackend) => Promise<T>,
+    whenLost?: { answer: T },
+  ): Promise<T> {
     return this.#inOrder(async () => {
       if (this.#ownershipLost) {
-        if (ending) return await operation(this.#memory);
+        if (whenLost) {
+          await operation(this.#memory);
+          return whenLost.answer;
+        }
         throw this.#ownershipLostError();
       }
       const result = await operation(this.#memory);
@@ -143,7 +159,7 @@ export class ControlPlaneWorkflowBackend implements WorkflowBackend {
       } catch (error) {
         if (error instanceof WorkflowProgressOwnershipLostError) {
           this.#ownershipLost = true;
-          if (ending) return result;
+          if (whenLost) return whenLost.answer;
           throw this.#ownershipLostError(error);
         }
         // Not saved, for example because a step result is too large. Forget it here too, so the run
@@ -228,7 +244,10 @@ export class ControlPlaneWorkflowBackend implements WorkflowBackend {
   }
   updateRun(runId: string, patch: WorkflowRunUpdate) {
     if (onlyHeartbeat(patch)) return Promise.resolve();
-    return this.#change((memory) => memory.updateRun(runId, patch), endsRun(patch));
+    return this.#change(
+      (memory) => memory.updateRun(runId, patch),
+      endsRun(patch) ? { answer: undefined } : undefined,
+    );
   }
   updateRunIfStatus(
     runId: string,
@@ -238,7 +257,7 @@ export class ControlPlaneWorkflowBackend implements WorkflowBackend {
     if (onlyHeartbeat(patch)) return Promise.resolve(!this.#ownershipLost);
     return this.#change(
       (memory) => memory.updateRunIfStatus(runId, expectedStatuses, patch),
-      endsRun(patch),
+      endsRun(patch) ? { answer: unsavedEnding(patch) } : undefined,
     );
   }
   updateRunIfStatusAndWorker(
@@ -251,7 +270,7 @@ export class ControlPlaneWorkflowBackend implements WorkflowBackend {
     return this.#change(
       (memory) =>
         memory.updateRunIfStatusAndWorker(runId, expectedStatuses, expectedWorkerId, patch),
-      endsRun(patch),
+      endsRun(patch) ? { answer: unsavedEnding(patch) } : undefined,
     );
   }
   updateRunIfChildWaitBoundary(
@@ -263,7 +282,7 @@ export class ControlPlaneWorkflowBackend implements WorkflowBackend {
     return this.#change(
       (memory) =>
         memory.updateRunIfChildWaitBoundary(runId, expectedBoundary, patch, expectedWorkerId),
-      endsRun(patch),
+      endsRun(patch) ? { answer: unsavedEnding(patch) } : undefined,
     );
   }
   restoreRunStateIfStatus(...args: Parameters<MemoryBackend["restoreRunStateIfStatus"]>) {

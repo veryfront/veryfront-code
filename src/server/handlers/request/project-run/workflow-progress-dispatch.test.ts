@@ -35,11 +35,7 @@ class FakeApi {
     if (!pathname.startsWith(`/runs/${RUN_ID}/workflow-progress`)) {
       return Promise.resolve(Response.json({}));
     }
-    this.credentials.add(
-      `${request.headers.get("authorization")} ${
-        request.headers.get("x-veryfront-run-event-token")
-      }`,
-    );
+    this.credentials.add(`${request.headers.get("authorization")}`);
     if (this.refuse) return Promise.resolve(Response.json({}, { status: 403 }));
     if (request.method === "GET") {
       return Promise.resolve(Response.json({
@@ -60,28 +56,29 @@ class FakeApi {
   };
 }
 
-function toolStep(id: string, calls: string[]) {
+function toolStep(id: string, calls: string[], work?: () => Promise<void>) {
   return step(id, {
     tool: {
       id: `${id}-tool`,
       type: "function",
       description: `Synthetic ${id}`,
       inputSchema: defineSchema((v) => v.object({}).passthrough())(),
-      execute: () => {
+      execute: async () => {
         calls.push(id);
-        return Promise.resolve({ id });
+        await work?.();
+        return { id };
       },
     },
   });
 }
 
-function release(calls: string[]) {
+function release(calls: string[], finishing?: () => Promise<void>) {
   return workflow({
     id: "publish",
     steps: [
       toolStep("prepare", calls),
       dependsOn(waitForApproval("review", { message: "Synthetic review" }), "prepare"),
-      dependsOn(toolStep("finish", calls), "review"),
+      dependsOn(toolStep("finish", calls, finishing), "review"),
     ],
     output: (context) => context.finish,
   }).definition;
@@ -92,6 +89,7 @@ async function dispatch(
   definition: ReturnType<typeof release>,
   extra: Record<string, unknown> = {},
   eventToken: string | null = "synthetic-event-token",
+  deps: Partial<ProjectRunExecuteHandlerDeps> = {},
 ) {
   const handler = new ProjectRunExecuteHandler({
     findWorkflowById: () =>
@@ -105,6 +103,7 @@ async function dispatch(
     createWorkflowClient: createRuntimeWorkflowClient,
     now: () => Date.now(),
     sleep: (ms: number) => delay(Math.min(ms, 10)),
+    ...deps,
   } as unknown as ProjectRunExecuteHandlerDeps);
   const path = `/api/control-plane/runs/${RUN_ID}/execute`;
   const body = JSON.stringify({
@@ -157,12 +156,40 @@ describe("a workflow run whose progress the control plane keeps", () => {
     assertEquals(calls, ["prepare"]);
     // Everything the pause needs was saved before it was reported.
     assert([...api.entries.values()].some((entry) => entry.kind === "approval"));
-    assertEquals([...api.credentials], ["Bearer synthetic-invocation synthetic-event-token"]);
+    assertEquals([...api.credentials], ["Bearer synthetic-event-token"]);
 
     const finished = await dispatch(api, release(calls), approve);
     assertEquals(finished.body.success, true, JSON.stringify(finished.body));
     assertEquals(finished.body.result, { id: "finish" });
     assertEquals(calls, ["prepare", "finish"]);
+  });
+
+  it("stays attached to a long step after a resume instead of asking for another dispatch", async () => {
+    const api = new FakeApi();
+    const calls: string[] = [];
+    await dispatch(api, release(calls));
+    const slow = release(calls, () => delay(100));
+    const finished = await dispatch(api, slow, approve, undefined, { workflowResumeTimeoutMs: 1 });
+    assertEquals(finished.body.success, true, JSON.stringify(finished.body));
+    assertEquals(finished.body.status, undefined);
+    assertEquals(calls, ["prepare", "finish"]);
+  });
+
+  it("ends a run that was left in the middle of a step", async () => {
+    const api = new FakeApi();
+    const calls: string[] = [];
+    await dispatch(api, release(calls));
+    const saved = api.entries.get("run ")!;
+    api.entries.set("run ", {
+      ...saved,
+      value: JSON.stringify({ ...JSON.parse(saved.value), status: "running" }),
+    });
+    for (const resume of [approve, { resume: { type: "manual" } }]) {
+      const ended = await dispatch(api, release(calls), resume);
+      assertEquals(ended.body.success, false);
+      assertStringIncludes(ended.body.error, "cannot be continued");
+    }
+    assertEquals(calls, ["prepare"]);
   });
 
   it("runs no step when it does not own the run", async () => {
