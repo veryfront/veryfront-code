@@ -277,6 +277,30 @@ function isInputObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Match the API selector before looking inside input, which can be arbitrary business JSON. */
+function directChildArguments(args: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (Object.hasOwn(args, "source")) return undefined;
+  if (Object.hasOwn(args, "target")) return Object.hasOwn(args, "node_id") ? undefined : args;
+
+  const { input, project_reference, ...transport } = args;
+  if (!isInputObject(input) || !Object.hasOwn(input, "target") || Object.hasOwn(input, "node_id")) {
+    return undefined;
+  }
+  // Project-scoped tools can add the active project before preparation. Never override it.
+  if (project_reference !== undefined && project_reference !== input.project_id) return undefined;
+  // Do not turn malformed envelopes into valid requests by moving or overwriting fields.
+  if (
+    Object.keys(transport).some((key) => key !== "idempotency_key") ||
+    Object.hasOwn(input, "idempotency_key") || Object.hasOwn(input, "project_reference")
+  ) return undefined;
+  const { project_id, ...request } = input;
+  return {
+    ...request,
+    ...(project_id === undefined ? {} : { project_reference: project_id }),
+    ...transport,
+  };
+}
+
 /** The credential only reaches the bound platform endpoint through the trusted deployment transport. */
 export function hostedTerminalToolSourceFactory(
   request: HostedPlatformDependencyOwner | undefined,
@@ -357,21 +381,18 @@ export function hostedTerminalToolSourceFactory(
       if (
         (name !== "create_run" && name !== "veryfront__create_run") ||
         context?.runId !== authority.runId || !hasCurrentTerminalRunCredentialAuthority(context) ||
-        !toolCallId || !isInputObject(args) || !isInputObject(args.input) ||
-        !("target" in args.input)
+        !toolCallId || !isInputObject(args)
       ) return undefined;
-      const { input } = args;
+      const request = directChildArguments(args);
+      if (!request) return undefined;
       return {
         toolCallId,
         args: {
-          ...args,
-          input: {
-            ...input,
-            ...(input.parent_run_id === undefined
-              ? { parent_run_id: terminalRoute(authority.token, authority.runId).id }
-              : {}),
-            ...(input.tool_call_id === undefined ? { tool_call_id: toolCallId } : {}),
-          },
+          ...request,
+          ...(request.parent_run_id === undefined
+            ? { parent_run_id: terminalRoute(authority.token, authority.runId).id }
+            : {}),
+          ...(request.tool_call_id === undefined ? { tool_call_id: toolCallId } : {}),
         },
       };
     };
