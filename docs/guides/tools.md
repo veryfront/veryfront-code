@@ -673,7 +673,16 @@ export default tool({
 Set `quorum` to require that many different named approvers, from 1 to 10 (default: 1), before the call runs. A single denial refuses the call at once, whatever was approved before. Each person approves at most once, and someone who leaves the account no longer counts.
 
 ```ts
-const approval = { approvers: [role("admin")], quorum: 2 };
+import { defineSchema } from "veryfront/schemas";
+import { role, tool } from "veryfront/tool";
+
+export default tool({
+  id: "pay_invoice",
+  description: "Pay an invoice",
+  approval: { approvers: [role("admin")], quorum: 2 },
+  inputSchema: defineSchema((v) => v.object({ invoiceId: v.string() }))(),
+  execute: async ({ invoiceId }) => ({ paid: invoiceId }),
+});
 ```
 
 `quorum` needs `approvers`. When fewer people may approve than the quorum, the platform opens no request and the model gets a refusal.

@@ -21,12 +21,13 @@ export interface SnippetIssue {
 export function extractFences(markdown: string): GuideFence[] {
   const fences: GuideFence[] = [];
   const lines = markdown.split("\n");
-  let open: { lang: string; line: number; body: string[] } | undefined;
+  // A fence inside a list item is indented; its lines carry the same indent.
+  let open: { lang: string; line: number; indent: string; body: string[] } | undefined;
   lines.forEach((text, index) => {
-    const marker = /^```(\S*)/.exec(text);
+    const marker = /^( *)```(\S*)/.exec(text);
     if (!open && marker) {
-      open = { lang: marker[1] ?? "", line: index + 1, body: [] };
-    } else if (open && /^```\s*$/.test(text)) {
+      open = { lang: marker[2] ?? "", line: index + 1, indent: marker[1] ?? "", body: [] };
+    } else if (open && text.trimEnd() === `${open.indent}\`\`\``) {
       fences.push({
         lang: open.lang,
         code: open.body.join("\n"),
@@ -34,7 +35,7 @@ export function extractFences(markdown: string): GuideFence[] {
       });
       open = undefined;
     } else if (open) {
-      open.body.push(text);
+      open.body.push(text.startsWith(open.indent) ? text.slice(open.indent.length) : text);
     }
   });
   return fences;

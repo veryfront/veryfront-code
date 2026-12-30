@@ -82,6 +82,11 @@ describe("guide snippet checks", () => {
     ]);
   });
 
+  it("extracts a fence indented inside a list item, without its indent", () => {
+    const fences = extractFences("- item:\n\n  ```ts\n  if (a) {\n    b();\n  }\n  ```\n");
+    assertEquals(fences, [{ lang: "ts", code: "if (a) {\n  b();\n}", line: 3 }]);
+  });
+
   it("flags unquoted placeholders but accepts quoted ones and heredoc bodies", () => {
     const script = [
       'export TOKEN="<TOKEN>"',
