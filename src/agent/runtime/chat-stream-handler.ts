@@ -694,6 +694,8 @@ export interface ChatStreamState {
 export interface ChatStreamCallbacks {
   /** Mask assistant text before delivery and persistence. */
   filterPII?: boolean;
+  /** Buffer schema output and filter JSON string values without changing numeric tokens. */
+  structuredOutput?: boolean;
   onChunk?: (chunk: string) => void;
   onUsage?: (usage: {
     promptTokens?: number;
@@ -1116,7 +1118,9 @@ function createTextDelivery(
   encoder: TextEncoder,
   callbacks: ChatStreamCallbacks | undefined,
 ) {
-  const filter = callbacks?.filterPII ? createStreamingPIIFilter() : undefined;
+  const filter = callbacks?.filterPII
+    ? createStreamingPIIFilter(callbacks.structuredOutput)
+    : undefined;
   let delivered = "";
   let id: string | undefined;
   function emit(delta: string) {

@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import { agent } from "../factory.ts";
 import { encodeConversationRunEvents } from "../conversation/run-events.ts";
 import { createStreamingPIIFilter, filterOutputPII } from "../middleware/security/validator.ts";
@@ -51,7 +52,10 @@ describe("streamed assistant PII", () => {
         text: email,
         data: email,
         object: email,
-        messages: [],
+        messages: [
+          { id: "history", role: "assistant", parts: [{ type: "text", text: email }] },
+          { id: "answer", role: "assistant", parts: [{ type: "text", text: email }] },
+        ],
         toolCalls: [],
         status: "completed",
       })],
@@ -59,7 +63,7 @@ describe("streamed assistant PII", () => {
     const chunks: string[] = [];
     const finished: AgentResponse[] = [];
     const stream = await runtime.stream(
-      [{
+      [{ id: "history", role: "assistant", parts: [{ type: "text", text: email }] }, {
         id: "request",
         role: "user",
         parts: [{ type: "text", text: "Contact?" }],
@@ -71,6 +75,12 @@ describe("streamed assistant PII", () => {
       },
     );
     const wire = await new Response(stream).text();
+    assertEquals(
+      finished.map((response) =>
+        response.messages.map((message) => getTextFromParts(message.parts))
+      ),
+      [[email, "[EMAIL]"]],
+    );
     assertEquals(model.callCount, 0);
     assertEquals(wire.includes(email), false);
     assertEquals(chunks, ["[EMAIL]"]);
@@ -78,6 +88,48 @@ describe("streamed assistant PII", () => {
       ["[EMAIL]", "[EMAIL]", "[EMAIL]"],
     ]);
   });
+
+  for (const mode of ["factory", "legacy", "shadow", "active"] as const) {
+    it(`${mode} keeps structured JSON valid while masking string values`, async () => {
+      const model = scriptedModel([{
+        text: '{"timestamp":1700000000,"email":"user@example.org"}',
+      }]);
+      model.runtimeCapabilities = { structuredOutput: true };
+      const assistant = agent({
+        model: model.modelId,
+        system: "Answer.",
+        tools: false,
+        skills: false,
+        memory: { type: "conversation" },
+        outputSchema: defineSchema((v) => v.object({ timestamp: v.number(), email: v.string() }))(),
+        resolveModelTransport: async () => ({ model }),
+      });
+      const finished: AgentResponse[] = [];
+      const chunks: string[] = [];
+      const callbacks = {
+        onChunk: (text: string) => chunks.push(text),
+        onFinish: (response: AgentResponse) => finished.push(response),
+      };
+      const runtime = mode === "factory"
+        ? undefined
+        : new AgentRuntime(assistant.id, assistant.config, { streamLifecycleMode: mode });
+      const response = runtime
+        ? new Response(await runtime.stream([], {}, callbacks))
+        : (await assistant.stream({ messages: [], ...callbacks })).toDataStreamResponse();
+      const wire = await response.text();
+      assertEquals(wire.includes("user@example.org"), false);
+      assertEquals(finished.length, 1);
+      const expected = { timestamp: 1700000000, email: "[EMAIL]" };
+      assertEquals(JSON.parse(chunks.join("")), expected);
+      assertEquals(JSON.parse(finished[0]!.text), expected);
+      assertEquals(finished[0]!.object, expected);
+      assertEquals(JSON.parse(reply(finished[0]!.messages)), expected);
+      assertEquals(
+        JSON.parse(reply(await (runtime ?? assistant).getMemory().getMessages())),
+        expected,
+      );
+    });
+  }
 
   for (
     const [mode, chunks, disabled] of [

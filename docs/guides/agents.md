@@ -797,6 +797,10 @@ match, even if the provider splits an address across chunks. The stream,
 text. Chunk boundaries can differ from the provider's. The filter applies
 to each text segment separately. It does not scan tool inputs or results.
 
+With `outputSchema`, the agent holds each complete JSON text segment before
+sending it. It masks string values and preserves keys, numbers and booleans,
+so numeric fields such as timestamps stay valid for their schema.
+
 Set `security: false` on the agent to keep the original text. This also
 disables the default prompt injection check. Use it only with trusted input.
 

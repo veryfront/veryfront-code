@@ -6,7 +6,11 @@ import {
   privateTextTrimStart,
 } from "#veryfront/security/private-text.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
-import { PrivateJsonArrayError, privateJsonStringify } from "#veryfront/security/private-json.ts";
+import {
+  PrivateJsonArrayError,
+  privateJsonParse,
+  privateJsonStringify,
+} from "#veryfront/security/private-json.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { allPrivatePromises } from "#veryfront/security/private-promise.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
@@ -398,10 +402,14 @@ export class OutputFilter {
   /**
    * Filter output
    */
-  async filter(output: string): Promise<{
+  async filter(output: string, json = false): Promise<{
     filtered: string;
     violations: SecurityViolation[];
   }> {
+    if (json && output) {
+      const result = await filterStructuredOutputValue(privateJsonParse(output), this);
+      return { filtered: privateJsonStringify(result.value), violations: result.violations };
+    }
     const violations: SecurityViolation[] = [];
     let filtered = output;
 
@@ -434,7 +442,15 @@ export class OutputFilter {
 }
 
 /** Shared by the completed response and the runtime's streaming text sink. */
-export function filterOutputPII(output: string): string {
+export function filterOutputPII(output: string, json = false): string {
+  if (json && output) {
+    return privateJsonStringify(
+      privateJsonParse(
+        output,
+        (_key, value) => typeof value === "string" ? filterOutputPII(value) : value,
+      ),
+    );
+  }
   let filtered = output;
   for (let index = 0; index < PII_REPLACEMENTS.length; index++) {
     const { pattern, label, accept } = PII_REPLACEMENTS[index]!;
@@ -452,8 +468,21 @@ export function filterOutputPII(output: string): string {
  * Keep the unfinished token. Spaces after digits or a closing parenthesis
  * can join groups of a phone or card number, so keep those groups together.
  */
-export function createStreamingPIIFilter() {
+export function createStreamingPIIFilter(json = false) {
   let pending = "";
+  if (json) {
+    return {
+      push(delta: string): string {
+        pending += delta;
+        return "";
+      },
+      flush(): string {
+        const text = pending;
+        pending = "";
+        return filterOutputPII(text, true);
+      },
+    };
+  }
   const boundary = /[^A-Za-z0-9_@.%+()\s-]|(?<![0-9)])\s/g;
   function take(end: number): string {
     if (!end) return "";
@@ -2087,7 +2116,7 @@ export function securityMiddleware(
 
     const result = await next();
 
-    const outputFiltering = await outputFilter.filter(result.text);
+    const outputFiltering = await outputFilter.filter(result.text, !!getOutputSchemaParser(result));
     reportViolations(outputFiltering.violations, config.onViolation);
 
     const structured = readStructuredAgentOutput(result);
