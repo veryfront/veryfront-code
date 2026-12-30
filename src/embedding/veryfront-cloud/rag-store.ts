@@ -13,8 +13,9 @@ import {
   documentTypeHasPageMarkers,
   type PositionedTextChunk,
 } from "../chunk.ts";
+import { currentRagStoreAbortSignal } from "../host-rag-store.ts";
 import { embedding } from "../embedding.ts";
-import { validateRagDocumentSize } from "../rag-document-size.ts";
+import { MAX_TEXT_LENGTH, validateRagDocumentSize } from "../rag-document-size.ts";
 import {
   activeDocumentPaths,
   buildChunkFilePaths,
@@ -27,7 +28,6 @@ import {
   retireDocumentParts,
 } from "./document-parts.ts";
 import type {
-  EmbeddingCallOptions,
   RagDocumentMeta,
   RagDocumentScope,
   RagRefreshOptions,
@@ -38,7 +38,7 @@ import type {
 } from "../types.ts";
 
 const DEFAULT_TOP_K = 5;
-const MAX_TEXT_LENGTH = 5 * 1024 * 1024; // 5 MB text limit per document
+
 const MAX_API_EMBEDDING_BATCH = 100;
 const MAX_SEARCH_LIMIT = 100;
 const MAX_PART_READ_CONCURRENCY = 8;
@@ -608,13 +608,10 @@ async function ingestDocument(
   title: string,
   text: string,
   meta?: { source?: string; type?: string; size?: number },
-  options?: EmbeddingCallOptions,
 ): Promise<string> {
   validateRagDocumentSize(meta?.size);
   const documentId = crypto.randomUUID();
-  await writeDocumentContent(context, config, documentId, title, text, meta, {
-    signal: options?.signal,
-  });
+  await writeDocumentContent(context, config, documentId, title, text, meta);
   return documentId;
 }
 
@@ -707,14 +704,15 @@ async function writeDocumentContent(
   title: string,
   text: string,
   meta?: { source?: string; type?: string; size?: number },
-  options?: EmbeddingCallOptions & {
+  options?: {
     filePath?: string;
     previousFilePaths?: string[];
     inheritedCleanupPaths?: string[];
     expectedRevision?: string;
   },
 ): Promise<string[]> {
-  options?.signal?.throwIfAborted();
+  const signal = currentRagStoreAbortSignal();
+  signal?.throwIfAborted();
   if (text.length > MAX_TEXT_LENGTH) {
     throw INVALID_ARGUMENT.create({
       detail: `Upload text exceeds ${MAX_TEXT_LENGTH / 1024 / 1024} MB limit`,
@@ -731,7 +729,7 @@ async function writeDocumentContent(
 
   const filePath = options?.filePath ?? buildDocumentFilePath(documentId, meta?.type);
   const embedder = createEmbedder(config);
-  const vectors = await embedder.embedMany(chunkTexts, { signal: options?.signal });
+  const vectors = await embedder.embedMany(chunkTexts, { signal });
   const dimension = toSupportedDimension(vectors[0]?.length ?? 0);
   const chunkInputs = buildDocumentChunks(chunkParts, {
     kind: "rag-document",
@@ -755,7 +753,7 @@ async function writeDocumentContent(
 
   try {
     const createdChunks = await upsertFileChunks(context, filePaths, chunkInputs);
-    options?.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     const chunkIds = createdChunks.map((entry) => entry.id);
 
     if (chunkIds.length !== vectors.length) {
@@ -771,7 +769,7 @@ async function writeDocumentContent(
       vectors,
       normalizeEmbeddingModelDescriptor(config.model, dimension),
     );
-    options?.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     metadataWriteAttempted = true;
     await writeRetrievalDocument(context, {
       id: documentId,
@@ -996,10 +994,9 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
       title: string,
       text: string,
       meta?: { source?: string; type?: string; size?: number },
-      options?: EmbeddingCallOptions,
     ): Promise<string> {
       const context = getCloudStoreContext(config);
-      return ingestDocument(context, config, title, text, meta, options);
+      return ingestDocument(context, config, title, text, meta);
     },
 
     async refreshDocument(

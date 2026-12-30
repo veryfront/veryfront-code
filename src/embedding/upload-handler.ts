@@ -5,6 +5,8 @@ import {
 import { CONFIG_INVALID } from "#veryfront/errors";
 import { VeryfrontCloudBlobStorage } from "#veryfront/workflow/blob/veryfront-cloud-storage.ts";
 import { serverLogger } from "#veryfront/utils";
+import { runWithRagStoreAbortSignal } from "./host-rag-store.ts";
+import { MAX_TEXT_LENGTH } from "./rag-document-size.ts";
 import type { RagDocumentMeta, RagStore } from "./types.ts";
 import { extractUploadText, UploadTextTooLarge } from "./upload-loader.ts";
 import * as nodeBuffer from "node:buffer";
@@ -336,12 +338,12 @@ export function createUploadHandler(
   const {
     maxFileSize = MAX_FILE_SIZE,
     maxBodySize = maxFileSize + 64 * 1024,
-    maxExtractedTextBytes = 5 * 1024 * 1024,
+    maxExtractedTextBytes = MAX_TEXT_LENGTH,
     maxListItems = 100,
   } = config;
   validateUploadLimit("maxFileSize", maxFileSize);
   validateUploadLimit("maxBodySize", maxBodySize);
-  validateUploadLimit("maxExtractedTextBytes", maxExtractedTextBytes);
+  validateUploadLimit("maxExtractedTextBytes", maxExtractedTextBytes, MAX_TEXT_LENGTH);
   validateUploadLimit("maxListItems", maxListItems, 1000);
 
   async function POST(request: Request): Promise<Response> {
@@ -392,11 +394,15 @@ export function createUploadHandler(
       const safeName = sanitizeFileName(file.name);
       const mediaType = normalizeMediaType(file.type) || typeToMime(fileType);
 
-      const id = await store.ingest(safeName, text, {
-        source: `upload:${safeName}`,
-        type: fileType,
-        size: file.size,
-      }, { signal: request.signal });
+      const id = await runWithRagStoreAbortSignal(
+        request.signal,
+        () =>
+          store.ingest(safeName, text, {
+            source: `upload:${safeName}`,
+            type: fileType,
+            size: file.size,
+          }),
+      );
 
       try {
         request.signal.throwIfAborted();
@@ -435,6 +441,7 @@ export function createUploadHandler(
       if (error instanceof UploadTextTooLarge) {
         return Response.json({ error: "Extracted text too large" }, { status: 413 });
       }
+      serverLogger.error("Upload failed:", error);
       return Response.json({ error: "Upload failed" }, { status: 500 });
     }
   }
@@ -488,7 +495,8 @@ export function createUploadHandler(
       if (!found) {
         return Response.json({ error: "Upload not found" }, { status: 404 });
       }
-      if (document) await store.removeDocument(id);
+      // Cloud may still have file parts after removing the document record.
+      await store.removeDocument(id);
       if (sourceBlobStorage) {
         try {
           await sourceBlobStorage.delete(id);

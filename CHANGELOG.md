@@ -6,6 +6,15 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Optional configuration from the RAG guide
+
+You can keep your existing configuration. See the [RAG guide](docs/guides/build-a-rag-app.md)
+for the optional settings.
+
+Affected exports
+
+- `./embedding#UploadHandlerConfig changed`
+
 ## 0.1.1298 - 2026-12-30
 
 ### Breaking

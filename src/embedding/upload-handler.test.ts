@@ -5,6 +5,9 @@ import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import { createUploadHandler, type UploadHandlerConfig } from "./upload-handler.ts";
+import { serverLogger } from "#veryfront/utils/logger/logger.ts";
+import { currentRagStoreAbortSignal } from "./host-rag-store.ts";
+import { ragStore } from "./rag-store.ts";
 import type { RagSearchOptions, RagSearchResult, RagStore } from "./types.ts";
 
 const CLOUD_ENV_KEYS = [
@@ -122,9 +125,9 @@ describe("createUploadHandler", () => {
     let observed = false;
     const { POST } = createUploadHandler(
       createStubStore({
-        async ingest(_name, _text, _meta, options) {
+        async ingest() {
           controller.abort();
-          observed = options?.signal?.aborted === true;
+          observed = currentRagStoreAbortSignal()?.aborted === true;
           return upload.id;
         },
         async removeDocument(id) {
@@ -137,6 +140,43 @@ describe("createUploadHandler", () => {
     assertEquals(response.status, 499);
     assert(observed);
     assertEquals(removed, [upload.id]);
+  });
+
+  it("reports an unexpected failure", async () => {
+    const cause = new Error("fixture");
+    const { POST } = createUploadHandler(
+      createStubStore({
+        async ingest() {
+          throw cause;
+        },
+      }),
+      EXPLICIT_UNAUTHENTICATED,
+    );
+    const original = serverLogger.error;
+    const logged: unknown[] = [];
+    try {
+      serverLogger.error = (...args) => {
+        logged.push(...args);
+      };
+      const response = await POST(multipartRequest("file.txt", "test"));
+      assertEquals(response.status, 500);
+      assertEquals(await response.json(), { error: "Upload failed" });
+      assert(logged.includes(cause));
+    } finally {
+      serverLogger.error = original;
+    }
+  });
+
+  it("checks the local configuration", () => {
+    const store = ragStore({ model: "local/test-model" });
+    const options = { ...EXPLICIT_UNAUTHENTICATED, maxExtractedTextBytes: 5 * 1024 * 1024 };
+    createUploadHandler(store, options);
+    assertThrows(() =>
+      createUploadHandler(store, {
+        ...options,
+        maxExtractedTextBytes: options.maxExtractedTextBytes + 1,
+      })
+    );
   });
 
   it("reads a complete multipart form", async () => {
@@ -1006,7 +1046,7 @@ describe("createUploadHandler", () => {
       );
       assertEquals(result.status, 200);
       assertEquals(retried.length, 2);
-      assertEquals(removed, ["doc-123"]);
+      assertEquals(removed, ["doc-123", "doc-123"]);
     });
   });
 

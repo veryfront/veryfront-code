@@ -24,9 +24,8 @@ import { embedding } from "./embedding.ts";
 import { chunk, documentTypeHasPageMarkers } from "./chunk.ts";
 import { createVeryfrontCloudRagStore } from "./veryfront-cloud/rag-store.ts";
 import { resolveConfiguredEmbeddingModel } from "./model-resolution.ts";
-import { validateRagDocumentSize } from "./rag-document-size.ts";
+import { MAX_TEXT_LENGTH, validateRagDocumentSize } from "./rag-document-size.ts";
 import type {
-  EmbeddingCallOptions,
   RagChunk,
   RagDocumentMeta,
   RagRefreshOptions,
@@ -254,10 +253,9 @@ export function ragStore(config: RagStoreConfig): RagStore {
   }
 
   return {
-    async ingest(title, text, meta, options) {
-      options?.signal?.throwIfAborted();
+    async ingest(title, text, meta) {
       validateRagDocumentSize(meta?.size);
-      return await getStore().ingest(title, text, meta, options);
+      return await getStore().ingest(title, text, meta);
     },
     refreshDocument(id, text, meta) {
       const store = getStore();
@@ -352,8 +350,6 @@ export function createLocalJsonRagStore(
   const contentExtensions = new Set(config.contentExtensions ?? [".md", ".mdx", ".txt"]);
   const chunkOptions = config.chunkOptions;
   let storeDataCache: StoreDataCache | null = null;
-
-  const MAX_TEXT_LENGTH = 5 * 1024 * 1024; // 5 MB text limit per document
 
   /** Stop an operation whose caller has ended it. Nothing is persisted after this throws. */
   function assertNotCancelled(): void {
@@ -721,10 +717,8 @@ export function createLocalJsonRagStore(
       title: string,
       text: string,
       meta?: { source?: string; type?: string; size?: number },
-      options?: EmbeddingCallOptions,
     ): Promise<string> {
       return withLock(async (lease) => {
-        options?.signal?.throwIfAborted();
         const loaded = await load();
         const data = loaded.data;
         const documentId = crypto.randomUUID();
@@ -760,7 +754,6 @@ export function createLocalJsonRagStore(
           index: i,
         }));
 
-        options?.signal?.throwIfAborted();
         data.documents.push(doc);
         data.chunks.push(...chunkRecords);
         await save(data, loaded.sourceBytes, lease);

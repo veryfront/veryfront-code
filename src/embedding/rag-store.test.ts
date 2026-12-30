@@ -10,6 +10,7 @@ import { projectKnowledge } from "#veryfront/knowledge/index.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
 import { withLocalJsonStoreLock } from "./local-json-store-lock.ts";
+import { runWithRagStoreAbortSignal } from "./host-rag-store.ts";
 import { ragStore } from "./rag-store.ts";
 import { createVeryfrontCloudRagStore } from "./veryfront-cloud/rag-store.ts";
 import { ensureBuiltinLLMProviders } from "#veryfront/extensions/builtin-extensions.ts";
@@ -94,6 +95,22 @@ describe("ragStore", () => {
 
       const documents = await store.listDocuments();
       assertEquals(documents, []);
+    });
+  });
+
+  it("honors the request lifecycle", async () => {
+    await withTempDir(async (tempDir) => {
+      const storagePath = join(tempDir, "index.json");
+      const store = ragStore({ model: "local/test-model", storagePath });
+      const controller = new AbortController();
+      const pending = runWithRagStoreAbortSignal(
+        controller.signal,
+        () => store.ingest("Doc", "Hello world"),
+      );
+      controller.abort();
+      await assertRejects(() => pending);
+      assertEquals(await exists(storagePath), false);
+      assertEquals(await store.listDocuments(), []);
     });
   });
 
