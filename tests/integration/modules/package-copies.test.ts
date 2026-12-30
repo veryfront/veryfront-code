@@ -24,8 +24,8 @@ import { embedSourceUrl } from "#veryfront/transforms/esm/source-url-embed.ts";
 import { fromFileUrl, toFileUrl } from "#veryfront/compat/path/index.ts";
 import { isMissingModuleError } from "#veryfront/rendering/orchestrator/module-loader/index.ts";
 import nodeModule from "node:module";
-import { buildTmpDirPath } from "./react-loader/ssr-module-loader/tmp-paths.ts";
-import { setPackageCopy } from "./package-copies.ts";
+import { buildTmpDirPath } from "#veryfront/modules/react-loader/ssr-module-loader/tmp-paths.ts";
+import { setPackageCopy } from "#veryfront/modules/package-copies.ts";
 
 const cacheDir = `${await makeTempDir()}/ca~che [x]^|`;
 const id = crypto.randomUUID();
@@ -157,7 +157,7 @@ describe("modules/package-copies", () => {
         `data:text/javascript,${code}// ${id}`,
         `data:text/javascript,${code}#${id}`,
         `data:text/javascript;base64,${encoded}`,
-        `data:text/javascript;BASE64,${encoded}`,
+        `data:text/javascript;name=x.json;BASE64,${encoded}`,
         `data:application/typescript,${code} type Id = "${id}";`,
       ]
     ) {
@@ -178,6 +178,30 @@ describe("modules/package-copies", () => {
     // An empty module: the magic number and the version.
     await writeFile(`${folder}/empty.wasm`, new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
     assertEquals(Object.keys(await import(toFileUrl(`${folder}/empty.wasm`).href)), []);
+  });
+
+  it("keeps the bytes of a module that isn't text", async () => {
+    start();
+    // An empty module with a custom section that holds the byte 255.
+    const bytes = [0, 97, 115, 109, 1, 0, 0, 0, 0, 3, 1, 120, 255];
+    const code = bytes.map((byte) => `%${byte.toString(16).padStart(2, "0")}`).join("");
+    const file = `${getMdxEsmCacheDir()}/${first}/release-1/wasm.mjs`;
+    await mkdir(file.replace(/[^/]*$/, ""), { recursive: true });
+    await writeTextFile(
+      file,
+      `import * as own from "data:application/wasm,${code}"; export { own };`,
+    );
+    assertEquals(Object.keys((await import(toFileUrl(file).href)).own), []);
+  });
+
+  it("refuses modules by address in a file that a page wrote itself", async () => {
+    start();
+    const file = `${await makeTempDir()}/own.mjs`;
+    await writeTextFile(
+      file,
+      `export * from "data:text/javascript,export const state = {};//${id}";`,
+    );
+    await assertRejects(() => load(first!, toFileUrl(file).href), Error, "no known project");
   });
 
   it("names a package that projects share, once", async () => {

@@ -80,6 +80,8 @@ const names = new Map<string, string>();
 const reactFiles = new Map<string, boolean>();
 /** The copies that have loaded a package. The runtime keeps them until the server stops. */
 const loaded = new Set<string>();
+/** Files outside the known folders that pages loaded, such as ones that they wrote. */
+const pageFiles = new Set<string>();
 /** Packages that projects share, because the runtime loads them itself. */
 const shared = new Set<string>();
 
@@ -180,6 +182,7 @@ function getOwner(address: string | undefined): Owner {
     // The framework's files are in this folder itself. A project with that name has folders.
     return segments.length === 2 && segments[0] === "framework" ? "everyone" : "unknown";
   }
+  if (path && pageFiles.has(path)) return "unknown";
   return path?.startsWith(places.framework) ? "everyone" : "other";
 }
 
@@ -219,11 +222,13 @@ function placePackage(address: string, target: PackageFile, parent: string | und
 /** A `data:` module as a file of the copy, because each address with that text is one module. */
 function placeData(address: string, copy: string): string {
   const [, type = "", isBase64, body = ""] = DATA.exec(address.split("#")[0]!) ?? [];
-  const text = body.replace(
-    /(?:%[0-9a-f]{2})+/gi,
-    (bytes) => Buffer.from(bytes.replaceAll("%", ""), "hex").toString(),
+  // Each character is one byte here, so files that aren't text stay as they are.
+  const bytes = Buffer.from(body).toString("latin1").replace(
+    /%([0-9a-f]{2})/gi,
+    (_, byte: string) => String.fromCharCode(parseInt(byte, 16)),
   );
-  const kind = /\b(json|typescript|jsx|tsx|wasm)\b/i.exec(type)?.[1]?.toLowerCase() ?? "javascript";
+  const media = type.split(";")[0]!.toLowerCase();
+  const kind = /\b(json|typescript|jsx|tsx|wasm)\b/.exec(media)?.[1] ?? "javascript";
   const ending = { javascript: "mjs", typescript: "mts" }[kind] ?? kind;
   const folder = `${places.copies}${copy}/data`;
   const file = `${folder}/${createHash("sha256").update(address).digest("hex")}.${ending}`;
@@ -231,10 +236,18 @@ function placeData(address: string, copy: string): string {
     mkdirSync(folder, { recursive: true });
     // Another server can read the file, so it appears complete.
     const draft = `${file}.${crypto.randomUUID()}`;
-    writeFileSync(draft, isBase64 ? Buffer.from(text, "base64") : text);
+    writeFileSync(draft, Buffer.from(bytes, isBase64 ? "base64" : "latin1"));
     renameSync(draft, file);
   }
   return pathToFileURL(file).href;
+}
+
+/** Remembers a file outside the known folders that a page loads. */
+function notePageFile(address: string, parent: string | undefined): void {
+  const path = toPath(address);
+  if (!path || path.startsWith(places.modules) || path.startsWith(places.framework)) return;
+  const owner = getOwner(parent);
+  if (owner === "unknown" || typeof owner === "object") pageFiles.add(path);
 }
 
 /** The address for a file that isn't a stored package. */
@@ -247,7 +260,11 @@ function placeOther(address: string, parent: string | undefined): string {
   }
   const isData = DATA.test(address);
   const isRemote = isData || (REMOTE.test(address) && !isReactAddress(address));
-  if (!isRemote && !address.includes("/node_modules/")) return address;
+  const isServerPackage = address.includes("/node_modules/");
+  if (!isRemote && !isServerPackage) {
+    notePageFile(address, parent);
+    return address;
+  }
   const owner = getOwner(parent);
   if (isRemote && owner === "unknown") return failUnknown();
   if (typeof owner === "string") return address;
