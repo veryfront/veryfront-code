@@ -1,0 +1,80 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals, assertNotEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { mkdir, writeTextFile } from "#veryfront/testing/deno-compat.ts";
+import { getHttpBundleCacheDir, getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
+import { embedSourceUrl } from "#veryfront/transforms/esm/source-url-embed.ts";
+import { setPackageCopy } from "./package-copies.ts";
+
+const id = crypto.randomUUID();
+let files = 0;
+
+/** A package file from `source`, and a page module of each project that loads it. */
+async function writePackage(source: string | undefined): Promise<string> {
+  const name = `http-${id.replaceAll("-", "")}${files++}.mjs`;
+  const code = "export const state = {};";
+  await mkdir(getHttpBundleCacheDir(), { recursive: true });
+  await writeTextFile(
+    `${getHttpBundleCacheDir()}/${name}`,
+    source ? embedSourceUrl(code, source) : code,
+  );
+  return `file://${getHttpBundleCacheDir()}/${name}`;
+}
+
+async function load(project: string, address: string): Promise<{ state: object }> {
+  const folder = `${getMdxEsmCacheDir()}/${project}/release-1`;
+  await mkdir(folder, { recursive: true });
+  const file = `${folder}/${files++}.mjs`;
+  await writeTextFile(file, `export * from ${JSON.stringify(address)};`);
+  return await import(`file://${file}`);
+}
+
+describe("modules/package-copies", () => {
+  const [first, second, stranger] = ["first", "second", "stranger"].map((name) => `${name}-${id}`);
+  const start = () => {
+    setPackageCopy(first!, "release-1", `${first}`);
+    setPackageCopy(second!, "release-1", `${second}`);
+  };
+
+  it("gives each project its own copy and uses it again", async () => {
+    start();
+    const address = await writePackage("https://esm.sh/example@1.0.0/index.mjs");
+    const own = await load(first!, address);
+    assertEquals((await load(first!, address)).state === own.state, true);
+    assertNotEquals((await load(second!, address)).state === own.state, true);
+  });
+
+  it("shares React", async () => {
+    start();
+    for (const path of ["react@19.2.4", "v135/react-dom@19.2.4/es2022/server.mjs", "scheduler"]) {
+      const address = await writePackage(`https://esm.sh/${path}`);
+      const [a, b] = [await load(first!, address), await load(second!, address)];
+      assertEquals(a.state === b.state, true, path);
+    }
+    const other = await writePackage("https://esm.sh/react-router@7.0.0/index.mjs");
+    assertEquals(
+      (await load(first!, other)).state === (await load(second!, other)).state,
+      false,
+    );
+  });
+
+  it("refuses a package for a module of no known project", async () => {
+    start();
+    const address = await writePackage("https://esm.sh/example@2.0.0/index.mjs");
+    await assertRejects(() => load(stranger!, address), Error, "no known project");
+  });
+
+  it("refuses a package file that doesn't say where it comes from", async () => {
+    start();
+    const address = await writePackage(undefined);
+    await assertRejects(() => load(first!, address), Error, "where it comes from");
+  });
+
+  it("doesn't take a copy that a module names itself", async () => {
+    start();
+    const address = await writePackage("https://esm.sh/example@3.0.0/index.mjs");
+    const own = await load(first!, address);
+    const named = await load(second!, `${address}?copy=${first}`);
+    assertEquals(named.state === own.state, false);
+  });
+});

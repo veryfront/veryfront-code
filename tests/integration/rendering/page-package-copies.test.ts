@@ -14,10 +14,21 @@ const PAGE = `import { useState } from "react";
 import { shown } from "../../lib/app.ts";
 export default function Page() { const [own] = useState(process.env.NAME); return <pre>{"value " + own + " " + shown()}</pre>; }`;
 
-async function open(
+const DEPENDENCIES = {
+  firebase: "11.0.2",
+  debug: "4.4.1",
+  "date-fns": "4.1.0",
+  "@radix-ui/react-dialog": "1.1.2",
+  "@tanstack/react-query": "5.62.0",
+};
+
+/** What a page of a new project shows, for a project named `name`. */
+async function openSite(
   name: string,
-  router: "pages" | "app",
-  environment: "production" | "preview",
+  files: Record<string, string>,
+  path = "/shop",
+  router: "pages" | "app" = "pages",
+  environment: "production" | "preview" = "production",
 ): Promise<string> {
   let shown = "";
   await withStoredSite({
@@ -25,11 +36,20 @@ async function open(
     router,
     environment,
     files: {
-      "package.json": JSON.stringify({
-        name,
-        type: "module",
-        dependencies: { firebase: "11.0.2", debug: "4.4.1" },
-      }),
+      "package.json": JSON.stringify({ name, type: "module", dependencies: DEPENDENCIES }),
+      ...files,
+    },
+  }, async (request) => {
+    const response = await runWithProjectEnv({ NAME: name, DEBUG: name }, () => request(path));
+    shown = /value [^<]*/.exec(await response.text())?.[0] ?? `status ${response.status}`;
+  });
+  return shown;
+}
+
+const open = (name: string, router: "pages" | "app", environment: "production" | "preview") =>
+  openSite(
+    name,
+    {
       "lib/app.ts": LIB,
       ...(router === "app"
         ? {
@@ -39,27 +59,77 @@ async function open(
         }
         : { "pages/shop/index.tsx": PAGE }),
     },
-  }, async (request) => {
-    const response = await runWithProjectEnv({ NAME: name, DEBUG: name }, () => request("/shop"));
-    shown = /value [^<]*/.exec(await response.text())?.[0] ?? `status ${response.status}`;
-  });
-  return shown;
+    "/shop",
+    router,
+    environment,
+  );
+
+/** Runs with the option switched on. */
+async function separately(run: () => Promise<void>): Promise<void> {
+  const before = getHostEnv(FLAG);
+  setEnv(FLAG, "1");
+  try {
+    await run();
+  } finally {
+    setEnv(FLAG, before ?? "");
+  }
 }
 
 describe("page packages of several projects", () => {
   for (const router of ["pages", "app"] as const) {
-    it(`gives each project its own packages in the ${router} router`, async () => {
-      const before = getHostEnv(FLAG);
-      setEnv(FLAG, "1");
-      try {
+    it(`gives each project its own packages in the ${router} router`, () =>
+      separately(async () => {
         for (const environment of ["production", "preview"] as const) {
           for (const name of ["first", "second"]) {
             assertEquals(await open(name, router, environment), `value ${name} ${name} true`);
           }
         }
-      } finally {
-        setEnv(FLAG, before ?? "");
-      }
-    });
+      }));
   }
+
+  it("keeps projects apart when they open at the same time", () =>
+    separately(async () => {
+      const names = ["same-a", "same-b", "same-c"];
+      const shown = await Promise.all(names.map((name) => open(name, "pages", "production")));
+      assertEquals(shown, names.map((name) => `value ${name} ${name} true`));
+    }));
+
+  it("loads a package after the response from the copy of its project", () =>
+    separately(async () => {
+      const { promise: opened, resolve } = Promise.withResolvers<void>();
+      const late: Record<string, Promise<string>> = {};
+      Object.assign(globalThis, { __late: { opened, late } });
+      for (const name of ["after-a", "after-b"]) {
+        const shown = await openSite(name, {
+          "lib/late.ts": `import debug from "debug";
+debug.owner = process.env.NAME;
+const { opened, late } = globalThis.__late;
+late[debug.owner] = opened.then(() => new Promise((done) => setTimeout(done, 5)))
+  .then(() => import("debug")).then((module) => module.default.owner);`,
+          "pages/shop/index.tsx": `import "../../lib/late.ts";
+export default function Page() { return <pre>value late</pre>; }`,
+        });
+        assertEquals(shown, "value late");
+      }
+      resolve();
+      assertEquals(await Promise.all([late["after-a"], late["after-b"]]), ["after-a", "after-b"]);
+    }));
+
+  it("keeps common packages working on component, data and MDX pages", () =>
+    separately(async () => {
+      const files = {
+        "pages/shop/index.tsx": `import { format } from "date-fns";
+import * as Dialog from "@radix-ui/react-dialog";
+import { useQuery, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+const client = new QueryClient();
+function Inner() { const q = useQuery({ queryKey: ["a"], queryFn: () => 1, enabled: false }); return <pre>{"value " + q.status}</pre>; }
+export default function Page() { return <QueryClientProvider client={client}><Dialog.Root><Dialog.Trigger>open</Dialog.Trigger></Dialog.Root><Inner /><b>{format(new Date(2026, 0, 2), "yyyy")}</b></QueryClientProvider>; }`,
+        "pages/text.mdx":
+          `import { format } from "date-fns"\n\n<pre>{"value " + format(new Date(2026, 0, 2), "yyyy")}</pre>\n`,
+      };
+      for (const name of ["common-a", "common-b"]) {
+        assertEquals(await openSite(name, files), "value pending");
+        assertEquals(await openSite(name, files, "/text"), "value 2026");
+      }
+    }));
 });
