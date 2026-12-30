@@ -211,6 +211,61 @@ export function GET() { return new Response(pick({ a: "b" }, "a")); }`,
     });
   });
 
+  it("says where a file destructures with a variable key, and what to write", async () => {
+    const adapter = () =>
+      project({
+        "app/about/page.tsx": `import { List } from "../../components/List.tsx";
+export async function getServerData() { return { props: {} }; }
+export default function Page() { return <List />; }`,
+        "components/List.tsx": `"use client";
+import { useState } from "react";
+const texts = { a: "A" };
+export function List() {
+  const [items, setItems] = useState<Record<string, number>>({ a: 1 });
+  const text = (prev: typeof texts, key: "a") => prev[key];
+  const remove = (id: string) =>
+    setItems((prev) => {
+      const { [id]: removed, ...rest } = prev;
+      return rest;
+    });
+  return <button onClick={() => remove("a")}>{text(texts, "a")}</button>;
+}`,
+      });
+    for (const prepare of [prepareDataModule, prepareRenderModule]) {
+      const refusal = async () =>
+        (await assertRejects(() =>
+          Promise.resolve(prepare(options(adapter(), "app/about/page.tsx")))
+        ) as Error).message;
+      const own = await withEnv(OWN_PROCESS, refusal);
+      assertStringIncludes(own, "components/List.tsx:9:15 destructures with a key");
+      assertStringIncludes(own, "such as items[id]");
+      assertEquals(own.includes("removed"), false);
+      const shared = await withEnv({ ...OWN_PROCESS, WORKER_ISOLATION_PROCESS: "0" }, refusal);
+      // Such a read is refused there too, so the message does not suggest one.
+      assertStringIncludes(shared, "components/List.tsx:6:");
+      assertEquals(shared.includes("items[id]"), false);
+    }
+  });
+
+  it("says where a file destructures with a variable key when it reads none", async () => {
+    const adapter = () =>
+      project({
+        [ROUTE]: `const read = (o, k) => {
+  const { [k]: value } = o;
+  return value;
+};
+export function GET() { return new Response(read({ a: "b" }, "a")); }`,
+      });
+    const refusal = async () =>
+      (await assertRejects(() => prepareHandlerModule(options(adapter(), ROUTE))) as Error).message;
+    const own = await withEnv(OWN_PROCESS, refusal);
+    assertStringIncludes(own, `${ROUTE}:2:11 destructures with a key`);
+    assertStringIncludes(own, "such as items[id]");
+    const shared = await withEnv({ ...OWN_PROCESS, WORKER_ISOLATION_PROCESS: "0" }, refusal);
+    assertStringIncludes(shared, `${ROUTE}:2:11 destructures with a key`);
+    assertStringIncludes(shared, "Use a Map");
+  });
+
   it("marks a build for the project's process, and no other", async () => {
     const adapter = project({ [ROUTE]: `export function GET() { return new Response("ok"); }` });
     const mark = async () => (await prepareHandlerModule(options(adapter, ROUTE))).runsIn;

@@ -17,7 +17,6 @@ import {
   describeSourceParseFailure,
   type ImportMetaLocator,
   type SourceCapabilityAnalysis,
-  type SourceLocation,
   type SourceParseOptions,
   type WorkerUrlClassification,
 } from "./source-capability-analyzer.ts";
@@ -220,12 +219,22 @@ const GENERIC_DYNAMIC_CODE_MESSAGE =
 
 /**
  * The rejection for code that may generate code. An unresolved computed read
- * is the case ordinary code hits, so name it, say why, and say what to use.
+ * and a pattern with such a key are the cases ordinary code hits, so name
+ * them, say why, and say what to use.
  */
 function dynamicCodeGenerationMessage(
-  read: SourceLocation | undefined,
-  path: string | undefined,
+  analysis: SourceCapabilityAnalysis,
+  { path, acceptVariableKeys }: HTTPImportValidationOptions,
 ): string {
+  const { unresolvedComputedRead: read, refusedPatternKey: key } = analysis;
+  // Where reads with a variable key are accepted, the pattern is what is refused.
+  if (key && (!read || acceptVariableKeys === true)) {
+    const instead = acceptVariableKeys === true
+      ? "Read the value instead, such as items[id]."
+      : `Use a Map, or read a literal key such as obj["name"].`;
+    return `${GENERIC_DYNAMIC_CODE_MESSAGE} ${path ?? "The module"}:${key.line}:${key.column} ` +
+      `destructures with a key Veryfront cannot check. ${instead}`;
+  }
   if (!read) return GENERIC_DYNAMIC_CODE_MESSAGE;
   return `${GENERIC_DYNAMIC_CODE_MESSAGE} ${path ?? "The module"}:${read.line}:${read.column} ` +
     `reads \`${read.expression}\` with a key Veryfront cannot resolve. The key could be ` +
@@ -325,9 +334,7 @@ export async function validateHTTPImports(
   const acceptsVariableKeys = options.acceptVariableKeys === true &&
     analysis.onlyReadsVariableKeys;
   if (analysis.hasDynamicCodeGeneration && !acceptsVariableKeys) {
-    throw createApiImportRejection(
-      dynamicCodeGenerationMessage(analysis.unresolvedComputedRead, options.path),
-    );
+    throw createApiImportRejection(dynamicCodeGenerationMessage(analysis, options));
   }
   if (analysis.hasUnconstrainedDynamicImport) {
     throw createApiImportRejection(

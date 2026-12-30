@@ -141,6 +141,8 @@ export interface SourceCapabilityAnalysis {
    * ordinary code hits most, so the caller can name it in its error.
    */
   readonly unresolvedComputedRead?: SourceLocation;
+  /** Where the module first destructures with a key that is refused, such as `{ [key]: text }`. */
+  readonly refusedPatternKey?: Pick<SourceLocation, "line" | "column">;
   readonly workers: readonly WorkerUrlClassification[];
   readonly moduleSpecifiers: readonly string[];
   readonly hasUnconstrainedDynamicImport: boolean;
@@ -4928,6 +4930,7 @@ interface MutableSourceCapabilityAnalysis {
   computedImports?: ComputedImportSite[];
   readsVariableKey: boolean;
   unresolvedComputedRead?: ASTNode;
+  refusedPatternKey?: ASTNode;
   workers: WorkerUrlClassification[];
   moduleSpecifiers: string[];
   hasUnconstrainedDynamicImport: boolean;
@@ -6043,17 +6046,17 @@ function applyObjectPatternCapability(
   const key = staticPropertyKey(node);
   if (!destructuredKeyMayExposeGenerator(key)) return;
   const source = objectPatternSource(node, parents);
-  if (source === undefined) {
+  if (source !== undefined && isGlobalObject(source, scope, nodeScopes)) {
     analysis.hasDynamicCodeGeneration = true;
     return;
   }
-  if (isGlobalObject(source, scope, nodeScopes)) {
-    analysis.hasDynamicCodeGeneration = true;
-    return;
-  }
-  if ((key === null || key === "constructor") && !isPlainObjectValue(source, scope, nodeScopes)) {
-    analysis.hasDynamicCodeGeneration = true;
-  }
+  const mayReadConstructor = key === null || key === "constructor";
+  if (
+    source !== undefined &&
+    (!mayReadConstructor || isPlainObjectValue(source, scope, nodeScopes))
+  ) return;
+  analysis.hasDynamicCodeGeneration = true;
+  if (key === null) analysis.refusedPatternKey ??= node;
 }
 
 function destructuredKeyMayExposeGenerator(key: string | null): boolean {
@@ -6500,10 +6503,12 @@ function analyzeProgram(program: ASTNode): SourceCapabilityAnalysis {
 
   visit(program);
   const read = analysis.unresolvedComputedRead;
+  const patternKey = analysis.refusedPatternKey;
   return {
     hasDynamicCodeGeneration: analysis.hasDynamicCodeGeneration || analysis.readsVariableKey,
     onlyReadsVariableKeys: analysis.readsVariableKey && !analysis.hasDynamicCodeGeneration,
     ...(read ? { unresolvedComputedRead: sourceLocation(read) } : {}),
+    ...(patternKey ? { refusedPatternKey: sourcePosition(patternKey) } : {}),
     workers: analysis.workers,
     moduleSpecifiers: analysis.moduleSpecifiers,
     ...(analysis.computedImports ? { computedImports: analysis.computedImports } : {}),

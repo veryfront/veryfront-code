@@ -360,6 +360,16 @@ Your own files can read a variable key, such as `texts[lang][key]`, when the
 compiled server runs them in a separate process for the project. The table can
 come from the same file, another file, a prop or a parameter.
 
+Destructuring with a variable key, such as `const { [id]: item } = items`, is
+refused unless `items` is a plain object declared in the same module. Read
+`items[id]` instead. To copy an object without one entry, filter its entries:
+
+```ts
+function withoutItem(items: Record<string, string>, id: string) {
+  return Object.fromEntries(Object.entries(items).filter(([key]) => key !== id));
+}
+```
+
 In every other project worker, a data function can read a variable key only from
 a plain object declared in the same module. To support both, keep a translation
 table beside the helper that reads it, and import that helper from your page:
