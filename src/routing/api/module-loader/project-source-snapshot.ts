@@ -234,8 +234,11 @@ export async function createProjectSourceSnapshot(
     return file;
   }
 
-  async function readUncached(logicalPath: string): Promise<ProjectSourceFile> {
-    const readPath = await resolveAuthorizedReadPath(logicalPath, roots);
+  async function readUncached(
+    logicalPath: string,
+    authorized?: string,
+  ): Promise<ProjectSourceFile> {
+    const readPath = authorized ?? await resolveAuthorizedReadPath(logicalPath, roots);
     let contents = snapshots.get(readPath);
     if (!contents) {
       contents = recordFailure(() => adapter.fs.readFile(readPath));
@@ -302,6 +305,22 @@ export async function createProjectSourceSnapshot(
     return read === listed ? listedPath : path;
   }
 
+  // The bundler may resolve the recovered filename again before loading it.
+  // Keep the bytes that established its identity for both kinds of read.
+  async function rememberExactFile(logicalPath: string, readPath: string, contents: string) {
+    if (!snapshots.has(readPath)) snapshots.set(readPath, Promise.resolve(contents));
+    if (!files.has(logicalPath)) {
+      files.set(logicalPath, readUncached(logicalPath, readPath));
+    }
+    const file = await read(logicalPath);
+    if (file.readPath !== readPath || file.contents !== contents) {
+      failedRead = true;
+      throw new TypeError("Project source changed during module resolution");
+    }
+    if (!located.has(logicalPath)) located.set(logicalPath, Promise.resolve(logicalPath));
+    return logicalPath;
+  }
+
   async function locateUncached(path: string): Promise<string | null> {
     const readable = await firstReadable(FILE_EXTENSIONS.map((extension) => path + extension));
     // A virtual file system reads `x.ts` for `x`, and for `x.js`, without
@@ -332,7 +351,9 @@ export async function createProjectSourceSnapshot(
             () => reader.readUtf8(authorized, MAX_WORKER_MODULE_SOURCE_BYTES, "Project source"),
             (error) => error instanceof TypeError && error.message.startsWith("Project source"),
           );
-          if (exact.content === original) return candidate;
+          if (exact.content === original) {
+            return rememberExactFile(candidate, authorized, exact.content);
+          }
         } catch (error) {
           if (!isUnusablePathError(error)) throw error;
         }
