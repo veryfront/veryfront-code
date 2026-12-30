@@ -16,8 +16,11 @@ import {
   createRuntimeWorkflowClient,
   ProjectRunExecuteHandler,
   type ProjectRunExecuteHandlerDeps,
-} from "../project-run-execute.handler.ts";
-import { createControlPlaneSignature, createCtx } from "../internal-agent-run.test-helpers.ts";
+} from "#veryfront/server/handlers/request/project-run-execute.handler.ts";
+import {
+  createControlPlaneSignature,
+  createCtx,
+} from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 
 const RUN_ID = "27714e62-7b05-466e-809e-0d8f1cdf1e62";
 const API = "https://api.example.test";

@@ -110,7 +110,7 @@ export function toProgressEntries(state: MemoryRunState): WorkflowProgressEntry[
 }
 
 /** Assigning would run the `__proto__` setter for a step of that name. */
-function setOwn(target: object, key: string, value: unknown): void {
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
   Object.defineProperty(target, key, {
     value,
     enumerable: true,
