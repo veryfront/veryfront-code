@@ -20768,12 +20768,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Bot User",
       "description": "Get bot user",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://discord.com/api/v10/users/@me" },
     }, {
       "id": "discord__list_guilds",
       "name": "List Guilds",
       "description": "List guilds",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://discord.com/api/v10/users/@me/guilds",
@@ -20807,6 +20809,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Guild Channels",
       "description": "List guild channels",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://discord.com/api/v10/guilds/{guildId}/channels",
@@ -20824,6 +20827,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Channel Messages",
       "description": "Get channel messages",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://discord.com/api/v10/channels/{channelId}/messages",
@@ -20862,6 +20866,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Message",
       "description": "Send message",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://discord.com/api/v10/channels/{channelId}/messages",
@@ -20896,6 +20901,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create DM Channel",
       "description": "Create DM channel",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://discord.com/api/v10/users/@me/channels",
@@ -20913,6 +20919,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Edit Message",
       "description": "Edit message",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "PATCH",
         "url": "https://discord.com/api/v10/channels/{channelId}/messages/{messageId}",
@@ -20943,6 +20950,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Guild Members",
       "description": "Search guild members",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://discord.com/api/v10/guilds/{guildId}/members/search",
@@ -20972,6 +20980,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Add Reaction",
       "description": "Add reaction",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "PUT",
         "url":
@@ -21002,6 +21011,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Thread",
       "description": "Create thread",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://discord.com/api/v10/channels/{channelId}/messages/{messageId}/threads",
@@ -21029,6 +21039,214 @@ export const connectors: IntegrationConfig[] = [
             "type": "number",
             "description":
               "Minutes of inactivity before the thread auto-archives: 60, 1440, 4320, or 10080",
+          },
+        },
+      },
+    }, {
+      "id": "discord__get_channel",
+      "name": "Get Channel",
+      "description": "Get channel details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/channels/{channelId}",
+        "params": {
+          "channelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord channel ID the bot can access",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "discord__get_message",
+      "name": "Get Message",
+      "description": "Get one channel message",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/channels/{channelId}/messages/{messageId}",
+        "params": {
+          "channelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord channel ID the bot can access",
+            "required": true,
+          },
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord message ID; content requires the Message Content intent",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "discord__get_guild",
+      "name": "Get Guild",
+      "description": "Get guild details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true,
+          },
+          "with_counts": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include approximate member and presence counts",
+          },
+        },
+      },
+    }, {
+      "id": "discord__list_guild_roles",
+      "name": "List Guild Roles",
+      "description": "List guild roles",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}/roles",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "discord__list_guild_members",
+      "name": "List Guild Members",
+      "description": "List members (Server Members intent required)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}/members",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Maximum members to return (1-1000; default 100). Use the last user ID as after to fetch the next page.",
+            "default": 100,
+            "exposeDefault": true,
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return members after this user ID; use the last user ID to page",
+          },
+        },
+      },
+    }, {
+      "id": "discord__get_guild_member",
+      "name": "Get Guild Member",
+      "description": "Get guild member details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}/members/{userId}",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true,
+          },
+          "userId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord user ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "discord__search_guild_messages",
+      "name": "Search Guild Messages",
+      "description": "Search messages (202: retry_after seconds)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}/messages/search",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Discord guild (server) ID. An HTTP 202 response with code 110000 means the index is not ready, not that no messages match. Wait retry_after seconds before trying again.",
+            "required": true,
+          },
+          "content": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Search text (up to 1024 characters); content access requires the Message Content intent",
+          },
+          "slop": {
+            "type": "number",
+            "in": "query",
+            "description": "Word distance (0-100); 0 matches an exact phrase",
+          },
+          "sort_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by relevance or timestamp",
+          },
+          "sort_order": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort order: asc or desc",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results to return (1-25)",
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Result offset (0-9975); increase by limit to page",
+          },
+          "min_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Return messages after this message ID",
+          },
+          "max_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Return messages before this message ID",
+          },
+          "pinned": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by whether messages are pinned",
+          },
+          "include_nsfw": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include age-restricted channels the bot can access",
           },
         },
       },
