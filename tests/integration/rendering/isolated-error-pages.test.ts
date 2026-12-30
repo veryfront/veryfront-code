@@ -31,6 +31,7 @@ import {
   ProjectBuildLimitError,
 } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
+import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 
 const ISOLATION_FLAGS = [
@@ -156,6 +157,26 @@ export default function Failed({ statusCode, pathname, err }) {
         await response.text(),
         '<p data-realm="worker" data-kind="error">500 /shop TypeError: no stock</p>',
       );
+    });
+  });
+
+  it("gives an error page the project's environment", async () => {
+    await inProject("isolated-error-environment", {
+      "pages/500.tsx": `${PROBE}
+export default function Failed() { return <p id="failed">{process.env.GREETING}</p>; }`,
+    }, async (ctx) => {
+      for (const GREETING of ["one", "two"]) {
+        const response = await runWithTrustedProjectEnv(
+          { GREETING },
+          {},
+          () =>
+            tryErrorPageFallback(request(), ctx, new ResponseBuilder(), {
+              statusCode: 500,
+              error: new Error("broken"),
+            }),
+        );
+        assertStringIncludes(await response!.text(), `<p id="failed">${GREETING}</p>`);
+      }
     });
   });
 

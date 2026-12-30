@@ -334,7 +334,7 @@ for (const scenario of ["branch", "sealed", "interrupted publication"]) {
       );
       assertEquals(
         callbacks.find((callback) => callback.path.endsWith("/owned-tool-write"))?.body,
-        { branch: invocation.run.project.runtimeTargetBranchId, originalRunCredential: true },
+        { branch: invocation.run.project.runtimeTargetBranchId, originalRunCredential: false },
       );
       assertEquals(callbacks.at(-1)?.body, {
         status: "completed",

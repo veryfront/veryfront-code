@@ -296,14 +296,15 @@ describe("server/handlers/request/module/page-module-handler", () => {
       );
       await noCacheResponse.text();
 
+      const productionCtx: HandlerContext = {
+        ...makeCtx("/tmp/test-project"),
+        isLocalProject: false,
+        resolvedEnvironment: "production",
+        releaseId: "rel-1",
+      };
       const productionResponse = await callPageModule(
         new Request("http://localhost/_veryfront/pages/index.js"),
-        {
-          ...makeCtx("/tmp/test-project"),
-          isLocalProject: false,
-          resolvedEnvironment: "production",
-          releaseId: "rel-1",
-        },
+        productionCtx,
       );
       assertEquals(productionResponse.status, 200);
       assertEquals(
@@ -312,6 +313,13 @@ describe("server/handlers/request/module/page-module-handler", () => {
         "a hosted production context must use the short cache mode",
       );
       await productionResponse.text();
+
+      const configured = await callPageModule(
+        new Request("http://localhost/_veryfront/pages/index.js"),
+        { ...productionCtx, securityConfig: { auth: { bearer: { token: "test" } } } },
+      );
+      assertEquals(configured.status, 200);
+      assertEquals(configured.headers.get("cache-control"), "private, max-age=0");
 
       const revalidated = await callPageModule(
         new Request("http://localhost/_veryfront/pages/index.js", {
@@ -329,7 +337,7 @@ describe("server/handlers/request/module/page-module-handler", () => {
       );
       assertEquals(staleSnapshotResponse.status, 409);
       assertEquals(staleSnapshotResponse.headers.get("cache-control"), "no-store");
-      assertEquals(renderCalls, 4);
+      assertEquals(renderCalls, 5);
     } finally {
       restoreEnv(DEPENDENCY_PINNING_ENV_FLAG, originalFlag);
       clearReactVersionCache();

@@ -3183,7 +3183,7 @@ function resolveFlags(): void {
     // Say at startup what the flag covers today: pages it cannot render in a
     // worker yet are refused with a 503 naming the missing feature.
     logger.warn(
-      "WORKER_ISOLATION_SSR is set: page data and TSX/JSX Pages Router pages render in project workers; other page kinds, custom 404/error pages and SPA page data fail closed with 503 until they are supported",
+      "WORKER_ISOLATION_SSR is set: page data, pages, layouts and custom 404/error pages render in project workers; a page with a feature the worker cannot render fails closed with a 503 naming it",
       { flag: "WORKER_ISOLATION_SSR", requested: true, effective: true },
     );
   }

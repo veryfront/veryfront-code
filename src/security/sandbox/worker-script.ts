@@ -2257,7 +2257,9 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
       "pageModule",
       "layoutModules",
       "pageRender",
+      "projectEnv",
       "skills",
+      "consoleLevelMask",
     ],
     "payload",
   );
@@ -2302,6 +2304,7 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
   }
   const dependencyPinning = snapshotSSRDependencyPinning(request);
   const prepared = snapshotPreparedPageRender(request, layoutModulePaths.length, budget);
+  const projectEnv = readOptionalDataProperty(request, "projectEnv");
   return {
     type,
     id: requireString(
@@ -2326,6 +2329,8 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
     ...dependencyPinning,
     sourceIntegrationPolicy,
     ...prepared,
+    ...(projectEnv.present ? { projectEnv: snapshotProjectEnv(projectEnv.value) } : {}),
+    consoleLevelMask: snapshotConsoleLevelMask(request),
     ...snapshotWorkerSkillCatalogField(request),
   };
 }
@@ -3544,7 +3549,7 @@ async function handleRenderSSR(
     req.sourceIntegrationPolicy,
     async () => {
       applyWorkerSkillCatalog(req.skills);
-      return await renderSSR(req, execution);
+      return await runWithRequestEnvironment(req.projectEnv, () => renderSSR(req, execution));
     },
   );
 }
@@ -3925,7 +3930,12 @@ async function processSSRWorkerRequest(
     if (!egressInitialized) {
       throw new NativeError("Worker egress guard is not initialized");
     }
-    const { html, head } = await handleRenderSSR(request, execution);
+    // A streamed render has no request log, so what it prints stays on the console.
+    const { html, head } = await runWithWorkerConsole(
+      request.id,
+      () => handleRenderSSR(request, execution),
+      request.consoleLevelMask ?? 0,
+    );
     if (execution.delivery === "stream") {
       const end: WorkerStreamEnd = {
         type: "stream-end",

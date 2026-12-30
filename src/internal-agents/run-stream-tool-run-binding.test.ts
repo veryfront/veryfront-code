@@ -80,6 +80,7 @@ describe("internal agent authored tool run binding", () => {
     assertEquals(body.includes(UNBOUND), false, `authored tool failed with ${UNBOUND}`);
     assertEquals(observed[0]?.runIdBindsToolAuthorization, true);
     assertEquals(observed[0]?.projectId, "project-1");
+    assertEquals(Object.hasOwn(observed[0] ?? {}, "authToken"), false);
   });
 
   for (

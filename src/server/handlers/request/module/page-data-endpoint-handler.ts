@@ -5,6 +5,7 @@ import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import { getRendererForProject, type RendererAdapter } from "../../../shared/renderer-factory.ts";
 import { isCapacityError } from "#veryfront/rendering/capacity-error.ts";
+import { environmentCacheSuffix } from "#veryfront/rendering/environment-cache-suffix.ts";
 import { isRequestFailure } from "#veryfront/rendering/query-reads.ts";
 import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -226,16 +227,17 @@ export function handlePageDataEndpoint(
             ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
           )
           : null;
+        const environmentSuffix = canUsePageDataCache ? await environmentCacheSuffix() : "";
         const entryKey = canUsePageDataCache
           ? buildPageDataCacheKey(
             ctx,
             slug,
             sharedAddress?.url ?? url,
             resolvedDependencySnapshot.cacheKey,
-          )
+          ) + environmentSuffix
           : null;
         const ownPageKey = sharedAddress
-          ? buildPageDataCacheKey(ctx, slug, new URL(url.pathname, url.origin))
+          ? buildPageDataCacheKey(ctx, slug, new URL(url.pathname, url.origin)) + environmentSuffix
           : null;
         const isOwnPage = entryKey !== null && ownPageKey !== null &&
           !(getCachedPageData(entryKey)?.entry.ignoresLeftOutParams ??

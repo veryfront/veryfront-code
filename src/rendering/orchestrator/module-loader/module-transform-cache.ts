@@ -1,3 +1,4 @@
+import type { TransformOptions as PipelineOptions } from "#veryfront/transforms/pipeline/types.ts";
 import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
 import {
   serverClientBoundaryCacheScope,
@@ -70,7 +71,9 @@ interface BundleValidationResult {
   source: string;
 }
 
-interface TransformOptions {
+export type DependencyScan = Required<Pick<PipelineOptions, "readFile" | "dependencyHashCache">>;
+
+interface TransformOptions extends Partial<DependencyScan> {
   importMapAdapter?: RuntimeAdapter;
   reactPeers?: LocalReactPeerSnapshot;
   projectId: string;
@@ -157,6 +160,7 @@ export interface TransformModuleCodeWithCacheInput {
   /** React peer scope captured once by the enclosing module graph. */
   runtimeScope?: string;
   reactPeers?: LocalReactPeerSnapshot;
+  dependencyScan?: DependencyScan;
   fileContent: string;
   filePath: string;
   projectDir: string;
@@ -279,6 +283,7 @@ export async function transformModuleCodeWithCache(
     DependencyResolutionObservation
   >();
   const transformOptions: TransformOptions = {
+    ...input.dependencyScan,
     importMapAdapter: input.adapter,
     projectId: input.effectiveProjectId,
     dev: input.mode === "development",

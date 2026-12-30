@@ -1,3 +1,4 @@
+import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
 import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { runWithVerifiedHostedKnowledge } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
 import { runWithVerifiedIntegrationHelper } from "#veryfront/integrations/verified-integration-helper-context.ts";
@@ -1428,15 +1429,14 @@ function resolveTrustedAgentStreamIdentity(
 
 function buildAgentStreamEnv(input: {
   envVars: Record<string, string>;
-  proxyToken?: string | null;
   projectSlug?: string | null;
 }): Record<string, string> {
   const apiUrl = resolveVeryfrontApiBaseUrlFromHostEnv();
+  // Project tools use declared platform operations, including when project
+  // variables contain a bearer credential or token-file path.
+  const projectEnv = withoutServerOnlyVariables(filterRuntimeProjectEnv(input.envVars));
   return {
-    ...filterRuntimeProjectEnv(input.envVars),
-    // Framework-owned values must override project env to keep request-scoped
-    // credentials bound to trusted Veryfront endpoints and the current project.
-    ...(input.proxyToken ? { VERYFRONT_API_TOKEN: input.proxyToken } : {}),
+    ...projectEnv,
     VERYFRONT_API_URL: apiUrl,
     ...(input.projectSlug ? { VERYFRONT_PROJECT_SLUG: input.projectSlug } : {}),
   };
@@ -2435,7 +2435,6 @@ export class AgentStreamHandler extends BaseHandler {
         const shouldIsolateEnv = apiAuthToken.length > 0;
         const agentEnv = buildAgentStreamEnv({
           envVars: envVarsForAgent,
-          proxyToken: projectRuntimeToken,
           projectSlug: executionProject?.projectSlug ??
             projectScopedContext.projectSlug,
         });

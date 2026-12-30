@@ -77,6 +77,22 @@ describe("server/handlers/request/css", () => {
     );
   });
 
+  it("uses the project response settings for built styles", async () => {
+    const css = ".grid{display:grid}";
+    const hash = hashCSS(css);
+    const ctx = makeCtx({ [`/project/dist/_vf/css/${hash}.css`]: css });
+    ctx.securityConfig = { auth: { bearer: { token: "test" } } };
+    const result = await new CSSHandler().handle(
+      new Request(`https://example.com/_vf/css/${hash}.css`, { method: "HEAD" }),
+      ctx,
+    );
+    assertEquals(result.response?.status, 200);
+    assertEquals(
+      result.response?.headers.get("cache-control"),
+      "private, max-age=31536000, immutable",
+    );
+  });
+
   it("refuses dist CSS whose content does not match its identity hash", async () => {
     const handler = new CSSHandler();
     const hash = hashCSS(".flex{display:flex}");

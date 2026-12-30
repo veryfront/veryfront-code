@@ -413,7 +413,7 @@ function isCancellableRequest(request: WorkerRequest): boolean {
 /** Whether the project's console output belongs in the request's own log. */
 function hasRequestConsole(request: WorkerRequest): boolean {
   return isCancellableRequest(request) || request.type === "fetch-data" ||
-    request.type === "inspect-api-route-methods";
+    request.type === "inspect-api-route-methods" || request.type === "render-ssr";
 }
 
 function createStreamBreachError(kind: RouteStreamBreach): Error {

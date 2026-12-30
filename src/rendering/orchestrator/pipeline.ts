@@ -83,6 +83,7 @@ import {
   isSSRIsolationEnabled,
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
+import { environmentCacheSuffix } from "../environment-cache-suffix.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
@@ -1821,7 +1822,12 @@ export class RenderPipeline {
     // Mirror the fallback in resolveModuleLoaderConfig so stale-cache recovery
     // classifies and purges the same namespace the module loader compiled into.
     const contentSourceId = options?.contentSourceId ?? this.config.contentSourceId;
-    const cacheKey = this.buildCacheKey(slug, options, dependencyPinningCacheKey);
+    const cacheKey = this.buildCacheKey(
+      slug,
+      options,
+      dependencyPinningCacheKey,
+      await environmentCacheSuffix(),
+    );
 
     let cacheResult: Awaited<ReturnType<typeof this.config.cacheCoordinator.checkCache>> | null =
       null;
@@ -2441,6 +2447,7 @@ export class RenderPipeline {
     slug: string,
     options: RenderOptions | undefined,
     dependencyPinningCacheKey: string,
+    environmentSuffix = "",
   ): string | null {
     const url = options?.url ?? (options?.request ? new URL(options.request.url) : undefined);
     const composition: RenderCacheKeyComposition = {
@@ -2452,7 +2459,7 @@ export class RenderPipeline {
     const environment = options?.environment === "preview" ? "preview" : "production";
     if (urlHasUnkeyedQueryParams(url, this.config.queryParamOptions)) return null;
     if (options?.cacheKey) {
-      const cacheKey = `${options.cacheKey}:environment-${environment}`;
+      const cacheKey = `${options.cacheKey}:environment-${environment}${environmentSuffix}`;
       return buildDependencyPinnedRenderCacheKey(
         cacheKey,
         dependencyPinningCacheKey,
@@ -2471,7 +2478,7 @@ export class RenderPipeline {
 
     const baseKey = `${
       buildQueryAwareCacheKey(slug, url, this.config.queryParamOptions)
-    }:environment-${environment}`;
+    }:environment-${environment}${environmentSuffix}`;
     return buildDependencyPinnedRenderCacheKey(
       baseKey,
       dependencyPinningCacheKey,
