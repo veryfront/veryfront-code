@@ -3,7 +3,7 @@ import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import type { ComponentType } from "react";
-import { getModuleSourceId, loadFromModuleSource } from "#veryfront/modules/environment-source.ts";
+import { loadModuleFromSource } from "#veryfront/modules/react-loader/index.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
 import { ComponentRegistry } from "#veryfront/rendering/ssr/component-registry.ts";
@@ -179,6 +179,14 @@ export default function Page() { return <p>Data</p>; }`,
 }
 export default function Page() { return <p>Page</p>; }`,
           "pages/_error.tsx": `export default function Failed({ err, error = err }) { ${shown} }`,
+          "components/button.snippet.mdx": `import { Button } from "../lib/Button.tsx"
+
+<Button />
+`,
+          "lib/Button.tsx": `export async function Button() {
+  const { late } = await import("./late.ts");
+  return <button>{late}</button>;
+}`,
         },
         app: {
           "app/page.tsx": `export default async function Page() {
@@ -198,7 +206,10 @@ export default function Page() { return <p>Page</p>; }`,
         },
       };
       const addresses = {
-        pages: [["/", /shown [^<]*/]],
+        pages: [
+          ["/", /shown [^<]*/],
+          ["/@components/button", /error-message">[^<]*/],
+        ],
         app: [
           ["/", /shown [^<]*/],
           ["/_veryfront/page-data/data.json", /"cssError":"[^"]*/],
@@ -289,9 +300,18 @@ export default function Page() { return <p>Page</p>; }`,
     for (const greeting of ["first", "second"]) {
       await runWithProjectEnv({ GREETING: greeting }, async () => {
         const reason = new DOMException("The visitor left", "AbortError");
-        const sourceId = getModuleSourceId("module-env-abort", "release-1");
-        const failed = await loadFromModuleSource(sourceId, () => Promise.reject(reason))
-          .catch((error) => error);
+        const failed = await loadModuleFromSource(
+          "export default 1;",
+          "/project/page.ts",
+          "/project",
+          createMockAdapter(),
+          {
+            dev: false,
+            projectId: "module-env-abort",
+            contentSourceId: "release-1",
+            signal: AbortSignal.abort(reason),
+          },
+        ).catch((error) => error);
         assertEquals(failed === reason, true);
       });
     }

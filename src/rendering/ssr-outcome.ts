@@ -1,3 +1,4 @@
+import { renderErrorForResponse } from "#veryfront/rendering/response-error.ts";
 import { findDataControlResult } from "#veryfront/data/helpers.ts";
 import type { DataResponseMetadata, DataResult } from "#veryfront/data/types.ts";
 import {
@@ -145,14 +146,13 @@ export function resolveSSRFailure(
   error: unknown,
   context: { isLocalProject: boolean },
 ): SSRFailureOutcome {
-  const errorObj = error instanceof Error ? error : new Error(String(error));
   const errorBoundaryHtml = (error as ErrorBoundarySignal | undefined)?.errorBoundaryHtml;
   if (typeof errorBoundaryHtml === "string") {
     const cause = (error as ErrorBoundarySignal).errorBoundaryCause;
     return {
       kind: "app-router-error-boundary",
       html: errorBoundaryHtml,
-      error: cause instanceof Error ? cause : errorObj,
+      error: cause instanceof Error ? cause : renderErrorForResponse(error),
     };
   }
 
@@ -161,6 +161,7 @@ export function resolveSSRFailure(
   const control = resolveSSRControlOutcome(error);
   if (control) return control;
 
+  const errorObj = renderErrorForResponse(error);
   if (isUndeployedFileListError(error)) {
     return { kind: "undeployed", error: errorObj };
   }
