@@ -261,6 +261,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/rendering/isolated-app-router.test.ts",
   "tests/integration/rendering/isolated-client-pages.test.ts",
   "tests/integration/rendering/isolated-content-pages.test.ts",
+  "tests/integration/rendering/isolated-render-environment.test.ts",
   "tests/integration/rendering/isolated-page-framework-imports.test.ts",
   "tests/integration/rendering/isolated-page-packages.test.ts",
   "tests/integration/rendering/isolated-page-render.test.ts",

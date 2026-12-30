@@ -7,6 +7,7 @@
  * @module rendering/isolated-worker-render
  */
 
+import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
 import { PROJECT_EXECUTION_UNAVAILABLE } from "#veryfront/errors";
 import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import { register, tryResolve as tryResolveContract } from "#veryfront/extensions/contracts.ts";
@@ -191,6 +192,9 @@ export async function renderPreparedModuleInWorker(
     pageModule: input.module,
     layoutModules: [],
     pageRender: input.render,
+    ...(admission.projectEnv
+      ? { projectEnv: withoutServerOnlyVariables(admission.projectEnv) }
+      : {}),
     ...(admission.skills ? { skills: admission.skills } : {}),
   });
 
