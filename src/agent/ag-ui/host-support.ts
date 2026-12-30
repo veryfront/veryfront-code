@@ -2,7 +2,12 @@ import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { formatAgUiEvent } from "#veryfront/internal-agents/ag-ui-sse.ts";
 import type { Message } from "../types.ts";
-import { parseAgUiJsonBody, parseAgUiJsonRequestOrError } from "./request-shared.ts";
+import {
+  conversationMessages,
+  hasConversationInput,
+  parseAgUiJsonBody,
+  parseAgUiJsonRequestOrError,
+} from "./request-shared.ts";
 
 // Run ids are minted by the client as ASCII tokens. Agent ids are not: they
 // come from `agents/`, and `agent()` accepts any non-blank id, so this pattern
@@ -120,7 +125,10 @@ export const getAgUiRequestSchema = defineSchema((v) =>
     agentId: v.string().min(1).max(MAX_AGENT_ID_LENGTH).optional(),
     threadId: v.string().uuid().optional(),
     runId: getAgUiRunIdSchema().optional(),
-    messages: v.array(getAgUiMessageSchema()).min(1).max(MAX_MESSAGES_PER_REQUEST),
+    messages: v.array(getAgUiMessageSchema()).min(1).max(MAX_MESSAGES_PER_REQUEST).refine(
+      hasConversationInput,
+      { message: "Invalid request message role" },
+    ).transform((messages) => conversationMessages(messages)),
     tools: v.array(getAgUiInjectedToolSchema()).max(50).default([]),
     context: v.array(getAgUiContextItemSchema()).max(10).default([]).refine(
       (value) => isWithinJsonSizeLimit(value, MAX_CONTEXT_TOTAL_BYTES),

@@ -195,9 +195,9 @@ Run the agent and stream the response. Returns a result with `.toDataStreamRespo
 
 **Returns:** <code>Promise&lt;AgentStreamResult&gt;</code>
 
-### `agent.respond(request)`
+### `agent.respond(request, options)`
 
-Handle an incoming HTTP request and return a streaming `Response`. Reads messages from the request body.
+Stream a `Response` from HTTP messages. Pass optional route context with `agent.respond(request, { context })`.
 
 **Returns:** <code>Promise&lt;Response&gt;</code>
 

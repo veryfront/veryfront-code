@@ -1297,9 +1297,10 @@ function getHostedKnowledgeContext(
   frameworkOwned: boolean,
 ): HostedKnowledgeContext | null {
   const requestContext = getRuntimeRequestContext();
-  const authToken = typeof context?.authToken === "string" && context.authToken
+  const contextToken = typeof context?.authToken === "string" && context.authToken
     ? context.authToken
-    : requestContext?.token;
+    : undefined;
+  const authToken = contextToken ?? requestContext?.token;
   const helper = frameworkOwned ? resolveWorkerHelper(authToken) : undefined;
   const requestToken = helper?.token ?? authToken;
   const projectSlug = typeof context?.projectSlug === "string" && context.projectSlug
@@ -1325,7 +1326,7 @@ function getHostedKnowledgeContext(
     typeof context?.environmentName === "string" || context?.environmentName === null
       ? context.environmentName
       : requestContext?.environmentName ?? null;
-  const configuredUrl = typeof context?.apiUrl === "string" && context.apiUrl
+  const configuredUrl = contextToken && typeof context?.apiUrl === "string" && context.apiUrl
     ? context.apiUrl
     : getHostEnv("VERYFRONT_API_URL");
   const apiUrl = configuredUrl?.length ? configuredUrl : "https://api.veryfront.com";

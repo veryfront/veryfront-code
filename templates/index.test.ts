@@ -493,11 +493,11 @@ describe("templates", () => {
     assertEquals(layout.includes("dark:bg-neutral-900"), false);
     assertEquals(page.includes('className="h-screen"'), true);
     assertEquals(page.includes("api="), false);
-    assertEquals(page.includes("placeholder="), false);
+    assertStringIncludes(page, `placeholder={agent ? \`Ask \${agent.name}…\` : undefined}`);
   });
 
   it("uses the current app-mode chat surface in starter templates", async () => {
-    // `ai-agent` names no agent: one agent, resolved at runtime, so an agent
+    // `ai-agent` passes the id resolved at runtime, so an agent
     // built with another id keeps a working published chat.
     const simpleStarters: Array<{ template: TemplateName; page: string; agentId: string | null }> =
       [
@@ -518,9 +518,9 @@ describe("templates", () => {
       );
       if (agentId === null) {
         assertEquals(
-          pageSource.includes("agentId"),
-          false,
-          `${template} should let Chat resolve the project's agent`,
+          pageSource.includes("agentId={agent?.id}"),
+          true,
+          `${template} should pass the resolved agent to Chat`,
         );
         continue;
       }
