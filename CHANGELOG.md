@@ -21,7 +21,7 @@ Affected exports
 
 - `./agent#AgentConfig changed`
 
-### Reject uncompilable agent output schemas
+### Breaking: Reject uncompilable agent output schemas
 
 Agents now reject a raw `outputSchema` before calling the model when the registered
 validator has no JSON Schema compiler or compilation throws. The error code is
