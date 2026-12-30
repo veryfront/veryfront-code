@@ -2,7 +2,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { symlink } from "node:fs/promises";
+import { realpath, symlink } from "node:fs/promises";
 import { dirname, join } from "#veryfront/compat/path";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
@@ -30,7 +30,7 @@ function notFound(path: string): Error {
 
 /** A project whose files exist only in the adapter, which finds file endings by itself. */
 async function hostedProject(files: Files, { exactReads = false } = {}) {
-  const projectDir = join(await makeTempDir(), "hosted");
+  const projectDir = join(await realpath(await makeTempDir()), "hosted");
   const relative = (path: string) =>
     path.startsWith(projectDir) ? path.slice(projectDir.length + 1) : path;
   const pick = (stem: string, order: string[]) =>
@@ -257,6 +257,49 @@ export function GET() { return new Response(String(same.n)); }`,
       await assertRejects(() => load(route), Error, "lib/x");
     });
   }
+
+  it("uses settings above a stored project only to find the project's files", async () => {
+    const route = (name: string) =>
+      `import { text } from "${name}";\nexport const GET = () => new Response(text);`;
+    for (
+      const [target, isFound] of [["./hosted/helper.ts", true], ["./other.ts", false]] as const
+    ) {
+      const { projectDir, adapter } = await hostedProject({
+        "helper.ts": `export const text = "PROJECT_FILE";`,
+        "package.ts": route("#from-package"),
+        "config.ts": route("#from-config"),
+      });
+      Object.assign(adapter.fs, {
+        isVeryfrontAdapter: () => true,
+        isMultiProjectMode: () => true,
+        getUnderlyingAdapter: () => adapter.fs,
+        getAdapterType: () => "MultiProjectFSAdapter",
+      });
+      const above = dirname(projectDir);
+      const other = `export const text = "OTHER_FILE";`;
+      const settings = {
+        "package.json": { imports: { "#from-package": target } },
+        "tsconfig.json": { compilerOptions: { paths: { "#from-config": [target] } } },
+      };
+      await fs.mkdir(projectDir, { recursive: true });
+      // A copy on this computer makes the setting lead somewhere. The stored file is used.
+      await fs.writeTextFile(join(projectDir, "helper.ts"), other);
+      await fs.writeTextFile(join(above, "other.ts"), other);
+      for (const [name, value] of Object.entries(settings)) {
+        await fs.writeTextFile(join(above, name), JSON.stringify(value));
+      }
+      for (const name of ["package.ts", "config.ts"]) {
+        const answer = await prepareHandlerModule({
+          projectDir,
+          modulePath: join(projectDir, name),
+          adapter,
+        }).then(({ source }) => source, (error) => String(error));
+        const label = `${target} ${name}: ${answer.slice(0, 300)}`;
+        assertEquals(answer.includes("PROJECT_FILE"), isFound, label);
+        assertEquals(answer.includes("OTHER_FILE"), false, label);
+      }
+    }
+  });
 
   it("loads local files beside paths that cannot be read", async () => {
     const looped = await localProject({ [ROUTE]: routeFor("@/lib/x"), "lib/x.ts": PLAIN("x") });

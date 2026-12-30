@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { resetHostApiOriginSnapshot } from "#veryfront/platform/compat/process/env.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
@@ -30,6 +31,34 @@ import { FakeTime } from "#std/testing/time";
 import { metrics } from "./index.ts";
 
 describe("metrics public SDK", () => {
+  it("exports queued metrics when project code replaces the ambient context lookup", async () => {
+    let requests = 0;
+    await withEnv({ OTEL_METRICS_ENABLED: "true" }, async () => {
+      await withMockFetch(
+        (() => {
+          requests++;
+          return Promise.resolve(new Response("{}", { status: 200 }));
+        }) as typeof fetch,
+        async () => {
+          runWithProjectEnv({
+            OTEL_METRICS_ENABLED: "true",
+            OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://collector.example/v1/metrics",
+          }, () => metrics.counter("context_mutation_total", 1));
+          const original = AsyncLocalStorage.prototype.getStore;
+          try {
+            AsyncLocalStorage.prototype.getStore = () => {
+              throw new Error("project replaced getStore");
+            };
+            await metrics.__flushForTests();
+          } finally {
+            AsyncLocalStorage.prototype.getStore = original;
+          }
+        },
+      );
+    });
+    assertEquals(requests, 1);
+  });
+
   afterEach(() => {
     _resetShimForTests();
     metrics.__resetForTests();

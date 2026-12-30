@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import type { Schema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema } from "../../schemas/define.ts";
 import { lazySchema } from "../../schemas/lazy.ts";
@@ -862,46 +863,48 @@ export async function createAgentServiceRegistrationLifecycle(
 
   let consecutiveHeartbeatFailures = 0;
 
-  const interval = setInterval(() => {
-    // Retries make a tick outlive its interval whenever the control plane is
-    // slow. Starting another tick on top would double the load on a service
-    // that is already struggling, and would let the failure counter advance
-    // out of order, so the beat is skipped instead.
-    if (heartbeatInFlight) {
-      if (!heartbeatSkipLogged) {
-        heartbeatSkipLogged = true;
-        options.logger?.warn?.(
-          "Agent service heartbeat tick skipped, previous tick still running",
-          { serviceId: service.id },
-        );
-      }
-      return;
-    }
-    const scheduledHeartbeat = heartbeat();
-    void scheduledHeartbeat.then(() => {
-      consecutiveHeartbeatFailures = 0;
-    }).catch((error: unknown) => {
-      if (recoveredHeartbeats.has(scheduledHeartbeat)) {
-        consecutiveHeartbeatFailures = 0;
+  const interval = runOutsideRequests(() =>
+    setInterval(() => {
+      // Retries make a tick outlive its interval whenever the control plane is
+      // slow. Starting another tick on top would double the load on a service
+      // that is already struggling, and would let the failure counter advance
+      // out of order, so the beat is skipped instead.
+      if (heartbeatInFlight) {
+        if (!heartbeatSkipLogged) {
+          heartbeatSkipLogged = true;
+          options.logger?.warn?.(
+            "Agent service heartbeat tick skipped, previous tick still running",
+            { serviceId: service.id },
+          );
+        }
         return;
       }
-      consecutiveHeartbeatFailures++;
-      // Escalate from warn to error after repeated failures — persistent heartbeat
-      // loss means the control plane considers this service dead while it keeps running.
-      if (consecutiveHeartbeatFailures >= 3) {
-        options.logger?.error?.("Agent service heartbeat failing persistently", {
-          serviceId: service.id,
-          consecutiveFailures: consecutiveHeartbeatFailures,
-          error: getErrorMessage(error),
-        });
-      } else {
-        options.logger?.warn?.("Agent service heartbeat failed", {
-          serviceId: service.id,
-          error: getErrorMessage(error),
-        });
-      }
-    });
-  }, input.heartbeatIntervalMs);
+      const scheduledHeartbeat = heartbeat();
+      void scheduledHeartbeat.then(() => {
+        consecutiveHeartbeatFailures = 0;
+      }).catch((error: unknown) => {
+        if (recoveredHeartbeats.has(scheduledHeartbeat)) {
+          consecutiveHeartbeatFailures = 0;
+          return;
+        }
+        consecutiveHeartbeatFailures++;
+        // Escalate from warn to error after repeated failures — persistent heartbeat
+        // loss means the control plane considers this service dead while it keeps running.
+        if (consecutiveHeartbeatFailures >= 3) {
+          options.logger?.error?.("Agent service heartbeat failing persistently", {
+            serviceId: service.id,
+            consecutiveFailures: consecutiveHeartbeatFailures,
+            error: getErrorMessage(error),
+          });
+        } else {
+          options.logger?.warn?.("Agent service heartbeat failed", {
+            serviceId: service.id,
+            error: getErrorMessage(error),
+          });
+        }
+      });
+    }, input.heartbeatIntervalMs)
+  );
 
   const stop = () => {
     stopped = true;

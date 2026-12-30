@@ -388,7 +388,10 @@ async function handleWebSocketUpgrade(req: Request, url: URL): Promise<HttpHandl
   let dedicatedWebSocketUrl: string | null = null;
   let poolOrigin: string | undefined;
   try {
-    poolOrigin = await frameworkPools.resolve(context, (id) => serverResolver.resolve(id));
+    poolOrigin = await frameworkPools.resolve(
+      context,
+      (id) => serverResolver.resolveFrameworkAssignment(id),
+    );
     if (!poolOrigin && requireDedicatedRouting) {
       if (
         !hasDedicatedAssignmentContext(
@@ -613,7 +616,10 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
             throw new DedicatedServerLookupUnavailable();
           }
           // Resolve once, before any body is consumed. Retries stay on this profile.
-          const poolOrigin = await frameworkPools.resolve(ctx, (id) => serverResolver.resolve(id));
+          const poolOrigin = await frameworkPools.resolve(
+            ctx,
+            (id) => serverResolver.resolveFrameworkAssignment(id),
+          );
           let pinnedDedicatedUrl: string | null = null;
           if (proxyHttpIsolation) {
             const route = await proxyHttpIsolation.route(

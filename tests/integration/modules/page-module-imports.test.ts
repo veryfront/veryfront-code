@@ -15,7 +15,12 @@ import {
   registerManifestFetcherForRelease,
 } from "#veryfront/release-assets/manifest-cache.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   appProject,
@@ -763,6 +768,83 @@ export default "import server-only";`,
       }
     } finally {
       await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("gives a stored project the same answer for any files on this computer", async () => {
+    const root = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      for (const folder of ["texts", "other"]) {
+        await Deno.mkdir(`${root}/full/${folder}`, { recursive: true });
+        await Deno.writeTextFile(`${root}/full/${folder}/intro.txt`, "LOCAL_TEXT");
+      }
+      for (
+        const [code, included] of [
+          ["import(`./texts/${name}.txt`)", true],
+          ["require(`./texts/${name}.txt`)", true],
+          ["import(`./texts/in${name}`)", true],
+          ["require(`../full/other/${name}.txt`)", false],
+          ["import(`./${name}.txt`)", true],
+        ] as const
+      ) {
+        const inEntry: string[] = [];
+        const inModule: string[] = [];
+        for (const projectDir of [`${root}/full`, `${root}/none`]) {
+          const adapter = createMockAdapter();
+          Object.assign(adapter.fs, {
+            isVeryfrontAdapter: () => true,
+            isMultiProjectMode: () => true,
+            getUnderlyingAdapter: () => adapter.fs,
+            getAdapterType: () => "MultiProjectFSAdapter",
+          });
+          const source = `"use client"; export const load = (name: string) => ${code};`;
+          adapter.fs.files.set(`${projectDir}/Entry.tsx`, source);
+          adapter.fs.files.set(`${projectDir}/Page.tsx`, `export { load } from "./Entry.tsx";`);
+          adapter.fs.files.set(`${projectDir}/texts/intro.txt`, "PROJECT_TEXT");
+          for (const [path, answers] of [["Entry", inEntry], ["Page", inModule]] as const) {
+            const answer = await bundleBrowserModuleWithMetadata(`${projectDir}/${path}.tsx`, {
+              adapter,
+              projectDir,
+            }).then(({ source }) => source, (error) => String(error));
+            assert(!answer.includes("LOCAL_TEXT"), answer);
+            assertEquals(answer.includes("PROJECT_TEXT"), included, `${code}: ${answer}`);
+            answers.push(
+              answer.replaceAll(projectDir, "").replaceAll(/\S*(?=(?:Entry|Page)\.tsx)/g, ""),
+            );
+          }
+        }
+        assertEquals(inEntry[0], inEntry[1], code);
+        assertEquals(inModule[0], inModule[1], code);
+      }
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+
+  it("finds no files for a stored project in the folder that the process runs in", async () => {
+    const projectDir = "/project";
+    for (const form of ["(require as any)", "require!"]) {
+      const adapter = createMockAdapter();
+      Object.assign(adapter.fs, {
+        isVeryfrontAdapter: () => true,
+        isMultiProjectMode: () => true,
+        getUnderlyingAdapter: () => adapter.fs,
+        getAdapterType: () => "MultiProjectFSAdapter",
+      });
+      const path = "./tests/integration/modules/page-${name}.test.ts";
+      adapter.fs.files.set(
+        `${projectDir}/Entry.tsx`,
+        `"use client"; export const load = (name: string) => ${form}(\`${path}\`);`,
+      );
+      adapter.fs.files.set(`${projectDir}/Page.tsx`, `export { load } from "./Entry.tsx";`);
+      for (const page of ["Entry", "Page"]) {
+        const answer = await bundleBrowserModuleWithMetadata(`${projectDir}/${page}.tsx`, {
+          adapter,
+          projectDir,
+        }).then(({ source }) => source, (error) => String(error));
+        assertStringIncludes(answer, "Could not resolve require(", `${form} ${page}`);
+        assert(!answer.includes("page-module-imports"), answer);
+      }
     }
   });
 

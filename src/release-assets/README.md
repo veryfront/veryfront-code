@@ -118,9 +118,19 @@ Hosted release builds run through `runHostedReleaseAssetBuild()` in
 `VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING`. This gate is independent
 of `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP` and of dependency pinning.
 
-- **Gate off (default):** source mode. No vendor is resolved or passed, and the
+Two optional settings limit the gate to some projects while it is ramped:
+
+- `VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT`: share of
+  projects, chosen by a stable hash of the project ID. Unset covers every
+  project; a malformed value covers none.
+- `VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS`: comma-separated
+  project IDs that are covered at any percentage.
+
+Neither has an effect while the gate is off.
+
+- **Gate off (default), or project not covered:** source mode. No vendor is resolved or passed, and the
   build output is the same as a direct source-mode `runReleaseAssetBuild()`.
-- **Gate on:** immutable mode. The vendor is the implementation registered
+- **Gate on and project covered:** immutable mode. The vendor is the implementation registered
   under the `ReleaseAssetHttpDependencyVendor` extension contract
   (`RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT`). If none is registered, the build
   fails with the typed `release-dependency-vendor-missing` error before it
@@ -188,8 +198,8 @@ Metrics, labelled with `dependency_mode`, `outcome` and, on failure,
 | `<prefix>.release_asset.build.duration`     | Build duration in milliseconds             |
 | `<prefix>.release_asset.build.dependencies` | Dependency entries in a published manifest |
 
-A release that fell back to source mode counts twice: an `immutable` `failure`
-and then the `source` outcome. The build server also logs the reason.
+A release that fell back to source mode counts twice: an `immutable` `fallback`
+and then the `source` outcome. `failure` always means that the release build failed. The build server also logs the reason.
 
 The staging and production ramp is tracked separately in
 veryfront/veryfront-issue-inbox#5798.

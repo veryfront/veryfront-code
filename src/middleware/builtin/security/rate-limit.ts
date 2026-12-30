@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import type { Middleware } from "../types.ts";
 import { getRequest } from "../types.ts";
 import type { RateLimitEntry, RateLimitStore } from "./types.ts";
@@ -70,14 +71,16 @@ export class MemoryRateLimitStore implements RateLimitStore {
 
     if (shouldSkipInterval) return;
 
-    this.cleanupInterval = setInterval(
-      () => {
-        this.removeExpired(Date.now());
-      },
-      Math.min(
-        normalizedWindowMs * CLEANUP_INTERVAL_MULTIPLIER,
-        MAX_TIMER_DELAY_MS,
-      ),
+    this.cleanupInterval = runOutsideRequests(() =>
+      setInterval(
+        () => {
+          this.removeExpired(Date.now());
+        },
+        Math.min(
+          normalizedWindowMs * CLEANUP_INTERVAL_MULTIPLIER,
+          MAX_TIMER_DELAY_MS,
+        ),
+      )
     );
 
     unrefTimer(this.cleanupInterval);
