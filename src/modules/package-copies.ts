@@ -113,9 +113,10 @@ function toFolder(path: string): string {
 function toPath(address: string): string | undefined {
   if (!address.startsWith("file:")) return undefined;
   try {
-    return fileURLToPath(address).replaceAll("\\", "/");
+    // The runtime opens a file by an escaped slash, too, which `fileURLToPath` refuses.
+    return fileURLToPath(address.replaceAll(/%2f/gi, "/")).replaceAll("\\", "/");
   } catch {
-    // No file has such a path, so the address as it is only serves the check below.
+    // No path can be told, so the address as it is only serves the check for a package.
     return address;
   }
 }

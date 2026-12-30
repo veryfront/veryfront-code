@@ -139,9 +139,16 @@ describe("modules/package-copies", () => {
     start();
     const address = await writePackage("https://esm.sh/example@5.0.0/index.mjs");
     const own = await load(first!, address);
-    const escaped = address.replace("/veryfront-http", "/%76eryfront-http");
-    assertEquals((await load(first!, escaped)).state === own.state, true);
-    assertEquals((await load(second!, escaped)).state === own.state, false);
+    for (
+      const escaped of [
+        address.replace("/veryfront-http", "/%76eryfront-http"),
+        address.replace("/http-", "%2Fhttp-"),
+        `${address.replace("/veryfront-http", "%2fveryfront-http")}?v=1`,
+      ]
+    ) {
+      assertEquals((await load(first!, escaped)).state === own.state, true, escaped);
+      assertEquals((await load(second!, escaped)).state === own.state, false, escaped);
+    }
     const { url } = await load(first!, await writePackage("https://esm.sh/other@1/x.mjs", "url"));
     const named = new URL(url!.replace(/http-[^/]*$/, "other.mjs"));
     await writeTextFile(fromFileUrl(named), "export const state = {};");
