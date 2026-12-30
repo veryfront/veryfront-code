@@ -306,7 +306,7 @@ Don't turn it on if your middleware adds a slash, for example to redirect `/guid
 Before you turn it on, check your root middleware:
 
 - Compare addresses without a trailing slash: `/admin`, not `/admin/`. For a prefix such as `/en/`, also check for `/en`.
-- For a static `index.html`, check the address of its folder. A rule that names only `/docs/index.html` no longer matches, and a redirect from `/docs` to `/docs/index.html` would repeat without end.
+- For a static `index.html`, check the address of its folder. A rule that names only `/docs/index.html` no longer matches, and a redirect to `/docs/index.html` repeats without end unless it looks for `/docs` in `c.get("originalUrl")`.
 - The address the visitor requested is in `c.get("originalUrl")`. Use it to verify a signature over the full address.
 - To redirect `/guide/` to `/guide`, look for the slash in `c.get("originalUrl")` and redirect to `c.request.url`.
 - Start redirects with `/`. A browser reads a relative redirect such as `login` from the address the visitor requested.

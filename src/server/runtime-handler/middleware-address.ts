@@ -53,12 +53,6 @@ export function getPageAddress(requestUrl: string): string {
   return url.href;
 }
 
-/** The folder of a file that may be its index, such as `/docs` for `/docs/index.html`. */
-export function getIndexFolder(pathname: string): string | undefined {
-  const folder = /^(.*)\/index[^/]*\.htm[^/]*$/i.exec(pathname)?.[1];
-  return folder === "" ? "/" : folder;
-}
-
 function isRedirect(response: Response | undefined): boolean {
   return response !== undefined && REDIRECT_STATUSES.has(response.status);
 }

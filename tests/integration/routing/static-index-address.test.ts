@@ -22,6 +22,7 @@ const FILES = {
   "public/docs/index.html": "<p>docs file</p>",
   "public/docs/de/index.html": "<p>nested file</p>",
   "public/docs/index.en.html": "<p>other file</p>",
+  "public/docs/index.copy.html": "<p>docs file</p>",
   "public/team/index.html": "<p>team file</p>",
   "public/v1.css/index.html": "<p>file with one address</p>",
 };
@@ -86,6 +87,8 @@ for (const router of ["app", "pages"] as const) {
             "other file",
             "/docs/index.en.html",
           ]);
+          const copy = "/docs/index.copy.html";
+          assertEquals(await visit(copy), [200, "docs file", copy]);
           const oneAddress = "/v1.css/index.html";
           assertEquals(await visit(oneAddress), [200, "file with one address", oneAddress]);
           assertEquals((await visit("/any/index.html"))[2], "/any/index.html");

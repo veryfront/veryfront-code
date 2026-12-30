@@ -44,10 +44,9 @@ import {
   isHomePageIndex,
   opensAsDocument,
 } from "../handlers/request/home-page-index.ts";
-import { opensFolderIndex } from "../handlers/request/static.handler.ts";
+import { getStaticPageAddress } from "../handlers/request/static.handler.ts";
 import {
   addsSlash,
-  getIndexFolder,
   getPageAddress,
   refusePageData,
   sendToPageAddress,
@@ -183,17 +182,32 @@ type AskMiddleware = (
   openPage: NextStep,
 ) => Promise<Response | undefined>;
 
-/** The one address for middleware, which is the folder's for a static `index.html`. */
-async function getNormalAddress(ctx: HandlerContext, request: Request): Promise<string> {
-  const { pathname } = new URL(request.url);
-  const folder = getIndexFolder(pathname);
-  const opensStaticFiles = request.method === "GET" || request.method === "HEAD";
-  if (folder === undefined || !opensStaticFiles || !await opensFolderIndex(ctx, pathname, folder)) {
-    return getPageAddress(request.url);
-  }
+/** The normal address for middleware, and what opens if middleware lets the visitor through. */
+async function readNormalAddress(
+  ctx: HandlerContext,
+  request: Request,
+  openPage: NextStep,
+): Promise<{ url: string; open: NextStep }> {
   const url = new URL(request.url);
-  url.pathname = folder;
-  return getPageAddress(url.href);
+  const unchanged = getPageAddress(url.href);
+  // Some servers pass on a method as the visitor wrote it, such as `get`.
+  if (!["GET", "HEAD"].includes(request.method.toUpperCase())) {
+    return { url: unchanged, open: openPage };
+  }
+  try {
+    const address = await getStaticPageAddress(ctx, url.pathname);
+    if (address === undefined) return { url: unchanged, open: openPage };
+    if (address === null) {
+      const headers = { "cache-control": "no-store" };
+      const notFound = () => Promise.resolve(new Response("Not Found", { status: 404, headers }));
+      return { url: unchanged, open: notFound };
+    }
+    url.pathname = address;
+    return { url: getPageAddress(url.href), open: openPage };
+  } catch (error) {
+    // Middleware can still answer, but the file must not open without its own address.
+    return { url: unchanged, open: () => Promise.reject(error) };
+  }
 }
 
 /** Asks middleware about the address of a page. */
@@ -359,8 +373,9 @@ export class ProjectMiddlewareRuntime {
     const isNormalized = isUrlNormalizationEnabled(ctx.config);
     if (!isNormalized) return await ask(undefined, openPage);
     let pageLocation: string | null | undefined;
-    const answer = await ask(await getNormalAddress(ctx, request), async () => {
-      const response = await openPage();
+    const { url, open } = await readNormalAddress(ctx, request, openPage);
+    const answer = await ask(url, async () => {
+      const response = await open();
       pageLocation = response?.headers.get("location");
       return response;
     });

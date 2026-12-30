@@ -1,0 +1,141 @@
+/**
+ * With `middleware.normalizeUrl`, a static `index.html` has one address for root
+ * middleware, in the server and in the project's own process. A disk that ignores letter
+ * case, as on macOS and Windows, opens no page at other spellings.
+ */
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { withEnv } from "#veryfront/testing/deno-compat.ts";
+import type { MiddlewareHandler } from "#veryfront/middleware/core/types.ts";
+import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { StaticHandler } from "#veryfront/server/handlers/request/static.handler.ts";
+import { ProjectMiddlewareRuntime } from "#veryfront/server/runtime-handler/project-middleware.ts";
+import { connectWorkerMiddleware } from "#veryfront/server/runtime-handler/worker-middleware.test-helpers.ts";
+import type { HandlerContext } from "#veryfront/types";
+
+const SITE = "https://example.com";
+const PROJECT = "/static-index";
+const FILES = ["public/docs/index.html", "public/Team/index.html", "public/about.html"];
+const WORKER_ENV = {
+  WORKER_ISOLATION_ENABLED: "1",
+  WORKER_ISOLATION_MIDDLEWARE: "1",
+  WORKER_ISOLATION_PROCESS: "1",
+  WORKER_ISOLATION_PROCESS_LAUNCHER: "/usr/bin/false",
+};
+
+/** A disk that finds a file by its name in any letter case, and lists the real names. */
+function createLooseAdapter(): RuntimeAdapter {
+  const adapter = createMockAdapter();
+  const real = new Map<string, string>();
+  for (const file of FILES) {
+    adapter.fs.files.set(`${PROJECT}/${file}`, `<p>${file}</p>`);
+    const names = `${PROJECT}/${file}`.split("/");
+    names.forEach((_, index) => {
+      const path = names.slice(0, index + 1).join("/");
+      real.set(path.toLowerCase(), path);
+    });
+  }
+  const { fs } = adapter;
+  const toReal = (path: string) => real.get(path.toLowerCase()) ?? path;
+  const { stat, readDir, readFile, readFileBytes } = fs;
+  Object.assign(fs, {
+    stat: (path: string) => stat(toReal(path)),
+    readDir: (path: string) => readDir(toReal(path)),
+    readFile: (path: string) => readFile(toReal(path)),
+    readFileBytes: (path: string) => readFileBytes!(toReal(path)),
+  });
+  return adapter;
+}
+
+async function open(
+  place: "server" | "worker",
+  address: string,
+  middleware: MiddlewareHandler,
+  adapter: RuntimeAdapter = createLooseAdapter(),
+  method = "GET",
+): Promise<Response | undefined> {
+  const isWorker = place === "worker";
+  await adapter.fs.writeFile(`${PROJECT}/middleware.ts`, "export default () => {};");
+  const runtime = new ProjectMiddlewareRuntime({
+    loadMiddleware: () => Promise.resolve([middleware]),
+    prepareWorkerMiddleware: () => Promise.resolve(connectWorkerMiddleware(middleware)),
+  });
+  const handlerContext = {
+    projectDir: PROJECT,
+    adapter,
+    config: { middleware: { normalizeUrl: true } },
+    isLocalProject: !isWorker,
+    ...(isWorker ? { prepareHostedConfigContext: () => {} } : {}),
+  } as unknown as HandlerContext;
+  const request = new Request(`${SITE}${address}`);
+  Object.defineProperty(request, "method", { value: method });
+  return await withEnv(isWorker ? WORKER_ENV : {}, () =>
+    runtime.execute({
+      request,
+      handlerContext,
+      isSharedProxy: false,
+      next: async () => (await new StaticHandler().handle(request, handlerContext)).response,
+    }));
+}
+
+/** An adapter whose disk fails on the first read of a document. */
+function createFailingAdapter(): RuntimeAdapter {
+  const adapter = createLooseAdapter();
+  const read = adapter.fs.readFileBytes!;
+  let hasFailed = false;
+  adapter.fs.readFileBytes = (path) => {
+    if (hasFailed) return read(path);
+    hasFailed = true;
+    return Promise.reject(new Error("The disk failed"));
+  };
+  return adapter;
+}
+
+const allow: MiddlewareHandler = (_c, next) => next();
+
+for (const place of ["server", "worker"] as const) {
+  describe(`static index.html on a disk (${place})`, () => {
+    it("opens at both addresses, after one question about its folder", async () => {
+      for (const address of ["/docs", "/docs/index.html?a=1"]) {
+        const asked: unknown[] = [];
+        const response = await open(place, address, (c, next) => {
+          asked.push(new URL(c.request.url).pathname, c.get("originalUrl"));
+          return next();
+        });
+        assertEquals(await response?.text(), "<p>public/docs/index.html</p>", address);
+        assertEquals(asked, ["/docs", `${SITE}${address}`]);
+      }
+      const team = await open(place, "/Team/index.html", allow);
+      assertEquals(await team?.text(), "<p>public/Team/index.html</p>");
+      assertEquals((await open(place, "/about.html", allow))?.status, 200);
+    });
+
+    it("has the folder's address for a method in lower case", async () => {
+      const refuse: MiddlewareHandler = (c, next) =>
+        new URL(c.request.url).pathname === "/docs" ? c.text("refused", { status: 403 }) : next();
+      for (const method of ["GET", "HEAD", "get", "head"]) {
+        const response = await open(place, "/docs/index.html", refuse, undefined, method);
+        assertEquals(response?.status, 403, method);
+      }
+    });
+
+    it("opens no page at another spelling of its names", async () => {
+      const spellings = ["/DOCS", "/Docs/", "/DOCS/index.html", "/docs/INDEX.html"];
+      for (const address of [...spellings, "/docs/index.HTML", "/team", "/ABOUT.html"]) {
+        const response = await open(place, address, allow);
+        assertEquals([response?.status, await response?.text()], [404, "Not Found"], address);
+      }
+    });
+
+    it("lets middleware answer when the disk fails, and opens nothing", async () => {
+      const own: MiddlewareHandler = (c) => c.text("own answer");
+      const answer = await open(place, "/docs/index.html", own, createFailingAdapter());
+      assertEquals(await answer?.text(), "own answer");
+      const page = await open(place, "/docs/index.html", allow, createFailingAdapter())
+        .catch(() => undefined);
+      assertEquals(page?.ok ?? false, false);
+    });
+  });
+}

@@ -20,6 +20,8 @@ import {
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { type StaticFileOptions, StaticFileService } from "../../services/static/index.ts";
 import { addNonceToHtmlTags } from "#veryfront/html/nonce-injection.ts";
+import { isVirtualFilesystem } from "#veryfront/platform/adapters/fs/wrapper.ts";
+import { normalizePath } from "#veryfront/utils/path-utils.ts";
 import { computeEtag } from "../utils/etag.ts";
 import { isVersionedProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-scripts.ts";
 
@@ -57,17 +59,50 @@ function getStaticFileOptions(ctx: HandlerContext): StaticFileOptions {
   };
 }
 
-/** Whether an address opens the same static file as the address of its folder. */
-export async function opensFolderIndex(
+const INDEX_FILE = "/index.html";
+
+/** Whether every name in an address is written as in the file system, letter case included. */
+async function hasExactNames(
   ctx: HandlerContext,
   pathname: string,
-  folder: string,
+  filePath: string,
 ): Promise<boolean> {
+  const own = normalizePath(pathname).replace(/\/$/, "");
+  const names = own && filePath.endsWith(own) ? own : `${own}${INDEX_FILE}`;
+  if (!filePath.endsWith(names)) return false;
+  let directory = filePath.slice(0, -names.length);
+  for (const name of names.split("/").filter(Boolean)) {
+    let isListed = false;
+    for await (const entry of ctx.adapter.fs.readDir(directory)) isListed ||= entry.name === name;
+    if (!isListed) return false;
+    directory += `/${name}`;
+  }
+  return true;
+}
+
+/**
+ * The one address of static HTML: that of the folder for an `index.html`. Undefined if the
+ * address opens no static HTML or is the only one, and null for another way to write the
+ * names, which a file system that ignores letter case accepts.
+ */
+export async function getStaticPageAddress(
+  ctx: HandlerContext,
+  pathname: string,
+): Promise<string | null | undefined> {
   const service = new StaticFileService();
+  const isIndexFile = pathname.endsWith(INDEX_FILE);
+  // A project that isn't on a disk is stored with exact names.
+  const hasLooseNames = !isVirtualFilesystem(ctx.adapter.fs) &&
+    (service.shouldProbeIndexPage(pathname) || /\.htm[^/]*$/i.test(pathname));
+  if (!isIndexFile && !hasLooseNames) return undefined;
+
   const options = getStaticFileOptions(ctx);
   const file = await service.resolveFile(pathname, options);
-  if (file === null) return false;
-  return (await service.resolveFile(folder, options))?.etag === file.etag;
+  if (!file) return undefined;
+  if (hasLooseNames && !await hasExactNames(ctx, pathname, file.path)) return null;
+  if (!isIndexFile) return undefined;
+  const folder = pathname.slice(0, -INDEX_FILE.length) || "/";
+  return (await service.resolveFile(folder, options))?.path === file.path ? folder : undefined;
 }
 
 export class StaticHandler extends BaseHandler {
