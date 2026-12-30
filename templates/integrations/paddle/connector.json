@@ -359,6 +359,109 @@
           }
         }
       }
+    },
+    {
+      "id": "paddle__get_product",
+      "name": "Get Product",
+      "description": "Get product details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.paddle.com/products/{productId}",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Paddle product ID",
+            "required": true
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related entities to include, e.g. prices"
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "paddle__get_price",
+      "name": "Get Price",
+      "description": "Get price details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.paddle.com/prices/{priceId}",
+        "params": {
+          "priceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Paddle price ID",
+            "required": true
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related entities to include, e.g. product"
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "paddle__get_customer",
+      "name": "Get Customer",
+      "description": "Get customer details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.paddle.com/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Paddle customer ID",
+            "required": true
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "paddle__get_transaction",
+      "name": "Get Transaction",
+      "description": "Get transaction details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.paddle.com/transactions/{transactionId}",
+        "params": {
+          "transactionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Paddle transaction ID",
+            "required": true
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related entities to include, e.g. customer,address"
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
     }
   ],
   "prompts": [
@@ -384,7 +487,10 @@
       "icon": "search"
     }
   ],
-  "suggestedWith": ["slack", "sheets"],
+  "suggestedWith": [
+    "slack",
+    "sheets"
+  ],
   "SETUP_GUIDE": {
     "title": "Paddle setup",
     "steps": [
