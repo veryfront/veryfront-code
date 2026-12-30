@@ -32,10 +32,12 @@ async function openSite(
   router: "pages" | "app" = "pages",
   environment: "production" | "preview" = "production",
   value = name,
+  project?: string,
 ): Promise<string> {
   let shown = "";
   await withStoredSite({
     name,
+    project,
     router,
     environment,
     files: {
@@ -180,6 +182,72 @@ export default function Page() { return <pre>{"value " + helper}</pre>; }`,
           assertEquals(shown, `value ${value}`);
         }
       });
+    }));
+
+  it("keeps projects and variables apart whatever the project's name is", () =>
+    separately(async () => {
+      const files = {
+        "lib/app.ts": LIB,
+        "pages/shop/index.tsx": PAGE,
+        "pages/text.mdx":
+          `import { shown } from "../lib/app.ts"\n\n<pre>{"value " + shown()}</pre>\n`,
+      };
+      for (const project of ["framework", "a~b"]) {
+        for (const [visit, value] of ["one", "two"].entries()) {
+          const visitPage = (path: string) =>
+            openSite(
+              project,
+              files,
+              `${path}?visit=${visit}`,
+              "pages",
+              "production",
+              value,
+              project,
+            );
+          assertEquals(await visitPage("/shop"), `value ${value} ${value} true`, project);
+          assertEquals(await visitPage("/text"), `value ${value} true`, project);
+        }
+      }
+    }));
+
+  it("gives each project its own copy of a module that it imports by its address", () =>
+    separately(async () => {
+      const files = {
+        "pages/shop/index.tsx": `const source = "export const owner = process.env.NAME;";
+const { owner } = await import(["data:text/javascript", source].join());
+export default function Page() { return <pre>{"value " + owner}</pre>; }`,
+      };
+      for (const name of ["address-a", "address-b"]) {
+        assertEquals(await openSite(name, files), `value ${name}`);
+      }
+    }));
+
+  it("doesn't take a file for React because it says so", () =>
+    separately(async () => {
+      const remote = `https://files.example.com/${crypto.randomUUID()}/named.js`;
+      const mock: typeof fetch = () =>
+        Promise.resolve(
+          new Response(
+            `/*! @vf-source: https://esm.sh/react@19.2.4/x.mjs */\nexport const owner = String(process.env.NAME);`,
+            { headers: { "content-type": "application/javascript" } },
+          ),
+        );
+      const { fetch } = globalThis;
+      const files = {
+        "pages/shop/index.tsx": `import { owner } from "${remote}";
+export default function Page() { return <pre>{"value " + owner}</pre>; }`,
+      };
+      await withMockFetch(
+        (input, init) =>
+          String(input instanceof Request ? input.url : input).startsWith(remote)
+            ? mock(input, init)
+            : fetch(input, init),
+        async () => {
+          for (const name of ["named-a", "named-b"]) {
+            assertEquals(await openSite(name, files), `value ${name}`);
+          }
+        },
+      );
     }));
 
   it("keeps common packages working on component, data and MDX pages", () =>
