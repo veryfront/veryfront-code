@@ -1386,7 +1386,7 @@ describe("chat/provider-errors", () => {
       );
     }
 
-    for (const kind of ["account_balance", "agent_run", "provider_spend"] as const) {
+    for (const kind of ["account_balance", "agent_run"] as const) {
       it(`keeps limit.kind ${kind} from a gateway 402 next to the curated message`, async () => {
         const error = await gatewayCreditError({ ...creditProblem, limit: { kind } });
 
@@ -1397,6 +1397,24 @@ describe("chat/provider-errors", () => {
         );
       });
     }
+
+    it("never presents provider spend as a wallet balance, even with generic error text", async () => {
+      const limit = { kind: "provider_spend" };
+      const expected = {
+        code: "AI_PROVIDER_SPEND_LIMIT_EXCEEDED",
+        message:
+          "The AI provider spend limit has been reached. Try again later or ask an administrator to raise the AI provider spend limit.",
+        status: 402,
+        limit,
+      };
+      for (
+        const body of [creditProblem, { slug: "insufficient-credits", error: "Limit reached" }]
+      ) {
+        const error = await gatewayCreditError({ ...body, limit });
+        assertEquals(parseProviderError(error), expected);
+        assertEquals(parseProviderError(createRuntimeProviderStreamFailure(error)), expected);
+      }
+    });
 
     it("keeps the gateway kind when the spend guard names its window", async () => {
       const problem = {
