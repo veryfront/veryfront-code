@@ -67,6 +67,41 @@ async function assertResolvedModuleFile(
 }
 
 describe("resolveModuleFile", () => {
+  for (const indexed of [true, false]) {
+    for (const extension of [".ts", ".tsx", ".js", ".jsx", ".mjs", ".mdx"]) {
+      it(`preserves exact project source ${extension} with indexed=${indexed}`, async () => {
+        const source = `components/Counter${extension}`;
+        let sourcePresent = true;
+        const reads: string[] = [];
+        const read = (path: string): Promise<string> => {
+          reads.push(path);
+          const relative = path.replace(/^\/project\//, "");
+          if (relative === source && sourcePresent) return Promise.resolve("client source");
+          if (
+            relative === (extension === ".tsx" ? "components/Counter.ts" : "components/Counter.tsx")
+          ) return Promise.resolve("server sibling");
+          return Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+        };
+        const adapter = {
+          ...mockAdapter,
+          fs: {
+            ...mockAdapter.fs,
+            readFile: read,
+            resolveFile: indexed ? () => Promise.resolve("components/Counter.tsx") : undefined,
+          },
+        };
+        const path = `_vf_modules/${source}.js?ssr=true`;
+        const readers = { project: read, framework: () => Promise.resolve("") };
+        const result = await resolveModuleFile(path, adapter, "/project", readers);
+        assertEquals(result?.sourceCode, "client source");
+        sourcePresent = false;
+        reads.length = 0;
+        assertEquals(await resolveModuleFile(path, adapter, "/project", readers), null);
+        assertEquals(reads, [indexed ? source : `/project/${source}`]);
+      });
+    }
+  }
+
   it("resolves source-qualified framework references without appending another ending", async () => {
     await assertResolvedModuleFile(
       "_vf_modules/_veryfront/html/managed-head-protocol.ts.js",

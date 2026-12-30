@@ -67,7 +67,20 @@ export async function resolveModuleFile(
   const rawPath = isFramework ? withoutVfModules.slice(FRAMEWORK_PREFIX.length) : withoutVfModules;
   const filePathWithoutJs = rawPath.replace(/\?.*$/s, "").replace(/\.js$/, "");
 
-  const hasKnownExt = MODULE_EXTENSIONS.some((ext) => filePathWithoutJs.endsWith(ext));
+  const hasKnownExt = /\.(?:[cm]?[jt]sx?|mdx?)$/.test(filePathWithoutJs);
+  if (!isFramework && hasKnownExt) {
+    // Source-qualified addresses name one file. Index resolvers and directory
+    // fallbacks can substitute a sibling, so read that file directly.
+    const useLocalPath = projectDir !== undefined && !adapter.fs.resolveFile;
+    const path = useLocalPath
+      ? join(stripTrailingSlashes(projectDir), filePathWithoutJs)
+      : filePathWithoutJs;
+    const readProjectFile = readers?.project ??
+      (useLocalPath
+        ? (path: string) => getLocalFs().readTextFile(path)
+        : (path: string) => adapter.fs.readFile(path));
+    return await tryReadFile(path, readProjectFile);
+  }
   const filePathWithoutExt = hasKnownExt
     ? filePathWithoutJs.replace(/\.(tsx|ts|jsx|js|mdx)$/, "")
     : filePathWithoutJs;
@@ -107,12 +120,6 @@ export async function resolveModuleFile(
     const readProjectFile = readers?.project ?? ((path: string) => localFs.readTextFile(path));
 
     for (const prefix of DIRECTORY_PREFIXES) {
-      if (hasKnownExt) {
-        const absolutePath = join(normalizedProjectDir, prefix + filePathWithoutJs);
-        const result = await tryReadFile(absolutePath, readProjectFile);
-        if (result) return result;
-      }
-
       for (const ext of MODULE_EXTENSIONS) {
         const absolutePath = join(normalizedProjectDir, prefix + filePathWithoutExt + ext);
         const result = await tryReadFile(absolutePath, readProjectFile);
