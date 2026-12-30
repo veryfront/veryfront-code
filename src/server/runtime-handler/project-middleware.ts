@@ -44,8 +44,10 @@ import {
   isHomePageIndex,
   opensAsDocument,
 } from "../handlers/request/home-page-index.ts";
+import { opensFolderIndex } from "../handlers/request/static.handler.ts";
 import {
   addsSlash,
+  getIndexFolder,
   getPageAddress,
   refusePageData,
   sendToPageAddress,
@@ -180,6 +182,19 @@ type AskMiddleware = (
   url: string | undefined,
   openPage: NextStep,
 ) => Promise<Response | undefined>;
+
+/** The one address for middleware, which is the folder's for a static `index.html`. */
+async function getNormalAddress(ctx: HandlerContext, request: Request): Promise<string> {
+  const { pathname } = new URL(request.url);
+  const folder = getIndexFolder(pathname);
+  const opensStaticFiles = request.method === "GET" || request.method === "HEAD";
+  if (folder === undefined || !opensStaticFiles || !await opensFolderIndex(ctx, pathname, folder)) {
+    return getPageAddress(request.url);
+  }
+  const url = new URL(request.url);
+  url.pathname = folder;
+  return getPageAddress(url.href);
+}
 
 /** Asks middleware about the address of a page. */
 async function askForPage(
@@ -344,7 +359,7 @@ export class ProjectMiddlewareRuntime {
     const isNormalized = isUrlNormalizationEnabled(ctx.config);
     if (!isNormalized) return await ask(undefined, openPage);
     let pageLocation: string | null | undefined;
-    const answer = await ask(getPageAddress(request.url), async () => {
+    const answer = await ask(await getNormalAddress(ctx, request), async () => {
       const response = await openPage();
       pageLocation = response?.headers.get("location");
       return response;

@@ -18,7 +18,7 @@ import {
   PRIORITY_MEDIUM_STATIC,
 } from "#veryfront/utils/constants/index.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { StaticFileService } from "../../services/static/index.ts";
+import { type StaticFileOptions, StaticFileService } from "../../services/static/index.ts";
 import { addNonceToHtmlTags } from "#veryfront/html/nonce-injection.ts";
 import { computeEtag } from "../utils/etag.ts";
 import { isVersionedProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-scripts.ts";
@@ -44,6 +44,30 @@ function isProductionBuildAssetPath(pathname: string): boolean {
 function isDynamicBuildFallbackPath(pathname: string): boolean {
   return pathname.startsWith("/_veryfront/pages/") ||
     pathname.startsWith("/_veryfront/data/");
+}
+
+function getStaticFileOptions(ctx: HandlerContext): StaticFileOptions {
+  const isLocalProject = !!ctx.isLocalProject;
+  return {
+    projectDir: ctx.projectDir,
+    adapter: ctx.adapter,
+    isPreviewMode: ctx.requestContext?.mode === "preview" && !isLocalProject,
+    isLocalProject,
+    buildOutDir: ctx.config?.build?.outDir,
+  };
+}
+
+/** Whether an address opens the same static file as the address of its folder. */
+export async function opensFolderIndex(
+  ctx: HandlerContext,
+  pathname: string,
+  folder: string,
+): Promise<boolean> {
+  const service = new StaticFileService();
+  const options = getStaticFileOptions(ctx);
+  const file = await service.resolveFile(pathname, options);
+  if (file === null) return false;
+  return (await service.resolveFile(folder, options))?.etag === file.etag;
 }
 
 export class StaticHandler extends BaseHandler {
@@ -88,17 +112,9 @@ export class StaticHandler extends BaseHandler {
       async () => {
         const method = req.method.toUpperCase();
         const isHead = method === "HEAD";
-        const isLocal = !!ctx.isLocalProject;
-        const isPreviewMode = ctx.requestContext?.mode === "preview" && !isLocal;
         const builder = this.createResponseBuilder(ctx)
           .withCORS(req, ctx.securityConfig?.cors);
-        const resolveOptions = {
-          projectDir: ctx.projectDir,
-          adapter: ctx.adapter,
-          isPreviewMode,
-          isLocalProject: isLocal,
-          buildOutDir: ctx.config?.build?.outDir,
-        };
+        const resolveOptions = getStaticFileOptions(ctx);
 
         const result = await this.staticService.resolveFile(pathname, resolveOptions);
 
