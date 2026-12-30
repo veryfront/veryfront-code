@@ -7,11 +7,12 @@
  * layout modules and renders the React tree. No page or layout module is
  * imported in the host realm on this path.
  *
- * It supports TSX/JSX pages, client pages included, Markdown and MDX pages, the
- * layouts of either kind, the App Router's `loading` and `error` components, the
- * framework's React components, `react-dom` and npm packages that need no React
- * of their own. Anything else is refused with a typed 503 naming the missing
- * feature: a page is never rendered on the host instead.
+ * It supports TSX/JSX pages, client pages included, Markdown and MDX pages with
+ * the metadata they export, the layouts of either kind, the App Router's
+ * `loading` and `error` components, the framework's React components,
+ * `react-dom` and npm packages that need no React of their own. Anything else
+ * is refused with a typed 503 naming the missing feature: a page is never
+ * rendered on the host instead.
  *
  * @module rendering/orchestrator/isolated-page-render
  */
@@ -21,6 +22,7 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import * as pathHelper from "#veryfront/compat/path";
 import type { EntityInfo, LayoutItem, PageBundle } from "#veryfront/types";
 import { rendererLogger, throwIfAborted } from "#veryfront/utils";
+import { RENDER_ERROR } from "#veryfront/errors";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { flattenRouteParams } from "#veryfront/routing/flatten-route-params.ts";
 import { extractRouteParams } from "#veryfront/utils/route-path-utils.ts";
@@ -37,6 +39,9 @@ import {
   ISOLATED_ERROR_KEY,
   ISOLATED_LAYOUT_PROPS_KEY,
   ISOLATED_LOADING_KEY,
+  ISOLATED_METADATA_KEY,
+  type PageMetadataContext,
+  readIsolatedPageMetadata,
 } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
 import {
@@ -207,6 +212,22 @@ function registeredComponentUsed(
   return names.find((name) => used.has(name));
 }
 
+/** What the host passes to the `generateMetadata` of an MDX page. */
+function metadataContext(input: IsolatedPageRenderInput): PageMetadataContext {
+  const { url, params } = input.options;
+  const { path, frontmatter } = input.pageInfo.entity;
+  return {
+    params: flattenRouteParams(params),
+    query: url ? Object.fromEntries(url.searchParams) : {},
+    slug: input.slug,
+    path,
+    frontmatter: frontmatter ?? {},
+  };
+}
+
+/** Whether compiled MDX may export metadata, itself or from another module. */
+const MAY_EXPORT_METADATA = /metadata|\*\s*from/i;
+
 /**
  * Render the page in its project worker and assemble the document on the host.
  */
@@ -351,6 +372,24 @@ export function renderPageInProjectWorker(
       }
     };
 
+    // Before the page renders, as on the host: when it fails, so does the
+    // request, and the route's error component does not present it.
+    let collectedMetadata: Record<string, unknown> = {};
+    if (contentBundle && MAY_EXPORT_METADATA.test(contentBundle.compiledCode ?? "")) {
+      const props = { [ISOLATED_METADATA_KEY]: metadataContext(input) };
+      try {
+        const { html } = await render(pagePath, prepared, props, new Map());
+        collectedMetadata = readIsolatedPageMetadata(html);
+      } catch (error) {
+        const refusal = unsupportedImportRefusal(error);
+        if (refusal || !(error instanceof ProjectRenderError)) throw refusal ?? error;
+        throw RENDER_ERROR.create({
+          detail: `Failed to read the metadata of an MDX page: ${error.message}`,
+          context: { slug: input.slug, error },
+        });
+      }
+    }
+
     let shownErrorPath: string | undefined;
     let errorBoundaryCause: unknown;
     let rendered: Awaited<ReturnType<typeof render>> & {
@@ -382,7 +421,7 @@ export function renderPageInProjectWorker(
         pageBundle,
         layoutBundle: undefined,
         nestedLayouts: input.nestedLayouts,
-        collectedMetadata: {},
+        collectedMetadata,
         slug: input.slug,
         cssImports: [...rendered.stylesheets],
         options: documentOptions,

@@ -40,6 +40,72 @@ export const ISOLATED_LOADING_KEY = "__veryfrontIsolatedLoading";
 export const ISOLATED_ERROR_KEY = "__veryfrontIsolatedError";
 
 /**
+ * Prop with what `generateMetadata` receives. With it, the entry renders the
+ * metadata its MDX page exports, as {@link readIsolatedPageMetadata} reads it,
+ * instead of the page.
+ */
+export const ISOLATED_METADATA_KEY = "__veryfrontIsolatedMetadata";
+
+/** What `generateMetadata` of an MDX page receives. */
+export interface PageMetadataContext {
+  params: Record<string, string>;
+  query: Record<string, string>;
+  slug: string;
+  path: string;
+  frontmatter: Record<string, unknown>;
+}
+
+/**
+ * A metadata value as JSON that keeps what JSON alone would lose: an
+ * `undefined`, which replaces a frontmatter value, a date and a URL.
+ */
+function encodeMetadata(value: unknown): unknown {
+  if (value === undefined) return ["undefined"];
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (value instanceof Date) return ["date", value.getTime()];
+  if (value instanceof URL) return ["url", value.href];
+  if (Array.isArray(value)) return ["array", Array.from(value, encodeMetadata)];
+  if (typeof value === "object") {
+    const prototype = Object.getPrototypeOf(value);
+    if (
+      prototype === null || prototype === Object.prototype ||
+      Object.prototype.toString.call(value) === "[object Module]"
+    ) {
+      return ["object", Object.entries(value).map(([key, item]) => [key, encodeMetadata(item)])];
+    }
+  }
+  throw new Error("__UNSUPPORTED__");
+}
+
+function decodeMetadata(encoded: unknown): unknown {
+  if (!Array.isArray(encoded)) return encoded;
+  const [kind, value] = encoded;
+  if (kind === "undefined") return undefined;
+  if (kind === "date") return new Date(value ?? NaN);
+  if (kind === "url") return new URL(value);
+  if (kind === "array") return value.map(decodeMetadata);
+  if (kind === "object") {
+    return Object.fromEntries(
+      value.map(([key, item]: [string, unknown]) => [key, decodeMetadata(item)]),
+    );
+  }
+  throw new TypeError("Unknown metadata value");
+}
+
+/** The metadata in the markup of an entry rendered with {@link ISOLATED_METADATA_KEY}. */
+export function readIsolatedPageMetadata(html: string): Record<string, unknown> {
+  try {
+    const encoded = html.match(/^<p>([^<]*)<\/p>$/)![1]!;
+    const metadata = decodeMetadata(JSON.parse(decodeURIComponent(encoded)));
+    if (metadata && typeof metadata === "object") return metadata as Record<string, unknown>;
+  } catch {
+    // Reported below: the project's process wrote this, so its text stays out.
+  }
+  throw new Error("The page returned metadata that cannot be read");
+}
+
+/**
  * Source of one render entry that imports the page and its layouts, so they
  * share a single module graph: a context created in a shared project module
  * is the same object for the layout that provides it and the page that reads
@@ -69,7 +135,12 @@ export function createIsolatedPageEntrySource(
   const errorKey = JSON.stringify(ISOLATED_ERROR_KEY);
   const loadingKey = JSON.stringify(ISOLATED_LOADING_KEY);
   const clientLayoutsKey = JSON.stringify(ISOLATED_CLIENT_LAYOUTS_KEY);
-  return `import { createElement, Suspense } from "react";
+  const metadataKey = JSON.stringify(ISOLATED_METADATA_KEY);
+  const encodeSource = encodeMetadata.toString().replace(
+    "__UNSUPPORTED__",
+    `${UNSUPPORTED_RENDER_PREFIX} metadata values other than plain data yet`,
+  );
+  return `import { createElement, Suspense, use } from "react";
 ${imports.join("\n")}
 ${classifyComponentExport.toString()}
 const selectComponentExport = ${selectComponentExport.toString()};
@@ -82,16 +153,22 @@ function component(namespace, specifier) {
   return found;
 }
 function contentPage(namespace, specifier) {
-  const { metadata, generateMetadata } = namespace;
-  if ((metadata && typeof metadata === "object") || typeof generateMetadata === "function") {
-    throw new Error(${
-    JSON.stringify(`${UNSUPPORTED_RENDER_PREFIX} metadata exported by an MDX page yet`)
-  });
-  }
   const Content = namespace.MDXContent || namespace.default;
   if (!Content) throw new Error("No content exported from " + specifier);
   return () => createElement(Content, { components: {} });
 }
+const encodeMetadata = ${encodeSource};
+async function readMetadata({ metadata, generateMetadata }, context) {
+  const collected = metadata && typeof metadata === "object" ? { ...metadata } : {};
+  if (typeof generateMetadata === "function") {
+    const generated = await generateMetadata(context);
+    if (generated && typeof generated === "object") Object.assign(collected, generated);
+  }
+  // A quote is the one character that this leaves and markup escapes.
+  return encodeURIComponent(JSON.stringify(encodeMetadata(collected))).replaceAll("'", "%27");
+}
+// The parent starts the reading, so it runs once however often this one waits.
+const Metadata = ({ reading }) => createElement("p", null, use(reading));
 function contentLayout(namespace) {
   const Layout = namespace.MDXLayout || namespace.MainLayout || namespace.default;
   return ({ children }) =>
@@ -99,6 +176,9 @@ function contentLayout(namespace) {
 }
 const [Page, ...layouts] = [${components.join(", ")}];
 export default function VeryfrontIsolatedPage(props) {
+  if (props[${metadataKey}]) {
+    return createElement(Metadata, { reading: readMetadata(Module0, props[${metadataKey}]) });
+  }
   const {
     [${key}]: layoutProps = [],
     [${loadingKey}]: loading = false,

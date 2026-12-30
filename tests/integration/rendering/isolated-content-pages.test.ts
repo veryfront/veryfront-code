@@ -106,7 +106,7 @@ function render(
   extra: { studioEmbed?: boolean } = {},
 ): Promise<string> {
   return withRenderer(projectDir, slug, isolated, async (renderer, options) => {
-    const { html } = await renderer.renderPage(slug, {
+    const { html } = await renderer.renderPage(slug.split("?")[0]!, {
       ...options,
       ...extra,
       skipCacheCheck: true,
@@ -315,25 +315,123 @@ export { note };
     });
   });
 
-  it("refuses an MDX page that exports metadata", async () => {
-    const page = "\n\n# Page\n";
+  /** The metadata of an MDX page, and whether its document must show it. */
+  const METADATA: Array<[string, string, string]> = [
+    [
+      "a constant",
+      `export const metadata = { title: "It's <Own> & 100%", description: "Näme 🙂" };`,
+      ">It&#39;s &lt;Own&gt; &amp; 100%</title>",
+    ],
+    [
+      "a function of the address",
+      `export async function generateMetadata({ params, query, slug, path, frontmatter }) {
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  return { title: [params.name, query.tab, slug, frontmatter.title].join("|"),
+    description: path + String(frontmatter.date) };
+}`,
+      ">first|open|docs/first|Matter</title>",
+    ],
+    [
+      "both, with the function's on top",
+      `export const metadata = { title: "Constant", description: "Kept" };
+export const generateMetadata = () => ({ title: "Generated" });`,
+      ">Generated</title>",
+    ],
+    ["a shared module", `export * from "../../../lib/meta.ts";`, ">Shared</title>"],
+    [
+      "tags, dates, addresses and missing values",
+      `export const metadata = {
+  title: undefined,
+  og: { image: new URL("https://example.com/a.png?b=1&c=2"), published: new Date(0) },
+  meta: [{ name: "robots", content: "noindex" }],
+  links: [{ rel: "canonical", href: "/docs" }],
+  themeColor: null,
+  updated: new Date(1000),
+};`,
+      'content="noindex"',
+    ],
+    [
+      "values that are no objects",
+      `export const metadata = "text"; export const generateMetadata = () => null;`,
+      ">Matter</title>",
+    ],
+  ];
+
+  for (const [name, code, expected] of METADATA) {
+    it(`shows metadata from ${name} as the host does`, async () => {
+      await inProject({
+        "app/layout.tsx": ROOT_LAYOUT,
+        "lib/meta.ts": `${mark("shared")}export const metadata = { title: "Shared" };`,
+        "app/docs/[name]/page.mdx":
+          `---\ntitle: Matter\ndate: 2024-05-06\n---\n${code}\n\n# Page\n`,
+      }, async (projectDir) => {
+        const isolated = await render(projectDir, "docs/first?tab=open", true);
+        assertEquals(takeEvaluatedOnHost(), []);
+        assertStringIncludes(isolated, expected);
+        assertStringIncludes(isolated, "Page</h1>");
+        assertEquals(isolated, await render(projectDir, "docs/first?tab=open", false));
+      });
+    });
+  }
+
+  it("shows the metadata of an MDX page in a layout without a document", async () => {
+    await inProject({
+      "pages/guide.mdx": `export const metadata = { title: "Own" };\n\n# Page\n`,
+    }, async (projectDir) => {
+      const isolated = await render(projectDir, "guide", true);
+      assertStringIncludes(isolated, ">Own</title>");
+      assertEquals(isolated, await render(projectDir, "guide", false));
+    });
+  });
+
+  it("reads the metadata once per render", async () => {
     await inProject({
       "app/layout.tsx": ROOT_LAYOUT,
-      "lib/meta.ts": `export const metadata = { title: "Shared" };`,
-      "app/constant/page.mdx": `export const metadata = { title: "Own" };${page}`,
-      "app/generated/page.mdx": `export function generateMetadata() { return {}; }${page}`,
-      "app/shared/page.mdx": `export * from "../../lib/meta.ts";${page}`,
+      "app/guide/page.mdx": `export const calls = { total: 0 };
+export async function generateMetadata() {
+  calls.total++;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  return { title: "Read" };
+}
+
+calls: {calls.total}
+`,
     }, async (projectDir) => {
-      for (const slug of ["constant", "generated", "shared"]) {
-        const error = await assertRejects(
-          () => render(projectDir, slug, true),
-          Error,
-          undefined,
-          slug,
-        );
+      assertStringIncludes(await render(projectDir, "guide", true), "calls: <!-- -->1");
+    });
+  });
+
+  it("fails as the host does when the metadata of a page does", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/error.tsx": `export default function Failed() { return <p>Failed</p>; }`,
+      "app/thrown/page.mdx":
+        `export function generateMetadata() { throw new TypeError("No metadata"); }\n\n# Page\n`,
+      "app/rejected/page.mdx":
+        `export async function generateMetadata() { throw new TypeError("No metadata"); }\n\n# Page\n`,
+    }, async (projectDir) => {
+      for (const slug of ["thrown", "rejected"]) {
+        for (const isolated of [false, true]) {
+          const error = await assertRejects(() => render(projectDir, slug, isolated), Error);
+          // The page never rendered, so its error component has nothing to replace.
+          assertEquals(resolveSSRFailure(error, { isLocalProject: false }).kind, "server-error");
+          assertStringIncludes(String(error), "No metadata");
+        }
+      }
+    });
+  });
+
+  it("refuses metadata that cannot leave the project's process", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/function/page.mdx": `export const metadata = { title: () => "Own" };\n\n# Page\n`,
+      "app/map/page.mdx": `export const metadata = { og: new Map() };\n\n# Page\n`,
+    }, async (projectDir) => {
+      for (const slug of ["function", "map"]) {
+        const error = await assertRejects(() => render(projectDir, slug, true), Error);
         const failure = resolveSSRFailure(error, { isLocalProject: false });
         assert(failure.kind === "overloaded", `${slug}: ${error}`);
-        assertStringIncludes(failure.error.message, "metadata exported by an MDX page");
+        assertStringIncludes(failure.error.message, "metadata values other than plain data");
       }
     });
   });
