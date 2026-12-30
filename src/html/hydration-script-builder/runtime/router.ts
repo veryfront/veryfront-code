@@ -736,9 +736,12 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
         return;
       }
 
-      if (historyMode === "push") {
+      // In a built project the other router has already added the entry for this click.
+      const hasEntry = window.veryFrontRouter !== undefined &&
+        new URL(href, window.location.href).href === window.location.href;
+      if (historyMode === "push" && !hasEntry) {
         window.history.pushState({ pageData, scrollY: 0 }, "", href);
-      } else if (historyMode === "replace") {
+      } else if (historyMode !== "none") {
         window.history.replaceState({ pageData, scrollY: 0 }, "", href);
       }
 
@@ -785,7 +788,8 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     } catch (error) {
       hideNavigationProgress();
 
-      if (signal.aborted || (error as Error).name === "AbortError") {
+      // A request that took too long also ends with an AbortError, but the visitor still waits.
+      if (signal.aborted) {
         log("Navigation aborted");
         return;
       }

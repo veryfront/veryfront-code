@@ -152,12 +152,25 @@ describe("DOM Utils", () => {
     });
 
     it("leaves links with another scheme or host to the browser", () => {
-      const hrefs = ["tel:+123", "sms:+123", "TEL:+123", " blob:x", "//cdn.example.com/a"];
+      const hrefs = [
+        "tel:+123",
+        "sms:+123",
+        "TEL:+123",
+        " blob:x",
+        "//cdn.example.com/a",
+        "http-client",
+      ];
       for (const href of hrefs) {
         assertEquals(isInternalLink(createMockAnchor(href)), false, href);
       }
       // A colon after the first slash belongs to the path.
-      for (const href of ["/a:b", "./a:b", "?at=10:30", "httpd"]) {
+      for (const href of ["/a:b", "./a:b", "?at=10:30"]) {
+        assertEquals(isInternalLink(createMockAnchor(href)), true, href);
+      }
+    });
+
+    it("keeps script addresses from the browser", () => {
+      for (const href of ["javascript:void 0", " JavaScript:void 0"]) {
         assertEquals(isInternalLink(createMockAnchor(href)), true, href);
       }
     });

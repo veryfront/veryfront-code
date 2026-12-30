@@ -25,9 +25,12 @@ import {
 
 const logger = rendererLogger.component("veryfront");
 
-/** Whether a link can lead to a page of this site: not another scheme, host or a hash. */
+/**
+ * Whether a link can lead to a page of this site: not another scheme, host or a hash.
+ * A script address stays with the router, which does not run it.
+ */
 export function isPageHref(href: string): boolean {
-  return !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href.trim());
+  return !/^(?:http|(?!javascript:)[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href.trim());
 }
 
 export function isInternalLink(target: HTMLAnchorElement): boolean {

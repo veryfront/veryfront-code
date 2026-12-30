@@ -326,7 +326,7 @@ describe("rendering/client/VeryfrontRouter — soft same-route navigation", () =
     const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
     try {
       const router = new VeryfrontRouter({ baseUrl: "https://example.com" });
-      for (const path of ["/scripted#part", "/scripted"]) {
+      for (const path of ["/scripted#part", "/scripted", "/scripted?b=2#part"]) {
         // deno-lint-ignore no-explicit-any
         (router as any).pageLoader.setCache(path, { requiresFullDocumentNavigation: true });
       }
@@ -337,6 +337,9 @@ describe("rendering/client/VeryfrontRouter — soft same-route navigation", () =
       assertEquals(history.length, 2);
       await router.navigate("/scripted");
       assertEquals(opened.slice(1), ["/scripted -> /scripted"]);
+      // The caller left the address to the router.
+      await router.navigate("/scripted?b=2#part", { history: "none" });
+      assertEquals(opened.slice(2), ["/scripted -> /scripted?b=2#part"]);
     } finally {
       if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation);
       restore();

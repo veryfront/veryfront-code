@@ -1379,6 +1379,40 @@ describe("hydration-script-builder/runtime/router", () => {
       }
     });
 
+    it("loads the page when its data takes too long", async () => {
+      for (const isGoingBack of [false, true]) {
+        const timeout = Object.assign(new Error("timed out"), { name: "AbortError" });
+        const harness = createRouterHarness({
+          pathname: "/slow",
+          // Without a status to retry on, since timers never fire here.
+          fetchImpl: () =>
+            Promise.resolve({ ok: true, status: 200, json: () => Promise.reject(timeout) }),
+        });
+        harness.window.__veryfrontHydrationComplete?.();
+        const navigation = isGoingBack
+          ? harness.runtime.navigateSPA("/slow", "none", true)
+          : harness.runtime.navigateSPA("/next");
+        await navigation;
+        assertEquals(
+          [harness.reloads(), harness.window.location.href],
+          isGoingBack ? [1, "https://veryfront.test/slow"] : [0, "https://veryfront.test/next"],
+        );
+      }
+    });
+
+    it("adds one history entry for a click that another router also handles", async () => {
+      const harness = createRouterHarness({});
+      harness.window.__veryfrontHydrationComplete?.();
+      harness.window.veryFrontRouter = { navigationSequence: 1, isOpening: () => false };
+      harness.window.location.href = "https://veryfront.test/next";
+      await harness.runtime.navigateSPA("/next");
+      await harness.runtime.navigateSPA("/other");
+      assertEquals(harness.historyCalls, [
+        { method: "replace", href: "/next" },
+        { method: "push", href: "/other" },
+      ]);
+    });
+
     it("keeps the hash of an entry when both routers leave going back to the browser", async () => {
       const harness = createRouterHarness({ hasMiddleware: true, pathname: "/guide" });
       harness.window.veryFrontRouter = { navigationSequence: 1, isOpening: () => false };
