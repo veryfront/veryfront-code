@@ -150,6 +150,18 @@ describe("modules/react-loader/ssr-module-loader/cross-project-import-loader", (
     assertNotEquals(snapshotA, otherOrigin);
   });
 
+  it("keeps the content sources of a project apart", () => {
+    const keys = ["release-1", "release-1.env-2", undefined].map((contentSourceId) =>
+      buildCrossProjectImportCacheKey({
+        specifier: crossProjectImport.specifier,
+        projectId: "project-a",
+        contentSourceId,
+        registryBaseUrl: "https://registry.example.com",
+      })
+    );
+    assertEquals(new Set(keys).size, 3);
+  });
+
   it("frames opaque project ids separately from colon-delimited specifiers", () => {
     const shared = {
       reactVersion: "19.1.1",

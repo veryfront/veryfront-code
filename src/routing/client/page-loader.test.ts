@@ -655,6 +655,27 @@ describe("routing/client/page-loader", () => {
       }
     });
 
+    it("leaves the page to the browser when the server says so", async () => {
+      const urls: string[] = [];
+      await withMockFetch((input) => {
+        const url = String(input);
+        urls.push(url);
+        const headers = { "x-veryfront-page-data": "page-address" };
+        return Promise.resolve(
+          url.startsWith("/_veryfront/")
+            ? new Response(null, { status: 403, headers })
+            : new Response("<!DOCTYPE html><html><body>Page</body></html>"),
+        );
+      }, async () => {
+        const loader = new PageLoader();
+        const [, click] = await Promise.all([loader.prefetch("/docs"), loader.loadPage("/docs")]);
+        assertEquals(click, { requiresFullDocumentNavigation: true });
+        await loader.prefetch("/other");
+        assertEquals(await loader.loadPage("/other"), click);
+      });
+      assertEquals(urls, ["/_veryfront/data/docs.json"]);
+    });
+
     it("drops a speculative route prefetch conflict without navigating", async () => {
       const originalFetch = globalThis.fetch;
       const reloads: string[] = [];

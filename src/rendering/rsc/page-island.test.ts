@@ -7,6 +7,7 @@ import {
   type ClientPageIslandLayout,
   hasUseClientDirective,
   hasUseServerDirective,
+  isAppRouterPath,
   planClientPageIsland,
 } from "./page-island.ts";
 
@@ -51,6 +52,40 @@ function createOptions(
 }
 
 describe("rendering/rsc/page-island", () => {
+  it("recognizes App Router files by their folder in the project", () => {
+    const cases: [path: string, projectDir: string, appDir: string, expected: boolean][] = [
+      ["/app/app/page.tsx", "/app", "app", true],
+      ["app/page.tsx", "/app", "app", true],
+      ["app/pages/page.tsx", "/app", "app", true],
+      ["/app/pages/index.tsx", "/app", "app", false],
+      ["pages/index.tsx", "/app", "app", false],
+      ["/app/src/app/page.tsx", "/app", "src/app", true],
+      ["/app/src/pages/index.tsx", "/app", "src/app", false],
+      ["/srv/app/pages/index.tsx", "/srv/app", "app", false],
+      ["/project/app/page.tsx", "/project", "app", true],
+      // Relative to the project, with a leading slash.
+      ["/app/page.tsx", "/project", "app", true],
+      ["/pages/index.tsx", "/project", "app", false],
+      ["/app/page.tsx", "/", "app", true],
+      ["/pages/index.tsx", "/", "app", false],
+    ];
+    for (const [path, projectDir, appDir, expected] of cases) {
+      assertEquals(isAppRouterPath(path, projectDir, appDir), expected, `${path} in ${projectDir}`);
+    }
+  });
+
+  it("does not plan an App Router island for a Pages match under overlapping roots", async () => {
+    assertEquals(
+      await planClientPageIsland({
+        ...createOptions([]),
+        pagePath: "/project/src/pages/[id]/page.tsx",
+        appDir: "src",
+        resolvedRouter: "pages",
+      }),
+      null,
+    );
+  });
+
   it("recognizes use client within a directive prologue after leading trivia", () => {
     const source =
       `\uFEFF#!/usr/bin/env -S deno run\n/* license */\n\"use strict\"\n// boundary\n'use client'\nexport default null;`;
@@ -131,6 +166,81 @@ describe("rendering/rsc/page-island", () => {
     assertEquals(result, {
       serverLayouts: layouts.slice(0, 2),
       clientLayouts: layouts.slice(2),
+      loadsDocument: true,
+    });
+  });
+
+  it("starts a Pages Router page alone only inside a layout or App component", async () => {
+    const plan = (isWrapped?: boolean) =>
+      planClientPageIsland({
+        ...createOptions([]),
+        resolvedRouter: "pages",
+        pagePath: "/app/pages/open.tsx",
+        projectDir: "/app",
+        ...(isWrapped === undefined ? {} : { isWrapped: () => Promise.resolve(isWrapped) }),
+      });
+    const alone = { serverLayouts: [], clientLayouts: [], loadsDocument: true };
+
+    assertEquals(await plan(false), null);
+    assertEquals(await plan(true), alone);
+    assertEquals(await plan(), alone);
+  });
+
+  it("runs what is around a Pages Router page in the browser when it can load there", async () => {
+    const layouts = ["/app/pages/layout.tsx", "/app/pages/guide/layout.tsx"].map((path) =>
+      layout(path)
+    );
+    const plan = (
+      loadable: readonly string[] | null,
+      appComponent?: string,
+      wrapped = layouts,
+    ) =>
+      planClientPageIsland({
+        ...createOptions(wrapped),
+        pagePath: "/app/pages/guide/open.tsx",
+        projectDir: "/app",
+        ...(loadable === null ? {} : {
+          loadableInBrowser: (paths: readonly string[]) =>
+            Promise.resolve(new Set(paths.filter((path) => loadable.includes(path)))),
+        }),
+        appComponent: () => Promise.resolve(appComponent),
+      });
+    const [outer, inner] = layouts.map(({ path }) => path);
+
+    // Everything loads: the page starts as in any other folder.
+    assertEquals(
+      await plan([outer!, inner!, "/app/components/app.tsx"], "/app/components/app.tsx"),
+      null,
+    );
+    // An App component the browser cannot load stays as sent; the layouts run in the browser.
+    assertEquals(await plan([outer!, inner!], "/app/components/app.tsx"), {
+      serverLayouts: [],
+      clientLayouts: layouts,
+      loadsDocument: true,
+    });
+    // A layout the browser cannot load keeps the layouts around it as the server sent them.
+    const stays = { serverLayouts: layouts, clientLayouts: [], loadsDocument: true };
+    assertEquals(await plan([outer!]), stays);
+    assertEquals(await plan([]), stays);
+    // Without a way to tell, nothing runs in the browser.
+    assertEquals(await plan(null), stays);
+  });
+
+  it("starts the inner layouts in the browser below one that cannot load there", async () => {
+    const layouts = ["/app/pages/layout.tsx", "/app/pages/guide/layout.tsx"].map((path) =>
+      layout(path)
+    );
+    const result = await planClientPageIsland({
+      ...createOptions(layouts),
+      pagePath: "/app/pages/guide/open.tsx",
+      projectDir: "/app",
+      loadableInBrowser: () => Promise.resolve(new Set(["/app/pages/guide/layout.tsx"])),
+    });
+
+    assertEquals(result, {
+      serverLayouts: layouts.slice(0, 1),
+      clientLayouts: layouts.slice(1),
+      loadsDocument: true,
     });
   });
 
@@ -143,7 +253,7 @@ describe("rendering/rsc/page-island", () => {
 
     const result = await planClientPageIsland(createOptions(layouts, fs));
 
-    assertEquals(result, { serverLayouts: layouts, clientLayouts: [] });
+    assertEquals(result, { serverLayouts: layouts, clientLayouts: [], loadsDocument: true });
   });
 
   it("keeps all-client layouts inside the client island", async () => {
@@ -160,7 +270,7 @@ describe("rendering/rsc/page-island", () => {
 
     const result = await planClientPageIsland(createOptions(layouts, fs));
 
-    assertEquals(result, { serverLayouts: [], clientLayouts: layouts });
+    assertEquals(result, { serverLayouts: [], clientLayouts: layouts, loadsDocument: false });
   });
 
   it("classifies missing and unreadable layouts as server layouts", async () => {
@@ -172,7 +282,7 @@ describe("rendering/rsc/page-island", () => {
 
     const result = await planClientPageIsland(createOptions(layouts, fs));
 
-    assertEquals(result, { serverLayouts: layouts, clientLayouts: [] });
+    assertEquals(result, { serverLayouts: layouts, clientLayouts: [], loadsDocument: true });
   });
 
   it("treats a project-relative hydration page path as App Router", async () => {
@@ -180,12 +290,12 @@ describe("rendering/rsc/page-island", () => {
 
     assertEquals(
       await planClientPageIsland({ ...base, pagePath: "/app/page.tsx" }),
-      { serverLayouts: [], clientLayouts: [] },
+      { serverLayouts: [], clientLayouts: [], loadsDocument: false },
       "leading-slash project-relative hydration paths must still resolve inside appDir",
     );
     assertEquals(
       await planClientPageIsland({ ...base, pagePath: "app/page.tsx" }),
-      { serverLayouts: [], clientLayouts: [] },
+      { serverLayouts: [], clientLayouts: [], loadsDocument: false },
       "bare project-relative hydration paths must still resolve inside appDir",
     );
   });

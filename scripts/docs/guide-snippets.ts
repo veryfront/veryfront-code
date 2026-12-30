@@ -21,12 +21,13 @@ export interface SnippetIssue {
 export function extractFences(markdown: string): GuideFence[] {
   const fences: GuideFence[] = [];
   const lines = markdown.split("\n");
-  let open: { lang: string; line: number; body: string[] } | undefined;
+  // A fence inside a list item is indented; its lines carry the same indent.
+  let open: { lang: string; line: number; indent: string; body: string[] } | undefined;
   lines.forEach((text, index) => {
-    const marker = /^```(\S*)/.exec(text);
+    const marker = /^( *)```(\S*)/.exec(text);
     if (!open && marker) {
-      open = { lang: marker[1] ?? "", line: index + 1, body: [] };
-    } else if (open && /^```\s*$/.test(text)) {
+      open = { lang: marker[2] ?? "", line: index + 1, indent: marker[1] ?? "", body: [] };
+    } else if (open && text.trimEnd() === `${open.indent}\`\`\``) {
       fences.push({
         lang: open.lang,
         code: open.body.join("\n"),
@@ -34,7 +35,7 @@ export function extractFences(markdown: string): GuideFence[] {
       });
       open = undefined;
     } else if (open) {
-      open.body.push(text);
+      open.body.push(text.startsWith(open.indent) ? text.slice(open.indent.length) : text);
     }
   });
   return fences;
@@ -418,6 +419,34 @@ export function rewritePublicImports(
       return target ? `${prefix}"${toUrl(target)}"` : whole;
     },
   );
+}
+
+/**
+ * TypeScript errors that come from quoting part of a file: names, modules and
+ * parameter types that the omitted part defines, and one fence that shows two files.
+ */
+const EXCERPT_ERRORS = new Set([
+  "2300",
+  "2304",
+  "2307",
+  "2451",
+  "2552",
+  "7006",
+  "7031",
+  "18004",
+]);
+
+/**
+ * Return the errors in uncolored `deno check` output that make a guide example wrong.
+ * Output without any TypeScript error, such as a syntax error, is returned whole.
+ */
+export function findExampleErrors(output: string): string[] {
+  const errors = output.split(/\n(?=TS\d+ \[ERROR\])/)
+    .map((block) => ({ block, code: /^(?:.*\n)*?TS(\d+) \[ERROR\]/.exec(block)?.[1] }))
+    .filter(({ code }) => code !== undefined);
+  if (errors.length === 0) return [output.trim()];
+  return errors.filter(({ code }) => !EXCERPT_ERRORS.has(code!))
+    .map(({ block }) => block.replace(/\n+Found \d+ errors?\.[\s\S]*$/, "").trim());
 }
 
 /** The TypeScript first-call script and the Node commands the guide gives for it. */

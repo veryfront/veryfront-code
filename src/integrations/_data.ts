@@ -20768,12 +20768,14 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Bot User",
       "description": "Get bot user",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": { "method": "GET", "url": "https://discord.com/api/v10/users/@me" },
     }, {
       "id": "discord__list_guilds",
       "name": "List Guilds",
       "description": "List guilds",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://discord.com/api/v10/users/@me/guilds",
@@ -20807,6 +20809,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Guild Channels",
       "description": "List guild channels",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://discord.com/api/v10/guilds/{guildId}/channels",
@@ -20824,6 +20827,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Channel Messages",
       "description": "Get channel messages",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://discord.com/api/v10/channels/{channelId}/messages",
@@ -20862,6 +20866,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Message",
       "description": "Send message",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://discord.com/api/v10/channels/{channelId}/messages",
@@ -20896,6 +20901,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create DM Channel",
       "description": "Create DM channel",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://discord.com/api/v10/users/@me/channels",
@@ -20913,6 +20919,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Edit Message",
       "description": "Edit message",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "PATCH",
         "url": "https://discord.com/api/v10/channels/{channelId}/messages/{messageId}",
@@ -20943,6 +20950,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Guild Members",
       "description": "Search guild members",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://discord.com/api/v10/guilds/{guildId}/members/search",
@@ -20972,6 +20980,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Add Reaction",
       "description": "Add reaction",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "PUT",
         "url":
@@ -21002,6 +21011,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Thread",
       "description": "Create thread",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://discord.com/api/v10/channels/{channelId}/messages/{messageId}/threads",
@@ -21029,6 +21039,214 @@ export const connectors: IntegrationConfig[] = [
             "type": "number",
             "description":
               "Minutes of inactivity before the thread auto-archives: 60, 1440, 4320, or 10080",
+          },
+        },
+      },
+    }, {
+      "id": "discord__get_channel",
+      "name": "Get Channel",
+      "description": "Get channel details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/channels/{channelId}",
+        "params": {
+          "channelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord channel ID the bot can access",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "discord__get_message",
+      "name": "Get Message",
+      "description": "Get one channel message",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/channels/{channelId}/messages/{messageId}",
+        "params": {
+          "channelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord channel ID the bot can access",
+            "required": true,
+          },
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord message ID; content requires the Message Content intent",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "discord__get_guild",
+      "name": "Get Guild",
+      "description": "Get guild details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true,
+          },
+          "with_counts": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include approximate member and presence counts",
+          },
+        },
+      },
+    }, {
+      "id": "discord__list_guild_roles",
+      "name": "List Guild Roles",
+      "description": "List guild roles",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}/roles",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "discord__list_guild_members",
+      "name": "List Guild Members",
+      "description": "List members (Server Members intent required)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}/members",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Maximum members to return (1-1000; default 100). Use the last user ID as after to fetch the next page.",
+            "default": 100,
+            "exposeDefault": true,
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return members after this user ID; use the last user ID to page",
+          },
+        },
+      },
+    }, {
+      "id": "discord__get_guild_member",
+      "name": "Get Guild Member",
+      "description": "Get guild member details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}/members/{userId}",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true,
+          },
+          "userId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord user ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "discord__search_guild_messages",
+      "name": "Search Guild Messages",
+      "description": "Search messages (202: retry_after seconds)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}/messages/search",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Discord guild (server) ID. An HTTP 202 response with code 110000 means the index is not ready, not that no messages match. Wait retry_after seconds before trying again.",
+            "required": true,
+          },
+          "content": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Search text (up to 1024 characters); content access requires the Message Content intent",
+          },
+          "slop": {
+            "type": "number",
+            "in": "query",
+            "description": "Word distance (0-100); 0 matches an exact phrase",
+          },
+          "sort_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by relevance or timestamp",
+          },
+          "sort_order": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort order: asc or desc",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results to return (1-25)",
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Result offset (0-9975); increase by limit to page",
+          },
+          "min_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Return messages after this message ID",
+          },
+          "max_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Return messages before this message ID",
+          },
+          "pinned": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by whether messages are pinned",
+          },
+          "include_nsfw": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include age-restricted channels the bot can access",
           },
         },
       },
@@ -23394,6 +23612,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Meetings",
       "description": "List meetings",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.fathom.ai/external/v1/meetings",
@@ -23455,6 +23674,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Transcript",
       "description": "Get transcript",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.fathom.ai/external/v1/recordings/{recordingId}/transcript",
@@ -23472,6 +23692,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Summary",
       "description": "Get summary",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.fathom.ai/external/v1/recordings/{recordingId}/summary",
@@ -23489,6 +23710,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Teams",
       "description": "List teams",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.fathom.ai/external/v1/teams",
@@ -23505,6 +23727,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Team Members",
       "description": "List team members",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.fathom.ai/external/v1/team_members",
@@ -23513,6 +23736,167 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "Pagination cursor from next_cursor in a previous response",
+          },
+        },
+      },
+    }, {
+      "id": "fathom__list_meeting_types",
+      "name": "List Meeting Types",
+      "description": "List active and inactive meeting types",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fathom.ai/external/v1/meeting_types",
+        "params": {
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from next_cursor in the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "fathom__list_users",
+      "name": "List Users",
+      "description": "List account users (admin key required)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fathom.ai/external/v1/users",
+        "params": {
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from next_cursor in the previous response",
+          },
+          "team": { "type": "string", "in": "query", "description": "Team name to filter by" },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "User status: active, deactivated or invited. Do not combine invited with settings_access.",
+          },
+          "settings_access": {
+            "type": "string",
+            "in": "query",
+            "description": "Settings access: none, team_admin or account_admin",
+          },
+        },
+      },
+    }, {
+      "id": "fathom__request_recording_download",
+      "name": "Request Recording Download",
+      "description": "Start private recording download generation",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.fathom.ai/external/v1/recordings/{recordingId}/download",
+        "params": {
+          "recordingId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Recording ID from List Meetings; download access requires ownership or a standard/admin share",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "fathom__get_recording_download",
+      "name": "Get Recording Download",
+      "description": "Get recording download status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fathom.ai/external/v1/recordings/{recordingId}/downloads/{downloadId}",
+        "params": {
+          "recordingId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Recording ID from List Meetings; download access requires ownership or a standard/admin share",
+            "required": true,
+          },
+          "downloadId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "download_id returned by Request Recording Download; use the same API client and poll until completed. Signed file URLs expire after about 24 hours.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "fathom__create_webhook",
+      "name": "Create Webhook",
+      "description": "Send meeting summaries to webhook",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.fathom.ai/external/v1/webhooks",
+        "body": {
+          "destination_url": {
+            "type": "string",
+            "description":
+              "Destination URL that receives meeting summaries (always included), plus any optional content selected below",
+            "inputSchema": { "type": "string", "format": "uri" },
+            "required": true,
+          },
+          "triggered_for": {
+            "type": "array",
+            "description": "Recording categories to deliver to the destination",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "my_recordings",
+                  "shared_external_recordings",
+                  "my_shared_with_team_recordings",
+                  "shared_team_recordings",
+                ],
+              },
+            },
+            "required": true,
+          },
+          "include_summary": {
+            "type": "boolean",
+            "description": "Always include summaries so every webhook delivers content",
+            "default": true,
+            "fixed": true,
+          },
+          "include_transcript": { "type": "boolean", "description": "Include meeting transcripts" },
+          "include_action_items": {
+            "type": "boolean",
+            "description": "Include meeting action items",
+          },
+          "include_crm_matches": {
+            "type": "boolean",
+            "description": "Include matches from your linked CRM or your team's linked CRM",
+          },
+        },
+      },
+    }, {
+      "id": "fathom__delete_webhook",
+      "name": "Delete Webhook",
+      "description": "Delete meeting webhook",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.fathom.ai/external/v1/webhooks/{webhookId}",
+        "params": {
+          "webhookId": {
+            "type": "string",
+            "in": "path",
+            "description": "Webhook ID returned by Create Webhook",
+            "required": true,
           },
         },
       },
@@ -23557,6 +23941,10 @@ export const connectors: IntegrationConfig[] = [
         "Fathom authenticates with an 'X-Api-Key' request header",
         "Rate limit is 60 requests per 60-second window",
         "Transcript and summary endpoints can also deliver asynchronously to a destination_url; these tools fetch the data directly",
+        "List Meeting Types returns active and inactive types; pass a returned name as the meeting_type filter to List Meetings",
+        "List Users requires an account-admin API key; other keys receive 403",
+        "Request Recording Download uses polling rather than a callback destination; pass its download_id to Get Recording Download",
+        "Create Webhook always sends summaries and can also send transcripts, action items or CRM matches; Delete Webhook stops future deliveries",
       ],
       "documentation": "https://developers.fathom.ai",
     },
@@ -29097,6 +29485,389 @@ export const connectors: IntegrationConfig[] = [
         },
         "response": { "transform": "events" },
       },
+    }, {
+      "id": "gocardless__get_customer",
+      "name": "Get customer",
+      "description": "Get customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless customer ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_customer_bank_account",
+      "name": "Get customer bank account",
+      "description": "Get customer bank account",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/customer_bank_accounts/{bankAccountId}",
+        "params": {
+          "bankAccountId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless bankAccount ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_mandate",
+      "name": "Get mandate",
+      "description": "Get mandate",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/mandates/{mandateId}",
+        "params": {
+          "mandateId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless mandate ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_subscription",
+      "name": "Get subscription",
+      "description": "Get subscription",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/subscriptions/{subscriptionId}",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless subscription ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_refund",
+      "name": "Get refund",
+      "description": "Get refund",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/refunds/{refundId}",
+        "params": {
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless refund ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_payout",
+      "name": "Get payout",
+      "description": "Get payout",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/payouts/{payoutId}",
+        "params": {
+          "payoutId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless payout ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_event",
+      "name": "Get event",
+      "description": "Get event",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/events/{eventId}",
+        "params": {
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless event ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__list_customer_bank_accounts",
+      "name": "List customer bank accounts",
+      "description": "List customer bank accounts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/customer_bank_accounts",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "customer": { "type": "string", "in": "query", "description": "Filter by customer" },
+        },
+      },
+    }, {
+      "id": "gocardless__list_subscriptions",
+      "name": "List subscriptions",
+      "description": "List subscriptions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/subscriptions",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "customer": { "type": "string", "in": "query", "description": "Filter by customer" },
+          "mandate": { "type": "string", "in": "query", "description": "Filter by mandate" },
+          "status": { "type": "string", "in": "query", "description": "Filter by status" },
+        },
+      },
+    }, {
+      "id": "gocardless__list_refunds",
+      "name": "List refunds",
+      "description": "List refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/refunds",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "payment": { "type": "string", "in": "query", "description": "Filter by payment" },
+          "mandate": { "type": "string", "in": "query", "description": "Filter by mandate" },
+          "refund_type": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by refund type",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__list_payouts",
+      "name": "List payouts",
+      "description": "List payouts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/payouts",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "creditor": { "type": "string", "in": "query", "description": "Filter by creditor" },
+          "creditor_bank_account": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by creditor bank account",
+          },
+          "currency": { "type": "string", "in": "query", "description": "Filter by currency" },
+          "status": { "type": "string", "in": "query", "description": "Filter by status" },
+        },
+      },
+    }, {
+      "id": "gocardless__list_payout_items",
+      "name": "List payout items",
+      "description": "List payout items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/payout_items",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "payout": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Required payout ID; only payouts from the last six months are available",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "recent_payments",
@@ -31160,6 +31931,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Tickets",
       "description": "List tickets",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{accountDomain}.gorgias.com/api/tickets",
@@ -31218,6 +31990,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Ticket",
       "description": "Get ticket",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}",
@@ -31242,6 +32015,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Ticket Messages",
       "description": "List ticket messages",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{accountDomain}.gorgias.com/api/messages",
@@ -31293,6 +32067,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Ticket Message",
       "description": "Create ticket message",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}/messages",
@@ -31340,6 +32115,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Ticket",
       "description": "Create ticket",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://{accountDomain}.gorgias.com/api/tickets",
@@ -31383,6 +32159,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{accountDomain}.gorgias.com/api/customers",
@@ -31441,6 +32218,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Users",
       "description": "List users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{accountDomain}.gorgias.com/api/users",
@@ -31491,6 +32269,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Ticket Status",
       "description": "Update ticket status",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}",
@@ -31518,6 +32297,354 @@ export const connectors: IntegrationConfig[] = [
           "assignee_user": {
             "type": "object",
             "description": 'Agent to assign the ticket to, e.g. { "id": <user id> }',
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__update_ticket",
+      "name": "Update Ticket",
+      "description": "Update ticket triage fields",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "ticketId": {
+            "type": "number",
+            "in": "path",
+            "description": "Update Ticket identifier",
+            "required": true,
+          },
+        },
+        "body": {
+          "subject": { "type": "string", "description": "Subject of the ticket" },
+          "priority": {
+            "type": "string",
+            "description": "Ticket priority: critical, high, normal or low",
+            "inputSchema": { "type": "string", "enum": ["critical", "high", "normal", "low"] },
+          },
+          "assignee_user": {
+            "type": "object",
+            "description": "User to assign to the ticket",
+            "inputSchema": {
+              "type": "object",
+              "properties": { "id": { "type": "integer", "minimum": 0 } },
+              "required": ["id"],
+              "additionalProperties": false,
+            },
+          },
+          "assignee_team": {
+            "type": "object",
+            "description": "Team to assign to the ticket",
+            "inputSchema": {
+              "type": "object",
+              "properties": { "id": { "type": "integer", "minimum": 0 } },
+              "required": ["id"],
+              "additionalProperties": false,
+            },
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__list_ticket_tags",
+      "name": "List Ticket Tags",
+      "description": "List tags on a ticket",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}/tags",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "ticketId": {
+            "type": "number",
+            "in": "path",
+            "description": "List Ticket Tags identifier",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__add_ticket_tags",
+      "name": "Add Ticket Tags",
+      "description": "Add tags to a ticket",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}/tags",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "ticketId": {
+            "type": "number",
+            "in": "path",
+            "description": "Add Ticket Tags identifier",
+            "required": true,
+          },
+        },
+        "body": {
+          "ids": {
+            "type": "array",
+            "description": "IDs of existing tags",
+            "inputSchema": { "type": "array", "items": { "type": "integer" } },
+          },
+          "names": {
+            "type": "array",
+            "description": "Tag names",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__replace_ticket_tags",
+      "name": "Replace Ticket Tags",
+      "description": "Replace all ticket tags",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}/tags",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "ticketId": {
+            "type": "number",
+            "in": "path",
+            "description": "Replace Ticket Tags identifier",
+            "required": true,
+          },
+        },
+        "body": {
+          "ids": {
+            "type": "array",
+            "description":
+              "IDs of existing tags; replaces all ticket tags. Use List Ticket Tags first and preserve every tag you want to keep.",
+            "inputSchema": { "type": "array", "items": { "type": "integer" } },
+          },
+          "names": {
+            "type": "array",
+            "description":
+              "Tag names; replaces all ticket tags. Use List Ticket Tags first and preserve every tag you want to keep.",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__remove_ticket_tags",
+      "name": "Remove Ticket Tags",
+      "description": "Remove selected ticket tag associations",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}/tags",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "ticketId": {
+            "type": "number",
+            "in": "path",
+            "description": "Remove Ticket Tags identifier",
+            "required": true,
+          },
+        },
+        "body": {
+          "ids": {
+            "type": "array",
+            "description": "IDs of existing tags",
+            "inputSchema": { "type": "array", "items": { "type": "integer" } },
+          },
+          "names": {
+            "type": "array",
+            "description": "Tag names",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__get_customer",
+      "name": "Get Customer",
+      "description": "Get a customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{accountDomain}.gorgias.com/api/customers/{customerId}",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "customerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Get Customer identifier",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__create_customer",
+      "name": "Create Customer",
+      "description": "Create a customer with contact channels",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{accountDomain}.gorgias.com/api/customers",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Full name of the customer" },
+          "email": { "type": "string", "description": "Primary email address" },
+          "external_id": { "type": "string", "description": "Customer ID in an external system" },
+          "channels": {
+            "type": "array",
+            "description": "Contact channels for the customer",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "address": { "type": "string" },
+                  "type": { "type": "string" },
+                  "preferred": { "type": "boolean" },
+                },
+                "required": ["address", "preferred", "type"],
+                "additionalProperties": false,
+              },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__update_customer",
+      "name": "Update Customer",
+      "description": "Update customer identity fields",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{accountDomain}.gorgias.com/api/customers/{customerId}",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "customerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Update Customer identifier",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Full name of the customer" },
+          "email": { "type": "string", "description": "Primary email address" },
+          "external_id": { "type": "string", "description": "Customer ID in an external system" },
+        },
+      },
+    }, {
+      "id": "gorgias__list_macros",
+      "name": "List Macros",
+      "description": "List macro definitions without applying them",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{accountDomain}.gorgias.com/api/macros",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from meta.next_cursor",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum macros to return (1-100)",
+          },
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter macros by search text",
+          },
+          "archived": { "type": "boolean", "in": "query", "description": "Filter archived macros" },
+        },
+      },
+    }, {
+      "id": "gorgias__get_macro",
+      "name": "Get Macro",
+      "description": "Get macro definition without applying it",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{accountDomain}.gorgias.com/api/macros/{macroId}",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "macroId": {
+            "type": "number",
+            "in": "path",
+            "description": "Get Macro identifier",
+            "required": true,
           },
         },
       },
@@ -41533,6 +42660,31 @@ export const connectors: IntegrationConfig[] = [
             "in": "path",
             "description":
               "Capture ID, e.g. from the captures array on Get Order or the Capture-ID response header of Capture Order",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "klarna__get_refund",
+      "name": "Get Refund",
+      "description": "Get refund details for an order",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}/refunds/{refundId}",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Klarna order ID",
+            "required": true,
+          },
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Refund ID from the order refunds or the Refund-ID response header",
             "required": true,
           },
         },
@@ -55098,6 +56250,97 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "paddle__get_product",
+      "name": "Get Product",
+      "description": "Get product details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.paddle.com/products/{productId}",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Paddle product ID",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related entities to include, e.g. prices",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "paddle__get_price",
+      "name": "Get Price",
+      "description": "Get price details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.paddle.com/prices/{priceId}",
+        "params": {
+          "priceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Paddle price ID",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related entities to include, e.g. product",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "paddle__get_customer",
+      "name": "Get Customer",
+      "description": "Get customer details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.paddle.com/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Paddle customer ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "paddle__get_transaction",
+      "name": "Get Transaction",
+      "description": "Get transaction details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.paddle.com/transactions/{transactionId}",
+        "params": {
+          "transactionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Paddle transaction ID",
+            "required": true,
+          },
+          "include": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated related entities to include, e.g. customer,address",
+          },
+        },
+        "response": { "transform": "data" },
+      },
     }],
     "prompts": [{
       "id": "revenue_overview",
@@ -61869,7 +63112,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "razorpay",
     "displayName": "Razorpay",
     "icon": "razorpay.svg",
-    "description": "Read payments, orders, refunds, and settlements from Razorpay",
+    "description":
+      "Manage Razorpay customers and look up payments, settlements, subscriptions, invoices, and disputes",
     "auth": {
       "type": "basic",
       "requiredApis": [{
@@ -61898,6 +63142,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payments",
       "description": "List payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.razorpay.com/v1/payments",
@@ -61950,6 +63195,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.razorpay.com/v1/payments/{paymentId}",
@@ -61967,6 +63213,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Orders",
       "description": "List orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.razorpay.com/v1/orders",
@@ -62010,6 +63257,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.razorpay.com/v1/orders/{orderId}",
@@ -62027,6 +63275,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Refunds",
       "description": "List refunds",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.razorpay.com/v1/refunds",
@@ -62060,6 +63309,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Settlements",
       "description": "List settlements",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.razorpay.com/v1/settlements",
@@ -62085,6 +63335,507 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Number of settlements to skip",
             "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_customers",
+      "name": "List Customers",
+      "description": "List customers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/customers",
+        "params": {
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of customers to return (max 100)",
+            "default": 25,
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of customers to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_customer",
+      "name": "Get Customer",
+      "description": "Get customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__create_customer",
+      "name": "Create Customer",
+      "description": "Create customer",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.razorpay.com/v1/customers",
+        "body": {
+          "name": { "type": "string", "description": "Customer name" },
+          "email": { "type": "string", "description": "Customer email address" },
+          "contact": { "type": "string", "description": "Customer phone number with country code" },
+        },
+      },
+    }, {
+      "id": "razorpay__update_customer",
+      "name": "Update Customer",
+      "description": "Update customer",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.razorpay.com/v1/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Customer name" },
+          "email": { "type": "string", "description": "Customer email address" },
+          "contact": { "type": "string", "description": "Customer phone number with country code" },
+        },
+      },
+    }, {
+      "id": "razorpay__list_order_payments",
+      "name": "List Order Payments",
+      "description": "List order payments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/orders/{orderId}/payments",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_payment_refunds",
+      "name": "List Payment Refunds",
+      "description": "List payment refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/payments/{paymentId}/refunds",
+        "params": {
+          "paymentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Payment ID",
+            "required": true,
+          },
+          "from": {
+            "type": "number",
+            "in": "query",
+            "description": "Unix timestamp (seconds) for the start of the window",
+          },
+          "to": {
+            "type": "number",
+            "in": "query",
+            "description": "Unix timestamp (seconds) for the end of the window",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Refunds to return (1 to 100, default 10)",
+          },
+          "skip": { "type": "number", "in": "query", "description": "Number of refunds to skip" },
+        },
+      },
+    }, {
+      "id": "razorpay__get_refund",
+      "name": "Get Refund",
+      "description": "Get refund",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/refunds/{refundId}",
+        "params": {
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Refund ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_settlement",
+      "name": "Get Settlement",
+      "description": "Get settlement",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/settlements/{settlementId}",
+        "params": {
+          "settlementId": {
+            "type": "string",
+            "in": "path",
+            "description": "Settlement ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_settlement_recon",
+      "name": "List Settlement Reconciliation Records",
+      "description": "List settlement reconciliation records",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/settlements/recon/combined",
+        "params": {
+          "year": {
+            "type": "number",
+            "in": "query",
+            "description": "Settlement year (YYYY)",
+            "required": true,
+          },
+          "month": {
+            "type": "string",
+            "in": "query",
+            "description": "Two-digit settlement month (01 to 12)",
+            "required": true,
+            "pattern": "^(0[1-9]|1[0-2])$",
+          },
+          "day": {
+            "type": "string",
+            "in": "query",
+            "description": "Two-digit settlement day (01 to 31)",
+            "pattern": "^(0[1-9]|[12][0-9]|3[01])$",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (max 1000)",
+            "default": 25,
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_subscriptions",
+      "name": "List Subscriptions",
+      "description": "List subscriptions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/subscriptions",
+        "params": {
+          "plan_id": { "type": "string", "in": "query", "description": "Plan ID" },
+          "from": {
+            "type": "number",
+            "in": "query",
+            "description": "Start of the time range in Unix seconds",
+          },
+          "to": {
+            "type": "number",
+            "in": "query",
+            "description": "End of the time range in Unix seconds",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of subscriptions to return (max 100)",
+            "default": 25,
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of subscriptions to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_subscription",
+      "name": "Get Subscription",
+      "description": "Get subscription",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/subscriptions/{subscriptionId}",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Subscription ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_plans",
+      "name": "List Plans",
+      "description": "List plans",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/plans",
+        "params": {
+          "from": {
+            "type": "number",
+            "in": "query",
+            "description": "Start of the time range in Unix seconds",
+          },
+          "to": {
+            "type": "number",
+            "in": "query",
+            "description": "End of the time range in Unix seconds",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of plans to return (max 100)",
+            "default": 25,
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of plans to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_plan",
+      "name": "Get Plan",
+      "description": "Get plan",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/plans/{planId}",
+        "params": {
+          "planId": { "type": "string", "in": "path", "description": "Plan ID", "required": true },
+        },
+      },
+    }, {
+      "id": "razorpay__list_items",
+      "name": "List Items",
+      "description": "List items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/items",
+        "params": {
+          "active": {
+            "type": "number",
+            "in": "query",
+            "description": "Use 1 for active items or 0 for inactive items",
+          },
+          "from": {
+            "type": "number",
+            "in": "query",
+            "description": "Start of the time range in Unix seconds",
+          },
+          "to": {
+            "type": "number",
+            "in": "query",
+            "description": "End of the time range in Unix seconds",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to return (max 100)",
+            "default": 25,
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_item",
+      "name": "Get Item",
+      "description": "Get item",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/items/{itemId}",
+        "params": {
+          "itemId": { "type": "string", "in": "path", "description": "Item ID", "required": true },
+        },
+      },
+    }, {
+      "id": "razorpay__list_invoices",
+      "name": "List Invoices",
+      "description": "List invoices",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/invoices",
+        "params": {
+          "customer_id": { "type": "string", "in": "query", "description": "Customer ID" },
+          "subscription_id": { "type": "string", "in": "query", "description": "Subscription ID" },
+          "payment_id": { "type": "string", "in": "query", "description": "Payment ID" },
+          "receipt": { "type": "string", "in": "query", "description": "Internal receipt number" },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Invoices to return (1 to 100, default 10)",
+          },
+          "skip": { "type": "number", "in": "query", "description": "Number of invoices to skip" },
+        },
+      },
+    }, {
+      "id": "razorpay__get_invoice",
+      "name": "Get Invoice",
+      "description": "Get invoice",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/invoices/{invoiceId}",
+        "params": {
+          "invoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Invoice ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_payment_links",
+      "name": "List Payment Links",
+      "description": "List payment links",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/payment_links",
+        "params": {
+          "reference_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Payment link reference",
+          },
+          "payment_id": { "type": "string", "in": "query", "description": "Payment ID" },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Payment links to return (1 to 100, default 10)",
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of payment links to skip",
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_payment_link",
+      "name": "Get Payment Link",
+      "description": "Get payment link",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/payment_links/{paymentLinkId}",
+        "params": {
+          "paymentLinkId": {
+            "type": "string",
+            "in": "path",
+            "description": "Payment link ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_disputes",
+      "name": "List Disputes",
+      "description": "List disputes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/disputes",
+        "params": {
+          "from": {
+            "type": "number",
+            "in": "query",
+            "description": "Start of the time range in Unix seconds",
+          },
+          "to": {
+            "type": "number",
+            "in": "query",
+            "description": "End of the time range in Unix seconds",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of disputes to return (max 100)",
+            "default": 25,
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of disputes to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_dispute",
+      "name": "Get Dispute",
+      "description": "Get dispute",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/disputes/{disputeId}",
+        "params": {
+          "disputeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dispute ID",
+            "required": true,
           },
         },
       },

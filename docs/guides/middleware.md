@@ -69,6 +69,16 @@ performs application authentication.
 
 ### Rate limiting
 
+**By default, all visitors share one quota per limiter instance.** Once they
+reach the limit, every visitor receives HTTP 429 until the window resets.
+For separate quotas, supply a `keyGenerator` that returns a trusted client or
+account identifier.
+
+Only enable `trustProxy` when requests always pass through a trusted proxy
+that sets the client address. The limiter uses the rightmost address in
+`X-Forwarded-For`, then falls back to `X-Real-IP`. Requests with neither
+address share the default quota.
+
 ```ts
 import { rateLimit } from "veryfront/middleware";
 
@@ -78,10 +88,6 @@ const limiter = rateLimit({
   trustProxy: true, // Only behind a trusted reverse proxy
 });
 ```
-
-Forwarded client-address headers are ignored by default. If the app is not
-behind a trusted reverse proxy, use `keyGenerator` with a trusted client or
-account identifier.
 
 ### Logging
 
@@ -241,6 +247,22 @@ Root middleware has the same ordering and short-circuit contract in local develo
 
 On hosted sites, `c.request.url` uses the public scheme and host, including your custom domain or Preview address. Use `new URL("/about", c.request.url)` to build a redirect that stays on the same site. API routes and page data functions receive the same public origin.
 
+### Caching responses passed through middleware
+
+When matching root middleware calls `next()`, downstream responses use `Cache-Control: private, no-cache`
+by default. This includes files, pages, API routes and content-hashed assets.
+Browsers revalidate the response before reuse, so middleware runs again.
+Files keep their ETags, and a `304 Not Modified` response carries the same cache policy.
+Existing `no-store` policies and `no-transform` directives still apply.
+Unless the response uses `no-store`, the default replaces downstream freshness directives,
+including `max-age`, `s-maxage` and `immutable`.
+The server also removes downstream cache overrides such as `CDN-Cache-Control` and `Surrogate-Control`.
+Content-hashed assets therefore revalidate on reuse, which adds a request through middleware.
+
+Projects without root middleware keep their usual cache headers. The same applies
+when no handler in a scoped pipeline matches the request. To set your own policy,
+set `Cache-Control` on the response after `await next()`.
+
 ### Check a path with and without the final slash
 
 A page opens at `/admin` and at `/admin/`, and middleware gets the address as the visitor wrote it. A check on a path should cover both, and everything below the path if that belongs to it:
@@ -263,6 +285,29 @@ export default protectAdmin;
 
 API route params are decoded, and page params are as the visitor wrote them. Check a param in the route itself before you use it, for example to open a file.
 
+A static `index.html` can be opened at two addresses: `public/docs/index.html` opens at `/docs` and at `/docs/index.html`. A rule for the page should cover both.
+
+### Page data
+
+When a visitor clicks a link, the browser can request the page's data instead of its HTML. Root middleware then gets the address of the page, for example `/guide`, with the same cookies. A rule for a page therefore also covers its data.
+
+- If middleware redirects, the browser goes to that address and keeps the cookies from the answer.
+- If middleware gives any other answer of its own, the browser loads the page and gets that answer there.
+- In that case middleware runs twice for one click, so a link that works only once should end with a redirect.
+- If a page can only be loaded as a document, for example because its layout runs on the server or because a new version was released since the last click, the browser does that right away, and middleware runs once.
+- If a page's data can't be loaded, for example because `getServerData` throws or finds nothing, the browser loads the page instead, and middleware runs again. A link that works only once then shows the answer for a used link instead of the page's own error.
+- A link to a page that this tab opened in the last five minutes can show the data that the browser kept. The browser then asks the server for new data in the background, at most every 30 seconds, and the next click uses the answer.
+- Going back in the same tab opens a page with the data that the browser kept, without asking middleware. If the browser no longer has that data, middleware is asked again, so a link that works only once can then be used up.
+- In a project built with `veryfront build`, a link with a hash to the page already shown only scrolls, without asking middleware. A link with another path or query asks middleware as usual.
+- Middleware that changes the body of a response should check its `content-type` first, because page data is JSON.
+- In a project with root middleware, page data isn't loaded before the click, so middleware only runs when a visitor opens a page.
+- Counters and rate limits in middleware count requests for page data too. A click that ends in a full page load can count twice.
+- Page data is `private, no-store`, so shared caches don't keep it.
+- The page data addresses under `/_veryfront/` answer `403` in a project with root middleware. Write rules for the address of the page instead.
+- The query parameter `__vf_page_data` is reserved for this. Don't use it in your project.
+
+Code that runs in the browser must not hold secrets.
+
 ### Get one address for each page
 
 An address can also have doubled slashes, or characters that are encoded without need. With `middleware.normalizeUrl`, root middleware gets the normal form of an address, however the visitor wrote it:
@@ -276,13 +321,15 @@ export default defineConfig({
 });
 ```
 
-The setting is off by default. When it is on, `/docs/guide/`, `/docs//guide` and `/docs/%67uide` are all `/docs/guide` in `c.request.url`. Middleware runs once for each request, and its answer is final.
+The setting is off by default. When it is on, `/docs/guide/`, `/docs//guide` and `/docs/%67uide` are all `/docs/guide` in `c.request.url`. For a static `public/docs/index.html`, middleware gets `/docs` at both of its addresses.
 
 Don't turn it on if your middleware adds a slash, for example to redirect `/guide` to `/guide/`. Middleware also gets `/guide` for `/guide/`, so the redirect would repeat without end. Veryfront logs a warning with the path when that happens.
 
 Before you turn it on, check your root middleware:
 
 - Compare addresses without a trailing slash: `/admin`, not `/admin/`. For a prefix such as `/en/`, also check for `/en`.
+- For a static `index.html`, check the address of its folder. A rule that names only `/docs/index.html` no longer matches, and a redirect to `/docs/index.html` repeats without end unless it looks for `/docs` in `c.get("originalUrl")`.
+- On macOS and Windows, a static HTML file opens only at its name as written, letter case included: `/docs` opens `public/docs/index.html`, and `/Docs` answers `404`.
 - The address the visitor requested is in `c.get("originalUrl")`. Use it to verify a signature over the full address.
 - To redirect `/guide/` to `/guide`, look for the slash in `c.get("originalUrl")` and redirect to `c.request.url`.
 - Start redirects with `/`. A browser reads a relative redirect such as `login` from the address the visitor requested.

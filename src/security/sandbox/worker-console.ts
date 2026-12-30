@@ -1,7 +1,8 @@
 /**
- * Request-scoped console transport for isolated API routes.
- * Detached callbacks stop forwarding when the route settles: the host no longer
- * holds their request logger, and request IDs can be reused by later routes.
+ * Request-scoped console transport for a project's code in its own worker.
+ * That code reads the project's environment, so its output goes only to the
+ * request's log: at every level, from every console method, and also from
+ * callbacks that run after the request.
  */
 import { createPrivateAsyncLocalStorage } from "../private-async-context.ts";
 import { formatRouteConsoleMessage } from "#veryfront/routing/api/route-console.ts";
@@ -10,8 +11,15 @@ import {
   isLogLevelEnabled,
   LogLevel,
 } from "#veryfront/utils/logger/logger.ts";
+import {
+  getProjectNoticeLevel,
+  installProjectNoticeSink,
+  type ProjectNotice,
+} from "#veryfront/utils/logger/project-notice.ts";
 
 export const WORKER_CONSOLE_LIMIT = 100;
+/** Lines at a level that the host doesn't log leave this much room for the others. */
+export const WORKER_CONSOLE_UNLOGGED_LIMIT = WORKER_CONSOLE_LIMIT / 2;
 export const WORKER_CONSOLE_WINDOW_MS = 60_000;
 // The formatter can append a truncation marker after its character budget.
 export const WORKER_CONSOLE_MESSAGE_LIMIT = 8256;
@@ -24,11 +32,20 @@ export interface WorkerConsoleMessage {
   level: WorkerConsoleLevel;
   message: string;
   limited?: boolean;
+  /** For the operator instead of the request's log. The host writes its text, not `message`. */
+  notice?: ProjectNotice;
 }
 
-const scope = createPrivateAsyncLocalStorage<{ id: string; active: boolean; levelMask: number }>();
+interface RequestConsole {
+  readonly id: string;
+  /** Levels that the host logs. Zero if it has no log for the request. */
+  readonly levelMask: number;
+}
+
+const scope = createPrivateAsyncLocalStorage<RequestConsole>();
 const apply = Reflect.apply;
 const now = Date.now;
+const clock = performance.now.bind(performance);
 const mapGet = Map.prototype.get;
 const mapSet = Map.prototype.set;
 const mapDelete = Map.prototype.delete;
@@ -51,13 +68,18 @@ export function getWorkerConsoleLevelMask(): number {
 export function isWorkerConsoleLevelEnabled(level: WorkerConsoleLevel): boolean {
   return (getWorkerConsoleLevelMask() & levelBits[level]) !== 0;
 }
-const levels = { log: "info", info: "info", warn: "warn", error: "error", debug: "debug" } as const;
+/** The level itself if the host logs it, or else the lowest one that it logs. */
+export function getLoggedLevel(level: WorkerConsoleLevel): WorkerConsoleLevel {
+  if (isWorkerConsoleLevelEnabled(level)) return level;
+  if (isWorkerConsoleLevelEnabled("info")) return "info";
+  return isWorkerConsoleLevelEnabled("warn") ? "warn" : "error";
+}
 
 /** A bounded project budget shared by every concurrent request and worker generation. */
 export class WorkerConsoleBudget {
   private readonly projects = new Map<string, BudgetWindow>();
 
-  take(project: string, time = now()): boolean {
+  take(project: string, time = now(), limit = WORKER_CONSOLE_LIMIT): boolean {
     let budget = apply(mapGet, this.projects, [project]);
     if (!budget || time - budget.start >= WORKER_CONSOLE_WINDOW_MS) {
       if (!budget && apply(mapSize, this.projects, []) >= 10_000) {
@@ -77,7 +99,7 @@ export class WorkerConsoleBudget {
       budget = { start: time, count: 0, warned: false };
       apply(mapSet, this.projects, [project, budget]);
     }
-    if (budget.count >= WORKER_CONSOLE_LIMIT) return false;
+    if (budget.count >= limit) return false;
     budget.count++;
     return true;
   }
@@ -90,37 +112,104 @@ export class WorkerConsoleBudget {
   }
 }
 
+type PrintedLine = { level: WorkerConsoleLevel; args: unknown[] };
+
+const counts = new Map<string, number>();
+const timers = new Map<string, number>();
+
+function printTimer(label: unknown, data: unknown[]): PrintedLine | undefined {
+  const start = apply(mapGet, timers, [`${label}`]) as number | undefined;
+  if (start === undefined) return undefined;
+  return { level: "info", args: [`${label}: ${clock() - start}ms`, ...data] };
+}
+
+/** What each console method prints, or undefined if a call prints nothing. */
+const printers = {
+  log: (...args: unknown[]) => ({ level: "info", args }),
+  info: (...args: unknown[]) => ({ level: "info", args }),
+  warn: (...args: unknown[]) => ({ level: "warn", args }),
+  error: (...args: unknown[]) => ({ level: "error", args }),
+  debug: (...args: unknown[]) => ({ level: "debug", args }),
+  // The other arguments of these are display options.
+  dir: (value: unknown) => ({ level: "info", args: [value] }),
+  dirxml: (value: unknown) => ({ level: "info", args: [value] }),
+  table: (value: unknown) => ({ level: "info", args: [value] }),
+  group: (...args: unknown[]) => args.length ? { level: "info", args } : undefined,
+  groupCollapsed: (...args: unknown[]) => args.length ? { level: "info", args } : undefined,
+  trace: (...args: unknown[]) => ({ level: "info", args: ["Trace:", ...args] }),
+  assert: (condition: unknown, ...args: unknown[]) =>
+    condition ? undefined : { level: "error", args: ["Assertion failed:", ...args] },
+  count: (label: unknown = "default") => {
+    const count = ((apply(mapGet, counts, [`${label}`]) as number | undefined) ?? 0) + 1;
+    apply(mapSet, counts, [`${label}`, count]);
+    return { level: "info", args: [`${label}: ${count}`] };
+  },
+  countReset: (label: unknown = "default") => {
+    apply(mapDelete, counts, [`${label}`]);
+    return undefined;
+  },
+  time: (label: unknown = "default") => {
+    apply(mapSet, timers, [`${label}`, clock()]);
+    return undefined;
+  },
+  timeLog: (label: unknown = "default", ...data: unknown[]) => printTimer(label, data),
+  timeEnd: (label: unknown = "default") => {
+    const line = printTimer(label, []);
+    apply(mapDelete, timers, [`${label}`]);
+    return line;
+  },
+} satisfies Record<string, (...args: unknown[]) => PrintedLine | undefined>;
+
 /** Install before project modules load, including modules retaining console references. */
 export function installWorkerConsole(send: (message: WorkerConsoleMessage) => void): void {
   // One project owns this realm, so its worker-side budget needs only one key.
   const budget = new WorkerConsoleBudget();
-  for (const method of ["log", "info", "warn", "error", "debug"] as const) {
-    const original = console[method];
+
+  function forward(
+    request: RequestConsole,
+    { level, args }: PrintedLine,
+    notice?: ProjectNotice,
+  ): void {
+    const id = request.id;
+    const isLogged = (request.levelMask & levelBits[level]) !== 0;
+    // Reject before formatting or posting, so floods do not amplify host work.
+    const limit = isLogged ? WORKER_CONSOLE_LIMIT : WORKER_CONSOLE_UNLOGGED_LIMIT;
+    if (budget.take("project", now(), limit)) {
+      send({
+        type: "route-console",
+        id,
+        level,
+        message: formatRouteConsoleMessage(args),
+        ...(notice ? { notice } : {}),
+      });
+      return;
+    }
+    if (!isLogged || !budget.warnOnce("project")) return;
+    send({
+      type: "route-console",
+      id,
+      level: "warn",
+      message: WORKER_CONSOLE_LIMIT_MESSAGE,
+      limited: true,
+    });
+  }
+
+  installProjectNoticeSink((notice) => {
+    const request = scope.getStore();
+    if (!request?.levelMask) return false;
+    forward(request, { level: getProjectNoticeLevel(notice.kind), args: [] }, notice);
+    return true;
+  });
+
+  for (const method of Object.keys(printers) as (keyof typeof printers)[]) {
+    const original = console[method] as (...args: unknown[]) => void;
+    const print = printers[method] as (...args: unknown[]) => PrintedLine | undefined;
     console[method] = function (...args: unknown[]): void {
       const request = scope.getStore();
-      if (!request || isFrameworkConsoleWrite()) return apply(original, console, args);
-      if (!request.active) return;
-      if (!(request.levelMask & levelBits[levels[method]])) return apply(original, console, args);
-      // Reject before formatting or posting, so floods do not amplify host work.
-      const accepted = budget.take("project");
-      if (!accepted && !budget.warnOnce("project")) return;
+      if (!request?.levelMask || isFrameworkConsoleWrite()) return apply(original, console, args);
       try {
-        if (!accepted) {
-          send({
-            type: "route-console",
-            id: request.id,
-            level: "warn",
-            message: WORKER_CONSOLE_LIMIT_MESSAGE,
-            limited: true,
-          });
-          return;
-        }
-        send({
-          type: "route-console",
-          id: request.id,
-          level: levels[method],
-          message: formatRouteConsoleMessage(args),
-        });
+        const line = print(...args);
+        if (line) forward(request, line);
       } catch {
         // Logging must not fail the route or leak raw unredacted arguments.
       }
@@ -128,18 +217,11 @@ export function installWorkerConsole(send: (message: WorkerConsoleMessage) => vo
   }
 }
 
+/** Also prints for work that `fn` leaves behind, with the same `id`. */
 export function runWithWorkerConsole<T>(
   id: string,
   fn: () => T | Promise<T>,
   levelMask = getWorkerConsoleLevelMask(),
 ): Promise<T> {
-  const request = { id, active: true, levelMask };
-  return scope.run(request, async () => {
-    try {
-      return await fn();
-    } finally {
-      // Detached callbacks cannot log into a later request that reuses the id.
-      request.active = false;
-    }
-  });
+  return scope.run({ id, levelMask }, async () => await fn());
 }

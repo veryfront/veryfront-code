@@ -9,6 +9,7 @@ import { CLIENT_PAGE_ISLAND_ID } from "#veryfront/rendering/rsc/page-island.ts";
 import { jsonForInlineScript } from "#veryfront/security/client/html-sanitizer.ts";
 import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
 import {
+  HEAD_REACT_MANAGED_ATTRIBUTE,
   HEAD_SHELL_PROVENANCE_ATTRIBUTE,
   type ManagedHeadAttribute,
   type ManagedHeadDescriptor,
@@ -26,6 +27,8 @@ export interface LayoutDocument {
   readonly browserHeadContent: string;
   readonly bodyContent: string;
   readonly title: string | undefined;
+  /** The titles of all layouts, also those that an inner layout replaced. */
+  readonly titles: readonly string[];
   /** The root layout is part of the page that starts in the browser. */
   readonly isIsland: boolean;
   /** Tags that the browser keeps when it navigates between pages. */
@@ -117,8 +120,11 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
 
   const title = kept.find(({ tagName }) => tagName === "title");
   const titleTag = title ? html.slice(title.start, title.end) : "";
-  const titleText = titleTag
-    .replace(/^<title(?:[^>"']|"[^"]*"|'[^']*')*>/i, "").replace(/<\/title[^>]*>$/i, "");
+  const readTitle = ({ start, end }: typeof headElements[number]) =>
+    decodeAttribute(
+      html.slice(start, end)
+        .replace(/^<title(?:[^>"']|"[^"]*"|'[^']*')*>/i, "").replace(/<\/title[^>]*>$/i, ""),
+    );
   return {
     htmlTag: html.slice(htmlTag.start, htmlTag.end),
     bodyTag: html.slice(bodyTag.start, bodyTag.end),
@@ -132,7 +138,8 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
         ),
       ),
     bodyContent: islandTag + html.slice(bodyTag.end, bodyEnd) + (islandTag && "</div>"),
-    title: title && decodeAttribute(titleText),
+    title: title && readTitle(title),
+    titles: headElements.filter(({ tagName }) => tagName === "title").map(readTitle),
     isIsland: islandTag !== "",
     head: describeAuthoredHead(kept),
     replacedHead: describeAuthoredHead(replacedSingletons),
@@ -199,18 +206,11 @@ export function mergeLayoutDocument(
   };
 }
 
-/** A layout's head tag that the page's metadata or `Head` replaced on the server. */
+/** A layout's head tag that the page or an inner layout replaced on the server. */
 export interface OverriddenLayoutTag {
   readonly tagName: string;
   /** The layout's own attributes, which React adds again in the browser. */
-  readonly layout: readonly ManagedHeadAttribute[];
-  /** The attributes that won on the server. */
-  readonly winner: readonly ManagedHeadAttribute[];
-  /**
-   * An inner layout's tag won, which React adds itself, so React's copy of
-   * this one is left without attributes instead.
-   */
-  readonly replacedByLayout?: true;
+  readonly attributes: readonly ManagedHeadAttribute[];
 }
 
 /** Attributes that only the server adds, which the browser script ignores too. */
@@ -223,91 +223,154 @@ function comparableAttributes(
 }
 
 /**
- * The layout's singleton tags (description, viewport, canonical and the like)
- * whose value lost to the page in the finished `document`.
+ * The layouts' singleton tags (description, viewport, canonical and the like)
+ * whose value lost to the page or to an inner layout in the finished `document`,
+ * from the innermost layout to the outermost.
  */
 export function findOverriddenLayoutTags(
   layout: LayoutDocument,
   document: string,
 ): OverriddenLayoutTag[] {
   const final = describeAuthoredHead(readDocumentStructure(document).headElements);
-  const overridden: OverriddenLayoutTag[] = [];
-  for (const own of layout.head) {
-    if (final.some(({ signature }) => signature === own.signature)) continue;
-    const winner = final.find(({ singletonKey }) => singletonKey === own.singletonKey);
-    if (winner === undefined) continue;
-    overridden.push({
-      tagName: own.tagName,
-      layout: comparableAttributes(own),
-      winner: comparableAttributes(winner),
-    });
-  }
-  for (const own of layout.replacedHead) {
-    // An identical inner tag is one copy that React's cleanup already handles.
-    if (layout.head.some(({ signature }) => signature === own.signature)) continue;
-    const winner = final.find(({ singletonKey }) => singletonKey === own.singletonKey);
-    if (winner === undefined) continue;
-    overridden.push({
-      tagName: own.tagName,
-      layout: comparableAttributes(own),
-      winner: comparableAttributes(winner),
-      replacedByLayout: true,
-    });
-  }
-  return overridden;
+  const hasSignature = (tags: readonly ManagedHeadDescriptor[], own: ManagedHeadDescriptor) =>
+    tags.some(({ signature }) => signature === own.signature);
+  return [
+    ...layout.head.filter((own) => !hasSignature(final, own)),
+    // An identical inner tag is one copy that the browser script already handles.
+    ...layout.replacedHead.filter((own) => !hasSignature(layout.head, own)).toReversed(),
+  ]
+    .filter((own) => final.some(({ singletonKey }) => singletonKey === own.singletonKey))
+    .map((own) => ({ tagName: own.tagName, attributes: comparableAttributes(own) }));
 }
 
 /**
  * A layout that also runs in the browser adds its head tags again there. This
- * removes the server's copy of each while React starts the page, and keeps the
- * page's title before the layout's. React would write the layout's title into
- * the first title it finds, except into one with an itemprop attribute. A tag
- * that React uses always stays. When React adds a layout tag whose value the
- * page replaced, React's tag takes the page's value and the server's copy
- * goes, so the page's value still wins and appears once. When an inner
- * layout's tag replaced it, React adds that one too, so React's copy of the
- * outer tag loses its attributes and has no effect. The script has to be
- * the last element of the head.
+ * keeps the page's values and one copy of each tag:
+ *
+ * - While React starts the page, its copy of a tag replaces the server's.
+ * - The best title is first: one that `Head` manages, then the newest that React
+ *   adds for the page, then the page's from the server, then the innermost
+ *   layout's. A title gets its place in this order when this script first sees it,
+ *   and keeps it if its text changes. One that React adds with the text of a
+ *   layout's counts as the layout's. If it takes the place of React's last title
+ *   for the page, the server's no longer counts as the page's.
+ * - The titles of the server have an itemprop attribute, as the ones that `Head`
+ *   manages have. React would write another title into them otherwise. `Head` can
+ *   take over a title in place, so the attribute that shows this is observed.
+ * - Of the tags that name the same thing, such as the canonical address, one has
+ *   an effect: the page's, or else the innermost layout's. In the others the
+ *   attribute that names it has another value until that one goes away or names
+ *   something else. Of equal tags the newest counts as the innermost. A browser can
+ *   apply a viewport or referrer tag as soon as it changes, so the one that has an
+ *   effect is applied again after that.
+ *
+ * The last two go on after the start, because a layout's tags may arrive late.
+ * A tag that React uses always stays. The script ignores its own changes and tags
+ * that are already gone again. It has to be the last element of the head.
  */
 export function buildLayoutHeadScript(
-  layout: LayoutDocument,
+  layout: Pick<LayoutDocument, "titles">,
   nonce: string | undefined,
   overridden: readonly OverriddenLayoutTag[] = [],
 ): string {
   return `<script${buildNonceAttribute(nonce)}>
 (function(){
-  var head=document.head,own=[].slice.call(head.children),title=head.querySelector("title"),layoutTitle=${
-    jsonForInlineScript(layout.title ?? null)
+  var head=document.head,own=[].slice.call(head.children),started=false,layoutTitles=${
+    jsonForInlineScript(layout.titles)
   },overridden=${jsonForInlineScript(overridden)};
   function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");c.removeAttribute("itemprop");return c}
   function usedByReact(e){return Object.keys(e).some(function(key){return key.indexOf("__react")===0})}
-  function make(tag,attributes){var e=document.createElement(tag);attributes.forEach(function(a){e.setAttribute(a[0],a[1])});return e}
-  function takeWinner(node){
-    overridden.forEach(function(o){
-      if(node.tagName.toLowerCase()!==o.tagName||!plain(node).isEqualNode(make(o.tagName,o.layout)))return;
-      if(o.replacedByLayout){[].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});return}
-      var winner=make(o.tagName,o.winner),server=own.filter(function(e){return !usedByReact(e)&&e.tagName===node.tagName&&plain(e).isEqualNode(winner)})[0];
-      if(!server)return;
-      [].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});
-      o.winner.forEach(function(a){node.setAttribute(a[0],a[1])});
-      server.remove();own=own.filter(function(e){return e!==server});
+  function kind(e){
+    var property=e.getAttribute("property"),name=e.tagName==="LINK"?e.rel:property===null?e.getAttribute("name"):property;
+    name=(name||"").trim().toLowerCase();
+    return [e.tagName,name,name==="theme-color"?(e.getAttribute("media")||"").trim():""].join();
+  }
+  function hasOther(name,nodes){return [].some.call(head.children,function(e){return nodes.indexOf(e)<0&&kind(e)===name})}
+  var replaceable=[];
+  function trackReplaceable(node){
+    var place=overridden.findIndex(function(o){
+      var e=document.createElement(o.tagName);
+      o.attributes.forEach(function(a){e.setAttribute(a[0],a[1])});
+      return plain(node).isEqualNode(e);
     });
+    if(place<0)return false;
+    replaceable.unshift({node:node,place:place,names:{}});
+    return hasOther(kind(node),[node]);
+  }
+  var OFF="vf-replaced",NAMES=["rel","name","property"];
+  function isOff(t){return Object.keys(t.names).length>0}
+  function setNames(node,names){NAMES.forEach(function(n){if(node.getAttribute(n)===OFF)node.setAttribute(n,names[n])})}
+  function restore(t){setNames(t.node,t.names);t.names={}}
+  function turnOff(t){
+    NAMES.forEach(function(n){
+      var value=t.node.getAttribute(n);
+      if(value){t.names[n]=value;t.node.setAttribute(n,OFF)}
+    });
+    if(!isOff(t))return;
+    [].forEach.call(head.children,function(e){if(e.tagName==="META"&&kind(e)===t.kind)e.setAttribute("content",e.getAttribute("content")||"")});
+  }
+  function chooseReplaceable(){
+    replaceable=replaceable.filter(function(t){return t.node.parentNode===head}).sort(function(a,b){return a.place-b.place});
+    replaceable.forEach(function(t){
+      if(isOff(t)&&NAMES.some(function(n){var value=t.node.getAttribute(n);return n in t.names?value!==OFF:value}))restore(t);
+      var named=t.node.cloneNode(false);
+      setNames(named,t.names);
+      t.kind=kind(named);
+    });
+    var nodes=replaceable.map(function(t){return t.node});
+    var lost=replaceable.filter(function(t,index){
+      return hasOther(t.kind,nodes)||replaceable.slice(0,index).some(function(o){return o.kind===t.kind});
+    });
+    replaceable.forEach(function(t){if(isOff(t)&&lost.indexOf(t)<0)restore(t)});
+    lost.forEach(function(t){if(!isOff(t))turnOff(t)});
+  }
+  var SERVER=layoutTitles.length,PAGE=SERVER+1,titles=[];
+  function track(node,rank,place){titles.push({node:node,rank:rank,place:place})}
+  function hasPageTitle(){return titles.some(function(t){return t.rank===PAGE})}
+  function showBestTitle(){
+    var best=titles.reduce(function(a,b){return b.rank>=a.rank?b:a},{rank:-1}).node;
+    var first=head.querySelector("title"),top=head.querySelector("title[${HEAD_REACT_MANAGED_ATTRIBUTE}]")||best;
+    if(top&&top.parentNode===head&&top!==first)head.insertBefore(top,first);
   }
   function added(node){
-    if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||own.indexOf(node)>=0)return;
-    if(usedByReact(node))takeWinner(node);
-    own=own.filter(function(e){if(usedByReact(e)||e.tagName!==node.tagName||!plain(e).isEqualNode(plain(node)))return true;e.remove();return false});
-    if(node.tagName==="TITLE"&&node.text===layoutTitle&&title&&title.parentNode===head)head.insertBefore(title,head.querySelector("title"));
+    if(node.parentNode!==head||!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||!usedByReact(node))return;
+    if(titles.concat(replaceable).some(function(t){return t.node===node}))return;
+    if(trackReplaceable(node))return;
+    var place=node.tagName==="TITLE"?layoutTitles.lastIndexOf(node.text):-1,isLayoutTitle=place>=0,replaced=null;
+    if(!started||isLayoutTitle)own=own.filter(function(e){
+      if(usedByReact(e)||!plain(e).isEqualNode(plain(node)))return true;
+      e.remove();
+      titles.forEach(function(t){if(t.node===e)replaced=t});
+      return false;
+    });
+    if(node.tagName==="TITLE")track(node,!isLayoutTitle?PAGE:replaced?replaced.rank:place,place);
+    return isLayoutTitle;
   }
   function isStart(node){return usedByReact(node)&&!/^(stylesheet|preload|modulepreload|preconnect|dns-prefetch)$/.test(node.rel)}
-  if(title&&layoutTitle!==null)title.setAttribute("itemprop","");
-  new MutationObserver(function(records,observer){
-    var started=false;
-    records.forEach(function(r){r.addedNodes.forEach(function(node){started=isStart(node)||started;added(node)})});
-    if(!started&&!own.some(usedByReact))return;
-    if(title)title.removeAttribute("itemprop");
-    observer.disconnect();
-  }).observe(head,{childList:true});
+  head.querySelectorAll("title").forEach(function(t,index){
+    var place=layoutTitles.lastIndexOf(t.text);
+    t.setAttribute("itemprop","");
+    if(index===0&&place!==SERVER-1)track(t,SERVER,place);
+    else if(place>=0)track(t,place,place);
+  });
+  function update(records){
+    var starts=false,hadPageTitle=hasPageTitle(),hasNewLayoutTitle=false;
+    records.forEach(function(r){r.addedNodes.forEach(function(node){
+      starts=isStart(node)||starts;
+      hasNewLayoutTitle=added(node)||hasNewLayoutTitle;
+    })});
+    titles=titles.filter(function(t){return t.node.parentNode===head});
+    if(hadPageTitle&&hasNewLayoutTitle&&!hasPageTitle())titles.forEach(function(t){if(t.rank===SERVER)t.rank=t.place});
+    chooseReplaceable();
+    showBestTitle();
+    started=started||starts;
+    observer.takeRecords();
+    changes.takeRecords();
+  }
+  var observer=new MutationObserver(update);
+  var changes=new MutationObserver(function(){update(observer.takeRecords())});
+  observer.observe(head,{childList:true});
+  changes.observe(head,{subtree:true,attributes:true,attributeFilter:["${HEAD_REACT_MANAGED_ATTRIBUTE}","rel","name","property","media"]});
 })();
 </script>`;
 }

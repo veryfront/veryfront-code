@@ -7,6 +7,7 @@
  * @module transforms/mdx/esm-module-loader/module-fetcher/dependency-recovery
  */
 
+import { isNumberedModuleSource } from "#veryfront/modules/environment-source.ts";
 import { basename, dirname } from "#veryfront/compat/path/index.ts";
 import { detokenizeAllCachePaths } from "#veryfront/cache/paths.ts";
 import type { CacheBackend } from "#veryfront/cache/types.ts";
@@ -152,7 +153,9 @@ export async function ensureMdxModuleDependencies(
   code: string,
   options: EnsureMdxModuleDependenciesOptions,
 ): Promise<EnsureMdxModuleDependenciesResult> {
-  const distributedCache = options.distributedCache ?? (await getDistributedTransformBackend());
+  const distributedCache = isNumberedModuleSource(options.contentSourceId)
+    ? null
+    : options.distributedCache ?? (await getDistributedTransformBackend());
   if (!distributedCache) return { recovered: [], missing: extractMdxModuleDependencyPaths(code) };
 
   const visited = new Set<string>();

@@ -1235,6 +1235,40 @@ describe("eval CLI command helpers", () => {
     assertEquals(observed.at(-1), ["local_mock"]);
   });
 
+  it("uses each example as the full input for the agent", async () => {
+    const model = scriptedModel([{ text: "A" }, { text: "B" }, { text: "A" }], {
+      only: "generate",
+    });
+    const assistant = createAgent({
+      id: "eval-example-input",
+      system: "Classify the item.",
+      model: "hosted/eval-example-input",
+      memory: { type: "conversation" },
+      skills: false,
+      resolveModelTransport: () => ({ model }),
+    });
+    const first = { id: "one", input: "Item A" };
+    const second = { id: "two", input: "Item B" };
+    const definition = evalAgent({
+      id: "eval:example-input",
+      target: "agent:eval-example-input",
+      dataset: [first, second],
+    });
+    const adapter = createAgentAdapter(assistant, createEvalOptions());
+    await adapter({ definition, example: first, repetition: 1 });
+    await adapter({ definition, example: second, repetition: 1 });
+    await adapter({ definition, example: first, repetition: 2 });
+    const inputs = model.calls.map(({ prompt }) =>
+      prompt.flatMap((message) =>
+        message.role === "user"
+          ? message.content.flatMap((part) => part.type === "text" ? [part.text] : [])
+          : []
+      )
+    );
+    assertEquals(inputs, [["Item A"], ["Item B"], ["Item A"]]);
+    assertEquals((await assistant.getMemoryStats()).totalMessages, 0);
+  });
+
   it("sends the eval or example environment context as the agent's environment_context", async () => {
     const model = scriptedModel(
       [{ text: "eval" }, { text: "example" }, { text: "outside" }],

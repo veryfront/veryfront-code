@@ -8,6 +8,8 @@
  * @module transforms/shared/source-diagnostics
  */
 
+import { isWithinDirectory } from "#veryfront/utils/path-utils.ts";
+
 const ESBUILD_SOURCE_DIAGNOSTIC = Symbol.for(
   "veryfront.bundler.esbuild-source-diagnostic",
 );
@@ -64,4 +66,38 @@ export function isMdxSourceDiagnostic(error: unknown): boolean {
   return typeof source === "string" &&
     /(?:^|-)mdx(?:-|$)|micromark|remark|recma|rehype/.test(source) &&
     typeof readOwnDataProperty(error, "ruleId") === "string";
+}
+
+// Keep the source verdict on the exact error that crossed a source parser,
+// separately from the render boundary's decision to suppress its capture.
+const projectSourceDiagnostics = new WeakSet<Error>();
+const WeakSetPrototypeAdd = WeakSet.prototype.add;
+const WeakSetPrototypeHas = WeakSet.prototype.has;
+
+/** Record an already-classified parser diagnostic at the source parse seam. */
+export function recordProjectSourceDiagnostic<T extends Error>(
+  error: T,
+  cause: unknown,
+  filePath: string | undefined,
+  projectDir: string | undefined,
+): T {
+  if (
+    (!isEsbuildSourceDiagnostic(cause) && !isParserSourceDiagnostic(cause)) ||
+    !filePath || !projectDir || !/\.(?:tsx?|jsx?|[cm][jt]s)$/.test(filePath) ||
+    !isWithinDirectory(projectDir, filePath)
+  ) return error;
+  // The compiler can report a source position when the runtime chose the
+  // wrong decorator mode. That is not proof of a syntax error in the project.
+  const message = readOwnDataProperty(cause, "message");
+  if (
+    typeof message === "string" &&
+    !message.includes("Parameter decorators only work when experimental decorators are enabled")
+  ) {
+    ReflectApply(WeakSetPrototypeAdd, projectSourceDiagnostics, [error]);
+  }
+  return error;
+}
+
+export function isProjectSourceDiagnostic(error: unknown): boolean {
+  return ReflectApply(WeakSetPrototypeHas, projectSourceDiagnostics, [error]) === true;
 }

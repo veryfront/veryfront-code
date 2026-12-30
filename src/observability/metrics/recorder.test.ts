@@ -551,6 +551,19 @@ describe("observability/metrics/recorder", () => {
       assertEquals(instruments._releaseAssetBuildDependencyCount._value, 4);
     });
 
+    it("labels a fallback without a failure code", () => {
+      recorder.recordReleaseAssetBuild({
+        dependencyMode: "immutable",
+        outcome: "fallback",
+        durationMs: 30,
+      });
+
+      assertEquals(instruments._releaseAssetBuildCounter._lastAttributes, {
+        dependency_mode: "immutable",
+        outcome: "fallback",
+      });
+    });
+
     it("labels typed failures and skips an unknown dependency count", () => {
       recorder.recordReleaseAssetBuild({
         dependencyMode: "source",

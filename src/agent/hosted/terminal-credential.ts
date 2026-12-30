@@ -1,3 +1,4 @@
+import { type ProjectChildSelection, runProjectChild } from "./project-child-run.ts";
 import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
 import { hostedRunProjectId } from "./hosted-project-id.ts";
 import { MAX_ROOT_RUN_EVENT_WRITER_TOKEN_BYTES } from "../conversation/run-event-limits.ts";
@@ -277,6 +278,30 @@ function isInputObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Match the API selector before looking inside input, which can be arbitrary business JSON. */
+function directChildArguments(args: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (Object.hasOwn(args, "source")) return undefined;
+  if (Object.hasOwn(args, "target")) return Object.hasOwn(args, "node_id") ? undefined : args;
+
+  const { input, project_reference, ...transport } = args;
+  if (!isInputObject(input) || !Object.hasOwn(input, "target") || Object.hasOwn(input, "node_id")) {
+    return undefined;
+  }
+  // Project-scoped tools can add the active project before preparation. Never override it.
+  const { project_id = project_reference, ...request } = input;
+  if (project_reference !== undefined && project_reference !== project_id) return undefined;
+  // Do not turn malformed envelopes into valid requests by moving or overwriting fields.
+  if (
+    Object.keys(transport).some((key) => key !== "idempotency_key") ||
+    Object.hasOwn(input, "idempotency_key") || Object.hasOwn(input, "project_reference")
+  ) return undefined;
+  return {
+    ...request,
+    ...(project_id === undefined ? {} : { project_reference: project_id }),
+    ...transport,
+  };
+}
+
 /** The credential only reaches the bound platform endpoint through the trusted deployment transport. */
 export function hostedTerminalToolSourceFactory(
   request: HostedPlatformDependencyOwner | undefined,
@@ -357,21 +382,18 @@ export function hostedTerminalToolSourceFactory(
       if (
         (name !== "create_run" && name !== "veryfront__create_run") ||
         context?.runId !== authority.runId || !hasCurrentTerminalRunCredentialAuthority(context) ||
-        !toolCallId || !isInputObject(args) || !isInputObject(args.input) ||
-        !("target" in args.input)
+        !toolCallId || !isInputObject(args)
       ) return undefined;
-      const { input } = args;
+      const request = directChildArguments(args);
+      if (!request) return undefined;
       return {
         toolCallId,
         args: {
-          ...args,
-          input: {
-            ...input,
-            ...(input.parent_run_id === undefined
-              ? { parent_run_id: terminalRoute(authority.token, authority.runId).id }
-              : {}),
-            ...(input.tool_call_id === undefined ? { tool_call_id: toolCallId } : {}),
-          },
+          ...request,
+          ...(request.parent_run_id === undefined
+            ? { parent_run_id: terminalRoute(authority.token, authority.runId).id }
+            : {}),
+          ...(request.tool_call_id === undefined ? { tool_call_id: toolCallId } : {}),
         },
       };
     };
@@ -415,6 +437,7 @@ type HostedInheritedRunAdmitter<Result> = (toolCallId: string, prompt: string) =
   input: Omit<Parameters<typeof createConversationAgentRun>[0], "conversationId"> & {
     conversationId?: string;
     acceptedTaskInputReceipt?: HostedAcceptedTaskInputReceipt;
+    projectChild?: ProjectChildSelection;
   },
 ) => Promise<Result>;
 type InheritedAdmissionTransport = { apiUrl: string; fetch?: typeof globalThis.fetch };
@@ -437,6 +460,7 @@ export function hostedInheritedRunAdmitter(
 ): HostedInheritedRunAdmitter<ConversationRunProjection | InheritedRunResult> | undefined {
   const parent = credentials.get(request);
   if (!parent?.authToken) return undefined;
+  const authToken = parent.authToken;
   const parentId = terminalRoute(parent.token, parent.runId).id;
   const send = transport.fetch ?? hostFetch;
   return (toolCallId, prompt) => async (input) => {
@@ -449,14 +473,49 @@ export function hostedInheritedRunAdmitter(
       input.agentId,
     );
     const childProjectId = input.projectId ?? parent.projectId;
+    const idempotencyKey = `inherited:${await computeHash(
+      inheritedInvocationIdentity(parentId, toolCallId),
+    )}`;
+    if (
+      input.projectChild && parent.agentId === "veryfront" && childProjectId === parent.projectId &&
+      !acceptedReference && !input.conversationId && input.runtimeTargetKind !== "environment"
+    ) {
+      if (input.runtimeTargetKind === "preview_branch" && !input.branchId) {
+        throw new Error("Missing project preview branch.");
+      }
+      const result = await runProjectChild({
+        apiUrl: transport.apiUrl,
+        authToken,
+        fetch: send,
+        projectId: childProjectId,
+        parentId,
+        agentId: input.agentId,
+        toolCallId,
+        prompt,
+        branchId: input.branchId,
+        idempotencyKey,
+        selection: input.projectChild,
+      });
+      if (result) {
+        const { output, error, ...ids } = result;
+        const run: ConversationRunProjection = {
+          ...ids,
+          latestEventId: 0,
+          latestExternalEventSequence: 0,
+          waitingToolCallId: null,
+          waitingToolName: null,
+          streamProtocolVersion: 2,
+        };
+        recordInheritedTerminalReceipt(run, { status: result.status, output, error }, undefined);
+        return run;
+      }
+    }
     const response = await send(`${transport.apiUrl}/runs`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${parent.authToken}`,
         "Content-Type": "application/json",
-        "Idempotency-Key": `inherited:${await computeHash(
-          inheritedInvocationIdentity(parentId, toolCallId),
-        )}`,
+        "Idempotency-Key": idempotencyKey,
         "X-Veryfront-Run-Execution-Mode": "inherited",
         Accept: "application/vnd.veryfront.inherited-run+json",
         [RUN_TERMINAL_TOKEN_HEADER]: parent.token,

@@ -1,11 +1,14 @@
+import { conversationMessages, hasConversationInput } from "./ag-ui/request-shared.ts";
+import { inheritDirectToolIdentity } from "#veryfront/tool/direct-identity.ts";
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import type { RuntimeResolvedAgentConfig } from "./runtime-agent-config.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import { getAgentRequestCalls, registerAgentRequestCalls } from "./request-calls.ts";
 import {
   type NormalizedProjectKnowledgeScopeSelector,
   normalizeProjectKnowledgeScopeSelector,
 } from "#veryfront/knowledge/index.ts";
-import { registerOmittedModelConfig } from "./runtime/execution-config.ts";
+import { getModelOverrideError, registerOmittedModelConfig } from "./runtime/execution-config.ts";
 import { recordAgentSharingSnapshot } from "./sharing-snapshot.ts";
 import { lockAgentSharing, readOwnAgentVisibility } from "./agent-visibility.ts";
 import type {
@@ -15,6 +18,7 @@ import type {
   AgentMiddleware,
   AgentOutputSchema,
   AgentResponse,
+  AgentStreamInput,
   AgentStreamResult,
   AgentSystem,
   InferAgentOutputSchema,
@@ -119,8 +123,10 @@ const STREAMING_HEADERS: Record<string, string> = {
 
 const getAgentRespondRequestSchema = defineSchema((v) =>
   v.object({
-    messages: v.array(getMessageSchema()).optional().default([]),
-    context: v.record(v.string(), v.unknown()).optional(),
+    messages: v.array(getMessageSchema()).refine(
+      hasConversationInput,
+      { message: "Invalid request message role" },
+    ).transform((messages) => conversationMessages(messages)).optional().default([]),
     model: v.string().optional(),
     maxOutputTokens: v.number().int().positive().optional(),
   })
@@ -216,6 +222,8 @@ interface AgentInstanceDeps {
   publicConfig: ResolvedAgentConfig;
   toolsConfig: AgentConfig["tools"];
   runtime: AgentRuntime;
+  /** Builds a runtime with its own memory; absent when the agent keeps no memory. */
+  createRequestRuntime?: () => AgentRuntime;
   resolveSkillSnapshot: () => Pick<ResolvedSkillSelectorSnapshot<Skill>, "allowedSkillIds">;
   shouldAttachAllowedSkillIds: boolean;
 }
@@ -231,40 +239,37 @@ interface AgentInstanceDeps {
 function createAgentInstance(deps: AgentInstanceDeps): Agent {
   const { id, publicConfig, toolsConfig, runtime, shouldAttachAllowedSkillIds } = deps;
   const resolveSkillSnapshot = deps.resolveSkillSnapshot;
-  const generate = ((input: AgentGenerateInput): Promise<AgentResponse> =>
-    withSpan(
-      "agent.factory.generate",
-      () => {
-        const skillSnapshot = resolveSkillSnapshot();
-        return generateWithAgentRuntimeDispatch(
-          runtime,
-          input.input,
-          withAllowedSkillIdsContext(
-            input.context,
-            skillSnapshot.allowedSkillIds,
-            shouldAttachAllowedSkillIds,
-          ),
-          input.model,
-          input.maxOutputTokens,
-          readSignal(input),
-          {
-            toolReplacements: input.tools,
-            retainSkillLoaderTools: input.retainSkillLoaderTools,
-            outputSchema: input.outputSchema,
-          },
-        );
-      },
-      { "agent.id": id },
-    )) as Agent["generate"];
+  const requestRuntime = () => deps.createRequestRuntime?.() ?? runtime;
+  const generateOn = (target: AgentRuntime) =>
+    ((input: AgentGenerateInput): Promise<AgentResponse> =>
+      withSpan(
+        "agent.factory.generate",
+        () => {
+          const skillSnapshot = resolveSkillSnapshot();
+          return generateWithAgentRuntimeDispatch(
+            target,
+            input.input,
+            withAllowedSkillIdsContext(
+              input.context,
+              skillSnapshot.allowedSkillIds,
+              shouldAttachAllowedSkillIds,
+            ),
+            input.model,
+            input.maxOutputTokens,
+            readSignal(input),
+            {
+              toolReplacements: input.tools,
+              retainSkillLoaderTools: input.retainSkillLoaderTools,
+              outputSchema: input.outputSchema,
+            },
+          );
+        },
+        { "agent.id": id },
+      )) as Agent["generate"];
 
-  return {
-    id,
-    config: lockAgentSharing({ ...publicConfig, tools: toolsConfig }, publicConfig),
-
-    generate,
-
-    stream(input): Promise<AgentStreamResult> {
-      return withSpan(
+  const streamOn =
+    (target: AgentRuntime) => (input: AgentStreamInput): Promise<AgentStreamResult> =>
+      withSpan(
         "agent.factory.stream",
         async () => {
           const inputMessages: Message[] = input.input
@@ -273,7 +278,7 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
 
           const skillSnapshot = resolveSkillSnapshot();
           const stream = await streamWithAgentRuntimeDispatch(
-            runtime,
+            target,
             inputMessages,
             withAllowedSkillIdsContext(
               input.context,
@@ -295,42 +300,39 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
         },
         { "agent.id": id, "agent.input_type": input.input ? "string" : "messages" },
       );
-    },
 
-    respond(request): Promise<Response> {
+  const instance: Agent = {
+    id,
+    config: lockAgentSharing({ ...publicConfig, tools: toolsConfig }, publicConfig),
+
+    generate: generateOn(runtime),
+
+    stream: streamOn(runtime),
+
+    respond(request, options): Promise<Response> {
       return withSpan(
         "agent.factory.respond",
         async () => {
           const body = await parseAgentRespondRequest(request);
           if (body instanceof Response) return body;
 
-          // Validate model override against allowlist when configured
-          const modelOverride = body.model;
-          if (modelOverride && publicConfig.allowedModels?.length) {
-            if (!publicConfig.allowedModels.includes(modelOverride)) {
-              return new Response(
-                JSON.stringify({
-                  error: `Model "${modelOverride}" is not allowed. Allowed models: ${
-                    publicConfig.allowedModels.join(", ")
-                  }`,
-                }),
-                { status: 403, headers: { "Content-Type": "application/json" } },
-              );
-            }
-          }
+          const error = getModelOverrideError(publicConfig, body.model);
+          if (error) return Response.json({ error }, { status: 403 });
 
           const messages = body.messages;
           const skillSnapshot = resolveSkillSnapshot();
+          // The request carries its whole conversation, so it runs on its own
+          // memory: concurrent requests never see each other's messages.
           const stream = await streamWithAgentRuntimeDispatch(
-            runtime,
+            requestRuntime(),
             messages,
             withAllowedSkillIdsContext(
-              body.context,
+              options?.context,
               skillSnapshot.allowedSkillIds,
               shouldAttachAllowedSkillIds,
             ),
             undefined,
-            modelOverride,
+            body.model,
             body.maxOutputTokens,
           );
 
@@ -352,6 +354,40 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
       return runtime.clearMemory();
     },
   };
+  registerAgentRequestCalls(instance, {
+    hasMemory: deps.createRequestRuntime !== undefined,
+    generate: (input) => generateOn(requestRuntime())(input),
+    stream: (input) => streamOn(requestRuntime())(input),
+  });
+  return instance;
+}
+
+/**
+ * @internal Streams one request that supplies its whole conversation.
+ *
+ * The turn runs on memory no other call can see, so overlapping requests to
+ * one agent never read each other's messages. Direct `stream()` calls keep the
+ * agent's shared memory. Agents not built by the factory are cleared first.
+ */
+export async function streamAgentRequest(
+  agent: Agent,
+  input: AgentStreamInput,
+): Promise<AgentStreamResult> {
+  const calls = getAgentRequestCalls(agent);
+  if (calls) return await calls.stream(input);
+  await agent.clearMemory();
+  return await agent.stream(input);
+}
+
+/** @internal `generate()` counterpart of {@link streamAgentRequest}. */
+export async function generateAgentRequest(
+  agent: Agent,
+  input: AgentGenerateInput,
+): Promise<AgentResponse> {
+  const calls = getAgentRequestCalls(agent);
+  if (calls) return await calls.generate(input);
+  await agent.clearMemory();
+  return await agent.generate(input);
 }
 
 /**
@@ -812,6 +848,9 @@ function createAgent<TOutput = never>(
     publicConfig,
     toolsConfig: mergedToolsConfig,
     runtime,
+    createRequestRuntime: runtimeConfig.memory && runtimeConfig.memory.enabled !== false
+      ? () => new AgentRuntime(id, runtimeConfig, options.runtimeOptions)
+      : undefined,
     resolveSkillSnapshot,
     shouldAttachAllowedSkillIds,
   });
@@ -944,7 +983,9 @@ function registerConfiguredLocalTools(config: AgentConfig): void {
     assertLocalToolId(name);
     assertLocalToolId(entry.id);
 
-    const normalizedTool = entry.id === name ? entry : { ...entry, id: name };
+    const normalizedTool = entry.id === name
+      ? entry
+      : inheritDirectToolIdentity(entry, { ...entry, id: name });
     registerTool(normalizedTool.id, normalizedTool);
     config.tools[name] = normalizedTool;
   }

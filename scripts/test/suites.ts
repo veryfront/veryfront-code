@@ -181,6 +181,7 @@ export function buildTestProcessEnv(
 export const UNIT_CWD_FILES: readonly string[] = Object.freeze([
   "cli/auth/login.test.ts",
   "cli/commands/build/embedded-preset-flags.test.ts",
+  "cli/commands/schedule/handler.test.ts",
   "cli/commands/skills/validate.test.ts",
   "src/platform/compat/process.test.ts",
   "src/testing/cwd.test.ts",
@@ -256,9 +257,11 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   // These drive the real pool and hold a worker busy for seconds, so a peer's allocation in
   // that window is attributed to the worker and breaches its 512 MiB budget.
   "tests/integration/rendering/isolated-error-pages.test.ts",
+  "tests/integration/data/isolated-data-environment.test.ts",
   "tests/integration/rendering/isolated-app-router.test.ts",
   "tests/integration/rendering/isolated-client-pages.test.ts",
   "tests/integration/rendering/isolated-content-pages.test.ts",
+  "tests/integration/rendering/isolated-render-environment.test.ts",
   "tests/integration/rendering/isolated-page-framework-imports.test.ts",
   "tests/integration/rendering/isolated-page-packages.test.ts",
   "tests/integration/rendering/isolated-page-render.test.ts",
@@ -271,10 +274,12 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/security/isolated-rag-store-api-route.test.ts",
   "tests/integration/security/isolated-route-agent-handoff.test.ts",
   "tests/integration/security/isolated-streaming-api-route.test.ts",
+  "tests/integration/security/project-worker-environment.test.ts",
   "tests/integration/security/isolated-eval-runs.test.ts",
   "tests/integration/security/isolated-task-runs.test.ts",
   "tests/integration/security/isolated-workflow-runs.test.ts",
   "tests/integration/security/project-work.test.ts",
+  "tests/integration/security/sandbox/source-runner-npm.test.ts",
   // Both rebuild dist/framework-src by removing it first. Source runners
   // audit that tree before starting a worker and reject a disappearing path.
   "tests/integration/transforms/framework-capture-binary.test.ts",

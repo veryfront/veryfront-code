@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { mapPrivateArray } from "#veryfront/security/private-array.ts";
 import type { AgentMiddleware, AgentResponse, Message } from "#veryfront/agent/types.ts";
 import { isStatefulTurn } from "#veryfront/agent/middleware/turn-validation.ts";
@@ -179,14 +180,16 @@ class TTLCache {
   private startCleanup(): void {
     if (this.ttl === undefined) return;
 
-    this.cleanupInterval = setInterval(() => {
-      const now = Date.now();
-      for (const [key, entry] of this.cache.entries()) {
-        if (entry.expiresAt !== undefined && now >= entry.expiresAt) {
-          this.cache.delete(key);
+    this.cleanupInterval = runOutsideRequests(() =>
+      setInterval(() => {
+        const now = Date.now();
+        for (const [key, entry] of this.cache.entries()) {
+          if (entry.expiresAt !== undefined && now >= entry.expiresAt) {
+            this.cache.delete(key);
+          }
         }
-      }
-    }, TTL_CLEANUP_INTERVAL_MS);
+      }, TTL_CLEANUP_INTERVAL_MS)
+    );
 
     // Unref so this timer does not keep the process alive when all other work
     // is done. destroy() handles explicit cleanup when the cache is torn down.

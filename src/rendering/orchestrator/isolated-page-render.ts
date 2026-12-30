@@ -115,7 +115,11 @@ function pageProps(input: IsolatedPageRenderInput): Record<string, unknown> {
     const extracted = extractRouteParams(
       input.pageInfo.entity.path,
       input.slug,
-      input.config?.directories,
+      {
+        ...input.config?.directories,
+        router: input.pageInfo.resolvedRouter ?? input.config?.router,
+      },
+      input.projectDir,
     );
     params = extracted.matched ? extracted.params : undefined;
   }
@@ -233,6 +237,7 @@ export function renderPageInProjectWorker(
       }));
     const pagePath = input.pageInfo.entity.path;
     const { loadingPath, errorPath } = await budget.within(findAppRouterComponents({
+      resolvedRouter: input.pageInfo.resolvedRouter,
       pagePath,
       projectDir: input.projectDir,
       adapter: input.adapter,

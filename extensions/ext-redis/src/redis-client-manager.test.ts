@@ -56,6 +56,41 @@ async function drainMicrotasks(): Promise<void> {
 }
 
 describe("Redis client manager", () => {
+  it("can disable environment fallback for host-owned connections", async () => {
+    const received: RedisClientFactoryOptions[] = [];
+    const manager = createRedisClientManager({
+      getEnv: (key) =>
+        ({
+          REDIS_URL: "redis://project.example.test",
+          REDIS_USERNAME: "project-user",
+          REDIS_PASSWORD: "project-password",
+        })[key],
+      loadFactory: () =>
+        Promise.resolve((options) => {
+          received.push(options);
+          return createFakeClient();
+        }),
+    });
+    try {
+      await manager.getClient({
+        url: "redis://host.example.test",
+        environmentFallback: false,
+      });
+      await manager.getClient({
+        url: "redis://host.example.test",
+        username: "host-user",
+        password: "host-password",
+        environmentFallback: false,
+      });
+      assertEquals(received, [
+        { url: "redis://host.example.test" },
+        { url: "redis://host.example.test", username: "host-user", password: "host-password" },
+      ]);
+    } finally {
+      await manager.disconnect();
+    }
+  });
+
   it("captures options without invoking accessors or accepting unknown values", async () => {
     const manager = createRedisClientManager({
       getEnv: () => undefined,

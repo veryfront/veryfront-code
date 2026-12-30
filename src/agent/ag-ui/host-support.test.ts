@@ -51,7 +51,7 @@ describe("agent/ag-ui-host-support", () => {
       body: JSON.stringify({
         threadId: crypto.randomUUID(),
         messages: [
-          { id: "sys-1", role: "system", content: "Be brief." },
+          { id: "assistant-1", role: "assistant", content: "Be brief." },
           { id: "msg-1", role: "user", content: "hello" },
           {
             id: "msg-2",
@@ -69,7 +69,7 @@ describe("agent/ag-ui-host-support", () => {
     assertEquals(
       messages.map((message) => [message.role, message.parts]),
       [
-        ["system", [{ type: "text", text: "Be brief." }]],
+        ["assistant", [{ type: "text", text: "Be brief." }]],
         ["user", [{ type: "text", text: "hello" }]],
         ["user", [{ type: "text", text: "parts win" }]],
       ],

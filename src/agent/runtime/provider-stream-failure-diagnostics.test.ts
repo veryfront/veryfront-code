@@ -1,6 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import type { ModelRuntime } from "#veryfront/provider";
 import * as otelApi from "npm:@opentelemetry/api@1.9.1";
@@ -17,6 +17,10 @@ import {
   setGlobalTracerProvider,
   SpanStatusCode,
 } from "#veryfront/observability/tracing/api-shim.ts";
+import {
+  captureOperatorFailureCodes,
+  type OperatorFailureCapture,
+} from "#veryfront/observability/operator-failure-code.test-helpers.ts";
 import { AgentRuntime } from "./index.ts";
 
 /**
@@ -199,5 +203,57 @@ describe("provider stream failure diagnostics", () => {
     } finally {
       await tracing.dispose();
     }
+  });
+});
+
+describe("operator code for a lifecycle-mode stream failure", () => {
+  let capture: OperatorFailureCapture | undefined;
+  afterEach(() => capture?.restore());
+
+  it("records the lifecycle code once through the real stream call order", async () => {
+    const model = {
+      provider: "anthropic",
+      modelId: MODEL_ID,
+      doGenerate: () => Promise.reject(new Error("Unexpected generate")),
+      doStream: () => {
+        let sent = false;
+        return Promise.resolve({
+          stream: new ReadableStream({
+            pull(controller) {
+              if (!sent) {
+                sent = true;
+                controller.enqueue({ type: "text-delta", text: "partial" });
+                return;
+              }
+              controller.error(new RangeError(CAUSE_MESSAGE));
+            },
+          }),
+        });
+      },
+    } as unknown as ModelRuntime;
+    const runtime = new AgentRuntime("lifecycle-operator-code", {
+      model: `veryfront-cloud/anthropic/${MODEL_ID}`,
+      system: "Synthetic instructions",
+      maxSteps: 1,
+    }, {
+      resolveModelRuntime: () => model,
+      streamLifecycleMode: "active",
+    });
+
+    capture = captureOperatorFailureCodes();
+    const stream = await runtime.stream([{
+      id: "synthetic-message",
+      role: "user",
+      parts: [{ type: "text", text: "Synthetic input" }],
+    }]);
+    const decoder = new TextDecoder();
+    let body = "";
+    for await (const chunk of stream) body += decoder.decode(chunk, { stream: true });
+
+    // The stream resolves the SSE event and then the relay failure for the same error.
+    assertEquals(capture.codes(), ["PROVIDER_STREAM_ERROR"]);
+    assertEquals(body.includes("Provider stream failed"), true);
+    assertEquals(body.includes("PROVIDER_STREAM_ERROR"), false, "callers never see the code");
+    assertEquals(body.includes(CAUSE_MESSAGE), false);
   });
 });

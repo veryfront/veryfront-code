@@ -66,6 +66,8 @@ type OpenAIResponsesStreamMessagePartState = OpenAIResponsesStreamRetainedTextSt
   kind: "output_text" | "refusal";
   annotations: Map<number, string>;
   annotationSnapshot?: string[];
+  itemPartPending?: boolean;
+  introducedByItem?: boolean;
 };
 
 type OpenAIResponsesStreamReasoningState = {
@@ -152,6 +154,13 @@ function isOpenAIResponsesTerminalEventType(type: string | undefined): boolean {
   return type === "response.completed" ||
     type === "response.failed" ||
     type === "response.incomplete";
+}
+
+/** The statuses an output item reports once it has settled, by item type. */
+function isSettledOpenAIResponsesItemStatus(status: unknown, itemType: string): boolean {
+  return status === "completed" ||
+    status === "incomplete" ||
+    (itemType === "web_search_call" && status === "failed");
 }
 
 function mergeOpenAIResponsesUsage(
@@ -903,6 +912,16 @@ export async function* streamOpenAIResponsesParts(
         outputIndex,
         order: outputItemOrder++,
       });
+      // The status on an added item is a snapshot, not the lifecycle: an
+      // endpoint may introduce an item that already settled, and the terminal
+      // event still rejects any item `response.output_item.done` never closed.
+      // Only a status outside the protocol is a fault here.
+      if (
+        item.status !== undefined && item.status !== "in_progress" &&
+        !isSettledOpenAIResponsesItemStatus(item.status, itemType)
+      ) {
+        throw invalidOpenAIResponsesStream(context, "added output item status was malformed");
+      }
       if (itemType === "function_call") {
         const callId = isBoundedOpenAIStreamString(
             item.call_id,
@@ -925,10 +944,7 @@ export async function* streamOpenAIResponsesParts(
         if (seenFunctionCallIds.has(callId)) {
           throw invalidOpenAIResponsesStream(context, "function call id was reused");
         }
-        if (
-          (item.arguments !== undefined && item.arguments !== "") ||
-          (item.status !== undefined && item.status !== "in_progress")
-        ) {
+        if (item.arguments !== undefined && item.arguments !== "") {
           throw invalidOpenAIResponsesStream(
             context,
             "added function call was not in its initial state",
@@ -949,8 +965,7 @@ export async function* streamOpenAIResponsesParts(
           (item.summary !== undefined &&
             (!Array.isArray(item.summary) || item.summary.length > 0)) ||
           (item.content !== undefined &&
-            (!Array.isArray(item.content) || item.content.length > 0)) ||
-          (item.status !== undefined && item.status !== "in_progress")
+            (!Array.isArray(item.content) || item.content.length > 0))
         ) {
           throw invalidOpenAIResponsesStream(
             context,
@@ -970,13 +985,40 @@ export async function* streamOpenAIResponsesParts(
         if (item.content !== undefined && !Array.isArray(item.content)) {
           throw invalidOpenAIResponsesStream(context, "added message content was not an array");
         }
-        if (
-          (Array.isArray(item.content) && item.content.length > 0) ||
-          (item.status !== undefined && item.status !== "in_progress")
-        ) {
-          throw invalidOpenAIResponsesStream(context, "added message was not in its initial state");
+        const message: OpenAIResponsesStreamMessageState = { parts: new Map() };
+        messageItems.set(itemId, message);
+        // Some Responses endpoints include content in the first item snapshot.
+        // Seed the same bounded state used by deltas, without marking it final.
+        for (const [contentIndex, rawPart] of ((item.content ?? []) as unknown[]).entries()) {
+          const part = readRecord(rawPart);
+          if (!part) {
+            throw invalidOpenAIResponsesStream(
+              context,
+              "added message content part was not an object",
+            );
+          }
+          const kind = validateMessageContentPart(part, "added message content part");
+          const state = getOrCreateMessagePart(
+            message,
+            contentIndex,
+            kind,
+            "added message content part",
+          );
+          state.itemPartPending = true;
+          state.introducedByItem = true;
+          const value = (kind === "output_text" ? part.text : part.refusal) as string;
+          reconcileMessageAnnotations(state, part, value, "added message content part");
+          for (const [index, annotation] of (state.annotationSnapshot ?? []).entries()) {
+            state.annotations.set(index, annotation);
+          }
+          state.annotationSnapshot = undefined;
+          appendRetainedTextDelta(state, value);
+          if (value.length > 0) {
+            state.sawDelta = true;
+            state.emittedValue = true;
+            yield { type: "text-delta", delta: value };
+          }
         }
-        messageItems.set(itemId, { parts: new Map() });
       } else if (itemType === "web_search_call") {
         if (!context.webSearchToolName) {
           throw invalidOpenAIResponsesStream(
@@ -984,10 +1026,7 @@ export async function* streamOpenAIResponsesParts(
             "provider emitted web search without a configured web-search tool",
           );
         }
-        if (
-          item.action !== undefined ||
-          (item.status !== undefined && item.status !== "in_progress")
-        ) {
+        if (item.action !== undefined) {
           throw invalidOpenAIResponsesStream(
             context,
             "added web-search call was not in its initial state",
@@ -1125,10 +1164,16 @@ export async function* streamOpenAIResponsesParts(
         );
       }
       const existing = message.parts.get(contentIndex);
-      if (type === "response.content_part.added" && existing) {
+      if (
+        type === "response.content_part.added" && existing &&
+        (!existing.itemPartPending || existing.valueDone || existing.contentPartDone)
+      ) {
         throw invalidOpenAIResponsesStream(context, "message content part was added twice");
       }
-      if (type === "response.content_part.done" && !existing?.contentPartAdded) {
+      if (
+        type === "response.content_part.done" && !existing?.contentPartAdded &&
+        !existing?.introducedByItem
+      ) {
         throw invalidOpenAIResponsesStream(
           context,
           "message content part completed before it was added",
@@ -1149,6 +1194,7 @@ export async function* streamOpenAIResponsesParts(
           );
         }
         state.contentPartAdded = true;
+        state.itemPartPending = false;
       }
       if (type === "response.content_part.done") {
         if (state.contentPartDone) {
@@ -1191,6 +1237,7 @@ export async function* streamOpenAIResponsesParts(
       const contentIndex = readContentIndex(record);
       const kind = type === "response.refusal.delta" ? "refusal" : "output_text";
       const part = getOrCreateMessagePart(message, contentIndex, kind, "message delta");
+      part.itemPartPending = false;
       if (part.valueDone || part.contentPartDone) {
         throw invalidOpenAIResponsesStream(context, "message delta followed a completed part");
       }
@@ -1479,9 +1526,7 @@ export async function* streamOpenAIResponsesParts(
       }
       assertOutputIndex(itemId, record, "completed output item");
       const validStatus = item.status === undefined ||
-        item.status === "completed" ||
-        item.status === "incomplete" ||
-        (itemType === "web_search_call" && item.status === "failed");
+        isSettledOpenAIResponsesItemStatus(item.status, itemType);
       if (!validStatus) {
         throw invalidOpenAIResponsesStream(
           context,

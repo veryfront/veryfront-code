@@ -271,7 +271,10 @@ describe("repository hardening", () => {
   });
 
   it("uses scoped GitHub App tokens instead of release PATs", async () => {
-    const workflows = await readText(".github/workflows/cicd.yml");
+    const workflows = [
+      await readText(".github/workflows/cicd.yml"),
+      await readText(".github/workflows/announce-framework.yml"),
+    ].join("\n");
 
     assertEquals(workflows.includes("GH_PAT_"), false);
     assertEquals(workflows.includes("HOMEBREW_TAP_PAT"), false);
@@ -540,5 +543,17 @@ describe("repository hardening", () => {
 
     assert(workflow.includes("pull_request_target:"));
     assertEquals(workflow.includes("actions/checkout"), false);
+  });
+
+  it("checks contributors on automated RC PRs and recognizes the PR App", async () => {
+    const workflow = await readText(".github/workflows/cla.yml");
+    const cla = jobBlock(workflow, "cla");
+
+    assertEquals(
+      cla.includes("github.event.pull_request.user.login != 'veryfront-code-auto-merge[bot]'"),
+      false,
+    );
+    assert(cla.includes("pulls/${PR_NUMBER}/commits"));
+    assert(cla.includes("veryfront-code-auto-merge\\[bot\\]"));
   });
 });

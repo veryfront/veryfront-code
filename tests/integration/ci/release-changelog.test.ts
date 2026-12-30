@@ -1,4 +1,4 @@
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 
@@ -49,6 +49,31 @@ describe("stable release changelog", () => {
       );
       assertEquals(result.output, section);
     });
+  });
+  it("lints pending entries on a prerelease version and names the one without a category", async () => {
+    await withTempDir(async (root) => {
+      const file = root + "/CHANGELOG.md";
+      await Deno.writeTextFile(root + "/deno.json", '{"version":"2.0.0-rc"}');
+      const valid = intro + "### Breaking: Old name removed\n\nUse `newName`.\n\n";
+      for (const source of [intro + history, valid + history]) {
+        await Deno.writeTextFile(file, source);
+        const accepted = await release(root, "lint");
+        assertEquals(accepted.code, 0, accepted.error);
+        assertEquals(await Deno.readTextFile(file), source);
+      }
+      for (const heading of ["Reject old schemas", "Removed: Old name"]) {
+        await Deno.writeTextFile(file, valid + `### ${heading}\n\nText.\n\n` + history);
+        const rejected = await release(root, "lint");
+        assertEquals(rejected.code, 1);
+        assertStringIncludes(rejected.error, `got '### ${heading}'`);
+      }
+    });
+  });
+  it("runs the changelog lint in CI", async () => {
+    const config = JSON.parse(
+      await Deno.readTextFile(new URL("../../../deno.json", import.meta.url)),
+    );
+    assert(config.tasks["lint:ci"].split(" && ").includes("deno task lint:changelog"));
   });
   it("refuses a missing break even if another key and the release history mention it", async () => {
     await withTempDir(async (root) => {

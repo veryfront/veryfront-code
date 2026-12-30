@@ -8,7 +8,10 @@
  * HMR depend on is written down rather than implied.
  */
 
+import type { BuildVersionSnapshot } from "#veryfront/routing/page-data-address.ts";
 import type { HydrationDataStructure } from "../types.ts";
+
+export type { BuildVersionSnapshot };
 
 /** A page-data payload: the server-written hydration data plus SPA-only fields. */
 export interface PageDataPayload extends Partial<HydrationDataStructure> {
@@ -21,12 +24,6 @@ export interface PageDataPayload extends Partial<HydrationDataStructure> {
   /** Set when a server-owned layout means the route cannot render client-side. */
   requiresFullDocumentNavigation?: boolean;
   dependencyPinningCacheKey?: string;
-}
-
-export interface BuildVersionSnapshot {
-  framework?: string;
-  serverStart?: number;
-  projectUpdated?: string;
 }
 
 export interface RouteTimingEntry {
@@ -119,6 +116,7 @@ export interface RuntimeLocation {
 }
 
 export interface RuntimeHistory {
+  state: unknown;
   pushState(state: unknown, unused: string, url?: string): void;
   replaceState(state: unknown, unused: string, url?: string): void;
   back(): void;
@@ -160,6 +158,14 @@ export interface RuntimeWindow extends VeryfrontWindowGlobals {
   ): void;
   dispatchEvent(event: unknown): boolean;
   scrollTo(x: number, y: number): void;
+  /** The router of `veryfront build`, which a built page starts next to this one. */
+  veryFrontRouter?: {
+    /** Goes up with every navigation that it starts. */
+    navigationSequence: number;
+    isOpening(href: string, origin: { event: unknown; sequence: number }): boolean;
+  };
+  /** The event that listeners are running for. */
+  event?: unknown;
 }
 
 /** The subset of React the runtime uses, so a stub can stand in for it. */

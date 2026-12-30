@@ -222,41 +222,30 @@ repeat.
 
 `inputSchema` and `outputSchema` accept a JSON Schema object or a schema from
 `defineSchema`. The runtime validates against them once, when the task runs.
-Submitted `input` that violates `inputSchema` fails. Other mismatches are recorded on the run and logged once as a warning; execution continues.
+Invalid input fails before `run()` starts. Invalid output fails before successful completion. Schemas that cannot be compiled fail closed.
 
-| Case                                                                                           | Result                                                                                                                                                           |
-| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Submitted `input` violates `inputSchema`                                                       | Fails. `run()` is never called. The run ends `failed` with `error.code: "INPUT_VALIDATION_FAILED"`, the validation errors in `error.detail`, and `output: null`. |
-| Config-only run (no `input`) whose `config` violates `inputSchema`                             | Warns. `run()` receives `config` as before. `metadata.schema_violation.phase` is `"input"`.                                                                      |
-| `run()` returns a value that violates `outputSchema`                                           | Warns. The run completes with the returned value unchanged as `output`. `metadata.schema_violation.phase` is `"output"`.                                         |
-| A raw JSON Schema that no registered validator can compile, or an output validator that throws | Warns. The schema is not enforced and is never reported as enforced: `metadata.schema_violation.reason` is `"schema_uncompilable"`.                              |
-| The execution result lacks the admitted output schema identity                                 | Warns. The platform, not the runtime, records it. The run completes. `metadata.schema_violation.phase` is `"identity"`.                                          |
+| Case                                                                                           | Result                                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Submitted `input` violates `inputSchema`                                                       | Fails. `run()` is never called. The run ends `failed` with `error.code: "INPUT_VALIDATION_FAILED"`, the validation errors in `error.details`, and `output: null`. |
+| Config-only run (no `input`) whose `config` violates `inputSchema`                             | Fails before `run()` with `INPUT_VALIDATION_FAILED` and `output: null`.                                                                                           |
+| `run()` returns a value that violates `outputSchema`                                           | Fails with `OUTPUT_VALIDATION_FAILED` and `output: null`.                                                                                                         |
+| A raw JSON Schema that no registered validator can compile, or an output validator that throws | Fails with the input or output validation code and `error.details.reason: "schema_uncompilable"`.                                                                 |
+| The execution result lacks the admitted output schema identity                                 | Fails with `OUTPUT_SCHEMA_IDENTITY_MISMATCH`, `output: null`, and diagnostics in `error.details`.                                                                 |
 
 When submitted `input` is valid, `run.input` keeps the submitted value and
 `ctx.input` receives the parsed value, with schema defaults and transforms
 applied. When the returned value is valid, `output` is the parsed value: a
 `defineSchema` object schema drops keys it does not declare, with no warning,
-so declare every key the output should keep. An invalid value is stored as
-returned.
+so declare every key the output should keep. Invalid output is never stored.
+Validation errors appear in canonical REST `error.details` (SDK compatibility
+`error.detail`). Failing task schema checks do not write `metadata.schema_violation`.
 Validation applies to the value `run()` returns, before any output filtering
 on reads. Access control and read filtering are unchanged.
 
-A recorded mismatch has this shape. A run keeps the first mismatch detected,
-with at most 20 errors:
-
-```json title="schema-violation.json"
-{
-  "phase": "output",
-  "reason": "invalid",
-  "schema_sha256": "<64 hex characters>",
-  "errors": [{ "path": "/confidence", "message": "must be number" }],
-  "detected_at": "2026-09-30T00:00:00.000Z"
-}
-```
-
-The runtime records `reason` `invalid` or `schema_uncompilable` for the
-`input` and `output` phases. The platform records the `identity` phase, with
-`reason` `identity_missing` or `identity_mismatch`, when it finalizes the run.
+The platform refuses a successful terminal write when its output schema identity
+is missing or differs from the admitted or captured identity. Such a run fails
+with `OUTPUT_SCHEMA_IDENTITY_MISMATCH` and no stored output. This check compares
+identities; the runtime validates the returned value.
 
 The SDK compatibility `Run` shape exposes `input_schema_sha256` and
 `output_schema_sha256`; canonical REST declares the corresponding optional
@@ -365,7 +354,7 @@ Reuse the same idempotency key when retrying one request. Use a new key for a ne
 The value a task returns becomes the run's `output`. Its JSON serialization can
 be at most 1,048,576 bytes (1 MiB) of UTF-8. A larger successful result is not
 sent or truncated: the run fails with `error.code` `OUTPUT_TOO_LARGE`,
-`output: null`, and `error.detail` `{ size_bytes, limit_bytes }`. If execution
+`output: null`, and `error.details` `{ size_bytes, limit_bytes }`. If execution
 has already failed, its original error is preserved and the oversized result
 is discarded. See
 [Runs](./runs.md#output-size-limit).

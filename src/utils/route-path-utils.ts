@@ -134,12 +134,57 @@ interface RouterBasePath {
 export interface RouterDirectories {
   app?: string;
   pages?: string;
+  /** The matched or explicitly configured router, for files in both folders. */
+  router?: "app" | "pages";
+}
+
+/** Without a request match, the closest root wins. Equal roots prefer App Router. */
+export function selectRouterBasePath(
+  app: string | null,
+  pages: string | null,
+  router?: RouterDirectories["router"],
+): RouterBasePath {
+  if (app === null && pages === null) return { type: null, relativePath: null };
+  if (app === null) return { type: "pages", relativePath: pages };
+  if (pages === null) return { type: "app", relativePath: app };
+
+  // Both paths end at the same file, so the shorter suffix has the closer root.
+  const type = router ?? (app.length <= pages.length ? "app" : "pages");
+  return { type, relativePath: type === "app" ? app : pages };
+}
+
+function normalizeRouterPath(path: string): string {
+  return path.split(/[\\/]/).filter((part) => part && part !== ".").join("/");
+}
+
+/** The router folder that a file of the project is in, by its place in the project. */
+function findRouterBasePath(
+  pageEntityId: string,
+  directories: RouterDirectories,
+  projectDir: string,
+): RouterBasePath | undefined {
+  const path = pageEntityId.replaceAll("\\", "/");
+  const project = `${projectDir.replaceAll("\\", "/").replace(/(?<!\/)\/+$/, "")}/`;
+  // A relative folder other than "." can't be told apart from a folder in the project.
+  if (!/^(?:[A-Za-z]:)?\//.test(project) && project !== "./") return undefined;
+  // Only a complete path has the project folder in front.
+  const projectPath = normalizeRouterPath(
+    path.startsWith(project) ? path.slice(project.length) : path,
+  );
+
+  const findBelow = (type: "app" | "pages") => {
+    const root = normalizeRouterPath(directories[type] ?? type);
+    if (!root) return projectPath;
+    return projectPath.startsWith(`${root}/`) ? projectPath.slice(root.length + 1) : null;
+  };
+  const match = selectRouterBasePath(findBelow("app"), findBelow("pages"), directories.router);
+  return match.type ? match : undefined;
 }
 
 function extractPathBelowRoot(pageEntityId: string, root: string): string | null {
-  const normalizedPath = `/${pageEntityId.replaceAll("\\", "/").replace(/^\/+/, "")}`;
-  const normalizedRoot = root.replaceAll("\\", "/").replace(/^\/+|(?<!\/)\/+$/g, "");
-  if (!normalizedRoot) return null;
+  const normalizedPath = `/${normalizeRouterPath(pageEntityId)}`;
+  const normalizedRoot = normalizeRouterPath(root);
+  if (!normalizedRoot) return normalizedPath.slice(1);
 
   const marker = `/${normalizedRoot}/`;
   const rootIndex = normalizedPath.lastIndexOf(marker);
@@ -153,18 +198,20 @@ function extractPathBelowRoot(pageEntityId: string, root: string): string | null
 export function extractRouterBasePath(
   pageEntityId: string,
   directories: RouterDirectories = {},
+  projectDir?: string,
 ): RouterBasePath {
-  const appRelativePath = extractPathBelowRoot(pageEntityId, directories.app ?? "app");
-  if (appRelativePath !== null) {
-    return { type: "app", relativePath: appRelativePath };
-  }
+  const inProject = projectDir === undefined
+    ? undefined
+    : findRouterBasePath(pageEntityId, directories, projectDir);
+  if (inProject) return inProject;
 
-  const pagesRelativePath = extractPathBelowRoot(pageEntityId, directories.pages ?? "pages");
-  if (pagesRelativePath !== null) {
-    return { type: "pages", relativePath: pagesRelativePath };
-  }
-
-  return { type: null, relativePath: null };
+  // Without a known project boundary a folder named "pages" can itself be
+  // an App Router URL segment. Preserve the legacy App-first lookup.
+  return selectRouterBasePath(
+    extractPathBelowRoot(pageEntityId, directories.app ?? "app"),
+    extractPathBelowRoot(pageEntityId, directories.pages ?? "pages"),
+    directories.router ?? "app",
+  );
 }
 
 /**
@@ -181,23 +228,28 @@ interface ExtractedRouteParams {
  *
  * @param pageEntityId - The page entity ID (file path)
  * @param slug - The URL slug to match against
+ * @param directories - The configured router folders
+ * @param projectDir - The folder of the project. Its own name is not part of the route.
  * @returns Extracted parameters and whether matching succeeded
  */
 export function extractRouteParams(
   pageEntityId: string,
   slug: string,
   directories: RouterDirectories = {},
+  projectDir?: string,
 ): ExtractedRouteParams {
   const params: Record<string, string | string[]> = Object.create(null);
 
-  const { type, relativePath } = extractRouterBasePath(pageEntityId, directories);
+  const { type, relativePath } = extractRouterBasePath(pageEntityId, directories, projectDir);
   if (!relativePath) return { params, matched: false };
 
   const pathSegments = relativePath
     .split("/")
     .filter((segment) => type !== "app" || !isRouteGroup(segment))
     .map(removeFileExtension)
-    .filter((segment) => segment.length > 0 && segment !== "page" && segment !== "route");
+    .filter((segment) => segment.length > 0);
+  // Only the file of an App Router page is not part of the address, not a folder of that name.
+  if (type === "app" && /^(?:page|route)$/.test(pathSegments.at(-1) ?? "")) pathSegments.pop();
 
   const slugSegments = slug.split("/").filter(Boolean);
 

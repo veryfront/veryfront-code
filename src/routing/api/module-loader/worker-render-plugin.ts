@@ -20,6 +20,7 @@
  * @module routing/api/module-loader/worker-render-plugin
  */
 
+import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
 import type { OnLoadArgs, OnResolveArgs, Plugin } from "veryfront/extensions/bundler";
 import * as pathHelper from "#veryfront/compat/path";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
@@ -46,12 +47,12 @@ import { UNSUPPORTED_RENDER_PREFIX } from "./isolated-page-entry.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { resolveFrameworkSourcePath } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import {
+  environmentExportOf,
   FRAMEWORK_CONFIG_KEY,
   FRAMEWORK_CONFIG_SOURCE,
   generatedFrameworkSource,
   renderedFrameworkKey,
   resolveFrameworkImport,
-  withheldExportOf,
 } from "./worker-render-framework-imports.ts";
 
 /** Global key the worker publishes the renderer's React namespace under. */
@@ -290,11 +291,14 @@ export async function assertRegistryPackages(
   }
 }
 
-/** Refuse a built module that uses a `veryfront` export a render cannot serve. */
-export function assertRenderedExports(code: string): void {
-  const name = withheldExportOf(code);
+/** Refuse a built module that reads the environment when a render has none to give it. */
+export function assertEnvironmentAvailable(code: string): void {
+  if (getTrustedProjectEnvSnapshot() !== undefined) return;
+  const name = environmentExportOf(code);
   if (name !== undefined) {
-    throw new Error(unsupportedMessage(`the import "${name}" of "veryfront"`));
+    throw new Error(
+      unsupportedMessage(`the import "${name}" of "veryfront" without a project environment`),
+    );
   }
 }
 

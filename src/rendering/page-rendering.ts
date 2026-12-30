@@ -1,3 +1,4 @@
+import { getModuleSourceId } from "#veryfront/modules/environment-source.ts";
 import type { QueryReads } from "./query-reads.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
@@ -208,6 +209,11 @@ export async function recoverStaleMdxEsmPreviewCaches(
     return false;
   }
 
+  if (options.projectId) {
+    // Each environment has its own modules, so it recovers on its own.
+    const contentSourceId = getModuleSourceId(options.projectId, options.contentSourceId);
+    options = { ...options, contentSourceId };
+  }
   const requestSequence = ++nextStaleMdxEsmRecoveryRequestSequence;
   const key = await getStaleMdxEsmRecoveryKey(options);
   if (key === undefined) return false;

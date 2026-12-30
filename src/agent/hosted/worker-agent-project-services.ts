@@ -8,6 +8,7 @@
  * @module agent/hosted/worker-agent-project-services
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { INVALID_ARGUMENT, PERMISSION_DENIED } from "#veryfront/errors";
 import { resolveHostOwnedApiBaseUrl } from "#veryfront/config/host-api-base.ts";
 import {
@@ -36,9 +37,18 @@ import {
   getWorkerSandboxRequestSchema,
 } from "./worker-agent-work-protocol.ts";
 
+const runCredential = new AsyncLocalStorage<string | undefined>();
+const apply = Reflect.apply;
+const run = AsyncLocalStorage.prototype.run;
+const getStore = AsyncLocalStorage.prototype.getStore;
+
+/** Bind host service authority without adding it to the authored tool context. */
+export function runWithWorkerProjectCredential<T>(token: string | undefined, fn: () => T): T {
+  return apply(run, runCredential, [token, fn]) as T;
+}
+
 function requireRunCredential(context: ToolExecutionContext | undefined): string {
-  // Deprecated for tools. The server still finds the run's credential here, and keeps it from them.
-  const token = context?.authToken; // NOSONAR: the server's own read, not a tool's.
+  const token = apply(getStore, runCredential, []) ?? context?.authToken; // NOSONAR: host-only legacy context read.
   if (typeof token === "string" && token) return token;
   throw PERMISSION_DENIED.create({ detail: "This call has no credential for the project" });
 }
@@ -51,7 +61,7 @@ export async function runWorkerKnowledgeSearch(
 ): Promise<unknown> {
   const search = getWorkerKnowledgeSearchSchema().safeParse(payload);
   if (!search.success) throw INVALID_ARGUMENT.create({ detail: "Invalid knowledge search" });
-  requireRunCredential(context);
+  const authToken = requireRunCredential(context);
   const { input, config } = search.data;
   return await searchRunProjectKnowledge(
     {
@@ -61,7 +71,7 @@ export async function runWorkerKnowledgeSearch(
         scope: config.scope as ProjectKnowledgeScopeSelector | undefined,
       },
     },
-    context,
+    { ...context, authToken },
     signal,
   );
 }
@@ -192,7 +202,7 @@ export async function runWorkerSandboxRequest(
 
 /**
  * The host services behind knowledge search and the sandbox API. Create them
- * inside the call or run whose credential `context` holds.
+ * inside the call or run whose private execution authority is bound.
  */
 export function createProjectApiServices(
   context: ToolExecutionContext | undefined,

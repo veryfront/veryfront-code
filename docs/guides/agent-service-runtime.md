@@ -319,7 +319,7 @@ await startNodeVeryfrontCloudAgentService({
     veryfrontStudioMcpServer(),
     {
       id: "linear",
-      endpoint: process.env.LINEAR_MCP_URL,
+      endpoint: process.env.LINEAR_MCP_URL ?? "https://mcp.linear.app/mcp",
       headers: {
         Authorization: ["Bearer", "<TOKEN>"].join(" "),
       },

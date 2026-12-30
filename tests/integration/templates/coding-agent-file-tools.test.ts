@@ -116,6 +116,29 @@ describe("templates/coding-agent file tools from a real folder", () => {
       }, { prefix: "vf-coding-agent-local-" });
     });
 
+    it("keeps file selection consistent across project paths", async () => {
+      const { localProjectFiles } = await loadProjectFilesModule();
+      await withTempDir(async (dir) => {
+        await Deno.mkdir(join(dir, "app", ".git"), { recursive: true });
+        await Deno.mkdir(join(dir, "node_modules"));
+        const paths = [".env", "app/.env.local", "app/.git/config", "node_modules/example.js"];
+        for (const path of paths) await Deno.writeTextFile(join(dir, path), "sample");
+        await Deno.writeTextFile(join(dir, "app", ".gitignore"), "dist");
+        await Deno.symlink(join(dir, ".env"), join(dir, "alias"));
+        await Deno.symlink(join(dir, "app", ".git"), join(dir, "metadata"));
+        const files = localProjectFiles(dir);
+        assertEquals(await files.list("app"), { files: [".gitignore"] });
+        for (const path of ["app/.git", "metadata", "node_modules"]) {
+          assertEquals(await files.list(path), { notFound: true });
+        }
+        for (const path of [...paths, "alias", "metadata/config"]) {
+          assertEquals(await files.read(path), { notFound: true });
+          await assertRejects(() => files.write(path, "changed"), Error, "File not found");
+          assertEquals(await Deno.readTextFile(join(dir, path)), "sample");
+        }
+      });
+    });
+
     it("answers not found for a missing directory or file", async () => {
       const { localProjectFiles } = await loadProjectFilesModule();
       await withTempDir(async (dir) => {

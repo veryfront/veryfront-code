@@ -1,3 +1,4 @@
+import { getModuleSourceId } from "#veryfront/modules/environment-source.ts";
 import { COMPONENT_ERROR } from "#veryfront/errors";
 import type { QueryReads } from "../query-reads.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
@@ -289,7 +290,7 @@ export class LayoutApplicator {
         }
 
         const pageFilePath = pageInfo.entity.path;
-        const routerMode = resolveRouterModeForPage(
+        const routerMode = pageInfo.resolvedRouter ?? resolveRouterModeForPage(
           this.projectDir,
           pageFilePath,
           this.config,
@@ -678,7 +679,7 @@ export class LayoutApplicator {
           this.requestUrl?.origin ?? ""
         }:react-runtime:${runtimeScope}:${searchDirs.join("|")}`,
         "reserved",
-        this.contentSourceId,
+        getModuleSourceId(this.projectId, this.contentSourceId),
       )
       : undefined;
 

@@ -840,15 +840,15 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
   });
 
   denoIt("analyzes a heavy route off the event loop so other requests keep running", async () => {
-    // Source the capability analysis takes seconds on. Analyzed on the
+    // Source the capability analysis takes a while on. Analyzed on the
     // request event loop, it stalls every other request on the server.
     const tmpDir = await makeTempDir();
     const modulePath = join(tmpDir, "heavy-handler.ts");
-    let source = "const o0 = { a: 1 };\n";
-    for (let i = 1; i < 170; i++) source += `const o${i} = { a: o${i - 1}.a, b: o${i - 1} };\n`;
+    const lines = "s = s.replace(/x/, 'b').trim();\n".repeat(150);
     await fs.writeTextFile(
       modulePath,
-      `${source}export default o169;\nexport const GET = () => new Response("heavy");\n`,
+      `const f = (q: string) => { let s = q;\n${lines}return s; };\n` +
+        `export const GET = () => new Response(f("heavy"));\n`,
     );
 
     let maxLagMs = 0;
@@ -4331,6 +4331,21 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       "blocked",
       "the bundler must reject the JSX runtime origin the allow-list does not contain",
     );
+  });
+
+  it("loads a local JavaScript route with a server-only helper", async () => {
+    const projectDir = await makeTempDir();
+    const modulePath = join(projectDir, "route.js");
+    await fs.writeTextFile(
+      join(projectDir, "helper.js"),
+      `import "server-only"; export const greeting = "hello";`,
+    );
+    await fs.writeTextFile(
+      modulePath,
+      `import { greeting } from "./helper.js"; export const GET = () => new Response(greeting);`,
+    );
+    const route = await loadHandlerModule({ projectDir, modulePath, adapter, config: undefined });
+    assertEquals(await getText(route), "hello");
   });
 
   denoIt("serves an edited helper of a directly loaded route on reload", async () => {

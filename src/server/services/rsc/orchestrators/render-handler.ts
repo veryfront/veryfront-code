@@ -1,3 +1,4 @@
+import { renderErrorForResponse } from "#veryfront/rendering/response-error.ts";
 import { relative } from "#veryfront/compat/path/index.ts";
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import {
@@ -290,7 +291,7 @@ export class RenderHandler {
     componentPath?: string,
   ): RenderProps {
     return {
-      params: extractParams(pathname, componentPath, this.appDir),
+      params: extractParams(pathname, componentPath, this.appDir, this.projectDir),
       searchParams: Object.fromEntries(searchParams),
     };
   }
@@ -392,7 +393,7 @@ export class RenderHandler {
       vfError = wrapUnknownError(error);
     }
 
-    const response = createErrorResponse(vfError);
+    const response = createErrorResponse(renderErrorForResponse(vfError));
     const varyValues = (response.headers.get("vary") ?? "")
       .split(",")
       .map((value) => value.trim())

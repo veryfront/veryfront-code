@@ -22,14 +22,19 @@ export interface UseChatScrollOptions {
 }
 
 /** Result of {@link useChatScroll}. */
-export interface UseChatScrollResult<T extends HTMLElement> {
+export interface UseChatScrollResult<
+  T extends HTMLElement,
+  C extends HTMLElement = HTMLElement,
+> {
   /** Attach to the scrollable container. */
   scrollRef: React.RefObject<T | null>;
   /**
    * Attach to the element that grows as content arrives (the inner content
    * wrapper). Its height is observed to follow streaming output.
+   * Name its element type as the second type argument, for example
+   * `useChatScroll<HTMLDivElement, HTMLDivElement>(…)`.
    */
-  contentRef: React.RefObject<HTMLElement | null>;
+  contentRef: React.RefObject<C | null>;
   /** True while the viewport sits within `threshold` of the bottom. */
   isAtBottom: boolean;
   /** Programmatically scroll to the bottom. */
@@ -52,12 +57,15 @@ export interface UseChatScrollResult<T extends HTMLElement> {
 /**
  * Track and maintain bottom-pinned scroll behavior for a chat viewport.
  */
-export function useChatScroll<T extends HTMLElement>(
+export function useChatScroll<
+  T extends HTMLElement,
+  C extends HTMLElement = HTMLElement,
+>(
   contentKey: number,
   { threshold = 64 }: UseChatScrollOptions = {},
-): UseChatScrollResult<T> {
+): UseChatScrollResult<T, C> {
   const scrollRef = React.useRef<T | null>(null);
-  const contentRef = React.useRef<HTMLElement | null>(null);
+  const contentRef = React.useRef<C | null>(null);
   const [isAtBottom, setIsAtBottom] = React.useState(true);
   const isAtBottomRef = React.useRef(true);
   const pausedRef = React.useRef(false);

@@ -875,6 +875,92 @@ describe("release asset build executor", () => {
     assert(rec.uploads.every((upload) => !upload.text.includes("<REDACTED>")));
   });
 
+  it("runs static and dynamic JSON imports from immutable JavaScript assets", async () => {
+    enableDependencyImportMap();
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const files = [
+      { path: "deno.json", content: '{"imports":{"#table":"/_vf_modules/lib/table.json"}}' },
+      {
+        path: "app/shared/page.tsx",
+        content:
+          'import t from "../../lib/table.json" with { type: "json" }; export default () => t.value;',
+      },
+      {
+        path: "pages/index.tsx",
+        content: [
+          'import data from "#table" with { type: "json" };',
+          'export const load = () => import("../lib/table.json", { with: { type: "json" } });',
+          'export const alias = () => import("@/lib/table.json", { with: { type: "json" } });',
+          "export default () => data;",
+        ].join("\n"),
+      },
+      { path: "lib/table.json", content: '{"__proto__":"own","value":-0}' },
+    ];
+    const result = await runReleaseAssetBuild(
+      baseInput(
+        makeClient(files, rec),
+        (source) =>
+          Promise.resolve(source.replace("@/lib/table.json", "/_vf_modules/lib/table.json.js")),
+      ),
+      await tmp(),
+    );
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertEquals(manifest.routes["/shared"]?.modules, []);
+    const table = manifest.modules["lib/table.json"];
+    const entry = manifest.modules["pages/index.tsx"];
+    assertExists(table);
+    assertExists(entry);
+    const tableCode = rec.uploads.find((upload) => upload.hash === table.contentHash)?.text;
+    const pageCode = rec.uploads.find((upload) => upload.hash === entry.contentHash)?.text;
+    assertExists(tableCode);
+    assertExists(pageCode);
+    // Load the uploaded bytes without a server, keeping both imports on the same URL.
+    const runnable = pageCode.replaceAll(
+      `/_vf/assets/${table.contentHash}.js`,
+      `data:text/javascript;base64,${btoa(tableCode)}`,
+    );
+    const page = await import(`data:text/javascript;base64,${btoa(runnable)}`);
+    const data = page.default();
+    assertEquals(Object.getOwnPropertyDescriptor(data, "__proto__")?.value, "own");
+    assert(Object.is(data.value, -0));
+    assert((await page.load()).default === data);
+    assert((await page.alias()).default === data);
+  });
+
+  it("keeps invalid and protected JSON out of browser assets", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const files = [
+      { path: "pages/ok.tsx", content: "export default () => null;" },
+      {
+        path: "pages/untyped.tsx",
+        content: 'import d from "../lib/no.json"; export default () => d;',
+      },
+      { path: "lib/no.json", content: '{"value":"private"}' },
+      {
+        path: "pages/invalid.tsx",
+        content: 'import d from "../lib/bad.json" with { type: "json" }; export default () => d;',
+      },
+      { path: "lib/bad.json", content: 'null; throw new Error("private")' },
+      {
+        path: "pages/protected.tsx",
+        content: 'import d from "../api/data.json" with { type: "json" }; export default () => d;',
+      },
+      { path: "api/data.json", content: '{"value":"private"}' },
+    ];
+    const result = await runReleaseAssetBuild(
+      baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+      await tmp(),
+    );
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertEquals(Object.keys(manifest.routes), ["/ok"]);
+    assertEquals(Object.keys(manifest.modules), ["pages/ok.tsx"]);
+    assert(rec.uploads.every((upload) => !upload.text.includes("private")));
+  });
+
   it("allows supported JSON imports in App Router server modules", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
@@ -2770,6 +2856,33 @@ describe("release asset build executor", () => {
     assertEquals(manifest.routes["/ok"]?.modules, ["pages/ok.tsx"]);
     assertEquals(manifest.modules["pages/index.tsx"], undefined);
   });
+
+  for (const rsc of [false, true]) {
+    it(`reports the client importing a marked module with RSC ${rsc}`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const client = makeClient([
+        {
+          path: "app/page.tsx",
+          content:
+            '"use client"; import { text } from "../lib/info.ts"; export default () => text;',
+        },
+        {
+          path: "lib/info.ts",
+          content: 'import "npm:server-only@0.0.1"; export const text = "fixture-value";',
+        },
+      ], rec);
+
+      const result = await runReleaseAssetBuild({
+        ...baseInput(client, (source) => Promise.resolve(source)),
+        loadConfig: releaseConfigLoader({ experimental: { rsc } }),
+      }, await tmp());
+
+      assertEquals(result.success, false);
+      assertStringIncludes(result.error ?? "", "app/page.tsx");
+      assertStringIncludes(result.error ?? "", "server-only");
+      assert(rec.uploads.every((upload) => !upload.text.includes("fixture-value")));
+    });
+  }
 
   it("never grants client trust to a use server module imported by a client boundary", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };

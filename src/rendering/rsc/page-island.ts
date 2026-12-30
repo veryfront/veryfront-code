@@ -21,9 +21,12 @@ export interface ClientPageIslandLayout {
 export interface ClientPageIslandPlan {
   serverLayouts: ClientPageIslandLayout[];
   clientLayouts: ClientPageIslandLayout[];
+  /** A click on a link to the page loads its document. */
+  loadsDocument: boolean;
 }
 
 export interface ClientPageIslandPlanOptions {
+  resolvedRouter?: "app" | "pages";
   pageSource: string;
   pagePath: string;
   projectDir: string;
@@ -31,6 +34,15 @@ export interface ClientPageIslandPlanOptions {
   layouts: readonly ClientPageIslandLayout[];
   fs: FileSystemAdapter | null | undefined;
   strategy: ClientModuleStrategy;
+  /** Whether a layout or App component is around the page. Without it, the page counts as wrapped. */
+  isWrapped?: () => Promise<boolean>;
+  /**
+   * Of a Pages Router page's layouts and App component, the files the browser can load. A file
+   * missing from the answer stays as the server sent it. Without this, none of them runs there.
+   */
+  loadableInBrowser?: (paths: readonly string[]) => Promise<ReadonlySet<string>>;
+  /** The path of the App component, when the project has one. */
+  appComponent?: () => Promise<string | undefined>;
 }
 
 const SCRIPT_EXTENSION_PATTERN = /\.(?:tsx?|jsx?)$/i;
@@ -186,12 +198,34 @@ function isPathInside(path: string, directory: string): boolean {
     !isAbsolute(relativePath);
 }
 
+/** Whether a page file is in the app folder of the project. */
 export function isAppRouterPath(pagePath: string, projectDir: string, appDir: string): boolean {
+  const projectRoot = normalize(projectDir);
+  const pageFile = normalize(isAbsolute(pagePath) ? pagePath : join(projectRoot, pagePath));
+  const appRoot = normalize(isAbsolute(appDir) ? appDir : join(projectRoot, appDir));
+  // A path in the project is complete, also if the project's own folder is named `app`.
+  return isPathInside(pageFile, projectRoot)
+    ? isPathInside(pageFile, appRoot)
+    : startsAsAppRouterPage(pagePath, projectDir, appDir);
+}
+
+/**
+ * Whether the document of a page starts as one of the App Router. In a project folder
+ * named `app`, documents of the Pages Router do too.
+ */
+export function startsAsAppRouterPage(
+  pagePath: string,
+  projectDir: string,
+  appDir: string,
+  resolvedRouter?: "app" | "pages",
+): boolean {
+  // Overlapping roots can serve one file through either router. The request match wins.
+  if (resolvedRouter === "app") return true;
   const projectRoot = normalize(projectDir);
   const appRoot = normalize(isAbsolute(appDir) ? appDir : join(projectRoot, appDir));
   const pageFile = normalize(isAbsolute(pagePath) ? pagePath : join(projectRoot, pagePath));
 
-  if (isPathInside(pageFile, appRoot)) return true;
+  if (isPathInside(pageFile, appRoot)) return resolvedRouter !== "pages";
 
   // Hydration paths can be project-relative while retaining a leading slash.
   const projectRelativePage = normalize(join(projectRoot, pagePath.replace(/^[/\\]+/, "")));
@@ -243,6 +277,27 @@ export async function clientErrorBoundaryProps(
 }
 
 /**
+ * How many of the outer layouts of a Pages Router page stay as the server sent them: those up
+ * to the innermost one the browser cannot load, because a browser layout cannot sit inside a
+ * server layout's output. Null when the layouts and the App component can all load there.
+ * Without a way to tell, they all stay.
+ */
+async function splitPagesRouterWrappers(
+  options: ClientPageIslandPlanOptions,
+): Promise<{ serverCount: number } | null> {
+  const { layouts, loadableInBrowser, appComponent } = options;
+  if (!loadableInBrowser) return { serverCount: layouts.length };
+  const app = await appComponent?.();
+  const loadable = await loadableInBrowser([
+    ...layouts.map((layout) => layout.path),
+    ...(app === undefined ? [] : [app]),
+  ]);
+  const blocked = layouts.findLastIndex((layout) => !loadable.has(layout.path));
+  if (blocked === -1 && (app === undefined || loadable.has(app))) return null;
+  return { serverCount: blocked + 1 };
+}
+
+/**
  * Split App Router layouts around the single legal server-to-client boundary.
  * Read failures remain on the server side so an uncertain layout is never
  * promoted into browser code.
@@ -255,9 +310,25 @@ export async function planClientPageIsland(
     strategy !== "rsc-module" ||
     !fs ||
     !hasUseClientDirective(pageSource, pagePath) ||
-    !isAppRouterPath(pagePath, projectDir, appDir)
+    !startsAsAppRouterPage(pagePath, projectDir, appDir, options.resolvedRouter)
   ) {
     return null;
+  }
+  const isPagesRouterPage = options.resolvedRouter !== undefined
+    ? options.resolvedRouter === "pages"
+    : !isAppRouterPath(pagePath, projectDir, appDir);
+  if (isPagesRouterPage && await options.isWrapped?.() === false) return null;
+
+  if (isPagesRouterPage) {
+    const split = await splitPagesRouterWrappers(options);
+    // Everything around the page can load in the browser: it starts as with any folder name.
+    if (split === null) return null;
+    const { serverCount } = split;
+    return {
+      serverLayouts: layouts.slice(0, serverCount),
+      clientLayouts: layouts.slice(serverCount),
+      loadsDocument: true,
+    };
   }
 
   const serverLayouts: ClientPageIslandLayout[] = [];
@@ -286,5 +357,9 @@ export async function planClientPageIsland(
     serverLayouts.push(layout);
   }
 
-  return { serverLayouts, clientLayouts };
+  return {
+    serverLayouts,
+    clientLayouts,
+    loadsDocument: isPagesRouterPage || serverLayouts.length > 0,
+  };
 }

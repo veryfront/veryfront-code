@@ -75,6 +75,13 @@ interface HarnessOptions {
   fetchImpl?: (url: string, options: RuntimeFetchInit) => Promise<RuntimeResponse>;
   importModuleImpl?: (moduleUrl: string) => Promise<ModuleNamespace>;
   debug?: boolean;
+  /**
+   * The project has root middleware, and a prefetch has already shown that. Page addresses
+   * then appear in `fetchCalls` and `fetchImpl` as the address of their data.
+   */
+  hasMiddleware?: boolean;
+  /** Runs the pause before a request is repeated, which the harness leaves out otherwise. */
+  repeatsRequests?: boolean;
   routerRuntimeExportsNavigationStore?: boolean;
 }
 
@@ -248,7 +255,9 @@ function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
       },
     },
     history: {
-      pushState(_state: unknown, _unused: string, href: string) {
+      state: null as unknown,
+      pushState(state: unknown, _unused: string, href: string) {
+        this.state = state;
         historyCalls.push({ method: "push", href });
       },
       replaceState(_state: unknown, _unused: string, href: string) {
@@ -273,8 +282,24 @@ function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
   };
 
   const fetchCalls: FetchCall[] = [];
-  const fetchStub = (url: string, options_?: RuntimeFetchInit): Promise<RuntimeResponse> => {
+  const fetchStub = (address: string, options_?: RuntimeFetchInit): Promise<RuntimeResponse> => {
     const init = options_ ?? {};
+    let url = address;
+    if (options.hasMiddleware) {
+      if (address.startsWith("/_veryfront/page-data/")) {
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          headers: { get: () => "page-address" },
+          json: () => Promise.resolve({}),
+        });
+      }
+      const { origin, pathname, search } = new URL(address, "https://veryfront.test");
+      if (origin === "https://veryfront.test" && search.endsWith("__vf_page_data=1")) {
+        const query = search.replace(/[?&]__vf_page_data=1$/, "");
+        url = `/_veryfront/page-data${pathname}.json${query}`;
+      }
+    }
     fetchCalls.push({ url, options: init });
     if (options.fetchImpl) return options.fetchImpl(url, init);
 
@@ -333,8 +358,12 @@ function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
     importModule: options.importModuleImpl ?? (() => Promise.resolve({} as ModuleNamespace)),
     useRouterFromModule: () => ({}),
     // Timers are stubbed out so no navigation leaves a live timer behind, the
-    // same way the old `new Function` harness passed `() => 0`.
-    setTimeout: () => 0,
+    // same way the old `new Function` harness did. Only work for "right after this" runs.
+    setTimeout: (callback: () => void, delay?: number) => {
+      const isPause = options.repeatsRequests === true && (delay === 500 || delay === 1000);
+      if (delay === 0 || isPause) queueMicrotask(callback);
+      return 0;
+    },
     clearTimeout: () => {},
   };
 
@@ -409,6 +438,12 @@ async function flushUntil(check: () => boolean): Promise<void> {
     if (check()) return;
     await flushMicrotasks();
   }
+}
+
+/** A prefetch that the server refuses, because the project has root middleware. */
+async function learnAboutMiddleware(harness: RouterHarness): Promise<void> {
+  harness.router.prefetch("/any");
+  for (let step = 0; step < 40; step++) await Promise.resolve();
 }
 
 describe("hydration-script-builder/runtime/router", () => {
@@ -661,6 +696,325 @@ describe("hydration-script-builder/runtime/router", () => {
     assertEquals(harness.renderedRouterParams(), { id: "7" });
   });
 
+  it("opens the page of the last click while another one is on its way", async () => {
+    const answer = (json: () => Promise<unknown>) => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json,
+    });
+    const never = new Promise<never>(() => {});
+    // The first page stops before its answer, within it, or fails to load its code.
+    for (const kind of ["no answer", "endless answer", "failed code", "endless code"]) {
+      const urls: string[] = [];
+      let failImport = () => {};
+      const harness = createRouterHarness({
+        hasMiddleware: true,
+        fetchImpl: (url) => {
+          urls.push(url);
+          if (!url.includes("/one")) {
+            return Promise.resolve(answer(() => Promise.resolve({ pagePath: "page", params: {} })));
+          }
+          if (kind === "no answer") return never;
+          return Promise.resolve(
+            answer(() =>
+              kind === "endless answer"
+                ? never
+                : Promise.resolve({ pagePath: "broken", params: {}, isolatedClientPage: true })
+            ),
+          );
+        },
+        importModuleImpl: () =>
+          new Promise((_, reject) => {
+            failImport = () => reject(new Error("broken"));
+          }),
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      await learnAboutMiddleware(harness);
+      void harness.runtime.navigateSPA("/one");
+      for (let step = 0; step < 60; step++) await Promise.resolve();
+      void harness.runtime.navigateSPA("/one");
+      void harness.runtime.navigateSPA("/two");
+      void harness.runtime.navigateSPA("/three");
+      if (kind === "failed code") failImport();
+      for (let step = 0; step < 60; step++) await Promise.resolve();
+
+      const pages = ["/_veryfront/page-data/one.json", "/_veryfront/page-data/three.json"];
+      assertEquals(urls, pages, kind);
+      assertEquals(harness.historyCalls.at(-1), { method: "push", href: "/three" }, kind);
+      assertEquals(harness.window.location.href, "https://veryfront.test/", kind);
+    }
+  });
+
+  it("goes back while a click on the same page is on its way", async () => {
+    let count = 0;
+    const harness = createRouterHarness({
+      hasMiddleware: true,
+      pathname: "/guide",
+      search: "?a=1",
+      fetchImpl: () =>
+        ++count === 1 ? new Promise(() => {}) : Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: () => Promise.resolve({ pagePath: "page", params: {} }),
+        }),
+    });
+    harness.window.__veryfrontHydrationComplete?.();
+    await learnAboutMiddleware(harness);
+    void harness.runtime.navigateSPA("/guide?a=1");
+    await harness.listeners.popstate?.[0]?.({ state: null } as unknown as RuntimeEvent);
+    for (let step = 0; step < 60; step++) await Promise.resolve();
+    assertEquals(count, 2);
+    assertEquals(harness.historyCalls, []);
+  });
+
+  for (
+    const { hasMiddleware, tries } of [
+      { hasMiddleware: false, tries: 3 },
+      { hasMiddleware: true, tries: 1 },
+    ]
+  ) {
+    it(`sends ${tries} requests for data that fails, middleware: ${hasMiddleware}`, async () => {
+      const harness = createRouterHarness({
+        hasMiddleware,
+        repeatsRequests: true,
+        fetchImpl: () =>
+          Promise.resolve({
+            ok: false,
+            status: 500,
+            headers: { get: () => null },
+            json: () => Promise.resolve({}),
+          }),
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      if (hasMiddleware) await learnAboutMiddleware(harness);
+      void harness.runtime.navigateSPA("/guide");
+      for (let step = 0; step < 120; step++) await Promise.resolve();
+      const requests = Array(tries).fill("/_veryfront/page-data/guide.json");
+      assertEquals(harness.fetchCalls.map((call) => call.url), requests);
+      const { href } = harness.window.location;
+      assertEquals(new URL(href, "https://veryfront.test").pathname, "/guide");
+    });
+  }
+
+  it("names a page without its query when going back", async () => {
+    const harness = createRouterHarness({ hasMiddleware: true, pathname: "/list", search: "?q=1" });
+    harness.window.__veryfrontHydrationComplete?.();
+    await learnAboutMiddleware(harness);
+    await harness.runtime.navigateSPA("/item");
+    await harness.listeners.popstate?.[0]?.({ state: null } as unknown as RuntimeEvent);
+    assertEquals(harness.fetchCalls.at(-1)?.url, "/_veryfront/page-data/list.json?q=1");
+    assertEquals(harness.router.pathname, "/list");
+  });
+
+  for (const hasMiddleware of [false, true]) {
+    it(`keeps the document across replicas with middleware=${hasMiddleware}`, async () => {
+      const harness = createRouterHarness({ hasMiddleware });
+      harness.runtime.signalHydrationComplete();
+      if (hasMiddleware) await learnAboutMiddleware(harness);
+      for (const path of ["/one", "/two"]) {
+        harness.setNextPageData({
+          pagePath: "page",
+          params: {},
+          buildVersion: {
+            framework: "1",
+            serverStart: 0,
+            projectRevision: "release-a",
+            projectUpdated: path === "/one" ? "older" : "newer",
+          },
+        });
+        await harness.runtime.navigateSPA(path);
+        assertEquals(harness.historyCalls.at(-1)?.href, path);
+        assertEquals(harness.window.location.href, "https://veryfront.test/");
+      }
+    });
+  }
+
+  it("loads a document for a framework change, project change or local restart", async () => {
+    const hosted = { framework: "1", serverStart: 0, projectRevision: "release-a" };
+    const local = { framework: "1", serverStart: 1 };
+    for (
+      const [first, second] of [
+        [hosted, { ...hosted, framework: "2" }],
+        [hosted, { ...hosted, projectRevision: "release-b" }],
+        [local, { ...local, serverStart: 2 }],
+      ] as const
+    ) {
+      const harness = createRouterHarness();
+      harness.runtime.signalHydrationComplete();
+      harness.setNextPageData({ pagePath: "one", params: {}, buildVersion: first });
+      await harness.runtime.navigateSPA("/one");
+      harness.setNextPageData({ pagePath: "two", params: {}, buildVersion: second });
+      void harness.runtime.navigateSPA("/two");
+      await flushUntil(() => harness.window.location.href.endsWith("/two"));
+      assertEquals(harness.window.location.href, "https://veryfront.test/two");
+      assertEquals(harness.historyCalls.map((call) => call.href), ["/one"]);
+    }
+  });
+
+  it("ignores a newer build in the answer of a stopped navigation", async () => {
+    const answers: Array<() => void> = [];
+    const harness = createRouterHarness({
+      hasMiddleware: true,
+      fetchImpl: (url) => {
+        const isFirst = url.includes("/one");
+        const data = {
+          pagePath: "page",
+          params: {},
+          buildVersion: { framework: "1", serverStart: isFirst ? 2 : 1 },
+        };
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: () =>
+            isFirst
+              ? new Promise((resolve) => answers.push(() => resolve(data)))
+              : Promise.resolve(data),
+        });
+      },
+    });
+    harness.window.__veryfrontHydrationComplete?.();
+    await learnAboutMiddleware(harness);
+    await harness.runtime.navigateSPA("/start");
+    void harness.runtime.navigateSPA("/one");
+    for (let step = 0; step < 30; step++) await Promise.resolve();
+    void harness.runtime.navigateSPA("/two");
+    for (let step = 0; step < 60; step++) await Promise.resolve();
+    assertEquals(answers.length, 1);
+    for (const answer of answers) answer();
+    for (let step = 0; step < 30; step++) await Promise.resolve();
+
+    assertEquals(harness.historyCalls.at(-1), { method: "push", href: "/two" });
+    assertEquals(harness.window.location.href, "https://veryfront.test/");
+    void harness.runtime.navigateSPA("/one");
+    for (let step = 0; step < 60; step++) await Promise.resolve();
+    assertEquals(harness.historyCalls.at(-1)?.href, "/two", "the stopped answer is not stored");
+  });
+
+  it("shows only the newest page when the code of an earlier one arrives late", async () => {
+    for (const first of ["click", "back"]) {
+      const loads: Array<() => void> = [];
+      const harness = createRouterHarness({
+        hasMiddleware: true,
+        importModuleImpl: () =>
+          new Promise((resolve) => loads.push(() => resolve({ default: () => null }))),
+      });
+      let renders = 0;
+      const root = { __reactRoot: { render: () => renders++ } } as unknown as RuntimeElement;
+      Object.assign(harness.document, { getElementById: () => root });
+      harness.window.__veryfrontHydrationComplete?.();
+      await learnAboutMiddleware(harness);
+      const settle = async () => {
+        for (let step = 0; step < 60; step++) await Promise.resolve();
+      };
+      const goTo = harness.listeners.popstate?.[0];
+      if (!goTo) throw new Error("popstate handler was not registered");
+      const page = (id: string) => ({ pagePath: id, params: { id }, isolatedClientPage: true });
+      const click = async (id: string) => {
+        harness.setNextPageData(page(id));
+        void harness.runtime.navigateSPA("/" + id);
+        await settle();
+      };
+      const goBack = async (id: string) => {
+        harness.window.location.pathname = "/" + id;
+        void goTo({ state: { pageData: page(id) } } as unknown as RuntimeEvent);
+        await settle();
+      };
+      if (first === "click") {
+        await click("early");
+        await goBack("newest");
+      } else {
+        await goBack("early");
+        await click("newest");
+      }
+      assertEquals(loads.length, 2, first);
+      loads[1]?.();
+      await settle();
+      assertEquals(harness.renderedPageParams(), { id: "newest" }, first);
+      assertEquals(renders, 1, first);
+      loads[0]?.();
+      await settle();
+      assertEquals(renders, 1, first);
+      assertEquals(harness.reloads(), 0, first);
+      const address = first === "click" ? "/newest" : "/early";
+      assertEquals(harness.window.location.href, "https://veryfront.test" + address, first);
+    }
+  });
+
+  it("reloads for unknown dependency versions only while the page is the newest", async () => {
+    for (const isStopped of [false, true]) {
+      const failures: Array<() => void> = [];
+      const harness: RouterHarness = createRouterHarness({
+        hasMiddleware: true,
+        hydrationDependencyPinningCacheKey: "on:snapshot-a",
+        importModuleImpl: () =>
+          new Promise((_resolve, reject) => failures.push(() => reject(new Error("no module")))),
+        fetchImpl: (url) =>
+          Promise.resolve(
+            url.includes("page-data")
+              ? {
+                ...pageDataResponse("early"),
+                json: () =>
+                  Promise.resolve({
+                    pagePath: "pages/early.tsx",
+                    params: {},
+                    isolatedClientPage: true,
+                    dependencyPinningCacheKey: "on:snapshot-a",
+                  }),
+              } as RuntimeResponse
+              : new Response("Unknown dependency snapshot", {
+                status: 409,
+              }) as unknown as RuntimeResponse,
+          ),
+      });
+      await learnAboutMiddleware(harness);
+      void harness.runtime.navigateSPA("/early");
+      await flushUntil(() => failures.length === 1);
+      assertEquals(failures.length, 1, `stopped ${isStopped}`);
+      if (isStopped) void harness.runtime.navigateSPA("/newest");
+      failures[0]?.();
+      await flushUntil(() => harness.fetchCalls.length > 2);
+      for (let step = 0; step < 60; step++) await Promise.resolve();
+      assertEquals(harness.reloads(), isStopped ? 0 : 1, `stopped ${isStopped}`);
+    }
+  });
+
+  it("keeps a stored page when an earlier navigation is still running", async () => {
+    let answer = () => {};
+    const harness = createRouterHarness({
+      hasMiddleware: true,
+      fetchImpl: () =>
+        new Promise((resolve) => {
+          answer = () =>
+            resolve({
+              ok: true,
+              status: 200,
+              headers: { get: () => null },
+              json: () => Promise.resolve({ pagePath: "page", params: { id: "late" } }),
+            });
+        }),
+    });
+    harness.window.__veryfrontHydrationComplete?.();
+    await learnAboutMiddleware(harness);
+    const goTo = harness.listeners.popstate?.[0];
+    if (!goTo) throw new Error("popstate handler was not registered");
+    void harness.runtime.navigateSPA("/one");
+    void goTo({ state: null } as unknown as RuntimeEvent);
+    await goTo(
+      {
+        state: { pageData: { pagePath: "page", params: { id: "stored" } } },
+      } as unknown as RuntimeEvent,
+    );
+    answer();
+    for (let step = 0; step < 60; step++) await Promise.resolve();
+
+    assertEquals(harness.fetchCalls.length, 1);
+    assertEquals(harness.router.params, { id: "stored" });
+    assertEquals(harness.historyCalls, []);
+  });
+
   it("limits page-data prefetches to two active requests", async () => {
     const pendingResolvers: Array<(value: RuntimeResponse) => void> = [];
     const harness = createRouterHarness({
@@ -910,6 +1264,384 @@ describe("hydration-script-builder/runtime/router", () => {
       await harness.runtime.navigateSPA("/from");
 
       assertEquals(harness.window.location.href, "https://veryfront.test/moved");
+    });
+
+    it("asks at the page's own address when the server says so", async () => {
+      const calls: [string, unknown, unknown][] = [];
+      const harness = createRouterHarness({
+        fetchImpl: (url, { headers = {} }) => {
+          calls.push([url, headers["X-VF-Page-Data"], headers["X-Veryfront-Prefetch"]]);
+          const isAtPage = url.includes("__vf_page_data=1");
+          return Promise.resolve({
+            ok: isAtPage,
+            status: isAtPage ? 200 : 403,
+            headers: { get: () => isAtPage ? null : "page-address" },
+            json: () => Promise.resolve({ redirect: { destination: "/login" } }),
+          });
+        },
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      await harness.runtime.navigateSPA("/members/a?tab=a%20b+c#x");
+      assertEquals(harness.window.location.href, "https://veryfront.test/login");
+      await harness.runtime.navigateSPA("/");
+      assertEquals(calls, [
+        ["/_veryfront/page-data/members/a.json?tab=a%20b+c", undefined, undefined],
+        [
+          "https://veryfront.test/members/a?tab=a%20b+c&__vf_page_data=1",
+          "page-address",
+          undefined,
+        ],
+        ["https://veryfront.test/?__vf_page_data=1", "page-address", undefined],
+      ]);
+    });
+
+    it("follows a redirect that only adds a slash without loading the page", async () => {
+      const targets: Record<string, string> = {
+        "/guide?a=1": "/guide/?a=1",
+        "/other": "/other/?b=1",
+        "/last": "/last/",
+        "/last/": "/last",
+      };
+      const calls: string[] = [];
+      const harness = createRouterHarness({
+        fetchImpl: (url) => {
+          const isOld = url.startsWith("/_veryfront/");
+          const page = url.replace("https://veryfront.test", "").replace(
+            /[?&]__vf_page_data=1$/,
+            "",
+          );
+          if (!isOld) calls.push(page);
+          const destination = targets[page];
+          return Promise.resolve({
+            ok: !isOld,
+            status: isOld ? 403 : 200,
+            headers: { get: () => isOld ? "page-address" : null },
+            json: () =>
+              Promise.resolve(
+                destination ? { redirect: { destination } } : { pagePath: "page", params: {} },
+              ),
+          });
+        },
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      await harness.runtime.navigateSPA("/guide?a=1#part");
+      assertEquals(harness.historyCalls, [{ method: "push", href: "/guide/?a=1#part" }]);
+      await harness.runtime.navigateSPA("/other");
+      assertEquals(harness.window.location.href, "https://veryfront.test/other/?b=1");
+      await harness.runtime.navigateSPA("/last");
+      assertEquals(harness.window.location.href, "https://veryfront.test/last");
+      assertEquals(calls, ["/guide?a=1", "/guide/?a=1", "/other", "/last", "/last/"]);
+    });
+
+    it("reloads the address when going back leads to a redirect or a refusal", async () => {
+      for (const status of [200, 403]) {
+        const urls: string[] = [];
+        const harness = createRouterHarness({
+          pathname: "/guide",
+          search: "?a=1",
+          fetchImpl: (url) => {
+            const isOld = url.startsWith("/_veryfront/");
+            if (!isOld) urls.push(url);
+            return Promise.resolve({
+              ok: !isOld && status === 200,
+              status: isOld ? 403 : status,
+              headers: { get: () => isOld ? "page-address" : null },
+              json: () => Promise.resolve({ redirect: { destination: "/guide/?a=1" } }),
+            });
+          },
+        });
+        harness.window.__veryfrontHydrationComplete?.();
+        const goBack = harness.listeners.popstate?.[0];
+        if (!goBack) throw new Error("popstate handler was not registered");
+        await goBack({ state: null } as unknown as RuntimeEvent);
+        assertEquals(harness.reloads(), 1);
+        await goBack({ state: null } as unknown as RuntimeEvent);
+        assertEquals(harness.reloads(), 2);
+        const address = "https://veryfront.test/guide?a=1&__vf_page_data=1";
+        assertEquals([...new Set(urls)], [address]);
+        assertEquals(harness.window.location.href, "https://veryfront.test/guide?a=1");
+      }
+    });
+
+    it("keeps the hash of an entry when both routers leave going back to the browser", async () => {
+      const harness = createRouterHarness({ hasMiddleware: true, pathname: "/guide" });
+      harness.window.veryFrontRouter = { navigationSequence: 1, isOpening: () => false };
+      harness.window.__veryfrontHydrationComplete?.();
+      await learnAboutMiddleware(harness);
+      harness.window.location.href = "https://veryfront.test/guide#part";
+      await harness.listeners.popstate?.[0]?.({ state: null } as unknown as RuntimeEvent);
+      assertEquals(harness.reloads(), 1);
+      assertEquals(harness.window.location.href, "https://veryfront.test/guide#part");
+    });
+
+    it("never asks another site for page data", async () => {
+      const urls: string[] = [];
+      const harness = createRouterHarness({
+        fetchImpl: (url) => {
+          urls.push(url);
+          return Promise.resolve({
+            ok: false,
+            status: 403,
+            headers: { get: () => "page-address" },
+            json: () => Promise.resolve({}),
+          });
+        },
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      await harness.runtime.navigateSPA("/.//other.example/x");
+      assertEquals(urls, [
+        "/_veryfront/page-data//other.example/x.json",
+        "https://veryfront.test//other.example/x?__vf_page_data=1",
+      ]);
+    });
+
+    it("loads the page when its data is refused", async () => {
+      let calls = 0;
+      const harness = createRouterHarness({
+        fetchImpl: () => {
+          calls++;
+          return Promise.resolve({
+            ok: false,
+            status: 403,
+            headers: { get: () => calls === 1 ? "page-address" : null },
+            json: () => Promise.resolve({}),
+          });
+        },
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      await harness.runtime.navigateSPA("/closed");
+      assertEquals([calls, harness.window.location.href], [2, "https://veryfront.test/closed"]);
+    });
+
+    it("leaves the page to the router of a built project, so that one document loads", async () => {
+      for (const isOpening of [true, false]) {
+        const urls: string[] = [];
+        const harness = createRouterHarness({
+          fetchImpl: (url) => {
+            urls.push(url);
+            return Promise.resolve({
+              ok: false,
+              status: 403,
+              headers: { get: () => "page-address" },
+              json: () => Promise.resolve({}),
+            });
+          },
+        });
+        const events: unknown[] = [];
+        harness.window.veryFrontRouter = {
+          navigationSequence: 7,
+          isOpening: (_href, { event }) => {
+            events.push(event);
+            return isOpening;
+          },
+        };
+        harness.window.__veryfrontHydrationComplete?.();
+        const opened: string[] = [];
+        for (const page of ["/link?token=1", "/next"]) {
+          harness.window.event = page;
+          const navigation = harness.runtime.navigateSPA(page);
+          harness.window.event = undefined;
+          await navigation;
+          opened.push(harness.window.location.href);
+        }
+        assertEquals(events, ["/link?token=1", "/next"]);
+        assertEquals(urls, ["/_veryfront/page-data/link.json?token=1"]);
+        const site = "https://veryfront.test";
+        assertEquals(
+          opened,
+          isOpening ? [`${site}/`, `${site}/`] : [`${site}/link?token=1`, `${site}/next`],
+        );
+      }
+    });
+
+    it("tells what the document can show, or loads the page without asking", async () => {
+      for (const containers of [["root"], ["veryfront-page-island"], []]) {
+        const states: unknown[] = [];
+        const harness = createRouterHarness({
+          fetchImpl: (url, { headers = {} }) => {
+            const isAtPage = url.includes("__vf_page_data=1");
+            if (isAtPage) states.push(JSON.parse(headers["X-VF-Document-State"] ?? "null"));
+            return Promise.resolve({
+              ok: isAtPage,
+              status: isAtPage ? 200 : 403,
+              headers: { get: () => isAtPage ? null : "page-address" },
+              json: () =>
+                Promise.resolve({
+                  redirect: { destination: "/login" },
+                  buildVersion: { framework: "1", serverStart: 2 },
+                }),
+            });
+          },
+        });
+        const root = { __reactRoot: { render() {} } } as unknown as RuntimeElement;
+        Object.assign(harness.document, {
+          getElementById: (id: string) => containers.includes(id) ? root : null,
+        });
+        harness.window.__veryfrontHydrationComplete?.();
+        await harness.runtime.navigateSPA("/link?token=1");
+        const isAsked = containers.length > 0;
+        assertEquals(states, isAsked ? [{ containers, build: null }] : []);
+        assertEquals(
+          harness.window.location.href,
+          `https://veryfront.test/${isAsked ? "login" : "link?token=1"}`,
+        );
+      }
+    });
+
+    it("opens the newest page when the first answer names the page's address", async () => {
+      const urls: string[] = [];
+      let refuse = () => {};
+      const harness = createRouterHarness({
+        fetchImpl: (url) => {
+          urls.push(url);
+          const isFirst = urls.length === 1;
+          const answer = {
+            ok: !isFirst,
+            status: isFirst ? 403 : 200,
+            headers: { get: () => isFirst ? "page-address" : null },
+            json: () => Promise.resolve({ pagePath: "page", params: {} }),
+          };
+          return isFirst
+            ? new Promise((resolve) => refuse = () => resolve(answer))
+            : Promise.resolve(answer);
+        },
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      void harness.runtime.navigateSPA("/first");
+      void harness.runtime.navigateSPA("/newest");
+      refuse();
+      for (let step = 0; step < 60; step++) await Promise.resolve();
+      assertEquals(urls, [
+        "/_veryfront/page-data/first.json",
+        "https://veryfront.test/newest?__vf_page_data=1",
+      ]);
+      assertEquals(harness.historyCalls.at(-1), { method: "push", href: "/newest" });
+    });
+
+    it("keeps a page that was gone back to before the first answer", async () => {
+      let refuse = () => {};
+      const harness = createRouterHarness({
+        fetchImpl: () =>
+          new Promise((resolve) => {
+            refuse = () =>
+              resolve({
+                ok: false,
+                status: 403,
+                headers: { get: () => "page-address" },
+                json: () => Promise.resolve({}),
+              });
+          }),
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      const click = harness.runtime.navigateSPA("/first");
+      const pageData = { pagePath: "page", params: { id: "kept" } };
+      await harness.listeners.popstate?.[0]?.({ state: { pageData } } as unknown as RuntimeEvent);
+      refuse();
+      await click;
+      assertEquals([harness.fetchCalls.length, harness.router.params.id], [1, "kept"]);
+      assertEquals(harness.window.location.href, "https://veryfront.test/");
+    });
+
+    it("leaves an earlier click when the other router has taken a later one", async () => {
+      let refuse = () => {};
+      const harness = createRouterHarness({
+        fetchImpl: () =>
+          new Promise((resolve) => {
+            refuse = () =>
+              resolve({
+                ok: false,
+                status: 403,
+                headers: { get: () => "page-address" },
+                json: () => Promise.resolve({}),
+              });
+          }),
+      });
+      const other = {
+        navigationSequence: 1,
+        isOpening: (_href: string, { sequence }: { sequence: number }) =>
+          sequence !== other.navigationSequence,
+      };
+      harness.window.veryFrontRouter = other;
+      harness.window.__veryfrontHydrationComplete?.();
+      const older = harness.runtime.navigateSPA("/older");
+      other.navigationSequence++;
+      refuse();
+      await older;
+      assertEquals(harness.window.location.href, "https://veryfront.test/");
+      await harness.runtime.navigateSPA("/again");
+      assertEquals(harness.window.location.href, "https://veryfront.test/again");
+    });
+
+    it("asks again when the address behind a slash redirect was refused", async () => {
+      let isOpen = true;
+      const pages: string[] = [];
+      const harness = createRouterHarness({
+        fetchImpl: (url) => {
+          const isOld = url.startsWith("/_veryfront/");
+          const page = url.replace("https://veryfront.test", "").replace("?__vf_page_data=1", "");
+          if (!isOld) pages.push(page);
+          const isRefused = isOld || (page === "/members/" && !isOpen);
+          return Promise.resolve({
+            ok: !isRefused,
+            status: isRefused ? 403 : 200,
+            headers: { get: () => isOld ? "page-address" : null },
+            json: () =>
+              Promise.resolve(
+                page === "/members"
+                  ? { redirect: { destination: "/members/" } }
+                  : { pagePath: "page", params: {} },
+              ),
+          });
+        },
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      await harness.runtime.navigateSPA("/members");
+      isOpen = false;
+      await harness.runtime.navigateSPA("/members");
+      for (let step = 0; step < 40; step++) await Promise.resolve();
+      await harness.runtime.navigateSPA("/members");
+      assertEquals(pages.length, 6);
+      assertEquals(harness.window.location.href, "https://veryfront.test/members/");
+    });
+
+    it("asks again before it shows a page that was refused meanwhile", async () => {
+      let isOpen = true;
+      const urls: string[] = [];
+      const harness = createRouterHarness({
+        hasMiddleware: true,
+        fetchImpl: (url) => {
+          urls.push(url);
+          return Promise.resolve({
+            ok: isOpen,
+            status: isOpen ? 200 : 403,
+            json: () => Promise.resolve({ pagePath: "page", params: {} }),
+          });
+        },
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      await learnAboutMiddleware(harness);
+      await harness.runtime.navigateSPA("/members");
+      isOpen = false;
+      // The stored page is shown once more while the server is asked.
+      await harness.runtime.navigateSPA("/members");
+      for (let step = 0; step < 20; step++) await Promise.resolve();
+      await harness.runtime.navigateSPA("/members");
+      assertEquals([urls.length, harness.window.location.href], [
+        3,
+        "https://veryfront.test/members",
+      ]);
+    });
+
+    it("asks the server again on the next click", async () => {
+      const harness = createRouterHarness({ hasMiddleware: true });
+      harness.window.__veryfrontHydrationComplete?.();
+      await learnAboutMiddleware(harness);
+      harness.setNextPageData({ redirect: { destination: "/first" } });
+      await harness.runtime.navigateSPA("/from");
+      harness.setNextPageData({ redirect: { destination: "/second" } });
+      await harness.runtime.navigateSPA("/from");
+
+      assertEquals(harness.window.location.href, "https://veryfront.test/second");
     });
 
     it("resolves relative redirects against the route being navigated to", async () => {
@@ -1310,7 +2042,6 @@ describe("hydration-script-builder/runtime/router", () => {
         scrolled++;
       };
       harness.document.head.appendChild(section);
-
       const state = clickLink(harness, makeLink("#details"));
       for (let i = 0; i < 5; i++) await flushMicrotasks();
 
@@ -1326,6 +2057,46 @@ describe("hydration-script-builder/runtime/router", () => {
         [{ method: "push", href: "#details" }],
         "an in-page hash link must record exactly one history entry",
       );
+      assertEquals(harness.window.history.state, null);
+    });
+
+    it("keeps the page's data for a hash link when middleware would be asked again", async () => {
+      const pageData = { pagePath: "page", params: { id: "kept" } };
+      for (const isKnown of [true, false]) {
+        const harness = createRouterHarness({ hasMiddleware: true });
+        harness.window.__veryfrontHydrationComplete?.();
+        const section = makeElement("section");
+        section.id = "details";
+        harness.document.head.appendChild(section);
+        harness.window.history.state = { pageData };
+        if (isKnown) await learnAboutMiddleware(harness);
+        clickLink(harness, makeLink("#details"));
+        const { state } = harness.window.history;
+        assertEquals(state, isKnown ? { pageData } : null);
+        await learnAboutMiddleware(harness);
+        await harness.listeners.popstate?.[0]?.({ state } as unknown as RuntimeEvent);
+        assertEquals([harness.fetchCalls.length, harness.router.params.id], [0, "kept"]);
+      }
+    });
+
+    it("asks for the page when going back to one of many hash links without middleware", async () => {
+      for (const search of ["?n=0", "?n=59"]) {
+        const harness = createRouterHarness({ pathname: "/guide" });
+        harness.window.__veryfrontHydrationComplete?.();
+        const section = makeElement("section");
+        section.id = "details";
+        harness.document.head.appendChild(section);
+        for (let count = 0; count < 60; count++) {
+          Object.assign(harness.window.location, { search: `?n=${count}` });
+          harness.window.history.state = { pageData: { pagePath: "page", params: { id: "old" } } };
+          clickLink(harness, makeLink("#details"));
+          assertEquals(harness.window.history.state, null);
+        }
+        Object.assign(harness.window.location, { search: search });
+        await harness.listeners.popstate?.[0]?.({ state: null } as unknown as RuntimeEvent);
+        const requests = harness.fetchCalls.map((call) => call.url);
+        assertEquals([requests, harness.router.params], [["/_veryfront/page-data/guide.json"], {}]);
+      }
     });
 
     it("leaves a hash link with no matching target to the browser", async () => {

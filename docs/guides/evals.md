@@ -18,6 +18,10 @@ Dataset evals (`evalDataset`) grade stored values directly without an agent or t
 See
 [Evals](../concepts/eval.md) for that shape.
 
+Each agent example and repetition starts with fresh memory, even if the agent
+has `memory` enabled. Include any earlier turns the agent needs in the example's
+input.
+
 ## Quick start
 
 Create an eval file:
@@ -1071,14 +1075,14 @@ macro recall, macro F1, per-category counts, or confusion counts, extract safe
 labels inside the eval metric and place them in metric evidence:
 
 ```ts
-{
+const result = {
   name: "intent.classification",
   pass: true,
   evidence: {
     expectedCategory: "billing",
     predictedCategory: "billing",
   },
-}
+};
 ```
 
 Metric evidence is redacted by default. Opt in only when the evidence contains

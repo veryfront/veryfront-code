@@ -8,8 +8,8 @@ Agents are stateless by default: each `stream()` / `generate()` call gets the
 messages the client sends, and nothing else. Because nothing is shared between
 calls, you can safely reuse one agent instance across concurrent runs. Fanning
 out per-item reviews or classifications over a shared instance keeps every run
-isolated. Configure `memory` on the agent to persist history across calls, and
-use `createAgUiHandler` to stream the response back.
+isolated. Configure `memory` to keep history across direct calls. For an HTTP
+route, use `createAgUiHandler` and send the full conversation with each request.
 
 Memory configuration is independent of model selection, so these examples omit
 `model` to use the Cloud default (`mistral/mistral-small-2503`) with hosted context,
@@ -25,10 +25,32 @@ or `openai/gpt-5.4-mini` with direct credentials.
 
 ## Choose a memory mode
 
-Configure memory on your agent to persist messages across requests. A configured
-agent accumulates **one shared conversation** on the instance, so reuse it
-sequentially (a single chat thread) rather than across concurrent independent
-runs. For per-item fan-out, create a fresh agent per run instead. To keep the
+With `memory` enabled, direct calls to `agent.stream()` and `agent.generate()`
+share **one conversation** on the instance. Use the same instance for successive
+turns in a single chat. For independent items processed in parallel with these
+methods, create a fresh agent per item or leave memory disabled.
+
+Request handlers work differently. `createAgUiHandler`, `createAgUiRuntimeHandler`
+and `agent.respond()` run every request on its own memory, seeded only with the
+messages that request sends. Overlapping requests never see each other's
+messages, and a `threadId` alone does not carry history between requests: the
+client sends the whole conversation each time.
+
+If your route calls `stream()` or `generate()` directly on one agent instance
+with memory enabled, all visitors share one conversation. To keep conversations
+separate, use a request handler or an agent without configured memory.
+
+Each agent tool call, workflow step, loop iteration, eval example, eval repetition
+and local agent trigger run starts with fresh memory. Pass all required instructions
+with each call. If a step needs earlier output, include it in the step's input or
+context.
+
+For agents created with `agent()` and memory enabled, these framework calls use
+the runtime configured at creation. Replacing `generate` or `stream` on the
+instance affects direct calls only. Use agent middleware to customize
+behavior across both kinds of calls.
+
+To keep the
 stateless default explicitly (for a single-shot agent that should never persist
 history), set `enabled: false`:
 
@@ -175,7 +197,8 @@ or persist and restore the conversation outside the agent.
 
 ## Memory operations
 
-Access memory programmatically in API routes:
+Access the instance's shared memory programmatically in API routes. Requests
+served by `createAgUiHandler` use their own memory, so they do not appear here:
 
 ```ts
 // app/api/ag-ui/route.ts
@@ -202,11 +225,11 @@ export async function GET() {
 `getMemoryStats()` returns:
 
 ```ts
-{
+const stats = {
   totalMessages: 24,
   estimatedTokens: 3200,
-  type: "buffer"
-}
+  type: "buffer",
+};
 ```
 
 ## Native run events
@@ -426,8 +449,10 @@ For a complete response without streaming, use [server-side generation](./agents
 
 ## Verify it worked
 
-Send two messages on the same `threadId` (with `conversation` memory) and
-confirm the second response references the first message. With `curl`:
+Send a first message, then a second request that carries the whole
+conversation, and confirm the second response uses the first message. The
+handler does not look up earlier requests by `threadId`, so the client resends
+the history. With `curl`:
 
 ```bash
 THREAD=$(uuidgen)
@@ -440,7 +465,7 @@ curl -s http://localhost:3000/api/ag-ui \
   -H "Content-Type: application/json" \
   -H "Cookie: __Host-vf_csrf=local-check" \
   -H "x-csrf-token: local-check" \
-  -d "{\"threadId\":\"$THREAD\",\"messages\":[{\"id\":\"2\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"What is my name?\"}]}]}"
+  -d "{\"threadId\":\"$THREAD\",\"messages\":[{\"id\":\"1\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"My name is Sam.\"}]},{\"id\":\"2\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"What is my name?\"}]}]}"
 ```
 
 The second response should mention "Sam". For streaming, watch the SSE output:

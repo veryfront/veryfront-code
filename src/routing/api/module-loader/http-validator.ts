@@ -252,6 +252,13 @@ export async function validateHTTPImports(
     );
   }
 
+  if (analysis.tooComplex === true) {
+    throw createApiImportRejection(
+      `[API] handler build failed: ${options.path ?? "The module"} is too complex to check ` +
+        `against the remote import allow-list. Split it into smaller modules.`,
+    );
+  }
+
   const specifiers = [...analysis.moduleSpecifiers];
   validateModuleSpecifierHosts(specifiers, allowedHosts);
   assertNoRestrictedRuntimeModules(specifiers);

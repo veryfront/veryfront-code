@@ -28,6 +28,7 @@ import {
   getDependencyPinningSnapshot,
 } from "../esm/package-registry.ts";
 import {
+  __injectCachesForTests,
   destroyTransformCache,
   generateCacheKey,
   setCachedTransformAsync,
@@ -38,6 +39,7 @@ import {
   _setClockForTest,
   _setDependencyResolutionPosterForTest,
 } from "../esm/npm-registry-client.ts";
+import { computeDepsHash, createDependencyHashCache } from "../../cache/dependency-graph.ts";
 import { computeConfigHash } from "../../cache/config-hash.ts";
 import { computeShortContentHash } from "../esm/transform-utils.ts";
 import { FRAMEWORK_SRC_DIR } from "#veryfront/platform/compat/framework-source-resolver.ts";
@@ -148,6 +150,28 @@ describe(
       }
     });
 
+    it("hashes the planned source and still reads dependencies outside the plan", async () => {
+      const projectDir = "/project";
+      const page = "/project/page.tsx";
+      const card = "/project/card.tsx";
+      const reads: string[] = [];
+      const adapter = {
+        fs: {
+          symlinkSemantics: "none",
+          readFile: (path: string) => {
+            reads.push(path);
+            return Promise.resolve("export const Card = () => null;");
+          },
+        },
+      };
+      const planned = new Map([[page, 'import "./card.tsx"; export default () => <p>Hi</p>;']]);
+      const reader = pipelineInternals.buildReadFile(adapter, projectDir, planned);
+      const cache = createDependencyHashCache();
+      await computeDepsHash(page, reader, projectDir, cache);
+      assertEquals(cache.graph.getDirectDependencies(page), [card]);
+      assertEquals(reads, [card]);
+    });
+
     it("rejects a canonically escaping project path before reading it", async () => {
       const projectDir = await makeTempDir({ prefix: "vf-pipeline-canonical-" });
       const externalDir = await makeTempDir({ prefix: "vf-pipeline-canonical-ext-" });
@@ -156,16 +180,21 @@ describe(
       const readCalls: string[] = [];
 
       try {
-        const readFile = pipelineInternals.buildReadFile({
-          fs: {
-            readFile: (path: string): Promise<string> => {
-              readCalls.push(path);
-              return Promise.resolve("must-not-be-read");
+        const planned = new Map([[linkedPath, "planned source"]]);
+        const readFile = pipelineInternals.buildReadFile(
+          {
+            fs: {
+              readFile: (path: string): Promise<string> => {
+                readCalls.push(path);
+                return Promise.resolve("must-not-be-read");
+              },
+              realPath: (path: string): Promise<string> =>
+                Promise.resolve(path === linkedPath ? externalPath : path),
             },
-            realPath: (path: string): Promise<string> =>
-              Promise.resolve(path === linkedPath ? externalPath : path),
           },
-        }, projectDir);
+          projectDir,
+          planned,
+        );
 
         await assertRejects(() => readFile(linkedPath), Error, "outside project root");
         assertEquals(readCalls, []);
@@ -231,6 +260,37 @@ describe(
       }
     });
 
+    it("doesn't store a transform that is for this server only", async () => {
+      const stored: string[] = [];
+      const own = new Map();
+      __injectCachesForTests({
+        localFallback: own,
+        cacheBackend: {
+          type: "redis",
+          get: () => Promise.resolve(null),
+          set: (key: string) => {
+            stored.push(key);
+            return Promise.resolve();
+          },
+          del: () => Promise.resolve(),
+        },
+      });
+      try {
+        const run = (name: string, serverOnly: boolean) =>
+          runPipeline("export const value = 1;", `/project/${name}.ts`, "/project", {
+            projectId: "server-only-project",
+            readFile: () => Promise.resolve("export const value = 1;"),
+            serverOnly,
+          });
+        await run("own", true);
+        await run("shared", false);
+        assertEquals(own.size, 0);
+        assertEquals(stored.map((key) => key.includes("shared.ts")), [true]);
+      } finally {
+        __injectCachesForTests(null);
+      }
+    });
+
     it("isolates module-server URL output in both sequential cache orders", async () => {
       const projectDir = await makeTempDir({ prefix: "vf-pipeline-module-base-" });
       const mainFile = join(projectDir, "main.ts");
@@ -280,6 +340,88 @@ describe(
         setEnv(DEPENDENCY_PINNING_ENV_FLAG, originalFlag ?? "");
         clearReactVersionCache();
         destroyTransformCache();
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("invalidates an unchanged SSR page when its imported TSX component changes", async () => {
+      const projectDir = "/project";
+      const page = "/project/page.tsx";
+      const source = `import { Card } from "./card.tsx";
+        export default function Page() { return <main><Card /></main>; }`;
+      const files = new Map([
+        [page, source],
+        ["/project/card.tsx", `export const Card = () => <p>before</p>;`],
+      ]);
+      const readFile = pipelineInternals.buildReadFile({
+        fs: {
+          symlinkSemantics: "none",
+          readFile: (path: string) => {
+            const text = files.get(path);
+            return text === undefined
+              ? Promise.reject(new Error("File not found"))
+              : Promise.resolve(text);
+          },
+        },
+      }, projectDir);
+      const render = () =>
+        runPipeline(source, page, projectDir, {
+          projectId: "tsx-dependency-cache-project",
+          dev: false,
+          ssr: true,
+          readFile,
+        });
+
+      try {
+        destroyTransformCache();
+        assertEquals((await render()).cached, false);
+        assertEquals((await render()).cached, true);
+        files.set("/project/card.tsx", `export const Card = () => <p>after</p>;`);
+        assertEquals((await render()).cached, false);
+        assertEquals((await render()).cached, true);
+      } finally {
+        destroyTransformCache();
+      }
+    });
+
+    it("does not cache transforms when an imported source cannot be read", async () => {
+      const page = "/project/unreadable.ts";
+      const source = 'import "./card.js"; import "../shared/x.ts"; export const value = 1;';
+      let card = "export const value = 1;";
+      const readFile = async (path: string) => {
+        if (path === page) return source;
+        if (path === "/project/card.js") return card;
+        throw new Error("Dependency unavailable");
+      };
+      const render = () =>
+        runPipeline(source, page, "/project", {
+          projectId: "unreadable-dependency-project",
+          ssr: true,
+          readFile,
+        });
+      try {
+        destroyTransformCache();
+        assertEquals((await render()).cached, false);
+        assertEquals((await render()).cached, false);
+        card = "export const value = 2;";
+        assertEquals((await render()).cached, false);
+      } finally {
+        destroyTransformCache();
+      }
+    });
+
+    it("tracks compiled fallback dependencies through the native canonical reader", async () => {
+      const projectDir = await makeTempDir({ prefix: "vf-pipeline-fallback-" });
+      const mainFile = join(projectDir, "main.ts");
+      const depFile = join(projectDir, "helper.js");
+      try {
+        await writeTextFile(mainFile, 'import "./helper.ts"; export const value = 1;');
+        await writeTextFile(depFile, "export const helper = 1;");
+        const readFile = pipelineInternals.buildReadFile(undefined, projectDir);
+        const before = await computeDepsHash(mainFile, readFile, projectDir);
+        await writeTextFile(depFile, "export const helper = 2;");
+        assertEquals(await computeDepsHash(mainFile, readFile, projectDir) === before, false);
+      } finally {
         await remove(projectDir, { recursive: true });
       }
     });

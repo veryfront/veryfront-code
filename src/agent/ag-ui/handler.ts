@@ -13,13 +13,14 @@ import { NO_MODEL_CREDENTIALS_CODE } from "../inference-setup.ts";
 import { missingCloudProjectHint } from "../inference-diagnostics.ts";
 import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
-import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
+import { getAgentExecutionConfig, getModelOverrideError } from "../runtime/execution-config.ts";
 import { resolveRuntimeToolLoading } from "../runtime/runtime-tool-config.ts";
 import { isResponseLike } from "../service/response-like.ts";
 import { getAgent } from "../composition/index.ts";
 import {
   createEphemeralAgent,
   createEphemeralAgentWithRuntimeOptions,
+  streamAgentRequest,
 } from "#veryfront/agent/factory.ts";
 import {
   admitApplicationInferenceRuntime,
@@ -794,8 +795,8 @@ async function createDirectAgentUpstream(options: {
   const connectedAgent = options.localRun
     ? await options.localRun.prepareAgent(options.streamAgent)
     : options.streamAgent;
-  const startStream = () =>
-    connectedAgent.stream({
+  const startStream = () => {
+    const input = {
       messages: options.messages,
       context: options.context,
       ...(options.request.model ? { model: options.request.model } : {}),
@@ -804,7 +805,13 @@ async function createDirectAgentUpstream(options: {
         : {}),
       onFinish: options.onFinish,
       ...(options.localRun ? { ...signalFields(options.localRun.signal) } : {}),
-    });
+    };
+    // Restricted and connected local runs stream through an agent built for
+    // this request alone. The shared agent runs the request on its own memory.
+    return connectedAgent === options.agent
+      ? streamAgentRequest(connectedAgent, input)
+      : connectedAgent.stream(input);
+  };
   const result = await (options.localRun ? options.localRun.execute(startStream) : startStream());
 
   const upstream = result.toDataStreamResponse();
@@ -929,11 +936,6 @@ async function createAgUiDirectStreamResponse(
     const streamAgent = createRestrictedDirectStreamAgent(agent, request, restrictions);
     const preserveRestrictedToolCatalog = hasAgUiRuntimeRestrictions(restrictions) &&
       restrictions.allowedTools !== undefined;
-
-    // A restricted run uses a fresh ephemeral agent, so it has no prior memory
-    // to clear. Do not call mutable methods on the source agent before the
-    // capability ceiling is in place.
-    if (streamAgent === agent && !localRun) await agent.clearMemory();
 
     let upstream: DirectAgentUpstream;
     try {
@@ -1444,6 +1446,9 @@ function buildAgUiHandler(
       if (isResponseLike(parsed)) {
         return parsed;
       }
+
+      const error = getModelOverrideError(agent.config, parsed.model);
+      if (error) return Response.json({ error }, { status: 403 });
 
       if (parsed.tools.length > 0) {
         const rejection = checkInjectedAgUiRequest(options);

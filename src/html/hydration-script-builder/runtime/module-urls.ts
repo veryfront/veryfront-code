@@ -137,6 +137,22 @@ export function buildPageDataEndpoint(path: string, origin: string): string {
   return endpointUrl.pathname + endpointUrl.search;
 }
 
+/** The same page's address with a slash added or removed, if a redirect leads just there. */
+export function getSlashRedirect(
+  path: string,
+  destination: unknown,
+  origin: string,
+): string | undefined {
+  const page = new URL(path, origin);
+  if (typeof destination !== "string" || !URL.canParse(destination, page)) return undefined;
+  if (page.pathname === "/" || page.pathname.startsWith("//")) return undefined;
+  const target = new URL(destination, page).href;
+  const { pathname } = page;
+  page.pathname = pathname.endsWith("/") ? pathname.slice(0, -1) : `${pathname}/`;
+  page.hash = "";
+  return target === page.href ? page.pathname + page.search : undefined;
+}
+
 /** Cache identity for page data, so a snapshot change cannot serve stale data. */
 export function pageDataCacheIdentity(
   path: string,

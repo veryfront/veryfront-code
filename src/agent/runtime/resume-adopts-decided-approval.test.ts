@@ -75,12 +75,18 @@ function runsApi(listed: unknown[], answers: { created?: unknown; polled?: unkno
   return { gate, sent };
 }
 
-async function resumeTransfer(gate: ReturnType<typeof runsApi>["gate"]) {
+async function resumeTransfer(gate: ReturnType<typeof runsApi>["gate"], proxy = false) {
   const executions: unknown[] = [];
   const model = scriptedModel([{ text: "continued" }], { only: "stream" });
   const assistant = createEphemeralAgentWithRuntimeOptions({
     id: "resume-adopts-decided-approval",
     system: "Continue after the resumed tool result.",
+    ...(proxy
+      ? {
+        toolLoading: "proxy" as const,
+        __vfToolExposureCheckpoint: { version: 2 as const, loadedToolNames: ["transfer"] },
+      }
+      : {}),
     tools: {
       transfer: tool({
         id: "transfer",
@@ -94,7 +100,13 @@ async function resumeTransfer(gate: ReturnType<typeof runsApi>["gate"]) {
       }),
     },
     resolveModelTransport: () => Promise.resolve({ model }),
-  }, { resumeToolCall: { id: CALL_ID, name: "transfer", input: ARGS } });
+  }, {
+    resumeToolCall: {
+      id: CALL_ID,
+      name: proxy ? "veryfront__tool_call" : "transfer",
+      input: proxy ? { name: "transfer", input: ARGS } : ARGS,
+    },
+  });
   await runWithToolCallOccurrences(async () =>
     await (await assistant.stream({
       input: "continue",
@@ -165,4 +177,10 @@ it("asks anew when the decided request is for another tool under the same call i
     `GET /input-requests/${NEW_ID}`,
   ]);
   assertEquals(executions, []);
+});
+
+it("resumes a proxy target on the decided inner approval without asking again", async () => {
+  const { gate, sent } = runsApi([storedRequest()]);
+  assertEquals(await resumeTransfer(gate, true), [ARGS]);
+  assertEquals(sent, [`GET /runs/${RUN_ID}/input-requests`]);
 });

@@ -23,6 +23,8 @@ import {
 } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
 import { ProjectScopedRegistryManager } from "#veryfront/registry/project-scoped-registry-manager.ts";
 import type { CapturedTenantContext } from "../types.ts";
+import { createEphemeralAgent } from "#veryfront/agent/factory.ts";
+import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 
 /** A step whose tool throws `error`, counting how many times it is invoked. */
 function makeThrowingStepNode(
@@ -518,6 +520,30 @@ describe("StepExecutor timeout isolation", () => {
 });
 
 describe("StepExecutor agent node ownership", () => {
+  it("keeps configured instance memory separate from step state", async () => {
+    const model = scriptedModel([{ text: "Complete" }, { text: "Complete" }], { only: "generate" });
+    const agent = createEphemeralAgent({
+      system: "Process a work item.",
+      model: "custom/step",
+      resolveModelTransport: () => ({ model }),
+      memory: { type: "conversation" },
+    });
+    const executor = new StepExecutor({});
+    for (const input of ["Item A", "Item B"]) {
+      const node = step("process", { agent, input });
+      const result = await executor.execute(node, makeContext());
+      assertEquals(result.success, true);
+    }
+    const inputs = model.calls.map(({ prompt }) =>
+      prompt.flatMap((message) =>
+        message.role === "user"
+          ? message.content.flatMap((part) => part.type === "text" ? [part.text] : [])
+          : []
+      )
+    );
+    assertEquals(inputs, [["Item A"], ["Item B"]]);
+    assertEquals((await agent.getMemoryStats()).totalMessages, 0);
+  });
   it("wraps the whole retry loop with the actual first resolved input", async () => {
     let resolutions = 0;
     let executions = 0;

@@ -98,6 +98,33 @@ Background revalidation and shared work such as CSS compilation can finish
 and populate caches. Synchronous rendering with `renderToString` runs to
 completion.
 
+### Keep a helper on the server
+
+Add `import "server-only";` to a helper that only server components or data
+functions should load. For example, put the marker in the loader used by
+`getServerData` above.
+
+```ts
+// app/server/loaders.ts
+import "server-only";
+import type { DataContext } from "veryfront";
+
+export function loadDashboard({ query }: DataContext) {
+  return { user: { name: query.get("name") ?? "Ada" } };
+}
+```
+
+When building pages, server components, data functions and API routes,
+Veryfront resolves the marker to an empty module. You do not need to install
+a package. `npm:server-only` and versioned imports such as `server-only@0.0.1`
+and `npm:server-only@0.0.1` work the same way.
+
+If a client component imports the helper, even through another module,
+Veryfront refuses to bundle it for the browser. Move the call into a server
+component or a data function and pass only the values the browser needs as
+props. The marker protects the module source. Values you return in `props`
+are still visible to the browser.
+
 ## Set response headers and cookies
 
 Return `headers` or `cookies` from `getServerData` to add metadata to the full
@@ -301,7 +328,7 @@ For data that loads after the page renders, fetch in a client component:
 import { useEffect, useState } from "react";
 
 export default function Search() {
-  const [results, setResults] = useState([]);
+  const [results, setResults] = useState<{ id: string; title: string }[]>([]);
 
   useEffect(() => {
     fetch("/api/search?q=react")

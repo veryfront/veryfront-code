@@ -75,6 +75,7 @@ import {
   createStreamLifecycleObserver,
   resolveStreamLifecyclePolicy,
   runStreamLifecycle,
+  type StreamLifecycleError,
   StreamLifecycleFailure,
   type StreamLifecyclePolicy,
   type StreamOutcome,
@@ -350,6 +351,10 @@ function registeredContextWindowErrorEvent(error: unknown): RuntimeStreamErrorEv
  * agent-run or provider-spend cap. Only the kind crosses: it is a closed set of
  * three public values, while the rest of a gateway `limit` body (amounts,
  * identifiers) is private.
+ *
+ * This records no operator failure code. A caller that needs the code logged
+ * must also resolve the error event with `resolveRuntimeExecutionErrorEvent`,
+ * which records it once; calling this alone leaves the failure without one.
  */
 export function resolveRelayableExecutionFailure(
   error: unknown,
@@ -375,7 +380,8 @@ export function resolveRelayableExecutionFailure(
   }
 
   if (isStreamLifecycleFailure(error)) {
-    const event = resolveRuntimeStreamErrorEvent(error);
+    // Records nothing: see the contract above.
+    const event = streamLifecycleFailureEvent(error);
     return {
       message: event.error,
       ...(event.code ? { code: event.code } : {}),
@@ -384,6 +390,59 @@ export function resolveRelayableExecutionFailure(
   }
 
   return undefined;
+}
+
+/** The public code a lifecycle failure shows callers, if it has one. */
+function streamLifecyclePublicCode(error: StreamLifecycleFailure): string | undefined {
+  const lifecycleCode = error.lifecycleError.code;
+  if (lifecycleCode === "PROVIDER_TERMINAL_ERROR") {
+    return error.lifecycleError.providerCode || undefined;
+  }
+  if (
+    lifecycleCode === FIRST_PROGRESS_TIMEOUT_CODE || lifecycleCode === SEMANTIC_IDLE_TIMEOUT_CODE
+  ) {
+    return lifecycleCode;
+  }
+  return undefined;
+}
+
+/** The caller-visible event for a lifecycle failure. Records nothing. */
+function streamLifecycleFailureEvent(error: StreamLifecycleFailure): RuntimeStreamErrorEvent {
+  const lifecycleCode = error.lifecycleError.code;
+  const publicCode = streamLifecyclePublicCode(error);
+  return {
+    type: "error",
+    error: error.lifecycleError.publicMessage,
+    ...(publicCode ? { code: publicCode } : {}),
+    ...(lifecycleCode === "PROVIDER_TERMINAL_ERROR"
+      ? creditLimitField(error.lifecycleError.providerLimit)
+      : {}),
+  };
+}
+
+/** Every lifecycle failure code is a platform constant, so each one is its own operator code. */
+const LIFECYCLE_OPERATOR_CODES: Readonly<Record<StreamLifecycleError["code"], true>> = {
+  FIRST_PROGRESS_TIMEOUT: true,
+  SEMANTIC_IDLE_TIMEOUT: true,
+  TOOL_INPUT_TIMEOUT: true,
+  TOOL_INPUT_INCOMPLETE: true,
+  STREAM_ATTEMPT_TIMEOUT: true,
+  PROTOCOL_VIOLATION: true,
+  PROVIDER_STREAM_ERROR: true,
+  PROVIDER_TERMINAL_ERROR: true,
+};
+
+/**
+ * A lifecycle failure the caller sees without a code still names its lifecycle code to operators.
+ * A value outside the closed set records the unclassified runtime code instead.
+ */
+function recordLifecycleFailureCode(error: StreamLifecycleFailure): void {
+  const lifecycleCode: unknown = error.lifecycleError.code;
+  const code =
+    typeof lifecycleCode === "string" && Object.hasOwn(LIFECYCLE_OPERATOR_CODES, lifecycleCode)
+      ? lifecycleCode
+      : RUNTIME_FAILURE_UNCLASSIFIED_CODE;
+  recordOperatorFailureCode(code, RUNTIME_ERROR_EVENT_FAILURE_SITE);
 }
 
 function unclassifiedProviderFailureEvent(): RuntimeStreamErrorEvent {
@@ -436,20 +495,9 @@ export function resolveRuntimeStreamErrorEvent(
     const contextWindowError = registeredContextWindowErrorEvent(error);
     if (contextWindowError) return contextWindowError;
     if (error instanceof StreamLifecycleFailure) {
-      const lifecycleCode = error.lifecycleError.code;
-      return {
-        type: "error",
-        error: error.lifecycleError.publicMessage,
-        ...(lifecycleCode === "PROVIDER_TERMINAL_ERROR" && error.lifecycleError.providerCode
-          ? { code: error.lifecycleError.providerCode }
-          : lifecycleCode === FIRST_PROGRESS_TIMEOUT_CODE ||
-              lifecycleCode === SEMANTIC_IDLE_TIMEOUT_CODE
-          ? { code: lifecycleCode }
-          : {}),
-        ...(lifecycleCode === "PROVIDER_TERMINAL_ERROR"
-          ? creditLimitField(error.lifecycleError.providerLimit)
-          : {}),
-      };
+      const event = streamLifecycleFailureEvent(error);
+      if (!event.code) recordLifecycleFailureCode(error);
+      return event;
     }
 
     const knownProviderError = resolveKnownProviderTerminalError(error);
@@ -1289,7 +1337,10 @@ export function processStreamInternal(
   const requiredFinishPolicy = callbacks?.streamRequiresFinish
     ? resolveRuntimeLifecyclePolicy(callbacks)
     : undefined;
-  const requiredFinishDeadline = requiredFinishPolicy
+  // The budget runs from the provider's last part, not from the stream start: a
+  // healthy call that keeps streaming past it must not be cut off and failed
+  // while the gateway completes it. A stream that goes quiet still fails.
+  let requiredFinishDeadline = requiredFinishPolicy
     ? requiredFinishPolicy.clock.nowMs() + requiredFinishPolicy.attemptTimeoutMs
     : undefined;
   const result = isRuntimeStreamSource(resultOrSource)
@@ -1777,6 +1828,15 @@ export function processStreamInternal(
 
         const part = next.value;
         throwIfAborted(abortSignal);
+        // A tool-input status part is synthesized locally on a timer, so it is
+        // not provider activity and must not keep a stalled stream alive.
+        if (
+          requiredFinishPolicy &&
+          !(isRecord(part) && part.type === TOOL_CALL_STATUS_PART_TYPE)
+        ) {
+          requiredFinishDeadline = requiredFinishPolicy.clock.nowMs() +
+            requiredFinishPolicy.attemptTimeoutMs;
+        }
         try {
           shadowLifecycle?.observePart(part);
         } catch {

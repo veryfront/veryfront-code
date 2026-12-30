@@ -12,7 +12,10 @@ import { captureHostedPlatformDependencyExecution } from "./platform-dependency-
 import { sealToolPlatformDependencies } from "#veryfront/tool/factory.ts";
 import { getToolResultReaderReservedToolSlots } from "../runtime/tool-result-context.ts";
 import { inheritFrameworkSkillLoader } from "#veryfront/skill/loader-provenance.ts";
-import { inheritHostedChildInferenceAuthority } from "./inference-credential.ts";
+import {
+  inheritHostedChildInferenceAuthority,
+  preloadHostedInferenceCatalog,
+} from "./inference-credential.ts";
 import {
   type HostToolSet,
   type RemoteMCPToolSourceConfig,
@@ -833,6 +836,13 @@ export async function createDefaultHostedChatRuntime(
       };
 
       try {
+        if (
+          input.options.runId && runtimeOptions.resolveModelRuntime &&
+          runtimeModelId.startsWith("veryfront-cloud/") &&
+          !input.projectDefinitionBootstrapSignal?.aborted
+        ) {
+          preloadHostedInferenceCatalog(runtimeOptions.resolveModelRuntime);
+        }
         const toolAssembly = await runWithHostedRunEventWriterCapability(
           effectiveRunEventWriterCapability,
           () =>

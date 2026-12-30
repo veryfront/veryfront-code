@@ -7,7 +7,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { withTempDir } from "#veryfront/testing/deno-compat.ts";
+import { withEnv, withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import {
@@ -16,7 +16,7 @@ import {
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import type { WorkerPoolConfig, WorkerRequest } from "#veryfront/security/sandbox/worker-types.ts";
-import { join } from "#veryfront/compat/path";
+import { join, toFileUrl } from "#veryfront/compat/path";
 import { computeHash } from "#veryfront/utils";
 
 const testSuite = isDeno ? describe : describe.skip;
@@ -330,6 +330,85 @@ testSuite("WorkerPool on a one-CPU host with real workers", () => {
       assertEquals(response.result, { props: { inner: true } });
     });
   });
+
+  for (const runner of ["worker", "process"]) {
+    it(`keeps an active data request when another page cannot load in a ${runner}`, async () => {
+      await withEnv({
+        WORKER_ISOLATION_ENABLED: "1",
+        WORKER_ISOLATION_DATA: "1",
+        WORKER_ISOLATION_PROCESS: runner === "process" ? "1" : "0",
+      }, async () => {
+        await withTempDir(async (tempDir) => {
+          const root = await Deno.realPath(tempDir);
+          const dir = join(root, "project");
+          await Deno.mkdir(dir);
+          const outside = await writeModule(root, "outside.mjs", "export default 1;");
+          const running = createOneCpuPool();
+          pool = running;
+          const dataRequest = async (name: string, source: string): Promise<WorkerRequest> => {
+            const url = "http://localhost/" + name;
+            return {
+              type: "fetch-data",
+              id: name,
+              ...await writeModule(dir, name, source),
+              context: {
+                params: {},
+                query: "",
+                request: { url, method: "GET", headers: [], body: null },
+                url,
+              },
+              sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+            };
+          };
+          const run = (request: WorkerRequest) =>
+            running.execute(DATA_SCOPE, [dir], request, PROJECT);
+          const broken = await dataRequest(
+            "broken.mjs",
+            `await import(${JSON.stringify(toFileUrl(outside.modulePath).href)});`,
+          );
+          const next = await dataRequest(
+            "later.mjs",
+            "export function getServerData() { return { props: { later: true } }; }",
+          );
+
+          // The first page awaits this response until the second import has failed.
+          let failure: string | undefined;
+          let queued: number | undefined;
+          let retiring: boolean | undefined;
+          let later: ReturnType<typeof run> | undefined;
+          server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, async () => {
+            const denied = await run(broken);
+            if (denied.type === "error") failure = denied.error.message;
+            // Submit the prepared request before releasing the active one.
+            later = run(next);
+            queued = running.getMetrics().queuedRequests;
+            retiring = running.getStats().workers[DATA_SCOPE]?.retiring;
+            return Response.json({ finished: true });
+          });
+          const url = `http://127.0.0.1:${server.addr.port}/`;
+          const healthy = await dataRequest(
+            "healthy.mjs",
+            `export async function getServerData() {
+              const res = await fetch(${JSON.stringify(url)});
+              return { props: await res.json() };
+            }`,
+          );
+          const response = await run(healthy);
+          assert(
+            failure?.includes("Requires read access"),
+            `expected a denied import, got ${failure}`,
+          );
+          assert(response.type === "data-result", JSON.stringify(response));
+          assertEquals(response.result, { props: { finished: true } });
+          const afterDrain = await later;
+          assert(afterDrain?.type === "data-result", JSON.stringify(afterDrain));
+          assertEquals(afterDrain.result, { props: { later: true } });
+          assertEquals({ queued, retiring }, { queued: 1, retiring: true });
+          assertEquals(running.getStats().workers[DATA_SCOPE]?.requestCount, 1);
+        });
+      });
+    });
+  }
 
   it("completes an API route that fetches the project's own API", async () => {
     await withTempDir(async (tempDir) => {

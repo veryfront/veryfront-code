@@ -241,6 +241,33 @@ describe("agent provider transport hooks", () => {
     assertStringIncludes(body, "public stream");
   });
 
+  for (const context of [undefined, { locale: "en" }]) {
+    it(`uses the ${context ? "configured" : "default"} route options`, async () => {
+      const requests: ModelTransportRequest[] = [];
+      const assistant = agent({
+        model: "host/test-model",
+        system: "Stay helpful.",
+        resolveModelTransport(request) {
+          requests.push(request);
+          return { model: scriptedModel([{ text: "ok" }], { only: "stream" }) };
+        },
+      });
+      const response = await assistant.respond(
+        new Request("https://agent.example.test/respond", {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [{ id: "m", role: "user", parts: [{ type: "text", text: "Hello" }] }],
+            context: { locale: "fr", extra: true },
+          }),
+        }),
+        { context },
+      );
+      assertStringIncludes(await response.text(), "ok");
+      assertEquals(requests.length, 1);
+      assertEquals(requests[0]?.context ?? {}, context ?? {});
+    });
+  }
+
   it("does not let public respond request context enable private runtime observations", async () => {
     const assistant = agent({
       model: "host/test-model",

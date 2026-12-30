@@ -125,6 +125,7 @@ function sourceRunnerCommand(
     Deno.execPath(),
     "run",
     "--no-prompt",
+    "--cached-only",
     "--unstable-worker-options",
     ...permissionList("read", read),
     ...permissionList("write", widenScope(permissions.write, [socketPath])),
@@ -170,6 +171,55 @@ function runnerEnvironment(): Record<string, string> {
     if (value) env[key] = value;
   }
   return env;
+}
+
+// Deno's import permission does not prevent npm downloads. Resolve dependencies
+// without executing them before the source runner starts in cache-only mode.
+async function cacheSourceModules(modules: string[], flags: string[] = []): Promise<void> {
+  const signal = AbortSignal.timeout(30_000);
+  const result = await new Deno.Command(Deno.execPath(), {
+    args: ["cache", "--no-check", ...flags, ...modules],
+    clearEnv: true,
+    env: runnerEnvironment(),
+    signal,
+    stdout: "null",
+    stderr: "piped",
+  }).output();
+  if (!result.success) {
+    // Registry URLs, file paths and package names in stderr can be private.
+    const diagnostic = new TextDecoder().decode(result.stderr);
+    let reason = "dependency resolution failed";
+    if (signal.aborted) reason = "timed out";
+    else if (/lockfile|deno\.json|nodeModules/i.test(diagnostic)) reason = "configuration error";
+    else if (/does not exist|not found|no matching version|could not find/i.test(diagnostic)) {
+      reason = "package or version unavailable";
+    } else if (/request|connect|fetch/i.test(diagnostic)) reason = "registry request failed";
+    throw new RunnerStartError(`could not cache source dependencies (${reason})`);
+  }
+}
+
+/** Only the packages selected by the host's declared dependency rewrite. */
+export async function cacheSourceRunnerPackages(packages: string[]): Promise<void> {
+  if (packages.some((specifier) => !specifier.startsWith("npm:"))) {
+    throw new RunnerStartError("expected an npm dependency");
+  }
+  // npm: entrypoints have no framework file from which to discover config.
+  // Populate Deno's global cache without using the project's install or lock.
+  await cacheSourceModules(packages, ["--no-config", "--node-modules-dir=none", "--no-lock"]);
+}
+
+// Concurrent runners share the framework graph. A failed preparation can be
+// retried on the next launch.
+let frameworkCache: Promise<void> | undefined;
+function cacheRunnerFramework(): Promise<void> {
+  frameworkCache ??= cacheSourceModules([
+    import.meta.resolve("./project-runner-main.ts"),
+    import.meta.resolve("./worker-script.ts"),
+  ]).catch((error) => {
+    frameworkCache = undefined;
+    throw error;
+  });
+  return frameworkCache;
 }
 
 /**
@@ -495,6 +545,7 @@ export class ProjectRunnerProcess {
       throw new RunnerStartError("this runtime cannot start processes");
     }
     const launcher = configuredRunnerLauncher();
+    if (!this.command && !isCompiledBinaryRuntime()) await cacheRunnerFramework();
     if (this.ended) throw new RunnerStartError("was stopped while starting");
     const directory = this.reserveSocketDirectory();
     const socketPath = `${directory}/control.sock`;

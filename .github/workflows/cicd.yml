@@ -3349,6 +3349,175 @@ jobs:
           path: ${{ runner.temp }}/registry-npm-cache
           key: ${{ steps.registry-npm-cache.outputs.cache-primary-key }}
 
+  # Open the next development line immediately after a stable publication.
+  # The App key stays on a fresh runner: repository files are data, never code.
+  prepare-next-rc:
+    needs: [version-check, release, publish-public-release]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' && inputs.maintenance_release_number == '' && needs.version-check.outputs.is_stable == 'true' && needs.version-check.outputs.stable_release_requested == 'true' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    environment: pull-request-auto-merge
+    permissions: {}
+    concurrency:
+      group: prepare-next-rc
+      cancel-in-progress: false
+    steps:
+      - name: Create repository auto-merge App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.VERYFRONT_AUTO_MERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.VERYFRONT_AUTO_MERGE_APP_PRIVATE_KEY }}
+          owner: veryfront
+          repositories: veryfront-code
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open next RC preparation pull request
+        id: prepare
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          STABLE_VERSION: ${{ needs.release.outputs.version }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          retries: 0
+          script: |
+            const { owner, repo } = context.repo;
+            const stable = process.env.STABLE_VERSION;
+            const match = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.exec(stable ?? "");
+            if (!match) throw new Error("Expected a stable version from the successful publisher");
+            const next = `${match[1]}.${match[2]}.${BigInt(match[3]) + 1n}-rc`;
+            const title = `chore(release): prepare ${next}`;
+            const branch = `release/prepare-${next}`;
+            const read = async (path, ref) => {
+              const { data: file } = await github.rest.repos.getContent({ owner, repo, path, ref });
+              if (file.type !== "file" || file.encoding !== "base64" || typeof file.content !== "string") {
+                throw new Error(`Cannot read ${path} as a version file`);
+              }
+              return Buffer.from(file.content, "base64").toString("utf8");
+            };
+            const open = await github.paginate(github.rest.pulls.list, {
+              owner, repo, base: "main", state: "open", per_page: 100,
+            });
+            const isOwned = (pr) => pr.user?.login === "veryfront-code-auto-merge[bot]" &&
+              pr.head?.repo?.full_name === `${owner}/${repo}` && pr.head.ref === branch;
+            const existingPr = open.find(isOwned) ?? open.find((pr) => pr.title === title &&
+              pr.head?.repo?.full_name === `${owner}/${repo}`);
+            if (existingPr) {
+              // Resume only automation this job owns. Explicit holds remain authoritative.
+              if (isOwned(existingPr) && !existingPr.draft && !existingPr.auto_merge &&
+                  !existingPr.labels?.some((label) => label.name === "blocked")) {
+                core.setOutput("pr_url", existingPr.html_url);
+              }
+              core.info(`${title} already has an open pull request; no new branch needed.`);
+              return;
+            }
+            for (const pr of open) {
+              // Forks cannot reserve the release line. An unrelated unreadable head
+              // must not prevent the stable publisher from preparing the next RC.
+              if (pr.head?.repo?.full_name !== `${owner}/${repo}`) continue;
+              try {
+                const manifest = JSON.parse(await read("deno.json", pr.head.sha));
+                if (manifest.name === "veryfront" && manifest.version === next) {
+                  core.info(`Pull request #${pr.number} already prepares ${next}; nothing to do.`);
+                  return;
+                }
+              } catch {
+                core.warning(`Cannot inspect version data for pull request #${pr.number}; continuing.`);
+              }
+            }
+            const merged = await github.paginate(github.rest.search.issuesAndPullRequests, {
+              q: `repo:${owner}/${repo} is:pr is:merged base:main in:title "${next}"`, per_page: 100,
+            });
+            if (merged.some((pr) => pr.title === title)) {
+              core.info(`${title} already merged; nothing to do.`);
+              return;
+            }
+            const { data: main } = await github.rest.git.getRef({ owner, repo, ref: "heads/main" });
+            const manifest = JSON.parse(await read("deno.json", main.object.sha));
+            if (manifest.name !== "veryfront") throw new Error("Unexpected framework package name");
+            if (manifest.version !== stable) {
+              core.info(`Main is already on ${manifest.version}; not changing its release line.`);
+              return;
+            }
+            let existing;
+            let orphanCommit;
+            try {
+              existing = (await github.rest.git.getRef({ owner, repo, ref: `heads/${branch}` })).data;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            let sha = main.object.sha;
+            if (existing) {
+              orphanCommit = (await github.rest.git.getCommit({ owner, repo, commit_sha: existing.object.sha })).data;
+              if (orphanCommit.parents.length !== 1) throw new Error("Prepared branch must have one parent");
+              sha = orphanCommit.parents[0].sha;
+            }
+            // Validate recovery against the original parent, even if unrelated changes
+            // have reached main since branch creation. Never rewrite an existing branch.
+            const manifestSource = await read("deno.json", sha);
+            const sourceManifest = JSON.parse(manifestSource);
+            if (sourceManifest.name !== "veryfront" || sourceManifest.version !== stable) {
+              throw new Error("Prepared branch parent must be on the stable release line");
+            }
+            const replaceOne = (source, pattern, replacement, path) => {
+              if ([...source.matchAll(pattern)].length !== 1) {
+                throw new Error(`${path} must contain exactly one matching version`);
+              }
+              return source.replace(pattern, replacement);
+            };
+            const lockSource = await read("scripts/deno.lock", sha);
+            const lock = JSON.parse(lockSource);
+            const oldKey = `jsr:veryfront@${stable}`;
+            const newKey = `jsr:veryfront@${next}`;
+            if (lock.version !== "5" || !Object.hasOwn(lock.workspace?.links ?? {}, oldKey) ||
+                Object.hasOwn(lock.workspace.links, newKey)) {
+              throw new Error("scripts/deno.lock must contain the stable workspace member only");
+            }
+            // These fixed text replacements preserve every dependency and generated byte
+            // except the version declarations. No generation or repository code runs here.
+            const escaped = stable.replaceAll(".", "\\.");
+            const constantPath = "src/utils/version-constant.ts";
+            const runtimePath = "src/html/hydration-script-builder/hydration-runtime.generated.ts";
+            const changes = {
+              "deno.json": replaceOne(manifestSource,
+                new RegExp(`^(\\s*"version"\\s*:\\s*)"${escaped}"`, "gm"), `$1"${next}"`, "deno.json"),
+              "scripts/deno.lock": replaceOne(lockSource,
+                new RegExp(`"jsr:veryfront@${escaped}"(?=\\s*:)`, "g"), `"${newKey}"`, "scripts/deno.lock"),
+              [constantPath]: replaceOne(await read(constantPath, sha),
+                new RegExp(`^export const VERSION = "${escaped}";$`, "gm"), `export const VERSION = "${next}";`, constantPath),
+              [runtimePath]: replaceOne(await read(runtimePath, sha),
+                new RegExp(`var VERSION = "${escaped}";`, "g"), `var VERSION = "${next}";`, runtimePath),
+            };
+            const { data: parent } = await github.rest.git.getCommit({ owner, repo, commit_sha: sha });
+            const { data: tree } = await github.rest.git.createTree({
+              owner, repo, base_tree: parent.tree.sha,
+              tree: Object.entries(changes).map(([path, content]) => ({ path, mode: "100644", type: "blob", content })),
+            });
+            if (existing) {
+              if (orphanCommit.tree.sha !== tree.sha) throw new Error(`${branch} already exists with different content`);
+            } else {
+              const { data: commit } = await github.rest.git.createCommit({
+                owner, repo, tree: tree.sha, parents: [sha],
+                message: `Resume RC publication after stable ${stable}\n\nPrepare the ${next} development line.\n\nConstraint: Normal PR checks and the merge queue remain required\nConfidence: high\nScope-risk: narrow\nTested: Exact four-file version rewrite before commit creation`,
+              });
+              await github.rest.git.createRef({ owner, repo, ref: `refs/heads/${branch}`, sha: commit.sha });
+            }
+            const { data: pr } = await github.rest.pulls.create({
+              owner, repo, base: "main", head: branch, title,
+              body: `Resume RC publication after stable ${stable}. Updates only deno.json, the scripts workspace lock, the shared version constant and the embedded hydration version. Normal CI, automated review and merge-queue checks remain required.\n\nRefs veryfront/veryfront-issue-inbox#6686\n\nStable publication: https://github.com/${owner}/${repo}/actions/runs/${context.runId}\n`,
+            });
+            core.setOutput("pr_url", pr.html_url);
+            core.info(`Opened ${pr.html_url}`);
+
+      # Bot-authored PRs are not armed by pull-request-auto-merge.yml.
+      - name: Enable normal auto-merge
+        if: ${{ steps.prepare.outputs.pr_url != '' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_URL: ${{ steps.prepare.outputs.pr_url }}
+        run: gh pr merge "$PR_URL" --repo "$GITHUB_REPOSITORY" --auto
+
   quality-gate-registry:
     # Serialize dispatches; the current RC tag check rejects superseded releases.
     concurrency:
@@ -3372,8 +3541,8 @@ jobs:
     environment: ${{ needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success')) && 'production' || '' }}
     timeout-minutes: 65
     outputs:
-      # Set only when this run dispatched its release to the components.
-      current_release: ${{ steps.sandbox-dispatch.outcome == 'success' && steps.version.outputs.version || '' }}
+      # The record identifies every validated candidate; announcements are batched separately.
+      current_release: ${{ steps.version.outputs.version }}
     steps:
       - name: Require fresh merged coverage gate
         env:
@@ -3602,68 +3771,9 @@ jobs:
             echo "::notice::Skipping superseded RC dispatch for ${VERSION}"
           fi
 
-      - name: Build dispatch payload
-        if: ${{ success() && needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success')) }}
-        timeout-minutes: 5
-        id: payload
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          # Receivers always take the core from the GitHub release: dispatch
-          # waits for the release assets to validate, but npm may still be
-          # holding the version.
-          payload=$(jq -cn --arg version "$VERSION" '{version: $version, npm_core_available: false}')
-          echo "payload=$payload" >> "$GITHUB_OUTPUT"
-
-      - name: Create release GitHub App token
-        if: ${{ success() && needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success')) && steps.current.outputs.dispatch == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '') }}
-        timeout-minutes: 5
-        id: release-app-token
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}
-          owner: veryfront
-          repositories: |
-            veryfront-server
-            veryfront-job-runner
-            veryfront-sandbox
-          permission-contents: write
-
-      - name: Trigger server deploy
-        if: ${{ success() && needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success')) && steps.current.outputs.dispatch == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '') }}
-        timeout-minutes: 5
-        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
-        with:
-          token: ${{ steps.release-app-token.outputs.token }}
-          repository: veryfront/veryfront-server
-          event-type: veryfront-code-released
-          client-payload: ${{ steps.payload.outputs.payload }}
-
-      - name: Trigger job-runner deploy
-        if: ${{ success() && needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success')) && steps.current.outputs.dispatch == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '') }}
-        timeout-minutes: 5
-        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
-        with:
-          token: ${{ steps.release-app-token.outputs.token }}
-          repository: veryfront/veryfront-job-runner
-          event-type: veryfront-code-released
-          client-payload: ${{ steps.payload.outputs.payload }}
-
-      - name: Trigger sandbox deploy
-        id: sandbox-dispatch
-        if: ${{ success() && needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success')) && steps.current.outputs.dispatch == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '') }}
-        timeout-minutes: 5
-        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
-        with:
-          token: ${{ steps.release-app-token.outputs.token }}
-          repository: veryfront/veryfront-sandbox
-          event-type: veryfront-code-released
-          client-payload: ${{ steps.payload.outputs.payload }}
-
   publish-current-release:
-    # Component builds on a push to main take the framework version from this
-    # record instead of a committed pin. Fixed workflow code only: no checkout.
+    # Keep the newest provenance-verified candidate separate from the announced
+    # current-release pointer consumed by service pin workflows. Fixed code only.
     concurrency:
       group: veryfront-current-release
       queue: max
@@ -3686,7 +3796,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.quality-gate-registry.outputs.current_release }}
           RELEASE_BASE: https://github.com/veryfront/veryfront/releases/download
-          RECORD_TAG: current-release
+          RECORD_TAG: validated-release
         run: |
           set -euo pipefail
           semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
@@ -3766,7 +3876,7 @@ jobs:
             fi
             gh release edit "$RECORD_TAG" --notes-file "$work/record.json"
           else
-            gh release create "$RECORD_TAG" --target "$GITHUB_SHA" --title "Current Veryfront release" \
+            gh release create "$RECORD_TAG" --target "$GITHUB_SHA" --title "Validated Veryfront release" \
               --notes-file "$work/record.json" --prerelease --latest=false
           fi
 
@@ -3778,123 +3888,25 @@ jobs:
           # Only a run that stored its own version may announce it downstream.
           echo "stored_version=${VERSION}" >> "$GITHUB_OUTPUT"
           {
-            echo "### Current release record"
+            echo "### Validated release record"
             echo '```json'
             cat "$work/record.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
   dispatch-framework-pins:
-    # Repositories that pin the framework in their manifests open a pin pull
-    # request for the newest release. List only repositories whose pin workflow
-    # handles the veryfront-code-released event: a dispatch elsewhere does nothing
-    # and fails the run when the release App is not installed there. They read the record published above, so
-    # this runs after it, and a failed dispatch here never holds the record back.
-    # Runs can finish out of order: a run whose version was not the one stored
-    # (a newer record was already in place) announces nothing.
-    # The record job shares this group, so the record cannot change between the
-    # check below and the dispatch. A run whose record was replaced while it
-    # waited announces nothing; the run that replaced it announces its own.
-    concurrency:
-      group: veryfront-current-release
-      queue: max
-    name: Dispatch framework pin (${{ matrix.repository }})
+    # Stable releases must still announce when a newer RC already holds the record.
+    # The helper rejects superseded RCs after re-reading the serialized record.
+    name: Announce framework release
     needs: [quality-gate-registry, publish-current-release]
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.quality-gate-registry.result == 'success' && needs.quality-gate-registry.outputs.current_release != '' && needs.publish-current-release.result == 'success' && needs.publish-current-release.outputs.stored_version != '' && needs.publish-current-release.outputs.stored_version == needs.quality-gate-registry.outputs.current_release }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
-    environment: production
-    timeout-minutes: 10
-    # Reads the record only; the dispatch itself uses the release App token.
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.quality-gate-registry.result == 'success' && needs.publish-current-release.result == 'success' && needs.quality-gate-registry.outputs.current_release != '' }}
+    uses: ./.github/workflows/announce-framework.yml
     permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        repository:
-          - veryfront-api
-          - veryfront-studio
-          - veryfront-agent
-          - veryfront-operator
-    steps:
-      - name: Build dispatch payload
-        id: payload
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.publish-current-release.outputs.stored_version }}
-          RECORD_TAG: current-release
-        run: |
-          set -euo pipefail
-          if [ -z "$VERSION" ]; then
-            echo "::error::Refusing to dispatch without a stored release version"
-            exit 1
-          fi
-          # Read the record again inside the shared group. An unreadable record
-          # fails the job; a record that moved on leaves the payload empty.
-          gh release view "$RECORD_TAG" --json body --jq .body > "${RUNNER_TEMP}/current-release.json"
-          current="$(jq -er '.version | strings' "${RUNNER_TEMP}/current-release.json")"
-          if [ "$current" != "$VERSION" ]; then
-            echo "::notice::The current release record names ${current}, not ${VERSION}; not dispatching."
-            exit 0
-          fi
-          echo "payload=$(jq -cn --arg version "$VERSION" '{version: $version}')" >> "$GITHUB_OUTPUT"
-
-      - name: Create release GitHub App token
-        id: release-app-token
-        if: ${{ steps.payload.outputs.payload != '' }}
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}
-          owner: veryfront
-          repositories: ${{ matrix.repository }}
-          permission-contents: write
-
-      - name: Trigger framework pin
-        if: ${{ steps.payload.outputs.payload != '' }}
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          REPOSITORY: veryfront/${{ matrix.repository }}
-          PAYLOAD: ${{ steps.payload.outputs.payload }}
-        with:
-          github-token: ${{ steps.release-app-token.outputs.token }}
-          # Keep Octokit's automatic status-code retries disabled: only the
-          # transport failures below may replay this event.
-          retries: 0
-          script: |
-            const [owner, repo] = process.env.REPOSITORY.split('/');
-            const payload = JSON.parse(process.env.PAYLOAD);
-            if (typeof payload.version !== 'string' || !payload.version.trim()) {
-              throw new Error('Refusing to dispatch without a stored release version');
-            }
-            const networkCodes = new Set([
-              'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN',
-              'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT',
-              'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
-            ]);
-            for (let attempt = 1; attempt <= 3; attempt++) {
-              try {
-                await github.rest.repos.createDispatchEvent({
-                  owner, repo, event_type: 'veryfront-code-released',
-                  client_payload: payload, request: { signal: AbortSignal.timeout(10000) },
-                });
-                break;
-              } catch (error) {
-                // A response (including a refusal) is never retried. Octokit
-                // wraps transport errors with status 500 but no response.
-                const transport = !error.response &&
-                  (error.status == null || error.status === 500) &&
-                  (networkCodes.has(error.code) || networkCodes.has(error.cause?.code) ||
-                    networkCodes.has(error.cause?.cause?.code) ||
-                    error.name === 'TimeoutError' || error.cause?.name === 'TimeoutError' ||
-                    /^(other side closed|socket hang up)$/.test(error.message));
-                if (!transport || attempt === 3) throw error;
-                // Receivers serialize writes and reuse the version's pin PR,
-                // so a lost response after acceptance can safely be replayed.
-                core.warning(`Dispatch connection failed; retrying (${attempt}/3)`);
-                await new Promise(resolve => setTimeout(resolve, 2000));
-              }
-            }
+      contents: write
+    secrets:
+      VERYFRONT_RELEASE_APP_PRIVATE_KEY: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}
+    with:
+      version: ${{ needs.quality-gate-registry.outputs.current_release }}
 
   # ============================================
   # CD: Update Homebrew (stable releases only)
@@ -3911,6 +3923,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Test announcement batching
+        run: node --test tests/integration/ci/release-announcement.test.mjs
       - name: Test read-only release witness
         run: python3 -m unittest discover -s scripts/ci -p 'test_publish_component.py'
 

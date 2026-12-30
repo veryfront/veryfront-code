@@ -1,3 +1,4 @@
+import { isNumberedModuleSource } from "#veryfront/modules/environment-source.ts";
 import {
   serverClientBoundaryCacheScope,
   usesServerClientBoundaries,
@@ -573,6 +574,10 @@ export class SSRModuleLoader {
     );
   }
 
+  private usesDistributedCache(): boolean {
+    return isSSRDistributedCacheEnabled() && !isNumberedModuleSource(this.options.contentSourceId);
+  }
+
   private async withTransformCapacity<T>(
     filePath: string,
     mode: TransformCapacityErrorMode,
@@ -1040,7 +1045,7 @@ export class SSRModuleLoader {
       }
     }
 
-    if (!options?.skipDistributedCache && isSSRDistributedCacheEnabled()) {
+    if (!options?.skipDistributedCache && this.usesDistributedCache()) {
       const distributedEntry = await lookupDistributedOnce(
         dependencyHashCache,
         contentCacheKey,
@@ -1422,7 +1427,7 @@ export class SSRModuleLoader {
             contentCacheKey,
             filePathCacheKey,
             entry,
-            ...(isSSRDistributedCacheEnabled()
+            ...(this.usesDistributedCache()
               ? {
                 publishDistributed: () => {
                   // Deliberately not awaited: a render must not block on a cache

@@ -5,8 +5,10 @@ import {
   clearLayoutDiscoveryCache,
   discoverNestedLayouts,
   getLayoutDiscoveryCacheStats,
+  mayHaveWrapper,
 } from "./discovery.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { FILE_NOT_FOUND } from "#veryfront/errors";
 
 function createMockAdapter(
   existingFiles: Set<string> = new Set(),
@@ -36,6 +38,43 @@ function createMockAdapter(
 }
 
 describe("rendering/layouts/utils/discovery", () => {
+  describe("mayHaveWrapper", () => {
+    const check = (
+      existing: string | null,
+      unreadable?: string,
+      page = "/app/pages/blog/open.tsx",
+    ) =>
+      mayHaveWrapper(page, "/app", {
+        fs: {
+          stat: (path: string) => {
+            if (path === existing) return Promise.resolve({ isFile: true });
+            return Promise.reject(
+              path === unreadable
+                ? new Error("Temporarily unavailable")
+                : FILE_NOT_FOUND.create({ detail: "File not found" }),
+            );
+          },
+        },
+      } as unknown as RuntimeAdapter);
+
+    it("is false only if every file is known to be missing", async () => {
+      assertEquals(await check(null), false);
+      assertEquals(await check(null, undefined, "pages/blog/open.tsx"), false);
+      for (
+        const file of [
+          "/app/pages/blog/layout.tsx",
+          "/app/pages/layout.mdx",
+          "/app/layout.js",
+          "/app/components/layout.tsx",
+          "/app/components/app.tsx",
+        ]
+      ) {
+        assertEquals(await check(file), true, file);
+        assertEquals(await check(null, file), true, `unreadable ${file}`);
+      }
+    });
+  });
+
   describe("clearLayoutDiscoveryCache", () => {
     it("should clear entire cache when no projectDir given", () => {
       clearLayoutDiscoveryCache();

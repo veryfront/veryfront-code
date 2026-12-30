@@ -1,9 +1,11 @@
 import type { HandlerContext, HandlerResult } from "../../types.ts";
+import { readPageDataPage } from "../requested-page.ts";
 import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import { getRendererForProject, type RendererAdapter } from "../../../shared/renderer-factory.ts";
 import { isCapacityError } from "#veryfront/rendering/capacity-error.ts";
+import { environmentCacheSuffix } from "#veryfront/rendering/environment-cache-suffix.ts";
 import { isRequestFailure } from "#veryfront/rendering/query-reads.ts";
 import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -176,9 +178,7 @@ export function handlePageDataEndpoint(
       const respondPageData = (response: Response): HandlerResult =>
         respond(withSnapshotResponseHeaders(response, dependencySnapshot?.cacheKey));
       try {
-        const slug = pathname
-          .replace("/_veryfront/page-data/", "")
-          .replace(/\.json$/, "") || "";
+        const slug = readPageDataPage(pathname) ?? "";
 
         // Only the page's own address names it here, and the SSR handler's
         // visibility rule applies.
@@ -227,16 +227,17 @@ export function handlePageDataEndpoint(
             ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
           )
           : null;
+        const environmentSuffix = canUsePageDataCache ? await environmentCacheSuffix() : "";
         const entryKey = canUsePageDataCache
           ? buildPageDataCacheKey(
             ctx,
             slug,
             sharedAddress?.url ?? url,
             resolvedDependencySnapshot.cacheKey,
-          )
+          ) + environmentSuffix
           : null;
         const ownPageKey = sharedAddress
-          ? buildPageDataCacheKey(ctx, slug, new URL(url.pathname, url.origin))
+          ? buildPageDataCacheKey(ctx, slug, new URL(url.pathname, url.origin)) + environmentSuffix
           : null;
         const isOwnPage = entryKey !== null && ownPageKey !== null &&
           !(getCachedPageData(entryKey)?.entry.ignoresLeftOutParams ??
@@ -614,7 +615,7 @@ function refreshStalePageData(
  * Protocol-relative and backslash-normalized cross-origin values are rejected.
  * Blocked destinations fall through to normal error handling.
  */
-function isFollowableRedirect(destination: string): boolean {
+export function isFollowableRedirect(destination: string): boolean {
   if (!destination || destination.trim() !== destination) return false;
   for (let index = 0; index < destination.length; index++) {
     const codeUnit = destination.charCodeAt(index);

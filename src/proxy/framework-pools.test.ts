@@ -35,6 +35,43 @@ describe("hosted framework pools", () => {
     );
   });
 
+  it("selects only the assigned namespace and exact profile across rollback", async () => {
+    const zero = `sha256:${"0".repeat(64)}`;
+    const pools = createFrameworkPools(
+      JSON.stringify([[zero, one], [current, two]]),
+      "strict",
+      false,
+    );
+    const assigned = (shortId: string) => {
+      const namespace = `veryfront-server-${shortId}`;
+      return { shortId, targetUrl: `http://${namespace}.${namespace}.svc.cluster.local` };
+    };
+    const server = assigned("2847395106");
+    const lookup = () => Promise.resolve(server);
+    const original = { ...release, frameworkProfileDigest: zero };
+    const upgraded = { ...release, releaseId: "release-2", frameworkProfileDigest: current };
+    const expected = `http://fw-${"0".repeat(50)}.veryfront-server-2847395106.svc.cluster.local`;
+    assertEquals(await pools.resolve(original, lookup), expected);
+    assertEquals(
+      await pools.resolve(upgraded, lookup),
+      "http://fw-4og1sx0wpug6bz5f2vb8qruk2geg9nwv786ngf3qgy79ljxqkb.veryfront-server-2847395106.svc.cluster.local",
+    );
+    assertEquals(await pools.resolve(original, lookup), expected);
+    for (
+      const invalid of [
+        { ...server, shortId: "2847395107" },
+        { ...server, targetUrl: server.targetUrl + ".example.test" },
+        assigned("bad.name"),
+        assigned("5000000000"),
+      ]
+    ) {
+      await assertRejects(
+        () => pools.resolve(original, () => Promise.resolve(invalid)),
+        FrameworkPoolUnavailable,
+      );
+    }
+  });
+
   it("never substitutes a generic or dedicated origin for a versioned release", async () => {
     const pools = createFrameworkPools(config, "strict", false);
     for (
@@ -49,7 +86,7 @@ describe("hosted framework pools", () => {
     await assertRejects(() =>
       pools.resolve(release, (id) => {
         assertEquals(id, release.environmentId);
-        return Promise.resolve(one);
+        return Promise.resolve({ shortId: "2847395106", targetUrl: one });
       }), FrameworkPoolUnavailable);
     await assertRejects(
       () => pools.resolve(release, () => Promise.reject(new Error("offline"))),

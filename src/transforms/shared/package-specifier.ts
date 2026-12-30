@@ -1,3 +1,6 @@
+/** The server-only package root, including Deno and versioned imports. */
+export const SERVER_MARKER = /^(?:npm:)?server-only(?:@[^/]*)?$/;
+
 export interface ParsedBarePackageSpecifier {
   packageName: string;
   version: string | null;

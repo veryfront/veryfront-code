@@ -1,4 +1,5 @@
 import { isLayoutDocumentsEnabled } from "#veryfront/rendering/layout-documents-setting.ts";
+import type { DocumentState } from "#veryfront/routing/page-data-address.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { serverClientBoundaryCacheScope } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import { captureLocalReactPeers } from "#veryfront/platform/compat/react-paths.ts";
@@ -56,6 +57,8 @@ import {
   urlHasUnkeyedQueryParams,
 } from "#veryfront/cache/request-cacheability.ts";
 import { getEnvNumber } from "#veryfront/compat/process.ts";
+import { isSSRIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import { environmentCacheSuffix } from "./environment-cache-suffix.ts";
 import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import {
@@ -441,7 +444,10 @@ export class Renderer {
           isRSCEnabled(ctx.config),
         );
         const releaseManifest = await this.resolveReleaseAssetManifest(ctx, options);
-        const effectiveCtx = this.withManifestCachePrefix(ctx, releaseManifest);
+        const effectiveCtx = this.withEnvironmentCachePrefix(
+          this.withManifestCachePrefix(ctx, releaseManifest),
+          await environmentCacheSuffix(),
+        );
         const dependencyPinningSource = options?.dependencyPinningSource ??
           createDependencyPinningSource({
             projectDir: effectiveCtx.projectDir,
@@ -610,6 +616,12 @@ export class Renderer {
     }
     if (options?.studioEmbed || ctx.environment !== "production") return null;
     return await getReleaseManifestForPage(ctx.releaseId, ctx);
+  }
+
+  private withEnvironmentCachePrefix(ctx: RenderContext, suffix: string): RenderContext {
+    // A page rendered ahead of time starts from a context that has it already.
+    if (ctx.cachePrefix.endsWith(suffix)) return ctx;
+    return { ...ctx, cachePrefix: ctx.cachePrefix + suffix };
   }
 
   private withManifestCachePrefix(
@@ -1407,6 +1419,27 @@ export class Renderer {
     });
   }
 
+  /** Whether only a document load can show the page. */
+  async opensAsDocument(
+    slug: string,
+    ctx: RenderContext,
+    documentState: DocumentState,
+    abortSignal?: AbortSignal,
+  ): Promise<boolean> {
+    if (!this.initialized) {
+      throw INITIALIZATION_ERROR.create({
+        detail: "Renderer not initialized. Call initialize() first.",
+      });
+    }
+
+    const { pipeline } = this.createServicesForContext(ctx);
+    return await pipeline.opensAsDocument(slug, documentState, {
+      environment: ctx.environment,
+      releaseId: ctx.releaseId,
+      abortSignal,
+    });
+  }
+
   getAllPages(ctx: RenderContext): Promise<string[]> {
     if (!this.initialized) {
       throw INITIALIZATION_ERROR.create({
@@ -1511,6 +1544,12 @@ export class Renderer {
   }
 
   async clearCache(ctx: RenderContext, slug?: string): Promise<void> {
+    // Each environment has its own copies of an isolated page, whose names this
+    // context doesn't know, so everything stored for the project goes.
+    if (isSSRIsolationEnabled()) {
+      await this.cache.clearForProject(ctx.projectId);
+      return;
+    }
     if (slug) {
       await this.cache.clearSlug(slug, ctx);
       return;
@@ -1649,7 +1688,7 @@ export class Renderer {
       projectId: ctx.projectId,
       contentSourceId: ctx.contentSourceId,
       config: ctx.config,
-      directories: ctx.config.directories,
+      directories: { ...ctx.config.directories, router: ctx.config.router },
       queryParamOptions: ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
       renderCacheKeyComposition: {
         backendPrefix: "render",

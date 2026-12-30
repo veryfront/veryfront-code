@@ -11098,6 +11098,41 @@ export default tool({
     unsubscribe();
   });
 
+  it("answers an active resume before the control plane's fifteen-minute request ceiling", async () => {
+    using time = new FakeTime(Date.UTC(2026, 11, 30));
+    const { client, settle } = resumableClient(waitingOnReview);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    client.approve = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    let answered = false;
+    const pending = executeResume(client, {
+      type: "approval",
+      node_id: "manager-review",
+      approved: true,
+      approver: "user:u1",
+    }).then((result) => {
+      answered = true;
+      return result;
+    });
+    await entered.promise;
+    try {
+      await time.tickAsync(10 * 60 * 1_000 + 1);
+      await time.runMicrotasks();
+      assertEquals(answered, true, "the runtime must leave five minutes for transport and cleanup");
+      const { payload } = await pending;
+      assertEquals(payload.status, "waiting");
+      assertExists(payload.waiting.resume_at);
+    } finally {
+      settle({ status: "completed", output: {} });
+      release.resolve();
+      await time.tickAsync(5 * 60 * 1_000);
+      await pending;
+    }
+  });
+
   it("does not turn a timed-out resume request into durable workflow cancellation", async () => {
     const { client, settle } = resumableClient(waitingOnReview);
     const requestController = new AbortController();
@@ -24787,7 +24822,7 @@ describe("project run tool target", () => {
     assertEquals(calls, [{ amount: 12 }]);
   });
 
-  it("reports a dynamic tool's JSON-only output schema and records its violation", async () => {
+  it("rejects a dynamic tool's invalid JSON-only output", async () => {
     const handler = toolHandler({
       transfer: dynamicTool({
         id: "transfer",
@@ -24807,13 +24842,12 @@ describe("project run tool target", () => {
       target: "tool:transfer",
       input: {},
     });
-    assertEquals(body.success, true, JSON.stringify(body));
-    // The declared contract lives only in outputSchemaJson, so without the fallback the run
-    // reported no output schema identity and no violation at all.
+    assertEquals(body.success, false, JSON.stringify(body));
     assertExists(body.output_schema_sha256);
-    const violation = body.schema_violation as { phase?: string; reason?: string };
-    assertEquals(violation?.phase, "output");
-    assertEquals(violation?.reason, "invalid");
+    assertEquals(body.error_code, "OUTPUT_VALIDATION_FAILED");
+    assertEquals(body.result, undefined);
+    assertEquals((body.error_detail as { errors: { path: string }[] }).errors[0]?.path, "/ok");
+    assertEquals(body.schema_violation, undefined);
   });
 
   it("refuses input the tool's own inputSchema rejects, before the tool runs", async () => {

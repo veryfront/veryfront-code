@@ -150,3 +150,5 @@ export {
 
 // Anthropic output_config schema closing, shared with durable model-call capture.
 export { closeSchemaForOutputConfig } from "./anthropic-output-schema.ts";
+
+export { resolveGoogleThinkingConfig } from "./google-reasoning.ts";

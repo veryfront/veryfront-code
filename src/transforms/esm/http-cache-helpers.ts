@@ -598,7 +598,12 @@ export function getEffectiveHttpCacheRequest<T extends HttpCacheIdentityOptions>
   options: T,
 ): EffectiveHttpCacheRequest<T> {
   const parsed = parseCanonicalReactEsmPackage(rawUrl);
-  if (!parsed) return { url: rawUrl, options };
+  if (!parsed) {
+    // Only an authored provider mapping supplies a compatible shared version.
+    // Otherwise antd must keep the CSS-in-JS dependency version in its bundle.
+    const sharedStyles = options.importMap.imports?.["@ant-design/cssinjs"];
+    return { url: sharedStyles ? normalizeHttpUrl(rawUrl, true) : rawUrl, options };
+  }
 
   const version = options.reactVersion ?? parsed.version;
   if (version !== parsed.version) {
@@ -744,7 +749,45 @@ export const SERVER_ESM_TARGET = "node";
 
 const ESM_SH_LEADING_DENONEXT = "/denonext/";
 
-function normalizeEsmShUrlWithSearchParams(url: URL, searchParams: URLSearchParams): void {
+function compactEsmShLibrary(url: URL, searchParams: URLSearchParams, sharedStyles: boolean): void {
+  // These entry points otherwise expand into hundreds of individual downloads,
+  // exceeding the bounded SSR cache graph. Bundle at the CDN boundary instead
+  // of weakening graph limits. Leave resolved artifacts and authored build modes
+  // alone; changing them can change side effects or raw-source semantics.
+  const packagePath = getURLPathname(url);
+  const compactLibrary = testRegExp(
+    /^\/(?:(?:stable|v\d+)\/)?(?:antd|react-syntax-highlighter|@ant-design\/icons|lucide-react)(?:@[^/]+)?(?:\/|$)/,
+    packagePath,
+  );
+  if (
+    compactLibrary &&
+    !testRegExp(/\.(?:m?js|cjs|css|json|map|wasm|svg|png|jpe?g|woff2?|ttf)$/i, packagePath) &&
+    !hasURLSearchParam(searchParams, "bundle") &&
+    !hasURLSearchParam(searchParams, "standalone") &&
+    !hasURLSearchParam(searchParams, "raw") &&
+    !hasURLSearchParam(searchParams, "no-bundle") &&
+    !hasURLSearchParam(searchParams, "bundle-deps")
+  ) {
+    setURLSearchParam(searchParams, "bundle", "");
+    const existing = getURLSearchParam(searchParams, "external");
+    const externals = existing ? stringSplit(existing, ",") : [];
+    // CSS-in-JS providers must share the application's cache with Ant Design.
+    const peers = sharedStyles && testRegExp(/^\/(?:(?:stable|v\d+)\/)?antd(?:@|\/|$)/, packagePath)
+      ? ["react", "react-dom", "@ant-design/cssinjs"]
+      : ["react", "react-dom"];
+    for (let index = 0; index < peers.length; index++) {
+      const peer = peers[index]!;
+      if (!arrayIncludesValue(externals, peer)) arrayPush(externals, peer);
+    }
+    setURLSearchParam(searchParams, "external", arrayJoin(externals, ","));
+  }
+}
+
+function normalizeEsmShUrlWithSearchParams(
+  url: URL,
+  searchParams: URLSearchParams,
+  sharedStyles = false,
+): void {
   if (getURLHostname(url) !== "esm.sh") return;
 
   // Only a leading `/denonext/` selects a target. An inner one belongs to a
@@ -761,6 +804,8 @@ function normalizeEsmShUrlWithSearchParams(url: URL, searchParams: URLSearchPara
     setURLSearchParam(searchParams, "target", "es2022");
   }
 
+  compactEsmShLibrary(url, searchParams, sharedStyles);
+
   const canonicalReact = parseCanonicalReactEsmPackage(stringifyURL(url));
   const isBaseReact = canonicalReact?.packageName === "react" &&
     canonicalReact.pathSegments.length === canonicalReact.packageIndex + 1;
@@ -770,22 +815,33 @@ function normalizeEsmShUrlWithSearchParams(url: URL, searchParams: URLSearchPara
   const externals = existing ? stringSplit(existing, ",") : [];
   if (!arrayIncludesValue(externals, "react")) {
     arrayPush(externals, "react");
-    setURLSearchParam(searchParams, "external", arrayJoin(externals, ","));
   }
+  // React DOM is also a shared renderer peer. If esm.sh tries to bundle it
+  // inside a third-party package (notably react-router 7's DOM entry), it can
+  // emit a throwing MODULE_NOT_FOUND stub instead of an import we can link.
+  // Never externalize the peer from its own package graph.
+  const isReactPeer = testRegExp(
+    /^\/(?:stable\/|v\d+\/)?react(?:-dom)?(?:@[^/]+)?(?:\/|$)/,
+    getURLPathname(url),
+  );
+  if (!isReactPeer && !arrayIncludesValue(externals, "react-dom")) {
+    arrayPush(externals, "react-dom");
+  }
+  setURLSearchParam(searchParams, "external", arrayJoin(externals, ","));
 }
 
 export function normalizeEsmShUrl(url: URL): void {
   normalizeEsmShUrlWithSearchParams(url, getURLSearchParams(url));
 }
 
-export function normalizeHttpUrl(raw: string): string {
+export function normalizeHttpUrl(raw: string, sharedStyles = false): string {
   try {
     const url = new IntrinsicURL(raw);
     // Node lazily parses URL.searchParams through mutable Array prototype
     // methods. Decode the raw query first so project code cannot redirect
     // cache identities by replacing those methods.
     const searchParams = parseURLSearchParams(url);
-    normalizeEsmShUrlWithSearchParams(url, searchParams);
+    normalizeEsmShUrlWithSearchParams(url, searchParams, sharedStyles);
     sortURLSearchParams(searchParams);
     writeURLSearchParams(url, searchParams);
     const normalized = stringifyURL(url);

@@ -235,6 +235,27 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
     assertEquals(calls.length, 1);
   });
 
+  it("returns a project's budget limit in credits only", async () => {
+    const legacyProject = {
+      id: PROJECT_ID,
+      slug: "bright-mountain",
+      name: "Bright Mountain",
+      budget: { monthly_limit_usd: 25, monthly_limit_credits: 2500 },
+    };
+    const projects: unknown[] = [legacyProject, { ...legacyProject, budget: null }];
+    const { client } = delegatedApi(() => Response.json(projects.shift()));
+    const tools = createHostedDelegatedUserTools(client);
+
+    assertEquals(await execute(tools, "user_project_get", { project_reference: PROJECT_ID }), {
+      ...legacyProject,
+      budget: { monthly_limit_credits: 2500 },
+    });
+    assertEquals(await execute(tools, "user_project_get", { project_reference: PROJECT_ID }), {
+      ...legacyProject,
+      budget: null,
+    });
+  });
+
   it("requires exactly one scope for input requests", async () => {
     const { calls, client } = delegatedApi(() => Response.json({}));
     const tools = createHostedDelegatedUserTools(client);
@@ -794,17 +815,18 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
       [
         [...PHASE_2, ...PHASE_3],
         HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES.filter((name) =>
-          !PHASE_4_TOOL_NAMES.includes(name) && !PHASE_4_API_KEY_TOOL_NAMES.includes(name)
+          !PHASE_4_TOOL_NAMES.includes(name) && !PHASE_4_API_KEY_TOOL_NAMES.includes(name) &&
+          name !== "user_eval_run"
         ),
       ],
       [
         [...PHASE_2, ...PHASE_3, ...PHASE_4],
         HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES.filter((name) =>
-          !PHASE_4_API_KEY_TOOL_NAMES.includes(name)
+          !PHASE_4_API_KEY_TOOL_NAMES.includes(name) && name !== "user_eval_run"
         ),
       ],
       [
-        [...PHASE_2, ...PHASE_3, ...PHASE_4, ...PHASE_4_API_KEYS],
+        [...PHASE_2, ...PHASE_3, ...PHASE_4, ...PHASE_4_API_KEYS, "evals.run"],
         [...HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES],
       ],
     ];
@@ -813,7 +835,7 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
         grantWith([...PHASE_1, ...capabilities]),
         () => Response.json({}),
       );
-      const tools = createHostedDelegatedUserTools(client);
+      const tools = createHostedDelegatedUserTools(client, { projectId: PROJECT_ID });
       assertEquals(
         HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES.filter((name) => name in tools).sort(),
         [...expected].sort(),
@@ -2266,12 +2288,145 @@ describe("agent/hosted/delegated-user-tools user_deployment_promote and user_acc
   });
 });
 
+// veryfront-issue-inbox#7840
+describe("agent/hosted/delegated-user-tools user_eval_run", () => {
+  const APPROVAL_ID = "70000000-7000-4000-8000-700000000004";
+  const START_MS = Date.parse("2026-12-30T10:00:00.000Z");
+  const EXPIRES_AT = new Date(START_MS + 10 * 60_000).toISOString();
+  const START_PATH = `/projects/${PROJECT_ID}/approved-eval-runs`;
+  const STATUS_PATH = `/runs/${RUN_ID}/delegated-approvals/${APPROVAL_ID}`;
+  const INPUT = { eval_id: "eval:support" };
+  const GRANTED = [...PHASE_1, "evals.run", "approvals.read"];
+
+  /** The start answers approval-required; each status read answers the next scripted status. */
+  function evalApi(statuses: Array<[status: string, result?: unknown]>) {
+    let read = 0;
+    let now = START_MS;
+    const api = grantedApi(grantWith(GRANTED), (call) => {
+      if (call.method === "POST" && call.url.pathname === START_PATH) {
+        return new Response(
+          JSON.stringify({
+            status: 403,
+            slug: "approval-required",
+            approval_id: APPROVAL_ID,
+            expires_at: EXPIRES_AT,
+          }),
+          { status: 403, headers: { "Content-Type": "application/problem+json" } },
+        );
+      }
+      if (call.method === "GET" && call.url.pathname === STATUS_PATH) {
+        const [status, result = null] = statuses[Math.min(read++, statuses.length - 1)]!;
+        return Response.json({ approval_id: APPROVAL_ID, status, expires_at: EXPIRES_AT, result });
+      }
+      return Response.json({}, { status: 500 });
+    });
+    const tools = createHostedDelegatedUserTools(api.client, {
+      projectId: PROJECT_ID,
+      now: () => now,
+      sleep: (ms) => {
+        now += ms;
+        return Promise.resolve();
+      },
+    });
+    return { ...api, tools };
+  }
+  const starts = (calls: WriteCall[]) => calls.filter((call) => call.method === "POST");
+
+  it("is offered only with its capability, approvals.read and the run's own project", () => {
+    const cases: Array<[string[], string | null | undefined, boolean]> = [
+      [GRANTED, PROJECT_ID, true],
+      [GRANTED, undefined, false],
+      [GRANTED, null, false],
+      [[...PHASE_1, "evals.run"], PROJECT_ID, false],
+      [[...PHASE_1, ...PHASE_2, ...PHASE_3], PROJECT_ID, false],
+    ];
+    for (const [capabilities, projectId, offered] of cases) {
+      const { client } = grantedApi(grantWith(capabilities), () => Response.json({}));
+      assertEquals(
+        "user_eval_run" in createHostedDelegatedUserTools(client, { projectId }),
+        offered,
+        `${projectId}: ${capabilities.join(",")}`,
+      );
+    }
+  });
+
+  it("takes one eval and no project", () => {
+    const { tools } = evalApi([["pending"]]);
+    assert(accepts(tools, "user_eval_run", INPUT));
+    for (
+      const input of [
+        {},
+        { eval_id: "" },
+        { ...INPUT, project_id: "other" },
+        { ...INPUT, project_reference: "other" },
+        { ...INPUT, config: {} },
+      ]
+    ) assert(!accepts(tools, "user_eval_run", input), JSON.stringify(input));
+  });
+
+  it("starts the eval in the run's own project once the person approves, sending it once", async () => {
+    const body = { run_id: "run_eval_1", eval_id: "eval:support", status: "pending" };
+    const { calls, tools } = evalApi([
+      ["pending"],
+      ["executed", { http_status: 202, body: { ...body, user_id: "someone" } }],
+    ]);
+    assertEquals(await execute(tools, "user_eval_run", INPUT), {
+      status: "executed",
+      changed: "Started eval eval:support after the person approved it.",
+      undo:
+        "The credits a run used are spent. To stop a run early, the person cancels it in Studio.",
+      eval_run: body,
+    });
+    assertEquals(starts(calls).length, 1);
+    assertEquals(starts(calls)[0]!.url.pathname, START_PATH);
+    assertEquals(JSON.parse(starts(calls)[0]!.body!), INPUT);
+  });
+
+  it("returns the refusal on a denial or an expiry, and does not try again", async () => {
+    for (const outcome of ["denied", "expired"]) {
+      const { calls, tools } = evalApi([["pending"], [outcome]]);
+      const result = await execute(tools, "user_eval_run", INPUT) as Record<string, unknown>;
+      assertEquals([result.status, result.outcome], ["not_approved", outcome]);
+      assert(String(result.message).includes("Nothing was started"), String(result.message));
+      assertEquals(starts(calls).length, 1);
+    }
+  });
+
+  it("says to check first when the outcome is not known", async () => {
+    const { calls, tools } = evalApi([["approved"], ["unknown"]]);
+    await assertRejects(
+      () => execute(tools, "user_eval_run", INPUT),
+      Error,
+      "may or may not have started",
+    );
+    assertEquals(starts(calls).length, 1);
+  });
+
+  it("gives the tool and its alias the approval cap of the run's watchdog", () => {
+    for (const name of ["user_eval_run", "veryfront__user_eval_run"]) {
+      assertEquals(
+        HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME[name],
+        HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
+      );
+    }
+  });
+});
+
 describe("agent/hosted/delegated-user-tools platform tool policy", () => {
   const API_SERVER = { kind: "veryfront-api" } as const;
   const STUDIO_SERVER = { kind: "veryfront-studio" } as const;
 
-  /** A platform catalog listing create_deployment under both spellings, beside other tools. */
-  function platformSource(executed: string[]): RemoteToolSource {
+  const DEPLOY_NAMES = ["create_deployment", "veryfront__create_deployment"];
+  /** create_eval_run and run_eval, the name an older API still serves it under. */
+  const EVAL_NAMES = [
+    "create_eval_run",
+    "veryfront__create_eval_run",
+    "run_eval",
+    "veryfront__run_eval",
+  ];
+
+  /** A platform catalog listing `closable` beside another tool. */
+  function platformSource(executed: string[], closable: readonly string[]): RemoteToolSource {
     const definition = (name: string): ToolDefinition => ({
       name,
       description: name,
@@ -2281,8 +2436,7 @@ describe("agent/hosted/delegated-user-tools platform tool policy", () => {
       id: "veryfront-mcp",
       listTools: () =>
         Promise.resolve([
-          definition("create_deployment"),
-          definition("veryfront__create_deployment"),
+          ...closable.map(definition),
           definition("veryfront__list_deployments"),
         ]),
       executeTool: (name) => {
@@ -2294,15 +2448,16 @@ describe("agent/hosted/delegated-user-tools platform tool policy", () => {
 
   async function visible(
     server: AgentServiceMcpServerConfig,
+    closable: readonly string[] = DEPLOY_NAMES,
   ): Promise<{ names: string[]; refused: string[]; executed: string[] }> {
     const executed: string[] = [];
     const source = wrapRemoteToolSourceWithMcpPolicy(
-      platformSource(executed),
+      platformSource(executed, closable),
       withPlatformMcpPolicyAliases(server.toolPolicy),
     );
     const names = (await source.listTools()).map((tool) => tool.name);
     const refused: string[] = [];
-    for (const name of ["create_deployment", "veryfront__create_deployment"]) {
+    for (const name of closable) {
       try {
         await source.executeTool(name, {});
       } catch {
@@ -2344,6 +2499,36 @@ describe("agent/hosted/delegated-user-tools platform tool policy", () => {
         assert(policed!.toolPolicy?.deny?.includes(name));
       }
     }
+  });
+
+  it("hides create_eval_run and run_eval, bare and prefixed, when the grant carries evals.run", async () => {
+    for (
+      const toolPolicy of [undefined, { allow: [...EVAL_NAMES, "veryfront__list_deployments"] }]
+    ) {
+      const server: AgentServiceMcpServerConfig = {
+        kind: "veryfront-api",
+        ...(toolPolicy ? { toolPolicy } : {}),
+      };
+      const [policed] = withDelegatedUserPlatformToolPolicy([server], ["evals.run"]);
+      const { names, refused, executed } = await visible(policed!, EVAL_NAMES);
+      assertEquals(names, ["veryfront__list_deployments"], JSON.stringify(server));
+      assertEquals(refused, EVAL_NAMES);
+      assertEquals(executed, []);
+
+      const [open] = withDelegatedUserPlatformToolPolicy([server], ["deployments.promote"]);
+      assertEquals((await visible(open!, EVAL_NAMES)).executed, EVAL_NAMES);
+    }
+  });
+
+  it("closes create_eval_run only when the grant carries evals.run", () => {
+    const denied = (capabilities: string[]) =>
+      withDelegatedUserPlatformToolPolicy([API_SERVER], capabilities)[0]!.toolPolicy?.deny;
+    assertEquals(denied(["evals.run"]), ["veryfront__create_eval_run"]);
+    assertEquals(denied(["deployments.promote"]), ["veryfront__create_deployment"]);
+    assertEquals(denied(["evals.run", "deployments.promote"]), [
+      "veryfront__create_deployment",
+      "veryfront__create_eval_run",
+    ]);
   });
 
   it("leaves the tool set unchanged without deployments.promote and on other servers", async () => {
@@ -3283,7 +3468,6 @@ describe("agent/hosted/delegated-user-tools account admin tools", () => {
         budget: {
           id: BUDGET_ID,
           monthly_limit_credits: 750,
-          monthly_limit_usd: 7.5,
           scope: { kind: "project", project_id: PROJECT_ID, user_id: null, api_key_id: null },
           status: { used: 10, remaining: 740, resets_at: "2027-01-01T00:00:00.000Z" },
         },
@@ -3679,10 +3863,16 @@ describe("agent/hosted/delegated-user-tools account admin tools", () => {
   });
 
   it("lists the account's budgets without a card", async () => {
-    const { calls, tools } = approvalApi([() => approvalStatus("pending")]);
+    const { monthly_limit_usd: _legacyLimit, ...legacyCredits } = budget(BUDGET_ID, 500);
+    const { monthly_limit_usd: _removedLimit, ...creditsOnly } = budget(OTHER_BUDGET_ID, 750);
+    const pageInfo = { next: "next-page" };
+    const { calls, tools } = approvalApi([() => approvalStatus("pending")], {
+      read: () =>
+        Response.json({ data: [budget(BUDGET_ID, 500), creditsOnly], page_info: pageInfo }),
+    });
     assertEquals(
       await execute(tools, "user_account_budgets_list", { account_id: ACCOUNT_ID, limit: 20 }),
-      { data: [budget(BUDGET_ID, 500)], page_info: { next: null } },
+      { data: [legacyCredits, creditsOnly], page_info: pageInfo },
     );
     assertEquals(calls.map((call) => [call.method, call.url.pathname, call.url.search]), [
       ["GET", BUDGETS_PATH, "?limit=20"],

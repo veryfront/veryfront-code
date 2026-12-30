@@ -119,7 +119,7 @@ export interface TokenStore {
     userId: string,
     operation: () => Promise<T>,
   ): Promise<T>;
-  /** Persist a new OAuth state row for the initiating user. */
+  /** Persist a new OAuth state row for the initiating user under an opaque key. */
   setState(state: string, meta: StoredOAuthState): Promise<void>;
   /** Atomically read and delete state. Returns null if unknown/expired. */
   consumeState(state: string): Promise<StoredOAuthState | null>;

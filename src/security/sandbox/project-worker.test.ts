@@ -15,6 +15,8 @@ import {
   __registerLogRecordEmitter,
   __resetLoggerConfigForTests,
   __resetLogRecordEmitterForTests,
+  __subscribeLogRecordEmitter,
+  getBaseLogger,
   type LogEntry,
   type Logger,
 } from "#veryfront/utils/logger/logger.ts";
@@ -1000,12 +1002,25 @@ testSuite("ProjectWorker - route console forwarding", () => {
         { ...message, message: {} },
         { ...message, message: "x".repeat(9000) },
         { ...message, id: 1 },
+        { ...message, level: "warn", notice: "text" },
+        { ...message, level: "warn", notice: {} },
+        { ...message, level: "warn", notice: { kind: "toString" } },
+        { ...message, level: "warn", notice: { kind: "unknown" } },
+        { ...message, level: "error", notice: { kind: "oauth-user-mismatch" } },
+        { ...message, level: "warn", notice: { kind: "oauth-user-mismatch", serviceId: 1 } },
+        { ...message, level: "warn", notice: { kind: "oauth-user-mismatch", serviceId: "a b" } },
+        {
+          ...message,
+          level: "warn",
+          notice: { kind: "oauth-user-mismatch", serviceId: "x".repeat(129) },
+        },
       ]
     ) internals.handleMessage(invalid);
     assertEquals(records.length, 0);
     for (let i = 0; i < 100; i++) internals.handleMessage({ ...message, level: "debug" });
     internals.handleMessage({ ...message, level: "error", message: "IMPORTANT" });
-    assertEquals(records, ["IMPORTANT"]);
+    // Output at a level that the host does not log can use half of the budget.
+    assertEquals(records, [...Array(50).fill("valid"), "IMPORTANT"]);
     for (let i = 0; i < 110; i++) internals.handleMessage(message);
     assertEquals(records.length, 101);
     assertEquals(
@@ -1116,6 +1131,139 @@ testSuite("ProjectWorker - route console forwarding", () => {
       }
     } finally {
       for (const worker of workers) worker.terminate();
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+});
+
+testSuite("ProjectWorker - framework notices", () => {
+  it("writes its own text for a notice and never the worker's", () => {
+    const worker = new ProjectWorker({
+      projectId: "notice-text",
+      permissions: TEST_PERMISSIONS,
+      requestTimeoutMs: 10_000,
+      allowInternalEgress: false,
+    });
+    const internals = worker as unknown as {
+      handleMessage(message: unknown): void;
+      pending: Map<string, { consoleLogger: Logger }>;
+    };
+    internals.pending.set("active", { consoleLogger: getBaseLogger("SERVER") });
+    const entries: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+    try {
+      internals.handleMessage({
+        type: "route-console",
+        id: "active",
+        level: "warn",
+        message: "project text",
+        notice: { kind: "oauth-user-mismatch", serviceId: "fixture", extra: "project text" },
+      });
+    } finally {
+      unsubscribe();
+    }
+    assertEquals(
+      entries.map(({ level, message, context, project_id }) => ({
+        level,
+        message,
+        context,
+        project_id,
+      })),
+      [{
+        level: "warn",
+        message: "OAuth callback current user does not match the initiating user",
+        context: { serviceId: "fixture" },
+        project_id: "notice-text",
+      }],
+    );
+  });
+
+  it("names the project when an OAuth callback refuses a connection", async () => {
+    const projectDir = await makeTempDir();
+    const modulePath = join(projectDir, "callback.mjs");
+    await Deno.writeTextFile(
+      modulePath,
+      `
+      import { createOAuthCallbackHandler, MemoryTokenStore } from ${
+        JSON.stringify(import.meta.resolve("veryfront/oauth"))
+      };
+      export const GET = createOAuthCallbackHandler({
+        providerId: "fixture-provider",
+        serviceId: "fixture-service",
+        displayName: "Fixture",
+        clientIdEnvVar: "FIXTURE_CLIENT_ID",
+        clientSecretEnvVar: "FIXTURE_CLIENT_SECRET",
+        authorizationUrl: "https://provider.example/authorize",
+        tokenUrl: "https://provider.example/token",
+        defaultScopes: ["read"],
+        apiBaseUrl: "https://provider.example/api",
+      }, { tokenStore: new MemoryTokenStore(), baseUrl: "http://localhost:3000" });
+    `,
+    );
+    const worker = new ProjectWorker({
+      projectId: "notice-project",
+      // A compiled server lets the worker read the framework.
+      permissions: buildWorkerPermissions([
+        projectDir,
+        fromFileUrl(new URL("../../../", import.meta.url)),
+      ]),
+      requestTimeoutMs: 10_000,
+      allowInternalEgress: false,
+    });
+    const entries: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+    try {
+      const module = await prepareModulePath(modulePath);
+      worker.start();
+      await assertWorkerReady(worker);
+      const url = "http://localhost:3000/api/auth/fixture-service/callback" +
+        "?state=fixture-state&code=fixture-code";
+      const response = await runWithRequestContext({
+        requestId: "notice-request",
+        projectId: "notice-project",
+        projectSlug: "notice-slug",
+        logger: getBaseLogger("SERVER").child({
+          request_url: url,
+          user_id: "fixture-user",
+          project_id: "notice-project",
+        }),
+      }, () =>
+        worker.execute({
+          type: "execute-app-route",
+          id: "notice-request",
+          module,
+          modulePath,
+          method: "GET",
+          projectDir,
+          sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+          applicationIdentity: null,
+          request: {
+            url,
+            method: "GET",
+            headers: [["cookie", "fixture-cookie=fixture-value"]],
+            body: null,
+          },
+          params: {},
+        }));
+      assertEquals(
+        response.type,
+        "result",
+        response.type === "error" ? response.error.message : undefined,
+      );
+      const notices = entries.filter((entry) => entry.message.includes("OAuth callback"));
+      assertEquals(notices.length, 1);
+      const [notice] = notices;
+      assertEquals(notice?.level, "warn");
+      assertEquals(notice?.project_id, "notice-project");
+      assertEquals(notice?.project_slug, "notice-slug");
+      assertEquals(notice?.context, { serviceId: "fixture-service" });
+      const line = JSON.stringify(notice);
+      for (const value of ["fixture-state", "fixture-code", "fixture-value", "fixture-user"]) {
+        assert(!line.includes(value), value);
+      }
+    } finally {
+      unsubscribe();
+      worker.terminate();
       await Deno.remove(projectDir, { recursive: true });
     }
   });
@@ -1388,7 +1536,7 @@ testSuite("ProjectWorker - real worker request isolation", () => {
     }
   });
 
-  it("passes immutable request env without granting process-global env access", async () => {
+  it("passes immutable request env and keeps env writes out of the server", async () => {
     const projectDir = await Deno.makeTempDir();
     const modulePath = await Deno.makeTempFile({ dir: projectDir, suffix: ".mjs" });
     const projectKey = "VERYFRONT_TEST_TENANT_SECRET";
@@ -1462,7 +1610,8 @@ testSuite("ProjectWorker - real worker request isolation", () => {
           value: "tenant-a",
           frozen: true,
           mutationDenied: true,
-          processEnvDenied: true,
+          // The write changes only what this request reads.
+          processEnvDenied: false,
         },
       );
       assertEquals(Deno.env.get(WORKER_INTERNAL_EGRESS_OVERRIDE_ENV), "0");
@@ -1915,7 +2064,7 @@ testSuite("ProjectWorker - real worker request isolation", () => {
     }
   });
 
-  it("denies all Deno env access while exposing only request env in context", async () => {
+  it("exposes only request env through Deno env and context", async () => {
     const projectDir = await Deno.makeTempDir();
     const modulePath = await Deno.makeTempFile({ dir: projectDir, suffix: ".mjs" });
     const hostKey = "VERYFRONT_TEST_HOST_ONLY_SECRET";
@@ -2001,11 +2150,11 @@ testSuite("ProjectWorker - real worker request isolation", () => {
 
       const body = JSON.parse(new TextDecoder().decode(response.response.body ?? new Uint8Array()));
       assertEquals(body.hostValue, null);
-      assertEquals(body.hostDenied, true);
+      assertEquals(body.hostDenied, false);
       assertEquals(body.objectHostValue, null);
-      assertEquals(body.objectDenied, true);
-      assertEquals(body.projectValue, null);
-      assertEquals(body.projectDenied, true);
+      assertEquals(body.objectDenied, false);
+      assertEquals(body.projectValue, "project-secret");
+      assertEquals(body.projectDenied, false);
       assertEquals(body.contextProjectValue, "project-secret");
     } finally {
       worker.terminate();

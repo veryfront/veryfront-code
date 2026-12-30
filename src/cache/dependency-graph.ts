@@ -5,6 +5,16 @@
 
 import { computeHash, logger as baseLogger } from "#veryfront/utils";
 import { parseAllImports } from "#veryfront/transforms/import-rewriter/parse-cache.ts";
+import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
+import { getEsbuild } from "#veryfront/platform/compat/esbuild.ts";
+import {
+  ESBUILD_SUPPORTED_FEATURES,
+  getLoaderFromPath,
+} from "#veryfront/transforms/esm/transform-utils.ts";
+import { isEsbuildSourceDiagnostic } from "#veryfront/transforms/shared/source-diagnostics.ts";
+import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
+import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
 const logger = baseLogger.component("dependency-graph");
@@ -194,16 +204,12 @@ export async function extractImports(code: string): Promise<string[]> {
  * Filter imports to only local/relative paths (excludes npm, URLs, and framework imports).
  */
 export function filterLocalImports(specifiers: string[]): string[] {
-  return specifiers.filter((spec) => {
-    // Framework imports are resolved via import map, not filesystem
-    if (spec.startsWith("#veryfront/")) return false;
-    return (
-      spec.startsWith("./") ||
-      spec.startsWith("../") ||
-      spec.startsWith("@/") ||
-      spec.startsWith("file://")
-    );
-  });
+  return specifiers.filter(isLocalImport);
+}
+
+function isLocalImport(spec: string): boolean {
+  return spec.startsWith("./") || spec.startsWith("../") ||
+    spec.startsWith("@/") || spec.startsWith("file://");
 }
 
 export function normalizeSpecifierToPath(
@@ -211,6 +217,11 @@ export function normalizeSpecifierToPath(
   fromFile: string,
   projectDir: string,
 ): string {
+  if (!isLocalImport(specifier)) return specifier;
+  return normalizeExtension(resolveSourcePath(specifier, fromFile, projectDir));
+}
+
+function resolveSourcePath(specifier: string, fromFile: string, projectDir: string): string {
   if (specifier.startsWith("@/")) {
     return normalizeDependencyPath(`${projectDir}/${specifier.slice(2)}`, fromFile);
   }
@@ -243,7 +254,7 @@ function normalizeDependencyPath(path: string, fromFile: string): string {
     return `${path}.src`;
   }
 
-  return normalizeExtension(path);
+  return path;
 }
 
 function normalizeExtension(path: string): string {
@@ -255,14 +266,35 @@ export async function computeDepsHash(
   getContent: (path: string) => Promise<string>,
   projectDir: string,
   cache: DependencyHashCache = createDependencyHashCache(),
+  adapter?: RuntimeAdapter,
 ): Promise<string> {
-  await enqueueDependencyGraphBuild(cache, () =>
-    buildDependencyGraph(
-      filePath,
-      cache,
-      getContent,
-      projectDir,
-    ));
+  await enqueueDependencyGraphBuild(cache, async () => {
+    const visited = new Set<string>();
+    try {
+      const experimentalDecorators = await projectUsesExperimentalDecorators(
+        projectDir,
+        adapter,
+        cache,
+      );
+      await buildDependencyGraph(
+        filePath,
+        cache,
+        getContent,
+        projectDir,
+        visited,
+        experimentalDecorators,
+      );
+    } catch (error) {
+      // A sibling may have finished while another branch was still building
+      // their shared dependency. Discard only this traversal's partial work.
+      for (const path of visited) {
+        cache.completedModules.delete(path);
+        cache.contentHashes.delete(path);
+        cache.graph.removeModule(path);
+      }
+      throw error;
+    }
+  });
 
   const deps = [filePath, ...cache.graph.getTransitiveDependencies(filePath)].sort(compareStrings);
   const combinedHash = deps
@@ -291,7 +323,9 @@ async function buildDependencyGraph(
   cache: DependencyHashCache,
   getContent: (path: string) => Promise<string>,
   projectDir: string,
-  visited: Set<string> = new Set<string>(),
+  visited: Set<string>,
+  experimentalDecorators: boolean,
+  source?: string,
 ): Promise<void> {
   if (cache.completedModules.has(filePath)) return;
   if (visited.has(filePath)) return;
@@ -317,6 +351,8 @@ async function buildDependencyGraph(
     getContent,
     projectDir,
     visited,
+    experimentalDecorators,
+    source,
   );
   cache.inProgressModules.set(filePath, buildPromise);
 
@@ -333,44 +369,118 @@ async function buildDependencyGraphFresh(
   getContent: (path: string) => Promise<string>,
   projectDir: string,
   visited: Set<string>,
+  experimentalDecorators: boolean,
+  source?: string,
 ): Promise<void> {
   let content: string;
   try {
-    content = await getContent(filePath);
+    content = source ?? await getContent(filePath);
   } catch (error) {
-    // A read failure may be transient (e.g., the file is mid-write during a hot
-    // reload). Record an empty dependency set for this traversal but do NOT mark
-    // the module completed, so the next computeDepsHash call re-scans it instead
-    // of permanently serving a wrong/empty dependency hash until process restart.
-    cache.graph.addModule(filePath, []);
+    // A partial graph cannot safely key a transform. Leave the traversal retryable
+    // and let the caller avoid caching this build.
     logger.debug("Dependency read failed; will re-scan on next build", { filePath, error });
-    return;
+    throw error;
   }
 
   cache.contentHashes.set(filePath, await computeHash(content));
 
-  let normalizedDeps: string[];
+  let code: string;
   try {
-    const allImports = await extractImports(content);
-    normalizedDeps = filterLocalImports(allImports).map((spec) =>
-      normalizeSpecifierToPath(spec, filePath, projectDir)
-    );
+    code = await compileForImportScan(content, filePath, projectDir, experimentalDecorators);
   } catch (error) {
-    // A parse failure is deterministic for this exact content, so recording empty
-    // deps and marking completed is safe — re-parsing identical bytes would fail
-    // the same way. (If the file later changes, its content hash changes and the
-    // transform cache key changes regardless.)
-    cache.graph.addModule(filePath, []);
-    cache.completedModules.add(filePath);
+    // A failed scan cannot prove the graph complete, even for deterministic
+    // source diagnostics. Let the transform report the source error and avoid
+    // reusing an output keyed by an empty dependency set.
     logger.debug("Dependency parse failed", { filePath, error });
-    return;
+    throw error;
   }
 
-  cache.graph.addModule(filePath, normalizedDeps);
+  const imports = filterLocalImports(await extractImports(code));
+  const paths = new Set(imports.map((spec) => resolveSourcePath(spec, filePath, projectDir)));
+  const deps = await Promise.all(Array.from(paths, async (path) => {
+    // Keep the authored filename for reads and invalidation. Some readers
+    // expose only compiled .js files, so retain that fallback for them.
+    const normalized = normalizeExtension(path);
+    if (path !== normalized && !cache.completedModules.has(path) && !visited.has(path)) {
+      try {
+        return { path, source: await getContent(path) };
+      } catch (error) {
+        if (!isNotFoundError(error)) throw error;
+        return { path: normalized };
+      }
+    }
+    return { path };
+  }));
+  cache.graph.addModule(filePath, deps.map((dep) => dep.path));
 
-  await Promise.all(
-    normalizedDeps.map((dep) => buildDependencyGraph(dep, cache, getContent, projectDir, visited)),
+  // Drain sibling writes before the next queued build can reuse the cache.
+  const results = await Promise.allSettled(
+    deps.map((dep) =>
+      buildDependencyGraph(
+        dep.path,
+        cache,
+        getContent,
+        projectDir,
+        visited,
+        experimentalDecorators,
+        dep.source,
+      )
+    ),
   );
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
+  }
 
   cache.completedModules.add(filePath);
+}
+
+async function compileForImportScan(
+  content: string,
+  filePath: string,
+  projectDir: string,
+  experimentalDecorators: boolean,
+): Promise<string> {
+  // Keep the existing raw Markdown scan where possible. Closing JSX tags in
+  // MDX require the content compiler before JavaScript import lexing.
+  if (/\.mdx?$/i.test(filePath)) {
+    try {
+      await extractImports(content);
+      return content;
+    } catch (error) {
+      if (/\.md$/i.test(filePath)) throw error;
+      const compiled = await compileContent(
+        "development",
+        projectDir,
+        content,
+        undefined,
+        filePath,
+        "server",
+        undefined,
+        undefined,
+        true,
+      );
+      content = compiled.compiledCode;
+    }
+  }
+  // A .js path can still return authored JSX. Lower it before import lexing.
+  const loader = getLoaderFromPath(filePath);
+  if (loader === "css" || loader === "json") return "";
+  const esbuild = getEsbuild();
+  const options = {
+    loader: loader === "js" ? "tsx" as const : loader,
+    format: "esm" as const,
+    target: "esnext",
+    supported: ESBUILD_SUPPORTED_FEATURES,
+    jsx: "automatic" as const,
+    treeShaking: false,
+    // Keep value imports even when they have no local references.
+    tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true, experimentalDecorators } },
+  };
+  const { code } = await esbuild.transform(content, options).catch((error: unknown) => {
+    // Normalization also erases .ts: an angle assertion is valid TypeScript
+    // but invalid TSX. Only a source diagnostic permits this syntax fallback.
+    if (loader !== "js" || !isEsbuildSourceDiagnostic(error)) throw error;
+    return esbuild.transform(content, { ...options, loader: "ts" });
+  });
+  return code;
 }

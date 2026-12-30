@@ -35,6 +35,17 @@ export class OutputSchemaValidationError extends Error {
   }
 }
 
+/** A declared output schema cannot be compiled, so no result may be accepted. */
+export class UncompilableOutputSchemaValidationError extends OutputSchemaValidationError {
+  override readonly detail: { errors: SchemaValidationError[]; reason: "schema_uncompilable" };
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, []);
+    if (options && "cause" in options) this.cause = options.cause;
+    this.detail = { errors: [], reason: "schema_uncompilable" };
+  }
+}
+
 /** Escape one JSON Pointer reference token (RFC 6901). */
 export function escapePointerSegment(segment: string | number): string {
   // Character loop, not replaceAll: task code may have replaced String methods in the shared realm.

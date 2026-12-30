@@ -179,8 +179,10 @@ import {
   EnvironmentVariableCache,
   fetchProjectEnvVars,
   filterRuntimeProjectEnv,
+  getProjectEnvSnapshot,
   runWithProjectEnv,
 } from "../project-env/index.ts";
+import { markProjectEnvUnavailable } from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { runWithTrustedProjectEnv } from "../project-env/storage.ts";
 import { SCANNER_PATH_PATTERN } from "#veryfront/utils/constants/security.ts";
 import { projectMiddlewareRuntime, runInProjectFilesystemContext } from "./project-middleware.ts";
@@ -191,6 +193,7 @@ import {
 } from "./project-runtime-context.ts";
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "#veryfront/server/handlers/request/source-snapshot-freshness.ts";
 import { normalizeIdentityLabel, parseIdentityLabelHeader } from "./project-resolution.ts";
+import { keepOutOfCaches, readPageDataRequest } from "./page-data-request.ts";
 import { parseProxyEnvironment } from "./proxy-environment.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import {
@@ -1378,14 +1381,22 @@ export function createVeryfrontHandler(
             : undefined;
           const runInRequestProjectEnv = <T>(operation: () => T): T => {
             if (isolatedEnvForRequest === undefined) return operation();
+            const run = () => {
+              // The proxy names the environment of every request that it passes on.
+              const snapshot = getProjectEnvSnapshot();
+              if (isProxyMode && !ctx.environmentId && snapshot) {
+                markProjectEnvUnavailable(snapshot);
+              }
+              return operation();
+            };
             if (trustedProjectEnvIdentity) {
               return runWithTrustedProjectEnv(
                 isolatedEnvForRequest,
                 trustedProjectEnvIdentity,
-                operation,
+                run,
               );
             }
-            return runWithProjectEnv(isolatedEnvForRequest, operation);
+            return runWithProjectEnv(isolatedEnvForRequest, run);
           };
 
           const runInFilesystemContext = <T>(operation: () => Promise<T>) =>
@@ -1566,9 +1577,18 @@ export function createVeryfrontHandler(
     });
   };
 
-  handler.ready = readyPromise;
+  const pageDataHandler = async (incoming: Request): Promise<Response> => {
+    // Before any header read, as in the handler itself.
+    const sealed = sealIngressCredentials(incoming);
+    // A separate project server reads the address itself.
+    const request = opts.hostedHttp ? sealed : readPageDataRequest(sealed);
+    const response = await handler(request);
+    return request === sealed ? response : keepOutOfCaches(response);
+  };
+
+  pageDataHandler.ready = readyPromise;
   let closing: Promise<void> | undefined;
-  handler.close = () =>
+  pageDataHandler.close = () =>
     closing ??= (async () => {
       const results = await Promise.allSettled([
         ...(managedAgents ? [Promise.resolve().then(() => managedAgents.close())] : []),
@@ -1580,7 +1600,7 @@ export function createVeryfrontHandler(
       if (failures.length) throw new AggregateError(failures, "Runtime broker retirement failed");
     })();
 
-  return handler;
+  return pageDataHandler;
 }
 
 // Re-export types and utilities for backward compatibility

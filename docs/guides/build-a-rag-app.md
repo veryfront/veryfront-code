@@ -66,6 +66,8 @@ import { createUploadHandler } from "veryfront/embedding";
 import { authorizeUploads } from "../../../lib/upload-auth.ts";
 import { store } from "../../../store.ts";
 
+export const maxBodySize = 10 * 1024 * 1024 + 64 * 1024;
+
 export const { POST, GET, DELETE } = createUploadHandler(store, {
   auth: { authorize: authorizeUploads },
 });
@@ -86,9 +88,14 @@ handler is created.
 The handler bounds each source file to 10 MiB, the complete multipart body to
 the file limit plus 64 KiB, and extracted UTF-8 text to 5 MiB by default. Set
 `maxFileSize`, `maxBodySize`, or `maxExtractedTextBytes` only when your
-deployment has a different, still-bounded budget. Invalid configuration fails
+deployment has a different budget. You can lower the extracted text limit,
+but it cannot exceed 5 MiB. Invalid configuration fails
 when the handler is created. Request cancellation is propagated through
 multipart reading, extraction, and RAG ingestion.
+
+The route export sets the in-process API request limit separately from the
+factory options. When you change the multipart budget, update both settings;
+the smaller limit applies.
 
 `GET /api/uploads?limit=25&offset=0` returns only upload-origin documents,
 newest first:

@@ -116,9 +116,10 @@ Project tool IDs cannot use the reserved double-underscore namespace. Platform t
 each operation the tool needs and pass its input through the callback. The runtime
 supplies the admitted authority without giving your tool its credential.
 
-Deployed tools that read the earlier `context.authToken` field still receive it, but
-it is no longer in the types. `VERYFRONT_API_TOKEN` in project environments is not
-affected.
+In-process agent tools receive neither the earlier `context.authToken` field nor
+`VERYFRONT_API_TOKEN` or `VERYFRONT_API_TOKEN_FILE` in their project environment.
+Migrate direct API calls to declared platform operations before upgrading. Workflow
+steps retain their separate execution context.
 
 A project tool can call a platform operation from its implementation without
 exposing that operation to the model. Declare the exact canonical operations in
@@ -673,7 +674,16 @@ export default tool({
 Set `quorum` to require that many different named approvers, from 1 to 10 (default: 1), before the call runs. A single denial refuses the call at once, whatever was approved before. Each person approves at most once, and someone who leaves the account no longer counts.
 
 ```ts
-approval: { approvers: [role("admin")], quorum: 2 }
+import { defineSchema } from "veryfront/schemas";
+import { role, tool } from "veryfront/tool";
+
+export default tool({
+  id: "pay_invoice",
+  description: "Pay an invoice",
+  approval: { approvers: [role("admin")], quorum: 2 },
+  inputSchema: defineSchema((v) => v.object({ invoiceId: v.string() }))(),
+  execute: async ({ invoiceId }) => ({ paid: invoiceId }),
+});
 ```
 
 `quorum` needs `approvers`. When fewer people may approve than the quorum, the platform opens no request and the model gets a refusal.
@@ -761,6 +771,7 @@ import { role } from "veryfront/tool";
 
 export default agent({
   id: "treasury",
+  system: "Pay suppliers with the transfer tools.",
   toolApproval: [
     { tools: ["transfer_*", "payments__*"], approvers: [role("admin")] },
     // Only admins can approve a destructive transfer because both rules name them.

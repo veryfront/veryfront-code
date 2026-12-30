@@ -213,6 +213,23 @@ map. Authorization stays limited to the selected tools; lookup cannot enable a
 denied tool. Set `toolLoading: "eager"` to load schemas upfront. Omission preserves
 the existing defaults above.
 
+Set `toolLoading: "proxy"` to keep discovered function schemas on the server.
+The model receives startup tools, `veryfront__tool_search`, and
+`veryfront__tool_call`. Search returns compact signatures. Call a discovered tool
+with `{ name, input }` through `veryfront__tool_call`; discovery does not append
+its schema to later model requests. The target still requires current authorization,
+full input validation and its existing approval rules. Undiscovered tools cannot be
+called. Discovery receipts persist across conversation runs. Provider-native tools remain direct calls because the server cannot execute them.
+Proxy calls retain public arguments in conversation history and hide only the
+target's declared sensitive arguments. Local tool parsers apply defaults and
+transforms once, when the target executes.
+Framework form, skill-loader and agent-delegation controls also retain their direct call identity, including tools created by `agentAsTool` and lazy agent delegates.
+These direct schemas can still change after discovery. This mode requires at least two provider tool slots.
+Proxy discovery offers signatures instead of a full-schema inspection step. A tool
+with a dynamic or oversized contract can still execute valid input, but its compact
+signature may be unavailable. Full target validation still applies. Choose
+`deferred` or `eager` when the model needs complete schema guidance for such tools.
+
 With `tools: true`, standalone agents receive the group map for deferred tools
 when `veryfront__tool_search` is available. The map updates after each search.
 
@@ -356,7 +373,12 @@ Keep tools you need in both chats in the agent's `optionalEagerTools`.
 The service checks both lists at startup. Use only `account` and `project`
 as keys. Hosted child runs do not inherit the parent chat's selection.
 
-The runtime selects the list for deferred chats with `tools: true`
+Set `hostToolPolicy.broadToolLoading` to `"proxy"` to keep deferred schemas
+on the server for broad chats. The default is `"deferred"`. An agent's
+explicit `toolLoading` takes precedence. A request with an explicit tool
+list still loads its tools eagerly unless the agent sets a loading mode.
+
+The runtime selects the list for deferred and proxy chats with `tools: true`
 and no explicit tool list. It adds authorized tools after the shared startup
 tools and knowledge search, subject to the model's tool limit. A missing list
 adds no tools. The selection preserves the service and run permissions.
@@ -369,6 +391,16 @@ transcript after completion. This uses the same event format with or without a
 Veryfront Cloud connection. Standalone execution requires model credentials;
 Cloud run history is optional. Reload replay depends on the application's chat
 storage.
+
+When the Veryfront Agent calls a saved agent that uses a tool from the same
+project's `tools/` directory, the project runtime runs the child on the selected
+branch. The parent receives the child run ID, lifecycle updates and final result.
+The project runtime owns the child transcript. A retry of the same invocation
+recovers the original run, even if the agent or its tools have since changed.
+If cancellation is unconfirmed, check that run before starting another one.
+
+Omit the `temperature` override for these calls. If a tool is missing, check its
+ID and source on that branch before changing the saved agent.
 
 ### Bound large tool results
 
@@ -717,9 +749,9 @@ Ordinary tools are unaffected, whether they were emitted before or after
 
 Skill scripts run in one of two modes, selected automatically:
 
-- **Local (development)**: When no Veryfront Cloud sandbox credentials are
-  available, scripts run as direct subprocesses on your machine via
-  `runCommand()`. No remote sandbox is needed.
+- **Local**: Under `veryfront dev`, `veryfront start` and a self-hosted
+  `veryfront serve`, when no Veryfront Cloud sandbox credentials are available,
+  scripts run as direct subprocesses on that machine. No remote sandbox is needed.
 - **Cloud (production)**: When `SANDBOX_AUTH_TOKEN`, `VERYFRONT_API_TOKEN`, or
   request-scoped Veryfront credentials are available, scripts are uploaded to
   and executed inside a remote sandbox session.
@@ -752,6 +784,12 @@ quick-start route. Use [Chat UI](./chat-ui.md) to pair that route with
 
 If a route returns `Agent not found`, ensure the agent file is in `agents/` and
 its `id` matches the value passed to `createAgUiHandler()`.
+
+For a route that handles the HTTP response directly, use `agent.respond(request)`.
+Pass context verified by the route with `agent.respond(request, { context })`.
+Keep system instructions on the agent. Send only user, assistant, and tool
+messages over HTTP. If you configure a nonempty `allowedModels` list, use a
+listed model for each override or omit the override to use the default.
 
 ## Non-streaming response
 
@@ -864,6 +902,9 @@ Pass `outputSchema` to `generate()` or `stream()` to constrain a single request
 instead; a per-call schema replaces the configured one. `generate()` returns
 `data` typed from the per-call schema when you pass one. A raw JSON Schema
 object is accepted in both places and is sent to the provider unchanged.
+The registered validator must compile it. A missing or failing compiler rejects
+the request before the model is called, with `OUTPUT_VALIDATION_FAILED` and
+`detail.reason: "schema_uncompilable"`.
 
 A requested schema is never dropped silently. A model runtime that does not
 support structured output rejects the request, and output that does not parse or

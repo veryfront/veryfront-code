@@ -1,3 +1,4 @@
+import { SERVER_MARKER } from "#veryfront/transforms/shared/package-specifier.ts";
 import { tryResolve } from "#veryfront/extensions/contracts.ts";
 import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
 import {
@@ -48,8 +49,6 @@ export async function inspectBrowserModuleBoundary(
   }
 }
 
-const SERVER_MARKER = /^(?:npm:)?server-only(?:@[^/]*)?$/;
-
 /** True when the source imports or re-exports the `server-only` marker package. */
 export async function hasServerOnlyMarker(source: string, path: string): Promise<boolean> {
   if (!source.includes("server-only")) return false;
@@ -57,6 +56,15 @@ export async function hasServerOnlyMarker(source: string, path: string): Promise
   if (!parser) return true;
   let found = false;
   const visit = ({ node }: { node: ASTNode }) => {
+    // Erased declarations do not load the marker. Empty value imports still do.
+    if (node.importKind === "type" || node.exportKind === "type") return;
+    const specifiers = node.specifiers as ASTNode[] | undefined;
+    if (
+      specifiers?.length &&
+      specifiers.every((specifier) =>
+        specifier.importKind === "type" || specifier.exportKind === "type"
+      )
+    ) return;
     const value = (node.source as ASTNode | undefined)?.value;
     if (typeof value === "string" && SERVER_MARKER.test(value)) found = true;
   };

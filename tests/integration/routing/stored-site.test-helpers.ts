@@ -11,6 +11,7 @@ import { SnippetHandler } from "#veryfront/server/handlers/request/snippet.handl
 import { SSRHandler } from "#veryfront/server/handlers/request/ssr/ssr.handler.ts";
 import { StaticHandler } from "#veryfront/server/handlers/request/static.handler.ts";
 import { createHandlerRegistry } from "#veryfront/server/runtime-handler/index.ts";
+import { readPageDataRequest } from "#veryfront/server/runtime-handler/page-data-request.ts";
 import { ProjectMiddlewareRuntime } from "#veryfront/server/runtime-handler/project-middleware.ts";
 import type { Handler, HandlerContext } from "#veryfront/types";
 
@@ -25,6 +26,7 @@ export interface StoredSite {
   name: string;
   /** Left out to let the files decide. */
   router?: "app" | "pages";
+  app?: string | false;
   environment: "production" | "preview";
   files: Record<string, string>;
   /** Whether React Server Components are enabled. They are by default here. */
@@ -56,6 +58,7 @@ export async function withStoredSite(
   {
     name,
     router,
+    app,
     environment,
     files,
     rsc = true,
@@ -141,7 +144,7 @@ export async function withStoredSite(
     projectId,
     adapter: { ...await runtime.get(), fs: wrapFSAdapter(adapter) },
     securityConfig: null,
-    config: { router, directories, experimental: { rsc }, middleware: { normalizeUrl } },
+    config: { router, app, directories, experimental: { rsc }, middleware: { normalizeUrl } },
     isLocalProject: false,
     allowHostProjectCodeExecution: true,
     resolvedEnvironment: environment,
@@ -174,7 +177,7 @@ export async function withStoredSite(
     await run(async (address, method = "GET", headers = {}, body = "") => {
       const init: RequestInit = { method, headers };
       if (body) init.body = body;
-      const request = new Request(`http://localhost${address}`, init);
+      const request = readPageDataRequest(new Request(`http://localhost${address}`, init));
       const response = await projectMiddleware.execute({
         request,
         handlerContext: ctx,

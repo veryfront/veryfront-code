@@ -493,11 +493,11 @@ describe("templates", () => {
     assertEquals(layout.includes("dark:bg-neutral-900"), false);
     assertEquals(page.includes('className="h-screen"'), true);
     assertEquals(page.includes("api="), false);
-    assertEquals(page.includes("placeholder="), false);
+    assertStringIncludes(page, `placeholder={agent ? \`Ask \${agent.name}…\` : undefined}`);
   });
 
   it("uses the current app-mode chat surface in starter templates", async () => {
-    // `ai-agent` names no agent: one agent, resolved at runtime, so an agent
+    // `ai-agent` passes the id resolved at runtime, so an agent
     // built with another id keeps a working published chat.
     const simpleStarters: Array<{ template: TemplateName; page: string; agentId: string | null }> =
       [
@@ -518,9 +518,9 @@ describe("templates", () => {
       );
       if (agentId === null) {
         assertEquals(
-          pageSource.includes("agentId"),
-          false,
-          `${template} should let Chat resolve the project's agent`,
+          pageSource.includes("agentId={agent?.id}"),
+          true,
+          `${template} should pass the resolved agent to Chat`,
         );
         continue;
       }
@@ -873,14 +873,14 @@ describe("templates", () => {
       const expectedStoreImport = isCallbackRoute
         ? 'import { tokenStore } from "../../../../../lib/token-store.ts";'
         : 'import { tokenStore } from "../../../../lib/token-store.ts";';
+      const expectedUserImport = isCallbackRoute
+        ? 'import { requireUserIdFromRequest } from "../../../../../lib/user-id.ts";'
+        : 'import { requireUserIdFromRequest } from "../../../../lib/user-id.ts";';
       if (
         !source.includes(expectedStoreImport) ||
-        (!isCallbackRoute &&
-          (!source.includes(
-            'import { requireUserIdFromRequest } from "../../../../lib/user-id.ts";',
-          ) ||
-            !source.includes("getUserId: requireUserIdFromRequest") ||
-            source.includes("function getUserId("))) ||
+        !source.includes(expectedUserImport) ||
+        !source.includes("getUserId: requireUserIdFromRequest") ||
+        source.includes("function getUserId(") ||
         source.includes("oauthMemoryTokenStore") ||
         source.includes("hybridTokenStore")
       ) {

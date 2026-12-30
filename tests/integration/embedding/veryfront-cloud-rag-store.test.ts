@@ -7,6 +7,7 @@ import {
   clearEmbeddingProviders,
   registerEmbeddingProvider,
 } from "#veryfront/embedding/resolve.ts";
+import { runWithRagStoreAbortSignal } from "#veryfront/embedding/host-rag-store.ts";
 import { createVeryfrontCloudRagStore } from "#veryfront/embedding/veryfront-cloud/rag-store.ts";
 
 type StoredChunk = {
@@ -287,6 +288,24 @@ describe("cloud RAG batch replacement", () => {
     deleteEnv("VERYFRONT_API_TOKEN");
     deleteEnv("VERYFRONT_PROJECT_SLUG");
     clearEmbeddingProviders();
+  });
+
+  it("honors the request lifecycle", async () => {
+    const api = replacementApi();
+    const controller = new AbortController();
+    await withMockFetch(async (input, init) => {
+      const result = await api.fetch(input, init);
+      if (api.files.size) controller.abort();
+      return result;
+    }, async () => {
+      await assertRejects(() =>
+        runWithRagStoreAbortSignal(controller.signal, () => store().ingest("Guide", "hello"))
+      );
+      assertEquals(api.writes.length, 1);
+      assertEquals(api.files.size, 0);
+      assertEquals(api.embeddings.size, 0);
+      assertEquals(api.documents.size, 0);
+    });
   });
 
   it("retains and embeds all 501 chunks, refreshes the same document, and removes every part", async () => {

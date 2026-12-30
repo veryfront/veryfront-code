@@ -5,7 +5,9 @@
  * - `ts` fences: `deno check` against this checkout's public exports.
  * - `bash` fences: `bash -n`, no unquoted `<PLACEHOLDER>` tokens, and every
  *   `<<'GRAPHQL'` document validated against the checked-in schema snapshot.
- * - Every guide: each `veryfront` import names a public path and an export it has.
+ * - Every guide: each `veryfront` import names a public path and an export it has,
+ *   and `ts` and `tsx` fences have no type error that quoting part of a file can't
+ *   explain.
  * - The integrations guide's TypeScript first-call script: run under Node in a
  *   clean directory set up with the guide's own commands, against a local
  *   `veryfront` package, and again with `type=commonjs` in place of
@@ -21,6 +23,7 @@ import {
   extractFences,
   extractGraphqlHeredocs,
   extractNodeFirstCall,
+  findExampleErrors,
   findPublicImports,
   findSecretLiterals,
   findUnknownIntegrationSubcommands,
@@ -61,6 +64,7 @@ async function run(command: string, args: string[], stdin?: string) {
     stdin: stdin === undefined ? "null" : "piped",
     stdout: "piped",
     stderr: "piped",
+    env: { NO_COLOR: "1" },
   }).spawn();
   if (stdin !== undefined) {
     const writer = child.stdin.getWriter();
@@ -167,6 +171,7 @@ const subcommands = parseSubcommandUsage(integrationHelp.usage);
 const tempDir = await Deno.makeTempDir({ prefix: "guide-snippets-" });
 let importCount = 0;
 const tsFiles: Array<{ path: string; source: string }> = [];
+const exampleFiles: Array<{ path: string; source: string }> = [];
 
 try {
   for (const guide of SNIPPET_GUIDES) {
@@ -215,6 +220,20 @@ try {
   for (const dir of IMPORT_DIRS) {
     for (const guide of await listMarkdown(dir)) {
       const text = await Deno.readTextFile(new URL(guide, ROOT));
+      if (!SNIPPET_GUIDES.includes(guide)) {
+        for (const fence of extractFences(text)) {
+          if (fence.lang !== "ts" && fence.lang !== "tsx") continue;
+          const path = `${tempDir}/example_${exampleFiles.length}.${fence.lang}`;
+          const code = rewritePublicImports(
+            fence.code,
+            exportsMap,
+            (target) => new URL(target, ROOT).href,
+          );
+          // Without an import or export, fences would share one global scope.
+          await Deno.writeTextFile(path, `${code}\nexport {};\n`);
+          exampleFiles.push({ path, source: `${guide}:${fence.line}` });
+        }
+      }
       for (const { line, specifier, names } of findPublicImports(text)) {
         importCount++;
         const target = exportsMap[`.${specifier.slice("veryfront".length)}`];
@@ -233,21 +252,28 @@ try {
     }
   }
 
-  if (tsFiles.length > 0) {
+  const checkTypes = async (files: typeof tsFiles) => {
     const check = await run(Deno.execPath(), [
       "check",
       "--config",
       "deno.json",
-      ...tsFiles.map((file) => file.path),
+      ...files.map((file) => file.path),
     ]);
-    if (!check.success) {
-      let text = check.text;
-      for (const file of tsFiles) {
-        text = text.replaceAll(file.path, file.source);
-      }
-      issues.push(`deno check failed for guide snippets:\n${text.trim()}`);
+    let text = check.text;
+    // Longest path first: `example_1.ts` is also the start of `example_1.tsx`.
+    for (const file of files.toSorted((a, b) => b.path.length - a.path.length)) {
+      text = text.replaceAll(file.path, file.source);
     }
+    return { success: check.success, text: text.trim() };
+  };
+  const [snippets, examples] = await Promise.all([
+    checkTypes(tsFiles),
+    checkTypes(exampleFiles),
+  ]);
+  if (!snippets.success) {
+    issues.push(`deno check failed for guide snippets:\n${snippets.text}`);
   }
+  if (!examples.success) issues.push(...findExampleErrors(examples.text));
 
   const nodeVersion = await run("node", ["--version"]).catch(() => undefined);
   if (!nodeVersion?.success || !nodeStripsTypes(nodeVersion.text)) {
@@ -315,5 +341,5 @@ if (issues.length > 0) {
 console.log(
   `Guide snippets passed: ${importCount} imports, ${
     tsFiles.length - importCount
-  } TypeScript snippets, bash, GraphQL, Node first-call, secret and CLI checks.`,
+  } TypeScript snippets, ${exampleFiles.length} TypeScript examples, bash, GraphQL, Node first-call, secret and CLI checks.`,
 );

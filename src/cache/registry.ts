@@ -1,9 +1,14 @@
+import { getPlainModuleSource } from "#veryfront/modules/environment-source.ts";
 import {
   decodeFileOperationSource,
   isVersionedFileOperationSource,
 } from "./keys/file-operation-source.ts";
 import { rendererLogger } from "#veryfront/utils";
-import { getRedisClient, isRedisConfigured } from "#veryfront/utils/redis-client.ts";
+import {
+  getHostRedisClientOptions,
+  getRedisClient,
+  isRedisConfigured,
+} from "#veryfront/utils/redis-client.ts";
 import { type Span, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 
@@ -237,7 +242,7 @@ class CacheRegistry {
       SpanNames.CACHE_REGISTRY_SCAN_REDIS,
       async (span?: Span) => {
         try {
-          const client = await getRedisClient();
+          const client = await getRedisClient(getHostRedisClientOptions());
           const keys: string[] = [];
           let cursor = 0;
 
@@ -316,7 +321,7 @@ class CacheRegistry {
       SpanNames.CACHE_REGISTRY_DELETE_REDIS_KEYS,
       async (span?: Span) => {
         try {
-          const client = await getRedisClient();
+          const client = await getRedisClient(getHostRedisClientOptions());
           const redisKeys = await this.getRedisKeysForProject(projectId);
 
           let deleted = 0;
@@ -396,7 +401,7 @@ class CacheRegistry {
       SpanNames.CACHE_REGISTRY_DELETE_REDIS_KEYS,
       async (span?: Span) => {
         try {
-          const client = await getRedisClient();
+          const client = await getRedisClient(getHostRedisClientOptions());
           const redisKeys = await this.getRedisKeysForProject(projectId);
 
           let deleted = 0;
@@ -495,6 +500,7 @@ function getEnvironmentFromContentSourceId(
   contentSourceId: string | undefined,
 ): CacheEnvironment | null {
   if (!contentSourceId) return null;
+  contentSourceId = getPlainModuleSource(contentSourceId);
 
   if (
     contentSourceId.startsWith("preview-") ||
@@ -595,12 +601,12 @@ function isKeyForContentSource(
 
   // SSR module cache keys: v{version}:{projectId}:{contentSourceId}:...
   if (parts[0]?.startsWith("v") && parts[1] === projectId && parts[2]) {
-    return candidates.has(parts[2]);
+    return candidates.has(parts[2]) || candidates.has(getPlainModuleSource(parts[2]));
   }
 
   // Layout component cache keys: layout:{projectId}:{contentSourceId}:...
   if (parts[0] === "layout" && parts[1] === projectId && parts[2]) {
-    return candidates.has(parts[2]);
+    return candidates.has(parts[2]) || candidates.has(getPlainModuleSource(parts[2]));
   }
 
   // File/dir/stat/list cache keys: {prefix}:{sourceType}:{projectSlug}:{qualifier}:...

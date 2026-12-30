@@ -1189,15 +1189,17 @@ export class WorkerPool {
     this.resolveIsolatedSsrRendererProvider = dependencies.resolveIsolatedSsrRendererProvider ??
       (() => resolveExtensionContract(IsolatedSsrRendererProviderName));
     this.readMemoryUsage = dependencies.readMemoryUsage ?? readProcessMemory;
-    logger.debug("Worker pool sized", {
-      maxPoolSize: this.config.maxPoolSize,
-      maxWorkersPerProject: this.config.maxWorkersPerProject,
-      maxActiveRequestsPerProject: this.config.maxActiveRequestsPerProject,
-      maxWorkerThreadsPerProject: this.config.maxWorkerThreadsPerProject,
-      maxConcurrentRequestsPerWorker: this.config.maxConcurrentRequestsPerWorker,
-      cpuBudget: cpuBudget?.cpus,
-      cpuBudgetSource: cpuBudget?.source ?? "configured",
-    });
+    runOutsideRequests(() =>
+      logger.debug("Worker pool sized", {
+        maxPoolSize: this.config.maxPoolSize,
+        maxWorkersPerProject: this.config.maxWorkersPerProject,
+        maxActiveRequestsPerProject: this.config.maxActiveRequestsPerProject,
+        maxWorkerThreadsPerProject: this.config.maxWorkerThreadsPerProject,
+        maxConcurrentRequestsPerWorker: this.config.maxConcurrentRequestsPerWorker,
+        cpuBudget: cpuBudget?.cpus,
+        cpuBudgetSource: cpuBudget?.source ?? "configured",
+      })
+    );
     this.startCleanup();
     this.startHealthChecks();
     this.startMemorySampling();
@@ -1777,7 +1779,7 @@ export class WorkerPool {
     const sparesStopped = spares ? spares.dispose() : Promise.resolve();
     void Promise.all([this.drainWorkerShutdowns(), sparesStopped]).then(() => {
       for (const entry of entries) this.settleRetirement(entry);
-      logger.debug("Worker pool shut down");
+      runOutsideRequests(() => logger.debug("Worker pool shut down"));
       completion.resolve();
     });
     return completion.promise;
@@ -2575,7 +2577,8 @@ export class WorkerPool {
       if (response.type === "prepared-module-capacity") {
         this.markPreparedModuleCapacityReached(projectId, entry);
       }
-      // The worker keeps the failure. Its other requests finish, and new ones get a successor.
+      // The worker keeps the failure. Its other requests finish. New work starts on a successor;
+      // API and data requests wait for the drain, so they can queue until active ones end.
       if (response.type === "error" && response.moduleFailed) {
         this.requestRetirement(projectId, entry, "module_failed");
       }
@@ -2810,11 +2813,13 @@ export class WorkerPool {
   ): void {
     if (delayMs === undefined || entry.activeRequests > 0) return;
     clearTimeout(entry.idleTimer);
-    entry.idleTimer = setTimeout(() => {
-      // Retiring a busy worker would keep its slot while new requests wait for another.
-      if (this.isBusy(entry)) this.startIdleTimer(projectId, entry, BUSY_IDLE_RETRY_MS);
-      else this.requestRetirement(projectId, entry, "idle_timeout");
-    }, delayMs);
+    entry.idleTimer = runOutsideRequests(() =>
+      setTimeout(() => {
+        // Retiring a busy worker would keep its slot while new requests wait for another.
+        if (this.isBusy(entry)) this.startIdleTimer(projectId, entry, BUSY_IDLE_RETRY_MS);
+        else this.requestRetirement(projectId, entry, "idle_timeout");
+      }, delayMs)
+    );
     unrefTimer(entry.idleTimer);
   }
 
@@ -3178,7 +3183,7 @@ function resolveFlags(): void {
     // Say at startup what the flag covers today: pages it cannot render in a
     // worker yet are refused with a 503 naming the missing feature.
     logger.warn(
-      "WORKER_ISOLATION_SSR is set: page data and TSX/JSX Pages Router pages render in project workers; other page kinds, custom 404/error pages and SPA page data fail closed with 503 until they are supported",
+      "WORKER_ISOLATION_SSR is set: page data, pages, layouts and custom 404/error pages render in project workers; a page with a feature the worker cannot render fails closed with a 503 naming it",
       { flag: "WORKER_ISOLATION_SSR", requested: true, effective: true },
     );
   }

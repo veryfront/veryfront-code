@@ -8,7 +8,12 @@
 
 import { getEnv, runCommand } from "#veryfront/platform/compat/process.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
-import { getVeryfrontCloudAuthToken } from "#veryfront/platform/cloud/resolver.ts";
+import {
+  getVeryfrontCloudAuthToken,
+  getVeryfrontCloudBootstrap,
+} from "#veryfront/platform/cloud/resolver.ts";
+import { getCurrentVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
+import { isHostedServer } from "#veryfront/security/host-execution-policy.ts";
 import { dirname, extname } from "#veryfront/compat/path";
 import { isProxyWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
 import { createFileSystem, readTextFile } from "#veryfront/platform/compat/fs.ts";
@@ -869,9 +874,22 @@ class CloudScriptExecutor implements SkillScriptExecutor {
 
 /**
  * Get the appropriate script executor.
+ * Scripts run on this computer only outside a hosted server and outside a
+ * request that carries its own identity. Otherwise a missing credential refuses.
  * Checks cloud auth availability on every call so request-scoped credentials
  * and environment overrides are respected.
  */
 export function getSkillScriptExecutor(): SkillScriptExecutor {
-  return hasCloudScriptExecutionAuth() ? new CloudScriptExecutor() : new LocalScriptExecutor();
+  if (hasCloudScriptExecutionAuth()) return new CloudScriptExecutor();
+  if (
+    isHostedServer() || getVeryfrontCloudBootstrap().hasRequestContext ||
+    getCurrentVeryfrontCloudContext()?.apiToken !== undefined
+  ) {
+    throw toError(createError({
+      type: "agent",
+      message:
+        "Skill scripts need a cloud sandbox here, and this request has no credential for one",
+    }));
+  }
+  return new LocalScriptExecutor();
 }

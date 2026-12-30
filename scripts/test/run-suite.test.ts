@@ -45,6 +45,7 @@ import {
 const UNIT_CWD_FILES = [
   "cli/auth/login.test.ts",
   "cli/commands/build/embedded-preset-flags.test.ts",
+  "cli/commands/schedule/handler.test.ts",
   "cli/commands/skills/validate.test.ts",
   "src/platform/compat/process.test.ts",
   "src/testing/cwd.test.ts",

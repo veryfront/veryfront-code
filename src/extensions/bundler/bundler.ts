@@ -93,6 +93,12 @@ export interface BundleOptions {
    * file system and the folder for temporary files are never read from.
    */
   readableFolders?: readonly string[];
+  /**
+   * Whether the files that plugins load, and the source in the options, are on this computer. If
+   * not, their imports that are only known when they run, such as `./lib/${name}.js`, find no
+   * files. The default is whether the build names {@link BundleOptions.readableFolders}.
+   */
+  hasLocalFiles?: boolean;
   /** Bundle an in-memory source string instead of reading from disk. */
   stdin?: StdinOptions;
   /** Compile-time constant replacements, e.g. `{ "process.env.NODE_ENV": '"production"' }`. */

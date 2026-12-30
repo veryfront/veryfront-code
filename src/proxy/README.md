@@ -57,8 +57,17 @@ Activating a previous release restores its pool on the next routing invalidation
 New HTTP requests and WebSocket upgrades use the same routing policy. Existing
 connections stay on their original renderer.
 
-A versioned release requires a matching pool and a confirmed absence of a
-dedicated server. A dedicated assignment cannot yet prove which profile it runs.
-Missing pools and unconfirmed assignments return 503. With pools configured, the
-legacy project lookup alone cannot establish the profile of an active release.
-Unversioned routing responses and branch previews retain their existing paths.
+A versioned release requires a configured pool for its profile. Only an explicit
+unassigned result sends traffic to that shared pool. For an ordinary running
+dedicated server, the proxy checks that its hostname matches its short ID and
+routes to the Operator's Service for the exact profile in that server's namespace.
+The Service name starts with `fw-` and contains the full digest as a lowercase
+base-36 number padded to 50 digits. The Operator adds replicas only after it
+verifies the rollout.
+
+Missing pools, mismatched assignments and reserved installations return 503.
+If the profile endpoint is unreachable, retries stay on that endpoint. The
+proxy never falls back to the ordinary Service or a shared pool. With pools
+configured, the legacy project lookup alone cannot establish the profile of
+an active release. Unversioned routing responses and branch previews retain
+their existing paths.

@@ -5,7 +5,12 @@
  * @module server/handlers/request/api/project-work-runner
  */
 
-import { isVeryfrontError, PROJECT_WORKER_RESTARTED, UNKNOWN_ERROR } from "#veryfront/errors";
+import {
+  isVeryfrontError,
+  PROJECT_EXECUTION_UNAVAILABLE,
+  PROJECT_WORKER_RESTARTED,
+  UNKNOWN_ERROR,
+} from "#veryfront/errors";
 import { isAbsolute, join } from "#veryfront/compat/path";
 import { prepareHandlerModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { snapshotWorkerSemanticContext } from "#veryfront/routing/api/route-executor.ts";
@@ -24,6 +29,8 @@ import {
   getTrustedProjectEnvIdentity,
   runWithTrustedProjectEnv,
 } from "#veryfront/server/project-env/storage.ts";
+import { isProjectEnvUnavailable } from "#veryfront/platform/compat/process/project-env-contract.ts";
+import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
 import type { HandlerContext } from "../../types.ts";
 
 /** Describing a module and building a system prompt hold up the start of a run. */
@@ -31,14 +38,10 @@ export const PREPARATION_TIMEOUT_MS = 60_000;
 /** A run's own deadline ends its work. This only bounds a run that has none. */
 export const PROJECT_RUN_TIMEOUT_MS = 7 * 24 * 60 * 60_000;
 
-/** Variables that hold the run's own credential, which stays in the server. */
-const SERVER_ONLY_VARIABLES = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_TOKEN_FILE"];
-
 /** What the project worker may see of the active project environment. */
 async function snapshotWorkerContext(describes: boolean) {
   // Environments of one release share its descriptions, so none of them shapes one.
-  const projectEnv: Record<string, string> = describes ? {} : { ...getProjectEnvSnapshot() };
-  for (const name of SERVER_ONLY_VARIABLES) delete projectEnv[name];
+  const projectEnv = withoutServerOnlyVariables(describes ? {} : getProjectEnvSnapshot());
   const environment = describes ? {} : { ...getTrustedProjectEnvIdentity() };
   const context = await runWithTrustedProjectEnv(
     projectEnv,
@@ -95,6 +98,12 @@ export async function prepareProjectWork(
   });
 
   return async (input, { timeoutMs, describes = false, ...options }) => {
+    // Middleware decides about a visitor, as a route does. A run selects its own environment.
+    if (kind === "middleware" && isProjectEnvUnavailable(getProjectEnvSnapshot())) {
+      throw PROJECT_EXECUTION_UNAVAILABLE.create({
+        detail: "The project environment is unavailable",
+      });
+    }
     const { projectEnv, sourceIntegrationPolicy, generation, environment } =
       await snapshotWorkerContext(describes);
     const identity = snapshotWorkerGenerationIdentity(

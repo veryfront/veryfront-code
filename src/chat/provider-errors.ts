@@ -284,6 +284,10 @@ function parseKnownProblemBodyInternal(
 
   if (slug === "insufficient-credits" || error === "AI credit limit exceeded") {
     const limit = readCreditLimit(body);
+    // A gateway spend cap can carry legacy provider amounts in balance and required.
+    if (allowInferencePolicy && limit?.kind === "provider_spend") {
+      return { ...AI_PROVIDER_SPEND_LIMIT_ERROR, limit };
+    }
     return {
       code: "INSUFFICIENT_CREDITS",
       message: formatCreditProblemMessage(

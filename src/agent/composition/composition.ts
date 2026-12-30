@@ -1,3 +1,4 @@
+import { markDirectToolIdentity } from "#veryfront/tool/direct-identity.ts";
 import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { readAgentAvatarUrl } from "#veryfront/agent/runtime-agent-config.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
@@ -16,6 +17,7 @@ import {
   withoutAutomaticRuntimeStreamObservation,
 } from "./local-child-execution.ts";
 import type { Agent, AgentResponse } from "../types.ts";
+import { generateAgentInvocation, getAgentInvocationCalls } from "../request-calls.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import {
   admitApplicationInferenceRuntime,
@@ -145,10 +147,11 @@ async function runAgentAsStreamingTool(
           finalResponse = response;
         },
       };
+      const streamRequest = getAgentInvocationCalls(streamAgent)?.stream;
+      const invoke = () =>
+        streamRequest ? streamRequest(streamInput) : streamAgent.stream(streamInput);
       const streamChild = () =>
-        control?.onEvent
-          ? withoutAutomaticRuntimeStreamObservation(() => streamAgent.stream(streamInput))
-          : streamAgent.stream(streamInput);
+        control?.onEvent ? withoutAutomaticRuntimeStreamObservation(invoke) : invoke();
       const stream = await (privateRuntime
         ? runWithRetainedApplicationInferenceAdmission(
           privateRuntime,
@@ -203,7 +206,7 @@ export function agentAsTool(
   description: string,
   options: { publishChildStream?: boolean; toolName?: string; toolInput?: unknown } = {},
 ): Tool {
-  return {
+  return markDirectToolIdentity<Tool>({
     id: `agent_${agent.id}`,
     type: "function",
     description,
@@ -248,7 +251,7 @@ export function agentAsTool(
         { "agent.id": agent.id },
       );
     },
-  };
+  });
 }
 
 /** Public API contract for workflow step. */
@@ -302,7 +305,7 @@ export function createWorkflow(
                   return;
                 }
 
-                const response = await step.agent.generate({
+                const response = await generateAgentInvocation(step.agent, {
                   input: result.output,
                   context: result.context,
                 });

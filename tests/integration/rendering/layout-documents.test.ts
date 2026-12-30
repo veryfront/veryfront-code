@@ -365,7 +365,10 @@ describe("a layout that renders its own document", () => {
     it("leaves out an outer layout's tag that the inner layout replaced", async () => {
       const canonical = (href: string) => `<link rel="canonical" href="${href}"/>`;
       const html = await render(
-        page(`<title>Layout</title>${canonical("/outer")}${canonical("/inner")}`),
+        page(
+          `<title>Layout</title>${canonical("/outer")}${canonical("/inner")}` +
+            `<meta name="a" content="b"/><meta name="description" content="same"/>`.repeat(2),
+        ),
         overrides,
       );
       const head = html.slice(0, html.indexOf("</head>"));
@@ -375,16 +378,13 @@ describe("a layout that renders its own document", () => {
           "/inner",
         ],
       );
-      const script = head.slice(head.indexOf("layoutTitle"));
+      const script = head.slice(head.indexOf("layoutTitles"));
       const overridden = JSON.parse(/overridden=(\[.*?\]);/.exec(script)?.[1] ?? "[]") as Array<
-        { layout: string[][]; replacedByLayout?: boolean }
+        { attributes: string[][] }
       >;
       assertEquals(
-        overridden.map(({ layout, replacedByLayout }) => ({
-          href: Object.fromEntries(layout).href,
-          replacedByLayout,
-        })),
-        [{ href: "/outer", replacedByLayout: true }],
+        overridden.map(({ attributes }) => Object.fromEntries(attributes).href),
+        ["/outer"],
       );
     });
 
@@ -401,34 +401,37 @@ describe("a layout that renders its own document", () => {
           },
         } as never,
       );
-      const script = html.slice(html.indexOf("layoutTitle"), html.indexOf("</head>"));
-      type Tag = { tagName: string; layout: string[][]; winner: string[][] };
+      const script = html.slice(html.indexOf("layoutTitles"), html.indexOf("</head>"));
+      type Tag = { tagName: string; attributes: string[][] };
       // Attribute order is not part of the comparison in the browser either.
       const overridden = (JSON.parse(/overridden=(\[.*?\]);/.exec(script)?.[1] ?? "[]") as Tag[])
-        .map(({ tagName, layout, winner }) => ({
-          tagName,
-          layout: Object.fromEntries(layout),
-          winner: Object.fromEntries(winner),
-        }));
+        .map(({ tagName, attributes }) => ({ tagName, ...Object.fromEntries(attributes) }));
 
       assertEquals(overridden, [
-        {
-          tagName: "meta",
-          layout: { name: "description", content: "layout" },
-          winner: { name: "description", content: "page" },
-        },
-        {
-          tagName: "link",
-          layout: { rel: "canonical", href: "/layout" },
-          winner: { rel: "canonical", href: "/page" },
-        },
+        { tagName: "meta", name: "description", content: "layout" },
+        { tagName: "link", rel: "canonical", href: "/layout" },
+      ]);
+    });
+
+    it("tells its script about the tags of all layouts, the innermost first", async () => {
+      const canonicals = ["/outer", "/middle", "/inner"]
+        .map((href) => `<link rel="canonical" href="${href}"/>`).join("");
+      const html = await render(page(`<title>Layout</title>${canonicals}`), {
+        ...(overrides as object),
+        pageBundle: { frontmatter: { links: [{ rel: "canonical", href: "/page" }] } },
+      } as never);
+      const overridden = /overridden=(\[.*?\]);/.exec(html)?.[1] ?? "";
+      assertEquals([...overridden.matchAll(/"href","([^"]*)"/g)].map((match) => match[1]), [
+        "/inner",
+        "/middle",
+        "/outer",
       ]);
     });
 
     it("gets a script that text in the title can't end", async () => {
       const head = `<title>&lt;/script&gt;</title>`;
       const html = await render(page(head), overrides);
-      const script = html.slice(html.indexOf("layoutTitle"), html.indexOf("</head>"));
+      const script = html.slice(html.indexOf("layoutTitles"), html.indexOf("</head>"));
       assertEquals([...script.matchAll(/<\/script>/g)].length, 1);
       assertEquals(script.trimEnd().endsWith("</script>"), true);
     });
@@ -441,6 +444,7 @@ describe("a layout that renders its own document", () => {
       );
       const titles = [...html.matchAll(/<title[^>]*>([^<]*)/g)].map((match) => match[1]);
       assertEquals(titles, ["Inner", "Outer"]);
+      assertEquals(/layoutTitles=(\[.*?\])/.exec(html)?.[1], '["Outer","Inner"]');
       // React adds the outer viewport again, and the script leaves its copy without effect.
       assertEquals([...html.matchAll(/name="viewport" content="(.)"/g)].map((m) => m[1]), ["b"]);
     });
@@ -463,7 +467,7 @@ describe("a layout that renders its own document", () => {
       const hasScript = async (html: string, options: Record<string, unknown>, source: string) => {
         const context = { nestedLayouts: [layout], options: { releaseAssetManifest, ...options } };
         const readFile = () => Promise.resolve(source);
-        return (await render(html, context as never, { readFile })).includes("layoutTitle");
+        return (await render(html, context as never, { readFile })).includes("layoutTitles");
       };
 
       assertEquals(await hasScript(page(), {}, `"use client";`), true);

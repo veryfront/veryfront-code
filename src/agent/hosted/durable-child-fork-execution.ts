@@ -1,3 +1,4 @@
+import { ProjectChildObservationError } from "./project-child-run.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import {
   getActiveHostedRunEventWriterCapability,
@@ -1231,6 +1232,14 @@ async function executeHostedDurableChildForkWithCapability<
       },
     );
 
+    if (error instanceof ProjectChildObservationError) {
+      return input.buildSetupFailureResult({
+        targets,
+        ...error.identifiers,
+        terminalErrorCode: "PROJECT_CHILD_OBSERVATION_FAILED",
+        terminalErrorMessage: error.message,
+      });
+    }
     return input.buildSetupFailureResult({
       targets,
       childConversationId: null,

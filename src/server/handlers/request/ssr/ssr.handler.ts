@@ -7,6 +7,7 @@
  * @module server/handlers/request/ssr/ssr-handler
  */
 
+import { isHomePageIndex } from "../home-page-index.ts";
 import { BaseHandler } from "../../response/base.ts";
 import type {
   HandlerContext,
@@ -202,20 +203,6 @@ export class SSRHandler extends BaseHandler {
     });
   }
 
-  /** Whether `/index` names the home page, not a page or a dynamic value of its own. */
-  private async isHomePageIndex(req: Request, ctx: HandlerContext): Promise<boolean> {
-    const resolver = this.pageResolver(ctx);
-    const options = { signal: req.signal };
-    const fileOf = async (slug: string) =>
-      await resolver.pageExists(slug, options)
-        ? (await resolver.resolvePage(slug, options)).entity.path
-        : null;
-    const home = await fileOf("");
-    if (home === null || home.includes("[")) return false;
-    const index = await fileOf("index");
-    return index === null || index === home;
-  }
-
   private setupContextAndRender(
     req: Request,
     ctx: HandlerContext,
@@ -373,7 +360,7 @@ export class SSRHandler extends BaseHandler {
         );
         if (reclassified) return reclassified;
 
-        if (slug === "index" && await this.isHomePageIndex(req, ctx)) {
+        if (slug === "index" && await isHomePageIndex(ctx, req.signal)) {
           endRequest(requestId);
           return this.redirectToAddress(req, ctx, `/${url.search}`);
         }
