@@ -45,11 +45,3 @@ export interface MDXModule {
 export interface LogContext {
   [key: string]: unknown;
 }
-
-export interface Adapter {
-  fs: {
-    readFile: (path: string) => Promise<string>;
-    writeFile: (path: string, content: string) => Promise<void>;
-    makeTempDir: (prefix: string) => Promise<string>;
-  };
-}
