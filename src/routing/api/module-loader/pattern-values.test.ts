@@ -139,8 +139,18 @@ const VALUES = [
   "1",
 ];
 
-/** Plain data leads nowhere, so a new declaration of it may be accepted. */
+/** Plain data leads nowhere, so another value of a variable may be accepted. */
 const DATA = new Set(["{ x: 1 }", "[1]", "'text'", "1"]);
+const ANOTHER_VALUE = new Set([
+  "a repeated declaration",
+  "an assignment",
+  "an assignment with a type",
+  "a nested assignment",
+  "an assignment's default",
+  "a list assignment",
+  "an assignment in an inner block",
+  "a loop that assigns",
+]);
 
 const USES = [
   "return v;",
@@ -180,7 +190,7 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       for (const value of VALUES) {
         for (const use of USES) {
           for (const acceptVariableKeys of [false, true]) {
-            if (name === "a repeated declaration" && DATA.has(value)) continue;
+            if (ANOTHER_VALUE.has(name) && DATA.has(value)) continue;
             const source = moduleSource(pattern, value, use);
             const accepted = await isAccepted(source, acceptVariableKeys);
             if (!accepted) continue;
@@ -256,6 +266,14 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       "const g = () => ({ a: require }); const { a: v } = g(); v('q');",
       "class K { static r = require; } const { r: v } = K; v('q');",
       "let l; l = { a: require }; const { a: v } = l; v('q');",
+    ],
+    "a function from elsewhere that is written into the pattern's source": [
+      "import { g } from './g.ts'; let v = {}; ({ a: v } = { a: g }); v.constructor('q')();",
+      "function g() {} let v = {}; ({ a: v } = { a: g }); v.constructor('q')();",
+      "function g() {} const o = { a: g }; let v = {}; ({ a: v } = o); v.constructor('q')();",
+      "function g() {} let v = {}; [v] = [g]; v.constructor('q')();",
+      "function g() {} let v = {}; ({ a: { b: v } } = { a: { b: g } }); v.constructor('q')();",
+      "function g() {} let v = {}; ({ a: v = g } = {}); v.constructor('q')();",
     ],
     "a name taken out of plain data": [
       "var n = 'x'; var { a: n } = { a: 'constructor' }; (() => 1)[n]('q')();",
@@ -352,6 +370,12 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       `export function f(data, k) { let { o } = data || { o: { n: 1 } }; if (!o) o = {}; return o[k]; }`,
     "a property of a copy with a new value":
       `export function f(data, k) { let { o } = { ...data }; if (!o) o = {}; return o[k]; }`,
+    "a property with a data default and a new value":
+      `export function f(data, k) { let { o = { n: 1 } } = data; o = { ...o, n: 2 }; return o[k]; }`,
+    "an assigned property with a new value":
+      `export function f(data, k) { let o; ({ o } = data || {}); o = { ...o }; return o[k]; }`,
+    "an assigned property with a default and a new value":
+      `export function f(data, k) { let o; const all = ({ o = { n: 1 } } = data); o = { ...o, all }; return o[k]; }`,
     "the rest of a named list without a removed item":
       `const list = [Object, 1]; const [_, ...shown] = list; export { shown };`,
     "a removed property": `export const f = (o) => { const { id: _, ...rest } = o; return rest; };`,

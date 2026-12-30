@@ -410,26 +410,45 @@ function partsOf(value: ASTNode, literals: Literals): unknown[] {
   }
 }
 
+const DATA_TYPES = new Set([
+  "ArrayExpression",
+  "BooleanLiteral",
+  "NullLiteral",
+  "NumericLiteral",
+  "ObjectExpression",
+  "StringLiteral",
+  "TemplateLiteral",
+]);
+
+/** Whether the module writes out what `read` reads, and it is more than data. */
+function readsWrittenValue(read: ASTNode, literals: Literals): boolean {
+  const owner = literalBehind(read.object as ASTNode, literals);
+  const name = propertyName({ ...read, key: read.property });
+  const written = owner.type === "ArrayExpression"
+    ? (owner.elements as unknown[])[Number(name)]
+    : nodes(owner.properties).findLast((entry) => name !== null && propertyName(entry) === name)
+      ?.value;
+  return isNode(written) && !DATA_TYPES.has(unwrap(written).type);
+}
+
 /**
  * `{ a: target } = o` for a read `o.a` of a value the module says nothing
  * about, or that is plain data. The analysis judges it like any such pattern.
  */
 function unknownRead(target: ASTNode, value: ASTNode, literals: Literals): [ASTNode, ASTNode] {
-  const read = value.type === "LogicalExpression" && isPlainValue(value.right as ASTNode)
+  const read = value.type === "LogicalExpression" && !leadsToValue(value.right, literals) &&
+      DATA_TYPES.has(unwrap(value.right as ASTNode).type)
     ? value.left as ASTNode
     : value;
-  const key = read.property as ASTNode;
+  if (target.type !== "Identifier" || read.type !== "MemberExpression") return [target, value];
+  const name = propertyName({ ...read, key: read.property });
   if (
-    (read.computed === true && !/^(?:String|Numeric)Literal$/.test(key.type)) ||
-    target.type !== "Identifier" || read.type !== "MemberExpression" ||
-    INHERITED_NAMES.has(propertyName({ ...read, key }) ?? "") ||
-    leadsToValue(read.object, literals)
+    name === null || INHERITED_NAMES.has(name) || leadsToValue(read.object, literals) ||
+    readsWrittenValue(read, literals)
   ) return [target, value];
   const property = make("ObjectProperty", target, {
     // The analysis knows an index only as text in a pattern.
-    key: key.type === "NumericLiteral"
-      ? make("StringLiteral", key, { value: String(key.value) })
-      : key,
+    key: make("StringLiteral", target, { value: name }),
     value: target,
     computed: false,
     shorthand: false,
@@ -607,8 +626,10 @@ class PatternWriter {
           body.push(declaration(child, "const", [this.declarator(name, value)]));
           return identifier(name, value);
         },
-        give: (target, value) =>
-          body.push(make("ExpressionStatement", target, { expression: assign(target, value) })),
+        give: (target, value) => {
+          const expression = assign(...unknownRead(target, value, this.literals));
+          body.push(make("ExpressionStatement", target, { expression }));
+        },
       });
       delete node.expression;
       Object.assign(node, block(node, body));
@@ -676,7 +697,8 @@ class PatternWriter {
     takeOut(node.left as ASTNode, copy(result), {
       literals: this.literals,
       keep,
-      give: (target, value) => expressions.push(assign(target, value)),
+      give: (target, value) =>
+        expressions.push(assign(...unknownRead(target, value, this.literals))),
     });
     return make("SequenceExpression", node, { expressions: [...expressions, result] });
   }
