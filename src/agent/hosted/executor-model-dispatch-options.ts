@@ -143,7 +143,7 @@ function equalControl(actual: unknown, expected: unknown): boolean {
 function assertGoogleGenerationConfig(
   value: unknown,
   options: ExecutorModelDispatch["options"],
-  modelId: string,
+  modelId: string | undefined,
 ): void {
   if (!isRecord(value)) refuseOverride();
   // Google replaces the entire object. Missing controls erase neutral input
