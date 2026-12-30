@@ -199,7 +199,9 @@ describe("the step limit", () => {
     assertEquals(analysis?.hasDynamicCodeGeneration, true);
     assertEquals(analysis?.onlyReadsVariableKeys, false);
     assertEquals(analysis?.hasUnconstrainedDynamicImport, true);
-    const refused: SourceAnalyzer = () => Promise.resolve(analysis);
+    const refused: SourceAnalyzer = Object.assign(() => Promise.resolve(analysis), {
+      analyzePatterns: () => Promise.resolve(null),
+    });
     await assertRejects(
       () => validateHTTPImports("", [], { acceptVariableKeys: true, analyze: refused }),
       Error,

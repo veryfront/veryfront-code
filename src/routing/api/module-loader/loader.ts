@@ -57,6 +57,7 @@ import {
 import {
   type ComputedImportSite,
   rewriteImportMetaLocations,
+  type SourceParseOptions,
 } from "./source-capability-analyzer.ts";
 import {
   type LocalWorkerSpecifier,
@@ -2675,14 +2676,20 @@ function buildTranspiledModuleSourceUncached(options: {
           commonJS: mayBeCommonJSDependency(filePath),
           path,
           acceptVariableKeys: acceptVariableKeys && own,
-          analyze: async (source, options) => {
-            const analysis = await analyze(source, options);
-            if (!own || !dataImports || !analysis?.computedImports) return analysis;
-            contents = dataImports.replace(source, path, analysis.computedImports);
-            // Validate exactly what the bundler will read. In particular a
-            // dynamic require in the same file must still fail.
-            return await analyze(contents, options);
-          },
+          analyze: Object.assign(
+            async (source: string, options: SourceParseOptions) => {
+              const analysis = await analyze(source, options);
+              if (!own || !dataImports || !analysis?.computedImports) return analysis;
+              contents = dataImports.replace(source, path, analysis.computedImports);
+              // Validate exactly what the bundler will read. In particular a
+              // dynamic require in the same file must still fail.
+              return await analyze(contents, options);
+            },
+            {
+              analyzePatterns: (_source: string, options: SourceParseOptions) =>
+                analyze.analyzePatterns(contents, options),
+            },
+          ),
         });
         await validateBundledLocalWorkerEntries({
           sourceSnapshot,

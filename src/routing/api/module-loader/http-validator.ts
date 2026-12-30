@@ -188,9 +188,10 @@ export type SourceAnalyzer =
     readonly locateImportMeta?: ImportMetaLocator;
     /**
      * The second check of a module this analyzer has analyzed, see
-     * `pattern-check.ts`. Absent runs it on the calling thread.
+     * `pattern-check.ts`. A wrapper that changes the source for the first
+     * check has to change it here too.
      */
-    readonly analyzePatterns?: PatternAnalyzer;
+    readonly analyzePatterns: PatternAnalyzer;
   };
 
 /** Null says that the second check has nothing to add. */

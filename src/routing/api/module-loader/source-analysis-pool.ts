@@ -78,7 +78,7 @@ export interface ProjectBuildLimits {
   readonly maxWorkers: number;
   readonly maxWorkersPerProject: number;
   readonly idleWorkerTtlMs: number;
-  /** Time one second check may take, and all of a build's together. */
+  /** Time one second check may run, and a build may spend on all of them. */
   readonly patternCheckMs: number;
   readonly patternChecksPerBuildMs: number;
 }
@@ -91,7 +91,7 @@ export const DEFAULT_PROJECT_BUILD_LIMITS: ProjectBuildLimits = Object.freeze({
   maxWorkersPerProject: 1,
   idleWorkerTtlMs: 30_000,
   patternCheckMs: 2_000,
-  patternChecksPerBuildMs: 10_000,
+  patternChecksPerBuildMs: 15_000,
 });
 
 /** What a build receives: its analyzer and its budget signal. */
@@ -259,16 +259,21 @@ interface IdleWorker {
 }
 
 /**
- * The wall-clock budget of one build. The time its second checks take is added
- * to it, so that they never cost a build the time it needs for anything else.
+ * The wall-clock budget of one build. The time it spends on second checks,
+ * waiting for a worker included, is added to it up to a limit. Then they stop,
+ * so that they never cost a build the time it needs for anything else.
  */
 class BuildBudget {
-  /** Time the build's second checks have taken. */
-  patternChecksMs = 0;
+  private readonly patternChecks = new AbortController();
+  private patternMs: number;
+  private running = 0;
+  private startedAt = 0;
   private deadline: number;
   private timer: ReturnType<typeof setTimeout>;
+  private patternTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(budgetMs: number, private readonly expire: () => void) {
+  constructor(budgetMs: number, patternMs: number, private readonly expire: () => void) {
+    this.patternMs = patternMs;
     this.deadline = performance.now() + budgetMs;
     this.timer = setTimeout(this.check, budgetMs);
   }
@@ -280,22 +285,31 @@ class BuildBudget {
     else this.timer = setTimeout(this.check, left);
   };
 
-  /** Add at most `limitMs` for a second check. The result ends it. */
-  startPatternCheck(limitMs: number): () => void {
-    const started = performance.now();
-    let ended = false;
-    this.deadline += limitMs;
+  /** Aborts once the build has used up its time for second checks. */
+  get patternSignal(): AbortSignal {
+    return this.patternChecks.signal;
+  }
+
+  /** Count the time until the result is called. Checks at the same time count once. */
+  startPatternCheck(): () => void {
+    if (this.running++ === 0) {
+      this.startedAt = performance.now();
+      this.deadline += this.patternMs;
+      this.patternTimer = setTimeout(() => this.patternChecks.abort(), this.patternMs);
+    }
     return () => {
-      if (ended) return;
-      ended = true;
-      const taken = performance.now() - started;
-      this.patternChecksMs += taken;
-      this.deadline -= Math.max(0, limitMs - taken);
+      if (--this.running > 0) return;
+      clearTimeout(this.patternTimer);
+      const left = Math.max(0, this.patternMs - (performance.now() - this.startedAt));
+      this.deadline -= left;
+      this.patternMs = left;
+      if (left < 1) this.patternChecks.abort();
     };
   }
 
   end(): void {
     clearTimeout(this.timer);
+    clearTimeout(this.patternTimer);
   }
 }
 
@@ -339,13 +353,17 @@ export class ProjectBuildLimiter {
    */
   async run<T>(projectKey: string, build: (scope: ProjectBuild) => Promise<T>): Promise<T> {
     const controller = new AbortController();
-    const budget = new BuildBudget(this.limits.buildBudgetMs, () => {
-      controller.abort(
-        new ProjectBuildLimitError(
-          `API route build exceeded its ${this.limits.buildBudgetMs} ms budget`,
-        ),
-      );
-    });
+    const budget = new BuildBudget(
+      this.limits.buildBudgetMs,
+      this.limits.patternChecksPerBuildMs,
+      () => {
+        controller.abort(
+          new ProjectBuildLimitError(
+            `API route build exceeded its ${this.limits.buildBudgetMs} ms budget`,
+          ),
+        );
+      },
+    );
     try {
       await this.admit(projectKey, controller.signal);
       // The slot frees when the build settles or its budget runs out. A build
@@ -481,36 +499,28 @@ export class ProjectBuildLimiter {
     source: string,
     options: SourceParseOptions,
   ): Promise<SourceCapabilityAnalysis | null> {
-    const stopped = new AbortController();
-    const limited = async (check: () => Promise<SourceCapabilityAnalysis | null>) => {
-      const left = this.limits.patternChecksPerBuildMs - budget.patternChecksMs;
-      if (left < 1) return null;
-      const limitMs = Math.min(left, this.limits.patternCheckMs);
-      const end = budget.startPatternCheck(limitMs);
-      const timer = setTimeout(() => {
-        // Count it now: a check that is stopped may never settle.
-        end();
-        stopped.abort();
-      }, limitMs);
-      try {
-        return await check();
-      } finally {
-        clearTimeout(timer);
-        end();
-      }
-    };
-    const either = AbortSignal.any([signal, stopped.signal]);
+    if (budget.patternSignal.aborted) return null;
+    const tooSlow = new AbortController();
+    const stopped = AbortSignal.any([signal, budget.patternSignal, tooSlow.signal]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const end = budget.startPatternCheck();
     try {
       return await this.submit(
         projectKey,
         source.length >= LARGE_SOURCE_LENGTH,
-        either,
-        (worker) => limited(() => worker.analyzePatterns(source, options)),
-        () => limited(() => analyzePatterns(source, options)),
+        stopped,
+        (worker) => {
+          timer = setTimeout(() => tooSlow.abort(), this.limits.patternCheckMs);
+          return worker.analyzePatterns(source, options);
+        },
+        () => analyzePatterns(source, options),
       );
     } catch (error) {
-      if (either.aborted) return null;
+      if (stopped.aborted) return null;
       throw error;
+    } finally {
+      clearTimeout(timer);
+      end();
     }
   }
 
@@ -521,7 +531,7 @@ export class ProjectBuildLimiter {
   ): SourceAnalyzer {
     const locateImportMeta: ImportMetaLocator = (source) =>
       this.locateImportMeta(projectKey, signal, source);
-    const analyze: SourceAnalyzer = async (source, options) => {
+    const analyze = async (source: string, options: SourceParseOptions) => {
       const key = () => refusedModuleKey(projectKey, source, options);
       if (this.refused.size > 0) {
         const refusal = this.refused.get(await key());

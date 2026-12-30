@@ -172,12 +172,15 @@ function propertyName(property: ASTNode): string | null {
 /** Where a pattern takes its values from. */
 interface Source {
   readonly reference: ASTNode;
-  /** The value itself, when the module writes it there. */
+  /** The value itself, when the module writes it out. */
   readonly value: ASTNode;
+  /** The value has a name in the module, so it can change after it is written. */
+  readonly named: boolean;
 }
 
 /** Receives the reads a pattern stands for, in the order they run. */
 interface Reads {
+  readonly literals: Literals;
   /** Keep `value` under a name of its own. */
   keep(value: ASTNode): ASTNode;
   give(target: ASTNode, value: ASTNode): void;
@@ -185,33 +188,73 @@ interface Reads {
 
 function sourceOf(value: ASTNode, reads: Reads): Source {
   const named = value.type === "Identifier" || value.type === "ThisExpression";
-  return { reference: named ? value : reads.keep(value), value };
+  if (!named) return { reference: reads.keep(value), value, named };
+  return { reference: value, value: reads.literals.get(value.name as string) ?? value, named };
+}
+
+/** Object and list literals by the only name the module declares them under. */
+type Literals = ReadonlyMap<string, ASTNode | null>;
+
+function literalsOf(program: ASTNode): Literals {
+  const literals = new Map<string, ASTNode | null>();
+  const pending = [program];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    for (const child of children(node)) pending.push(child);
+    if (node.type !== "VariableDeclarator" || !isNode(node.id)) continue;
+    const { name } = node.id;
+    if (typeof name !== "string") continue;
+    const literal = isNode(node.init) &&
+      (node.init.type === "ObjectExpression" || node.init.type === "ArrayExpression");
+    literals.set(name, literal && !literals.has(name) ? node.init as ASTNode : null);
+  }
+  return literals;
 }
 
 /** What `...rest` receives. Leaves out what the pattern took if that is certain. */
 function restOf(source: Source, pattern: ASTNode, at: ASTNode): ASTNode {
-  const spread = make("SpreadElement", at, { argument: copy(source.reference) });
-  if (pattern.type === "ArrayPattern") {
-    const items = source.value.type === "ArrayExpression"
-      ? source.value.elements as Array<ASTNode | null>
-      : null;
-    const taken = (pattern.elements as unknown[]).length - 1;
-    const known = items !== null &&
-      !items.slice(0, taken).some((item) => item?.type === "SpreadElement");
-    return make("ArrayExpression", at, { elements: known ? copy(items.slice(taken)) : [spread] });
-  }
-  if (source.value.type === "ObjectExpression") {
-    const taken = nodes(pattern.properties).filter((entry) => entry.type === "ObjectProperty")
-      .map(propertyName);
-    const written = nodes(source.value.properties);
-    const known = !taken.includes(null) &&
-      written.every((entry) => entry.type !== "SpreadElement" && propertyName(entry) !== null);
-    if (known) {
-      const left = written.filter((entry) => !taken.includes(propertyName(entry)));
-      return make("ObjectExpression", at, { properties: copy(left) });
-    }
-  }
-  return make("ObjectExpression", at, { properties: [spread] });
+  const isList = pattern.type === "ArrayPattern";
+  const left = isList ? itemsLeft(source, pattern, at) : propertiesLeft(source, pattern, at);
+  const all = () => [make("SpreadElement", at, { argument: copy(source.reference) })];
+  return isList
+    ? make("ArrayExpression", at, { elements: left ?? all() })
+    : make("ObjectExpression", at, { properties: left ?? all() });
+}
+
+function itemsLeft(source: Source, pattern: ASTNode, at: ASTNode): unknown[] | null {
+  if (source.value.type !== "ArrayExpression") return null;
+  const items = source.value.elements as Array<ASTNode | null>;
+  const taken = (pattern.elements as unknown[]).length - 1;
+  if (items.slice(0, taken).some((item) => item?.type === "SpreadElement")) return null;
+  if (!source.named) return copy(items.slice(taken));
+  if (items.some((item) => item?.type === "SpreadElement")) return null;
+  return items.slice(taken).map((item, index) =>
+    item && either(readItem(source, taken + index, at), copy(item))
+  );
+}
+
+function propertiesLeft(source: Source, pattern: ASTNode, at: ASTNode): ASTNode[] | null {
+  if (source.value.type !== "ObjectExpression") return null;
+  const taken = nodes(pattern.properties).filter((entry) => entry.type === "ObjectProperty")
+    .map(propertyName);
+  const written = nodes(source.value.properties);
+  const known = !taken.includes(null) &&
+    written.every((entry) => entry.type !== "SpreadElement" && propertyName(entry) !== null);
+  if (!known) return null;
+  const left = written.filter((entry) => !taken.includes(propertyName(entry)));
+  if (!source.named) return copy(left);
+  return left.map((entry) => {
+    const key = make("StringLiteral", at, { value: propertyName(entry) });
+    const read = make("MemberExpression", at, {
+      object: copy(source.reference),
+      property: copy(key),
+      computed: true,
+    });
+    // Its value now, or as it was written.
+    const value = entry.type === "ObjectProperty"
+      ? either(read, copy(entry.value as ASTNode))
+      : read;
+    return make("ObjectProperty", at, { key, value, computed: false, shorthand: false });
+  });
 }
 
 function readProperty(source: Source, property: ASTNode): ASTNode {
@@ -259,6 +302,9 @@ function takeProperties(pattern: ASTNode, source: Source, reads: Reads): void {
 
 class PatternWriter {
   private names = 0;
+
+  constructor(private readonly literals: Literals) {}
+
   /** Names needed inside an expression, for each function around it. */
   private readonly hoisted: string[][] = [];
 
@@ -292,6 +338,7 @@ class PatternWriter {
       for (const part of ["left", "right"]) this.writeChild(child, part, child[part] as ASTNode);
       const body: ASTNode[] = [];
       takeOut(child.left as ASTNode, child.right as ASTNode, {
+        literals: this.literals,
         keep: (value) => {
           const name = this.name();
           body.push(declaration(child, "const", [this.declarator(name, value)]));
@@ -337,6 +384,7 @@ class PatternWriter {
   private declarators(pattern: ASTNode, value: ASTNode): ASTNode[] {
     const list: ASTNode[] = [];
     takeOut(pattern, value, {
+      literals: this.literals,
       keep: (kept) => {
         const name = this.name();
         list.push(this.declarator(name, kept));
@@ -357,6 +405,7 @@ class PatternWriter {
     };
     const result = keep(node.right as ASTNode);
     takeOut(node.left as ASTNode, copy(result), {
+      literals: this.literals,
       keep,
       give: (target, value) => expressions.push(assign(target, value)),
     });
@@ -478,7 +527,7 @@ function renumber(node: ASTNode, position: { next: number }): void {
 
 /** Rewrite the tracked patterns of `program`, which this changes in place. */
 export function writePatternsAsReads(program: ASTNode): void {
-  new PatternWriter().write(program);
+  new PatternWriter(literalsOf(program)).write(program);
   renumber(program, { next: 0 });
 }
 

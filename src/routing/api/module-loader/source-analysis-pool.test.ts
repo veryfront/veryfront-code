@@ -252,6 +252,30 @@ describe("ProjectBuildLimiter", () => {
     }
   });
 
+  it("does not take the time a second check waits for a worker", async () => {
+    const { seen, factory } = patternWorkers(() => Promise.resolve(null));
+    const limiter = new ProjectBuildLimiter(
+      { buildBudgetMs: 60, patternChecksPerBuildMs: 150, maxWorkers: 1 },
+      () => ({ ...factory(), locateImportMeta: () => new Promise(() => {}) }),
+    );
+    try {
+      const scan = await limiter.run("project:a", async ({ analyze }) => {
+        const analysis = await analyze("1", {});
+        // Another project holds the only worker from here on.
+        limiter.sharedImportMetaLocator("project:b", 10_000)("busy").catch(() => {});
+        return await validateHTTPImports("1", [], {
+          analyze: Object.assign(() => Promise.resolve(analysis), {
+            analyzePatterns: analyze.analyzePatterns,
+          }),
+        });
+      });
+      assertEquals(scan.specifiers, []);
+      assertEquals(seen.checked, []);
+    } finally {
+      limiter.close();
+    }
+  });
+
   it("does not take the time of second checks from a build's budget", async () => {
     const slow = () => new Promise<null>((resolve) => setTimeout(() => resolve(null), 150));
     const { seen, factory } = patternWorkers(slow, 60);

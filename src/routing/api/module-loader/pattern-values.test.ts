@@ -307,6 +307,10 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
     "the rest without a removed property":
       `const { meta: _, ...data } = { meta: Object, count: 1 }; export { data };`,
     "the rest without a removed item": `const [_, ...data] = [Object, 1]; export { data };`,
+    "the rest of a named object without a removed property":
+      `const field = { type: Object, label: "a" }; const { type, ...shown } = field; export { shown };`,
+    "the rest of a named list without a removed item":
+      `const list = [Object, 1]; const [_, ...shown] = list; export { shown };`,
     "a removed property": `export const f = (o) => { const { id: _, ...rest } = o; return rest; };`,
   };
   for (const [name, source] of Object.entries(ORDINARY)) {
@@ -385,6 +389,16 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
         `const o = {}; const { y = (o.b = require), x = o.b("q") } = (o.b = 1, {});`,
         `const o = {}; const [y = (o.b = require), x = o.b] = (o.b = 1, []); x("q");`,
         `const o = {}; const { a: { x = o.b("q") } = (o.b = require, {}) } = (o.b = 1, {});`,
+      ]
+    ) assertEquals(await isAccepted(source, false), false, source);
+  });
+
+  it("finds what is left in the rest of a named value", async () => {
+    for (
+      const source of [
+        `const o = { a: 1, b: Object }; const { a, ...r } = o; export { r };`,
+        `const o = { a: 1, b: 2 }; o.b = require; const { a, ...r } = o; r.b("q");`,
+        `const o = [1, Object]; const [a, ...r] = o; export { r };`,
       ]
     ) assertEquals(await isAccepted(source, false), false, source);
   });
