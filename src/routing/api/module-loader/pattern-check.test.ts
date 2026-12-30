@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { BabelParseOnlyParser } from "@veryfront/ext-parser-babel/parser-only";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
@@ -6,7 +7,7 @@ import {
   type SourceAnalyzer,
   validateHTTPImports,
 } from "./http-validator.ts";
-import { analyzePatterns } from "./pattern-check.ts";
+import { analyzeAndFindPatterns, analyzePatterns } from "./pattern-check.ts";
 import type { SourceCapabilityAnalysis } from "./source-capability-analyzer.ts";
 import { __setStepLimitForTests } from "./value-resolution.ts";
 
@@ -136,6 +137,27 @@ describe("routing/api/module-loader the second source check", () => {
       assertEquals(await analyzePatterns(source, {}), null);
       assertEquals(performance.now() - started < 5_000, true);
     }
+  });
+
+  it("has nothing to add when copies of copies would take too much memory", async () => {
+    let loops = `[${",".repeat(100_000)}]`;
+    let rests = loops;
+    for (let depth = 0; depth < 13; depth++) {
+      loops = `[() => { for (const { x } of ${loops}); }]`;
+      rests = `() => { const { a, ...r } = { a: 1, b: ${rests} }; }`;
+    }
+    for (const value of [loops, rests]) {
+      const started = performance.now();
+      assertEquals(await analyzePatterns(`export const f = ${value};`, {}), null);
+      assertEquals(performance.now() - started < 5_000, true);
+    }
+  });
+
+  it("does not stand in the way of a very long list", async () => {
+    const source = `export const words = [${"1,".repeat(150_000)}];`;
+    const analysis = await analyzeAndFindPatterns(source, {}, new BabelParseOnlyParser());
+    assertEquals([analysis?.hasPatterns, analysis?.hasDynamicCodeGeneration], [false, false]);
+    assertEquals(await analyzePatterns(source, {}), null);
   });
 
   it("answers for names that stand for each other", async () => {

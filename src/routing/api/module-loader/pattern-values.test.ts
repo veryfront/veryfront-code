@@ -252,6 +252,11 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       "const o = { b: require }; export const f = ({ x = (o.b = 1) }) => o.b('q');",
       "const o = { b: require }; const { x = Object.defineProperty(o, 'b', { value: 1 }) } = { x: 2 }; o.b('q');",
     ],
+    "a constant from a value that is not written next to it": [
+      "const g = () => ({ a: require }); const { a: v } = g(); v('q');",
+      "class K { static r = require; } const { r: v } = K; v('q');",
+      "let l; l = { a: require }; const { a: v } = l; v('q');",
+    ],
     "a name taken out of plain data": [
       "var n = 'x'; var { a: n } = { a: 'constructor' }; (() => 1)[n]('q')();",
       "const o = {}; const { constructor: { constructor: f } } = o; f('q')();",

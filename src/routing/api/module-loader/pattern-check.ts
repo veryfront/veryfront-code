@@ -22,6 +22,15 @@ import {
 /** Far below the first check's limit: this check may be skipped, not slow. */
 const MAX_PATTERN_CHECK_STEPS = 10_000_000;
 
+/** A failure here must not replace the first check's answer: the second one looks again. */
+function mayHavePattern(program: ASTNode): boolean {
+  try {
+    return hasTrackedPattern(program);
+  } catch {
+    return true;
+  }
+}
+
 /** The first check, unchanged, that also looks for patterns in what it parsed. */
 export async function analyzeAndFindPatterns(
   source: string,
@@ -34,10 +43,7 @@ export async function analyzeAndFindPatterns(
   });
   if (analysis === null) return null;
   const refused = analysis.hasDynamicCodeGeneration && !analysis.onlyReadsVariableKeys;
-  return {
-    ...analysis,
-    hasPatterns: !refused && parsed !== undefined && hasTrackedPattern(parsed),
-  };
+  return { ...analysis, hasPatterns: !refused && parsed !== undefined && mayHavePattern(parsed) };
 }
 
 /**

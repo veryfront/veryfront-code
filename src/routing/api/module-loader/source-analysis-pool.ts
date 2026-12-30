@@ -318,6 +318,8 @@ class BuildBudget {
     this.ended = true;
     clearTimeout(this.timer);
     clearTimeout(this.patternTimer);
+    // A build that failed can leave checks behind that nobody waits for.
+    this.patternChecks.abort();
   }
 }
 

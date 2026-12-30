@@ -49,7 +49,10 @@ function children(node: ASTNode): ASTNode[] {
   for (const [key, value] of Object.entries(node)) {
     if (SKIPPED_KEYS.has(key)) continue;
     if (isNode(value)) found.push(value);
-    else if (Array.isArray(value)) found.push(...nodes(value));
+    else if (Array.isArray(value)) {
+      // One by one: a list can be too long for the arguments of one call.
+      for (const item of value) if (isNode(item)) found.push(item);
+    }
   }
   return found;
 }
@@ -147,7 +150,10 @@ function countAdded(count: number): void {
 }
 
 function copy<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(copy) as T;
+  if (Array.isArray(value)) {
+    countAdded(value.length);
+    return value.map(copy) as T;
+  }
   if (!isNode(value)) return value;
   countAdded(1);
   return Object.fromEntries(
@@ -617,7 +623,7 @@ class PatternWriter {
     if (node.type === "VariableDeclaration") {
       node.declarations = nodes(node.declarations).flatMap((entry) =>
         isTrackedDeclarator(entry)
-          ? this.declarators(entry.id as ASTNode, entry.init as ASTNode)
+          ? this.declarators(entry.id as ASTNode, entry.init as ASTNode, node.kind)
           : [entry]
       );
       return node;
@@ -625,7 +631,7 @@ class PatternWriter {
     if (node.type === "AssignmentExpression") return this.writeAssignment(node);
     if (node.type === "CatchClause") {
       const name = this.name();
-      const taken = this.declarators(node.param as ASTNode, identifier(name, node));
+      const taken = this.declarators(node.param as ASTNode, identifier(name, node), "let");
       node.param = identifier(name, node);
       this.prepend(node.body as ASTNode, declaration(node, "let", taken));
       return node;
@@ -638,7 +644,7 @@ class PatternWriter {
     return make("VariableDeclarator", init, { id: identifier(name, init), init });
   }
 
-  private declarators(pattern: ASTNode, value: ASTNode): ASTNode[] {
+  private declarators(pattern: ASTNode, value: ASTNode, kind: unknown): ASTNode[] {
     const list: ASTNode[] = [];
     takeOut(pattern, value, {
       literals: this.literals,
@@ -648,7 +654,10 @@ class PatternWriter {
         return identifier(name, kept);
       },
       give: (target, read) => {
-        const [id, init] = unknownRead(target, read, this.literals);
+        // A constant never gets another value, so its read can stay a read.
+        const [id, init] = kind === "const"
+          ? [target, read]
+          : unknownRead(target, read, this.literals);
         list.push(make("VariableDeclarator", target, { id, init }));
       },
     });
@@ -687,7 +696,7 @@ class PatternWriter {
       const name = this.name();
       const rest = parameter.type === "RestElement";
       const target = rest ? parameter.argument as ASTNode : parameter;
-      taken.push(...this.declarators(target, identifier(name, parameter)));
+      taken.push(...this.declarators(target, identifier(name, parameter), "var"));
       const incoming = identifier(name, parameter);
       return rest ? make("RestElement", parameter, { argument: incoming }) : incoming;
     });
@@ -706,7 +715,7 @@ class PatternWriter {
     const value = anyOf([...copy(items), identifier(name, left)]);
     let statement: ASTNode;
     if (left.type === "VariableDeclaration") {
-      statement = declaration(left, left.kind, this.declarators(pattern, value));
+      statement = declaration(left, left.kind, this.declarators(pattern, value, left.kind));
     } else {
       statement = make("ExpressionStatement", left, {});
       this.writeChild(
