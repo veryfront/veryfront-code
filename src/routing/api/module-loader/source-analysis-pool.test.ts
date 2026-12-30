@@ -66,18 +66,52 @@ function tick(): Promise<void> {
 }
 
 /**
- * Source the capability analysis takes seconds on: each binding's object
- * reads the previous binding, and the analysis cost grows superlinearly.
+ * Source the capability analysis takes a while on: each line reads every value
+ * the variable had before, and the analysis cost grows faster than the source.
  */
-function heavySource(bindings: number): string {
-  let source = "const o0 = { a: 1 };\n";
-  for (let i = 1; i < bindings; i++) {
-    source += `const o${i} = { a: o${i - 1}.a, b: o${i - 1} };\n`;
-  }
-  return `${source}export default o${bindings - 1};\n`;
+function heavySource(lines: number): string {
+  return `export const f = (q) => { let s = q;\n${
+    "s = s.replace(/a/, 'b').trim();\n".repeat(lines)
+  }return s; };\n`;
 }
 
 describe("ProjectBuildLimiter", () => {
+  it("checks a module that is too complex once per project and content", async () => {
+    const refusal: SourceCapabilityAnalysis = {
+      ...EMPTY_ANALYSIS,
+      hasDynamicCodeGeneration: true,
+      tooComplex: true,
+    };
+    const checked: string[] = [];
+    const limiter = new ProjectBuildLimiter({}, () => ({
+      analyze: (source) => {
+        checked.push(source);
+        return Promise.resolve(source.startsWith("huge") ? refusal : EMPTY_ANALYSIS);
+      },
+      locateImportMeta: () => Promise.resolve(NO_IMPORT_META),
+      terminate: () => {},
+    }));
+    const check = (project: string, source: string, commonJS?: boolean) =>
+      limiter.run(
+        project,
+        ({ analyze }) => analyze(source, commonJS === undefined ? {} : { commonJS }),
+      );
+    try {
+      assertEquals((await check("project:a", "huge 1"))?.tooComplex, true);
+      assertEquals((await check("project:a", "huge 1"))?.tooComplex, true);
+      assertEquals(checked, ["huge 1"]);
+      // Other content, another reading and another project are checked anew.
+      await check("project:a", "huge 2");
+      await check("project:a", "huge 1", true);
+      await check("project:b", "huge 1");
+      await check("project:a", "small");
+      await check("project:a", "small");
+      assertEquals(checked, ["huge 1", "huge 2", "huge 1", "huge 1", "small", "small"]);
+    } finally {
+      limiter.close();
+    }
+  });
+
   it("fails a build past its budget with a typed error and stops its worker", async () => {
     const workers = new ControlledWorkers();
     const limiter = new ProjectBuildLimiter({ buildBudgetMs: 30 }, workers.factory);
@@ -363,7 +397,7 @@ describe("ProjectBuildLimiter", () => {
     async () => {
       const limiter = new ProjectBuildLimiter({ buildBudgetMs: 120_000 });
       try {
-        const heavy = heavySource(170);
+        const heavy = heavySource(150);
         let maxLagMs = 0;
         let last = performance.now();
         const probe = setInterval(() => {

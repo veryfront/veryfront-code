@@ -5,13 +5,14 @@
  * it runs here rather than on the server's request event loop. The parser is
  * part of this worker's initial module graph, and the source is only parsed,
  * never executed. The worker serves one request at a time; the host
- * terminates it when a build exceeds its budget.
+ * stops it when a build exceeds its budget.
  *
  * @module
  */
 
 import { BabelParseOnlyParser } from "@veryfront/ext-parser-babel/parser-only";
 import { analyzeSourceCapabilities, locateImportMetaSites } from "./source-capability-analyzer.ts";
+import { setStopFlag } from "./value-resolution.ts";
 import type {
   SourceAnalysisWorkerRequest,
   SourceAnalysisWorkerResponse,
@@ -35,13 +36,15 @@ function isRequest(value: unknown): value is SourceAnalysisWorkerRequest {
   const request = value as Partial<SourceAnalysisWorkerRequest>;
   return typeof request.id === "number" && typeof request.source === "string" &&
     (request.commonJS === undefined || typeof request.commonJS === "boolean") &&
-    (request.task === undefined || request.task === "import-meta");
+    (request.task === undefined || request.task === "import-meta") &&
+    (request.stop === undefined || request.stop instanceof Int32Array);
 }
 
 function serve(scope: WorkerScope): void {
   scope.addEventListener("message", (event) => {
     const request = event.data;
     if (!isRequest(request)) return;
+    setStopFlag(request.stop);
     const fail = (error: unknown): void =>
       scope.postMessage({
         id: request.id,

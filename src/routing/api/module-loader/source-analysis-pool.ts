@@ -10,7 +10,7 @@
  * - A project runs at most `maxConcurrentBuildsPerProject` builds; further
  *   builds queue behind that project's own builds, up to a queue bound.
  * - Each build has a wall-clock budget. When it runs out, the build fails with
- *   a typed overload error and its running analysis worker is terminated.
+ *   a typed overload error and its running analysis is stopped.
  * - Analysis jobs are dispatched round-robin across projects, and one project
  *   holds at most `maxWorkersPerProject` workers at a time.
  *
@@ -18,7 +18,7 @@
  */
 
 import { SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
-import { serverLogger } from "#veryfront/utils";
+import { computeHash, serverLogger } from "#veryfront/utils";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { unrefTimer } from "#veryfront/platform/compat/process/lifecycle.ts";
 import type { SourceAnalyzer } from "./http-validator.ts";
@@ -39,6 +39,8 @@ export interface SourceAnalysisWorkerRequest {
   readonly commonJS?: boolean;
   /** Absent runs the capability analysis. */
   readonly task?: "import-meta";
+  /** Not zero once the host has given up on this worker. */
+  readonly stop?: Int32Array;
 }
 
 export type SourceAnalysisWorkerResponse =
@@ -130,6 +132,8 @@ function workerEntryUrl(): URL {
  */
 export function createDenoAnalysisWorker(): AnalysisWorker {
   const worker = new Worker(workerEntryUrl(), { type: "module" });
+  // Tells a running analysis to end together with its worker.
+  const stop = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   let nextId = 0;
   let pending:
     | {
@@ -164,7 +168,7 @@ export function createDenoAnalysisWorker(): AnalysisWorker {
     return new Promise((resolve, reject) => {
       const id = ++nextId;
       pending = { id, resolve, reject };
-      worker.postMessage({ ...request, id });
+      worker.postMessage({ ...request, id, stop });
     });
   };
 
@@ -183,6 +187,7 @@ export function createDenoAnalysisWorker(): AnalysisWorker {
       return response.importMeta;
     },
     terminate() {
+      Atomics.store(stop, 0, 1);
       fail("worker terminated");
       worker.terminate();
     },
@@ -211,6 +216,9 @@ interface IdleWorker {
   readonly timer: ReturnType<typeof setTimeout>;
 }
 
+/** Modules remembered as too complex to check, over all projects. */
+const MAX_REFUSED_MODULES = 1_000;
+
 export class ProjectBuildLimiter {
   private readonly limits: ProjectBuildLimits;
   private readonly projects = new Map<string, ProjectBuildState>();
@@ -219,6 +227,11 @@ export class ProjectBuildLimiter {
   private readonly workersPerProject = new Map<string, number>();
   private readonly idle: IdleWorker[] = [];
   private readonly busy = new Set<AnalysisWorker>();
+  /**
+   * Refusals of modules that are too complex to check, by project and content.
+   * Each used up its step limit, so no route computes one a second time.
+   */
+  private readonly refused = new Map<string, SourceCapabilityAnalysis>();
   private closed = false;
   /** Set when this runtime cannot start a worker at all. */
   private workerUnavailable = false;
@@ -373,14 +386,32 @@ export class ProjectBuildLimiter {
   private analyzerFor(projectKey: string, signal: AbortSignal): SourceAnalyzer {
     const locateImportMeta: ImportMetaLocator = (source) =>
       this.locateImportMeta(projectKey, signal, source);
-    const analyze: SourceAnalyzer = (source, options) =>
-      this.submit(
+    const analyze: SourceAnalyzer = async (source, options) => {
+      const key = () => refusedModuleKey(projectKey, source, options);
+      if (this.refused.size > 0) {
+        const refusal = this.refused.get(await key());
+        if (refusal !== undefined) return refusal;
+      }
+      const analysis = await this.submit(
         projectKey,
         signal,
         (worker) => worker.analyze(source, options),
         () => analyzeSourceCapabilities(source, options),
       );
+      if (analysis?.tooComplex === true) this.rememberRefusal(await key(), analysis);
+      return analysis;
+    };
     return Object.assign(analyze, { locateImportMeta });
+  }
+
+  private rememberRefusal(key: string, refusal: SourceCapabilityAnalysis): void {
+    if (this.refused.size >= MAX_REFUSED_MODULES) {
+      for (const oldest of this.refused.keys()) {
+        this.refused.delete(oldest);
+        break;
+      }
+    }
+    this.refused.set(key, refusal);
   }
 
   private submit<T>(
@@ -525,6 +556,14 @@ export class ProjectBuildLimiter {
     unrefTimer(timer);
     this.idle.push({ worker, timer });
   }
+}
+
+async function refusedModuleKey(
+  projectKey: string,
+  source: string,
+  options: SourceParseOptions,
+): Promise<string> {
+  return `${await computeHash(source)}:${options.commonJS}:${projectKey}`;
 }
 
 function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {

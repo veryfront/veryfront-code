@@ -1,0 +1,385 @@
+/**
+ * Bookkeeping for the value lookups of the source capability analysis.
+ *
+ * One lookup asks many others, and several of them ask about the same part of
+ * an expression. Without reuse, the work multiplies with every call in a chain
+ * such as `a.b().c().d()`. Every lookup also follows a path of bindings it must
+ * not visit twice, so its answer can depend on where it was asked. An answer is
+ * therefore reused only where everything it depended on is the same.
+ *
+ * The analysis is synchronous, so one state per thread is enough. Each analysis
+ * starts with {@linkcode startValueResolution}.
+ *
+ * @module
+ */
+
+import type { ASTNode } from "#veryfront/extensions/parser/index.ts";
+
+/** A scope of the module, compared by identity. */
+export interface ScopeIdentity {
+  readonly kind: string;
+}
+
+/** A variable of the module, compared by identity. */
+export interface BindingIdentity {
+  readonly scope: ScopeIdentity;
+}
+
+/**
+ * The most steps one module may take. The largest real modules checked while
+ * choosing it need well under a tenth of this.
+ */
+export const MAX_RESOLUTION_STEPS = 300_000_000;
+
+/**
+ * Answers kept for one question, newest first: neighbouring lookups follow
+ * similar paths, so the newest answers are the most likely to hold again.
+ */
+const MAX_ANSWERS_PER_QUESTION = 64;
+
+/**
+ * Entries one generation of answers may hold together. The previous generation
+ * is kept as well, so twice this number bounds the memory.
+ */
+const MAX_GENERATION_ENTRIES = 8_000_000;
+
+/** The analysis stopped because the module needs more steps than allowed. */
+export class ResolutionLimitError extends Error {
+  constructor() {
+    super("source analysis exceeded its step limit");
+    this.name = "ResolutionLimitError";
+  }
+}
+
+/** Whoever asked for the analysis no longer wants it. */
+export class ResolutionStoppedError extends Error {
+  constructor() {
+    super("source analysis was stopped");
+    this.name = "ResolutionStoppedError";
+  }
+}
+
+interface Answer {
+  readonly scope: ScopeIdentity;
+  readonly value: unknown;
+  /** Bindings the lookup asked for that were on the path before it, and that were not. */
+  readonly onPath: readonly BindingIdentity[];
+  readonly offPath: readonly BindingIdentity[];
+  readonly expressions: readonly AskedExpressions[];
+  /** Bindings the lookup added to its path, which its caller sees. */
+  readonly added: readonly BindingIdentity[];
+}
+
+/** Expressions a lookup asked for that were in progress before it, and that were not. */
+interface AskedExpressions {
+  readonly active: ActiveExpressions;
+  readonly inProgress: readonly ASTNode[];
+  readonly idle: readonly ASTNode[];
+}
+
+/** A lookup that is either answered already or still has to be resolved. */
+export interface Lookup<T> {
+  readonly answered: boolean;
+  readonly value: T | undefined;
+  readonly recording: Recording | undefined;
+}
+
+interface Recording {
+  readonly parent: Recording | null;
+  readonly node: ASTNode;
+  readonly question: string;
+  readonly scope: ScopeIdentity;
+  readonly path: BindingPath;
+  readonly pathSize: number;
+  readonly startedAt: number;
+  readonly bindings: Map<BindingIdentity, boolean>;
+  readonly expressions: Map<ActiveExpressions, Map<ASTNode, boolean>>;
+}
+
+/** Expressions one kind of lookup is resolving now, with the time each started. */
+type ActiveExpressions = Map<ASTNode, number>;
+
+/** Steps between two looks at the stop flag. */
+const STEPS_PER_CHECK = 1 << 16;
+
+let stepLimit = MAX_RESOLUTION_STEPS;
+let remainingSteps = Infinity;
+let nextCheck = 0;
+let stopFlag: Int32Array | undefined;
+let clock = 0;
+let recording: Recording | null = null;
+type Answers = WeakMap<ASTNode, Map<string, Answer[]>>;
+let answers: Answers = new WeakMap();
+let previousAnswers: Answers = new WeakMap();
+let keptEntries = 0;
+let activeExpressions = new Map<string, ActiveExpressions>();
+
+/** Forget everything about the previous module and allow `steps` for this one. */
+export function startValueResolution(steps: number = stepLimit): void {
+  remainingSteps = steps;
+  nextCheck = steps;
+  clock = 0;
+  recording = null;
+  activeExpressions = new Map();
+  forgetResolvedValues();
+}
+
+/**
+ * Stop the analyses on this thread once the first element of `flag` is not
+ * zero. The analysis is synchronous, so another thread tells it this way.
+ */
+export function setStopFlag(flag: Int32Array | undefined): void {
+  stopFlag = flag;
+}
+
+/** @internal Replace the step limit in tests; absent restores it. */
+export function __setStepLimitForTests(steps: number = MAX_RESOLUTION_STEPS): void {
+  stepLimit = steps;
+}
+
+/** Steps left for the current module. */
+export function remainingResolutionSteps(): number {
+  return remainingSteps;
+}
+
+/** Forget every answer, because what the analysis knows about a binding changed. */
+export function forgetResolvedValues(): void {
+  answers = new WeakMap();
+  previousAnswers = new WeakMap();
+  keptEntries = 0;
+}
+
+/** Count work. Throws once the module has used up its steps or was stopped. */
+export function countResolutionSteps(steps = 1): void {
+  remainingSteps -= steps;
+  if (remainingSteps < nextCheck) checkResolution();
+}
+
+function checkResolution(): void {
+  if (remainingSteps < 0) throw new ResolutionLimitError();
+  if (stopFlag !== undefined && Atomics.load(stopFlag, 0) !== 0) throw new ResolutionStoppedError();
+  nextCheck = Math.max(0, remainingSteps - STEPS_PER_CHECK);
+}
+
+/** The bindings a lookup has followed. A copy starts a separate branch. */
+export class BindingPath {
+  private readonly positions = new Map<BindingIdentity, number>();
+
+  constructor(from?: BindingPath) {
+    if (from === undefined) return;
+    countResolutionSteps(1 + (from.size >> 2));
+    for (const [binding, position] of from.positions) this.positions.set(binding, position);
+  }
+
+  get size(): number {
+    return this.positions.size;
+  }
+
+  has(binding: BindingIdentity): boolean {
+    countResolutionSteps();
+    noteBinding(binding);
+    return this.positions.has(binding);
+  }
+
+  add(binding: BindingIdentity): void {
+    noteBinding(binding);
+    if (!this.positions.has(binding)) this.positions.set(binding, this.positions.size);
+  }
+
+  addAll(other: BindingPath): void {
+    countResolutionSteps(1 + (other.size >> 2));
+    for (const binding of other.positions.keys()) this.add(binding);
+  }
+
+  /** @internal Whether the binding was here when the path had `size` bindings. */
+  hadBefore(binding: BindingIdentity, size: number): boolean {
+    const position = this.positions.get(binding);
+    return position !== undefined && position < size;
+  }
+
+  /** @internal The bindings added since the path had `size` of them. */
+  addedSince(size: number): BindingIdentity[] {
+    return size === this.positions.size ? [] : [...this.positions.keys()].slice(size);
+  }
+}
+
+function noteBinding(binding: BindingIdentity): void {
+  if (recording === null || recording.bindings.has(binding)) return;
+  recording.bindings.set(binding, recording.path.hadBefore(binding, recording.pathSize));
+}
+
+function noteExpression(active: ActiveExpressions, expression: ASTNode): void {
+  if (recording === null) return;
+  let noted = recording.expressions.get(active);
+  if (noted === undefined) {
+    noted = new Map();
+    recording.expressions.set(active, noted);
+  }
+  if (noted.has(expression)) return;
+  const startedAt = active.get(expression);
+  noted.set(expression, startedAt !== undefined && startedAt < recording.startedAt);
+}
+
+/**
+ * Mark an expression as in progress for one kind of lookup. False when it
+ * already is: a value that reads itself adds nothing the outer lookup does not
+ * already consider.
+ */
+export function enterExpression(lookup: string, query: string, expression: ASTNode): boolean {
+  const key = `${lookup}:${query}`;
+  let active = activeExpressions.get(key);
+  if (active === undefined) {
+    active = new Map();
+    activeExpressions.set(key, active);
+  }
+  noteExpression(active, expression);
+  if (active.has(expression)) return false;
+  active.set(expression, clock++);
+  return true;
+}
+
+export function leaveExpression(lookup: string, query: string, expression: ASTNode): void {
+  activeExpressions.get(`${lookup}:${query}`)?.delete(expression);
+}
+
+function answerHolds(answer: Answer, scope: ScopeIdentity, path: BindingPath): boolean {
+  if (answer.scope !== scope) return false;
+  countResolutionSteps(1 + (answer.offPath.length >> 3));
+  const isOnPath = (binding: BindingIdentity) => path.hadBefore(binding, path.size);
+  return answer.onPath.every(isOnPath) && !answer.offPath.some(isOnPath) &&
+    answer.expressions.every(({ active, inProgress, idle }) =>
+      inProgress.every((expression) => active.has(expression)) &&
+      (active.size === 0 || !idle.some((expression) => active.has(expression)))
+    );
+}
+
+/** What a recording marked with `mark`. */
+function markedAs<T>(mark: boolean, marks: ReadonlyMap<T, boolean>): T[] {
+  const marked: T[] = [];
+  for (const [item, value] of marks) if (value === mark) marked.push(item);
+  return marked;
+}
+
+/** Entries an answer holds: itself, its values and what it depends on. */
+function answerSize(answer: Answer): number {
+  let size = 8 + answer.onPath.length + answer.offPath.length + answer.added.length;
+  if (Array.isArray(answer.value)) size += answer.value.length;
+  for (const { inProgress, idle } of answer.expressions) size += inProgress.length + idle.length;
+  return size;
+}
+
+/** The outer lookup depends on everything the inner one depended on. */
+function noteDependencies(answer: Answer): void {
+  if (recording === null) return;
+  countResolutionSteps(answerSize(answer));
+  answer.onPath.forEach(noteBinding);
+  answer.offPath.forEach(noteBinding);
+  for (const { active, inProgress, idle } of answer.expressions) {
+    for (const expression of inProgress) noteExpression(active, expression);
+    for (const expression of idle) noteExpression(active, expression);
+  }
+}
+
+/**
+ * One value can be reached in many ways, and every way lists it again. The
+ * analysis only asks whether some or all values match, so once is enough.
+ */
+function withoutRepeats<T>(value: T): T {
+  if (!Array.isArray(value) || value.length < 2) return value;
+  countResolutionSteps(value.length);
+  return [...new Set(value)] as T;
+}
+
+function findAnswer(
+  from: Answers,
+  question: string,
+  node: ASTNode,
+  scope: ScopeIdentity,
+  path: BindingPath,
+): Answer | undefined {
+  return from.get(node)?.get(question)?.find((answer) => answerHolds(answer, scope, path));
+}
+
+function keepAnswer(question: string, node: ASTNode, answer: Answer): void {
+  keptEntries += answerSize(answer);
+  if (keptEntries > MAX_GENERATION_ENTRIES) {
+    previousAnswers = answers;
+    answers = new WeakMap();
+    keptEntries = answerSize(answer);
+  }
+  let questions = answers.get(node);
+  if (questions === undefined) {
+    questions = new Map();
+    answers.set(node, questions);
+  }
+  const known = questions.get(question);
+  if (known === undefined) {
+    questions.set(question, [answer]);
+    return;
+  }
+  if (known.length === MAX_ANSWERS_PER_QUESTION) {
+    keptEntries -= answerSize(known.pop() as Answer);
+  }
+  known.unshift(answer);
+}
+
+/**
+ * Ask a question about `node`, reusing an earlier answer where it still holds.
+ * `question` names the lookup and its other arguments. Unless the result is
+ * answered, resolve it and pass the value to {@linkcode closeLookup}. The two
+ * calls leave no frame between a lookup and the next one, because lookups nest
+ * as deep as the code does.
+ */
+export function openLookup<T>(
+  question: string,
+  node: ASTNode,
+  scope: ScopeIdentity,
+  path: BindingPath,
+): Lookup<T> {
+  countResolutionSteps();
+  let answer = findAnswer(answers, question, node, scope, path);
+  if (answer === undefined) {
+    answer = findAnswer(previousAnswers, question, node, scope, path);
+    if (answer !== undefined) keepAnswer(question, node, answer);
+  }
+  if (answer !== undefined) {
+    noteDependencies(answer);
+    for (const binding of answer.added) path.add(binding);
+    if (Array.isArray(answer.value)) countResolutionSteps(answer.value.length);
+    return { answered: true, value: answer.value as T, recording: undefined };
+  }
+  recording = {
+    parent: recording,
+    node,
+    question,
+    scope,
+    path,
+    pathSize: path.size,
+    startedAt: clock,
+    bindings: new Map(),
+    expressions: new Map(),
+  };
+  return { answered: false, value: undefined, recording };
+}
+
+/** Keep the value a lookup resolved to, and return it. */
+export function closeLookup<T>(lookup: Lookup<T>, resolved: T): T {
+  if (lookup.recording === undefined) return resolved;
+  const { bindings, expressions, node, parent, path, pathSize, question, scope } = lookup.recording;
+  const answer: Answer = {
+    scope,
+    value: withoutRepeats(resolved),
+    onPath: markedAs(true, bindings),
+    offPath: markedAs(false, bindings),
+    expressions: Array.from(expressions, ([active, marks]) => ({
+      active,
+      inProgress: markedAs(true, marks),
+      idle: markedAs(false, marks),
+    })),
+    added: path.addedSince(pathSize),
+  };
+  recording = parent;
+  noteDependencies(answer);
+  keepAnswer(question, node, answer);
+  return answer.value as T;
+}
