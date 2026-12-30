@@ -1611,7 +1611,7 @@ function createImportMapPlugin(options: {
           // Hand it to the HTTP plugin's namespace rather than to esbuild's
           // default resolver, which cannot fetch a URL: that plugin is what
           // enforces the remote allow-list on the module and its own imports.
-          logger.debug(`Import map resolved to HTTP URL: ${args.path} -> ${resolvedPath}`);
+          logger.debug(`Import map resolved to HTTP URL: ${remoteOrigin(resolvedPath)}`);
           return { path: resolvedPath, namespace: "http-url" };
         }
 
@@ -2443,6 +2443,25 @@ function isProjectSourceDiagnostic(
   );
 }
 
+function formatBuildDiagnostic(
+  diagnostic: BuildMessage | undefined,
+  projectDir: string,
+  workingDir: string,
+): string {
+  // Drop an esbuild namespace such as `http-url:`, but not a URL's own scheme.
+  const location = diagnostic?.location?.file;
+  const file = location === undefined
+    ? undefined
+    : replaceMatches(location, /^[a-z][a-z-]+:(?!\/\/)/g, () => "");
+  const where = file
+    ? `${buildLocationLabel(file, pathHelper.resolve(projectDir), workingDir)}:` +
+      // esbuild columns are zero-based; editors count from one.
+      `${diagnostic?.location?.line}:${(diagnostic?.location?.column ?? 0) + 1}: `
+    : "";
+  const text = diagnostic?.text ?? "";
+  return where + redactFreeText(text.length > 0 ? text : "unknown error");
+}
+
 /**
  * A failed build, reported by its first error with a project-relative
  * location. esbuild's own failure message gives the location relative to the
@@ -2462,20 +2481,8 @@ export function buildFailure(
   projectDir: string,
   workingDir: string,
 ): Error {
-  const first = errors[0];
-  // Drop an esbuild namespace such as `http-url:`, but not a URL's own scheme.
-  const location = first?.location?.file;
-  const file = location === undefined
-    ? undefined
-    : replaceMatches(location, /^[a-z][a-z-]+:(?!\/\/)/g, () => "");
-  const where = file
-    ? `${buildLocationLabel(file, pathHelper.resolve(projectDir), workingDir)}:` +
-      // esbuild columns are zero-based; editors count from one.
-      `${first?.location?.line}:${(first?.location?.column ?? 0) + 1}: `
-    : "";
-  const text = first?.text ?? "";
-  const message = `[API] handler build failed: ${where}${
-    redactFreeText(text.length > 0 ? text : "unknown error")
+  const message = `[API] handler build failed: ${
+    formatBuildDiagnostic(errors[0], projectDir, workingDir)
   }`;
   return errors.length > 0 &&
       errors.every((error) =>
@@ -2802,6 +2809,9 @@ function buildTranspiledModuleSourceUncached(options: {
         return target === "" ? null : target;
       };
       const request: BundleOptions = {
+        // Raw diagnostics echo the import line, including URL credentials and
+        // queries. Host builds already report errors through buildFailure.
+        ...(frameworkLinkage === "host" ? { logLevel: "silent" } : {}),
         bundle: true,
         write: false,
         format: "esm",
@@ -2902,6 +2912,7 @@ function buildTranspiledModuleSourceUncached(options: {
               : {}),
           }),
           createHTTPPlugin({
+            hostExecution: frameworkLinkage === "host",
             allowedHosts,
             analyze,
             projectDir,
@@ -2933,6 +2944,11 @@ function buildTranspiledModuleSourceUncached(options: {
           }
           throw error;
         });
+        if (frameworkLinkage === "host") {
+          for (const warning of result.warnings ?? []) {
+            logger.warn(formatBuildDiagnostic(warning, projectDir, workingDir));
+          }
+        }
         if (result.errors?.length) throw buildFailure(result.errors, projectDir, workingDir);
         return result;
       };
