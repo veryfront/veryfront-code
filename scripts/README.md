@@ -51,6 +51,16 @@ immutable artifact.
 
 ## lint/
 
+Run `deno install --frozen` at the repository root, then run
+`npm run metrics:dead-code`. Knip exits with a nonzero status when it finds
+unused files, exports, types, or package dependencies. For a machine-readable
+report, run `npm run --silent metrics:dead-code -- --reporter json`.
+
+`scripts/lint/knip.mjs` extends `knip.json` with exports and local aliases from
+the Deno workspace manifests. Add entry points loaded by name to `knip.json`.
+Check registries, build inputs, and external consumers before removing a
+finding. Keep public API, SDK, CLI, and template surfaces intact.
+
 | Script                           | Task                             | Purpose                                                                                    |
 | -------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------ |
 | `audit-core-deps.ts`             | `lint:core-deps`                 | Prevents root `npm:` literals and direct third-party imports from leaking into core source |

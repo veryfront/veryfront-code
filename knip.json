@@ -1,0 +1,51 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "include": [
+    "files",
+    "exports",
+    "types",
+    "dependencies",
+    "devDependencies"
+  ],
+  "project": [
+    "{cli,extensions,react,scripts,src,storybook,templates,tests}/**/*.{ts,tsx,js,jsx,mts,mjs,cjs,cts}"
+  ],
+  "entry": [
+    "**/*.{test,spec,bench,check,fixture,worker,stories,playwright,preload,test-preload}.{ts,tsx,js,mjs}",
+    "**/scripts/**/*.{ts,tsx,js,mjs}",
+    "**/{__fixtures__,fixtures}/**/*.{ts,tsx,js,mjs}",
+    "cli/commands/**/*.{ts,tsx}",
+    "cli/{index,main,proxy-main}.ts",
+    "extensions/*/vendor/*.js",
+    "extensions/ext-dev-ui-react/src/browser-entry.tsx",
+    "extensions/ext-document-kreuzberg/src/*-{worker,process}.ts",
+    "extensions/ext-react-ssr/src/worker-renderer-source.ts",
+    "src/**/*-worker-entry.ts",
+    "src/**/*.generated.ts",
+    "src/api/**/*.ts",
+    "src/build/production-build/templates/*.js",
+    "src/chat/compat.ts",
+    "src/events/**/{generate-*,upstream-oracle}.{ts,mjs}",
+    "src/platform/polyfills/*.ts",
+    "src/provider/**/_*smoke-test.ts",
+    "src/react/public.ts",
+    "src/rendering/client/{router,prefetch,hmr-runtime,browser-stubs/*}.ts",
+    "src/rendering/rsc/client-{boot,dom}.ts",
+    "src/security/sandbox/worker-script.ts",
+    "src/server/handlers/dev/index.ts",
+    "src/studio/bridge/bridge-coordinator.ts",
+    "src/testing/{preload,sanitize-process-env}.ts",
+    "src/transforms/index.ts",
+    "src/utils/clsx.ts",
+    "src/utils/logger/trace-bridge.ts",
+    "src/workflow/claude-code/runtime-contract.ts",
+    "src/{proxy,html/hydration-script-builder/runtime}/main.ts",
+    "storybook/.storybook/{main,preview,manager,shims/*}.{ts,tsx}",
+    "templates/**/*.{ts,tsx,js,mjs}",
+    "tests/**/*-test.{ts,tsx}",
+    "tests/e2e/playwright.config.cjs",
+    "tests/e2e/{setup/global-*,agent/managed-broker/*}.{ts,mjs}",
+    "tests/integration/perf/viewer.test-helpers.ts",
+    "tests/{_examples,bun,node}/**/*.{ts,mjs}"
+  ]
+}
