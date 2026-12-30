@@ -318,17 +318,23 @@ describe("where project code runs", () => {
 
   for (const project of ["app-router", "pages-router", "middleware"] as const) {
     it(`never runs the ${project} project in a shared server`, { ignore: !isDeno }, async () => {
-      const run = await runServer(project, PROJECT_PROCESSES);
-      // The process ID also tells a worker thread of the server from a process.
-      for (const mark of run.marks) {
-        assertNotEquals(mark.pid, run.serverPid, `${mark.kind} ran in the server\n${run.log}`);
-      }
-      for (const kind of kindsOf(project)) assertRunsAsStated(run, kind);
-      if (project !== "app-router") return;
-      for (const [kind, answer] of Object.entries(DESCRIPTION_ANSWERS)) {
-        const answered = run.answers.get(kind);
-        assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
-        assertStringIncludes(answered!.body, answer, `${kind}\n${run.log}`);
+      try {
+        const run = await runServer(project, PROJECT_PROCESSES);
+        // The process ID also tells a worker thread of the server from a process.
+        for (const mark of run.marks) {
+          assertNotEquals(mark.pid, run.serverPid, `${mark.kind} ran in the server\n${run.log}`);
+        }
+        for (const kind of kindsOf(project)) assertRunsAsStated(run, kind);
+        if (project !== "app-router") return;
+        for (const [kind, answer] of Object.entries(DESCRIPTION_ANSWERS)) {
+          const answered = run.answers.get(kind);
+          assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
+          assertStringIncludes(answered!.body, answer, `${kind}\n${run.log}`);
+        }
+      } catch (error) {
+        // Print the failure before the batch finishes in case another test hangs.
+        console.error(error);
+        throw error;
       }
     });
 
