@@ -369,17 +369,23 @@ both deliberately:
   the budget, not the timestamp: `deadlineAbsMs` is recomputed on every resume,
   but only a kind change or semantic progress refills `remainingMs`.
 
-The absolute attempt limit and external cancellation deliberately do **not**
-pause under consumer backpressure. `attemptDeadlineMs` is fixed at attempt
-start and is additionally armed as a real timer (`createAbsoluteDeadline` in
-the runner), so it fires and settles the outcome even while the consumer is
-holding a non-terminal frame. The reasoning: the absolute limit bounds total
-wall-clock ownership of an attempt, not provider availability. A read that
-resolves while the consumer holds a telemetry frame is cached by
-`trackProviderRead` and consumed on resume, but if the attempt limit wins
-first, the cached result is discarded and the failure is classified
-`STREAM_ATTEMPT_TIMEOUT` with `source: "runtime"`, never as provider semantic
-idle.
+The attempt deadline and external cancellation keep running under consumer
+backpressure. The runner arms an independent timer (`createAbsoluteDeadline`)
+so an attempt can expire while the consumer holds a frame.
+
+- By default, `attemptDeadlineMs` is fixed at attempt start and bounds total
+  wall-clock time.
+- With `streamRequiresFinish`, the attempt budget limits provider inactivity.
+  Each provider part that arrives before the deadline renews the deadline and
+  timer from the read's settlement time. Synthetic tool status parts and
+  runner-generated telemetry never renew them. Continuing provider activity
+  has no total lifecycle time cap. Caller cancellation and provider HTTP
+  deadlines still apply.
+
+If a read settles while the consumer holds a telemetry frame, `trackProviderRead`
+caches the result. Consuming it later gives no extra time. If the attempt
+expires first, the runner discards the cached result and reports
+`STREAM_ATTEMPT_TIMEOUT` with `source: "runtime"`.
 
 Delivery latency belongs to Stream Delivery.
 
