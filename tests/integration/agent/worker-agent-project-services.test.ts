@@ -2,11 +2,14 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
+import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { createAgentHostService } from "#veryfront/agent/hosted/worker-agent-host-service.ts";
 import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { MAX_PROJECT_WORK_JSON_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import {
   createWorkerSandboxServices,
+  runWithWorkerProjectCredential,
   runWorkerKnowledgeSearch,
   runWorkerSandboxRequest,
 } from "#veryfront/agent/hosted/worker-agent-project-services.ts";
@@ -71,6 +74,40 @@ describe("agent/hosted/worker-agent-project-services", () => {
       ),
       missing,
     );
+  });
+
+  it("isolates concurrent host credentials and never falls back to the server identity", async () => {
+    await withMockFetch((input, init) => {
+      const request = new Request(input, init);
+      return Promise.resolve(new Response(request.headers.get("authorization")));
+    }, async () => {
+      const call = () =>
+        runWorkerSandboxRequest(
+          { method: "GET", path: "/sandboxes" },
+          { projectId: "project-1" },
+          signal,
+        );
+      const results = await Promise.all(
+        ["run-one", "run-two"].map((token) =>
+          runWithWorkerProjectCredential(token, async () => {
+            await Promise.resolve();
+            return (await call()).body;
+          })
+        ),
+      );
+      assertEquals(results, ["Bearer run-one", "Bearer run-two"]);
+      await runWithRuntimeRequestContext({
+        projectSlug: "server",
+        token: "server-token",
+        productionMode: false,
+      }, async () => {
+        const error = await assertRejects(call, Error);
+        assertEquals(
+          (error as { detail?: string }).detail,
+          "This call has no credential for the project",
+        );
+      });
+    });
   });
 
   it("never searches the server's own files", async () => {

@@ -339,30 +339,7 @@ function readAllowedModels(document: Record<string, unknown>, agentId: string): 
   return value.filter((entry: string) => entry.length > 0);
 }
 
-/**
- * Whether `requestedModel` is permitted by a saved agent's `allowedModels`.
- * An empty or absent list permits any model. Entries match exactly or after
- * `resolveModelId` normalization; a resolver failure does not match.
- */
-export function isHostedChildModelAllowed(
-  allowedModels: readonly string[] | undefined,
-  requestedModel: string,
-  resolveModelId?: (model: string) => string,
-): boolean {
-  if (!allowedModels || allowedModels.length === 0) return true;
-  if (allowedModels.includes(requestedModel)) return true;
-  if (!resolveModelId) return false;
-  const resolve = (model: string): string | undefined => {
-    try {
-      return resolveModelId(model);
-    } catch {
-      return undefined;
-    }
-  };
-  const resolvedRequest = resolve(requestedModel);
-  if (resolvedRequest === undefined) return false;
-  return allowedModels.some((model) => resolve(model) === resolvedRequest);
-}
+export { isModelAllowed as isHostedChildModelAllowed } from "../runtime/execution-config.ts";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

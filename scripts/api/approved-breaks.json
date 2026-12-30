@@ -649,5 +649,15 @@
     "digests": {
       "./chat#UseChatScrollResult changed": "06511ab86ed3"
     }
+  },
+  {
+    "reason": "Agent.respond takes optional route options. The one-argument form remains available, but how routes supply context changes.",
+    "migration": "Pass route context with agent.respond(request, { context }). Keep system instructions on the agent.",
+    "breaks": [
+      "./agent#Agent changed"
+    ],
+    "digests": {
+      "./agent#Agent changed": "6848efd6a0f5"
+    }
   }
 ]

@@ -111,7 +111,6 @@ describe("agent/ag-ui-runtime-handler", () => {
           threadId: crypto.randomUUID(),
           runId: "run_1",
           messages: [
-            { id: "m", role: "user", content: "Hello" },
             { id: "n", role: "system", content: "Be brief." },
           ],
         }),
@@ -139,6 +138,7 @@ describe("agent/ag-ui-runtime-handler", () => {
           runId: "run_runtime_1",
           messages: [
             { id: "assistant-1", role: "assistant", content: "Behave." },
+            { id: "s", role: "system", content: "Be brief." },
             { id: "user-1", role: "user", content: "Hello" },
           ],
           context: [{ type: "text", text: "Current file: app.tsx" }],
@@ -152,6 +152,7 @@ describe("agent/ag-ui-runtime-handler", () => {
     assertEquals(response.headers.get("content-type"), "text/event-stream");
     assertEquals(testAgent.clearMemoryCalls, 1);
     assertEquals(testAgent.capturedMessages.length, 2);
+    assertEquals(testAgent.capturedMessages.map((message) => message.role), ["assistant", "user"]);
     assertEquals(testAgent.capturedMessages[0]?.parts[0]?.type, "text");
     assertEquals(testAgent.capturedMessages[1]?.parts[0]?.type, "text");
     assertEquals(testAgent.capturedContext?.tenant, "acme");

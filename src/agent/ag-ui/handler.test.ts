@@ -260,6 +260,41 @@ describe("agent/ag-ui-handler", () => {
     assertEquals(comparableFrames(deployedFrames), comparableFrames(hostedWire));
   });
 
+  it("keeps conversation turns from earlier clients", async () => {
+    const testAgent = createTestAgent();
+    const response = await createAgUiHandler({ agent: testAgent.agent })(
+      new Request("https://agent.example.test/", {
+        method: "POST",
+        body: JSON.stringify({
+          messages: [
+            { id: "s", role: "system", content: "Be brief." },
+            { id: "m", role: "user", content: "Hello" },
+          ],
+        }),
+      }),
+    );
+    await response.text();
+    assertEquals(response.status, 200);
+    assertEquals(testAgent.capturedMessages.map((message) => message.role), ["user"]);
+  });
+
+  it("accepts a configured model by its short name", async () => {
+    const testAgent = createTestAgent();
+    testAgent.agent.config.allowedModels = ["openai/gpt-5-nano"];
+    const response = await createAgUiHandler({ agent: testAgent.agent })(
+      new Request("https://agent.example.test/", {
+        method: "POST",
+        body: JSON.stringify({
+          model: "gpt-5-nano",
+          messages: [{ id: "m", role: "user", content: "Hello" }],
+        }),
+      }),
+    );
+    await response.text();
+    assertEquals(response.status, 200);
+    assertEquals(testAgent.capturedModel, "gpt-5-nano");
+  });
+
   for (
     const [role, model, status] of [
       ["system", "host/one", 400],

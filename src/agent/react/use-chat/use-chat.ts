@@ -283,7 +283,7 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
           }),
           credentials: options.credentials,
           body: JSON.stringify({
-            // Agent routes reject the system role; instructions belong to the agent.
+            // Route instructions belong to the agent. Keep local history intact.
             messages: allMessages.filter((m) => m.role !== "system"),
             ...(requestModel ? { model: requestModel } : {}),
             ...options.body,

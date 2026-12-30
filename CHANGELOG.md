@@ -10,15 +10,31 @@ versions are listed at
 
 Pass route context with `agent.respond(request, { context })`. The one-argument
 form still works and ignores the body's `context` field. Keep system instructions
-on the agent. HTTP messages accept the user, assistant, and tool roles; a request
-with a `system` message gets a 400. `useChat` keeps system messages in its local
-history and leaves them out of the request.
+on the agent. HTTP routes leave system messages out of conversation history.
+Send at least one other message with them. `useChat` keeps system messages in
+local history and leaves them out of the request.
 
 When `allowedModels` is nonempty, use a listed override for `generate()`,
 `stream()`, and HTTP requests. Omit the override to use the configured default.
 
 Knowledge search uses `context.apiUrl` only when `context.authToken` is set too.
 Otherwise it uses `VERYFRONT_API_URL`. Pass both, or neither.
+
+Affected exports
+
+- `./agent#Agent changed`
+
+### Breaking: Skill scripts take arguments, not environment variables
+
+`veryfront__execute_skill_script` no longer has an `env` input. This affects only
+skills whose instructions tell the agent to set a variable for a script. Pass the
+value in `args` and read it as an argument in the script. A custom
+`SkillScriptExecutor` no longer gets `env` from this tool.
+
+A server in proxy mode, or one that is pinned to a single project, no longer runs
+skill scripts itself. Without a sandbox credential, the tool now returns an error.
+Set `SANDBOX_AUTH_TOKEN` or `VERYFRONT_API_TOKEN` there. `veryfront dev`,
+`veryfront start` and a self-hosted `veryfront serve` run scripts as before.
 
 ## 0.1.1298 - 2026-12-30
 

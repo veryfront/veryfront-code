@@ -884,7 +884,14 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   },
   "guides/middleware.md": {
     references: ["../api-reference/veryfront/middleware.md"],
-    snippets: ["MiddlewarePipeline", "Application authorization", "401"],
+    snippets: [
+      "MiddlewarePipeline",
+      "Application authorization",
+      "401",
+      "share one quota",
+      "keyGenerator",
+      "trustProxy",
+    ],
   },
   "guides/multi-agent.md": {
     references: [
@@ -1091,6 +1098,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   "guides/security-headers.md": {
     references: [],
     snippets: [
+      "max-age=31536000; includeSubDomains",
       "security.csp",
       "fonts.googleapis.com",
       "fonts.gstatic.com",

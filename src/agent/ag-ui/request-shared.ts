@@ -8,6 +8,7 @@ import {
 import { assertNativeRequestDefaults } from "#veryfront/security/http/native-request-processing.ts";
 import { inheritIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
 import { inheritLocalAdmission } from "#veryfront/security/http/application-request.ts";
+import { agentLogger } from "#veryfront/utils";
 import { DEFAULT_MAX_BODY_SIZE_BYTES } from "#veryfront/utils/constants/index.ts";
 
 const IntrinsicReflectApply = Reflect.apply;
@@ -25,6 +26,20 @@ const fatalUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const FatalUtf8Decode = (bytes: Uint8Array): string => fatalUtf8Decoder.decode(bytes);
 
 export const AG_UI_MAX_REQUEST_BODY_BYTES = DEFAULT_MAX_BODY_SIZE_BYTES;
+
+// Older clients include instructions in conversation history. Preserve empty
+// requests where supported, but never start a run with only instructions.
+export function hasConversationInput(messages: readonly { role: string }[]): boolean {
+  return messages.length === 0 || messages.some((message) => message.role !== "system");
+}
+
+export function conversationMessages<T extends { role: string }>(messages: T[]): T[] {
+  const turns = messages.filter((message) => message.role !== "system");
+  if (turns.length !== messages.length) {
+    agentLogger.warn("Ignored system messages in agent request history.");
+  }
+  return turns;
+}
 
 /**
  * Bound incoming bytes before exposing a body to application callbacks.

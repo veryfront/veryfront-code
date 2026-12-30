@@ -3,7 +3,12 @@ import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
-import { parseAgUiJsonBody, parseAgUiJsonRequestOrError } from "../ag-ui/request-shared.ts";
+import {
+  conversationMessages,
+  hasConversationInput,
+  parseAgUiJsonBody,
+  parseAgUiJsonRequestOrError,
+} from "../ag-ui/request-shared.ts";
 
 const AGENT_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const MAX_TOOL_PARAMETERS_BYTES = 16_384;
@@ -254,9 +259,9 @@ export function normalizeAgUiRuntimeRequest(
 // Internal runs also use the canonical schema and can include server instructions.
 const getHttpRuntimeRequestSchema = defineSchema(() =>
   getAgUiRuntimeRequestSchema().refine(
-    ({ messages }) => messages.every((message) => message.role !== "system"),
+    ({ messages }) => hasConversationInput(messages),
     { message: "Invalid request message role" },
-  )
+  ).transform((request) => ({ ...request, messages: conversationMessages(request.messages) }))
 );
 
 /** Request payload for parse AG-UI runtime. */

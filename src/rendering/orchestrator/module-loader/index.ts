@@ -1,3 +1,5 @@
+import { createDependencyHashCache } from "#veryfront/cache/dependency-graph.ts";
+import { buildReadFile } from "#veryfront/transforms/pipeline/index.ts";
 import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
 import {
   serverClientBoundaryCacheScope,
@@ -56,7 +58,7 @@ import {
   readPersistedUnresolvedSpecifiers,
   transformedModuleHasDefaultExport,
 } from "./module-persistence.ts";
-import { transformModuleCodeWithCache } from "./module-transform-cache.ts";
+import { type DependencyScan, transformModuleCodeWithCache } from "./module-transform-cache.ts";
 import {
   buildModuleTransformCacheVariant,
   getModuleCacheKey,
@@ -135,6 +137,7 @@ type SourceGraphNode =
 
 interface SourceGraphPlan {
   graphId: string;
+  dependencyScan: DependencyScan;
   nodes: ReadonlyMap<string, SourceGraphNode>;
   cycleBoundSources: ReadonlySet<string>;
   artifactIds: ReadonlyMap<string, string>;
@@ -239,6 +242,7 @@ async function createSourceGraphPlan(
   recoveryNonce?: string,
 ): Promise<SourceGraphPlan> {
   const nodes = new Map<string, SourceGraphNode>();
+  const projectSources = new Map<string, string>();
   const pending = [{ filePath: rootFilePath, useLocalAdapter: rootUsesLocalAdapter }];
   const queued = new Set([rootFilePath]);
 
@@ -266,6 +270,7 @@ async function createSourceGraphPlan(
         projectDir: config.projectDir,
       });
       nodes.set(current.filePath, { status: "ready", fileContent, resolvedDeps });
+      if (readAdapter === config.adapter) projectSources.set(current.filePath, fileContent);
       markModuleLoadProgress(config, "module:dependencies-resolved", current.filePath);
       for (const dependency of resolvedDeps) {
         if (!dependency.depFilePath || queued.has(dependency.depFilePath)) continue;
@@ -303,6 +308,10 @@ async function createSourceGraphPlan(
   )).slice(0, 32);
   return {
     graphId,
+    dependencyScan: {
+      readFile: buildReadFile(config.adapter, config.projectDir, projectSources),
+      dependencyHashCache: createDependencyHashCache(),
+    },
     nodes,
     cycleBoundSources: computeCycleBoundSources(nodes),
     artifactIds,
@@ -597,6 +606,7 @@ async function transformModuleWithDepsUnmemoized(
   const useCycleArtifact = cycleBound;
   const effectiveProjectId = projectId ?? projectDir;
   let { code: transformedCode } = await transformModuleCodeWithCache({
+    dependencyScan: sourceGraph.dependencyScan,
     runtimeScope: config.runtimeScope,
     reactPeers: config.reactPeers,
     fileContent,

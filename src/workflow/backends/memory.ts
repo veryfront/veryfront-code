@@ -463,8 +463,72 @@ interface MemoryRunObserver {
   detach(drain?: boolean): void;
 }
 
+/** @internal Everything a later execution needs of one run. Checkpoints and locks are left out. */
+export interface MemoryRunState {
+  run: WorkflowRun;
+  approvals: PersistedPendingApproval[];
+  eventWaits: PersistedPendingEventWait[];
+  events: RunEventEnvelope[];
+  eventClaims: RunEventDeliveryClaim[];
+}
+
+interface MemoryRunStateAccess {
+  read(backend: MemoryBackend, runId: string): MemoryRunState | null;
+  load(backend: MemoryBackend, state: MemoryRunState): void;
+}
+let runStateAccess: MemoryRunStateAccess;
+
+/** @internal The live state of a run, or null when there is none. Do not change it. */
+export function readMemoryRunState(backend: MemoryBackend, runId: string): MemoryRunState | null {
+  return runStateAccess.read(backend, runId);
+}
+
+/** @internal Put a run into a new backend. The backend takes over the given records. */
+export function loadMemoryRunState(backend: MemoryBackend, state: MemoryRunState): void {
+  runStateAccess.load(backend, state);
+}
+
 /** Implement memory backend. */
 export class MemoryBackend implements WorkflowBackend {
+  static {
+    const read: MemoryRunStateAccess["read"] = (backend, runId) => {
+      const run = backend.runs.get(runId);
+      return run === undefined ? null : {
+        run,
+        approvals: backend.approvals.get(runId) ?? [],
+        eventWaits: backend.eventWaits.get(runId) ?? [],
+        events: backend.runEvents.get(runId) ?? [],
+        eventClaims: [...(backend.runEventClaims.get(runId)?.values() ?? [])],
+      };
+    };
+    const load: MemoryRunStateAccess["load"] = (
+      backend,
+      { run, approvals, eventWaits, events, eventClaims },
+    ) => {
+      backend.runs.set(run.id, run);
+      backend.runRevisions.set(run.id, 0);
+      backend.runRetentionRevisions.set(run.id, backend.nextRunRetentionGeneration++);
+      if (approvals.length > 0) backend.approvals.set(run.id, approvals);
+      if (eventWaits.length > 0) backend.eventWaits.set(run.id, eventWaits);
+      // An empty mailbox keeps the place of an event whose delivery is not finished.
+      if (events.length > 0 || eventClaims.length > 0) backend.runEvents.set(run.id, events);
+      if (eventClaims.length > 0) {
+        backend.runEventClaims.set(
+          run.id,
+          new Map(eventClaims.map((claim) => [claim.event.id, claim])),
+        );
+      }
+      for (const event of [...events, ...eventClaims.map((claim) => claim.event)]) {
+        const order = (event as { _publicationOrder?: number })._publicationOrder ?? 0;
+        backend.nextRunEventPublicationOrder = Math.max(
+          backend.nextRunEventPublicationOrder,
+          order + 1,
+        );
+      }
+    };
+    runStateAccess = { read, load };
+  }
+
   /** updateRun patches merge context and node-state maps by key. */
   readonly supportsRunPatchKeyMerge = true;
   private runs = new Map<string, WorkflowRun>();
