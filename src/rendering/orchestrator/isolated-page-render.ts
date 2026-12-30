@@ -116,6 +116,7 @@ function pageProps(input: IsolatedPageRenderInput): Record<string, unknown> {
       input.pageInfo.entity.path,
       input.slug,
       input.config?.directories,
+      input.projectDir,
     );
     params = extracted.matched ? extracted.params : undefined;
   }

@@ -290,6 +290,31 @@ describe("route-path-utils", () => {
       assertEquals(result.relativePath, "users/[id]/page.tsx");
     });
 
+    it("finds the router by the place of the file in the project", () => {
+      const src = { app: "src/app", pages: "src/pages" };
+      const cases: [string, string, typeof src | undefined, string | null, string | null][] = [
+        ["/app/pages/[id].tsx", "/app", undefined, "pages", "[id].tsx"],
+        ["/app/app/[id]/page.tsx", "/app", undefined, "app", "[id]/page.tsx"],
+        ["/app/app/app/[id]/page.tsx", "/app/", undefined, "app", "app/[id]/page.tsx"],
+        ["app/pages/[id]/page.tsx", "/app", undefined, "app", "pages/[id]/page.tsx"],
+        ["pages/app/[id].tsx", "/app", undefined, "pages", "app/[id].tsx"],
+        ["/app/src/pages/[id].tsx", "/app", src, "pages", "[id].tsx"],
+        ["/srv/app/pages/[id].tsx", "/srv/app", undefined, "pages", "[id].tsx"],
+        ["C:\\app\\pages\\[id].tsx", "C:\\app", undefined, "pages", "[id].tsx"],
+        ["/pages/[id].tsx", "/", undefined, "pages", "[id].tsx"],
+        // A path below another folder is read as without a project folder.
+        ["/other/app/[id]/page.tsx", "/project", undefined, "app", "[id]/page.tsx"],
+        ["/app/components/Button.tsx", "/project", { app: "x", pages: "y" }, null, null],
+      ];
+      for (const [path, projectDir, directories, type, relativePath] of cases) {
+        assertEquals(
+          extractRouterBasePath(path, directories, projectDir),
+          { type, relativePath } as ReturnType<typeof extractRouterBasePath>,
+          `${path} in ${projectDir}`,
+        );
+      }
+    });
+
     it("should return null for paths without router prefix", () => {
       const result = extractRouterBasePath("/project/components/Button.tsx");
       assertEquals(result.type, null);

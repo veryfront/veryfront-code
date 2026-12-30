@@ -356,6 +356,7 @@ export class PageRenderer {
               pageInfo.entity.path,
               slug,
               this.config.directories,
+              this.projectDir,
             );
             params = extracted.matched ? extracted.params : undefined;
           }

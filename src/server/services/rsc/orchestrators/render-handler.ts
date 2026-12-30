@@ -290,7 +290,7 @@ export class RenderHandler {
     componentPath?: string,
   ): RenderProps {
     return {
-      params: extractParams(pathname, componentPath, this.appDir),
+      params: extractParams(pathname, componentPath, this.appDir, this.projectDir),
       searchParams: Object.fromEntries(searchParams),
     };
   }

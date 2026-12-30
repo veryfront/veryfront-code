@@ -136,6 +136,29 @@ export interface RouterDirectories {
   pages?: string;
 }
 
+/** The router folder that a file of the project is in, by its place in the project. */
+function findRouterBasePath(
+  pageEntityId: string,
+  directories: RouterDirectories,
+  projectDir: string,
+): RouterBasePath | undefined {
+  const path = pageEntityId.replaceAll("\\", "/");
+  const project = `${projectDir.replaceAll("\\", "/").replace(/(?<!\/)\/+$/, "")}/`;
+  // Only a complete path has the project folder in front.
+  const projectPath = path.startsWith(project)
+    ? path.slice(project.length)
+    : path.replace(/^\/+/, "");
+
+  for (const type of ["app", "pages"] as const) {
+    const root = (directories[type] ?? type).replaceAll("\\", "/")
+      .replace(/^\/+|(?<!\/)\/+$/g, "");
+    if (root && projectPath.startsWith(`${root}/`)) {
+      return { type, relativePath: projectPath.slice(root.length + 1) };
+    }
+  }
+  return undefined;
+}
+
 function extractPathBelowRoot(pageEntityId: string, root: string): string | null {
   const normalizedPath = `/${pageEntityId.replaceAll("\\", "/").replace(/^\/+/, "")}`;
   const normalizedRoot = root.replaceAll("\\", "/").replace(/^\/+|(?<!\/)\/+$/g, "");
@@ -153,7 +176,13 @@ function extractPathBelowRoot(pageEntityId: string, root: string): string | null
 export function extractRouterBasePath(
   pageEntityId: string,
   directories: RouterDirectories = {},
+  projectDir?: string,
 ): RouterBasePath {
+  const inProject = projectDir === undefined
+    ? undefined
+    : findRouterBasePath(pageEntityId, directories, projectDir);
+  if (inProject) return inProject;
+
   const appRelativePath = extractPathBelowRoot(pageEntityId, directories.app ?? "app");
   if (appRelativePath !== null) {
     return { type: "app", relativePath: appRelativePath };
@@ -181,16 +210,19 @@ interface ExtractedRouteParams {
  *
  * @param pageEntityId - The page entity ID (file path)
  * @param slug - The URL slug to match against
+ * @param directories - The configured router folders
+ * @param projectDir - The folder of the project. Its own name is not part of the route.
  * @returns Extracted parameters and whether matching succeeded
  */
 export function extractRouteParams(
   pageEntityId: string,
   slug: string,
   directories: RouterDirectories = {},
+  projectDir?: string,
 ): ExtractedRouteParams {
   const params: Record<string, string | string[]> = Object.create(null);
 
-  const { type, relativePath } = extractRouterBasePath(pageEntityId, directories);
+  const { type, relativePath } = extractRouterBasePath(pageEntityId, directories, projectDir);
   if (!relativePath) return { params, matched: false };
 
   const pathSegments = relativePath
