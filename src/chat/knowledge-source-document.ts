@@ -102,9 +102,11 @@ export function knowledgeCitationTitle(
   const clean = (value: string) => value.trim().replace(/^(?:\d{13}-[a-z0-9]{6}_)+/i, "");
   const name = clean(title);
   const filename = clean(source ?? "");
-  const display = filename.replace(/\.[a-z0-9]+$/i, "") === name && !/[/\\]/.test(filename)
-    ? filename
-    : name;
+  // Ingest appends a part number to the title of each split file. Only
+  // recognize it when the original filename confirms the document name.
+  const stem = filename.replace(/\.[a-z0-9]+$/i, "");
+  const matches = stem === name || stem === name.replace(/ \(part [1-9]\d* of [1-9]\d*\)$/, "");
+  const display = filename && matches && !/[/\\]/.test(filename) ? filename : name;
   if (
     !display || /knowledge[/\\]|https?:\/\/|veryfront\.(?:org|com)\//i.test(display) ||
     (uploadId && display.includes(uploadId)) ||
