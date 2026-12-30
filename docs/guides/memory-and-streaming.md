@@ -35,7 +35,12 @@ and `agent.respond()` run every request on its own memory, seeded only with the
 messages that request sends. Overlapping requests never see each other's
 messages, and a `threadId` alone does not carry history between requests: the
 client sends the whole conversation each time. Shared memory applies to direct
-`stream()` and `generate()` calls on the instance.
+`stream()` and `generate()` calls on the instance. Use these calls for a
+single conversation. For routes serving independent conversations, use a
+request handler or an agent without configured memory.
+
+Agent tools and workflow agent steps also use memory for one invocation. Pass
+all required instructions and context with each invocation.
 
 To keep the
 stateless default explicitly (for a single-shot agent that should never persist

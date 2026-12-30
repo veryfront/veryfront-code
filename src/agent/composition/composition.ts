@@ -17,6 +17,7 @@ import {
   withoutAutomaticRuntimeStreamObservation,
 } from "./local-child-execution.ts";
 import type { Agent, AgentResponse } from "../types.ts";
+import { getAgentRequestGenerate, getAgentRequestStream } from "../request-calls.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import {
   admitApplicationInferenceRuntime,
@@ -146,10 +147,11 @@ async function runAgentAsStreamingTool(
           finalResponse = response;
         },
       };
+      const streamRequest = getAgentRequestStream(streamAgent);
+      const invoke = () =>
+        streamRequest ? streamRequest(streamInput) : streamAgent.stream(streamInput);
       const streamChild = () =>
-        control?.onEvent
-          ? withoutAutomaticRuntimeStreamObservation(() => streamAgent.stream(streamInput))
-          : streamAgent.stream(streamInput);
+        control?.onEvent ? withoutAutomaticRuntimeStreamObservation(invoke) : invoke();
       const stream = await (privateRuntime
         ? runWithRetainedApplicationInferenceAdmission(
           privateRuntime,
@@ -303,10 +305,10 @@ export function createWorkflow(
                   return;
                 }
 
-                const response = await step.agent.generate({
-                  input: result.output,
-                  context: result.context,
-                });
+                const input = { input: result.output, context: result.context };
+                const generateRequest = getAgentRequestGenerate(step.agent);
+                const response =
+                  await (generateRequest ? generateRequest(input) : step.agent.generate(input));
 
                 const output = step.transform ? await step.transform(response.text) : response.text;
 

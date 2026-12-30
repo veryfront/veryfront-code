@@ -3,6 +3,11 @@ import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import type { RuntimeResolvedAgentConfig } from "./runtime-agent-config.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
+  getAgentRequestGenerate,
+  getAgentRequestStream,
+  registerAgentRequestCalls,
+} from "./request-calls.ts";
+import {
   type NormalizedProjectKnowledgeScopeSelector,
   normalizeProjectKnowledgeScopeSelector,
 } from "#veryfront/knowledge/index.ts";
@@ -362,19 +367,12 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
       return runtime.clearMemory();
     },
   };
-  requestCalls.set(instance, {
+  registerAgentRequestCalls(instance, {
     generate: (input) => generateOn(requestRuntime())(input),
     stream: (input) => streamOn(requestRuntime())(input),
   });
   return instance;
 }
-
-interface AgentRequestCalls {
-  generate: (input: AgentGenerateInput) => Promise<AgentResponse>;
-  stream: (input: AgentStreamInput) => Promise<AgentStreamResult>;
-}
-
-const requestCalls = createPrivateWeakStore<object, AgentRequestCalls>();
 
 /**
  * @internal Streams one request that supplies its whole conversation.
@@ -387,8 +385,8 @@ export async function streamAgentRequest(
   agent: Agent,
   input: AgentStreamInput,
 ): Promise<AgentStreamResult> {
-  const calls = requestCalls.get(agent);
-  if (calls) return await calls.stream(input);
+  const stream = getAgentRequestStream(agent);
+  if (stream) return await stream(input);
   await agent.clearMemory();
   return await agent.stream(input);
 }
@@ -398,8 +396,8 @@ export async function generateAgentRequest(
   agent: Agent,
   input: AgentGenerateInput,
 ): Promise<AgentResponse> {
-  const calls = requestCalls.get(agent);
-  if (calls) return await calls.generate(input);
+  const generate = getAgentRequestGenerate(agent);
+  if (generate) return await generate(input);
   await agent.clearMemory();
   return await agent.generate(input);
 }
