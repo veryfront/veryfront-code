@@ -41,6 +41,16 @@ describe("matchContent passages", () => {
     }
   });
 
+  it("keeps the first paragraph between an empty header and a Markdown divider", () => {
+    for (const prefix of ["", "\uFEFF"]) {
+      for (const newline of ["\n", "\r\n"]) {
+        const body = "The vacation policy is available.";
+        const source = prefix + ["---", "---", body, "", "---", "", "More details."].join(newline);
+        assertEquals(search(source, "vacation policy"), search(body, "vacation policy"));
+      }
+    }
+  });
+
   it("keeps the rest of the sentence after the last matched word", () => {
     const passage = search(PAGE_52, "How does Father Mapple get up into his pulpit?")?.passages[0];
 
