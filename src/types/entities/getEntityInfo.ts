@@ -1463,6 +1463,7 @@ function isPageEntityInfo(candidate: EntityInfo | null): candidate is EntityInfo
 function withResolvedSlug(info: EntityInfo, normalizedSlug: string): EntityInfo {
   return {
     ...info,
+    resolvedRouter: "pages",
     entity: {
       ...info.entity,
       slug: normalizedSlug === "index" ? "" : normalizedSlug,

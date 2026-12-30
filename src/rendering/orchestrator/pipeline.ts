@@ -894,7 +894,11 @@ export class RenderPipeline {
     pagePath: string,
     nestedLayouts: LayoutItem[],
     options?: RenderOptions,
+    resolvedRouter?: RouterDirectories["router"],
   ): Promise<DataResolutionResult> {
+    const directories = resolvedRouter
+      ? { ...this.config.directories, router: resolvedRouter }
+      : this.config.directories;
     let params: Record<string, string | string[]> = options?.params ? { ...options.params } : {};
     const pageProps: Record<string, unknown> = {};
     const layoutProps = new Map<string, Record<string, unknown>>();
@@ -912,7 +916,7 @@ export class RenderPipeline {
       const extracted = extractRouteParamsShared(
         pagePath,
         slug,
-        this.config.directories,
+        directories,
         this.config.projectDir,
       );
       if (extracted.matched) {
@@ -936,7 +940,7 @@ export class RenderPipeline {
     const isComponentPage = ["tsx", "jsx", "ts", "js"].includes(fileExtension);
     const routerPath = extractRouterBasePath(
       pagePath,
-      this.config.directories,
+      directories,
       this.config.projectDir,
     );
 
@@ -1473,6 +1477,7 @@ export class RenderPipeline {
                     pageInfo.entity.path,
                     layoutResult.nestedLayouts,
                     options,
+                    pageInfo.resolvedRouter,
                   );
                   resolvedParams = dataResolution.params;
                   dataFetchingProps = Object.keys(dataResolution.pageProps).length > 0
@@ -2031,6 +2036,7 @@ export class RenderPipeline {
           pageInfo.entity.path,
           layoutResult.nestedLayouts,
           options,
+          pageInfo.resolvedRouter,
         ),
     );
 

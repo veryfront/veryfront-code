@@ -21,6 +21,7 @@ export interface AppRouterComponents {
 }
 
 interface AppRouterPage {
+  resolvedRouter?: "app" | "pages";
   pagePath: string;
   projectDir: string;
   adapter: Pick<RuntimeAdapter, "fs">;
@@ -30,7 +31,9 @@ interface AppRouterPage {
 /** The nearest component of each kind; none for a page of the Pages Router. */
 export async function findAppRouterComponents(page: AppRouterPage): Promise<AppRouterComponents> {
   const { adapter, config, pagePath, projectDir } = page;
-  if (resolveRouterModeForPage(projectDir, pagePath, config ?? {}) !== "app") return {};
+  const router = page.resolvedRouter ??
+    resolveRouterModeForPage(projectDir, pagePath, config ?? {});
+  if (router !== "app") return {};
   const absolutePath = isAbsolute(pagePath) ? pagePath : join(projectDir, pagePath);
   const appRoot = join(projectDir, config?.directories?.app ?? "app");
   const directories = collectAncestorDirs(dirname(absolutePath), appRoot);
