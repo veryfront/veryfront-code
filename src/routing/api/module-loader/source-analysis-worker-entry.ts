@@ -10,9 +10,11 @@
  * @module
  */
 
+import { getHeapStatistics, setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { BabelParseOnlyParser } from "@veryfront/ext-parser-babel/parser-only";
 import { analyzeSourceCapabilities, locateImportMetaSites } from "./source-capability-analyzer.ts";
-import { setStopFlag } from "./value-resolution.ts";
+import { setStopFlag, setThreadMemory, type ThreadMemory } from "./value-resolution.ts";
 import type {
   SourceAnalysisWorkerRequest,
   SourceAnalysisWorkerResponse,
@@ -40,7 +42,24 @@ function isRequest(value: unknown): value is SourceAnalysisWorkerRequest {
     (request.stop === undefined || request.stop instanceof Int32Array);
 }
 
+/**
+ * This worker's own memory. The runtime offers no memory limit per worker, and
+ * an analysis can only tell what it really uses once garbage is collected.
+ */
+function workerMemory(): ThreadMemory {
+  // Only a context created while the flag is set gets the function.
+  setFlagsFromString("--expose-gc");
+  const collectGarbage: unknown = runInNewContext("gc");
+  setFlagsFromString("--no-expose-gc");
+  if (typeof collectGarbage !== "function") throw new Error("Cannot collect garbage");
+  return {
+    usedBytes: () => getHeapStatistics().used_heap_size,
+    collectGarbage: () => collectGarbage(),
+  };
+}
+
 function serve(scope: WorkerScope): void {
+  setThreadMemory(workerMemory());
   scope.addEventListener("message", (event) => {
     const request = event.data;
     if (!isRequest(request)) return;

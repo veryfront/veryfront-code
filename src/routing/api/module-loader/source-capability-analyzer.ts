@@ -5,6 +5,7 @@ import {
   BindingPath,
   countRecordedEntry,
   countResolutionSteps,
+  endValueResolution,
   enterExpression,
   finishRecordingBindings,
   forgetResolvedValues,
@@ -407,7 +408,7 @@ export async function rewriteUnboundCommonJsDynamicRequire(
     if (isTooComplexError(error)) return null;
     throw error;
   } finally {
-    forgetResolvedValues();
+    endValueResolution();
   }
 }
 
@@ -6363,7 +6364,7 @@ export async function analyzeSourceCapabilities(
     if (isTooComplexError(error)) return TOO_COMPLEX_ANALYSIS;
     throw error;
   } finally {
-    forgetResolvedValues();
+    endValueResolution();
   }
 }
 

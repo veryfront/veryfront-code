@@ -112,7 +112,7 @@ describe("ProjectBuildLimiter", () => {
     }
   });
 
-  it("analyzes one large module at a time without holding up the others", async () => {
+  it("analyzes large modules of two projects at once and ends their workers", async () => {
     const workers = new ControlledWorkers();
     const limiter = new ProjectBuildLimiter({}, workers.factory);
     const large = (name: string) => name.padEnd(200_000);
@@ -120,48 +120,22 @@ describe("ProjectBuildLimiter", () => {
       limiter.run(project, ({ analyze }) => analyze(source, {}));
     try {
       const builds = [
-        check("project:a", large("a")),
+        check("project:a", large("a1")),
+        check("project:a", large("a2")),
         check("project:b", large("b")),
-        check("project:b", "small b"),
-        check("project:c", "small c"),
       ];
       await tick();
-      assertEquals(workers.started, [large("a"), "small b"]);
-      workers.finish("small b");
-      await tick();
-      assertEquals(workers.started, [large("a"), "small b", "small c"]);
-      workers.finish("small c");
-      await tick();
-      assertEquals(workers.started.length, 3);
-      assertEquals(workers.terminated, 0);
-      // The worker ends with the large analysis, and the next one starts.
-      workers.finish(large("a"));
-      await tick();
-      assertEquals(workers.terminated, 1);
-      assertEquals(workers.started[3], large("b"));
+      // A slow module of one project leaves the other worker to the others.
+      assertEquals(workers.started, [large("a1"), large("b")]);
       workers.finish(large("b"));
-      await Promise.all(builds);
-    } finally {
-      limiter.close();
-    }
-  });
-
-  it("starts the next large module when one is stopped by its budget", async () => {
-    const workers = new ControlledWorkers();
-    const limiter = new ProjectBuildLimiter({ buildBudgetMs: 60 }, workers.factory);
-    const first = "first".padEnd(200_000);
-    const second = "second".padEnd(200_000);
-    try {
-      const stopped = assertRejects(
-        () => limiter.run("project:a", ({ analyze }) => analyze(first, {})),
-        ProjectBuildLimitError,
-      );
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      const next = limiter.run("project:b", ({ analyze }) => analyze(second, {}));
-      await stopped;
       await tick();
-      workers.finish(second);
-      assertEquals(await next, EMPTY_ANALYSIS);
+      assertEquals(workers.started.length, 2);
+      assertEquals(workers.terminated, 1);
+      workers.finish(large("a1"));
+      await tick();
+      assertEquals(workers.terminated, 2);
+      workers.finish(large("a2"));
+      await Promise.all(builds);
     } finally {
       limiter.close();
     }

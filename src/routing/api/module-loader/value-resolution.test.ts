@@ -17,11 +17,13 @@ import {
   enterExpression,
   forgetResolvedValues,
   leaveExpression,
+  MAX_LIVE_BYTES,
   MAX_RESOLUTION_STEPS,
   remainingResolutionSteps,
   ResolutionLimitError,
   resolveLookup,
   type ScopeIdentity,
+  setThreadMemory,
   startValueResolution,
 } from "./value-resolution.ts";
 
@@ -333,6 +335,49 @@ describe("lookups", () => {
     countResolutionSteps(3);
     assertThrows(() => countResolutionSteps(), ResolutionLimitError);
     startValueResolution();
+  });
+
+  it("counts only the memory in use after collecting garbage", () => {
+    let live = 100;
+    let garbage = 0;
+    let collections = 0;
+    setThreadMemory({
+      usedBytes: () => live + garbage,
+      collectGarbage: () => {
+        collections++;
+        garbage = 0;
+      },
+    });
+    try {
+      const look = () => {
+        startValueResolution();
+        countResolutionSteps();
+      };
+      look();
+      assertEquals(collections, 0);
+      garbage = 2 * MAX_LIVE_BYTES;
+      look();
+      assertEquals(collections, 1);
+      live = MAX_LIVE_BYTES + 1;
+      assertThrows(look, ResolutionLimitError);
+      // The next module starts afresh.
+      live = 100;
+      look();
+      assertEquals(collections, 2);
+    } finally {
+      setThreadMemory(undefined);
+      startValueResolution();
+    }
+  });
+
+  it("refuses a module that needs too much memory", async () => {
+    setThreadMemory({ usedBytes: () => MAX_LIVE_BYTES + 1, collectGarbage: () => {} });
+    try {
+      const analysis = await analyzeSourceCapabilities("export const f = (s) => s.trim();");
+      assertEquals(analysis?.tooComplex, true);
+    } finally {
+      setThreadMemory(undefined);
+    }
   });
 
   it("resolves lookups that nest deeper than the stack allows", () => {

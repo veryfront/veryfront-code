@@ -13,8 +13,7 @@
  *   a typed overload error and its running analysis is stopped.
  * - Analysis jobs are dispatched round-robin across projects, and one project
  *   holds at most `maxWorkersPerProject` workers at a time.
- * - Large modules need much memory, so only one is analyzed at a time. Other
- *   modules do not wait for it.
+ * - A worker ends after a large module, which gives back the memory it needed.
  *
  * @module
  */
@@ -239,7 +238,6 @@ export class ProjectBuildLimiter {
    * Each used up its step limit, so no route computes one a second time.
    */
   private readonly refused = new Map<string, SourceCapabilityAnalysis>();
-  private largeJobRunning = false;
   private closed = false;
   /** Set when this runtime cannot start a worker at all. */
   private workerUnavailable = false;
@@ -473,9 +471,7 @@ export class ProjectBuildLimiter {
     for (const [projectKey, queue] of this.jobs) {
       const held = this.workersPerProject.get(projectKey) ?? 0;
       if (held >= this.limits.maxWorkersPerProject) continue;
-      const index = queue.findIndex((job) => !job.large || !this.largeJobRunning);
-      if (index === -1) continue;
-      const job = queue.splice(index, 1)[0] as AnalysisJob;
+      const job = queue.shift() as AnalysisJob;
       this.jobs.delete(projectKey);
       if (queue.length > 0) this.jobs.set(projectKey, queue);
       return job;
@@ -515,7 +511,6 @@ export class ProjectBuildLimiter {
     }
     const { projectKey } = job;
     this.busy.add(worker);
-    if (job.large) this.largeJobRunning = true;
     this.workersPerProject.set(projectKey, (this.workersPerProject.get(projectKey) ?? 0) + 1);
 
     let settled = false;
@@ -523,7 +518,6 @@ export class ProjectBuildLimiter {
       settled = true;
       job.signal.removeEventListener("abort", onAbort);
       this.busy.delete(worker);
-      if (job.large) this.largeJobRunning = false;
       const held = (this.workersPerProject.get(projectKey) ?? 1) - 1;
       if (held > 0) this.workersPerProject.set(projectKey, held);
       else this.workersPerProject.delete(projectKey);

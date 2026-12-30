@@ -65,10 +65,10 @@ const COSTLY_ANSWER_STEPS = 100;
 /** Entries that take as much memory as an answer without any values. */
 const ENTRIES_PER_ANSWER = 100;
 
-/** The analysis stopped because the module needs more steps than allowed. */
+/** The analysis stopped because the module needs more steps or memory than allowed. */
 export class ResolutionLimitError extends Error {
   constructor() {
-    super("source analysis exceeded its step limit");
+    super("source analysis exceeded its limits");
     this.name = "ResolutionLimitError";
   }
 }
@@ -145,13 +145,32 @@ type ActiveExpressions = Map<ASTNode, number>;
  */
 const MAX_NESTED_LOOKUPS = 50;
 
-/** Steps between two looks at the stop flag. */
+/** Memory one module may keep in use while it is analyzed. */
+export const MAX_LIVE_BYTES = 800 * 1024 * 1024;
+
+/**
+ * Garbage is collected from this much memory in use, and again after every
+ * further `COLLECT_AFTER_BYTES`. Otherwise much more of it would pile up.
+ */
+const FIRST_COLLECTION_BYTES = 700 * 1024 * 1024;
+const COLLECT_AFTER_BYTES = 200 * 1024 * 1024;
+
+/** The memory of this thread. */
+export interface ThreadMemory {
+  /** Bytes in use, garbage included. */
+  usedBytes(): number;
+  collectGarbage(): void;
+}
+
+/** Steps between two looks at the stop flag and the memory. */
 const STEPS_PER_CHECK = 1 << 16;
 
 let stepLimit = MAX_RESOLUTION_STEPS;
 let remainingSteps = Infinity;
 let nextCheck = 0;
 let stopFlag: Int32Array | undefined;
+let threadMemory: ThreadMemory | undefined;
+let nextCollection = FIRST_COLLECTION_BYTES;
 let clock = 0;
 let recording: Recording | null = null;
 let nestedLookups = 0;
@@ -169,6 +188,7 @@ let activeExpressions = new Map<string, ActiveExpressions>();
 export function startValueResolution(steps: number = stepLimit): void {
   remainingSteps = steps;
   nextCheck = steps;
+  nextCollection = FIRST_COLLECTION_BYTES;
   clock = 0;
   recording = null;
   nestedLookups = 0;
@@ -185,6 +205,11 @@ export function setStopFlag(flag: Int32Array | undefined): void {
   stopFlag = flag;
 }
 
+/** Limit the memory of each analysis on this thread to {@linkcode MAX_LIVE_BYTES}. */
+export function setThreadMemory(memory: ThreadMemory | undefined): void {
+  threadMemory = memory;
+}
+
 /** @internal Replace the step limit in tests; absent restores it. */
 export function __setStepLimitForTests(steps: number = MAX_RESOLUTION_STEPS): void {
   stepLimit = steps;
@@ -193,6 +218,14 @@ export function __setStepLimitForTests(steps: number = MAX_RESOLUTION_STEPS): vo
 /** Steps left for the current module. */
 export function remainingResolutionSteps(): number {
   return remainingSteps;
+}
+
+/** Release everything kept for a module once its analysis has ended. */
+export function endValueResolution(): void {
+  recording = null;
+  nestedLookups = 0;
+  activeExpressions = new Map();
+  forgetResolvedValues();
 }
 
 /** Forget every answer, because what the analysis knows about a binding changed. */
@@ -226,7 +259,16 @@ export function countResolutionSteps(steps = 1): void {
 function checkResolution(): void {
   if (remainingSteps < 0) throw new ResolutionLimitError();
   if (stopFlag !== undefined && Atomics.load(stopFlag, 0) !== 0) throw new ResolutionStoppedError();
+  if (threadMemory !== undefined) checkMemory(threadMemory);
   nextCheck = Math.max(0, remainingSteps - STEPS_PER_CHECK);
+}
+
+function checkMemory(memory: ThreadMemory): void {
+  if (memory.usedBytes() < nextCollection) return;
+  memory.collectGarbage();
+  const live = memory.usedBytes();
+  if (live > MAX_LIVE_BYTES) throw new ResolutionLimitError();
+  nextCollection = Math.max(FIRST_COLLECTION_BYTES, live + COLLECT_AFTER_BYTES);
 }
 
 /** The bindings a lookup has followed. A copy starts a separate branch. */
