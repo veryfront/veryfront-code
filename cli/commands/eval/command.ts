@@ -4,6 +4,7 @@
 
 import { dirname, isAbsolute, relative, resolve } from "veryfront/internal/platform/path";
 import { INVALID_ARGUMENT } from "veryfront/errors";
+import { generateAgentInvocation } from "../../../src/agent/request-calls.ts";
 import { runWithEvalMockToolScope } from "../../../src/agent/runtime/eval-mock-tool-scope.ts";
 import { runWithEvalEnvironmentContext } from "../../../src/agent/runtime/eval-environment-context-scope.ts";
 import { resolveEvalCaseEnvironmentContext } from "../../../src/eval/validation.ts";
@@ -881,7 +882,7 @@ export function createAgentAdapter(agent: Agent, options: EvalOptions) {
       // record is already reported as timed out, so start no model request.
       if (signal?.aborted) throw signal.reason;
       const generate = () =>
-        agent.generate({
+        generateAgentInvocation(agent, {
           input: normalizeEvalInputForAgent(example.input),
           context: {
             runId,

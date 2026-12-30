@@ -659,6 +659,47 @@ describe("trigger runtime", () => {
     }
   });
 
+  it("runs each standalone agent target with its supplied input", async () => {
+    const adapter = createRuntimeAdapter({
+      "/project/agents/classifier.ts": `
+        import { agent } from "veryfront/agent";
+        export default agent({
+          id: "classifier",
+          system: "Classify the item.",
+          model: "custom/classifier",
+          memory: { type: "conversation" },
+          resolveModelTransport: () => ({
+            model: {
+              provider: "custom",
+              modelId: "classifier",
+              async doGenerate({ prompt }) {
+                const inputs = prompt.filter(m => m.role === "user")
+                  .flatMap(m => m.content.map(part => part.text));
+                return {
+                  content: [{ type: "text", text: inputs.join(", ") }],
+                  finishReason: "stop",
+                  usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                };
+              },
+              async doStream() { throw new Error("not used"); },
+            },
+          }),
+        });
+      `,
+    });
+    for (const agentInput of ["Item A", "Item B"]) {
+      const result = await runTriggerTarget({
+        projectDir: "/project",
+        adapter,
+        config: { fs: { type: "veryfront-api" } },
+        cacheKey: "classifier",
+        target: { kind: "agent", id: "classifier" },
+        agentInput,
+      });
+      assertEquals(result.output, { text: agentInput, status: "completed", toolCalls: 0 });
+    }
+  });
+
   it("propagates cooperative cancellation into agent generation", async () => {
     const adapter = createRuntimeAdapter({
       "/project/agents/signal-aware.ts": [
