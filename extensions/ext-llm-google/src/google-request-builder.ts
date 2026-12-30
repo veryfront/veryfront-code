@@ -11,7 +11,7 @@ import {
   readRecord,
   readRemoteFileUrl,
   type RemoteFileUrlPolicy,
-  type RuntimeReasoningOption,
+  resolveGoogleThinkingConfig,
   unsupportedFileInputError,
   unwrapToolInputSchema,
 } from "veryfront/internal/provider/shared";
@@ -27,7 +27,6 @@ import {
 import { readGoogleRawAssistantReplay } from "./google-thought-signatures.ts";
 
 const arrayIsArray = Array.isArray;
-const numberIsSafeInteger = Number.isSafeInteger;
 const objectDefineProperty = Object.defineProperty;
 const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const objectHasOwn = Object.hasOwn;
@@ -1014,53 +1013,6 @@ function normalizeGoogleToolChoice(toolChoice: unknown):
   }
 
   return undefined;
-}
-
-function resolveGoogleThinkingConfig(
-  option: RuntimeReasoningOption | undefined,
-  modelId: string | undefined,
-): Record<string, unknown> | undefined {
-  if (
-    option?.budgetTokens !== undefined &&
-    (!numberIsSafeInteger(option.budgetTokens) || option.budgetTokens < 0)
-  ) {
-    throw new TypeError(
-      "Google reasoning budgetTokens must be a non-negative safe integer",
-    );
-  }
-  if (option?.enabled === false) {
-    // Omitting the setting leaves provider thinking enabled by default on these models.
-    switch (modelId?.split("/").at(-1)) {
-      case "gemini-2.5-flash":
-        return { thinkingBudget: 0 };
-      case "gemini-3.5-flash":
-        return { thinkingLevel: "MINIMAL" };
-    }
-  }
-  if (!option || option.enabled !== true) {
-    return undefined;
-  }
-  const config: Record<string, unknown> = { includeThoughts: true };
-  if (option.budgetTokens !== undefined) {
-    config.thinkingBudget = option.budgetTokens;
-    return config;
-  }
-  switch (option.effort) {
-    case "low":
-      config.thinkingBudget = 512;
-      break;
-    case "high":
-      config.thinkingBudget = 8192;
-      break;
-    case "max":
-      config.thinkingBudget = -1;
-      break;
-    case "medium":
-    default:
-      config.thinkingBudget = 2048;
-      break;
-  }
-  return config;
 }
 
 /**
