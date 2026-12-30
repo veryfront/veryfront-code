@@ -217,6 +217,19 @@ describe("the head of a layout that also runs in the browser", () => {
     }
   });
 
+  it("keeps the server's title when React takes its own away at once", async () => {
+    function ShortTitle() {
+      const [isShown, setShown] = React.useState(true);
+      React.useLayoutEffect(() => setShown(false), []);
+      return isShown ? React.createElement("title", null, "Layout") : null;
+    }
+    await stop();
+    await start("<title>Layout</title>");
+    await render(TAGS[1]);
+    await render([TAGS[1], React.createElement(ShortTitle, { key: "short" })]);
+    assertEquals(dom.window.document.title, "Layout");
+  });
+
   it("comes to rest when the page has two titles", async () => {
     const title = (text: string) => React.createElement("title", { key: text }, text);
     await render([TAGS[1], title("Tab 1")]);

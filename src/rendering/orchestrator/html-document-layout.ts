@@ -256,8 +256,8 @@ export function findOverriddenLayoutTags(
  *   attributes and has no effect, as long as the page has another such tag.
  *
  * The last two go on after the start, because a layout's tags may arrive late.
- * A tag that React uses always stays. The script ignores its own changes, and it
- * has to be the last element of the head.
+ * A tag that React uses always stays. The script ignores its own changes and tags
+ * that are already gone again. It has to be the last element of the head.
  */
 export function buildLayoutHeadScript(
   layout: Pick<LayoutDocument, "titles">,
@@ -284,7 +284,7 @@ export function buildLayoutHeadScript(
     return e!==node&&kind(e)===kind(node);
   })}
   function added(node){
-    if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||!usedByReact(node))return;
+    if(node.parentNode!==head||!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||!usedByReact(node))return;
     if(isOverridden(node)){[].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});return}
     var isLayoutTitle=node.tagName==="TITLE"&&layoutTitles.indexOf(node.text)>=0;
     if(!started||isLayoutTitle)own=own.filter(function(e){
