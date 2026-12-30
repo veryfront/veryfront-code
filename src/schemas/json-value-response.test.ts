@@ -115,6 +115,38 @@ describe("snapshots that report their own serialized size", () => {
     }
   });
 
+  it("captures sibling descriptors before visiting children in schema order", () => {
+    const reads: string[] = [];
+    const observe = <T extends object>(label: string, value: T) =>
+      new Proxy(value, {
+        getOwnPropertyDescriptor(target, key) {
+          reads.push(`${label}.${String(key)}`);
+          return Reflect.getOwnPropertyDescriptor(target, key);
+        },
+      });
+    const nested = observe("item", { type: "string" });
+    const fields = observe("fields", [nested, { type: "number" }]);
+    const schema = observe("schema", { anyOf: fields, required: ["name"] });
+    const result = snapshotBoundedJsonValue(schema);
+    assertEquals(reads, [
+      "schema.anyOf",
+      "schema.required",
+      "fields.length",
+      "fields.0",
+      "fields.1",
+      "item.type",
+    ]);
+    nested.type = "changed";
+    assertEquals(result, {
+      success: true,
+      value: { anyOf: [{ type: "string" }, { type: "number" }], required: ["name"] },
+    });
+    assertEquals(snapshotBoundedJsonValue({ anyOf: [{ type: Infinity }, undefined] }), {
+      success: false,
+      path: ["anyOf", 0, "type"],
+    });
+  });
+
   it("applies narrower structural budgets during the size walk", () => {
     const value = { items: [null, 1] };
     const snapshot = (maxDepth: number, maxNodes: number) =>
