@@ -15,6 +15,8 @@ import {
   __registerLogRecordEmitter,
   __resetLoggerConfigForTests,
   __resetLogRecordEmitterForTests,
+  __subscribeLogRecordEmitter,
+  getBaseLogger,
   type LogEntry,
   type Logger,
 } from "#veryfront/utils/logger/logger.ts";
@@ -1000,6 +1002,10 @@ testSuite("ProjectWorker - route console forwarding", () => {
         { ...message, message: {} },
         { ...message, message: "x".repeat(9000) },
         { ...message, id: 1 },
+        { ...message, notice: {} },
+        { ...message, level: "warn", notice: "text" },
+        { ...message, level: "warn", notice: { serviceId: 1 } },
+        { ...message, level: "warn", notice: { serviceId: "x".repeat(129) } },
       ]
     ) internals.handleMessage(invalid);
     assertEquals(records.length, 0);
@@ -1117,6 +1123,98 @@ testSuite("ProjectWorker - route console forwarding", () => {
       }
     } finally {
       for (const worker of workers) worker.terminate();
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+});
+
+testSuite("ProjectWorker - framework notices", () => {
+  it("names the project when an OAuth callback refuses a connection", async () => {
+    const projectDir = await makeTempDir();
+    const modulePath = join(projectDir, "callback.mjs");
+    await Deno.writeTextFile(
+      modulePath,
+      `
+      import { createOAuthCallbackHandler, MemoryTokenStore } from ${
+        JSON.stringify(import.meta.resolve("veryfront/oauth"))
+      };
+      export const GET = createOAuthCallbackHandler({
+        providerId: "fixture-provider",
+        serviceId: "fixture-service",
+        displayName: "Fixture",
+        clientIdEnvVar: "FIXTURE_CLIENT_ID",
+        clientSecretEnvVar: "FIXTURE_CLIENT_SECRET",
+        authorizationUrl: "https://provider.example/authorize",
+        tokenUrl: "https://provider.example/token",
+        defaultScopes: ["read"],
+        apiBaseUrl: "https://provider.example/api",
+      }, { tokenStore: new MemoryTokenStore(), baseUrl: "http://localhost:3000" });
+    `,
+    );
+    const worker = new ProjectWorker({
+      projectId: "notice-project",
+      // A compiled server lets the worker read the framework.
+      permissions: buildWorkerPermissions([
+        projectDir,
+        fromFileUrl(new URL("../../../", import.meta.url)),
+      ]),
+      requestTimeoutMs: 10_000,
+      allowInternalEgress: false,
+    });
+    const entries: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+    try {
+      const module = await prepareModulePath(modulePath);
+      worker.start();
+      await assertWorkerReady(worker);
+      const url = "http://localhost:3000/api/auth/fixture-service/callback" +
+        "?state=fixture-state&code=fixture-code";
+      const response = await runWithRequestContext({
+        requestId: "notice-request",
+        projectId: "notice-project",
+        projectSlug: "notice-slug",
+        logger: getBaseLogger("SERVER").child({
+          request_url: url,
+          user_id: "fixture-user",
+          project_id: "notice-project",
+        }),
+      }, () =>
+        worker.execute({
+          type: "execute-app-route",
+          id: "notice-request",
+          module,
+          modulePath,
+          method: "GET",
+          projectDir,
+          sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+          applicationIdentity: null,
+          request: {
+            url,
+            method: "GET",
+            headers: [["cookie", "fixture-cookie=fixture-value"]],
+            body: null,
+          },
+          params: {},
+        }));
+      assertEquals(
+        response.type,
+        "result",
+        response.type === "error" ? response.error.message : undefined,
+      );
+      const notices = entries.filter((entry) => entry.message.includes("OAuth callback"));
+      assertEquals(notices.length, 1);
+      const [notice] = notices;
+      assertEquals(notice?.level, "warn");
+      assertEquals(notice?.project_id, "notice-project");
+      assertEquals(notice?.project_slug, "notice-slug");
+      assertEquals(notice?.context, { serviceId: "fixture-service" });
+      const line = JSON.stringify(notice);
+      for (const value of ["fixture-state", "fixture-code", "fixture-value", "fixture-user"]) {
+        assert(!line.includes(value), value);
+      }
+    } finally {
+      unsubscribe();
+      worker.terminate();
       await Deno.remove(projectDir, { recursive: true });
     }
   });

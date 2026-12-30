@@ -11,6 +11,7 @@ import {
   isLogLevelEnabled,
   LogLevel,
 } from "#veryfront/utils/logger/logger.ts";
+import { installProjectNoticeSink } from "#veryfront/utils/logger/project-notice.ts";
 
 export const WORKER_CONSOLE_LIMIT = 100;
 /** Lines at a level that the host doesn't log leave this much room for the others. */
@@ -27,6 +28,8 @@ export interface WorkerConsoleMessage {
   level: WorkerConsoleLevel;
   message: string;
   limited?: boolean;
+  /** Written by the framework, for the operator instead of the request's log. */
+  notice?: { serviceId?: string };
 }
 
 interface RequestConsole {
@@ -158,7 +161,11 @@ export function installWorkerConsole(send: (message: WorkerConsoleMessage) => vo
   // One project owns this realm, so its worker-side budget needs only one key.
   const budget = new WorkerConsoleBudget();
 
-  function forward(request: RequestConsole, { level, args }: PrintedLine): void {
+  function forward(
+    request: RequestConsole,
+    { level, args }: PrintedLine,
+    notice?: WorkerConsoleMessage["notice"],
+  ): void {
     const id = request.id;
     const isLogged = (request.levelMask & levelBits[level]) !== 0;
     // Reject before formatting or posting, so floods do not amplify host work.
@@ -169,6 +176,7 @@ export function installWorkerConsole(send: (message: WorkerConsoleMessage) => vo
         id,
         level,
         message: formatRouteConsoleMessage(args),
+        ...(notice ? { notice } : {}),
       });
       return;
     }
@@ -181,6 +189,13 @@ export function installWorkerConsole(send: (message: WorkerConsoleMessage) => vo
       limited: true,
     });
   }
+
+  installProjectNoticeSink(({ level, message, serviceId }) => {
+    const request = scope.getStore();
+    if (!request?.levelMask) return false;
+    forward(request, { level, args: [message] }, serviceId === undefined ? {} : { serviceId });
+    return true;
+  });
 
   for (const method of Object.keys(printers) as (keyof typeof printers)[]) {
     const original = console[method] as (...args: unknown[]) => void;
