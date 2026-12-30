@@ -873,14 +873,14 @@ describe("templates", () => {
       const expectedStoreImport = isCallbackRoute
         ? 'import { tokenStore } from "../../../../../lib/token-store.ts";'
         : 'import { tokenStore } from "../../../../lib/token-store.ts";';
+      const expectedUserImport = isCallbackRoute
+        ? 'import { requireUserIdFromRequest } from "../../../../../lib/user-id.ts";'
+        : 'import { requireUserIdFromRequest } from "../../../../lib/user-id.ts";';
       if (
         !source.includes(expectedStoreImport) ||
-        (!isCallbackRoute &&
-          (!source.includes(
-            'import { requireUserIdFromRequest } from "../../../../lib/user-id.ts";',
-          ) ||
-            !source.includes("getUserId: requireUserIdFromRequest") ||
-            source.includes("function getUserId("))) ||
+        !source.includes(expectedUserImport) ||
+        !source.includes("getUserId: requireUserIdFromRequest") ||
+        source.includes("function getUserId(") ||
         source.includes("oauthMemoryTokenStore") ||
         source.includes("hybridTokenStore")
       ) {
