@@ -748,6 +748,16 @@ const terminalCalls = [
     request: { status: "failed", error: { code: "TASK_FAILED", message: "Unable to finish" } },
     status: "failed",
   },
+  {
+    name: "veryfront__finalize_run",
+    request: { status: "completed", output: { input: { count: 2 } } },
+    status: "completed",
+  },
+  {
+    name: "finalize_run",
+    request: { status: "failed", error: { code: "TASK_FAILED", message: "Unable to finish" } },
+    status: "failed",
+  },
   { name: "succeed_run", request: { output: { count: 2 } }, status: "completed" },
   {
     name: "veryfront__fail_run",
@@ -757,15 +767,13 @@ const terminalCalls = [
 ] as const;
 
 for (const { name, request, status } of terminalCalls) {
-  for (const shape of ["contract", "flat"] as const) {
-    it(`${name} accepts the ${shape} arguments and sends the contract input`, async () => {
+  for (const shape of ["wrapped", "flat"] as const) {
+    it(`${name} accepts the ${shape} arguments and sends the expected MCP arguments`, async () => {
       const control = createAdmittedControl({ runId: "run-current" });
       const key = name.includes("finalize") && shape === "flat"
         ? {}
         : { idempotency_key: "outcome-key" };
-      const args = shape === "contract"
-        ? { input: { ...request }, ...key }
-        : { ...request, ...key };
+      const args = shape === "wrapped" ? { input: { ...request }, ...key } : { ...request, ...key };
       const sent: unknown[] = [];
       const error = await assertRejects(() =>
         executeTerminalRunTool(name, args, control.context, async (wire) => {
@@ -775,7 +783,8 @@ for (const { name, request, status } of terminalCalls) {
       );
       assert(isTerminalRunControlError(error));
       assertEquals(error.status, status);
-      assertEquals(sent, [{ ...key, input: request }]);
+      const expected = name.endsWith("_run") ? request : { input: request };
+      assertEquals(sent, [{ ...key, ...expected }]);
     });
   }
 

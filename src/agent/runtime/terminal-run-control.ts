@@ -544,8 +544,7 @@ export async function executeTerminalRunTool(
   if (!control || !context) throw new Error("finalize requires an active runtime execution");
   const bareName = name.replace(/^veryfront__/, "");
   const action = bareName === "finalize_run" ? "finalize" : bareName;
-  // The contract takes the outcome in `input`; the flat top-level fields are the
-  // deprecated shape. Either is accepted, and the contract shape is always sent.
+  // Accept both caller shapes while older clients still wrap the outcome in input.
   const envelope = Object.hasOwn(input, "input");
   if (envelope) validateTerminalEnvelope(action, input);
   const request = (envelope ? input.input : input) as Record<string, unknown>;
@@ -567,7 +566,16 @@ export async function executeTerminalRunTool(
       return execute(terminalArguments(input, { [field]: terminalInput[field] }));
     });
   }
-  return control.fail(request, context, () => execute(terminalArguments(input, request)));
+  return control.fail(request, context, () => {
+    // Only the old finalize alias needs the envelope. Send just the validated outcome
+    // fields so caller properties cannot become top-level run selectors.
+    const outcome = request.status === "completed"
+      ? { status: request.status, output: request.output }
+      : { status: request.status, error: request.error };
+    return execute(
+      terminalArguments(input, bareName === "finalize" ? { input: outcome } : outcome),
+    );
+  });
 }
 
 function validateTerminalEnvelope(action: string, input: Record<string, unknown>): void {
@@ -589,14 +597,14 @@ function validateIdempotencyKey(action: string, key: unknown): void {
   }
 }
 
-/** The contract arguments: the validated outcome in `input`, beside an optional idempotency key. */
+/** Keep the optional idempotency key beside the outcome fields. */
 function terminalArguments(
   args: Record<string, unknown>,
   request: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
     ...(args.idempotency_key === undefined ? {} : { idempotency_key: args.idempotency_key }),
-    input: { ...request },
+    ...request,
   };
 }
 
