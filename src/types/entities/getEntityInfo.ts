@@ -619,7 +619,7 @@ function getResolutionScope(
  */
 export async function withEntityResolutionAdmission<T>(
   projectDir: string,
-  adapter: RuntimeAdapter,
+  adapter: RuntimeAdapter | undefined,
   options: EntityResolutionOptions,
   operation: (session: EntityResolutionSession) => Promise<T>,
 ): Promise<T> {
@@ -980,16 +980,15 @@ export async function getLayoutEntity(
   options: EntityResolutionOptions = {},
 ): Promise<EntityInfo | null> {
   if (!isBoundedPath(projectDir) || !isBoundedPath(layoutName)) return null;
-  const context = createResolutionContext(adapter, options);
-  return await withProjectResolutionAdmission(
-    getResolutionScope(projectDir, options),
+  return await withEntityResolutionAdmission(
+    projectDir,
     adapter,
-    context,
-    () =>
+    options,
+    (session) =>
       withSpan(
         "types.getLayoutEntity",
         async () => {
-          context.throwIfCancelled();
+          session.throwIfCancelled();
           let resolvedLayoutName = layoutName;
           if (layoutName.startsWith("@components/")) {
             resolvedLayoutName = layoutName.replace("@components/", "components/");
@@ -1001,13 +1000,7 @@ export async function getLayoutEntity(
 
           if (/\.(mdx|md|tsx|jsx|ts|js)$/i.test(resolvedLayoutName)) {
             const directPath = pathHelper.join(projectDir, resolvedLayoutName);
-            const info = await getEntityInfoWithinRoot(
-              directPath,
-              projectDir,
-              adapter,
-              "",
-              context,
-            );
+            const info = await session.readEntityWithinRoot(directPath, projectDir);
             if (info?.entity.isLayout) return info;
             if (info && isCanonicalLayoutsPath(resolvedLayoutName)) {
               return asLayoutEntity(info);
@@ -1038,6 +1031,9 @@ export async function getLayoutEntity(
             LAYOUT_FILE_EXTENSIONS,
           );
 
+          // A published read can return a sibling extension for a missing file.
+          // Check exact paths first and keep missing slots for the priority groups below.
+          const exists = session.fileExistsWithinRoot;
           const candidateResults: Array<EntityInfo | null> = [];
           for (
             const candidatePath of [
@@ -1046,15 +1042,11 @@ export async function getLayoutEntity(
               ...componentFallbackPaths,
             ]
           ) {
-            context.throwIfCancelled();
+            session.throwIfCancelled();
             candidateResults.push(
-              await getEntityInfoWithinRoot(
-                candidatePath,
-                projectDir,
-                adapter,
-                "",
-                context,
-              ),
+              exists && !await exists(candidatePath, projectDir)
+                ? null
+                : await session.readEntityWithinRoot(candidatePath, projectDir),
             );
           }
 
