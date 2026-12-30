@@ -2,11 +2,7 @@ import { inheritDirectToolIdentity } from "#veryfront/tool/direct-identity.ts";
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import type { RuntimeResolvedAgentConfig } from "./runtime-agent-config.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
-import {
-  getAgentRequestGenerate,
-  getAgentRequestStream,
-  registerAgentRequestCalls,
-} from "./request-calls.ts";
+import { getAgentRequestCalls, registerAgentRequestCalls } from "./request-calls.ts";
 import {
   type NormalizedProjectKnowledgeScopeSelector,
   normalizeProjectKnowledgeScopeSelector,
@@ -368,6 +364,7 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
     },
   };
   registerAgentRequestCalls(instance, {
+    hasMemory: deps.createRequestRuntime !== undefined,
     generate: (input) => generateOn(requestRuntime())(input),
     stream: (input) => streamOn(requestRuntime())(input),
   });
@@ -385,8 +382,8 @@ export async function streamAgentRequest(
   agent: Agent,
   input: AgentStreamInput,
 ): Promise<AgentStreamResult> {
-  const stream = getAgentRequestStream(agent);
-  if (stream) return await stream(input);
+  const calls = getAgentRequestCalls(agent);
+  if (calls) return await calls.stream(input);
   await agent.clearMemory();
   return await agent.stream(input);
 }
@@ -396,8 +393,8 @@ export async function generateAgentRequest(
   agent: Agent,
   input: AgentGenerateInput,
 ): Promise<AgentResponse> {
-  const generate = getAgentRequestGenerate(agent);
-  if (generate) return await generate(input);
+  const calls = getAgentRequestCalls(agent);
+  if (calls) return await calls.generate(input);
   await agent.clearMemory();
   return await agent.generate(input);
 }

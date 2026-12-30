@@ -8,6 +8,7 @@ import type {
 } from "./types.ts";
 
 interface AgentRequestCalls {
+  readonly hasMemory: boolean;
   generate: (input: AgentGenerateInput) => Promise<AgentResponse>;
   stream: (input: AgentStreamInput) => Promise<AgentStreamResult>;
 }
@@ -19,9 +20,15 @@ export function registerAgentRequestCalls(agent: Agent, calls: AgentRequestCalls
   requestCalls.set(agent, calls);
 }
 
-/** @internal External agents retain their own invocation contract. */
-export function getAgentRequestGenerate(agent: Agent): AgentRequestCalls["generate"] | undefined {
-  return requestCalls.get(agent)?.generate;
+/** @internal Handlers use factory dispatch even for stateless agents. */
+export function getAgentRequestCalls(agent: Agent): AgentRequestCalls | undefined {
+  return requestCalls.get(agent);
+}
+
+/** @internal Only divert composed calls when the instance would retain history. */
+export function getAgentInvocationCalls(agent: Agent): AgentRequestCalls | undefined {
+  const calls = requestCalls.get(agent);
+  return calls?.hasMemory ? calls : undefined;
 }
 
 /** @internal Run one self-contained input, preserving custom agents' own dispatch. */
@@ -29,11 +36,6 @@ export function generateAgentInvocation(
   agent: Agent,
   input: AgentGenerateInput,
 ): Promise<AgentResponse> {
-  const generate = getAgentRequestGenerate(agent);
+  const generate = getAgentInvocationCalls(agent)?.generate;
   return generate ? generate(input) : agent.generate(input);
-}
-
-/** @internal External agents retain their own invocation contract. */
-export function getAgentRequestStream(agent: Agent): AgentRequestCalls["stream"] | undefined {
-  return requestCalls.get(agent)?.stream;
 }

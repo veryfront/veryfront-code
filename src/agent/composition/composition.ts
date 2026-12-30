@@ -17,7 +17,7 @@ import {
   withoutAutomaticRuntimeStreamObservation,
 } from "./local-child-execution.ts";
 import type { Agent, AgentResponse } from "../types.ts";
-import { generateAgentInvocation, getAgentRequestStream } from "../request-calls.ts";
+import { generateAgentInvocation, getAgentInvocationCalls } from "../request-calls.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import {
   admitApplicationInferenceRuntime,
@@ -147,7 +147,7 @@ async function runAgentAsStreamingTool(
           finalResponse = response;
         },
       };
-      const streamRequest = getAgentRequestStream(streamAgent);
+      const streamRequest = getAgentInvocationCalls(streamAgent)?.stream;
       const invoke = () =>
         streamRequest ? streamRequest(streamInput) : streamAgent.stream(streamInput);
       const streamChild = () =>

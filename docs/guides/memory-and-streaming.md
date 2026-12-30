@@ -45,9 +45,10 @@ and local agent trigger run starts with fresh memory. Pass all required instruct
 with each call. If a step needs earlier output, include it in the step's input or
 context.
 
-For agents created with `agent()`, these framework calls use the runtime configured
-at creation. Replacing `generate` or `stream` on the instance affects direct calls
-only. Use agent middleware to customize behavior across both kinds of calls.
+For agents created with `agent()` and memory enabled, these framework calls use
+the runtime configured at creation. Replacing `generate` or `stream` on the
+instance affects direct calls only. Use agent middleware to customize
+behavior across both kinds of calls.
 
 To keep the
 stateless default explicitly (for a single-shot agent that should never persist

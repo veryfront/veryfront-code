@@ -180,6 +180,20 @@ function createMinimalAgent(id: string): Agent {
 }
 
 describe("agentAsTool", () => {
+  it("uses a stateless agent's custom stream for tool calls", async () => {
+    const { createEphemeralAgent } = await import("../factory.ts");
+    const child = createEphemeralAgent({
+      system: "Process a work item.",
+      model: "custom/child",
+      resolveModelTransport: () => {
+        throw new Error("Expected the custom stream");
+      },
+    });
+    child.stream = createMinimalAgent("custom").stream;
+    const result = await agentAsTool(child, "Process item").execute({ input: "Item A" });
+    assertEquals(result, { text: "ok", toolCalls: 0, status: "completed" });
+  });
+
   it("keeps configured instance memory separate from tool invocation state", async () => {
     const { createEphemeralAgent } = await import("../factory.ts");
     const model = scriptedModel([{ text: "Complete" }, { text: "Complete" }], { only: "stream" });
