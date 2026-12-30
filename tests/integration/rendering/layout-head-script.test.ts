@@ -200,6 +200,18 @@ describe("the head of a layout that also runs in the browser", () => {
     assertEquals(dom.window.document.title, "Other");
   });
 
+  it("shows the page's earlier title again once a newer one is gone", async () => {
+    const { part, show } = latePart(React.createElement("title", null, "Layout"));
+    const title = (text: string) => React.createElement("title", { key: text }, text);
+    await render([TAGS[1], title("Other"), title("Newest"), part]);
+    assertEquals(dom.window.document.title, "Newest");
+    await render([TAGS[1], title("Other"), part]);
+    await render([TAGS[1], part]);
+    show();
+    await settle();
+    assertEquals(dom.window.document.title, "Page");
+  });
+
   it("shows the page's title that React adds together with a layout's", async () => {
     const other = React.createElement("title", { key: "page" }, "Other");
     for (const titles of [[TAGS[0], other], [other, TAGS[0]]]) {

@@ -251,7 +251,8 @@ export function findOverriddenLayoutTags(
  *   the titles of the layouts. React would write a layout's title into the
  *   first title it finds, except into one with an itemprop attribute, as on the
  *   titles that `Head` manages. A title that React adds for the page later is
- *   the page's title from then on.
+ *   the page's title for as long as it is there. A title that takes its place at
+ *   once is the page's too, whatever its text.
  * - React's copy of a tag that the page or an inner layout replaced loses its
  *   attributes and has no effect, as long as the page has another such tag.
  *
@@ -266,7 +267,7 @@ export function buildLayoutHeadScript(
 ): string {
   return `<script${buildNonceAttribute(nonce)}>
 (function(){
-  var head=document.head,own=[].slice.call(head.children),title=head.querySelector("title"),started=false,layoutTitles=${
+  var head=document.head,own=[].slice.call(head.children),titles=[].slice.call(head.querySelectorAll("title"),0,1),started=false,layoutTitles=${
     jsonForInlineScript(layout.titles)
   },overridden=${jsonForInlineScript(overridden)};
   function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");c.removeAttribute("itemprop");return c}
@@ -290,18 +291,19 @@ export function buildLayoutHeadScript(
     if(!started||isLayoutTitle)own=own.filter(function(e){
       if(usedByReact(e)||!plain(e).isEqualNode(plain(node)))return true;
       e.remove();
-      if(e===title)title=node;
+      titles=titles.map(function(t){return t===e?node:t});
       return false;
     });
-    if(node.tagName==="TITLE"&&!isLayoutTitle)title=node;
-    var first=head.querySelector("title[${HEAD_REACT_MANAGED_ATTRIBUTE}]")||title;
+    if(node.tagName==="TITLE"&&(!isLayoutTitle||titles[0]&&titles[0].parentNode!==head))titles.unshift(node);
+    var first=head.querySelector("title[${HEAD_REACT_MANAGED_ATTRIBUTE}]")||titles[0];
     if(first&&first.parentNode===head&&first!==head.querySelector("title"))head.insertBefore(first,head.querySelector("title"));
   }
   function isStart(node){return usedByReact(node)&&!/^(stylesheet|preload|modulepreload|preconnect|dns-prefetch)$/.test(node.rel)}
-  if(title)title.setAttribute("itemprop","");
+  if(titles[0])titles[0].setAttribute("itemprop","");
   new MutationObserver(function(records,observer){
     var starts=false;
     records.forEach(function(r){r.addedNodes.forEach(function(node){starts=isStart(node)||starts;added(node)})});
+    titles=titles.filter(function(t){return t.parentNode===head});
     started=started||starts;
     observer.takeRecords();
   }).observe(head,{childList:true});
