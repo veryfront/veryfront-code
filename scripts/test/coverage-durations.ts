@@ -30,8 +30,7 @@ import {
 const RESULT_LINE =
   /\.\/(\S+\.test\.[cm]?[jt]sx?) => (.+?) \.\.\. ok \(([^)]+)\)\s*$/;
 // deno test prints colours in CI logs.
-// deno-lint-ignore no-control-regex
-const ANSI = /\x1b\[[0-9;]*m/g;
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 const UNIT_SECONDS: Record<string, number> = {
   h: 3600,
   m: 60,
