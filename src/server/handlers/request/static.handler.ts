@@ -60,6 +60,8 @@ function getStaticFileOptions(ctx: HandlerContext): StaticFileOptions {
 }
 
 const INDEX_FILE = "/index.html";
+/** A name of an HTML file, also with the endings that Windows ignores. */
+const HTML_NAME = /\.html?\.*(?::[^/]*)?$/i;
 
 /** Whether every name in an address is written as in the file system, letter case included. */
 async function hasExactNames(
@@ -93,19 +95,24 @@ export async function getStaticPageAddress(
   const folder = /^(.*)\/index\.html$/i.exec(pathname)?.[1];
   // A project that isn't on a disk is stored with exact names.
   const hasLooseNames = !isVirtualFilesystem(ctx.adapter.fs);
-  const mayOpenHtml = folder !== undefined ||
-    (hasLooseNames && (service.shouldProbeIndexPage(pathname) || /\.htm[^/]*$/i.test(pathname)));
-  if (!mayOpenHtml) return undefined;
+  const isHtmlName = HTML_NAME.test(pathname);
+  const mayBeLoose = hasLooseNames && (isHtmlName || service.shouldProbeIndexPage(pathname));
+  if (folder === undefined && !mayBeLoose) return undefined;
 
   const options = getStaticFileOptions(ctx);
   const file = await service.resolveFile(pathname, options);
-  if (!file || !isHtmlResponse(file.contentType)) return undefined;
+  if (!file) return undefined;
+  if (!isHtmlName && !isHtmlResponse(file.contentType)) return undefined;
   if (hasLooseNames && !await hasExactNames(ctx, pathname, file.path)) return null;
   if (folder === undefined) return undefined;
 
-  const index = await service.resolveFile(folder || "/", options);
-  const toName = (path = "") => hasLooseNames ? path.toLowerCase() : path;
-  return toName(index?.path) === toName(file.path) ? folder || "/" : undefined;
+  const address = folder || "/";
+  const index = await service.resolveFile(address, options);
+  if (!index) return undefined;
+  if (index.path === file.path) return address;
+  if (!hasLooseNames || index.path.toLowerCase() !== file.path.toLowerCase()) return undefined;
+  // The same file under its own name, unless the folder has both names.
+  return await hasExactNames(ctx, folder + INDEX_FILE, index.path) ? undefined : address;
 }
 
 export class StaticHandler extends BaseHandler {

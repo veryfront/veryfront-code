@@ -23,6 +23,7 @@ const FILES = [
   "public/about.html",
   "public/shop/Index.html",
   "public/LICENSE",
+  "public/Widget.html.js",
 ];
 const WORKER_ENV = {
   WORKER_ISOLATION_ENABLED: "1",
@@ -130,8 +131,39 @@ for (const place of ["server", "worker"] as const) {
       }
     });
 
+    it("opens nothing for a name with an ending that Windows ignores", async () => {
+      for (const ending of [".", "..", "::$DATA"]) {
+        const adapter = createLooseAdapter();
+        const { stat, readFileBytes } = adapter.fs;
+        const strip = (path: string) =>
+          path.endsWith(ending) ? path.slice(0, -ending.length) : path;
+        adapter.fs.stat = (path) => stat(strip(path));
+        adapter.fs.readFileBytes = (path) => readFileBytes!(strip(path));
+        const response = await open(place, `/docs/index.html${ending}`, allow, adapter);
+        assertEquals(response?.status, 404, ending);
+      }
+    });
+
+    it("tells two files apart whose names differ in letter case only", async () => {
+      const adapter = createMockAdapter();
+      for (const name of ["index.html", "Index.html"]) {
+        adapter.fs.files.set(`${PROJECT}/public/docs/${name}`, `<p>${name}</p>`);
+      }
+      const show: MiddlewareHandler = (c) => c.text(new URL(c.request.url).pathname);
+      for (
+        const [address, asked] of [
+          ["/docs/index.html", "/docs"],
+          ["/docs/Index.html", "/docs/Index.html"],
+        ] as const
+      ) {
+        assertEquals(await (await open(place, address, show, adapter))?.text(), asked);
+      }
+    });
+
     it("leaves files that are no HTML as they are", async () => {
-      assertEquals((await open(place, "/license", allow))?.status, 200);
+      for (const address of ["/license", "/widget.html.js"]) {
+        assertEquals((await open(place, address, allow))?.status, 200, address);
+      }
     });
 
     it("has the folder's address for a method in lower case", async () => {
