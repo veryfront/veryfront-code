@@ -1,7 +1,6 @@
 import {
   getModuleSourceId,
   isNumberedModuleSource,
-  loadFromModuleSource,
 } from "#veryfront/modules/environment-source.ts";
 import { createDependencyHashCache } from "#veryfront/cache/dependency-graph.ts";
 import { buildReadFile } from "#veryfront/transforms/pipeline/index.ts";
@@ -950,10 +949,7 @@ export async function loadModule(
       usesServerClientBoundaries(config.dependencyPinningSource),
     ),
   };
-  return await loadFromModuleSource(
-    config.contentSourceId,
-    () => loadConfiguredModule(filePath, config),
-  );
+  return await loadConfiguredModule(filePath, config);
 }
 
 /** Drops the stale entries of a module that is missing on disk, then builds and loads it again. */

@@ -100,12 +100,20 @@ export function getPlainModuleSource(sourceId: string): string {
 
 /** The text with the plain source in place of each numbered one. */
 function namePlainSources(text: string): string {
-  if (plainFolders.size === 0) return text;
-  return text.replaceAll(/[^/\\]+/g, (folder) => plainFolders.get(folder) ?? folder);
+  return text.replaceAll(/[^/\\]+/g, (segment) => {
+    const plain = plainFolders.get(segment);
+    if (plain !== undefined) return plain;
+    // A quoted path can end at the folder itself, before the closing quote.
+    const quote = segment.search(/["'`]/);
+    if (quote < 0) return segment;
+    const folder = plainFolders.get(segment.slice(0, quote));
+    return folder === undefined ? segment : folder + segment.slice(quote);
+  });
 }
 
 /** Removes the number of a copy from the texts of an error, which a page can show. */
 export function nameNoCopy(error: unknown): void {
+  if (plainFolders.size === 0) return;
   for (
     let part = error, depth = 0;
     part instanceof Error && depth < 8;
@@ -117,19 +125,6 @@ export function nameNoCopy(error: unknown): void {
       const clean = namePlainSources(text);
       if (clean !== text) Reflect.set(part, field, clean);
     }
-  }
-}
-
-/** Loads a module of a content source. An error names the plain source. */
-export async function loadFromModuleSource<T>(
-  sourceId: string | undefined,
-  load: () => Promise<T>,
-): Promise<T> {
-  try {
-    return await load();
-  } catch (error) {
-    if (sourceId && isNumberedModuleSource(sourceId)) nameNoCopy(error);
-    throw error;
   }
 }
 

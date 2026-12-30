@@ -1,3 +1,4 @@
+import { renderErrorForResponse } from "#veryfront/rendering/response-error.ts";
 import { createHash } from "node:crypto";
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { computeContentSourceId } from "#veryfront/cache/keys.ts";
@@ -599,8 +600,9 @@ export function renderSnippet(
 }
 
 function generateErrorHTML(error: unknown, options: SnippetRenderOptions): string {
-  const message = error instanceof Error ? error.message : String(error);
-  const stack = error instanceof Error ? error.stack : undefined;
+  const failure = renderErrorForResponse(error);
+  const message = failure.message;
+  const stack = error instanceof Error ? failure.stack : undefined;
   const nonce = options.nonce ? ` nonce="${escapeHtml(options.nonce)}"` : "";
   const stackHtml = options.mode === "development" && stack
     ? `<div class="error-stack">${escapeHtml(stack)}</div>`
