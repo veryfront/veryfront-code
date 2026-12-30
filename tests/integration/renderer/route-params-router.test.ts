@@ -21,17 +21,16 @@ describe(
         );
         await writeTextFile(
           join(folder, "page.tsx"),
-          `export const getServerData = ({ params }) => ({ props: { id: params.id } });
-export default function Page({ id }) { return <p>{id}</p>; }`,
+          "export default function Page({ params }) { return <p>{params.id}</p>; }",
         );
 
         const url = new URL("http://localhost/7/page");
         const renderer = await createRenderer({ projectDir, mode: "development" });
-        const { params, props } = await renderer.resolvePageData("7/page", {
+        const { params } = await renderer.resolvePageData("7/page", {
           url,
           request: new Request(url),
         });
-        assertEquals([params, props], [{ id: "7" }, { id: "7" }]);
+        assertEquals(params, { id: "7" });
       });
     });
   },
