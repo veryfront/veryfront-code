@@ -1,11 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
-import { mkdir, writeTextFile } from "#veryfront/testing/deno-compat.ts";
+import { describe, it as test } from "#veryfront/testing/bdd.ts";
+import { makeTempDir, mkdir, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { toFileUrl } from "#veryfront/compat/path/index.ts";
 import { setPackageCopy } from "#veryfront/modules/package-copies.ts";
-import { getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
+import { getMdxEsmCacheDir, runWithCacheDir } from "#veryfront/utils/cache-dir.ts";
 
+const cacheDir = await makeTempDir();
 let files = 0;
 
 /** Imports `address` at run time, in a page module of `project`. */
@@ -17,6 +18,10 @@ async function loadLate(project: string, address: string) {
 }
 
 describe("files from another server", () => {
+  // Of this file only: the hooks keep the folder that they start with.
+  const it = (name: string, run: () => Promise<void>) =>
+    test(name, () => runWithCacheDir(cacheDir, run));
+
   it("gives each project its own copy of a file that it imports by its address", async () => {
     for (const project of ["server-a", "server-b"]) {
       setPackageCopy(project, "release-1", project);

@@ -1,13 +1,16 @@
 import "../../_helpers/context.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { __setPackagesSeparateForTests } from "#veryfront/modules/package-copies.ts";
+import { runWithCacheDir } from "#veryfront/utils/cache-dir.ts";
 import nodeModule from "node:module";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { withStoredSite } from "../routing/stored-site.test-helpers.ts";
 
-const FLAG = "VERYFRONT_SEPARATE_PAGE_PACKAGES";
+// Of this file only: the hooks keep the folder that they start with.
+const cacheDir = await makeTempDir();
 const LIB = `import { getApps, getApp, initializeApp } from "firebase/app";
 import debug from "debug";
 export const app = getApps().length ? getApp() : initializeApp({ projectId: process.env.NAME });
@@ -71,12 +74,11 @@ const open = (name: string, router: "pages" | "app", environment: "production" |
 
 /** Runs with the option switched on. */
 async function separately(run: () => Promise<void>): Promise<void> {
-  const before = getHostEnv(FLAG);
-  setEnv(FLAG, "1");
+  __setPackagesSeparateForTests(true);
   try {
-    await run();
+    await runWithCacheDir(cacheDir, run);
   } finally {
-    setEnv(FLAG, before ?? "");
+    __setPackagesSeparateForTests(undefined);
   }
 }
 

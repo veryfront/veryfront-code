@@ -306,8 +306,15 @@ const hooks: Hooks = {
   },
 };
 
+let separateInTests: boolean | undefined;
+
+/** Test-only: switches the option on or off here, since test files share the variables. */
+export function __setPackagesSeparateForTests(separate: boolean | undefined): void {
+  separateInTests = separate;
+}
+
 export function arePackagesSeparate(): boolean {
-  return isDeno && getHostEnv("VERYFRONT_SEPARATE_PAGE_PACKAGES") === "1";
+  return isDeno && (separateInTests ?? getHostEnv("VERYFRONT_SEPARATE_PAGE_PACKAGES") === "1");
 }
 
 /** Installs the hook once. While that fails, each page fails, too. */
