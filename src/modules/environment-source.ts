@@ -77,6 +77,11 @@ export function isNumberedModuleSource(sourceId: string | undefined): boolean {
   return sourceId?.includes(SEPARATOR) === true;
 }
 
+/** The content source without the number that a copy has. */
+export function getPlainModuleSource(sourceId: string): string {
+  return sourceId.replace(/\.env-\d+$/, "");
+}
+
 /**
  * The content source under which modules load for the environment of this request. The
  * first environment has the plain one, and each other set of variables gets a number.

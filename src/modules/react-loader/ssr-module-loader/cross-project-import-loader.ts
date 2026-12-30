@@ -75,7 +75,7 @@ export function buildCrossProjectImportCacheKey(
     ? ""
     : `:source:${encodeCacheKeySegment(options.contentSourceId)}`;
   const baseKey =
-    `${options.specifier}:${reactVersion}:owner:${projectKey}${sourceKey}:registry:${registryKey}`;
+    `${options.specifier}:${reactVersion}${sourceKey}:owner:${projectKey}:registry:${registryKey}`;
   const cacheVariant = buildDependencyPinningCacheVariant(
     options.dependencyPinningCacheKey,
     options.moduleServerOrigin,

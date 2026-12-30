@@ -362,6 +362,17 @@ describe("modules/react-loader/ssr-module-loader/cache/memory", () => {
         tempPath: "/tmp/colon-specifier.mjs",
         contentHash: "colon-specifier",
       });
+      const sourceKeys = ["preview-main", "preview-main.env-2"].map((contentSourceId) =>
+        buildCrossProjectImportCacheKey({
+          projectId: "project-1",
+          specifier: "@acme/component",
+          contentSourceId,
+          registryBaseUrl: "https://registry.example.com",
+        })
+      );
+      for (const key of sourceKeys) {
+        globalCrossProjectCache.set(key, { tempPath: "/tmp/source.mjs", contentHash: "source" });
+      }
       const foreignSpecifierContainingProjectIdKey = buildCrossProjectImportCacheKey({
         projectId: "project-2",
         specifier: "prefix:project-1:component",
@@ -405,6 +416,7 @@ describe("modules/react-loader/ssr-module-loader/cache/memory", () => {
 
       clearSSRModuleCacheForProject("project-1");
 
+      assertEquals(sourceKeys.map((key) => globalCrossProjectCache.has(key)), [false, false]);
       assertEquals(globalModuleCache.has("prefix:project-1:module-a"), false);
       assertEquals(globalModuleCache.has("prefix:project-2:module-b"), true);
       assertEquals(

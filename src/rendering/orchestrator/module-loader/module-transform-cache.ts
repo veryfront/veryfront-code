@@ -80,6 +80,7 @@ interface TransformOptions extends Partial<DependencyScan> {
   projectId: string;
   dev: boolean;
   ssr: boolean;
+  serverOnly?: boolean;
   reactVersion?: string;
   moduleServerOrigin?: string;
   serverExternalPackages?: readonly string[];
@@ -292,6 +293,7 @@ export async function transformModuleCodeWithCache(
     projectId: input.effectiveProjectId,
     dev: input.mode === "development",
     ssr: true,
+    serverOnly: input.serverOnly,
     reactVersion,
     reactPeers,
     moduleServerOrigin,
