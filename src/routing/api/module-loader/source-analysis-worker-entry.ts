@@ -11,7 +11,8 @@
  */
 
 import { BabelParseOnlyParser } from "@veryfront/ext-parser-babel/parser-only";
-import { analyzeSourceCapabilities, locateImportMetaSites } from "./source-capability-analyzer.ts";
+import { analyzeAndFindPatterns, analyzePatterns } from "./pattern-check.ts";
+import { locateImportMetaSites } from "./source-capability-analyzer.ts";
 import { openThreadMemory } from "./thread-memory.ts";
 import { setStopFlag, setThreadMemory } from "./value-resolution.ts";
 import type {
@@ -38,7 +39,8 @@ function isRequest(value: unknown): value is SourceAnalysisWorkerRequest {
   const request = value as Partial<SourceAnalysisWorkerRequest>;
   return typeof request.id === "number" && typeof request.source === "string" &&
     (request.commonJS === undefined || typeof request.commonJS === "boolean") &&
-    (request.task === undefined || request.task === "import-meta") &&
+    (request.task === undefined || request.task === "import-meta" ||
+      request.task === "patterns") &&
     (request.stop === undefined || request.stop instanceof Int32Array);
 }
 
@@ -65,7 +67,8 @@ function serve(scope: WorkerScope): void {
       return;
     }
     const options = request.commonJS === undefined ? {} : { commonJS: request.commonJS };
-    analyzeSourceCapabilities(request.source, options, parser).then(
+    const analyze = request.task === "patterns" ? analyzePatterns : analyzeAndFindPatterns;
+    analyze(request.source, options, parser).then(
       (analysis) => scope.postMessage({ id: request.id, ok: true, analysis }),
       fail,
     );

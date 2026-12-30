@@ -13,6 +13,7 @@ import {
   ResolutionLimitError,
   resolveLookup,
   startValueResolution,
+  withinSteps,
 } from "./value-resolution.ts";
 
 const IntrinsicJSON = JSON;
@@ -162,6 +163,11 @@ export interface SourceCapabilityAnalysis {
    * pipeline validates it against the allow-list.
    */
   readonly usesJsx: boolean;
+  /**
+   * Whether the second check in `pattern-check.ts` has anything to look at.
+   * Absent when nobody looked. It says nothing about this analysis.
+   */
+  readonly hasPatterns?: boolean;
 }
 
 const COMMENT_KEYS = new Set([
@@ -256,7 +262,7 @@ async function loadParser(): Promise<ParseOnlyParser> {
   return parser;
 }
 
-async function getParser(): Promise<ParseOnlyParser> {
+export async function getParser(): Promise<ParseOnlyParser> {
   const pending = parserLoad ??= { promise: parserLoader() };
   try {
     return await pending.promise;
@@ -6406,6 +6412,30 @@ export async function analyzeSourceCapabilities(
 /** The step limit, or an expression nested deeper than the call stack allows. */
 function isTooComplexError(error: unknown): boolean {
   return error instanceof ResolutionLimitError || error instanceof RangeError;
+}
+
+/**
+ * The same analysis on what `rewrite` makes of the parsed module, within
+ * `steps`. It says nothing about the module as it was written.
+ */
+export async function analyzeRewrittenSource(
+  source: string,
+  options: SourceParseOptions,
+  rewrite: (program: ASTNode) => void,
+  steps: number,
+  parser?: ParseOnlyParser,
+): Promise<SourceCapabilityAnalysis | null> {
+  const program = await parseSource(source, options, parser);
+  if (program === null) return null;
+  try {
+    rewrite(program);
+    return withinSteps(steps, () => analyzeProgram(program));
+  } catch (error) {
+    if (isTooComplexError(error)) return TOO_COMPLEX_ANALYSIS;
+    throw error;
+  } finally {
+    endValueResolution();
+  }
 }
 
 const TOO_COMPLEX_ANALYSIS: SourceCapabilityAnalysis = Object.freeze({

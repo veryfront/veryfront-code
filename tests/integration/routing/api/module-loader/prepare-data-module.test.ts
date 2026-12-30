@@ -114,6 +114,30 @@ export function MarkdownRenderer({ source }: { source: string }) {
 }
 `;
 
+  it("leaves out a component's computed import next to destructured values", async () => {
+    const projectDir = cwd();
+    const hosted = createMockAdapter();
+    hosted.fs.files.set(
+      join(projectDir, "app", "page.tsx"),
+      `const { labels: { title = "plans" } = {} } = { labels: {} };
+export function getServerData() {
+  return { props: { title } };
+}
+export default function Page({ path }) {
+  return <button onClick={() => import(path)}>{title}</button>;
+}
+`,
+    );
+
+    const prepared = await prepareDataModule({
+      projectDir,
+      modulePath: "app/page.tsx",
+      adapter: hosted,
+    });
+
+    assert(prepared.source.includes("plans"));
+  });
+
   it("leaves out the imports only a page's components use", async () => {
     const prepared = await prepareDataModule({
       ...hostedProject({

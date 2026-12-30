@@ -691,7 +691,27 @@
   },
   {
     "file": "src/routing/api/module-loader/source-analysis-pool.ts",
-    "source": "setTimeout(() => {\n      controller.abort(\n        new ProjectBuildLimitError(\n          `API route build exceeded its ${this.limits.buildBudgetMs} ms budget`,\n        ),\n      );\n    }, this.limits.buildBudgetMs)",
+    "source": "setTimeout(this.check, Math.max(0, this.deadline - performance.now()))",
+    "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
+  },
+  {
+    "file": "src/routing/api/module-loader/source-analysis-pool.ts",
+    "source": "setTimeout(this.check, budgetMs)",
+    "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
+  },
+  {
+    "file": "src/routing/api/module-loader/source-analysis-pool.ts",
+    "source": "setTimeout(this.check, left)",
+    "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
+  },
+  {
+    "file": "src/routing/api/module-loader/source-analysis-pool.ts",
+    "source": "setTimeout(() => this.patternChecks.abort(), this.patternMs)",
+    "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
+  },
+  {
+    "file": "src/routing/api/module-loader/source-analysis-pool.ts",
+    "source": "setTimeout(() => tooSlow.abort(), this.limits.patternCheckMs)",
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },
   {

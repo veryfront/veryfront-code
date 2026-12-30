@@ -45,6 +45,7 @@ class ControlledWorkers {
         this.pending.set(source, () => resolve(EMPTY_ANALYSIS));
       });
     },
+    analyzePatterns: () => Promise.resolve(null),
     locateImportMeta: (source) => {
       this.located.push(source);
       return new Promise((resolve) => {
@@ -91,6 +92,7 @@ describe("ProjectBuildLimiter", () => {
         checked.push(source);
         return Promise.resolve(source.startsWith("huge") ? refusal : EMPTY_ANALYSIS);
       },
+      analyzePatterns: () => Promise.resolve(null),
       locateImportMeta: () => Promise.resolve(NO_IMPORT_META),
       terminate: () => {},
     }));
@@ -187,6 +189,159 @@ describe("ProjectBuildLimiter", () => {
       await tick();
       workers.finish("after");
       assertEquals(await next, EMPTY_ANALYSIS);
+    } finally {
+      limiter.close();
+    }
+  });
+
+  /** Workers whose first check answers at once and whose second one is `check`. */
+  function patternWorkers(
+    check: (source: string) => Promise<SourceCapabilityAnalysis | null>,
+    firstMs = 0,
+  ) {
+    const seen = { checked: [] as string[], terminated: 0 };
+    const factory = (): AnalysisWorker => ({
+      analyze: () => new Promise((resolve) => setTimeout(() => resolve(EMPTY_ANALYSIS), firstMs)),
+      analyzePatterns: (source) => {
+        seen.checked.push(source);
+        return check(source);
+      },
+      locateImportMeta: () => Promise.resolve(NO_IMPORT_META),
+      terminate: () => {
+        seen.terminated++;
+      },
+    });
+    return { seen, factory };
+  }
+
+  it("says without a worker whether a module needs a second check", async () => {
+    const limiter = new ProjectBuildLimiter({}, null);
+    const needs = await limiter.run("project-a", async ({ analyze }) => [
+      (await analyze("export const a = 1;", {}))?.hasPatterns,
+      (await analyze("export const { a: { b } } = c;", {}))?.hasPatterns,
+    ]);
+    assertEquals(needs, [false, true]);
+  });
+
+  it("stops a second check at its limit and keeps the first answer", async () => {
+    const { seen, factory } = patternWorkers(() => new Promise(() => {}));
+    const limiter = new ProjectBuildLimiter({ patternCheckMs: 20 }, factory);
+    try {
+      const scan = await limiter.run(
+        "project:a",
+        ({ analyze }) => validateHTTPImports("export {};", [], { analyze }),
+      );
+      assertEquals(scan.specifiers, []);
+      assertEquals(seen, { checked: ["export {};"], terminated: 1 });
+    } finally {
+      limiter.close();
+    }
+  });
+
+  it("limits all second checks of a build together", async () => {
+    const { seen, factory } = patternWorkers(() => new Promise(() => {}));
+    const limiter = new ProjectBuildLimiter(
+      { patternCheckMs: 30, patternChecksPerBuildMs: 45 },
+      factory,
+    );
+    const build = () =>
+      limiter.run("project:a", async ({ analyze }) => {
+        for (const source of ["1", "2", "3", "4"]) {
+          await validateHTTPImports(source, [], { analyze });
+        }
+      });
+    try {
+      await build();
+      assertEquals(seen.checked, ["1", "2"]);
+      // The next build has its own time.
+      await build();
+      assertEquals(seen.checked, ["1", "2", "1", "2"]);
+    } finally {
+      limiter.close();
+    }
+  });
+
+  it("ends a build on time after a second check that was quicker than allowed", async () => {
+    const { factory } = patternWorkers(() =>
+      new Promise((resolve) => setTimeout(() => resolve(null), 80))
+    );
+    const limiter = new ProjectBuildLimiter(
+      { buildBudgetMs: 60, patternChecksPerBuildMs: 3_000 },
+      factory,
+    );
+    const started = performance.now();
+    try {
+      await assertRejects(
+        () =>
+          limiter.run("project:a", async ({ analyze }) => {
+            await validateHTTPImports("1", [], { analyze });
+            await new Promise(() => {});
+          }),
+        ProjectBuildLimitError,
+      );
+      assert(performance.now() - started < 1_500);
+    } finally {
+      limiter.close();
+    }
+  });
+
+  it("does not take the time a second check waits for a worker", async () => {
+    const { seen, factory } = patternWorkers(() => Promise.resolve(null));
+    const limiter = new ProjectBuildLimiter(
+      { buildBudgetMs: 60, patternChecksPerBuildMs: 150, maxWorkers: 1 },
+      () => ({ ...factory(), locateImportMeta: () => new Promise(() => {}) }),
+    );
+    try {
+      const scan = await limiter.run("project:a", async ({ analyze }) => {
+        const analysis = await analyze("1", {});
+        // Another project holds the only worker from here on.
+        limiter.sharedImportMetaLocator("project:b", 10_000)("busy").catch(() => {});
+        return await validateHTTPImports("1", [], {
+          analyze: Object.assign(() => Promise.resolve(analysis), {
+            analyzePatterns: analyze.analyzePatterns,
+          }),
+        });
+      });
+      assertEquals(scan.specifiers, []);
+      assertEquals(seen.checked, []);
+    } finally {
+      limiter.close();
+    }
+  });
+
+  it("does not take the time of second checks from a build's budget", async () => {
+    const slow = () => new Promise<null>((resolve) => setTimeout(() => resolve(null), 150));
+    const { seen, factory } = patternWorkers(slow, 60);
+    const limiter = new ProjectBuildLimiter({ buildBudgetMs: 250 }, factory);
+    try {
+      await limiter.run("project:a", async ({ analyze }) => {
+        for (const source of ["1", "2"]) await validateHTTPImports(source, [], { analyze });
+      });
+      assertEquals(seen.checked, ["1", "2"]);
+      // Everything else still ends on time.
+      await assertRejects(
+        () => limiter.run("project:a", () => new Promise(() => {})),
+        ProjectBuildLimitError,
+      );
+    } finally {
+      limiter.close();
+    }
+  });
+
+  it("runs both checks on a real worker", { ignore: !isDeno }, async () => {
+    const limiter = new ProjectBuildLimiter({
+      patternCheckMs: 30_000,
+      patternChecksPerBuildMs: 60_000,
+    });
+    const check = (source: string) =>
+      limiter.run("project:a", ({ analyze }) => validateHTTPImports(source, [], { analyze }));
+    try {
+      await check("const { a: { b } } = { a: { b: 1 } }; export { b };");
+      await assertRejects(
+        () => check("const { a: { b } } = { a: { b: require } }; b(globalThis.name);"),
+        Error,
+        "handler build failed",
+      );
     } finally {
       limiter.close();
     }

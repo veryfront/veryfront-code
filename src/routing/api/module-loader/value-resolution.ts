@@ -215,6 +215,17 @@ export function __setStepLimitForTests(steps: number = MAX_RESOLUTION_STEPS): vo
   stepLimit = steps;
 }
 
+/** Run `analysis` with at most `steps` steps for its module. */
+export function withinSteps<T>(steps: number, analysis: () => T): T {
+  const previous = stepLimit;
+  stepLimit = Math.min(steps, previous);
+  try {
+    return analysis();
+  } finally {
+    stepLimit = previous;
+  }
+}
+
 /** Steps left for the current module. */
 export function remainingResolutionSteps(): number {
   return remainingSteps;
