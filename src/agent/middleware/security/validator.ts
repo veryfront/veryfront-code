@@ -407,7 +407,14 @@ export class OutputFilter {
     violations: SecurityViolation[];
   }> {
     if (json && output) {
-      const result = await filterStructuredOutputValue(privateJsonParse(output), this);
+      let value: unknown;
+      try {
+        value = privateJsonParse(output);
+      } catch {
+        // Step-budget exits can return partial prose with outputSchemaError.
+        return this.filter(output);
+      }
+      const result = await filterStructuredOutputValue(value, this);
       return { filtered: privateJsonStringify(result.value), violations: result.violations };
     }
     const violations: SecurityViolation[] = [];
@@ -444,12 +451,17 @@ export class OutputFilter {
 /** Shared by the completed response and the runtime's streaming text sink. */
 export function filterOutputPII(output: string, json = false): string {
   if (json && output) {
-    return privateJsonStringify(
-      privateJsonParse(
+    let value: unknown;
+    try {
+      value = privateJsonParse(
         output,
         (_key, value) => typeof value === "string" ? filterOutputPII(value) : value,
-      ),
-    );
+      );
+    } catch {
+      // Preserve partial-output delivery; schema validation owns its verdict.
+      return filterOutputPII(output);
+    }
+    return privateJsonStringify(value);
   }
   let filtered = output;
   for (let index = 0; index < PII_REPLACEMENTS.length; index++) {

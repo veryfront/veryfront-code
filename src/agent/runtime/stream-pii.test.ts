@@ -4,7 +4,11 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { agent } from "../factory.ts";
 import { encodeConversationRunEvents } from "../conversation/run-events.ts";
-import { createStreamingPIIFilter, filterOutputPII } from "../middleware/security/validator.ts";
+import {
+  createStreamingPIIFilter,
+  filterOutputPII,
+  OutputFilter,
+} from "../middleware/security/validator.ts";
 import { type AgentResponse, getTextFromParts, type Message } from "../types.ts";
 import { AgentRuntime } from "./index.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
@@ -39,6 +43,19 @@ describe("streamed assistant PII", () => {
     }
     const filter = createStreamingPIIFilter();
     assertEquals([...text].map(filter.push).join("") + filter.flush(), expected);
+  });
+
+  it("masks partial schema text without replacing the schema validation verdict", async () => {
+    const partial = '{"email":"user@example.org';
+    const expected = '{"email":"[EMAIL]';
+    const filter = createStreamingPIIFilter(true);
+    assertEquals(filter.push(partial), "");
+    assertEquals(filter.flush(), expected);
+    assertEquals(filter.flush(), "");
+    assertEquals(
+      (await new OutputFilter({ filterPII: true }).filter(partial, true)).filtered,
+      expected,
+    );
   });
 
   it("masks text and structured output when a hosted response has no provider stream", async () => {
