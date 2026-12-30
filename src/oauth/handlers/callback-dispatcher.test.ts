@@ -7,6 +7,7 @@ import {
   createOAuthCallbackDispatcher as createRuntimeOAuthCallbackDispatcher,
   type OAuthCallbackDispatcherOptions,
 } from "./callback-handler.ts";
+import { fixtureCookie, fixtureStateKey } from "./browser-transaction.fixture.ts";
 import { MemoryTokenStore } from "../token-store/memory.ts";
 import type { OAuthServiceConfig, StoredOAuthState } from "../types.ts";
 import {
@@ -70,7 +71,8 @@ function createOAuthCallbackDispatcher(
 function makeRequest(entries: readonly (readonly [string, string])[]): Request {
   const url = new URL(CALLBACK_URI);
   for (const [name, value] of entries) url.searchParams.append(name, value);
-  return new Request(url);
+  const state = url.searchParams.get("state");
+  return new Request(url, { headers: state ? { cookie: fixtureCookie(state) } : {} });
 }
 
 function stateFor(
@@ -90,7 +92,7 @@ function stateFor(
 
 Deno.test("callback dispatcher exchanges and stores tokens for the state-selected service", async () => {
   const store = new MemoryTokenStore();
-  await store.setState("beta-state", stateFor(BETA_CONFIG.serviceId));
+  await store.setState(await fixtureStateKey("beta-state"), stateFor(BETA_CONFIG.serviceId));
   const exchanges: string[] = [];
   const successes: string[] = [];
   installMockFetch(
@@ -107,6 +109,7 @@ Deno.test("callback dispatcher exchanges and stores tokens for the state-selecte
       tokenStore: store,
       baseUrl: APP_URL,
       envReader: (key) => ENV[key],
+      getUserId: () => "alice",
       onSuccess: (serviceId) => {
         successes.push(serviceId);
       },
@@ -138,7 +141,7 @@ Deno.test("callback dispatcher exchanges and stores tokens for the state-selecte
 Deno.test("callback dispatcher rejects and consumes state for a service outside its allowlist", async () => {
   const store = new MemoryTokenStore();
   const unknownServiceId = "unlisted-provider";
-  await store.setState("unknown-state", stateFor(unknownServiceId));
+  await store.setState(await fixtureStateKey("unknown-state"), stateFor(unknownServiceId));
   let fetchCalls = 0;
   installMockFetch(
     (() => {
@@ -162,7 +165,7 @@ Deno.test("callback dispatcher rejects and consumes state for a service outside 
     assertEquals(new URL(location).searchParams.get("error"), "invalid_state");
     assertEquals(location.includes(unknownServiceId), false);
     assertEquals(fetchCalls, 0);
-    assertEquals(await store.consumeState("unknown-state"), null);
+    assertEquals(await store.consumeState(await fixtureStateKey("unknown-state")), null);
   } finally {
     restoreMockFetch();
   }
@@ -171,7 +174,7 @@ Deno.test("callback dispatcher rejects and consumes state for a service outside 
 Deno.test("callback dispatcher enforces the exact shared redirect binding", async () => {
   const store = new MemoryTokenStore();
   await store.setState(
-    "wrong-redirect",
+    await fixtureStateKey("wrong-redirect"),
     stateFor(ALPHA_CONFIG.serviceId, {
       redirectUri: `${CALLBACK_URI}?service=alpha`,
     }),
@@ -200,7 +203,7 @@ Deno.test("callback dispatcher enforces the exact shared redirect binding", asyn
       "invalid_state",
     );
     assertEquals(fetchCalls, 0);
-    assertEquals(await store.consumeState("wrong-redirect"), null);
+    assertEquals(await store.consumeState(await fixtureStateKey("wrong-redirect")), null);
   } finally {
     restoreMockFetch();
   }
@@ -209,7 +212,7 @@ Deno.test("callback dispatcher enforces the exact shared redirect binding", asyn
 Deno.test("callback dispatcher applies the selected service PKCE requirement", async () => {
   const store = new MemoryTokenStore();
   await store.setState(
-    "missing-verifier",
+    await fixtureStateKey("missing-verifier"),
     stateFor(ALPHA_CONFIG.serviceId, { codeVerifier: undefined }),
   );
   let fetchCalls = 0;
@@ -244,7 +247,7 @@ Deno.test("callback dispatcher applies the selected service PKCE requirement", a
 Deno.test("callback dispatcher rejects PKCE state for a service that does not support it", async () => {
   const store = new MemoryTokenStore();
   await store.setState(
-    "unexpected-verifier",
+    await fixtureStateKey("unexpected-verifier"),
     stateFor(BETA_CONFIG.serviceId, { codeVerifier: CODE_VERIFIER }),
   );
   let fetchCalls = 0;
@@ -278,7 +281,7 @@ Deno.test("callback dispatcher rejects PKCE state for a service that does not su
 
 Deno.test("callback dispatcher rejects duplicate or oversized parameters before state access", async () => {
   const store = new MemoryTokenStore();
-  await store.setState("valid-state", stateFor(ALPHA_CONFIG.serviceId));
+  await store.setState(await fixtureStateKey("valid-state"), stateFor(ALPHA_CONFIG.serviceId));
   let consumeCalls = 0;
   const consumeState = store.consumeState.bind(store);
   store.consumeState = (state) => {
@@ -315,12 +318,12 @@ Deno.test("callback dispatcher rejects duplicate or oversized parameters before 
   }
 
   assertEquals(consumeCalls, 0);
-  assertEquals((await consumeState("valid-state"))?.userId, "alice");
+  assertEquals((await consumeState(await fixtureStateKey("valid-state")))?.userId, "alice");
 });
 
 Deno.test("callback dispatcher relies on one-shot state consumption under concurrency", async () => {
   const store = new MemoryTokenStore();
-  await store.setState("one-shot", stateFor(BETA_CONFIG.serviceId));
+  await store.setState(await fixtureStateKey("one-shot"), stateFor(BETA_CONFIG.serviceId));
   let fetchCalls = 0;
   installMockFetch(
     (() => {

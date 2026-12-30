@@ -6,6 +6,19 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Complete OAuth connections in the same browser
+
+Complete an account connection in the browser that started it, within ten
+minutes. If you wrap the start or callback handlers in your own routes, forward
+their response headers, including `Set-Cookie`. Finish any in-progress
+connections by starting them again after upgrading. If you implement your own
+`TokenStore`, treat the transaction state key as opaque. The integration templates
+also validate the current signed-in user when the connection finishes.
+
+Affected exports
+
+- `./oauth#OAuthCallbackHandlerOptions changed`
+
 ### Breaking: Agent memory lasts for one request, tool call or workflow step
 
 If you set `memory` on an agent, send the full conversation with each request to

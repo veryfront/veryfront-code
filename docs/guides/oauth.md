@@ -28,7 +28,8 @@ The module provides:
 Two routes handle the full OAuth flow: redirect to the provider and handle the
 callback. The init handler requires a `getUserId` function that returns the
 authenticated user's id from your session; unauthenticated requests receive a
-401. The callback recovers that identity from the one-shot state row.
+401. The callback uses the browser transaction cookie and the one-shot state
+row to complete the connection.
 
 ```ts
 // app/api/auth/github/route.ts
@@ -46,12 +47,12 @@ export const GET = createOAuthInitHandler(githubConfig, {
 ```ts
 // app/api/auth/github/callback/route.ts
 import { createOAuthCallbackHandler, githubConfig } from "veryfront/oauth";
+import { getSessionUserId } from "../../../../../lib/auth.ts";
 import { tokenStore } from "../../../../../lib/token-store.ts";
 
-// The callback reads the initiating user id from the stored OAuth state row,
-// so it does not need its own getUserId function.
 export const GET = createOAuthCallbackHandler(githubConfig, {
   tokenStore,
+  getUserId: (request) => getSessionUserId(request),
 });
 ```
 
@@ -65,13 +66,17 @@ APP_URL=https://your-app.example.com
 
 Link users to `/api/auth/github` to start the flow. After authorization, they're
 redirected back to your callback route. Tokens are stored in that user's
-per-user slot: never in a single shared slot.
+per-user slot.
 
-> **Security.** `getUserId` is required. The init handler rejects any request
-> where it returns `null`, `undefined`, or an empty string. The user's id is
-> bound into the OAuth state row and the callback stores tokens keyed by
-> `(serviceId, userId)`, so one user cannot overwrite another user's tokens by
-> completing an OAuth flow.
+Complete the connection in the same browser that started it, within ten
+minutes. The start response sets a short-lived HttpOnly transaction cookie.
+HTTPS uses a secure, host-only cookie. Plain HTTP loopback development also
+works. If you wrap either route, forward the framework response headers,
+including `Set-Cookie`.
+
+The callback's optional `getUserId` checks that the current signed-in user
+matches the initiating user. Use the same session resolver in both routes.
+Integration templates include this check.
 
 ## Choose a provider
 
@@ -168,24 +173,25 @@ The application adapter must provide the complete contract:
 - implement compare-and-set as one backing-store operation;
 - serialize refresh for one token slot with a bounded, crash-recoverable,
   distributed lease;
-- expire state rows after a short TTL and consume each row with one atomic
-  read-and-delete operation.
+- treat the state-store key as opaque, expire state rows after a short TTL,
+  and consume each row with one atomic read-and-delete operation.
 
 Pass that store to each handler:
 
 ```ts
 import { createOAuthCallbackHandler, githubConfig } from "veryfront/oauth";
+import { getSessionUserId } from "../../../../../lib/auth.ts";
 import { tokenStore } from "../../../../../lib/token-store.ts";
 
 export const GET = createOAuthCallbackHandler(githubConfig, {
   tokenStore,
+  getUserId: (request) => getSessionUserId(request),
 });
 ```
 
-The callback handler reads the initiating user's id from the state row and calls
-`setTokens(serviceId, userId, tokens)`. If the state row is missing, expired,
-forged, or already consumed, the callback returns an error without storing
-anything.
+The callback handler completes the browser transaction and reads the initiating
+user's id from the state row before calling `setTokens(serviceId, userId, tokens)`.
+The transaction must be current and unused.
 
 ## Status and disconnect
 
@@ -242,6 +248,7 @@ export const GET = createOAuthInitHandler(myProvider, {
 // app/api/auth/my-provider/callback/route.ts
 export const GET = createOAuthCallbackHandler(myProvider, {
   tokenStore,
+  getUserId: (request) => getSessionUserId(request),
 });
 ```
 

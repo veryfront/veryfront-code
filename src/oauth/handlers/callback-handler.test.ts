@@ -9,6 +9,8 @@ import {
   createOAuthCallbackHandler as createRuntimeOAuthCallbackHandler,
   type OAuthCallbackHandlerOptions,
 } from "./callback-handler.ts";
+import { createOAuthInitHandler } from "./init-handler.ts";
+import { fixtureCookie, fixtureStateKey } from "./browser-transaction.fixture.ts";
 import { MemoryTokenStore } from "../token-store/memory.ts";
 import type { OAuthServiceConfig, OAuthTokens, StoredOAuthState, TokenStore } from "../types.ts";
 
@@ -67,7 +69,9 @@ function makeRequest(params: Record<string, string>): Request {
   for (const [k, v] of Object.entries(params)) {
     url.searchParams.set(k, v);
   }
-  return new Request(url.toString());
+  return new Request(url, {
+    headers: params.state ? { cookie: fixtureCookie(params.state) } : {},
+  });
 }
 
 function createConsumedStateStore(state: StoredOAuthState): TokenStore {
@@ -143,7 +147,7 @@ it("callback-handler: rejects request when state is unknown (forged)", async () 
 it("callback-handler: rejects request when state serviceId does not match", async () => {
   const tokenStore = new MemoryTokenStore();
 
-  await tokenStore.setState("valid-state", {
+  await tokenStore.setState(await fixtureStateKey("valid-state"), {
     userId: "alice",
     serviceId: "other-provider", // mismatched!
     codeVerifier: CODE_VERIFIER,
@@ -195,7 +199,7 @@ it("callback-handler: rejects request when state has expired", async () => {
 it("callback-handler: rejects state that expired inside the token store", async () => {
   using time = new FakeTime();
   const tokenStore = new MemoryTokenStore();
-  await tokenStore.setState("expired-state", {
+  await tokenStore.setState(await fixtureStateKey("expired-state"), {
     userId: "alice",
     serviceId: TEST_CONFIG.serviceId,
     codeVerifier: CODE_VERIFIER,
@@ -301,7 +305,7 @@ it("callback-handler accepts verifier-free state for a provider without PKCE", a
 it("callback-handler: consumes state once (double-use rejected)", async () => {
   const tokenStore = new MemoryTokenStore();
 
-  await tokenStore.setState("valid-state", {
+  await tokenStore.setState(await fixtureStateKey("valid-state"), {
     userId: "alice",
     serviceId: TEST_CONFIG.serviceId,
     codeVerifier: CODE_VERIFIER,
@@ -369,7 +373,7 @@ it("callback-handler: calls onError with invalid_state when state is missing", a
 it("callback-handler: proceeds with valid state matching serviceId", async () => {
   const tokenStore = new MemoryTokenStore();
 
-  await tokenStore.setState("valid-state-abc", {
+  await tokenStore.setState(await fixtureStateKey("valid-state-abc"), {
     userId: "alice",
     serviceId: TEST_CONFIG.serviceId,
     codeVerifier: CODE_VERIFIER,
@@ -409,7 +413,7 @@ it("callback-handler: stores tokens keyed by (serviceId, userId) — bob's slot 
   });
 
   // Alice starts an OAuth flow
-  await tokenStore.setState("alice-state", {
+  await tokenStore.setState(await fixtureStateKey("alice-state"), {
     userId: "alice",
     serviceId: TEST_CONFIG.serviceId,
     codeVerifier: CODE_VERIFIER,
@@ -488,7 +492,7 @@ it("callback-handler: validates and consumes state before handling provider erro
     "invalid_state",
   );
 
-  await tokenStore.setState("denied-state", {
+  await tokenStore.setState(await fixtureStateKey("denied-state"), {
     userId: "alice",
     serviceId: TEST_CONFIG.serviceId,
     codeVerifier: CODE_VERIFIER,
@@ -515,7 +519,7 @@ it("callback-handler: validates and consumes state before handling provider erro
 
 it("callback-handler: rejects duplicate security-sensitive query parameters", async () => {
   const tokenStore = new MemoryTokenStore();
-  await tokenStore.setState("first", {
+  await tokenStore.setState(await fixtureStateKey("first"), {
     userId: "alice",
     serviceId: TEST_CONFIG.serviceId,
     codeVerifier: CODE_VERIFIER,
@@ -539,7 +543,7 @@ it("callback-handler: rejects duplicate security-sensitive query parameters", as
     "invalid_request",
   );
   // An ambiguous request must not consume the legitimate state.
-  assertEquals((await tokenStore.consumeState("first"))?.userId, "alice");
+  assertEquals((await tokenStore.consumeState(await fixtureStateKey("first")))?.userId, "alice");
 });
 
 it("callback-handler: rejects oversized state before touching the store", async () => {
@@ -568,7 +572,7 @@ it("callback-handler: rejects oversized state before touching the store", async 
 
 it("callback-handler: rejects oversized codes before token exchange", async () => {
   const tokenStore = new MemoryTokenStore();
-  await tokenStore.setState("valid-state", {
+  await tokenStore.setState(await fixtureStateKey("valid-state"), {
     userId: "alice",
     serviceId: TEST_CONFIG.serviceId,
     codeVerifier: CODE_VERIFIER,
@@ -597,7 +601,10 @@ it("callback-handler: rejects oversized codes before token exchange", async () =
       "invalid_request",
     );
     assertEquals(fetchCalls, 0);
-    assertEquals((await tokenStore.consumeState("valid-state"))?.userId, "alice");
+    assertEquals(
+      (await tokenStore.consumeState(await fixtureStateKey("valid-state")))?.userId,
+      "alice",
+    );
   } finally {
     globalThis.fetch = original;
   }
@@ -605,7 +612,7 @@ it("callback-handler: rejects oversized codes before token exchange", async () =
 
 it("callback-handler: rejects a state bound to a different redirect URI", async () => {
   const tokenStore = new MemoryTokenStore();
-  await tokenStore.setState("wrong-redirect", {
+  await tokenStore.setState(await fixtureStateKey("wrong-redirect"), {
     userId: "alice",
     serviceId: TEST_CONFIG.serviceId,
     codeVerifier: CODE_VERIFIER,
@@ -849,4 +856,99 @@ it("callback-handler: error hook failures do not replace the OAuth response", as
     new URL(response.headers.get("location")!).searchParams.get("error"),
     "invalid_state",
   );
+});
+
+it("OAuth handlers complete a browser transaction once", async () => {
+  const tokenStore = new MemoryTokenStore();
+  const sharedOptions = {
+    tokenStore,
+    env: TEST_ENV,
+    envReader: (key: string) => ENV[key],
+    getUserId: () => "alice",
+  };
+  const init = createOAuthInitHandler(TEST_CONFIG, sharedOptions);
+  const callback = createOAuthCallbackHandler(TEST_CONFIG, sharedOptions);
+  const start = await init(new Request(`${APP_URL}/api/auth/test-provider`));
+  const authorization = new URL(start.headers.get("location")!);
+  const cookie = start.headers.get("set-cookie")!.split(";", 1)[0]!;
+  const url = new URL(authorization.searchParams.get("redirect_uri")!);
+  url.searchParams.set("state", authorization.searchParams.get("state")!);
+  url.searchParams.set("code", "fixture-code");
+
+  let exchanges = 0;
+  await withTokenExchange(() => {
+    exchanges++;
+    return Response.json({ access_token: "fixture-token" });
+  }, async () => {
+    const incomplete = await callback(new Request(url));
+    assertEquals(
+      new URL(incomplete.headers.get("location")!).searchParams.get("error"),
+      "invalid_state",
+    );
+    assertEquals(exchanges, 0);
+
+    const changedCookie = cookie.replace(/=.+$/, `=${"f".repeat(64)}`);
+    const mismatched = await callback(new Request(url, { headers: { cookie: changedCookie } }));
+    assertEquals(
+      new URL(mismatched.headers.get("location")!).searchParams.get("error"),
+      "invalid_state",
+    );
+    assertEquals(exchanges, 0);
+
+    const result = await callback(new Request(url, { headers: { cookie } }));
+    assertEquals(
+      new URL(result.headers.get("location")!).searchParams.get("connected"),
+      TEST_CONFIG.serviceId,
+    );
+    assertEquals(result.headers.get("set-cookie")?.includes("Max-Age=0"), true);
+    assertEquals(
+      (await tokenStore.getTokens(TEST_CONFIG.serviceId, "alice"))?.accessToken,
+      "fixture-token",
+    );
+
+    const replay = await callback(new Request(url, { headers: { cookie } }));
+    assertEquals(
+      new URL(replay.headers.get("location")!).searchParams.get("error"),
+      "invalid_state",
+    );
+    assertEquals(exchanges, 1);
+  });
+});
+
+it("OAuth callback verifies the configured current user", async () => {
+  for (const userId of [null, "bob"]) {
+    const tokenStore = new MemoryTokenStore();
+    const sharedOptions = {
+      tokenStore,
+      env: TEST_ENV,
+      envReader: (key: string) => ENV[key],
+    };
+    const init = createOAuthInitHandler(TEST_CONFIG, {
+      ...sharedOptions,
+      getUserId: () => "alice",
+    });
+    const callback = createOAuthCallbackHandler(TEST_CONFIG, {
+      ...sharedOptions,
+      getUserId: () => userId,
+    });
+    const start = await init(new Request(`${APP_URL}/api/auth/test-provider`));
+    const authorization = new URL(start.headers.get("location")!);
+    const cookie = start.headers.get("set-cookie")!.split(";", 1)[0]!;
+    const url = new URL(authorization.searchParams.get("redirect_uri")!);
+    url.searchParams.set("state", authorization.searchParams.get("state")!);
+    url.searchParams.set("code", "fixture-code");
+    let exchanges = 0;
+    await withTokenExchange(() => {
+      exchanges++;
+      return Response.json({ access_token: "fixture-token" });
+    }, async () => {
+      const response = await callback(new Request(url, { headers: { cookie } }));
+      assertEquals(
+        new URL(response.headers.get("location")!).searchParams.get("error"),
+        "invalid_state",
+      );
+      assertEquals(exchanges, 0);
+      assertEquals(await tokenStore.getTokens(TEST_CONFIG.serviceId, "alice"), null);
+    });
+  }
 });

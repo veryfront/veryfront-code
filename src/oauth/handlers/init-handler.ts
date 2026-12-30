@@ -21,6 +21,7 @@ import {
 } from "../config-validation.ts";
 import { snapshotOwnDataProperties } from "../data-properties.ts";
 import { resolveOAuthHandlerTokenStore } from "./token-store-policy.ts";
+import { createOAuthBrowserTransaction } from "./browser-transaction.ts";
 
 const logger = baseLogger.component("o-auth");
 function createUnauthorizedResponse(): Response {
@@ -232,7 +233,8 @@ export function createOAuthInitHandler(
       if (handlerUsesPkce && !state.codeVerifier) {
         throw new Error("OAuth provider did not return the required PKCE verifier state");
       }
-      await tokenStore.setState(state.state, {
+      const transaction = await createOAuthBrowserTransaction(state.state, appUrl);
+      await tokenStore.setState(transaction.stateKey, {
         userId,
         serviceId: service.serviceId,
         redirectUri: state.redirectUri,
@@ -242,7 +244,9 @@ export function createOAuthInitHandler(
         ...(state.codeVerifier === undefined ? {} : { codeVerifier: state.codeVerifier }),
         metadata: state.metadata,
       });
-      return createOAuthRedirect(url);
+      const response = createOAuthRedirect(url);
+      response.headers.append("Set-Cookie", transaction.setCookie);
+      return response;
     } catch (error) {
       logger.error("Init error", { serviceId: service.serviceId }, error);
       return createInitErrorResponse();
