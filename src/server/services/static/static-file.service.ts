@@ -82,6 +82,8 @@ export interface StaticFileOptions {
   isLocalProject: boolean;
   /** Configured production build output directory */
   buildOutDir?: string;
+  /** Whether a failed read also counts if another candidate has the file (default: false) */
+  failOnAnyError?: boolean;
 }
 
 /**
@@ -221,6 +223,7 @@ export class StaticFileService {
         fs,
         unexpectedErrors,
       );
+      if (result && options.failOnAnyError && unexpectedErrors.length > 0) break;
       if (result) return result;
     }
 

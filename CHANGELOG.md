@@ -6,6 +6,20 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Use one middleware address for a static `index.html`
+
+This affects only projects that set `middleware.normalizeUrl`. For a static
+`public/docs/index.html`, root middleware now gets `/docs` at both addresses that
+open the file, `/docs` and `/docs/index.html`. The file is served as before.
+
+- A middleware rule that names only `/docs/index.html` no longer matches. Write
+  it for `/docs`.
+- A redirect from `/docs` to `/docs/index.html` repeats without end if it looks at
+  the normal address. Remove it, or look at the requested address.
+- On macOS and Windows, a static HTML file opens only at its name as written,
+  letter case included. `/Docs` answers `404` for `public/docs/index.html`.
+- The address that the visitor requested is still in `c.get("originalUrl")`.
+
 ### Breaking: Page data requests use the address of the page
 
 When a visitor clicks a link, the browser can request the page's data instead
