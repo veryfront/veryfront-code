@@ -1,5 +1,5 @@
 import { runWithHostedChildTaskInputExecution } from "../hosted/accepted-child-input-scope.ts";
-import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
+import { getAgentExecutionConfig, getModelOverrideError } from "../runtime/execution-config.ts";
 import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { CONFIG_INVALID, INITIALIZATION_ERROR, INVALID_ARGUMENT } from "#veryfront/errors";
@@ -308,6 +308,10 @@ export async function executeAgUiDetachedStart(
   options: AgUiDetachedStartHandlerOptions,
   input: ExecuteAgUiDetachedStartInput,
 ): Promise<Response> {
+  if (options.agent) {
+    const error = getModelOverrideError(options.agent.config, input.request.model);
+    if (error) return Response.json({ error }, { status: 403 });
+  }
   const rawRequest = assertDetachedStartRawRequest(options, input);
   const applicationRequest = rawRequest ? createApplicationRequest(rawRequest) : undefined;
   const context = await resolveDetachedStartContext(options, {

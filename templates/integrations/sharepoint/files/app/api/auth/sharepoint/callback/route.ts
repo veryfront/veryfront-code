@@ -1,4 +1,8 @@
 import { createOAuthCallbackHandler, sharePointConfig } from "veryfront/oauth";
 import { tokenStore } from "../../../../../lib/token-store.ts";
+import { requireUserIdFromRequest } from "../../../../../lib/user-id.ts";
 
-export const GET = createOAuthCallbackHandler(sharePointConfig, { tokenStore });
+export const GET = createOAuthCallbackHandler(sharePointConfig, {
+  tokenStore,
+  getUserId: requireUserIdFromRequest,
+});

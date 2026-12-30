@@ -6,6 +6,41 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Complete OAuth connections in the same browser
+
+Complete an account connection in the browser that started it, within ten
+minutes. If you wrap the start or callback handlers in your own routes, forward
+their response headers, including `Set-Cookie`. Finish any in-progress
+connections by starting them again after upgrading. If you implement your own
+`TokenStore`, treat the transaction state key as opaque. The integration templates
+also validate the current signed-in user when the connection finishes.
+
+Start the connection on the same address as `APP_URL`. For example, a connection
+that starts on `www.example.com` can't finish on `example.com`. In local
+development, use either `127.0.0.1` or `localhost` throughout the connection.
+
+Affected exports
+
+- `./oauth#OAuthCallbackHandlerOptions changed`
+
+### Breaking: Update agent route inputs
+
+Pass route context with `agent.respond(request, { context })`. The one-argument
+form still works and ignores the body's `context` field. Keep system instructions
+on the agent. HTTP routes leave system messages out of conversation history.
+Send at least one other message with them. `useChat` keeps system messages in
+local history and leaves them out of the request.
+
+When `allowedModels` is nonempty, use a listed override for `generate()`,
+`stream()`, and HTTP requests. Omit the override to use the configured default.
+
+Knowledge search uses `context.apiUrl` only when `context.authToken` is set too.
+Otherwise it uses `VERYFRONT_API_URL`. Pass both, or neither.
+
+Affected exports
+
+- `./agent#Agent changed`
+
 ### Breaking: Agent memory lasts for one request, tool call or workflow step
 
 If you set `memory` on an agent, send the full conversation with each request to
@@ -42,18 +77,22 @@ Affected exports
 
 ### Breaking: Set the request size for large API uploads
 
-Self-hosted API routes that run in the server process and workflow HTTP
-handlers now default to 1 MiB per body. Larger bodies receive HTTP 413.
+This affects only apps that you host yourself. Sites that Veryfront hosts accept
+the same requests as before.
+
+Self-hosted API routes that run in the server process now default to 1 MiB per
+body, and workflow HTTP handlers to 10 MiB. Larger bodies receive HTTP 413.
 Before upgrading, [set `maxBodySize` in bytes](docs/guides/api-routes.md#set-a-request-body-limit)
-on routes that accept larger requests. For workflows, set it in the
-`createWorkflowHandler` options too.
+on routes that accept larger requests, including the route that mounts
+`createWorkflowHandler`. For workflow requests over 10 MiB, set it in the options
+of `createWorkflowHandler` too.
 
 This also applies to routes that mount `createChatUploadHandler` or
 `createUploadHandler`. Match the route export to the factory's complete
 multipart budget. The chat and RAG guides and the docs-agent template include
 the required export. Factory options alone do not change the route limit.
 
-In-process routes now buffer the full body before invoking the handler.
+Self-hosted in-process routes now buffer the full body before invoking the handler.
 Request-body streams become available after the upload finishes.
 
 Affected exports

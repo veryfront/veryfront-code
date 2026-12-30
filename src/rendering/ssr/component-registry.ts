@@ -11,6 +11,7 @@ import { DEFAULT_DASHBOARD_PORT, rendererLogger as logger } from "#veryfront/uti
 import * as React from "react";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
+import { renderErrorForResponse } from "../response-error.ts";
 import { VirtualModuleSystem } from "../virtual-module-system.ts";
 import { loadComponentFromSource } from "#veryfront/modules/react-loader/component-loader.ts";
 import {
@@ -344,7 +345,7 @@ export class ComponentRegistry {
         successCount++;
         logger.debug(`Successfully loaded component: ${componentName}`);
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
+        const errorMessage = renderErrorForResponse(error).message;
         failCount++;
 
         this.failedComponents.set(componentName, {

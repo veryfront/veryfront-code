@@ -1,4 +1,4 @@
-import { logger as baseLogger } from "#veryfront/utils";
+import { getBaseLogger, logger as baseLogger } from "#veryfront/utils";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
 import {
   type EnvironmentConfig,
@@ -26,8 +26,12 @@ import {
   resolveOAuthCompletionRedirect,
 } from "../url-utils.ts";
 import { resolveOAuthHandlerTokenStore } from "./token-store-policy.ts";
+import { readOAuthBrowserTransaction } from "./browser-transaction.ts";
+import type { GetUserIdFn } from "./init-handler.ts";
 
 const logger = baseLogger.component("o-auth");
+// Request loggers can include the callback URL and current user.
+const transactionLogger = getBaseLogger("VERYFRONT").component("o-auth");
 
 /** Options accepted by oauth callback handler. */
 export interface OAuthCallbackHandlerOptions {
@@ -36,6 +40,9 @@ export interface OAuthCallbackHandlerOptions {
 
   /** Base URL for redirects (defaults to APP_URL or localhost) */
   baseUrl?: string;
+
+  /** Optional authenticated user resolver. If supplied, the user must match the initiating user. */
+  getUserId?: GetUserIdFn;
 
   /** Success redirect path */
   successRedirect?: string;
@@ -83,6 +90,8 @@ interface OAuthCallbackParameterResult {
 interface OAuthCallbackRuntimeOptions {
   tokenStore: TokenStore;
   expectedRedirectUri: string;
+  appUrl: URL;
+  getUserId?: GetUserIdFn;
   successUrl: URL;
   errorUrl: URL;
   onSuccess?: OAuthCallbackHandlerOptions["onSuccess"];
@@ -186,6 +195,8 @@ function createOAuthCallbackRuntime(
   const {
     tokenStore,
     expectedRedirectUri,
+    appUrl,
+    getUserId,
     successUrl,
     errorUrl,
     onSuccess,
@@ -221,6 +232,14 @@ function createOAuthCallbackRuntime(
       }
     }
     return redirectWithError(normalizedCode);
+  }
+
+  function rejectTransaction(): Promise<Response> {
+    transactionLogger.warn(
+      "OAuth callback transaction cookie missing or unmatched",
+      defaultErrorServiceId === undefined ? {} : { serviceId: defaultErrorServiceId },
+    );
+    return handleError("invalid_state", defaultErrorServiceId);
   }
 
   return async function handler(request: Request): Promise<Response> {
@@ -265,9 +284,26 @@ function createOAuthCallbackRuntime(
       return handleError("invalid_state", defaultErrorServiceId, "Missing state parameter");
     }
 
+    const transaction = await readOAuthBrowserTransaction(
+      state,
+      appUrl,
+      request.headers.get("cookie"),
+    );
+    if (!transaction) return rejectTransaction();
+    const response = await completeCallback(request, transaction.stateKey, code, providerError);
+    response.headers.append("Set-Cookie", transaction.clearCookie);
+    return response;
+  };
+
+  async function completeCallback(
+    request: Request,
+    stateKey: string,
+    code: string | null,
+    providerError: string | null,
+  ): Promise<Response> {
     let consumedState: unknown;
     try {
-      consumedState = await tokenStore.consumeState(state);
+      consumedState = await tokenStore.consumeState(stateKey);
     } catch (error) {
       return handleError(
         "callback_error",
@@ -277,6 +313,7 @@ function createOAuthCallbackRuntime(
       );
     }
 
+    if (consumedState === null) return rejectTransaction();
     const storedState = normalizeStoredOAuthStateForStorage(consumedState);
     const service = storedState ? selectService(storedState) : null;
     const stateHasRequiredPkce = service?.pkceMode === "unsupported"
@@ -294,6 +331,18 @@ function createOAuthCallbackRuntime(
     }
     const serviceId = service.serviceId;
 
+    try {
+      if (getUserId !== undefined && await getUserId(request) !== storedState.userId) {
+        transactionLogger.warn("OAuth callback current user does not match the initiating user", {
+          serviceId,
+        });
+        return handleError("invalid_state", serviceId);
+      }
+    } catch {
+      transactionLogger.error("OAuth user lookup failed", { serviceId });
+      return handleError("callback_error", serviceId);
+    }
+
     if (providerError) {
       const normalizedProviderError = normalizeErrorCode(providerError, "provider_error");
       logger.error("OAuth provider denied callback", {
@@ -304,7 +353,15 @@ function createOAuthCallbackRuntime(
     }
 
     if (!code) return handleError("no_code", serviceId);
+    return await exchangeAndStore(service, storedState, code);
+  }
 
+  async function exchangeAndStore(
+    service: OAuthService,
+    storedState: NormalizedStoredOAuthState,
+    code: string,
+  ): Promise<Response> {
+    const serviceId = service.serviceId;
     try {
       const result = await service.exchangeCode({
         code,
@@ -360,7 +417,7 @@ function createOAuthCallbackRuntime(
         { error: error instanceof Error ? error.name : "Error" },
       );
     }
-  };
+  }
 }
 
 /** Create a callback handler for one logical OAuth service. */
@@ -371,6 +428,7 @@ export function createOAuthCallbackHandler(
   const {
     tokenStore: configuredTokenStore,
     baseUrl,
+    getUserId,
     successRedirect = "/",
     errorRedirect = "/",
     onSuccess,
@@ -386,6 +444,8 @@ export function createOAuthCallbackHandler(
 
   return createOAuthCallbackRuntime({
     tokenStore,
+    appUrl,
+    getUserId,
     expectedRedirectUri: buildOAuthCallbackUrl(appUrl, service.serviceId),
     successUrl: resolveOAuthCompletionRedirect(appUrl, successRedirect),
     errorUrl: resolveOAuthCompletionRedirect(appUrl, errorRedirect),
@@ -416,6 +476,7 @@ export function createOAuthCallbackDispatcher(
     tokenStore: configuredTokenStore,
     callbackRouteId,
     baseUrl,
+    getUserId,
     successRedirect = "/",
     errorRedirect = "/",
     onSuccess,
@@ -441,6 +502,8 @@ export function createOAuthCallbackDispatcher(
   const appUrl = resolveOAuthApplicationUrl(baseUrl, env);
   return createOAuthCallbackRuntime({
     tokenStore,
+    appUrl,
+    getUserId,
     expectedRedirectUri: buildOAuthCallbackUrl(appUrl, callbackRouteId),
     successUrl: resolveOAuthCompletionRedirect(appUrl, successRedirect),
     errorUrl: resolveOAuthCompletionRedirect(appUrl, errorRedirect),

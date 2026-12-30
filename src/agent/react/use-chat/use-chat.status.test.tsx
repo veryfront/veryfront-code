@@ -543,6 +543,43 @@ describe("react/agent/useChat status lifecycle", () => {
     }
   });
 
+  it("keeps system messages in local history but out of the request", async () => {
+    const restoreDom = installDom();
+    let requestBody: { messages?: Array<{ role: string }> } | undefined;
+    installMockFetch((_input, init) => {
+      requestBody = JSON.parse(String((init as { body?: unknown } | undefined)?.body));
+      return Promise.resolve(sseResponse());
+    });
+    let latest: UseChatResult | null = null;
+
+    function Capture(): null {
+      latest = useChat({
+        api: "/api/ag-ui",
+        initialMessages: [{
+          id: "system-1",
+          role: "system",
+          parts: [{ type: "text", text: "Seeded instructions" }],
+        }],
+      });
+      return null;
+    }
+
+    const root = createRoot(document.getElementById("root")!);
+    try {
+      flushSync(() => root.render(<Capture />));
+      await latest!.sendMessage({ text: "Hello" });
+      await settle();
+
+      assertEquals(requestBody?.messages?.map((message) => message.role), ["user"]);
+      assertEquals(latest!.messages[0]?.role, "system");
+    } finally {
+      flushSync(() => root.unmount());
+      await settle();
+      restoreMockFetch();
+      restoreDom();
+    }
+  });
+
   it("keeps a successful client tool output persistable", async () => {
     const restoreDom = installDom();
     let latest: UseChatResult | null = null;

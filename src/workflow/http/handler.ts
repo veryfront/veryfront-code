@@ -32,6 +32,7 @@ import {
   readBodyBytesWithLimit,
   resolveRequestLimits,
 } from "#veryfront/security/input-validation/limits.ts";
+import { isHostedServer } from "#veryfront/security/host-execution-policy.ts";
 import { isVeryfrontError } from "#veryfront/errors";
 import { logger as baseLogger } from "#veryfront/utils";
 import type { WorkflowClient } from "#veryfront/workflow/api/index.ts";
@@ -44,6 +45,17 @@ import type { ApprovalDecision, RunFilter } from "#veryfront/workflow/types.ts";
 import { DEFAULT_WORKFLOW_RUN_LIST_LIMIT } from "#veryfront/workflow/limits.ts";
 import { projectWorkflowRunSummary } from "#veryfront/workflow/http/run-summary.ts";
 
+/** The same as the limit for routes in isolated workers. */
+const DEFAULT_WORKFLOW_BODY_BYTES = 10 * 1024 * 1024;
+
+/**
+ * A hosted server sets no limit here. The check can be false in an isolated
+ * worker, where the route already has the same limit as the default.
+ */
+function defaultWorkflowBodyBytes(): number {
+  return isHostedServer() ? Number.MAX_SAFE_INTEGER : DEFAULT_WORKFLOW_BODY_BYTES;
+}
+
 /** Options for {@linkcode createWorkflowHandler}. */
 export interface WorkflowHandlerOptions {
   /**
@@ -55,7 +67,7 @@ export interface WorkflowHandlerOptions {
    * to read every run summary and approval payload visible to this client.
    */
   authorize: (request: Request) => string | null | Promise<string | null>;
-  /** Maximum POST body size in bytes. Defaults to 1 MiB. */
+  /** Maximum POST body size in bytes. Defaults to 10 MiB on a server you host yourself. */
   maxBodySize?: number;
   /** Maximum number of active event streams for this handler instance. */
   maxEventStreams?: number;
@@ -399,7 +411,9 @@ export function createWorkflowHandler(
   options: WorkflowHandlerOptions,
 ): WorkflowHandlers {
   const basePath = (options.basePath ?? DEFAULT_BASE_PATH).replace(/(?<!\/)\/+$/, "") || "/";
-  const { maxBodySize } = resolveRequestLimits({ maxBodySize: options.maxBodySize });
+  const { maxBodySize } = resolveRequestLimits({
+    maxBodySize: options.maxBodySize ?? defaultWorkflowBodyBytes(),
+  });
   const maxEventStreams = readPositiveLimit(
     options.maxEventStreams,
     DEFAULT_MAX_EVENT_STREAMS,

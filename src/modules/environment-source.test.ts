@@ -76,6 +76,17 @@ describe("modules/environment-source", () => {
     }
   });
 
+  it("names the plain source at the end of a quoted path", () => {
+    const source = "preview-feature/example";
+    sourceFor("quoted", source, { A: "first" });
+    const place = sourceFor("quoted", source, { A: "second" });
+    const message = (name: string) =>
+      `Missing '/cache/${encodeURIComponent(name)}' or "C:\\cache\\${cacheNamespaceSegment(name)}"`;
+    const error = new Error(message(place));
+    nameNoCopy(error);
+    assertEquals(error.message, message(source));
+  });
+
   it("changes no other text of an error", () => {
     sourceFor("others", "text-main", { A: "1" });
     assertEquals(sourceFor("others", "text-main", { A: "2" }), "text-main.env-2");

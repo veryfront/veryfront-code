@@ -662,8 +662,18 @@
     }
   },
   {
+    "reason": "Agent.respond takes optional route options. The one-argument form remains available, but how routes supply context changes.",
+    "migration": "Pass route context with agent.respond(request, { context }). Keep system instructions on the agent.",
+    "breaks": [
+      "./agent#Agent changed"
+    ],
+    "digests": {
+      "./agent#Agent changed": "6848efd6a0f5"
+    }
+  },
+  {
     "reason": "APIRoute and WorkflowHandlerOptions gain an optional maxBodySize setting for the new request size default.",
-    "migration": "Set maxBodySize in bytes for requests over 1 MiB. For a workflow mounted on an API route, set it on both the route and the workflow handler.",
+    "migration": "If you host the app yourself, export maxBodySize in bytes from routes that take requests over 1 MiB. For workflow requests over 10 MiB, set it in the workflow handler options too.",
     "breaks": [
       "./workflow#WorkflowHandlerOptions changed",
       ".#APIRoute changed"
@@ -671,6 +681,16 @@
     "digests": {
       "./workflow#WorkflowHandlerOptions changed": "813aa5018933",
       ".#APIRoute changed": "37752262e080"
+    }
+  },
+  {
+    "reason": "OAuth callback options include a current-user resolver as part of browser transaction completion.",
+    "migration": "Complete OAuth connections in the initiating browser. Custom start or callback routes must forward the framework response headers, including Set-Cookie. Provide getUserId to check the current signed-in user.",
+    "breaks": [
+      "./oauth#OAuthCallbackHandlerOptions changed"
+    ],
+    "digests": {
+      "./oauth#OAuthCallbackHandlerOptions changed": "98565355c62a"
     }
   }
 ]
