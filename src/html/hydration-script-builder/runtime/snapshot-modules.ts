@@ -11,6 +11,13 @@ import type { ModuleNamespace, RuntimeFetchInit, RuntimeResponse } from "./env.t
 
 const RECOVERY_STATE_KEY = "__VF_DEPENDENCY_SNAPSHOT_RECOVERY_STARTED__";
 
+/** Whether a load may reload the document. A function is asked at that moment. */
+export type AllowDocumentReload = boolean | (() => boolean);
+
+function mayReload(allowed: AllowDocumentReload): boolean {
+  return typeof allowed === "function" ? allowed() : allowed;
+}
+
 export interface SnapshotModuleDeps {
   importModule: (moduleUrl: string) => Promise<ModuleNamespace>;
   fetchModule: (url: string, init?: RuntimeFetchInit) => Promise<RuntimeResponse>;
@@ -22,11 +29,11 @@ export interface SnapshotModuleDeps {
 export interface SnapshotModuleImporter {
   importSnapshotBoundModule(
     moduleUrl: string,
-    allowDocumentReload?: boolean,
+    allowDocumentReload?: AllowDocumentReload,
   ): Promise<ModuleNamespace>;
   recoverFromSnapshotBoundModuleFailure(
     moduleUrl: string,
-    allowDocumentReload?: boolean,
+    allowDocumentReload?: AllowDocumentReload,
   ): Promise<boolean>;
 }
 
@@ -53,7 +60,7 @@ export async function isDependencySnapshotConflictResponse(
 export function createSnapshotModuleImporter(deps: SnapshotModuleDeps): SnapshotModuleImporter {
   async function recoverFromSnapshotBoundModuleFailure(
     moduleUrl: string,
-    allowDocumentReload = true,
+    allowDocumentReload: AllowDocumentReload = true,
   ): Promise<boolean> {
     try {
       const parsedUrl = new URL(moduleUrl, "http://veryfront.local");
@@ -75,7 +82,7 @@ export function createSnapshotModuleImporter(deps: SnapshotModuleDeps): Snapshot
 
       const response = await deps.fetchModule(moduleUrl, { cache: "no-store" });
       if (!(await isDependencySnapshotConflictResponse(response))) return false;
-      if (!allowDocumentReload) return true;
+      if (!mayReload(allowDocumentReload)) return true;
 
       if (deps.recoveryState[RECOVERY_STATE_KEY] === true) return true;
 
@@ -94,7 +101,7 @@ export function createSnapshotModuleImporter(deps: SnapshotModuleDeps): Snapshot
 
   async function importSnapshotBoundModule(
     moduleUrl: string,
-    allowDocumentReload = true,
+    allowDocumentReload: AllowDocumentReload = true,
   ): Promise<ModuleNamespace> {
     try {
       return await deps.importModule(moduleUrl);
@@ -103,7 +110,7 @@ export function createSnapshotModuleImporter(deps: SnapshotModuleDeps): Snapshot
         moduleUrl,
         allowDocumentReload,
       );
-      if (snapshotConflict && !allowDocumentReload) {
+      if (snapshotConflict && !mayReload(allowDocumentReload)) {
         const conflictError = new Error(
           "Dependency snapshot is unavailable during speculative module prefetch",
         ) as DependencySnapshotConflictError;

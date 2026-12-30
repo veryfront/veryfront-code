@@ -1,4 +1,5 @@
 import { isLayoutDocumentsEnabled } from "#veryfront/rendering/layout-documents-setting.ts";
+import type { DocumentState } from "#veryfront/routing/page-data-address.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { serverClientBoundaryCacheScope } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import { captureLocalReactPeers } from "#veryfront/platform/compat/react-paths.ts";
@@ -1404,6 +1405,26 @@ export class Renderer {
       "renderer.slug": slug,
       "renderer.projectId": ctx.projectId,
       "renderer.environment": ctx.environment,
+    });
+  }
+
+  /** Whether only a document load can show the page. */
+  async opensAsDocument(
+    slug: string,
+    ctx: RenderContext,
+    documentState: DocumentState,
+    abortSignal?: AbortSignal,
+  ): Promise<boolean> {
+    if (!this.initialized) {
+      throw INITIALIZATION_ERROR.create({
+        detail: "Renderer not initialized. Call initialize() first.",
+      });
+    }
+
+    const { pipeline } = this.createServicesForContext(ctx);
+    return await pipeline.opensAsDocument(slug, documentState, {
+      environment: ctx.environment,
+      abortSignal,
     });
   }
 
