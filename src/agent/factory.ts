@@ -1,3 +1,4 @@
+import { inheritDirectToolIdentity } from "#veryfront/tool/direct-identity.ts";
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import type { RuntimeResolvedAgentConfig } from "./runtime-agent-config.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
@@ -944,7 +945,9 @@ function registerConfiguredLocalTools(config: AgentConfig): void {
     assertLocalToolId(name);
     assertLocalToolId(entry.id);
 
-    const normalizedTool = entry.id === name ? entry : { ...entry, id: name };
+    const normalizedTool = entry.id === name
+      ? entry
+      : inheritDirectToolIdentity(entry, { ...entry, id: name });
     registerTool(normalizedTool.id, normalizedTool);
     config.tools[name] = normalizedTool;
   }

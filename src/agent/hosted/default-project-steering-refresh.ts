@@ -16,7 +16,7 @@ import {
 } from "../runtime/skill-metadata.ts";
 import { selectProviderCompatibleToolNames } from "../runtime/provider-tool-compat.ts";
 import { flattenSystemInstructions, withRuntimeToolInventory } from "../runtime/tool-inventory.ts";
-import { TOOL_SEARCH_TOOL_NAME } from "../runtime/tool-exposure.ts";
+import { TOOL_CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME } from "../runtime/tool-exposure.ts";
 import { isLoadSkillToolName } from "../runtime/skill-policy-enforcement.ts";
 import { isRuntimeProviderSchemaHiddenTool } from "../runtime/local-tool.ts";
 import type { HostedChatRuntimeInstructionsInput } from "./chat-preparation.ts";
@@ -305,7 +305,7 @@ export function createDefaultHostedProjectSteeringRefresh(
       ? []
       : previousModelVisibleToolNames.filter((toolName) =>
         !isLoadSkillToolName(toolName) &&
-        toolName !== TOOL_SEARCH_TOOL_NAME &&
+        toolName !== TOOL_SEARCH_TOOL_NAME && toolName !== TOOL_CALL_TOOL_NAME &&
         refreshedToolNames.has(toolName)
       );
     const hasDeferredToolsBeyond = (bootstrap: ReadonlySet<string>) =>
@@ -316,6 +316,7 @@ export function createDefaultHostedProjectSteeringRefresh(
     const startupCandidateToolNames = [
       ...new Set([...requiredBootstrapToolNames, ...retainedStartupToolNames]),
     ];
+    const discoverySlotCount = input.toolAssembly.toolLoadingMode === "proxy" ? 3 : 2;
     const selectBootstrapToolNames = (reserveDiscoverySlots: boolean) => [
       ...new Set([
         ...requiredBootstrapToolNames,
@@ -326,7 +327,9 @@ export function createDefaultHostedProjectSteeringRefresh(
           // slots for tool search and one discovered schema so every authorized
           // deferred tool stays reachable. Tool search wins when both cannot fit.
           reservedToolSlots: (input.toolAssembly.reservedToolSlots ?? 0) +
-            (reserveDiscoverySlots ? 2 : 0),
+            (input.toolAssembly.toolLoadingMode === "proxy" || reserveDiscoverySlots
+              ? discoverySlotCount
+              : 0),
         }),
       ]),
     ];
@@ -337,10 +340,16 @@ export function createDefaultHostedProjectSteeringRefresh(
       bootstrapToolNames = selectBootstrapToolNames(true);
     }
     const hasDeferredTools = hasDeferredToolsBeyond(new Set(bootstrapToolNames));
-    const modelVisibleToolNames = input.toolAssembly.toolLoadingMode === "deferred"
+    const discoveryToolNames = input.toolAssembly.toolLoadingMode === "proxy"
+      ? [TOOL_CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME]
+      : [];
+    if (input.toolAssembly.toolLoadingMode !== "proxy" && hasDeferredTools) {
+      discoveryToolNames[discoveryToolNames.length] = TOOL_SEARCH_TOOL_NAME;
+    }
+    const modelVisibleToolNames = input.toolAssembly.toolLoadingMode !== "eager"
       ? [
         ...bootstrapToolNames,
-        ...(hasDeferredTools ? [TOOL_SEARCH_TOOL_NAME] : []),
+        ...discoveryToolNames,
       ].sort(compareStrings)
       : toolNames;
     input.taskContext.availableToolNames = modelVisibleToolNames;
@@ -362,6 +371,8 @@ export function createDefaultHostedProjectSteeringRefresh(
     const instructionsWithToolInventory = withRuntimeToolInventory(
       refreshedInstructions,
       modelVisibleToolNames,
+      [],
+      { proxy: input.toolAssembly.toolLoadingMode === "proxy" },
     );
     return typeof refreshedInstructions === "string"
       ? flattenSystemInstructions(instructionsWithToolInventory)

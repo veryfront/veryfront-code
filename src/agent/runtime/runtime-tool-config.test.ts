@@ -490,3 +490,27 @@ it("optional bootstrap hints retain the same bounded exact-name validation", () 
     );
   }
 });
+
+it("authored proxy loading retains its opt-in and obeys search denial", () => {
+  assertEquals(resolveRuntimeToolLoading(runtimeConfig({ toolLoading: "proxy" })), {
+    mode: "proxy",
+    provenance: "authored-tool-loading",
+  });
+  assertEquals(
+    resolveRuntimeToolLoading(
+      runtimeConfig({ toolLoading: "proxy", tools: { veryfront__tool_search: false } }),
+    ),
+    { mode: "eager", provenance: "authored-tool-loading" },
+  );
+});
+
+it("proxy loading obeys canonical and alias call-envelope denials", () => {
+  for (const name of ["veryfront__tool_call", "tool_call"]) {
+    for (const restrictions of [{ tools: { [name]: false } }, { deniedTools: [name] }]) {
+      assertEquals(
+        resolveRuntimeToolLoading(runtimeConfig({ toolLoading: "proxy", ...restrictions })),
+        { mode: "eager", provenance: "authored-tool-loading" },
+      );
+    }
+  }
+});

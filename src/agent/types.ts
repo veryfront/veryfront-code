@@ -273,10 +273,14 @@ export interface AgentConfig<TOutput = any> {
    * schemas immediately.
    */
   tools?: boolean | Record<string, Tool | boolean>;
-  /** Load selected tool schemas immediately or discover them through veryfront__tool_search. */
-  toolLoading?: "eager" | "deferred";
   /**
-   * Expose up to 16 exact authorized tool schemas immediately in deferred mode.
+   * Load schemas immediately (eager), after discovery (deferred), or keep discovered
+   * function schemas server-side and call through veryfront__tool_call (proxy).
+   * Proxy retains direct schemas for bootstrap and provider-native tools.
+   */
+  toolLoading?: "eager" | "deferred" | "proxy";
+  /**
+   * Expose up to 16 exact authorized tool schemas immediately in deferred or proxy mode.
    * Other tools stay discoverable through `veryfront__tool_search`. In eager mode these
    * tools are kept when a provider's schema limit caps the catalog. This does
    * not grant tool access or replace the trusted skill loader. Applies to root

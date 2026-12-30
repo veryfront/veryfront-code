@@ -1,3 +1,5 @@
+import { MASKED_ARGUMENT } from "#veryfront/tool/sensitive-arguments.ts";
+import { createEphemeralAgentWithRuntimeOptions } from "../factory.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
@@ -334,4 +336,79 @@ it("stream checkpoint persistence rejection is reported before continuation", as
 
   assertEquals(model.callCount, 1);
   assertEquals(String(body).includes("checkpoint rejected"), true);
+});
+
+for (const mode of ["generate", "stream"] as const) {
+  it(`proxy ${mode} restores discovery but rejects removed targets`, async () => {
+    for (const granted of [true, false]) {
+      let executed = 0;
+      const model = scriptedModel([
+        {
+          toolCalls: [{
+            id: "restored",
+            name: "veryfront__tool_call",
+            input: { name: "get_release", input: {} },
+          }],
+        },
+        { text: "done" },
+      ], { modelId: "hosted/proxy-restored", only: mode });
+      await runRuntime(mode, {
+        id: "proxy-restored",
+        model: "hosted/proxy-restored",
+        system: "Use tools.",
+        skills: false,
+        tools: granted
+          ? { get_release: releaseTool(() => executed++) }
+          : { list_projects: listProjectsTool() },
+        toolLoading: "proxy",
+        maxSteps: 3,
+        __vfToolExposureCheckpoint: checkpoint("get_release"),
+        resolveModelTransport: () => ({ model }),
+      });
+      assertEquals(executed, granted ? 1 : 0);
+    }
+  });
+}
+
+it("proxy stream resumes a discovered parked target exactly once", async () => {
+  const model = scriptedModel([{ text: "resumed" }], {
+    modelId: "hosted/proxy-resume",
+    only: "stream",
+  });
+  let executed = 0;
+  const config = {
+    id: "proxy-resume",
+    model: "hosted/proxy-resume",
+    system: "Use tools.",
+    skills: false,
+    tools: { get_release: releaseTool(() => executed++) },
+    toolLoading: "proxy",
+    maxSteps: 2,
+    __vfToolExposureCheckpoint: checkpoint("get_release"),
+    resolveModelTransport: () => ({ model }),
+  } as AgentConfig & RuntimeToolFilterConfig;
+  const assistant = createEphemeralAgentWithRuntimeOptions(config, {
+    resumeToolCall: {
+      id: "parked",
+      name: "veryfront__tool_call",
+      input: { name: "get_release", input: {} },
+    },
+  });
+  const output = await (await assistant.stream({
+    messages: [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "read" }] },
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [{
+          type: "tool-veryfront__tool_call",
+          toolCallId: "parked",
+          toolName: "veryfront__tool_call",
+          args: { name: "get_release", input: MASKED_ARGUMENT },
+        }],
+      },
+    ],
+  })).toDataStreamResponse().text();
+  assertEquals(executed, 1);
+  assertEquals(output.includes("resumed"), true);
 });
