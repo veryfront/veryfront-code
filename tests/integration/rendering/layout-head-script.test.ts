@@ -611,7 +611,7 @@ describe("the head of a layout that also runs in the browser", () => {
       await stop();
       await start(pageTag, [{ tagName: "meta", attributes: Object.entries(layoutTag) }]);
       await render(React.createElement("meta", layoutTag));
-      const metas = [...dom.window.document.head.querySelectorAll("meta[content]")];
+      const metas = [...dom.window.document.head.querySelectorAll("meta:is([name], [property])")];
       assertEquals(metas.map((meta) => meta.getAttribute("content")), ["page"], pageTag);
     }
   });
@@ -691,7 +691,7 @@ describe("the head of a layout that also runs in the browser", () => {
           const tree = [TAGS[0], ...tags];
           await (mode === "render" ? render(tree) : hydrate(tree));
 
-          const canonicals = dom.window.document.head.querySelectorAll("link[rel], link[href]");
+          const canonicals = dom.window.document.head.querySelectorAll("link[rel]");
           assertEquals([...canonicals].map((node) => node.getAttribute("href")), [page]);
         });
       }
@@ -699,30 +699,61 @@ describe("the head of a layout that also runs in the browser", () => {
   });
 
   for (const mode of ["render", "hydrate"] as const) {
-    it(`uses the innermost layout's tag while the page has none (${mode})`, async () => {
-      const link = (href: string) =>
-        React.createElement("link", { key: href, rel: "canonical", href });
-      const replaced = ["/inner", "/outer"].map((href): OverriddenLayoutTag => ({
-        tagName: "link",
-        attributes: [["rel", "canonical"], ["href", href]],
+    it(`uses one tag of a kind for any order of changes (${mode})`, async () => {
+      const layouts = ["inner", "middle", "outer"];
+      const replaced = layouts.map((content): OverriddenLayoutTag => ({
+        tagName: "meta",
+        attributes: [["name", "theme-color"], ["media", "screen"], ["content", content]],
       }));
-      const shown = () =>
-        [...dom.window.document.head.querySelectorAll("link[rel], link[href]")]
-          .map((node) => node.getAttribute("href"));
-      await stop();
-      await start(`<title>Page</title><link rel="canonical" href="/page">`, replaced);
-      const layouts = [link("/outer"), link("/inner")];
-      const first = [...layouts, link("/page")];
-      await (mode === "render" ? render(first) : hydrate(first));
-      assertEquals(shown(), ["/page"]);
-      await render(layouts);
-      assertEquals(shown(), ["/inner"]);
-      await render([link("/outer")]);
-      assertEquals(shown(), ["/outer"]);
-      await render(layouts);
-      assertEquals(shown(), ["/inner"]);
-      await render([...layouts, link("/page")]);
-      assertEquals(shown(), ["/page"]);
+      interface ShownTag {
+        key: string;
+        media: string;
+        content: string;
+      }
+      const tree = (tags: readonly ShownTag[]) => [
+        TAGS[1],
+        ...tags.map((tag) => React.createElement("meta", { ...tag, name: "theme-color" })),
+      ];
+      const next = createRandom(mode === "render" ? 3 : 4);
+      for (let run = 0; run < 20; run++) {
+        await stop();
+        await start(
+          '<title>Page</title><meta name="theme-color" media="screen" content="page">',
+          replaced,
+        );
+        let tags = ["page", ...layouts].map((content) => ({
+          key: `${content} 0`,
+          media: "screen",
+          content,
+        }));
+        const steps: string[] = [];
+        for (let step = 0; step < 9; step++) {
+          if (step > 0) {
+            tags = ["page", ...layouts].flatMap((name) => {
+              const old = tags.find(({ key }) => key.startsWith(name));
+              if (next(3) === 0) return [];
+              const key = old && next(4) > 0 ? old.key : `${name} ${step}`;
+              if (key !== old?.key) return [{ key, media: "screen", content: name }];
+              // React changes the tag in place.
+              return [{
+                key,
+                media: ["screen", "print"][next(2)]!,
+                content: next(3) === 0 ? `${name} at ${step}` : old.content,
+              }];
+            });
+          }
+          const elements = tree(next(2) === 0 ? tags : tags.toReversed());
+          await (step === 0 && mode === "hydrate" ? hydrate(elements) : render(elements));
+          steps.push(tags.map(({ content, media }) => `${content} (${media})`).join(" + "));
+          const shown = [...dom.window.document.querySelectorAll('meta[name="theme-color"]')]
+            .map((tag) => `${tag.getAttribute("media")}: ${tag.getAttribute("content")}`).sort();
+          const expected = ["print", "screen"].flatMap((media) => {
+            const best = tags.find((tag) => tag.media === media);
+            return best ? [`${media}: ${best.content}`] : [];
+          });
+          assertEquals(shown, expected, `${run}: ${steps.join(" > ")}`);
+        }
+      }
     });
   }
 

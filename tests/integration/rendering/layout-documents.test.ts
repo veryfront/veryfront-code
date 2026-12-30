@@ -413,6 +413,21 @@ describe("a layout that renders its own document", () => {
       ]);
     });
 
+    it("tells its script about the tags of all layouts, the innermost first", async () => {
+      const canonicals = ["/outer", "/middle", "/inner"]
+        .map((href) => `<link rel="canonical" href="${href}"/>`).join("");
+      const html = await render(page(`<title>Layout</title>${canonicals}`), {
+        ...(overrides as object),
+        pageBundle: { frontmatter: { links: [{ rel: "canonical", href: "/page" }] } },
+      } as never);
+      const overridden = /overridden=(\[.*?\]);/.exec(html)?.[1] ?? "";
+      assertEquals([...overridden.matchAll(/"href","([^"]*)"/g)].map((match) => match[1]), [
+        "/inner",
+        "/middle",
+        "/outer",
+      ]);
+    });
+
     it("gets a script that text in the title can't end", async () => {
       const head = `<title>&lt;/script&gt;</title>`;
       const html = await render(page(head), overrides);

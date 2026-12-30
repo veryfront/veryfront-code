@@ -224,7 +224,8 @@ function comparableAttributes(
 
 /**
  * The layouts' singleton tags (description, viewport, canonical and the like)
- * whose value lost to the page or to an inner layout in the finished `document`.
+ * whose value lost to the page or to an inner layout in the finished `document`,
+ * from the innermost layout to the outermost.
  */
 export function findOverriddenLayoutTags(
   layout: LayoutDocument,
@@ -236,7 +237,7 @@ export function findOverriddenLayoutTags(
   return [
     ...layout.head.filter((own) => !hasSignature(final, own)),
     // An identical inner tag is one copy that the browser script already handles.
-    ...layout.replacedHead.filter((own) => !hasSignature(layout.head, own)),
+    ...layout.replacedHead.filter((own) => !hasSignature(layout.head, own)).toReversed(),
   ]
     .filter((own) => final.some(({ singletonKey }) => singletonKey === own.singletonKey))
     .map((own) => ({ tagName: own.tagName, attributes: comparableAttributes(own) }));
@@ -256,9 +257,9 @@ export function findOverriddenLayoutTags(
  * - The titles of the server have an itemprop attribute, as the ones that `Head`
  *   manages have. React would write another title into them otherwise. `Head` can
  *   take over a title in place, so the attribute that shows this is observed.
- * - React's copy of a tag that the page or an inner layout replaced loses its
- *   attributes and has no effect, as long as the page has another such tag. If
- *   that one goes away, the innermost layout's gets its attributes back.
+ * - Of the tags that name the same thing, such as the canonical address, one has
+ *   an effect: the page's, or else the innermost layout's. The others lose the
+ *   attribute that names it until that one goes away or names something else.
  *
  * The last two go on after the start, because a layout's tags may arrive late.
  * A tag that React uses always stays. The script ignores its own changes and tags
@@ -290,15 +291,19 @@ export function buildLayoutHeadScript(
       return plain(node).isEqualNode(e);
     });
     if(place<0)return false;
-    replaceable.push({node:node,place:place,kind:kind(node),attributes:[].slice.call(node.attributes),isOff:false});
+    replaceable.push({node:node,place:place,names:[]});
     return hasOther(kind(node),[node]);
   }
-  function switchReplaceable(){
+  function chooseReplaceable(){
     replaceable=replaceable.filter(function(t){return t.node.parentNode===head}).sort(function(a,b){return a.place-b.place});
-    replaceable.forEach(function(t,index){
-      var isOff=hasOther(t.kind,replaceable.slice(index).map(function(o){return o.node}));
-      if(isOff!==t.isOff)t.attributes.forEach(function(a){isOff?t.node.removeAttribute(a.name):t.node.setAttribute(a.name,a.value)});
-      t.isOff=isOff;
+    replaceable.forEach(function(t){t.names.forEach(function(n){if(!t.node.hasAttribute(n[0]))t.node.setAttribute(n[0],n[1])})});
+    var lost=replaceable.filter(function(t,index){
+      return hasOther(kind(t.node),replaceable.slice(index).map(function(o){return o.node}));
+    });
+    replaceable.forEach(function(t){t.names=[]});
+    lost.forEach(function(t){
+      t.names=["rel","name","property"].filter(function(n){return t.node.hasAttribute(n)}).map(function(n){return [n,t.node.getAttribute(n)]});
+      t.names.forEach(function(n){t.node.removeAttribute(n[0])});
     });
   }
   var SERVER=layoutTitles.length,PAGE=SERVER+1,titles=[],server=head.querySelector("title");
@@ -333,14 +338,20 @@ export function buildLayoutHeadScript(
     })});
     titles=titles.filter(function(t){return t.node.parentNode===head});
     if(hadPageTitle&&hasNewLayoutTitle&&!hasPageTitle())titles.forEach(function(t){if(t.rank===SERVER)t.rank=layoutTitles.lastIndexOf(t.node.text)});
-    switchReplaceable();
+    chooseReplaceable();
     showBestTitle();
     started=started||starts;
     observer.takeRecords();
+    changes.takeRecords();
+  });
+  var changes=new MutationObserver(function(){
+    chooseReplaceable();
+    showBestTitle();
+    observer.takeRecords();
+    changes.takeRecords();
   });
   observer.observe(head,{childList:true});
-  new MutationObserver(function(){showBestTitle();observer.takeRecords()})
-    .observe(head,{subtree:true,attributes:true,attributeFilter:["${HEAD_REACT_MANAGED_ATTRIBUTE}"]});
+  changes.observe(head,{subtree:true,attributes:true,attributeFilter:["${HEAD_REACT_MANAGED_ATTRIBUTE}","rel","name","property","media"]});
 })();
 </script>`;
 }
