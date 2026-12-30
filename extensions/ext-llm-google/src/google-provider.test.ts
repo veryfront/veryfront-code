@@ -1547,7 +1547,26 @@ describe("ext-llm-google/google-provider", () => {
       assertEquals(body.generationConfig.thinkingConfig.thinkingBudget, 4096);
     });
 
-    it("omits Google thinkingConfig when reasoning is disabled", async () => {
+    for (
+      const { model, thinkingConfig } of [
+        { model: "gemini-2.5-flash", thinkingConfig: { thinkingBudget: 0 } },
+        { model: "gemini-3.5-flash", thinkingConfig: { thinkingLevel: "MINIMAL" } },
+      ]
+    ) {
+      it(`sends the minimum thinking setting for explicitly disabled ${model}`, async () => {
+        const { runtime, getBody } = createGoogleCaptureRuntime(model);
+        await runtime.doGenerate({
+          prompt: [userPrompt],
+          reasoning: { enabled: false },
+        });
+        const body = getBody() as {
+          generationConfig?: { thinkingConfig?: unknown };
+        };
+        assertEquals(body.generationConfig?.thinkingConfig, thinkingConfig);
+      });
+    }
+
+    it("omits Google thinkingConfig when reasoning is omitted", async () => {
       const { runtime, getBody } = createGoogleCaptureRuntime();
       await runtime.doGenerate({ prompt: [userPrompt] });
       const body = getBody() as {

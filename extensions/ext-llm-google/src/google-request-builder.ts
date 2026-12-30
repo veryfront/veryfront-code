@@ -1018,6 +1018,7 @@ function normalizeGoogleToolChoice(toolChoice: unknown):
 
 function resolveGoogleThinkingConfig(
   option: RuntimeReasoningOption | undefined,
+  modelId: string | undefined,
 ): Record<string, unknown> | undefined {
   if (
     option?.budgetTokens !== undefined &&
@@ -1026,6 +1027,15 @@ function resolveGoogleThinkingConfig(
     throw new TypeError(
       "Google reasoning budgetTokens must be a non-negative safe integer",
     );
+  }
+  if (option?.enabled === false) {
+    // Omitting the setting leaves provider thinking enabled by default on these models.
+    switch (modelId?.split("/").at(-1)) {
+      case "gemini-2.5-flash":
+        return { thinkingBudget: 0 };
+      case "gemini-3.5-flash":
+        return { thinkingLevel: "MINIMAL" };
+    }
   }
   if (!option || option.enabled !== true) {
     return undefined;
@@ -1074,8 +1084,9 @@ function buildGoogleStructuredOutputConfig(
 
 function buildGoogleGenerationConfig(
   options: OpenAICompatibleLanguageOptions,
+  modelId: string | undefined,
 ): Record<string, unknown> | undefined {
-  const thinkingConfig = resolveGoogleThinkingConfig(options.reasoning);
+  const thinkingConfig = resolveGoogleThinkingConfig(options.reasoning, modelId);
   const config: Record<string, unknown> = {
     ...(options.maxOutputTokens !== undefined ? { maxOutputTokens: options.maxOutputTokens } : {}),
     ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
@@ -1131,11 +1142,12 @@ export function buildGoogleGenerateContentRequest(
   options: OpenAICompatibleLanguageOptions,
   warnings: WarningCollector,
   fileUrlPolicy: RemoteFileUrlPolicy = {},
+  modelId?: string,
 ): GoogleCompatibleRequest {
   warnUnsupportedGoogleSettings(options, warnings);
 
   const { systemInstruction, contents } = toGoogleContents(options.prompt, fileUrlPolicy);
-  const generationConfig = buildGoogleGenerationConfig(options);
+  const generationConfig = buildGoogleGenerationConfig(options, modelId);
   const tools = toGoogleTools(options.tools);
   const toolConfig = normalizeGoogleToolChoice(options.toolChoice);
   const labels = readGoogleRequestLabels(options);
