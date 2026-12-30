@@ -28,6 +28,15 @@ Veryfront supports both router styles. The main difference is file shape:
 
 Use the app router when you want the newer directory-per-route shape. Use the pages router when you want the flatter file-per-route layout.
 
+Set `directories.app` or `directories.pages` in `veryfront.config.ts` to choose a different folder.
+Paths are relative to the project root. For example, `src/app`, `./src/app` and `src/app/` give you
+the same route parameters. Use `directories.pages: "."` for pages at the project root.
+
+If one router folder contains the other, a file can serve two addresses. With `app: "src"` and
+`pages: "src/pages"`, the file `src/pages/[id]/page.tsx` can serve `/pages/7` through the App Router
+and `/7/page` through the Pages Router. Both get `params.id` equal to `"7"`. Each address uses the
+layouts of the router that matched it. Set `router` to choose a single router.
+
 ## Basic pages
 
 ```

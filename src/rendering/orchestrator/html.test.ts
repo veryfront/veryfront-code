@@ -1906,6 +1906,29 @@ describe("HTMLGenerator helpers", () => {
     });
   });
 
+  it("does not load an App error boundary for a Pages match under overlapping roots", async () => {
+    let reads = 0;
+    const adapter = createMockAdapter() as any;
+    adapter.fs.stat = async () => {
+      reads++;
+      return { isDirectory: true };
+    };
+    const generator = new HTMLGenerator({
+      projectDir: "/project",
+      adapter,
+      config: { directories: { app: "src", pages: "src/pages" } } as any,
+      mode: "production",
+    });
+    const result = await generator.resolveErrorComponentPath(createHTMLContext({
+      pageInfo: {
+        resolvedRouter: "pages",
+        entity: { path: "/project/src/pages/[id]/page.tsx" },
+      } as any,
+    }));
+    assertEquals(result, null);
+    assertEquals(reads, 0);
+  });
+
   describe("cancellation", () => {
     it("stops waiting for a hanging error.tsx load when the request is aborted", async () => {
       const importStarted = Promise.withResolvers<void>();

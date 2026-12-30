@@ -537,6 +537,7 @@ export class RenderPipeline {
         pageInfo.entity.path,
         this.config.projectDir,
         this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
+        pageInfo.resolvedRouter,
       ) && !hasUseClientDirective(pageInfo.entity.content ?? "", pageInfo.entity.path);
     const fs = this.config.adapter.fs;
     if (!serverPage || !fs) return false;
@@ -574,6 +575,7 @@ export class RenderPipeline {
       .filter((layout) => Boolean(layout.path));
 
     return planClientPageIsland({
+      resolvedRouter: pageInfo.resolvedRouter,
       pageSource: pageInfo.entity.content ?? "",
       pagePath: pageInfo.entity.path,
       projectDir: this.config.projectDir,
@@ -896,7 +898,11 @@ export class RenderPipeline {
     pagePath: string,
     nestedLayouts: LayoutItem[],
     options?: RenderOptions,
+    resolvedRouter?: RouterDirectories["router"],
   ): Promise<DataResolutionResult> {
+    const directories = resolvedRouter
+      ? { ...this.config.directories, router: resolvedRouter }
+      : this.config.directories;
     let params: Record<string, string | string[]> = options?.params ? { ...options.params } : {};
     const pageProps: Record<string, unknown> = {};
     const layoutProps = new Map<string, Record<string, unknown>>();
@@ -914,7 +920,7 @@ export class RenderPipeline {
       const extracted = extractRouteParamsShared(
         pagePath,
         slug,
-        this.config.directories,
+        directories,
         this.config.projectDir,
       );
       if (extracted.matched) {
@@ -938,7 +944,7 @@ export class RenderPipeline {
     const isComponentPage = ["tsx", "jsx", "ts", "js"].includes(fileExtension);
     const routerPath = extractRouterBasePath(
       pagePath,
-      this.config.directories,
+      directories,
       this.config.projectDir,
     );
 
@@ -1475,6 +1481,7 @@ export class RenderPipeline {
                     pageInfo.entity.path,
                     layoutResult.nestedLayouts,
                     options,
+                    pageInfo.resolvedRouter,
                   );
                   resolvedParams = dataResolution.params;
                   dataFetchingProps = Object.keys(dataResolution.pageProps).length > 0
@@ -2032,6 +2039,7 @@ export class RenderPipeline {
           pageInfo.entity.path,
           layoutResult.nestedLayouts,
           options,
+          pageInfo.resolvedRouter,
         ),
     );
 
@@ -2087,6 +2095,7 @@ export class RenderPipeline {
         const resolved = isolatedRender
           ? (await awaitAbortable(
             findAppRouterComponents({
+              resolvedRouter: pageInfo.resolvedRouter,
               pagePath: pageInfo.entity.path,
               projectDir: this.config.projectDir,
               adapter: this.config.adapter,
