@@ -703,8 +703,8 @@ export interface LoggedErrorCause {
 
 /**
  * The complete set of cause messages safe to log verbatim: the exact texts the
- * Anthropic stream parser emits with its fixed limits, and one fixed transport
- * message. Matching is by equality, so no variable text (counts, identifiers,
+ * Anthropic stream parser emits with its fixed limits, one fixed transport
+ * message, and the runtime's fixed required-finish failures. Matching is by equality, so no variable text (counts, identifiers,
  * customer data) can pass, whichever component throws the error. Every other
  * cause message may embed untrusted data and is withheld.
  */
@@ -725,6 +725,12 @@ const LOGGABLE_CAUSE_MESSAGES = new NativeSet<string>([
   "Anthropic retained content exceeded 16777216 UTF-8 bytes (text delta)",
   "Anthropic retained content exceeded 16777216 UTF-8 bytes (thinking delta)",
   "error reading a body from connection",
+  // Fixed texts of the runtime's own required-finish checks in the chat stream
+  // handler, so a log tells a deadline from an early end of the stream.
+  "Provider stream exceeded required finish deadline",
+  "Provider stream ended before required finish",
+  "Provider stream timed out before required tool continuation metadata",
+  "Provider stream ended before required tool continuation metadata",
 ]);
 
 function isLoggableCauseMessage(message: string): boolean {
