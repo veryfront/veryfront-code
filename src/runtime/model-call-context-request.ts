@@ -1,3 +1,4 @@
+import { resolveGoogleThinkingConfig } from "#veryfront/provider/shared/google-reasoning.ts";
 import { encodePrivateText } from "#veryfront/security/private-text.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import type {
@@ -2198,8 +2199,17 @@ function resolveGoogleReasoning(
   if (!native) return options.reasoning;
   const thinking = readOwnEnumerableDataDescriptor(native.value, "thinkingConfig")?.value;
   const budget = readOwnEnumerableDataDescriptor(thinking, "thinkingBudget")?.value;
-  if (typeof budget !== "number" || !numberIsSafeInteger(budget) || budget < -1) return undefined;
+  if (budget === 0) return { enabled: false };
   const neutral = options.reasoning;
+  const expectedOff = neutral?.enabled === false
+    ? resolveGoogleThinkingConfig(neutral, model.modelId)
+    : undefined;
+  if (
+    expectedOff?.thinkingLevel === "MINIMAL" &&
+    readOwnEnumerableDataDescriptor(thinking, "thinkingLevel")?.value === "MINIMAL" &&
+    budget === undefined
+  ) return neutral;
+  if (typeof budget !== "number" || !numberIsSafeInteger(budget) || budget < -1) return undefined;
   const neutralBudget = neutral?.budgetTokens ?? googleReasoningEffortBudget(neutral);
   if (
     neutral?.enabled === true && budget === neutralBudget &&

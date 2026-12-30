@@ -257,7 +257,7 @@ export async function buildMdxModuleCacheIdentity(
   return {
     namespaceKey,
     codeHash,
-    compositeKey: `${namespaceKey}:${codeHash}`,
+    compositeKey: `${namespaceDir}:${codeHash}`,
     namespaceDir,
     filePath,
     importUrl: `${toFileUrl(filePath).href}?v=${codeHash}`,
@@ -568,7 +568,6 @@ async function writeModuleESM(
       effectiveContext.moduleServerOrigin,
       effectiveContext.serverExternalPackages,
     );
-    const namespaceKey = cacheIdentity.namespaceKey;
     let codeHash = cacheIdentity.codeHash;
     let compositeKey = cacheIdentity.compositeKey;
 
@@ -712,7 +711,7 @@ async function writeModuleESM(
 
           filePath = refreshedPath;
           codeHash = refreshedHash;
-          compositeKey = `${namespaceKey}:${codeHash}`;
+          compositeKey = `${cacheIdentity.namespaceDir}:${codeHash}`;
 
           // Clean up orphaned module file if path changed
           if (
@@ -792,7 +791,7 @@ async function writeModuleESM(
 
         filePath = refreshedPath;
         codeHash = refreshedHash;
-        compositeKey = `${namespaceKey}:${codeHash}`;
+        compositeKey = `${cacheIdentity.namespaceDir}:${codeHash}`;
 
         // Clean up orphaned module file if path changed
         if (refreshedPath !== originalFilePath && !mapHas(temporaryParentFiles, originalFilePath)) {
