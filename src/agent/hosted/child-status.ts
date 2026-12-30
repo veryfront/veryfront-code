@@ -1,6 +1,7 @@
 import { hostedBoundRunStatus } from "./terminal-credential.ts";
 import { type ConversationRunProjection, getCanonicalRunStatus } from "../conversation/durable.ts";
 import { agentLogger } from "#veryfront/utils";
+import { waitForHostedChildStatusPoll } from "./child-status-poll.ts";
 
 /** Public API contract for hosted child run identifiers. */
 export interface HostedChildRunIdentifiers {
@@ -105,27 +106,6 @@ export function resolveHostedChildTerminalErrorCode(
     default:
       return hostedChildTerminalErrorCodes.failed;
   }
-}
-
-async function waitForHostedChildStatusPoll(ms: number, abortSignal?: AbortSignal): Promise<void> {
-  if (ms <= 0 || abortSignal?.aborted) {
-    return;
-  }
-
-  await new Promise<void>((resolve) => {
-    const timeoutId = setTimeout(() => {
-      abortSignal?.removeEventListener("abort", resolveOnAbort);
-      resolve();
-    }, ms);
-
-    const resolveOnAbort = () => {
-      clearTimeout(timeoutId);
-      abortSignal?.removeEventListener("abort", resolveOnAbort);
-      resolve();
-    };
-
-    abortSignal?.addEventListener("abort", resolveOnAbort, { once: true });
-  });
 }
 
 function isAbortError(error: unknown): boolean {

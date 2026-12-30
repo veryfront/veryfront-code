@@ -598,6 +598,7 @@ export function createGoogleModelRuntime(
         options,
         warnings,
         readRemoteFileUrlPolicy(config),
+        modelId,
       );
       return requestJson({
         url,
@@ -627,6 +628,7 @@ export function createGoogleModelRuntime(
         options,
         warnings,
         readRemoteFileUrlPolicy(config),
+        modelId,
       );
       const providerAbortScope = createGoogleProviderAbortScope(options.abortSignal);
       let responseStream: ReadableStream<Uint8Array>;

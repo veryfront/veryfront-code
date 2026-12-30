@@ -1,3 +1,4 @@
+import type { ProjectChildSelection } from "./project-child-run.ts";
 import {
   type HostedAcceptedTaskInputReceipt,
   type HostedRunEventWriterCapability,
@@ -42,6 +43,14 @@ export interface BootstrapHostedChildRunResult extends HostedChildRunIdentifiers
 export async function bootstrapHostedChildRun(
   input: BootstrapHostedChildRunInput,
 ): Promise<BootstrapHostedChildRunResult> {
+  return bootstrapHostedChildRunWithSelection(input);
+}
+
+/** The hosted invoke tool can also select execution in the saved agent's project. */
+export async function bootstrapHostedChildRunWithSelection(
+  input: BootstrapHostedChildRunInput,
+  projectChild?: ProjectChildSelection,
+): Promise<BootstrapHostedChildRunResult> {
   const admitRun = inheritedChildAdmitter(
     input.runEventWriterCapability,
     input.parentRunId,
@@ -53,6 +62,9 @@ export async function bootstrapHostedChildRun(
     apiUrl: input.apiUrl,
     parentRunId: input.parentRunId,
     acceptedTaskInputReceipt: input.acceptedTaskInputReceipt,
+    ...(projectChild
+      ? { projectChild, branchId: input.branchId, runtimeTargetKind: input.runtimeTargetKind }
+      : {}),
     agentId: input.agentId,
     projectId: input.runProjectId ?? input.ensureProjectId ?? null,
   });
