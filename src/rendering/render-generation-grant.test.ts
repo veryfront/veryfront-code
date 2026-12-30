@@ -931,6 +931,63 @@ describe("renderer generation grant consumption", () => {
     }
   });
 
+  it("detaches a disconnected caller but counts pending headers until a late body cancels", async () => {
+    const { input, events, fixture } = await preparedFixture(1);
+    using time = new FakeTime(fixture.now * 1000);
+    const client = new AbortController();
+    const rendering = Promise.withResolvers<void>();
+    const headers = Promise.withResolvers<Response>();
+    const cancelled = Promise.withResolvers<void>();
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor() {
+        const executor = input.dispatch.createExecutor();
+        return {
+          ...executor,
+          render() {
+            if (client.signal.aborted) return executor.render();
+            rendering.resolve();
+            return headers.promise;
+          },
+        };
+      },
+    };
+    try {
+      const request = new Request(input.request, { signal: client.signal });
+      const pending = renderPreparedGenerationWithGrant({ ...input, request, dispatch });
+      const reason = new Error("disconnected before headers");
+      let outcome: unknown;
+      void pending.then((response) => outcome = response, (error) => outcome = error);
+      await rendering.promise;
+      client.abort(reason);
+      await time.runMicrotasks();
+      assertEquals(outcome, reason);
+      const retry = () => renderPreparedGenerationWithGrant({ ...input, dispatch });
+      await assertRejects(retry, Error, "request capacity");
+      headers.resolve(
+        new Response(
+          new ReadableStream({
+            cancel() {
+              events.push("cancel");
+              return cancelled.promise;
+            },
+          }),
+        ),
+      );
+      await time.runMicrotasks();
+      assertEquals(events, ["prepare", "start", "cancel"]);
+      await assertRejects(retry, Error, "request capacity");
+      cancelled.resolve();
+      await time.runMicrotasks();
+      assertEquals(await (await retry()).text(), "rendered");
+    } finally {
+      headers.resolve(new Response(null));
+      cancelled.resolve();
+      await input.pool.close();
+    }
+    assertEquals(events, ["prepare", "start", "cancel", "render", "stop", "release"]);
+  });
+
   it("keeps client cancellation distinct from executor exit during a response", async () => {
     const { input, events } = await preparedFixture(1);
     const client = new AbortController();
