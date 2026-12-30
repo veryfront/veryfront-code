@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import "../transforms/mdx/compiler/__tests__/content-processor-setup.ts";
 import {
   assert,
@@ -519,6 +520,35 @@ describe("rendering/page-rendering", () => {
       2,
       "distinct source snapshot identities must not share a recovery cooldown",
     );
+  });
+
+  it("recovers the modules of each project environment on their own", async () => {
+    let sourceRefreshes = 0;
+    const adapter = {
+      fs: {
+        getSourceSnapshotIdentity: () => "branch:project-environments",
+        refreshSourceSnapshot: () => {
+          sourceRefreshes++;
+          return Promise.resolve();
+        },
+      },
+    } as unknown as RuntimeAdapter;
+    const recover = (value: string) =>
+      runWithProjectEnv({ GREETING: value }, () =>
+        recoverStaleMdxEsmPreviewCaches({
+          adapter,
+          projectDir: "/project",
+          projectId: "project-environments",
+          contentSourceId: "preview-main",
+          slug: "probe",
+          pagePath: "/probe",
+          mode: "production",
+        }));
+
+    assertEquals(await recover("first"), true);
+    assertEquals(await recover("second"), true);
+    assertEquals(await recover("first"), false);
+    assertEquals(sourceRefreshes, 2);
   });
 
   it("does not share recovery cooldowns between identity-less adapters", async () => {

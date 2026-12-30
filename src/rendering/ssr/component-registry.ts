@@ -25,6 +25,10 @@ import type {
 } from "#veryfront/rendering/context/render-context.ts";
 import { buildServerExternalPackagesIdentity } from "#veryfront/config/server-external-packages.ts";
 import { hashString } from "#veryfront/cache/hash.ts";
+import {
+  getModuleSourceId,
+  isNumberedModuleSource,
+} from "#veryfront/modules/environment-source.ts";
 
 interface DeferredComponentSource {
   source: string;
@@ -256,6 +260,8 @@ export class ComponentRegistry {
     }
     const runtimeScope = prepared ? undefined : await getSSRReactRuntimeCacheScope(reactPeers);
     if (runtimeScope) snapshotKey += `:react-runtime:${runtimeScope}`;
+    const moduleSource = getModuleSourceId(this.projectId ?? this.projectDir, this.contentSourceId);
+    if (isNumberedModuleSource(moduleSource)) snapshotKey += `:source:${moduleSource}`;
     const sourceGeneration = this.componentSourceGeneration;
     if (
       this.dependencySnapshotGenerations.get(snapshotKey) === sourceGeneration

@@ -28,6 +28,7 @@ import {
   getDependencyPinningSnapshot,
 } from "../esm/package-registry.ts";
 import {
+  __injectCachesForTests,
   destroyTransformCache,
   generateCacheKey,
   setCachedTransformAsync,
@@ -256,6 +257,37 @@ describe(
         assertEquals(readCalls.includes(dependencyFile), true);
       } finally {
         await remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("doesn't store a transform that is for this server only", async () => {
+      const stored: string[] = [];
+      const own = new Map();
+      __injectCachesForTests({
+        localFallback: own,
+        cacheBackend: {
+          type: "redis",
+          get: () => Promise.resolve(null),
+          set: (key: string) => {
+            stored.push(key);
+            return Promise.resolve();
+          },
+          del: () => Promise.resolve(),
+        },
+      });
+      try {
+        const run = (name: string, serverOnly: boolean) =>
+          runPipeline("export const value = 1;", `/project/${name}.ts`, "/project", {
+            projectId: "server-only-project",
+            readFile: () => Promise.resolve("export const value = 1;"),
+            serverOnly,
+          });
+        await run("own", true);
+        await run("shared", false);
+        assertEquals(own.size, 0);
+        assertEquals(stored.map((key) => key.includes("shared.ts")), [true]);
+      } finally {
+        __injectCachesForTests(null);
       }
     });
 

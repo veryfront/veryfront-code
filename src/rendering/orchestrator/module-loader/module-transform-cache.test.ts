@@ -182,6 +182,32 @@ describe("module-loader/module-transform-cache", () => {
     );
   });
 
+  it("passes on that a transform is for this server only", async () => {
+    const seen: unknown[] = [];
+    for (const serverOnly of [true, false]) {
+      await transformModuleCodeWithCache({
+        fileContent: "export const page = 1;",
+        filePath: "/project/app/page.tsx",
+        projectDir: "/project",
+        effectiveProjectId: "project-1",
+        mode: "production",
+        adapter: {} as RuntimeAdapter,
+        serverOnly,
+        deps: createDeps({
+          getOrComputeTransform: async (key, compute) => {
+            seen.push(key.startsWith("server:"));
+            return { code: await compute(), cacheHit: false };
+          },
+          transformToESM: (_code, _filePath, _projectDir, _adapter, options) => {
+            seen.push(options.serverOnly);
+            return Promise.resolve("export const page = 1;");
+          },
+        }),
+      });
+    }
+    assertEquals(seen, [true, true, false, false]);
+  });
+
   it("stops after the transform when the caller has already aborted", async () => {
     const callerController = new AbortController();
 

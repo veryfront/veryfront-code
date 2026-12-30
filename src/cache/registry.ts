@@ -1,3 +1,4 @@
+import { getPlainModuleSource } from "#veryfront/modules/environment-source.ts";
 import {
   decodeFileOperationSource,
   isVersionedFileOperationSource,
@@ -499,6 +500,7 @@ function getEnvironmentFromContentSourceId(
   contentSourceId: string | undefined,
 ): CacheEnvironment | null {
   if (!contentSourceId) return null;
+  contentSourceId = getPlainModuleSource(contentSourceId);
 
   if (
     contentSourceId.startsWith("preview-") ||
@@ -599,12 +601,12 @@ function isKeyForContentSource(
 
   // SSR module cache keys: v{version}:{projectId}:{contentSourceId}:...
   if (parts[0]?.startsWith("v") && parts[1] === projectId && parts[2]) {
-    return candidates.has(parts[2]);
+    return candidates.has(parts[2]) || candidates.has(getPlainModuleSource(parts[2]));
   }
 
   // Layout component cache keys: layout:{projectId}:{contentSourceId}:...
   if (parts[0] === "layout" && parts[1] === projectId && parts[2]) {
-    return candidates.has(parts[2]);
+    return candidates.has(parts[2]) || candidates.has(getPlainModuleSource(parts[2]));
   }
 
   // File/dir/stat/list cache keys: {prefix}:{sourceType}:{projectSlug}:{qualifier}:...
