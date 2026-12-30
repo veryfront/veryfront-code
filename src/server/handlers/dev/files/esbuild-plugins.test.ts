@@ -937,6 +937,7 @@ describe(
       extension = ".ts",
       symlinkSegment: "directory" | "file" | null = null,
       importSpecifier = `./dependency${extension}`,
+      includeComputedImport = false,
     ): Promise<{ errors: ReadonlyArray<{ text: string }>; output: string }> {
       const projectDir = "/project";
       const dependencyPath = `${projectDir}/app/dependency${extension}`;
@@ -986,6 +987,9 @@ describe(
           stdin: {
             contents: [
               '"use client";',
+              ...(includeComputedImport
+                ? ['export const load = () => import("veryfront-computed:dependency");']
+                : []),
               `import { marker } from "${importSpecifier}";`,
               "console.log(marker);",
             ].join("\n"),
@@ -996,6 +1000,10 @@ describe(
           plugins: [
             createRelativeFsPlugin(projectDir, adapter, {
               enforceBrowserBoundaries: true,
+              resolveComputedImport: includeComputedImport
+                ? (specifier) =>
+                  specifier === "veryfront-computed:dependency" ? dependencyPath : undefined
+                : undefined,
             }),
           ],
         });
@@ -1008,12 +1016,79 @@ describe(
       }
     }
 
+    it("loads static text assets without a computed pattern", async () => {
+      const adapter = createMockAdapter();
+      adapter.fs.files.set("/project/app/message.txt", "PROJECT_TEXT");
+      let load: ((args: OnLoadArgs) => unknown) | undefined;
+      createRelativeFsPlugin("/project", adapter, {
+        enforceBrowserBoundaries: true,
+      }).setup(createMockBuild((options, handler) => {
+        if (options.namespace === "veryfront-project-fs") load = handler;
+      }));
+      assertExists(load);
+      const result = await load({
+        path: "/app/message.txt",
+        namespace: "veryfront-project-fs",
+        pluginData: { absolutePath: "/project/app/message.txt" },
+        suffix: "",
+        with: {},
+      }) as { contents?: string; loader?: string; errors?: unknown[] };
+      assertEquals(result.errors, undefined);
+      assertEquals(result.loader, "text");
+      assertEquals(result.contents, "PROJECT_TEXT");
+    });
+
     it("rejects a relative dependency with a top-level use-server directive", async () => {
       const marker = "SERVER_DEPENDENCY_MARKER";
       const { errors, output } = await bundleClientDependency(
         `'use server';\nexport const marker = "${marker}";`,
       );
 
+      assertEquals(errors.some(({ text }) => text.includes("declares use server")), true);
+      assertEquals(output.includes(marker), false);
+    });
+
+    it("shares browser-safe module instances across static and computed imports", async () => {
+      const adapter = createMockAdapter();
+      const projectDir = "/module-identity";
+      const dependencyPath = `${projectDir}/store.js`;
+      adapter.fs.files.set(dependencyPath, "export const store = {}; export const state = [];");
+      const { build } = await import("veryfront/extensions/bundler");
+      const result = await build({
+        bundle: true,
+        write: false,
+        format: "esm",
+        platform: "browser",
+        stdin: {
+          contents:
+            'import { store, state } from "./store.js"; export { store, state }; export const load = () => import("veryfront-computed:store");',
+          loader: "js",
+          sourcefile: "entry.js",
+        },
+        plugins: [createRelativeFsPlugin(projectDir, adapter, {
+          enforceBrowserBoundaries: true,
+          resolveComputedImport: () => dependencyPath,
+        })],
+      });
+      const module = await import(
+        "data:text/javascript;base64," + btoa(result.outputFiles![0]!.text)
+      );
+      const computed = await module.load();
+      assertEquals(module.store === computed.store, true);
+      module.state.push("shared");
+      assertEquals(computed.state, ["shared"]);
+    });
+
+    it("keeps static dependency boundaries when a computed import shares the target", async () => {
+      const marker = "STATIC_SERVER_DEPENDENCY_MARKER";
+      const { errors, output } = await bundleClientDependency(
+        `'use server';\nexport const marker = "${marker}";`,
+        false,
+        ".ts",
+        null,
+        "./dependency.ts",
+        true,
+      );
       assertEquals(errors.some(({ text }) => text.includes("declares use server")), true);
       assertEquals(output.includes(marker), false);
     });

@@ -152,7 +152,8 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
       v.record(v.string().min(1), v.boolean()),
     ]).optional(),
     tools: v.union([v.boolean(), v.array(v.string().min(1))]).optional(),
-    toolLoading: v.union([v.literal("eager"), v.literal("deferred")]).optional(),
+    toolLoading: v.union([v.literal("eager"), v.literal("deferred"), v.literal("proxy")])
+      .optional(),
     bootstrapTools: v.array(v.string().min(1).max(512)).max(16).optional(),
     optionalBootstrapTools: v.array(v.string().min(1).max(512)).max(16).optional(),
     bootstrapSkill: v.string().min(1).max(256).optional(),
@@ -179,6 +180,7 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
     toolApproval: v.array(
       v.object({
         tools: v.array(v.string().min(1).max(128)).min(1).max(100).optional(),
+        serverResolvedAliases: v.array(v.string().min(1).max(128)).min(1).max(2).optional(),
         destructive: v.literal(true).optional(),
         approvers: v.array(
           v.union([
@@ -391,6 +393,16 @@ export function parseRuntimeAgentMarkdownDefinition(
   );
   const toolLoading = readOptionalAlias(attrs, "tool-loading", "toolLoading");
   const toolApproval = readOptionalAlias(attrs, "tool-approval", "toolApproval");
+  if (
+    Array.isArray(toolApproval) &&
+    toolApproval.some((rule) =>
+      rule !== null && typeof rule === "object" && Object.hasOwn(rule, "serverResolvedAliases")
+    )
+  ) {
+    throw new Error(
+      "serverResolvedAliases is private hosted metadata, not authored approval input",
+    );
+  }
   // The serialized definition keeps the startup field names; `eager-*` keys
   // resolve to them here, and a key set under both names must agree.
   const { bootstrapTools, optionalBootstrapTools, bootstrapSkill } = normalizeEagerLoadingConfig({

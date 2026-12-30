@@ -164,30 +164,46 @@ describe("agent/runtime-step", () => {
   });
 
   it("optional startup schemas intersect the final step catalog and preserve mandatory readers", async () => {
-    for (const writable of [false, true]) {
-      const input = bootstrapStepInput(["read_state"]);
-      const prepared = await prepareAgentRuntimeStep({
-        ...input,
-        config: {
-          ...input.config,
-          optionalBootstrapTools: ["write_state", "missing_tool", "write_state"],
-        },
-        getAvailableTools: async () =>
+    for (const toolLoading of ["deferred", "proxy"] as const) {
+      for (const writable of [false, true]) {
+        const input = bootstrapStepInput(["read_state"]);
+        const prepared = await prepareAgentRuntimeStep({
+          ...input,
+          config: {
+            ...input.config,
+            toolLoading,
+            optionalBootstrapTools: ["write_state", "missing_tool", "write_state"],
+          },
+          getAvailableTools: async () =>
+            writable
+              ? [
+                toolDefinition("read_state"),
+                toolDefinition("write_state"),
+                toolDefinition("other"),
+              ]
+              : [toolDefinition("read_state"), toolDefinition("other")],
+        });
+        assertEquals(
+          prepared.tools.map((tool) => tool.name).sort(),
           writable
-            ? [toolDefinition("read_state"), toolDefinition("write_state"), toolDefinition("other")]
-            : [toolDefinition("read_state"), toolDefinition("other")],
-      });
-      assertEquals(
-        prepared.tools.map((tool) => tool.name).sort(),
-        writable
-          ? ["read_state", "veryfront__tool_search", "write_state"]
-          : ["read_state", "veryfront__tool_search"],
-      );
-      assertEquals(
-        prepared.toolExposurePlan.authorized.some((tool) => tool.name === "missing_tool"),
-        false,
-      );
-      assertEquals(prepared.configuredBootstrapToolNames, ["read_state"]);
+            ? [
+              "read_state",
+              ...(toolLoading === "proxy" ? ["veryfront__tool_call"] : []),
+              "veryfront__tool_search",
+              "write_state",
+            ]
+            : [
+              "read_state",
+              ...(toolLoading === "proxy" ? ["veryfront__tool_call"] : []),
+              "veryfront__tool_search",
+            ],
+        );
+        assertEquals(
+          prepared.toolExposurePlan.authorized.some((tool) => tool.name === "missing_tool"),
+          false,
+        );
+        assertEquals(prepared.configuredBootstrapToolNames, ["read_state"]);
+      }
     }
   });
 

@@ -304,6 +304,13 @@ function projectSearchSummary(body: unknown): unknown {
   };
 }
 
+/** A project as the model reads it: its budget limit in credits only, without the deprecated USD limit. */
+function projectCreditsOnly(body: unknown): unknown {
+  if (!isPlainRecord(body) || !isPlainRecord(body.budget)) return body;
+  const { monthly_limit_usd: _legacyLimit, ...budget } = body.budget;
+  return { ...body, budget };
+}
+
 type ProjectAccountCount = { account_id: string; account_name?: string; count: number };
 
 /** The running tally of a project count: each project once, and the count in each account. */
@@ -1722,10 +1729,8 @@ function describeSeatsReduce(
 /** The budget fields a budget change keeps: what it caps, its limit and this month's use. */
 function budgetResult(budget: unknown): Record<string, unknown> {
   const result: Record<string, unknown> = pickStrings(budget, ["id"]);
-  for (const key of ["monthly_limit_credits", "monthly_limit_usd"]) {
-    const value = ownValue(budget, key);
-    if (typeof value === "number") result[key] = value;
-  }
+  const limit = ownValue(budget, "monthly_limit_credits");
+  if (typeof limit === "number") result.monthly_limit_credits = limit;
   const scope = ownValue(budget, "scope");
   if (typeof scope === "object" && scope !== null) {
     const picked: Record<string, string | null> = {};
@@ -1747,6 +1752,19 @@ function budgetResult(budget: unknown): Record<string, unknown> {
     result.status = picked;
   }
   return result;
+}
+
+/** Preserve the budget list and its pagination while removing the legacy USD limit. */
+function budgetListResult(body: unknown): unknown {
+  if (!isPlainRecord(body) || !Array.isArray(body.data)) return body;
+  return {
+    ...body,
+    data: body.data.map((budget) => {
+      if (!isPlainRecord(budget)) return budget;
+      const { monthly_limit_usd: _legacyLimit, ...creditsBudget } = budget;
+      return creditsBudget;
+    }),
+  };
 }
 
 /**
@@ -2258,7 +2276,7 @@ function createCapabilityTools(
             cursor: input.cursor,
           }),
           context,
-        );
+        ).then(budgetListResult);
       },
     });
   }
@@ -2391,7 +2409,7 @@ export function createHostedDelegatedUserTools(
           api,
           `/projects/${requirePathSegment(input.project_reference, "project_reference")}`,
           context,
-        ),
+        ).then(projectCreditsOnly),
     }),
     user_runs_list: tool<RunsListInput, unknown>({
       id: "user_runs_list",

@@ -2,14 +2,18 @@ import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts
 import { normalizeMiddlewareExport } from "#veryfront/middleware/module-export.ts";
 import type { MiddlewareHandler } from "#veryfront/middleware/core/types.ts";
 import { COMPILATION_ERROR } from "#veryfront/errors";
+import {
+  isApiImportRejection,
+  markApiImportRejection,
+} from "#veryfront/errors/api-import-rejection.ts";
 import { isVirtualFilesystem } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
-import { dirname, join, normalize } from "#veryfront/compat/path/index.ts";
+import { dirname, join, normalize, resolve } from "#veryfront/compat/path/index.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
-import type { BundlerPlugin } from "veryfront/extensions/bundler";
+import type { BundlerMessage, BundlerPlugin } from "veryfront/extensions/bundler";
 import { cors } from "#veryfront/security";
 import { getBaseLogger, type RequestContext, runWithRequestContextAsync } from "#veryfront/utils";
 import { getEsbuildLoader, getExtension, isWithinDirectory } from "#veryfront/utils/path-utils.ts";
@@ -237,8 +241,12 @@ const HAS_EXTENSION_RE = /\.(?:tsx?|jsx?|mjs|cjs|mts|cts|mdx?|css|json)$/;
 const SOURCE_SPECIFIER_EXTENSION_RE = /\.(?:tsx?|jsx?|mjs)$/;
 
 async function isVirtualFile(path: string, adapter: RuntimeAdapter): Promise<boolean> {
-  if (!(await adapter.fs.exists(path))) return false;
-  return (await adapter.fs.stat(path)).isFile;
+  try {
+    return (await adapter.fs.stat(path)).isFile;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    throw error;
+  }
 }
 
 async function resolveVirtualModulePath(
@@ -283,6 +291,10 @@ function getVirtualModuleLoader(path: string): "tsx" | "jsx" | "ts" | "js" | "js
   return VIRTUAL_MODULE_LOADERS[getExtension(path).toLowerCase()] ?? getEsbuildLoader(path);
 }
 
+function rejectMiddlewareImport(text: string) {
+  return { errors: [{ text, detail: markApiImportRejection(new Error(text)) }] };
+}
+
 /**
  * Resolve project-local middleware imports through the runtime adapter.
  *
@@ -316,9 +328,9 @@ function createVirtualProjectMiddlewarePlugin(
           if (candidate === undefined) return { path: args.path, external: true };
 
           if (!isWithinDirectory(projectDir, candidate)) {
-            return {
-              errors: [{ text: `Middleware import "${reported}" is outside the project root` }],
-            };
+            return rejectMiddlewareImport(
+              `Middleware import "${reported}" is outside the project root`,
+            );
           }
 
           const resolved = await resolveVirtualModulePath(candidate, adapter);
@@ -330,9 +342,7 @@ function createVirtualProjectMiddlewarePlugin(
             };
           }
 
-          return {
-            errors: [{ text: `Could not resolve middleware import "${reported}"` }],
-          };
+          return rejectMiddlewareImport(`Could not resolve middleware import "${reported}"`);
         }),
       );
 
@@ -351,6 +361,27 @@ function createVirtualProjectMiddlewarePlugin(
       );
     },
   };
+}
+
+/** A plugin can fail at a valid import. Only its explicit refusals are project faults. */
+function classifyMiddlewareBuildError(
+  error: Error,
+  errors: readonly BundlerMessage[],
+  middlewarePath: string,
+): Error {
+  const projectOnly = errors.length > 0 && errors.every((message) => {
+    if (typeof message?.text !== "string") return false;
+    if (isApiImportRejection(message.detail)) return true;
+    // esbuild resolves glob imports itself, without calling the project resolver.
+    const file = message.location?.file;
+    if (message.pluginName || typeof file !== "string" || !file) return false;
+    if (!message.text.startsWith("Could not resolve ")) return false;
+    const prefix = `${VIRTUAL_PROJECT_NAMESPACE}:`;
+    return file.startsWith(prefix)
+      ? isWithinDirectory(dirname(middlewarePath), file.slice(prefix.length))
+      : resolve(file) === resolve(middlewarePath);
+  });
+  return projectOnly ? markApiImportRejection(error) : error;
 }
 
 async function transpileMiddlewareSource(
@@ -378,11 +409,19 @@ async function transpileMiddlewareSource(
       resolveDir: dirname(middlewarePath),
       sourcefile: middlewarePath,
     },
+  }).catch((error: unknown) => {
+    if (error instanceof Error && "errors" in error && Array.isArray(error.errors)) {
+      throw classifyMiddlewareBuildError(error, error.errors, middlewarePath);
+    }
+    throw error;
   });
 
   const firstError = result.errors?.[0]?.text;
   if (firstError) {
-    throw COMPILATION_ERROR.create({ detail: `Failed to transpile middleware: ${firstError}` });
+    const error = COMPILATION_ERROR.create({
+      detail: `Failed to transpile middleware: ${firstError}`,
+    });
+    throw classifyMiddlewareBuildError(error, result.errors, middlewarePath);
   }
 
   return result.outputFiles?.[0]?.text ?? "export default []";

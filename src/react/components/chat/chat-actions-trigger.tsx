@@ -68,7 +68,8 @@ export function ChatActionsTrigger<T extends HTMLElement = HTMLElement>(
       <Button
         type={type ?? "button"}
         variant="icon-tertiary"
-        size="icon-lg"
+        on="card"
+        size="icon-default"
         aria-label={ariaLabel ?? "Add attachments and settings"}
         className={cn("shrink-0", className)}
       >

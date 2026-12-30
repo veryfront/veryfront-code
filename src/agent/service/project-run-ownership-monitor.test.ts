@@ -1,8 +1,35 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { FakeTime } from "#std/testing/time";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createProjectRunOwnershipMonitor } from "./project-run-ownership-monitor.ts";
 describe("project-run live ownership monitor", () => {
+  it("keeps observing when project code replaces the ambient context lookup", async () => {
+    const time = new FakeTime();
+    const original = AsyncLocalStorage.prototype.getStore;
+    let calls = 0;
+    const monitor = createProjectRunOwnershipMonitor({
+      initialExpiresAtMs: Date.now() + 1000,
+      executionDeadlineAtMs: Date.now() + 5000,
+      ownerSignal: new AbortController().signal,
+      observe() {
+        calls++;
+        AsyncLocalStorage.prototype.getStore = () => {
+          throw new Error("project replaced getStore");
+        };
+        return Promise.resolve({ expiresAtMs: Date.now() + 1000 });
+      },
+    });
+    try {
+      for (let tick = 0; tick < 3; tick++) await time.tickAsync(500);
+      assertEquals(monitor.signal.aborted, false);
+      assertEquals(calls, 3);
+    } finally {
+      AsyncLocalStorage.prototype.getStore = original;
+      await monitor.close();
+      time.restore();
+    }
+  });
   it("continues only on fresh observation and never beyond the execution deadline", async () => {
     const time = new FakeTime();
     const start = Date.now();

@@ -14015,7 +14015,16 @@ describe("project run inference credential header", () => {
   it("withholds nested exception diagnostics and reconstructs public provider errors", async () => {
     const privateDetail =
       "finalize failed: postgres://synthetic:private@db.internal/test /internal/runtime.ts";
-    for (const code of [undefined, privateDetail, "OVERLOADED_ERROR"]) {
+    for (
+      const code of [
+        undefined,
+        privateDetail,
+        "OVERLOADED_ERROR",
+        // Logged for operators, never part of the caller-visible error.
+        "RUN_CONTEXT_UNAVAILABLE",
+        "sk-ant-abc123DEF",
+      ]
+    ) {
       const runId = "run_nested_private_failure";
       const canonicalRunId = "11111111-1111-4111-8111-111111111111";
       const projectId = "22222222-2222-4222-8222-222222222222";
@@ -24778,7 +24787,7 @@ describe("project run tool target", () => {
     assertEquals(calls, [{ amount: 12 }]);
   });
 
-  it("reports a dynamic tool's JSON-only output schema and records its violation", async () => {
+  it("rejects a dynamic tool's invalid JSON-only output", async () => {
     const handler = toolHandler({
       transfer: dynamicTool({
         id: "transfer",
@@ -24798,13 +24807,12 @@ describe("project run tool target", () => {
       target: "tool:transfer",
       input: {},
     });
-    assertEquals(body.success, true, JSON.stringify(body));
-    // The declared contract lives only in outputSchemaJson, so without the fallback the run
-    // reported no output schema identity and no violation at all.
+    assertEquals(body.success, false, JSON.stringify(body));
     assertExists(body.output_schema_sha256);
-    const violation = body.schema_violation as { phase?: string; reason?: string };
-    assertEquals(violation?.phase, "output");
-    assertEquals(violation?.reason, "invalid");
+    assertEquals(body.error_code, "OUTPUT_VALIDATION_FAILED");
+    assertEquals(body.result, undefined);
+    assertEquals((body.error_detail as { errors: { path: string }[] }).errors[0]?.path, "/ok");
+    assertEquals(body.schema_violation, undefined);
   });
 
   it("refuses input the tool's own inputSchema rejects, before the tool runs", async () => {

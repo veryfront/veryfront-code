@@ -93,7 +93,7 @@ export async function chooseCloudProject(
     {
       value: "cloud",
       label: "Veryfront Cloud",
-      description: "Use credits or a stored OpenAI or Anthropic provider key",
+      description: "Use credits or your account's selected OpenAI or Anthropic key",
     },
     {
       value: "key",

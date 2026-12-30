@@ -8,9 +8,12 @@ import {
   trace,
 } from "#veryfront/observability/tracing/api-shim.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { prepareAgentRuntimeStep } from "#veryfront/agent/runtime/agent-runtime-step.ts";
+import { agent } from "#veryfront/agent/factory.ts";
+import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
+import { ConversationMemory } from "#veryfront/agent/memory/index.ts";
+import { prepareTracedAgentRuntimeStep } from "#veryfront/agent/runtime/agent-runtime-step.ts";
 
-it("traces step state and tool loading inside preparation on success and failure", async () => {
+it("traces complete step preparation and its child phases on success and failure", async () => {
   const records: { name: string; parent?: Span; span: Span; ended: number }[] = [];
   try {
     setGlobalTracerProvider({
@@ -46,7 +49,7 @@ it("traces step state and tool loading inside preparation on success and failure
     for (const failure of [undefined, "state", "tools"] as const) {
       records.length = 0;
       const error = new Error("step preparation failed");
-      const input: Parameters<typeof prepareAgentRuntimeStep>[0] = {
+      const input: Parameters<typeof prepareTracedAgentRuntimeStep>[0] = {
         agentId: "test",
         activeSkillToolAvailability: undefined,
         allowedRemoteToolNames: undefined,
@@ -66,24 +69,30 @@ it("traces step state and tool loading inside preparation on success and failure
       };
       if (failure) {
         assertStrictEquals(
-          await assertRejects(() => withSpan("test.step", () => prepareAgentRuntimeStep(input))),
+          await assertRejects(() =>
+            withSpan("test.step", () => prepareTracedAgentRuntimeStep(input))
+          ),
           error,
         );
       } else {
-        assertEquals((await withSpan("test.step", () => prepareAgentRuntimeStep(input))).tools, []);
+        assertEquals(
+          (await withSpan("test.step", () => prepareTracedAgentRuntimeStep(input))).tools,
+          [],
+        );
       }
       assertEquals(
         records.map((record) => record.name),
         failure === "state"
-          ? ["test.step", "chat.resolveStepState"]
-          : ["test.step", "chat.resolveStepState", "chat.loadStepTools"],
+          ? ["test.step", "chat.prepareStep", "chat.resolveStepState"]
+          : ["test.step", "chat.prepareStep", "chat.resolveStepState", "chat.loadStepTools"],
       );
       assertEquals(records.every((record) => record.ended === 1), true);
-      for (const child of records.slice(1)) assertStrictEquals(child.parent, records[0]!.span);
+      assertStrictEquals(records[1]!.parent, records[0]!.span);
+      for (const child of records.slice(2)) assertStrictEquals(child.parent, records[1]!.span);
       if (!failure) {
         records.length = 0;
         await withSpan("test.step", () =>
-          prepareAgentRuntimeStep({
+          prepareTracedAgentRuntimeStep({
             ...input,
             supportsToolCalling: false,
             getAvailableTools: () => {
@@ -92,9 +101,64 @@ it("traces step state and tool loading inside preparation on success and failure
           }));
         assertEquals(records.map((record) => record.name), [
           "test.step",
+          "chat.prepareStep",
           "chat.resolveStepState",
         ]);
         assertEquals(records.every((record) => record.ended === 1), true);
+      }
+    }
+    for (const failure of [undefined, "model", "system", "memory"] as const) {
+      records.length = 0;
+      const error = new Error("stream preflight failed");
+      const model = scriptedModel([{ text: "OK" }], { only: "stream" });
+      const assistant = agent({
+        id: `preflight-${failure ?? "success"}`,
+        model: "hosted/preflight",
+        tools: false,
+        skills: false,
+        maxSteps: 1,
+        memory: { type: "conversation" },
+        system: () => failure === "system" ? Promise.reject(error) : Promise.resolve("Base"),
+        resolveModelTransport: () =>
+          failure === "model" ? Promise.reject(error) : Promise.resolve({ model }),
+      });
+      const getMessages = ConversationMemory.prototype.getMessages;
+      if (failure === "memory") {
+        ConversationMemory.prototype.getMessages = () => Promise.reject(error);
+      }
+      try {
+        if (failure) {
+          assertStrictEquals(
+            await assertRejects(() => assistant.stream({ input: "Hello" })),
+            error,
+          );
+          assertEquals(model.callCount, 0);
+        } else {
+          const response = await assistant.stream({ input: "Hello" });
+          await response.toDataStreamResponse().text();
+          assertEquals(model.callCount, 1);
+        }
+      } finally {
+        ConversationMemory.prototype.getMessages = getMessages;
+      }
+      const expected = [
+        "chat.resolveModelTransport",
+        "chat.resolveSystemPrompt",
+        "chat.ensureModelReady",
+        "chat.restoreInputReplayMetadata",
+        "chat.probeMemory",
+      ];
+      const phases = records.filter((record) => expected.includes(record.name));
+      let count = expected.length;
+      if (failure === "model") count = 1;
+      if (failure === "system") count = 2;
+      assertEquals(phases.map((record) => record.name), expected.slice(0, count));
+      for (const phase of phases) {
+        assertEquals(phase.ended, 1);
+        assertStrictEquals(
+          phase.parent,
+          records.find((r) => r.name === "agent.factory.stream")!.span,
+        );
       }
     }
   } finally {

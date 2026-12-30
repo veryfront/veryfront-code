@@ -37,10 +37,11 @@ import { Shimmer } from "../../../ui/shimmer.tsx";
 import { AttachmentPill } from "../components/attachment-pill.tsx";
 import type { Source } from "../components/sources.tsx";
 import { AgentAvatar as AvatarImpl } from "./agent-avatar.tsx";
-import { Popover, PopoverContent, PopoverTrigger } from "../../../ui/popover.tsx";
 import { MessageSources } from "./message-sources.tsx";
 export type { MessageSourcesProps } from "./message-sources.tsx";
-import { MessageHeader, MessageHeaderCompound } from "./message-header.tsx";
+import { MessageHeader, MessageHeaderCompound, metadataString } from "./message-header.tsx";
+import { MessageTokens } from "./message-tokens.tsx";
+export type { MessageTokensProps, TokenRowProps } from "./message-tokens.tsx";
 export type { MessageHeaderNameProps, MessageHeaderTimestampProps } from "./message-header.tsx";
 import {
   groupKey,
@@ -65,14 +66,6 @@ import {
 // ---------------------------------------------------------------------------
 // Message.Root
 // ---------------------------------------------------------------------------
-
-function metadataString(
-  metadata: ChatMessage["metadata"] | undefined,
-  key: string,
-): string | undefined {
-  const value = metadata?.[key];
-  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
-}
 
 /** Props accepted by message root. */
 export interface MessageRootProps {
@@ -303,7 +296,7 @@ function MessageContent({
           </div>
         )}
         {textContent && (
-          <p className="whitespace-pre-wrap text-[15px] leading-relaxed">
+          <p className="ml-auto w-fit whitespace-pre-wrap rounded-[var(--radius-md)] bg-[var(--accent)] px-3.5 py-2 text-base leading-relaxed">
             {textContent}
           </p>
         )}
@@ -362,7 +355,7 @@ MessageContent.displayName = "Message.Content";
 // ---------------------------------------------------------------------------
 
 const ACTION_BUTTON =
-  "inline-flex items-center justify-center size-7 rounded-full text-[var(--foreground)] transition-colors hover:bg-[var(--tertiary)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]";
+  "inline-flex items-center justify-center size-7 rounded-[var(--radius-md)] text-[var(--foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]";
 
 /** Shared props for the individual `Message.*Action` sub-parts. */
 export interface MessageActionProps
@@ -505,7 +498,8 @@ function MessageActionsWrapper(
       {...props}
       ref={ref}
       className={cn(
-        "flex items-center gap-0.5 opacity-0 group-hover/msg:opacity-100 transition-all duration-200",
+        // Studio's meta row: shown while the message is hovered or holds focus.
+        "flex items-center gap-1 opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100",
         className,
       )}
     >
@@ -547,128 +541,6 @@ function MessageFeedbackWrapper(
   );
 }
 MessageFeedbackWrapper.displayName = "Message.Feedback";
-
-// Message.Tokens — token-usage popover (Studio `ChatTokenUsage`, tightened)
-
-interface TokenUsage {
-  inputTokens?: number;
-  outputTokens?: number;
-  reasoningTokens?: number;
-}
-
-/** Compact token count — `726`, `79.8k`. */
-function formatTokens(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
-}
-
-function readUsage(metadata: ChatMessage["metadata"]): TokenUsage | undefined {
-  const usage = metadata?.usage;
-  if (!usage || typeof usage !== "object") return undefined;
-  const u = usage as Record<string, unknown>;
-  const num = (v: unknown) => (typeof v === "number" ? v : undefined);
-  return {
-    inputTokens: num(u.inputTokens),
-    outputTokens: num(u.outputTokens),
-    reasoningTokens: num(u.reasoningTokens),
-  };
-}
-
-/** One row in the token usage breakdown. */
-export interface TokenRowProps {
-  label: string;
-  value: string;
-  bold?: boolean;
-}
-
-/** Props accepted by `Message.Tokens`. */
-export interface MessageTokensProps {
-  className?: string;
-  /** Override how each breakdown row renders (Model / Input / Output / Total). */
-  renderItem?: (options: { item: TokenRowProps; index: number }) => React.ReactNode;
-}
-
-function TokenRow({ label, value, bold }: TokenRowProps): React.ReactElement {
-  return (
-    <div className="flex items-center justify-between gap-6 text-sm">
-      <span className="text-[var(--faint)]">{label}</span>
-      <span
-        className={cn(
-          "tabular-nums",
-          bold ? "font-semibold" : "text-[var(--foreground)]",
-        )}
-      >
-        {value}
-      </span>
-    </div>
-  );
-}
-
-/**
- * Token-usage popover. A subtle total count in the message footer opens a
- * breakdown (Model · Input · Output · Total). Tightened vs Studio's
- * `ChatTokenUsage` (smaller title, tighter rows, clearer hierarchy) and drops
- * the "Credits used" row (not relevant to open-source chat). Renders nothing
- * when the message carries no usage metadata.
- */
-function MessageTokens(
-  { className, renderItem }: MessageTokensProps,
-): React.ReactElement | null {
-  const { message, role } = useMessageContext();
-  const [open, setOpen] = React.useState(false);
-  if (role === "user") return null;
-
-  const usage = readUsage(message.metadata);
-  const input = usage?.inputTokens ?? 0;
-  const output = usage?.outputTokens ?? 0;
-  const reasoning = usage?.reasoningTokens ?? 0;
-  const total = input + output + reasoning;
-  if (total === 0) return null;
-
-  const model = metadataString(message.metadata, "model");
-  const rows: TokenRowProps[] = [
-    ...(model ? [{ label: "Model", value: model }] : []),
-    { label: "Input", value: formatTokens(input) },
-    { label: "Output", value: formatTokens(output) },
-    { label: "Total", value: formatTokens(total), bold: true },
-  ];
-
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          className={cn(
-            "inline-flex items-center rounded-full px-2 h-7 text-xs tabular-nums text-[var(--faint)] transition-all hover:bg-[var(--tertiary)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)]",
-            // Hidden until the message is hovered — matching the action
-            // buttons — but stays visible while its popover is open.
-            "opacity-0 transition-opacity group-hover/msg:opacity-100 focus-visible:opacity-100",
-            open && "opacity-100",
-            className,
-          )}
-          aria-label={`Token usage: ${total} total`}
-        >
-          {formatTokens(total)}
-        </button>
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        className="min-w-[200px] rounded-lg p-3"
-      >
-        <p className="mb-2 text-xs font-medium text-[var(--faint)]">
-          Token usage
-        </p>
-        <div className="flex flex-col gap-1.5">
-          {rows.map((row, index) =>
-            renderItem
-              ? <React.Fragment key={row.label}>{renderItem({ item: row, index })}</React.Fragment>
-              : <TokenRow key={row.label} {...row} />
-          )}
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
-MessageTokens.displayName = "Message.Tokens";
 
 // Message.BranchPicker
 
@@ -728,18 +600,25 @@ export interface MessageProps extends Omit<MessageRootProps, "children"> {
   children?: React.ReactNode;
   /** Handle a source selection in the default `Message.Sources` anatomy. */
   onSourceClick?: (source: Source, index: number) => void;
+  /**
+   * The turn's working status ("Thinking...", "Still working..."), drawn under
+   * the content and above the action row in the default anatomy, so the first
+   * step lands where the status was.
+   */
+  status?: React.ReactNode;
 }
 
 /** The default anatomy rendered when `<Message>` gets no children. */
 function MessageDefault(
-  { onSourceClick }: Pick<MessageProps, "onSourceClick">,
+  { onSourceClick, status }: Pick<MessageProps, "onSourceClick" | "status">,
 ): React.ReactElement {
   return (
     <>
       <MessageHeader />
       <MessageContent />
       <MessageSources onSourceClick={onSourceClick} />
-      <div className="mt-1 flex h-6 items-center gap-0.5">
+      {status}
+      <div className="mt-1 flex h-6 items-center gap-2">
         <MessageActionsWrapper />
         <MessageTokens />
       </div>
@@ -748,11 +627,11 @@ function MessageDefault(
 }
 
 function MessageComponent(
-  { children, onSourceClick, ref, ...root }: MessageProps,
+  { children, onSourceClick, status, ref, ...root }: MessageProps,
 ): React.ReactElement {
   return (
     <MessageRoot ref={ref} {...root}>
-      {children ?? <MessageDefault onSourceClick={onSourceClick} />}
+      {children ?? <MessageDefault onSourceClick={onSourceClick} status={status} />}
     </MessageRoot>
   );
 }

@@ -16,6 +16,7 @@ import type {
 } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { startRequestTiming } from "#veryfront/platform/compat/http/request-timing.ts";
 import { getBaseLogger } from "#veryfront/utils";
+import { recordOperatorFailureCode } from "#veryfront/observability/operator-failure-code.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { ORCHESTRATION_ERROR } from "#veryfront/errors";
 import {
@@ -206,4 +207,16 @@ export async function readRejectionCode(reply: RunEgressReply): Promise<string |
     }
     reader.releaseLock();
   }
+}
+
+/**
+ * A run failure observed without a public cause reaches the caller as a generic message only.
+ * Operators get the original code, when it passes the strict check, in the log and on the active
+ * span. A value that fails the check is dropped, never logged.
+ */
+export function recordGenericObservationFailureCode(code: unknown): void {
+  recordOperatorFailureCode(code, {
+    logMessage: "[project-run-execute] Observed run failure reported as a generic failure",
+    spanEvent: "project_run.observation_failure",
+  });
 }

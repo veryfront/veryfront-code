@@ -30,6 +30,11 @@ import {
   resolveWorkerFrameworkModuleUrl,
   type WorkerFrameworkLinkageOptions,
 } from "#veryfront/security/sandbox/worker-framework-linkage.ts";
+import { cacheSourceRunnerPackages } from "#veryfront/security/sandbox/project-runner-process.ts";
+import {
+  getHostEnvBoolean,
+  WORKER_ISOLATION_PROCESS_ENV,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 
 const logger = serverLogger.component("api");
 type SourceReader = Pick<FileSystem, "readTextFile">;
@@ -310,8 +315,20 @@ export async function rewriteDenoNpmDependencyImports(
   projectDir: string,
   fs: SourceReader,
   userDeps: Map<string, string>,
+  forWorker = false,
 ): Promise<string> {
-  return await rewriteDenoNpmDependencyImportsForRoute(code, projectDir, fs, userDeps);
+  const packages = forWorker && getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV)
+    ? new Set<string>()
+    : undefined;
+  const source = await rewriteDenoNpmDependencyImportsForRoute(
+    code,
+    projectDir,
+    fs,
+    userDeps,
+    packages,
+  );
+  if (packages?.size) await cacheSourceRunnerPackages([...packages]);
+  return source;
 }
 
 export function rewriteDenoNodeBuiltinImports(code: string): string {
@@ -518,7 +535,13 @@ export async function rewriteExternalImports(
       const esmDeps = await resolveEsmUserDependencies(projectDir, fs, userDeps);
       transformed = rewriteCompiledBinaryUserDependencyImports(transformed, userDeps, esmDeps);
     } else {
-      transformed = await rewriteDenoNpmDependencyImports(transformed, projectDir, fs, userDeps);
+      transformed = await rewriteDenoNpmDependencyImports(
+        transformed,
+        projectDir,
+        fs,
+        userDeps,
+        options.frameworkLinkage === "worker",
+      );
     }
 
     // In compiled binaries, "veryfront" resolves to embedded source that can't be

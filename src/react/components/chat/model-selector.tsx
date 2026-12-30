@@ -202,7 +202,7 @@ function ModelSelectorTrigger(
         disabled={disabled}
         aria-label={selectedModel?.label ?? "Select model"}
         className={cn(
-          "flex size-9 items-center justify-center rounded-full text-[var(--foreground)] transition-colors hover:bg-[var(--tertiary)]",
+          "flex size-8 items-center justify-center rounded-full text-[var(--foreground)] transition-colors hover:bg-[var(--tertiary)]",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)]",
           "disabled:opacity-50 disabled:cursor-not-allowed",
           className,
@@ -213,6 +213,7 @@ function ModelSelectorTrigger(
     )
     : (
       <Pill
+        on="card"
         className={cn(
           "min-w-0 max-w-full",
           disabled && "opacity-50 pointer-events-none",

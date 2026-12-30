@@ -588,5 +588,44 @@
     "digests": {
       "src/platform/adapters/veryfront-api-client/client#VeryfrontApiClient changed": "f55669389517"
     }
+  },
+  {
+    "reason": "Message accepts an optional status node shown under a streaming reply's header, and Message.Tokens' prop types moved unchanged to their own module.",
+    "migration": "None. The status prop is optional, and MessageTokensProps and TokenRowProps keep their shape and their ./chat export.",
+    "compatible": true,
+    "breaks": [
+      "./chat#Message changed",
+      "./chat#MessageProps changed",
+      "./chat#MessageTokensProps changed",
+      "./chat#TokenRowProps changed",
+      "src/react/components/chat/chat/composition/message#MessageComponent changed"
+    ],
+    "digests": {
+      "./chat#Message changed": "9a3bdca82fef",
+      "./chat#MessageProps changed": "9991473d7d6b",
+      "./chat#MessageTokensProps changed": "8cdaa183aefa",
+      "./chat#TokenRowProps changed": "127774018eec",
+      "src/react/components/chat/chat/composition/message#MessageComponent changed": "57a9dd333a64"
+    }
+  },
+  {
+    "reason": "Enforce declared task output schemas instead of returning invalid successful results (#2112).",
+    "migration": "Handle OUTPUT_VALIDATION_FAILED in TaskRunResult.errorCode, including exhaustive switches, and correct invalid output or legacy config before upgrading.",
+    "breaks": [
+      "./task#TaskRunResult changed"
+    ],
+    "digests": {
+      "./task#TaskRunResult changed": "f074897b1689"
+    }
+  },
+  {
+    "reason": "Add opt-in proxy loading to AgentConfig.toolLoading; the only changed stable declaration against 0.1.1297 is this union addition.",
+    "migration": "Handle proxy in exhaustive toolLoading checks. Existing eager/deferred configurations retain their behavior.",
+    "breaks": [
+      "./agent#AgentConfig changed"
+    ],
+    "digests": {
+      "./agent#AgentConfig changed": "029d1bb3f08d"
+    }
   }
 ]

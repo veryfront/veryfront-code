@@ -454,6 +454,9 @@ Include each new break key from `scripts/api/approved-breaks.json` in backticks
 in the relevant entry. The check ignores approvals already present in the
 previous stable tag with the same reason and migration.
 
+Run `deno task lint:changelog` to check that every entry has a category. CI runs
+it on every pull request.
+
 ### Prepare a stable release
 
 RC builds leave the pending entries in place. From a clean release branch,

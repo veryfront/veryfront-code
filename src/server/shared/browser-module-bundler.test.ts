@@ -5,7 +5,12 @@ import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import type { FSAdapter } from "#veryfront/platform/adapters/fs/veryfront/types.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { register, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
 import type { Bundler } from "#veryfront/extensions/bundler/bundler.ts";
@@ -91,6 +96,121 @@ describe(
       assertStringIncludes(output, "SHARED_BROWSER_DEPENDENCY");
       assertEquals(output.includes(projectDir), false);
       assertEquals(output.includes(tenantMarker), false);
+    });
+
+    for (const nested of [false, true]) {
+      it(`preserves computed imports in ${nested ? "bundled dependencies" : "client entries"}`, async () => {
+        const adapter = createMockAdapter();
+        const projectDir = "/computed-project";
+        const entryPath = `${projectDir}/app/page.tsx`;
+        const loader = "export const load = (name) => import(`../widgets/${name}.js`);";
+        adapter.fs.files.set(
+          entryPath,
+          nested
+            ? '"use client"; export { load } from "../lib/loader.ts";'
+            : '"use client"; ' + loader,
+        );
+        adapter.fs.files.set(`${projectDir}/lib/loader.ts`, loader);
+        adapter.fs.files.set(`${projectDir}/widgets/Map.tsx`, 'export const marker = "MAP";');
+        const output = await bundleBrowserModule(entryPath, { adapter, projectDir });
+        assertStringIncludes(output, "../widgets/");
+        assertStringIncludes(
+          output,
+          nested ? "/_vf_modules/lib/" : "/_vf_modules/app/",
+        );
+        assertEquals(output.includes("__glob"), false);
+        assertEquals(output.includes(projectDir), false);
+      });
+    }
+
+    for (const nested of [false, true]) {
+      for (
+        const expression of [
+          "`../widgets/${name}.js`",
+          '"../widgets/" + name + ".js"',
+          'name ? `../widgets/${name}.js` : "../widgets/Map.tsx"',
+        ]
+      ) {
+        it(`shares state with a computed child in ${nested ? "dependencies" : "entries"}: ${expression}`, async () => {
+          const adapter = createMockAdapter();
+          const projectDir = "/computed-identity";
+          const loader = `export const load = name => import(${expression});`;
+          adapter.fs.files.set(
+            `${projectDir}/app/page.ts`,
+            'import {store} from "../lib/store.ts"; export {store}; ' +
+              (nested ? 'export {load} from "../lib/loader.ts";' : loader),
+          );
+          adapter.fs.files.set(`${projectDir}/lib/loader.ts`, loader);
+          adapter.fs.files.set(`${projectDir}/lib/store.ts`, "export const store = { value: 0 };");
+          adapter.fs.files.set(
+            `${projectDir}/widgets/Map.tsx`,
+            'import {store} from "../lib/store.ts"; export {store};',
+          );
+          const bundle = await bundleBrowserModuleWithMetadata(`${projectDir}/app/page.ts`, {
+            adapter,
+            projectDir,
+          });
+          const module = await import("data:text/javascript;base64," + btoa(bundle.source));
+          module.store.value = 42;
+          const child = await module.load("Map");
+          assertEquals(child.store, module.store);
+          assertEquals(child.store.value, 42);
+          assertEquals(await validateBrowserModuleBundle(bundle, { adapter, projectDir }), false);
+        });
+      }
+    }
+
+    for (const nested of [false, true]) {
+      it(`inherits the client boundary for colocated computed children: nested ${nested}`, async () => {
+        const adapter = createMockAdapter();
+        const projectDir = "/computed-colocated";
+        const loader = "export const load = name => import(`./widgets/${name}.js`);";
+        const entryPath = `${projectDir}/app/page.ts`;
+        adapter.fs.files.set(
+          entryPath,
+          '"use client"; import {store} from "./store.ts"; export {store}; ' +
+            (nested ? 'export {load} from "./loader.ts";' : loader),
+        );
+        adapter.fs.files.set(`${projectDir}/app/loader.ts`, loader);
+        adapter.fs.files.set(`${projectDir}/app/store.ts`, "export const store = { value: 42 };");
+        adapter.fs.files.set(
+          `${projectDir}/app/widgets/Map.tsx`,
+          'import {store} from "../store.ts"; export {store};',
+        );
+        const bundle = await bundleBrowserModuleWithMetadata(entryPath, {
+          adapter,
+          projectDir,
+          requireClientBoundary: true,
+          config: { experimental: { rsc: true } },
+        });
+        const module = await import("data:text/javascript;base64," + btoa(bundle.source));
+        const child = await module.load("Map");
+        assertEquals(child.store, module.store);
+        assertEquals(child.store.value, 42);
+      });
+    }
+
+    it("keeps statically resolvable imports in the bundler", async () => {
+      const adapter = createMockAdapter();
+      const projectDir = "/static-project";
+      const entryPath = `${projectDir}/app/page.ts`;
+      adapter.fs.files.set(
+        entryPath,
+        `
+        export const packages = flag => import(flag ? "lodash" : "date-fns");
+        export const relative = flag => import(flag ? "../widgets/A.ts" : "../widgets/B.ts");
+        export const concat = () => import("../widgets/" + "A.ts");
+        export const cast = () => import("../widgets/A.ts" as string);
+      `,
+      );
+      adapter.fs.files.set(`${projectDir}/widgets/A.ts`, 'export const marker = "STATIC_A";');
+      adapter.fs.files.set(`${projectDir}/widgets/B.ts`, 'export const marker = "STATIC_B";');
+      const output = await bundleBrowserModule(entryPath, { adapter, projectDir });
+      assertStringIncludes(output, "https://esm.sh/lodash");
+      assertStringIncludes(output, "https://esm.sh/date-fns");
+      assertStringIncludes(output, "STATIC_A");
+      assertStringIncludes(output, "STATIC_B");
+      assertEquals(output.includes("/_vf_modules/"), false);
     });
 
     it("bundles JSON imported by a client page dependency", async () => {
@@ -222,6 +342,29 @@ describe(
         if (previous) register("Bundler", previous);
         else unregister("Bundler");
       }
+    });
+
+    it("names the client importing a marked dependency", async () => {
+      const projectDir = "/project";
+      const entryPath = `${projectDir}/app/page.tsx`;
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(
+        entryPath,
+        '"use client"; import { text } from "../lib/info.ts"; export default () => text;',
+      );
+      adapter.fs.files.set(
+        `${projectDir}/lib/info.ts`,
+        'import "server-only"; export const text = "fixture-value";',
+      );
+      const error = await assertRejects(
+        () => bundleBrowserModule(entryPath, { adapter, projectDir }),
+        Error,
+        "server-only",
+      );
+      assertInstanceOf(error, Error);
+      assertStringIncludes(error.message, "app/page.tsx");
+      assertEquals(error.message.includes(projectDir), false);
+      assertEquals(error.message.includes("fixture-value"), false);
     });
 
     it("rejects a browser entry containing a function-local server action", async () => {

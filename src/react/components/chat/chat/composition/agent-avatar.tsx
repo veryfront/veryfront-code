@@ -6,6 +6,7 @@
 
 import * as React from "react";
 import { cn } from "../../theme.ts";
+import { AgentFace } from "./agent-face.tsx";
 import { ModelAvatar } from "./model-avatar.tsx";
 
 /** Props accepted by agent avatar. */
@@ -16,17 +17,19 @@ export interface AgentAvatarProps {
   className?: string;
 }
 
-function getInitial(name: string): string {
-  return name.trim().charAt(0).toUpperCase();
-}
-
-/** Render agent avatar, falling back to model identity when agent identity is absent. */
+/**
+ * Render agent avatar: its picture, else its dot face, else the model's
+ * identity when there is no agent name.
+ */
 export function AgentAvatar(
   { name, avatarUrl, model, className }: AgentAvatarProps,
 ): React.ReactElement {
   const [failed, setFailed] = React.useState(false);
+  // `cn` does not merge Tailwind classes, so a caller's size replaces the default
+  // rather than competing with it.
   const base = cn(
-    "shrink-0 size-8 rounded-full flex items-center justify-center overflow-hidden",
+    "shrink-0 rounded-full flex items-center justify-center overflow-hidden",
+    /(^|\s)size-/.test(className ?? "") ? undefined : "size-8",
     className,
   );
 
@@ -42,12 +45,10 @@ export function AgentAvatar(
     );
   }
 
-  if (name) {
-    return (
-      <div className={cn(base, "bg-[var(--muted)] text-[var(--foreground)]")}>
-        <span className="text-sm font-medium">{getInitial(name)}</span>
-      </div>
-    );
+  // An agent without a picture wears its dot face, as in Studio: never a
+  // person's initial.
+  if (name?.trim()) {
+    return <AgentFace name={name} className={base} />;
   }
 
   return <ModelAvatar model={model} className={className} />;

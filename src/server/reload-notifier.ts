@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { serverLogger } from "#veryfront/utils";
 import { createSubscriberSet } from "#veryfront/utils/subscriber-set.ts";
 
@@ -64,25 +65,27 @@ class ReloadNotifierImpl {
 
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
 
-    this.debounceTimer = setTimeout(() => {
-      this.debounceTimer = null;
+    this.debounceTimer = runOutsideRequests(() =>
+      setTimeout(() => {
+        this.debounceTimer = null;
 
-      const paths = this.pendingChangedPaths.size > 0
-        ? Array.from(this.pendingChangedPaths)
-        : undefined;
-      const pendingProject = this.pendingProject;
+        const paths = this.pendingChangedPaths.size > 0
+          ? Array.from(this.pendingChangedPaths)
+          : undefined;
+        const pendingProject = this.pendingProject;
 
-      this.pendingChangedPaths.clear();
-      this.pendingProject = undefined;
+        this.pendingChangedPaths.clear();
+        this.pendingProject = undefined;
 
-      logger.debug("Debounce complete, notifying reload listeners", {
-        listenerCount: this.listeners.size,
-        changedPaths: paths,
-        project: pendingProject,
-      });
+        logger.debug("Debounce complete, notifying reload listeners", {
+          listenerCount: this.listeners.size,
+          changedPaths: paths,
+          project: pendingProject,
+        });
 
-      this.notifyListeners(paths, pendingProject);
-    }, DEBOUNCE_MS);
+        this.notifyListeners(paths, pendingProject);
+      }, DEBOUNCE_MS)
+    );
   }
 
   private notifyInvalidateListeners(): void {

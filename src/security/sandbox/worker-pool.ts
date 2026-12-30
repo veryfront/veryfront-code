@@ -1189,15 +1189,17 @@ export class WorkerPool {
     this.resolveIsolatedSsrRendererProvider = dependencies.resolveIsolatedSsrRendererProvider ??
       (() => resolveExtensionContract(IsolatedSsrRendererProviderName));
     this.readMemoryUsage = dependencies.readMemoryUsage ?? readProcessMemory;
-    logger.debug("Worker pool sized", {
-      maxPoolSize: this.config.maxPoolSize,
-      maxWorkersPerProject: this.config.maxWorkersPerProject,
-      maxActiveRequestsPerProject: this.config.maxActiveRequestsPerProject,
-      maxWorkerThreadsPerProject: this.config.maxWorkerThreadsPerProject,
-      maxConcurrentRequestsPerWorker: this.config.maxConcurrentRequestsPerWorker,
-      cpuBudget: cpuBudget?.cpus,
-      cpuBudgetSource: cpuBudget?.source ?? "configured",
-    });
+    runOutsideRequests(() =>
+      logger.debug("Worker pool sized", {
+        maxPoolSize: this.config.maxPoolSize,
+        maxWorkersPerProject: this.config.maxWorkersPerProject,
+        maxActiveRequestsPerProject: this.config.maxActiveRequestsPerProject,
+        maxWorkerThreadsPerProject: this.config.maxWorkerThreadsPerProject,
+        maxConcurrentRequestsPerWorker: this.config.maxConcurrentRequestsPerWorker,
+        cpuBudget: cpuBudget?.cpus,
+        cpuBudgetSource: cpuBudget?.source ?? "configured",
+      })
+    );
     this.startCleanup();
     this.startHealthChecks();
     this.startMemorySampling();
@@ -1777,7 +1779,7 @@ export class WorkerPool {
     const sparesStopped = spares ? spares.dispose() : Promise.resolve();
     void Promise.all([this.drainWorkerShutdowns(), sparesStopped]).then(() => {
       for (const entry of entries) this.settleRetirement(entry);
-      logger.debug("Worker pool shut down");
+      runOutsideRequests(() => logger.debug("Worker pool shut down"));
       completion.resolve();
     });
     return completion.promise;
@@ -2810,11 +2812,13 @@ export class WorkerPool {
   ): void {
     if (delayMs === undefined || entry.activeRequests > 0) return;
     clearTimeout(entry.idleTimer);
-    entry.idleTimer = setTimeout(() => {
-      // Retiring a busy worker would keep its slot while new requests wait for another.
-      if (this.isBusy(entry)) this.startIdleTimer(projectId, entry, BUSY_IDLE_RETRY_MS);
-      else this.requestRetirement(projectId, entry, "idle_timeout");
-    }, delayMs);
+    entry.idleTimer = runOutsideRequests(() =>
+      setTimeout(() => {
+        // Retiring a busy worker would keep its slot while new requests wait for another.
+        if (this.isBusy(entry)) this.startIdleTimer(projectId, entry, BUSY_IDLE_RETRY_MS);
+        else this.requestRetirement(projectId, entry, "idle_timeout");
+      }, delayMs)
+    );
     unrefTimer(entry.idleTimer);
   }
 

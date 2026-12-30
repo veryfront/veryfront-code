@@ -30,7 +30,7 @@ const CONTENT_STOP_WORDS = new Set(
 );
 
 // A leading `---` block up to the next `---` line, whether or not its YAML parses.
-const FRONTMATTER_BLOCK = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
+const FRONTMATTER_BLOCK = /^\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
 
 // The end of a sentence: a full stop, question or exclamation mark, any closing quotes or brackets, then a space.
 const SENTENCE_END = /[.!?]["'\u2019\u201d)\]]*(?=\s|$)/g;

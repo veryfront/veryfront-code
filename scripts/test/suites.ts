@@ -181,6 +181,7 @@ export function buildTestProcessEnv(
 export const UNIT_CWD_FILES: readonly string[] = Object.freeze([
   "cli/auth/login.test.ts",
   "cli/commands/build/embedded-preset-flags.test.ts",
+  "cli/commands/schedule/handler.test.ts",
   "cli/commands/skills/validate.test.ts",
   "src/platform/compat/process.test.ts",
   "src/testing/cwd.test.ts",
@@ -196,6 +197,14 @@ export const UNIT_CWD_EXCLUSION_FILES: readonly string[] = Object.freeze([
 export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
   "extensions/ext-bundler-esbuild/src/esbuild-bundler.test.ts",
   "src/agent/child-run/result-summary.test.ts",
+  // The pool charges process RSS growth from other test files to busy workers.
+  "src/data/server-data-fetcher.test.ts",
+  "src/routing/api/handler.test.ts",
+  "src/routing/api/module-loader/loader.test.ts",
+  "src/routing/api/route-executor.test.ts",
+  "src/security/sandbox/route-request-stream.test.ts",
+  "src/security/sandbox/worker-pool.test.ts",
+  "src/server/handlers/request/api/pages-api-handler.test.ts",
   // Native watcher delivery is measured against a fixed deadline. Keep file-writing peers out.
   "src/platform/adapters/runtime/deno/filesystem-adapter.test.ts",
   "src/platform/compat/process/command.test.ts",
@@ -267,6 +276,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/security/isolated-task-runs.test.ts",
   "tests/integration/security/isolated-workflow-runs.test.ts",
   "tests/integration/security/project-work.test.ts",
+  "tests/integration/security/sandbox/source-runner-npm.test.ts",
   // Both rebuild dist/framework-src by removing it first. Source runners
   // audit that tree before starting a worker and reject a disappearing path.
   "tests/integration/transforms/framework-capture-binary.test.ts",

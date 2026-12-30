@@ -73,18 +73,35 @@ export async function outputStoredSchedule(
   const target = schedule.runtime_target;
   const destination = target.environment_id ?? target.branch_id;
   const runtime = destination ? `${target.kind} ${destination}` : target.kind;
-  for (
-    const line of [
-      `${schedule.name} (${schedule.id})`,
-      `Cron: ${schedule.cron}`,
-      `Timezone: ${schedule.timezone}`,
-      `Runtime target: ${runtime}`,
-      `Concurrency: ${schedule.concurrency.policy}`,
-      `Health: ${schedule.health_status.state}`,
-      `Status: ${schedule.status}`,
-      `Next run: ${schedule.next_run_at ?? "none"}`,
-    ]
+  const lines = [
+    `${schedule.name} (${schedule.id})`,
+    `Cron: ${schedule.cron}`,
+    `Timezone: ${schedule.timezone}`,
+    ...("timezone_warning" in schedule && typeof schedule.timezone_warning === "string"
+      ? [`Timezone warning: ${schedule.timezone_warning}`]
+      : []),
+    `Runtime target: ${runtime}`,
+    `Concurrency: ${schedule.concurrency.policy}`,
+    `Health: ${schedule.health_status.state}`,
+    `Status: ${schedule.status}`,
+    `Next run: ${schedule.next_run_at ?? "none"}`,
+  ];
+  const pausedReason = text(schedule.paused_reason);
+  if (pausedReason?.trim()) lines.push(`Paused: ${pausedReason}`);
+  const failureAt = text(schedule.last_failure_at);
+  const failedAt = Date.parse(failureAt ?? "");
+  const succeededAt = Date.parse(text(schedule.last_successful_at) ?? "");
+  if (
+    failureAt && Number.isFinite(failedAt) &&
+    (!Number.isFinite(succeededAt) || failedAt > succeededAt)
   ) {
-    cliLogger.info(sanitizeLogText(line));
+    const code = text(schedule.last_failure_code);
+    const suffix = code ? ` (${code})` : "";
+    lines.push(`Last failure: ${failureAt}${suffix}`);
   }
+  for (const line of lines) cliLogger.info(sanitizeLogText(line));
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
 }

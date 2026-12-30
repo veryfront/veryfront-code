@@ -3,6 +3,7 @@ import "../../../src/transforms/plugins/__tests__/code-parser-setup.ts";
 
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import {
@@ -14,7 +15,12 @@ import {
   registerManifestFetcherForRelease,
 } from "#veryfront/release-assets/manifest-cache.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   appProject,
@@ -47,7 +53,10 @@ import {
   createAdapter as createHostedAdapter,
   getAdapterTestTransport,
 } from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
-import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import {
+  getCurrentRequestContext,
+  runWithRequestContext,
+} from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 
 const PAGE_FILES = [
@@ -534,6 +543,311 @@ describe("modules that pages import", () => {
     }
   });
 
+  it("invalidates bundles when computed asset imports gain a matching file", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    const options = { adapter: denoAdapter, projectDir };
+    try {
+      await Deno.mkdir(`${projectDir}/texts`);
+      await Deno.writeTextFile(`${projectDir}/texts/intro.txt`, "INTRO_TEXT");
+      const entryPath = `${projectDir}/Entry.tsx`;
+      for (
+        const expression of [
+          "import(`./texts/${name}.txt`)",
+          "require(`./texts/${name}.txt`)",
+          "import('./texts/' + name + '.txt')",
+          "import(`./texts/${name}.txt`, { with: { type: 'text' } })",
+        ]
+      ) {
+        await Deno.writeTextFile(
+          entryPath,
+          `"use client"; export const load = (name) => ${expression};`,
+        );
+        const bundle = await bundleBrowserModuleWithMetadata(entryPath, options);
+        assertStringIncludes(bundle.source, "INTRO_TEXT");
+        await Deno.writeTextFile(`${projectDir}/texts/new.txt`, "NEW_TEXT");
+        assertEquals(await validateBrowserModuleBundle(bundle, options), false, expression);
+        const rebuilt = await bundleBrowserModuleWithMetadata(entryPath, options);
+        assertStringIncludes(rebuilt.source, "NEW_TEXT");
+        await Deno.remove(`${projectDir}/texts/new.txt`);
+      }
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("reuses bundles whose computed imports use only the runtime loader", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    const options = { adapter: denoAdapter, projectDir };
+    try {
+      await Deno.mkdir(`${projectDir}/texts`);
+      const entryPath = `${projectDir}/Entry.tsx`;
+      await Deno.writeTextFile(
+        entryPath,
+        `"use client"; export const load = (name) => import('./texts/' + name);`,
+      );
+      const bundle = await bundleBrowserModuleWithMetadata(entryPath, options);
+      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      await Deno.writeTextFile(`${projectDir}/texts/new.txt`, "NEW_TEXT");
+      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      const rebuilt = await bundleBrowserModuleWithMetadata(entryPath, options);
+      assertEquals(rebuilt.source, bundle.source);
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("removes data functions from every computed script match", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      for (const folder of ["pages", "ui"]) {
+        await Deno.mkdir(`${projectDir}/${folder}`);
+        await Deno.writeTextFile(
+          `${projectDir}/${folder}/Card.tsx`,
+          `
+          const data = "SERVER_DATA_MARKER";
+          export function getServerData() { return data; }
+          export function getStaticData() { return "STATIC_DATA_MARKER"; }
+          export function getStaticPaths() { return ["STATIC_PATH_MARKER"]; }
+          export default () => "BROWSER_VIEW_MARKER";
+        `,
+        );
+      }
+      const entryPath = `${projectDir}/Entry.tsx`;
+      for (const folder of ["pages", "ui"]) {
+        for (const call of ["import", "require"]) {
+          await Deno.writeTextFile(
+            entryPath,
+            `"use client"; export const load = (name) => ${call}(\`./${folder}/\${name}.tsx\`);`,
+          );
+          const { source } = await bundleBrowserModuleWithMetadata(entryPath, {
+            adapter: denoAdapter,
+            projectDir,
+          });
+          assertStringIncludes(source, "BROWSER_VIEW_MARKER");
+          for (const marker of ["SERVER_DATA_MARKER", "STATIC_DATA_MARKER", "STATIC_PATH_MARKER"]) {
+            assertEquals(source.includes(marker), false, `${folder} ${call} ${marker}`);
+          }
+        }
+      }
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("defers server-only computed matches until they are loaded", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      await Deno.mkdir(`${projectDir}/ui`);
+      const files = {
+        "Card.ts": `export default "BROWSER_VIEW_MARKER";`,
+        "Action.ts": `"use server"; export default "SERVER_ACTION_MARKER";`,
+        "Function.ts":
+          `export default function action() { "use server"; return "SERVER_FUNCTION_MARKER"; }`,
+        "Data.ts": `import "server-only"; export default "SERVER_MODULE_MARKER";`,
+        "Required.ts": `require("server-only"); export default "SERVER_REQUIRED_MARKER";`,
+        "Dynamic.ts":
+          `export const load = () => import("server-only"); export default "SERVER_DYNAMIC_MARKER";`,
+        "Template.ts":
+          'export const load = () => import(`server-only`); export default "SERVER_TEMPLATE_MARKER";',
+        "Joined.ts":
+          `export const load = () => import("server-" + "only"); export default "SERVER_JOINED_MARKER";`,
+        "Typed.ts":
+          `export const load = () => import("server-only" as string); export default "SERVER_TYPED_MARKER";`,
+        "Plain": `"use server"; export default "SERVER_PLAIN_MARKER";`,
+        "View":
+          `export const getServerData = () => "SERVER_PLAIN_DATA_MARKER"; export default "BROWSER_VIEW_MARKER";`,
+        "Example.ts": `// import "server-only"
+export default "import server-only";`,
+      };
+      for (const [name, source] of Object.entries(files)) {
+        await Deno.writeTextFile(`${projectDir}/ui/${name}`, source);
+      }
+      const entryPath = `${projectDir}/Entry.tsx`;
+      for (const call of ["import", "require"]) {
+        await Deno.writeTextFile(
+          entryPath,
+          `"use client"; export const load = (name) => ${call}(\`./ui/\${name}\`);`,
+        );
+        const { source } = await bundleBrowserModuleWithMetadata(entryPath, {
+          adapter: denoAdapter,
+          projectDir,
+        });
+        for (
+          const marker of [
+            "SERVER_ACTION_MARKER",
+            "SERVER_FUNCTION_MARKER",
+            "SERVER_MODULE_MARKER",
+            "SERVER_REQUIRED_MARKER",
+            "SERVER_JOINED_MARKER",
+            "SERVER_TYPED_MARKER",
+            "SERVER_TEMPLATE_MARKER",
+            "SERVER_DYNAMIC_MARKER",
+            "SERVER_PLAIN_MARKER",
+            "SERVER_PLAIN_DATA_MARKER",
+          ]
+        ) {
+          assertEquals(source.includes(marker), false, `${call} ${marker}`);
+        }
+        const module = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+        assertEquals((await module.load("Card.ts")).default, "BROWSER_VIEW_MARKER");
+        assertEquals((await module.load("Example.ts")).default, "import server-only");
+        assertEquals((await module.load("View")).default, "BROWSER_VIEW_MARKER");
+        for (
+          const name of [
+            "Action.ts",
+            "Function.ts",
+            "Data.ts",
+            "Required.ts",
+            "Dynamic.ts",
+            "Template.ts",
+            "Joined.ts",
+            "Typed.ts",
+            "Plain",
+          ]
+        ) {
+          await assertRejects(
+            async () => await module.load(name),
+            Error,
+            call === "require" ? "server" : undefined,
+          );
+        }
+      }
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("distinguishes runtime markers from type-only declarations in script patterns", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      await Deno.mkdir(`${projectDir}/ui`);
+      await Deno.writeTextFile(
+        `${projectDir}/ui/Types.ts`,
+        'import type {} from "server-only"; export type { T } from "server-only"; export default "VIEW";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/InlineImport.ts`,
+        'import { type T } from "server-only"; export default "INLINE_IMPORT";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/InlineExport.ts`,
+        'export { type T } from "server-only"; export default "INLINE_EXPORT";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/CommonJs`,
+        'if (module.parent) return; module.exports = "COMMONJS";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/ServerCommonJs`,
+        'if (module.parent) return; require("server-only"); module.exports = "SERVER_COMMONJS_MARKER";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/Data.ts`,
+        'require("server-only"); export default "SERVER_REQUIRED_MARKER";',
+      );
+      const entryPath = `${projectDir}/Entry.tsx`;
+      for (const call of ["import", "require"]) {
+        await Deno.writeTextFile(
+          entryPath,
+          `"use client"; export const load = (name) => ${call}(\`./ui/\${name}\`);`,
+        );
+        const { source } = await bundleBrowserModuleWithMetadata(entryPath, {
+          adapter: denoAdapter,
+          projectDir,
+        });
+        assertEquals(source.includes("SERVER_REQUIRED_MARKER"), false, call);
+        const module = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+        assertEquals((await module.load("Types.ts")).default, "VIEW");
+        assertEquals((await module.load("InlineImport.ts")).default, "INLINE_IMPORT");
+        assertEquals((await module.load("InlineExport.ts")).default, "INLINE_EXPORT");
+        const commonJs = await module.load("CommonJs");
+        assertEquals(call === "require" ? commonJs : commonJs.default, "COMMONJS");
+        assertEquals(source.includes("SERVER_COMMONJS_MARKER"), false, call);
+        await assertRejects(async () => await module.load("ServerCommonJs"), Error);
+        await assertRejects(async () => await module.load("Data.ts"), Error);
+      }
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("gives a stored project the same answer for any files on this computer", async () => {
+    const root = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      for (const folder of ["texts", "other"]) {
+        await Deno.mkdir(`${root}/full/${folder}`, { recursive: true });
+        await Deno.writeTextFile(`${root}/full/${folder}/intro.txt`, "LOCAL_TEXT");
+      }
+      for (
+        const [code, included] of [
+          ["import(`./texts/${name}.txt`)", true],
+          ["require(`./texts/${name}.txt`)", true],
+          ["import(`./texts/in${name}`)", true],
+          ["require(`../full/other/${name}.txt`)", false],
+          ["import(`./${name}.txt`)", true],
+        ] as const
+      ) {
+        const inEntry: string[] = [];
+        const inModule: string[] = [];
+        for (const projectDir of [`${root}/full`, `${root}/none`]) {
+          const adapter = createMockAdapter();
+          Object.assign(adapter.fs, {
+            isVeryfrontAdapter: () => true,
+            isMultiProjectMode: () => true,
+            getUnderlyingAdapter: () => adapter.fs,
+            getAdapterType: () => "MultiProjectFSAdapter",
+          });
+          const source = `"use client"; export const load = (name: string) => ${code};`;
+          adapter.fs.files.set(`${projectDir}/Entry.tsx`, source);
+          adapter.fs.files.set(`${projectDir}/Page.tsx`, `export { load } from "./Entry.tsx";`);
+          adapter.fs.files.set(`${projectDir}/texts/intro.txt`, "PROJECT_TEXT");
+          for (const [path, answers] of [["Entry", inEntry], ["Page", inModule]] as const) {
+            const answer = await bundleBrowserModuleWithMetadata(`${projectDir}/${path}.tsx`, {
+              adapter,
+              projectDir,
+            }).then(({ source }) => source, (error) => String(error));
+            assert(!answer.includes("LOCAL_TEXT"), answer);
+            assertEquals(answer.includes("PROJECT_TEXT"), included, `${code}: ${answer}`);
+            answers.push(
+              answer.replaceAll(projectDir, "").replaceAll(/\S*(?=(?:Entry|Page)\.tsx)/g, ""),
+            );
+          }
+        }
+        assertEquals(inEntry[0], inEntry[1], code);
+        assertEquals(inModule[0], inModule[1], code);
+      }
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+
+  it("finds no files for a stored project in the folder that the process runs in", async () => {
+    const projectDir = "/project";
+    for (const form of ["(require as any)", "require!"]) {
+      const adapter = createMockAdapter();
+      Object.assign(adapter.fs, {
+        isVeryfrontAdapter: () => true,
+        isMultiProjectMode: () => true,
+        getUnderlyingAdapter: () => adapter.fs,
+        getAdapterType: () => "MultiProjectFSAdapter",
+      });
+      const path = "./tests/integration/modules/page-${name}.test.ts";
+      adapter.fs.files.set(
+        `${projectDir}/Entry.tsx`,
+        `"use client"; export const load = (name: string) => ${form}(\`${path}\`);`,
+      );
+      adapter.fs.files.set(`${projectDir}/Page.tsx`, `export { load } from "./Entry.tsx";`);
+      for (const page of ["Entry", "Page"]) {
+        const answer = await bundleBrowserModuleWithMetadata(`${projectDir}/${page}.tsx`, {
+          adapter,
+          projectDir,
+        }).then(({ source }) => source, (error) => String(error));
+        assertStringIncludes(answer, "Could not resolve require(", `${form} ${page}`);
+        assert(!answer.includes("page-module-imports"), answer);
+      }
+    }
+  });
+
   it("keeps the bytes of a file that isn't text", async () => {
     const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
     const options = { adapter: denoAdapter, projectDir };
@@ -558,6 +872,13 @@ describe("modules that pages import", () => {
         [{ path: font, byteLength: 100_000, bytes: true }],
       );
       assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      await Deno.writeFile(`${projectDir}/fonts/new.bin`, content);
+      assertEquals(await validateBrowserModuleBundle(bundle, options), false);
+      await Deno.remove(`${projectDir}/fonts/new.bin`);
+      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      // Exercise byte-content validation separately from pattern invalidation.
+      const byteSnapshot = { ...bundle, computedPatterns: false };
+      assertEquals(await validateBrowserModuleBundle(byteSnapshot, options), true);
       // Each of the two files fits into the smaller limit, but not both.
       const withLimit = (maxAggregateInputBytes: number) =>
         bundleBrowserModuleWithMetadata(entryPath, {
@@ -582,6 +903,7 @@ describe("modules that pages import", () => {
       content[2] = 254;
       await Deno.writeFile(font, content);
       assertEquals(await validateBrowserModuleBundle(bundle, options), false);
+      assertEquals(await validateBrowserModuleBundle(byteSnapshot, options), false);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
     }
@@ -743,6 +1065,51 @@ describe("modules that pages import", () => {
     });
     assertEquals(withoutSources!.modules, {});
     assertEquals(withoutSources!.css, manifest.css);
+  });
+
+  it("renders a published script page with relative imports from its release", async () => {
+    const published = await buildRelease({
+      config: {} as VeryfrontConfig,
+      files: {
+        "pages/script.ts":
+          `import { x } from "../lib/plain.ts"; export default () => "<p>" + x + "</p>";`,
+        "lib/plain.ts": `export { x } from "./nested/value.ts";`,
+        "lib/nested/value.ts": `export const x: string = "from the release";`,
+      },
+    });
+    try {
+      const { projectId, releaseId, project } = published;
+      const projectDir = `/projects/${projectId}`;
+      const adapter = createMockAdapter();
+      for (const [path, content] of Object.entries(project.files)) {
+        adapter.fs.files.set(`${projectDir}/${path}`, content);
+      }
+      adapter.fs.directories.add(`${projectDir}/dist/_veryfront`);
+      const readFile = adapter.fs.readFile;
+      adapter.fs.readFile = (path) => {
+        assertEquals(getCurrentRequestContext()?.releaseId, releaseId);
+        return readFile(path);
+      };
+      const { html } = await runWithRequestContext(
+        { projectSlug: "script", projectId, releaseId, productionMode: true, token: "test-token" },
+        () =>
+          handleScriptPage(
+            { entity: { path: "pages/script.ts", frontmatter: {} } } as never,
+            "script",
+            {
+              mode: "production",
+              config: project.config,
+              projectDir,
+              projectId,
+              releaseId,
+              adapter,
+            },
+          ),
+      );
+      assertStringIncludes(html, "<p>from the release</p>");
+    } finally {
+      await published.dispose();
+    }
   });
 
   it("names the release's files in a script page", async () => {

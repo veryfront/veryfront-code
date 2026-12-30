@@ -3,7 +3,7 @@ import { createApiClient, resolveConfigWithAuthNoModule } from "#cli/shared/conf
 import { withProjectSourceContext } from "#cli/shared/project-source-context";
 import { sanitizeLogText } from "veryfront/internal/utils/logger";
 import type { ParsedArgs } from "#cli/shared/types";
-import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput, isQuiet } from "#cli/utils";
 import {
   createVeryfrontApiOriginBoundOutboundFetch,
   trustOperatorConfiguredVeryfrontApiOrigins,
@@ -518,17 +518,48 @@ function parseRunStatuses(value: unknown): string[] {
   if (value === undefined) return [];
   const values = Array.isArray(value) ? value : [value];
   const statuses = values.flatMap((entry) => String(entry).split(",").map((s) => s.trim()));
-  if (statuses.some((status) => !REMOTE_SCHEDULE_RUN_STATUSES.has(status))) {
+  const invalidStatus = statuses.find((status) => !REMOTE_SCHEDULE_RUN_STATUSES.has(status));
+  if (invalidStatus !== undefined) {
     throw INVALID_ARGUMENT.create({
-      detail: `Invalid --status. Choose from ${SCHEDULE_RUN_STATUSES.join(", ")}.`,
+      detail: `Invalid --status ${JSON.stringify(invalidStatus)}. Choose from ${
+        SCHEDULE_RUN_STATUSES.join(", ")
+      }.`,
     });
   }
   return [...new Set(statuses)];
 }
 
-interface RunFilters {
+function parseRunLimit(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  const limit = typeof value === "string" || typeof value === "number" ? Number(value) : NaN;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    throw INVALID_ARGUMENT.create({
+      detail: `Invalid --limit ${JSON.stringify(String(value))}. Use a whole number from 1 to 100.`,
+    });
+  }
+  return limit;
+}
+
+interface RunOptions {
+  projectDir?: string;
   cursor?: string;
+  limit?: number;
   statuses: string[];
+}
+
+// Keep each value in one shell argument, even when it looks like another flag.
+function shellOption(flag: string, raw: string): string {
+  const value = sanitizeLogText(raw);
+  const quoted = /^[A-Za-z0-9._+/-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+  return value.startsWith("-") ? `${flag}=${quoted}` : `${flag} ${quoted}`;
+}
+
+function nextRunsCommand(id: string, next: string, options: RunOptions): string {
+  const args = ["veryfront", "schedule", "runs", id, shellOption("--cursor", next)];
+  if (options.statuses.length) args.push("--status", options.statuses.join(","));
+  if (options.limit !== undefined) args.push("--limit", String(options.limit));
+  if (options.projectDir !== undefined) args.push(shellOption("--dir", options.projectDir));
+  return args.join(" ");
 }
 
 async function showStoredScheduleRuns(
@@ -536,7 +567,7 @@ async function showStoredScheduleRuns(
   projectPath: string,
   scheduleId: string,
   id: string,
-  filters: RunFilters,
+  options: RunOptions,
 ): Promise<void> {
   // The current project runs API filters by trigger identity and ignores schedule_id alone.
   const query = new URLSearchParams({
@@ -544,8 +575,9 @@ async function showStoredScheduleRuns(
     trigger_type: "schedule",
     trigger_id: scheduleId,
   });
-  if (filters.cursor !== undefined) query.set("cursor", filters.cursor);
-  for (const status of filters.statuses) query.append("status", status);
+  if (options.cursor !== undefined) query.set("cursor", options.cursor);
+  for (const status of options.statuses) query.append("status", status);
+  if (options.limit !== undefined) query.set("limit", String(options.limit));
   const page = await client.get<RunsOutput<"listProjectRuns">>(`${projectPath}/runs?${query}`);
   if (!getRunPage().safeParse(page).success) {
     throw API_CLIENT_ERROR.create({ detail: `Could not read the run history for "${id}".` });
@@ -555,7 +587,7 @@ async function showStoredScheduleRuns(
     return;
   }
   if (page.data.length === 0) {
-    const filter = filters.statuses.length ? ` with --status ${filters.statuses.join(",")}` : "";
+    const filter = options.statuses.length ? ` with --status ${options.statuses.join(",")}` : "";
     cliLogger.info(`No recent runs found for schedule "${id}"${filter}.`);
   }
   for (const run of page.data) {
@@ -563,10 +595,9 @@ async function showStoredScheduleRuns(
       [run.started_at ?? "not started", run.status, run.run_id].map(sanitizeLogText).join("  "),
     );
   }
-  if (page.page_info.next) {
-    cliLogger.info(
-      "More runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
-    );
+  if (page.page_info.next && !isQuiet()) {
+    // Keep the command copyable without the CLI logger prefix.
+    console.log(nextRunsCommand(id, page.page_info.next, options));
   }
 }
 
@@ -592,13 +623,12 @@ async function resolveStoredSchedule(
 }
 
 async function manageStoredSchedule(
-  projectDir: string,
   action: "get" | "pause" | "resume" | "runs" | "delete",
   target: { sourceId: string } | { scheduleId: string },
   yes: boolean,
-  filters: RunFilters,
+  options: RunOptions,
 ): Promise<void> {
-  const config = await resolveConfigWithAuthNoModule(projectDir);
+  const config = await resolveConfigWithAuthNoModule(options.projectDir ?? Deno.cwd());
   const client = createApiClient(config, createVeryfrontApiOriginBoundOutboundFetch(config.apiUrl));
   const projectPath = `/projects/${encodeURIComponent(config.projectSlug)}`;
   const path = `${projectPath}/schedules`;
@@ -611,7 +641,7 @@ async function manageStoredSchedule(
     return await showStoredSchedule(client, path, scheduleId, id);
   }
   if (action === "runs") {
-    return await showStoredScheduleRuns(client, projectPath, scheduleId, id, filters);
+    return await showStoredScheduleRuns(client, projectPath, scheduleId, id, options);
   }
   if (storedStatus === "deleting") {
     throw INVALID_ARGUMENT.create({
@@ -665,6 +695,10 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
 
   if (args.status !== undefined && opts.action !== "runs") {
     throw INVALID_ARGUMENT.create({ detail: "--status is only supported by schedule runs." });
+  }
+
+  if (args.limit !== undefined && opts.action !== "runs") {
+    throw INVALID_ARGUMENT.create({ detail: "--limit is only supported by schedule runs." });
   }
 
   const update = {
@@ -743,11 +777,15 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
   }
   if (opts.action !== "run") {
     return await manageStoredSchedule(
-      projectDir,
       opts.action,
       storedUuid ? { scheduleId: opts.id.toLowerCase() } : { sourceId: opts.id },
       args.yes === true || args.y === true,
-      { cursor: opts.cursor, statuses: parseRunStatuses(args.status) },
+      {
+        projectDir: opts.projectDir,
+        cursor: opts.cursor,
+        statuses: parseRunStatuses(args.status),
+        limit: parseRunLimit(args.limit),
+      },
     );
   }
 

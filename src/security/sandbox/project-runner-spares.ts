@@ -106,10 +106,12 @@ export class ProjectRunnerSpares {
     if (index !== -1) this.spares.splice(index, 1);
     logger.warn("A spare project runner failed", { reason: spare.failureReason });
     if (this.disposed || this.retryTimer !== undefined) return;
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = undefined;
-      this.fill();
-    }, this.retryDelayMs);
+    this.retryTimer = runOutsideRequests(() =>
+      setTimeout(() => {
+        this.retryTimer = undefined;
+        this.fill();
+      }, this.retryDelayMs)
+    );
     unrefTimer(this.retryTimer);
   }
 }

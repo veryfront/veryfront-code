@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import type { PendingEventWait, WaitNodeConfig, WorkflowRun } from "../types.ts";
 import { generateId, parseDuration } from "../types.ts";
@@ -196,9 +197,11 @@ export class EventWaitManager {
     const interval = this.config.expirationCheckInterval ?? 0;
     if (interval <= 0) return;
 
-    this.expirationTimer = setInterval(() => {
-      void this.runExpirationMaintenance();
-    }, interval);
+    this.expirationTimer = runOutsideRequests(() =>
+      setInterval(() => {
+        void this.runExpirationMaintenance();
+      }, interval)
+    );
     unrefTimer(this.expirationTimer);
   }
 
@@ -233,11 +236,13 @@ export class EventWaitManager {
     void this.checkAbandonedClaims().catch((error) => {
       logger.error("Event-wait claim recovery failed", error);
     });
-    this.claimRecoveryCheckTimer = setInterval(() => {
-      void this.checkAbandonedClaims().catch((error) => {
-        logger.error("Event-wait claim recovery failed", error);
-      });
-    }, interval);
+    this.claimRecoveryCheckTimer = runOutsideRequests(() =>
+      setInterval(() => {
+        void this.checkAbandonedClaims().catch((error) => {
+          logger.error("Event-wait claim recovery failed", error);
+        });
+      }, interval)
+    );
     unrefTimer(this.claimRecoveryCheckTimer);
   }
 
@@ -1440,7 +1445,8 @@ export class EventWaitManager {
    * process died with this timer in it.
    */
   private scheduleExpiry(wait: PersistedPendingEventWait, minimumDelayMs = 0): void {
-    if (!wait.expiresAt || this.destroyed) return;
+    const expiresAt = wait.expiresAt;
+    if (!expiresAt || this.destroyed) return;
     this.clearOwnedExpiry(wait.id);
     const timer = setTimeout(() => {
       this.clearExpiry(wait.id);
@@ -1448,7 +1454,7 @@ export class EventWaitManager {
         logger.error("Failed to apply event wait timeout", { waitId: wait.id }, error);
         this.scheduleExpiry(wait, MIN_EXPIRY_RETRY_DELAY_MS);
       });
-    }, Math.max(minimumDelayMs, wait.expiresAt.getTime() - Date.now()));
+    }, Math.max(minimumDelayMs, expiresAt.getTime() - Date.now()));
     // Unreferenced like the sweep interval: a deadline timer is a convenience
     // for promptness, not what keeps the wait enforceable. A process done with
     // its work, an isolated per-run executor above all, must be free to exit

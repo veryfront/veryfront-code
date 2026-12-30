@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { serverLogger } from "#veryfront/utils";
 import { getOpenSockets } from "./hmr-client-manager.ts";
 
@@ -9,9 +10,11 @@ let pingInterval: ReturnType<typeof setInterval> | null = null;
 
 export function startPingInterval(): void {
   if (pingInterval) return;
-  pingInterval = setInterval(() => {
-    sendPingToAllClients();
-  }, PING_INTERVAL_MS);
+  pingInterval = runOutsideRequests(() =>
+    setInterval(() => {
+      sendPingToAllClients();
+    }, PING_INTERVAL_MS)
+  );
 }
 
 export function stopPingInterval(): void {

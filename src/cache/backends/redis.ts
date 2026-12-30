@@ -2,6 +2,7 @@ import { logger as baseLogger } from "#veryfront/utils";
 import { type Span, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import {
+  getHostRedisClientOptions,
   getRedisClient,
   isRedisConfigured,
   type RedisClient,
@@ -36,7 +37,7 @@ export class RedisCacheBackend implements CacheBackend {
       SpanNames.CACHE_REDIS_INIT,
       async (span?: Span) => {
         try {
-          this.client = await getRedisClient();
+          this.client = await getRedisClient(getHostRedisClientOptions());
           span?.setAttribute("cache.redis.connected", true);
           return true;
         } catch (error) {

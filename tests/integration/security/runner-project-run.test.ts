@@ -12,7 +12,7 @@ const WORKER_SETTINGS = { WORKER_ISOLATION_ENABLED: "1", WORKER_ISOLATION_AGENTS
 
 const SCENARIOS: Array<{ name: string; args: string[]; env: Record<string, string> }> = [
   {
-    name: "run in a runner process and evaluate no project file in the server",
+    name: "keep project code in a separate process and credentials off its control socket",
     args: ["runner"],
     env: {
       ...WORKER_SETTINGS,

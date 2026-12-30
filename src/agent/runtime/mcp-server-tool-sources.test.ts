@@ -228,6 +228,8 @@ Deno.test("getRuntimeRemoteToolSources uses the owning API endpoint and binds th
     }),
     { Authorization: "Bearer server-token" },
   );
+  // Without this the platform lists oversized schemas in full, and the reader drops those tools.
+  assertEquals(remoteConfig?.listMeta, { "veryfront/max-tool-schema-bytes": 16_384 });
   assertEquals(
     (await sources?.[0]?.listTools({ projectId: "browser-project" }))?.map((tool) => tool.name),
     ["veryfront__get_file"],

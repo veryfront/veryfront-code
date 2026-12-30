@@ -51,9 +51,9 @@ export function parseDependencyPinningCohortConfig(
   };
 }
 
-/** Stable 0..9999 bucket. The domain prefix isolates this rollout from others. */
-function dependencyPinningProjectBucket(projectId: string): number {
-  const hash = hashString(`dependency-pinning-rollout:${projectId}`);
+/** Stable 0..9999 bucket. The domain prefix isolates each rollout from others. */
+function projectRolloutBucket(domain: string, projectId: string): number {
+  const hash = hashString(`${domain}:${projectId}`);
   return Number(base36ToBigInt(hash) % BigInt(ROLLOUT_BUCKETS));
 }
 
@@ -65,16 +65,20 @@ function dependencyPinningProjectBucket(projectId: string): number {
  * request that lacks a project id. Any partial rollout fails closed on missing
  * identity instead, because an unidentifiable project cannot be assigned a
  * stable bucket and must not flip between cohorts across renders.
+ *
+ * Another rollout can reuse this decision with its own `domain`, so that the two
+ * do not pick the same projects.
  */
 export function resolveDependencyPinningCohort(
   projectId: string | null | undefined,
   config: DependencyPinningCohortConfig,
+  domain = "dependency-pinning-rollout",
 ): boolean {
   if (config.rolloutBasisPoints >= ROLLOUT_BUCKETS) return true;
   if (config.rolloutBasisPoints <= 0 && config.projectAllowlist.length === 0) return false;
   if (!projectId) return false;
   if (config.projectAllowlist.includes(projectId)) return true;
-  return dependencyPinningProjectBucket(projectId) < config.rolloutBasisPoints;
+  return projectRolloutBucket(domain, projectId) < config.rolloutBasisPoints;
 }
 
 /** Read host-owned cohort configuration. */

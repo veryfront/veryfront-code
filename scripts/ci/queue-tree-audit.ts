@@ -71,24 +71,52 @@ function observation(suite: Suite): string | undefined {
   if (notices.length === 1) return notices[0]!.message;
 }
 
-async function readRuns(window: string, api: typeof github) {
+async function readRuns(window: string, api: typeof github): Promise<Run[]> {
   const pages = await api([
     `repos/${repository}/actions/workflows/cicd.yml/runs?event=merge_group&created=${window}&per_page=100`,
     "--paginate",
     "--slurp",
   ]) as { total_count: number; workflow_runs: Run[] }[];
   const runs = pages.flatMap((page) => page.workflow_runs);
-  // A filtered Actions search can stop at 1,000. Never clear a partial week.
+  // Filtered Actions searches stop at 1,000. Split capped windows down to
+  // inclusive seconds rather than interpreting a truncated list as a week.
+  // GitHub can append an empty page with total_count=0 after the capped pages.
+  if (pages.length && pages[0]!.total_count >= 1000) {
+    const [from, through] = window.split("..");
+    const start = Date.parse(from!);
+    const end = Date.parse(
+      through!.length === 10 ? `${through}T23:59:59Z` : through!,
+    );
+    if (start >= end) {
+      throw new Error("Workflow search cap reached within one second");
+    }
+    const middle = Math.floor((start + end) / 2000) * 1000;
+    const stamp = (time: number) => new Date(time).toISOString().replace(".000Z", "Z");
+    const left = await readRuns(`${stamp(start)}..${stamp(middle)}`, api);
+    const right = await readRuns(`${stamp(middle + 1000)}..${stamp(end)}`, api);
+    const combined = [...left, ...right];
+    if (combined.length !== pages[0]!.total_count) {
+      throw new Error("Incomplete or duplicated workflow run list");
+    }
+    assertUniqueRuns(combined);
+    return combined;
+  }
   if (
     !pages.length || runs.length >= 1000 ||
-    pages.some((page) => page.total_count !== runs.length) ||
-    new Set(runs.map((r) => r.id)).size !== runs.length ||
-    new Set(runs.map((r) => r.check_suite_node_id)).size !== runs.length
+    pages.some((page) => page.total_count !== runs.length)
   ) {
     throw new Error("Incomplete or duplicated workflow run list");
   }
 
+  assertUniqueRuns(runs);
   return runs;
+}
+
+function assertUniqueRuns(runs: Run[]) {
+  if (
+    new Set(runs.map((r) => r.id)).size !== runs.length ||
+    new Set(runs.map((r) => r.check_suite_node_id)).size !== runs.length
+  ) throw new Error("Incomplete or duplicated workflow run list");
 }
 
 async function readSuites(batch: Run[], api: typeof github) {
@@ -102,7 +130,9 @@ async function readSuites(batch: Run[], api: typeof github) {
     throw new Error("Incomplete check suite response");
   }
   return new Map(
-    result.data.nodes.filter((suite) => suite !== null).map((suite) => [suite.id, suite]),
+    result.data.nodes.filter((suite) => suite !== null).map((
+      suite,
+    ) => [suite.id, suite]),
   );
 }
 
@@ -120,7 +150,10 @@ function recordRun(evidence: Evidence, run: Run, suite: Suite) {
   const hit = /^would reuse run ([1-9]\d*) \(tree [a-f0-9]{40}\); dry run, full pipeline retained$/
     .exec(notice);
   if (!hit) {
-    if (notice.startsWith("would not reuse") && notice.endsWith("; full pipeline retained")) {
+    if (
+      notice.startsWith("would not reuse") &&
+      notice.endsWith("; full pipeline retained")
+    ) {
       evidence.misses++;
     } else {
       evidence.inconclusive.push(run.id);
@@ -132,7 +165,9 @@ function recordRun(evidence: Evidence, run: Run, suite: Suite) {
   const failure = suite.failures.nodes[0];
   if (
     failure ||
-    ["failure", "timed_out", "action_required", "startup_failure"].includes(run.conclusion ?? "")
+    ["failure", "timed_out", "action_required", "startup_failure"].includes(
+      run.conclusion ?? "",
+    )
   ) {
     evidence.failedHits.push({
       run: run.id,

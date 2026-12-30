@@ -119,6 +119,7 @@ export interface RuntimeLocation {
 }
 
 export interface RuntimeHistory {
+  state: unknown;
   pushState(state: unknown, unused: string, url?: string): void;
   replaceState(state: unknown, unused: string, url?: string): void;
   back(): void;
@@ -160,6 +161,14 @@ export interface RuntimeWindow extends VeryfrontWindowGlobals {
   ): void;
   dispatchEvent(event: unknown): boolean;
   scrollTo(x: number, y: number): void;
+  /** The router of `veryfront build`, which a built page starts next to this one. */
+  veryFrontRouter?: {
+    /** Goes up with every navigation that it starts. */
+    navigationSequence: number;
+    isOpening(href: string, origin: { event: unknown; sequence: number }): boolean;
+  };
+  /** The event that listeners are running for. */
+  event?: unknown;
 }
 
 /** The subset of React the runtime uses, so a stub can stand in for it. */

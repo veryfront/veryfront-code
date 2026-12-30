@@ -72,8 +72,11 @@ export function ModelAvatar(
 ): React.ReactElement {
   const provider = resolveProvider(model ?? "");
 
+  // `cn` does not merge Tailwind classes, so a caller's size replaces the default
+  // rather than competing with it; the mark scales with the circle.
   const base = cn(
-    "shrink-0 size-8 rounded-full flex items-center justify-center",
+    "shrink-0 rounded-full flex items-center justify-center",
+    /(^|\s)size-/.test(className ?? "") ? undefined : "size-8",
     PROVIDER_STYLES[provider],
     className,
   );
@@ -81,7 +84,7 @@ export function ModelAvatar(
   if (provider === "anthropic") {
     return (
       <div className={base}>
-        <AnthropicLogo className="size-4 text-[#D4A27F]" />
+        <AnthropicLogo className="size-[55%]! text-[#D4A27F]" />
       </div>
     );
   }
@@ -89,7 +92,7 @@ export function ModelAvatar(
   if (provider === "openai") {
     return (
       <div className={base}>
-        <OpenAILogo className="size-4 text-[var(--background)]" />
+        <OpenAILogo className="size-[55%]! text-[var(--background)]" />
       </div>
     );
   }
@@ -97,14 +100,14 @@ export function ModelAvatar(
   if (provider === "google") {
     return (
       <div className={base}>
-        <GeminiLogo className="size-4 text-[var(--background)]" />
+        <GeminiLogo className="size-[55%]! text-[var(--background)]" />
       </div>
     );
   }
 
   return (
     <div className={base}>
-      {icon ?? <SparklesIcon className="size-4 text-[var(--background)]" />}
+      {icon ?? <SparklesIcon className="size-[55%]! text-[var(--background)]" />}
     </div>
   );
 }

@@ -7,6 +7,7 @@
  * @module transforms/esm/in-flight-manager
  */
 
+import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { rendererLogger } from "#veryfront/utils";
 import { waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
@@ -468,7 +469,7 @@ export async function waitForInFlightFetch(
  */
 export function refreshDistributedCacheAsync(
   hash: string,
-  code: string,
+  code: string | (() => Promise<{ code: string; hints: string[] } | null>),
   _cacheDir: string,
   normalizedUrl: string,
   identityMetadata: HttpCacheIdentityMetadata,
@@ -477,21 +478,26 @@ export function refreshDistributedCacheAsync(
 ): void {
   (async () => {
     const hashStr = String(hash);
+    // Publication is project-owned even when bundle contents are identical.
+    const { projectRef } = resolveCacheRequestAuthority();
+    const refreshKey = projectRef === null ? hashStr : JSON.stringify([projectRef, hashStr]);
     const now = Date.now();
-    const lastRefresh = getLastDistributedRefresh().get(hashStr);
+    const lastRefresh = getLastDistributedRefresh().get(refreshKey);
     const needsRefresh = !lastRefresh || now - lastRefresh > DISTRIBUTED_REFRESH_INTERVAL_MS;
 
     if (needsRefresh) {
       try {
+        const bundle = typeof code === "string" ? { code, hints } : await code();
+        if (!bundle) return;
         await httpBundleCache.setCode(
           hashStr,
-          asLocalModuleCode(code),
+          asLocalModuleCode(bundle.code),
           normalizedUrl,
           HTTP_MODULE_DISTRIBUTED_TTL_SEC,
           identityMetadata,
-          hints,
+          bundle.hints,
         );
-        getLastDistributedRefresh().set(hashStr, now);
+        getLastDistributedRefresh().set(refreshKey, now);
         logger.debug("Refreshed distributed cache TTL", { hash });
 
         const manifestId = getManifestIdForHash(hashStr);

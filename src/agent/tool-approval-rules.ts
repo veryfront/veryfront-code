@@ -69,6 +69,7 @@ const arrayIncludes = Array.prototype.includes;
 /** A rule after validation: its matchers and its policy, frozen. */
 export interface SnapshotAgentToolApprovalRule {
   readonly tools?: readonly string[];
+  readonly serverResolvedAliases?: readonly string[];
   readonly destructive?: true;
   readonly policy: ToolApprovalPolicy;
 }
@@ -81,6 +82,7 @@ function invalid(agentId: string, detail: string): never {
 export function snapshotAgentToolApprovalRules(
   value: unknown,
   agentId: string,
+  allowServerResolvedAliases = false,
 ): readonly SnapshotAgentToolApprovalRule[] | undefined {
   if (value === undefined) return undefined;
   if (!isArray(value)) invalid(agentId, "must be an array of rules");
@@ -90,7 +92,7 @@ export function snapshotAgentToolApprovalRules(
   }
   const rules: SnapshotAgentToolApprovalRule[] = [];
   for (let index = 0; index < value.length; index++) {
-    rules[rules.length] = snapshotRule(value[index], agentId, index);
+    rules[rules.length] = snapshotRule(value[index], agentId, index, allowServerResolvedAliases);
   }
   return objectFreeze(rules);
 }
@@ -113,7 +115,7 @@ function readRulePolicy(
   const policy: Record<string, unknown> = {};
   for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
     const key = keys[keyIndex]!;
-    if (key === "tools" || key === "destructive") continue;
+    if (key === "tools" || key === "destructive" || key === "serverResolvedAliases") continue;
     if (!apply(arrayIncludes, RULE_POLICY_KEYS, [key])) {
       invalid(agentId, `${at} has unknown key "${key}"`);
     }
@@ -139,18 +141,84 @@ function readRuleTools(raw: unknown, agentId: string, at: string): readonly stri
   return objectFreeze(tools);
 }
 
+/** Validate the bounded private binding without consuming an authored pattern. */
+function readResolvedAliases(
+  raw: unknown,
+  tools: readonly string[] | undefined,
+  agentId: string,
+  at: string,
+): readonly string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!isArray(raw) || raw.length === 0 || raw.length > 2 || tools === undefined) {
+    invalid(agentId, `${at}.serverResolvedAliases must list 1 to 2 bound Persona creation names`);
+  }
+  const aliases: string[] = [];
+  for (let index = 0; index < raw.length; index++) {
+    const name = raw[index];
+    if (
+      typeof name !== "string" ||
+      !apply(regExpTest, /^(?:persona__){0,2}(?:add|create)[_-]list[_-]item$/, [name])
+    ) {
+      invalid(agentId, `${at}.serverResolvedAliases contains an unsupported alias`);
+    }
+    if (!hasAuthoredCreationMatcher(tools)) {
+      invalid(agentId, `${at}.serverResolvedAliases has no authored creation matcher`);
+    }
+    aliases[aliases.length] = name;
+  }
+  return objectFreeze(aliases);
+}
+
+function hasAuthoredCreationMatcher(tools: readonly string[]): boolean {
+  const spellings = ["add_list_item", "create_list_item", "add-list-item", "create-list-item"];
+  for (let spellingIndex = 0; spellingIndex < spellings.length; spellingIndex++) {
+    const spelling = spellings[spellingIndex]!;
+    for (let patternIndex = 0; patternIndex < tools.length; patternIndex++) {
+      const pattern = tools[patternIndex]!;
+      if (
+        toolNameMatches(pattern, spelling) || toolNameMatches(pattern, `persona__${spelling}`) ||
+        toolNameMatches(pattern, `persona__persona__${spelling}`)
+      ) return true;
+    }
+  }
+  return false;
+}
+
+function matchesResolvedAlias(
+  aliases: readonly string[] | undefined,
+  target: AgentToolApprovalTarget,
+): boolean {
+  if (aliases === undefined) return false;
+  if (apply(arrayIncludes, aliases, [target.name])) return true;
+  if (target.otherNames === undefined) return false;
+  for (let index = 0; index < target.otherNames.length; index++) {
+    if (apply(arrayIncludes, aliases, [target.otherNames[index]!])) return true;
+  }
+  return false;
+}
+
 function snapshotRule(
   value: unknown,
   agentId: string,
   index: number,
+  allowServerResolvedAliases: boolean,
 ): SnapshotAgentToolApprovalRule {
   const at = `[${index}]`;
   if (value === null || typeof value !== "object" || isArray(value)) {
     invalid(agentId, `${at} must be an object`);
   }
   const record = value as Record<string, unknown>;
+  if (record.serverResolvedAliases !== undefined && !allowServerResolvedAliases) {
+    invalid(agentId, `${at}.serverResolvedAliases is private hosted metadata`);
+  }
   const policy = readRulePolicy(record, agentId, at);
   const tools = readRuleTools(record.tools, agentId, at);
+  const serverResolvedAliases = readResolvedAliases(
+    record.serverResolvedAliases,
+    tools,
+    agentId,
+    at,
+  );
   if (record.destructive !== undefined && record.destructive !== true) {
     invalid(agentId, `${at}.destructive must be true when set`);
   }
@@ -162,6 +230,7 @@ function snapshotRule(
   assertToolApprovalNamesApprovers(snapshot, `Agent "${agentId}" toolApproval${at}`);
   return objectFreeze({
     ...(tools === undefined ? {} : { tools }),
+    ...(serverResolvedAliases === undefined ? {} : { serverResolvedAliases }),
     ...(record.destructive === true ? { destructive: true as const } : {}),
     policy: snapshot,
   });
@@ -213,6 +282,7 @@ function ruleMatches(
 ): boolean {
   if (rule.destructive === true && !toolMayBeDestructive(target.annotations)) return false;
   if (rule.tools === undefined) return true;
+  if (matchesResolvedAlias(rule.serverResolvedAliases, target)) return true;
   for (let toolIndex = 0; toolIndex < rule.tools.length; toolIndex++) {
     const pattern = rule.tools[toolIndex]!;
     if (toolNameMatches(pattern, target.name)) return true;
@@ -258,6 +328,7 @@ export function agentToolApprovalReadsDestructive(
 /** One rule as plain, mutable JSON. */
 export interface DescribedAgentToolApprovalRule {
   tools?: string[];
+  serverResolvedAliases?: string[];
   destructive?: true;
   approvers?: ApproverTarget[];
   stepUpSeconds?: number;
@@ -270,30 +341,35 @@ export interface DescribedAgentToolApprovalRule {
 export function describeAgentToolApprovalRules(
   value: unknown,
   agentId: string,
+  allowServerResolvedAliases = false,
 ): DescribedAgentToolApprovalRule[] {
-  const rules = snapshotAgentToolApprovalRules(value, agentId) ?? [];
+  const rules = snapshotAgentToolApprovalRules(value, agentId, allowServerResolvedAliases) ?? [];
   const described: DescribedAgentToolApprovalRule[] = [];
   for (let index = 0; index < rules.length; index++) {
-    const rule = rules[index]!;
-    const policy = rule.policy;
-    described[described.length] = {
-      ...(rule.tools === undefined ? {} : { tools: [...rule.tools] }),
-      ...(rule.destructive === true ? { destructive: true as const } : {}),
-      ...(policy.approvers === undefined
-        ? {}
-        : { approvers: [...policy.approvers].map((target) => ({ ...target })) }),
-      ...(policy.stepUpSeconds === undefined ? {} : { stepUpSeconds: policy.stepUpSeconds }),
-      ...(policy.quorum === undefined ? {} : { quorum: policy.quorum }),
-      ...(policy.expiresInSeconds === undefined
-        ? {}
-        : { expiresInSeconds: policy.expiresInSeconds }),
-      ...(policy.escalation === undefined ? {} : {
-        escalation: {
-          afterSeconds: policy.escalation.afterSeconds,
-          approvers: [...policy.escalation.approvers].map((target) => ({ ...target })),
-        },
-      }),
-    };
+    described[described.length] = describeRule(rules[index]!);
   }
   return described;
+}
+
+function describeRule(rule: SnapshotAgentToolApprovalRule): DescribedAgentToolApprovalRule {
+  const policy = rule.policy;
+  return {
+    ...(rule.tools === undefined ? {} : { tools: [...rule.tools] }),
+    ...(rule.serverResolvedAliases === undefined
+      ? {}
+      : { serverResolvedAliases: [...rule.serverResolvedAliases] }),
+    ...(rule.destructive === true ? { destructive: true as const } : {}),
+    ...(policy.approvers === undefined
+      ? {}
+      : { approvers: [...policy.approvers].map((target) => ({ ...target })) }),
+    ...(policy.stepUpSeconds === undefined ? {} : { stepUpSeconds: policy.stepUpSeconds }),
+    ...(policy.quorum === undefined ? {} : { quorum: policy.quorum }),
+    ...(policy.expiresInSeconds === undefined ? {} : { expiresInSeconds: policy.expiresInSeconds }),
+    ...(policy.escalation === undefined ? {} : {
+      escalation: {
+        afterSeconds: policy.escalation.afterSeconds,
+        approvers: [...policy.escalation.approvers].map((target) => ({ ...target })),
+      },
+    }),
+  };
 }

@@ -784,3 +784,21 @@ it("keeps all 33 resource queries and platform ranges compact in a broad startup
   assertStringIncludes(content, "@projects/items_0#read_item_8..read_item_8 (1)");
   assertStringIncludes(content, 'query: "gmail__"');
 });
+
+it("proxy inventory explains signature calls and replaces prior proxy inventories once", () => {
+  const names = ["veryfront__tool_call", "veryfront__tool_search"];
+  const deferred = [{ name: "slack__read_message", description: "Read a message" }];
+  const messages = withRuntimeToolInventory("Base", names, deferred, { proxy: true });
+  const text = flattenSystemInstructions(messages);
+  assertStringIncludes(
+    text,
+    "call veryfront__tool_call with its exact name and input matching the returned signature",
+  );
+  assertEquals(text.includes("then call the loaded tool"), false);
+  assertEquals(text.includes("Do not call a tool before it is loaded"), false);
+  assertEquals(withRuntimeToolInventory(text, names, deferred, { proxy: true }).length, 2);
+  const standalone = withDeferredToolGroups("Base", deferred, names, { proxy: true });
+  if (typeof standalone !== "string") throw new Error("Expected string instructions");
+  assertStringIncludes(standalone, "veryfront__tool_call");
+  assertEquals(standalone.includes("load before calling"), false);
+});
