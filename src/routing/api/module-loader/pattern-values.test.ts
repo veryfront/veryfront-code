@@ -1,7 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { validateHTTPImports } from "./http-validator.ts";
+import { type SourceAnalyzer, validateHTTPImports } from "./http-validator.ts";
+import {
+  analyzeSourceCapabilities,
+  type SourceParseOptions,
+} from "./source-capability-analyzer.ts";
 
 /**
  * Each form takes `VALUE` out with a pattern, next to the same code written
@@ -172,9 +176,19 @@ function moduleSource(form: string, value: string, use: string): string {
   return `export const read = (o, k, n) => { ${body} };`;
 }
 
-async function isAccepted(source: string, acceptVariableKeys: boolean): Promise<boolean> {
+/** Runs the first check alone. */
+const FIRST_CHECK_ONLY: SourceAnalyzer = Object.assign(
+  (source: string, options: SourceParseOptions) => analyzeSourceCapabilities(source, options),
+  { analyzePatterns: () => Promise.resolve(null) },
+);
+
+async function isAccepted(
+  source: string,
+  acceptVariableKeys: boolean,
+  analyze?: SourceAnalyzer,
+): Promise<boolean> {
   try {
-    await validateHTTPImports(source, [], { acceptVariableKeys });
+    await validateHTTPImports(source, [], { acceptVariableKeys, analyze });
     return true;
   } catch (error) {
     // Only a refusal is an answer: a module that does not parse proves nothing.
@@ -274,6 +288,13 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       "function g() {} let v = {}; [v] = [g]; v.constructor('q')();",
       "function g() {} let v = {}; ({ a: { b: v } } = { a: { b: g } }); v.constructor('q')();",
       "function g() {} let v = {}; ({ a: v = g } = {}); v.constructor('q')();",
+    ],
+    "a function that a property is given later": [
+      "const o = {}; o.a = () => 1; let v = {}; ({ a: v } = o); v.constructor('q')();",
+      "const o = { a: {} }; o.a = require; let { a: v } = o; v('q');",
+      "const o = { b() {} }; o.a = require; let v; ({ a: v } = o); v('q');",
+      "class K { static r = require; } let { r: v } = K; v('q');",
+      "function g() {} g.a = require; let { a: v } = g; v('q');",
     ],
     "a name taken out of plain data": [
       "var n = 'x'; var { a: n } = { a: 'constructor' }; (() => 1)[n]('q')();",
@@ -380,6 +401,18 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       `const defaults = {}; export function f(data, k) { let { o = defaults } = data; o = { ...o, n: 1 }; return o[k]; }`,
     "a property with a default from a named object and a new value":
       `const all = { o: {} }; export function f(data, k) { let { o = all.o } = data; o = { ...o, n: 1 }; return o[k]; }`,
+    "a property with a default next to a function":
+      `const defaults = { o: {}, onError() {} }; export function f(data, k) { let { o = defaults.o } = data; o = { ...o }; return o[k]; }`,
+    "a property next to a function":
+      `const defaults = { o: {}, onError() {} }; export function f(k) { let { o } = defaults; o = { ...o }; return o[k]; }`,
+    "a property that may be given next to a function":
+      `function onError() {} export function f(data, k) { let { o } = { onError, ...data }; if (!o) o = {}; return o[k]; }`,
+    "a property of a function":
+      `function C() {} C.o = { a: 1 }; export function f(k) { let { o } = C; if (!o) o = {}; return o[k]; }`,
+    "a property of a class":
+      `class C { static o = { a: 1 }; run() {} } export function f(k) { let { o } = C; o = { ...o }; return o[k]; }`,
+    "a property with a default that is assigned later":
+      `const defaults = {}; defaults.o = {}; export function f(data, k) { let { o = defaults.o } = data; o = { ...o }; return o[k]; }`,
     "a property with an imported default and a new value":
       `import { defaults } from "./d.ts"; export function f(data, k) { let { o = defaults } = data; o = { ...o, n: 1 }; return o[k]; }`,
     "an assigned property with a type and a new value":
@@ -393,6 +426,75 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       assertEquals(await isAccepted(source, false), true);
     });
   }
+
+  const ENVIRONMENT: Record<string, string> = {
+    "a property of process": "let { env } = process;",
+    "a constant property of process": "const { env } = process;",
+    "a property of the global process": "let { env } = globalThis.process;",
+    "a property of a named process": "const p = process; let { env } = p;",
+    "a renamed property": "const { env: vars } = process; let env = vars;",
+    "a renamed property of another name": "let { env: vars, argv } = process; let env = vars;",
+    "a property with a default": "let { env = {} } = process;",
+    "an assigned property": "let env = {}; ({ env } = process);",
+    "a nested property": "let { env: { ...env } } = process;",
+    "the rest of the variables": "let { KEY, ...env } = process.env;",
+    "the constant rest of the variables": "const { KEY, ...rest } = process.env; let env = rest;",
+    "the rest of the renamed variables":
+      "const { env: vars } = process; let { KEY = 'x', ...env } = vars;",
+    "one variable": "let { HOST: env = 'h' } = process.env;",
+    "a value written next to it": "let { a: env } = { a: process.env };",
+  };
+  const ENVIRONMENT_USES = [
+    "return env.KEY;",
+    "return env[k];",
+    "env = { ...env }; return env[k];",
+    "if (!env) env = {}; return env[k];",
+    "const { [k]: one } = env; return one;",
+    "const { A, B = env.C } = env; return A + B;",
+    "return Object.keys(env).map((name) => env[name]);",
+    "return { ...env };",
+  ];
+  for (const [name, declared] of Object.entries(ENVIRONMENT)) {
+    it(`leaves environment variables from ${name} to the first check`, async () => {
+      const differences: string[] = [];
+      let accepted = 0;
+      for (const use of ENVIRONMENT_USES) {
+        for (
+          const source of [
+            `export function f(k) { ${declared} ${use} }`,
+            `${declared} export function f(k) { ${use} }`,
+          ]
+        ) {
+          for (const acceptVariableKeys of [false, true]) {
+            if (!await isAccepted(source, acceptVariableKeys, FIRST_CHECK_ONLY)) continue;
+            accepted++;
+            if (!await isAccepted(source, acceptVariableKeys)) differences.push(source);
+          }
+        }
+      }
+      assertEquals(differences, []);
+      assert(accepted > 0);
+    });
+  }
+
+  it("accepts environment variables that are copied before they are read", async () => {
+    const source =
+      "export const f = (k) => { let { env } = process; env = { ...env }; return env[k]; };";
+    assertEquals(await isAccepted(source, false), true);
+  });
+
+  it("still follows other values next to environment variables", async () => {
+    for (
+      const source of [
+        `let { env: v } = { env: require }; v("q");`,
+        `let v = {}; ({ env: v } = { env: () => 1 }); v.constructor("q")();`,
+        `const process = { env: () => 1 }; let v = {}; ({ env: v } = process); v.constructor("q")();`,
+        `let { HOST: v = require } = process.env; v("q");`,
+        `let { env: v } = { env: require } || process; v("q");`,
+        `const { env: { constructor: { constructor: v } } } = process; v("q")();`,
+      ]
+    ) assertEquals(await isAccepted(source, false), false, source);
+  });
 
   it("finds a value behind functions that return each other", async () => {
     const source = (last: string) =>
