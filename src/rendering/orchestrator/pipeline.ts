@@ -121,7 +121,6 @@ import {
   getCSSByHashAsync,
   regenerateCSSByHash,
 } from "#veryfront/html/styles-builder/tailwind-compiler.ts";
-import { getReadyManifestForRender } from "#veryfront/release-assets/manifest-cache.ts";
 import { createEsmCache, createModuleCache, loadModule } from "./module-loader/index.ts";
 import { isBuildFailure, isTenantBuildFailure } from "./module-loader/build-failure.ts";
 import type { ModuleLoaderConfig } from "./module-loader/index.ts";
@@ -152,6 +151,14 @@ import {
   startsAsAppRouterPage,
 } from "#veryfront/rendering/rsc/page-island.ts";
 import { mayHaveWrapper } from "../layouts/utils/discovery.ts";
+import {
+  getBrowserModules,
+  isRouteModule,
+} from "#veryfront/modules/server/project-browser-modules.ts";
+import {
+  getReadyManifestForBrowserModuleAdmission,
+  getReadyManifestForRender,
+} from "#veryfront/release-assets/manifest-cache.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
 
 // Extracted modules
@@ -578,7 +585,48 @@ export class RenderPipeline {
       isWrapped: async () =>
         nestedLayouts.length > 0 || Boolean(this.config.config?.app) ||
         await mayHaveWrapper(pageInfo.entity.path, this.config.projectDir, this.config.adapter),
+      appComponent: () => this.resolveAppPath(),
+      loadableInBrowser: (paths) => this.findBrowserFiles(paths, options),
     });
+  }
+
+  /**
+   * The files among `paths` that the browser can load, as the module server decides it: a
+   * published site loads the files that its release lists, a preview those that pages use.
+   * When the list cannot be read, none of them is loadable, so the page keeps what the server
+   * sent.
+   */
+  private async findBrowserFiles(
+    paths: readonly string[],
+    options?: RenderOptions,
+  ): Promise<ReadonlySet<string>> {
+    if (this.config.isLocalProject) return new Set(paths);
+    const { adapter, projectDir } = this.config;
+    const projectId = options?.projectId ?? this.config.projectId;
+    if (!projectId) return new Set();
+    const isPublished = options?.environment !== "preview";
+    const releaseId = options?.releaseId ??
+      (options?.contentSourceId?.startsWith("release-")
+        ? options.contentSourceId.slice("release-".length)
+        : undefined);
+    if (isPublished && !releaseId) return new Set();
+    const [modules, manifest] = await Promise.all([
+      getBrowserModules({
+        adapter,
+        projectDir,
+        projectId,
+        releaseId: isPublished ? releaseId : null,
+        config: this.config.config,
+      }).catch(() => null),
+      isPublished ? getReadyManifestForBrowserModuleAdmission(releaseId) : Promise.resolve(null),
+    ]);
+    if (!modules?.complete || modules.provisional) return new Set();
+    if (isPublished && !manifest) return new Set();
+    return new Set(paths.filter((path) => {
+      const file = extractRelativePathShared(path, projectDir);
+      return (!manifest || Object.hasOwn(manifest.modules, file)) &&
+        (modules.paths.has(file) || (manifest !== null && isRouteModule(manifest, file)));
+    }));
   }
 
   /** Warn, without waiting, about page and layout code that has no effect. */
