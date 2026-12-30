@@ -7,8 +7,6 @@ import { withTestContext } from "../../_helpers/context.ts";
 
 describe(
   "route parameters with a pages folder inside the app folder",
-  // React's server rendering leaves a MessagePort open.
-  { sanitizeResources: false, sanitizeOps: false },
   () => {
     it("follow the router that the project sets", async () => {
       await withTestContext("route-params-router", async ({ projectDir }) => {
