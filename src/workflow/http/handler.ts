@@ -27,6 +27,11 @@
  * ```
  */
 
+import {
+  isRequestBodyTooLargeError,
+  readBodyBytesWithLimit,
+  resolveRequestLimits,
+} from "#veryfront/security/input-validation/limits.ts";
 import { isVeryfrontError } from "#veryfront/errors";
 import { logger as baseLogger } from "#veryfront/utils";
 import type { WorkflowClient } from "#veryfront/workflow/api/index.ts";
@@ -50,6 +55,8 @@ export interface WorkflowHandlerOptions {
    * to read every run summary and approval payload visible to this client.
    */
   authorize: (request: Request) => string | null | Promise<string | null>;
+  /** Maximum POST body size in bytes. Defaults to 1 MiB. */
+  maxBodySize?: number;
   /** Maximum number of active event streams for this handler instance. */
   maxEventStreams?: number;
   /** Maximum number of active event streams for one authorized identity. */
@@ -141,6 +148,7 @@ async function answering(work: () => Promise<Response>): Promise<Response> {
   try {
     return await work();
   } catch (error) {
+    if (isRequestBodyTooLargeError(error)) return problem("Request body too large", 413);
     if (error instanceof WorkflowRequestError) return problem(error.message, 400);
     if (isVeryfrontError(error)) return problem(error.message, error.status);
     return problem("Internal workflow handler error", 500);
@@ -181,11 +189,29 @@ function readFilter(url: URL): RunFilter {
   }
 }
 
-async function readJson(request: Request): Promise<Record<string, unknown>> {
+// Keep the read lazy for header-only authorization. If the callback reads the
+// body, give it independent bytes from the same bounded read as the operation.
+function workflowBody(request: Request, maxBodySize: number) {
+  let pending: Promise<Uint8Array> | undefined;
+  const read = () => pending ??= readBodyBytesWithLimit(request, maxBodySize);
+  const authorizationRequest = request.body === null ? request.clone() : new Request(request, {
+    body: new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        controller.enqueue((await read()).slice());
+        controller.close();
+      },
+    }, { highWaterMark: 0 }),
+    duplex: "half",
+  } as RequestInit);
+  return { authorizationRequest, read };
+}
+
+async function readJson(read: () => Promise<Uint8Array>): Promise<Record<string, unknown>> {
   let body: unknown;
   try {
-    body = await request.json();
-  } catch {
+    body = JSON.parse(new TextDecoder().decode(await read()));
+  } catch (error) {
+    if (isRequestBodyTooLargeError(error)) throw error;
     throw new WorkflowRequestError("Request body must contain valid JSON");
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -373,6 +399,7 @@ export function createWorkflowHandler(
   options: WorkflowHandlerOptions,
 ): WorkflowHandlers {
   const basePath = (options.basePath ?? DEFAULT_BASE_PATH).replace(/(?<!\/)\/+$/, "") || "/";
+  const { maxBodySize } = resolveRequestLimits({ maxBodySize: options.maxBodySize });
   const maxEventStreams = readPositiveLimit(
     options.maxEventStreams,
     DEFAULT_MAX_EVENT_STREAMS,
@@ -480,13 +507,14 @@ export function createWorkflowHandler(
       if (url.pathname !== canonicalWorkflowPath(basePath, segments)) {
         return problem("Workflow route must use its canonical path", 400);
       }
-      const authorizedApprover = await options.authorize(request.clone());
+      const { authorizationRequest, read } = workflowBody(request, maxBodySize);
+      const authorizedApprover = await options.authorize(authorizationRequest);
       if (authorizedApprover === null) return problem("Workflow request is not authorized", 403);
 
       const [first, second, third, approvalId] = segments;
 
       if (segments.length === 2 && first && first !== "runs" && second === "start") {
-        const body = await readJson(request);
+        const body = await readJson(read);
         // The authorized identity starts the run, so it can never approve the run's own approvals.
         // The empty identity names nobody, so its runs record no starter.
         const handle = await client.start(
@@ -533,9 +561,11 @@ export function createWorkflowHandler(
         }
         let decision: ApprovalDecision;
         try {
-          decision = ApprovalDecisionSchema.parse(await readJson(request));
+          decision = ApprovalDecisionSchema.parse(await readJson(read));
         } catch (error) {
-          if (error instanceof WorkflowRequestError) throw error;
+          if (error instanceof WorkflowRequestError || isRequestBodyTooLargeError(error)) {
+            throw error;
+          }
           throw new WorkflowRequestError(
             "An approval decision needs an `approved` boolean and an `approver` string",
           );

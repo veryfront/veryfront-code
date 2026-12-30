@@ -670,5 +670,17 @@
     "digests": {
       "./agent#Agent changed": "6848efd6a0f5"
     }
+  },
+  {
+    "reason": "APIRoute and WorkflowHandlerOptions gain an optional maxBodySize setting for the new request size default.",
+    "migration": "Set maxBodySize in bytes for requests over 1 MiB. For a workflow mounted on an API route, set it on both the route and the workflow handler.",
+    "breaks": [
+      "./workflow#WorkflowHandlerOptions changed",
+      ".#APIRoute changed"
+    ],
+    "digests": {
+      "./workflow#WorkflowHandlerOptions changed": "813aa5018933",
+      ".#APIRoute changed": "37752262e080"
+    }
   }
 ]

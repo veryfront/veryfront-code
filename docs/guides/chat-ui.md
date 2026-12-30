@@ -200,6 +200,8 @@ point `Chat` at that route:
 import { createChatUploadHandler } from "veryfront/chat/uploads";
 import { authorizeSession } from "@/lib/auth";
 
+export const maxBodySize = 25 * 1024 * 1024 + 64 * 1024;
+
 export const { POST, GET, DELETE } = createChatUploadHandler({
   // Verify a signed same-origin session cookie. <Chat> does not expose secret
   // bearer credentials to browser code.
@@ -222,12 +224,18 @@ To change the upload limits, bound the complete multipart request separately
 from the file bytes:
 
 ```ts
+export const maxBodySize = 25 * 1024 * 1024 + 64 * 1024;
+
 export const { POST, GET, DELETE } = createChatUploadHandler({
   authorize,
   maxFileSize: 25 * 1024 * 1024,
-  maxBodySize: 25 * 1024 * 1024 + 64 * 1024,
+  maxBodySize,
 });
 ```
+
+The route export sets the in-process API request limit. The factory option
+sets the upload handler's own limit. Set both when you change the multipart
+budget; the smaller limit applies.
 
 ```tsx
 <Chat

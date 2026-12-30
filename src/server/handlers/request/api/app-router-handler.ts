@@ -8,6 +8,7 @@ import type { HandlerContext } from "../../types.ts";
 import type { HandlerFn, RouteHandlerModule } from "./types.ts";
 import { resolveAppRouteFile } from "./app-router-resolver.ts";
 import { applySecurityHeaders } from "./security-headers.ts";
+import { prepareRouteRequest } from "#veryfront/routing/api/route-executor.ts";
 import { applyCORSHeaders } from "#veryfront/security";
 import { serverLogger } from "#veryfront/utils";
 import { methodNotAllowed } from "#veryfront/http/responses";
@@ -76,15 +77,14 @@ export async function handleAppRouter(
     const [fn, headShim] = resolveHandlerFunction(mod, method);
     if (!fn) return methodNotAllowed(getAllowedMethods(mod));
 
-    const res = await fn(
-      createApplicationRequest(req, {
-        denyHeaders: ctx.applicationIdentityHeaderNames,
-      }),
-      {
-        params: match.params,
-        identity: ctx.applicationIdentity ?? null,
-      },
+    const request = await prepareRouteRequest(
+      createApplicationRequest(req, { denyHeaders: ctx.applicationIdentityHeaderNames }),
+      mod,
     );
+    const res = request instanceof Response ? request : await fn(request, {
+      params: match.params,
+      identity: ctx.applicationIdentity ?? null,
+    });
     const headers = new Headers(res.headers);
 
     await applyCORSHeaders({
