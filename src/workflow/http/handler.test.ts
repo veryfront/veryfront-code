@@ -213,6 +213,40 @@ describe("createWorkflowHandler", () => {
     expect(await client.listRuns({ workflowId: "typed" })).toEqual([]);
   });
 
+  it("uses the workflow handler defaults for starts", async () => {
+    const response = await handlers.POST(
+      postRaw("/api/workflows/pipeline/start", " ".repeat(1024 * 1024 + 1)),
+    );
+    assertEquals(response.status, 413);
+    assertEquals(await client.listRuns({ workflowId: "pipeline" }), []);
+  });
+
+  it("uses the configured workflow handler settings across operations", async () => {
+    const options = { authorize: () => "tester", maxBodySize: 2 };
+    const custom = createWorkflowHandler(client, options);
+    for (const path of ["/api/workflows/pipeline/start", "/api/workflows/runs/run/approvals/id"]) {
+      assertEquals((await custom.POST(postRaw(path, "{} "))).status, 413);
+    }
+    assertEquals((await custom.POST(postRaw("/api/workflows/pipeline/start", "xx"))).status, 400);
+  });
+
+  it("keeps the authorization callback independent of JSON parsing", async () => {
+    const path = "/api/workflows/pipeline/start";
+    const denied = createWorkflowHandler(client, { authorize: () => null, maxBodySize: 2 });
+    const request = postRaw(path, "{} ");
+    assertEquals((await denied.POST(request)).status, 403);
+    assertEquals(request.bodyUsed, false);
+
+    const inspect = createWorkflowHandler(client, {
+      maxBodySize: 2,
+      authorize: async (req) => {
+        await req.text();
+        return "tester";
+      },
+    });
+    assertEquals((await inspect.POST(postRaw(path, "{} "))).status, 413);
+  });
+
   it("denies requests that the application does not authorize", async () => {
     const denied = createWorkflowHandler(client, { authorize: () => null });
 

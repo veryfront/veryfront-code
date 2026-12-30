@@ -6,6 +6,16 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking
+
+#### Set the request size for large API uploads
+
+Self-hosted API routes that run in the server process and workflow HTTP
+handlers now default to 1 MiB per body. Larger bodies receive HTTP 413.
+Before upgrading, [set `maxBodySize` in bytes](docs/guides/api-routes.md#set-a-request-body-limit)
+on routes that accept larger requests. For workflows, set it in the
+`createWorkflowHandler` options too.
+
 ## 0.1.1298 - 2026-12-30
 
 ### Breaking

@@ -24,6 +24,7 @@ import {
   snapshotNodeWebSocketServerProvider,
 } from "#veryfront/extensions/websocket";
 import {
+  recordNodeIncomingRequestPeer,
   recordRequestPeerFromTransport,
   recordRequestTransportLifetime,
 } from "../shared/request-peer.ts";
@@ -478,11 +479,12 @@ export type NodeRequestHandler = (
 export function createNodeRequestListener(
   handler: NodeRequestHandler,
   fallbackHostname = "localhost",
-  flushResponseHeaders = false,
+  mode: "node" | "deno" | "public" = "node",
 ): (
   request: IncomingRequest,
   response: OutgoingResponse,
 ) => Promise<void> {
+  const flushResponseHeaders = mode === "deno";
   return async (_req, _res) => {
     const requestAbort = new NativeAbortController();
     let responseReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -530,22 +532,20 @@ export function createNodeRequestListener(
       }
       const request = createIncomingRequest(_req, url, method, requestAbort.signal);
       recordRequestTransportLifetime(request, transportCompleted.promise);
-      if (typeof _req.socket.remoteAddress === "string") {
-        recordRequestPeerFromTransport(request, {
-          runtime: "node",
-          transport: "tcp",
-          hostname: _req.socket.remoteAddress,
-        });
-      }
+      recordNodeIncomingRequestPeer(request, _req);
       const response = await handler(request);
 
-      if (requestAbort.signal.aborted || _res.destroyed) {
+      if (_req.aborted || requestAbort.signal.aborted || _res.destroyed) {
         // Close may precede handler completion, before a response reader exists.
         // Cancel the discarded body so producer cleanup and tracking can settle.
         await response.body?.cancel(requestAbort.signal.reason ?? clientDisconnectedError());
         return;
       }
 
+      if (mode === "public" && response.status === 101) {
+        finishTransport();
+        return;
+      }
       if (isWebSocketUpgradeResponse(response)) {
         throw new Error(
           "A WebSocket upgrade response is only valid for an HTTP Upgrade request",
@@ -553,12 +553,15 @@ export function createNodeRequestListener(
       }
 
       _res.statusCode = response.status;
-      if (!http2) _res.statusMessage = response.statusText;
+      if (!http2 && mode !== "public") _res.statusMessage = response.statusText;
 
       const responseHeaders = response.headers as Headers & {
         getSetCookie?: () => string[];
       };
-      const setCookies = responseHeaders.getSetCookie?.() ?? [];
+      const getSetCookie = responseHeaders.getSetCookie;
+      const setCookies = typeof getSetCookie === "function"
+        ? getSetCookie.call(responseHeaders)
+        : [];
       const connectionHeaders = http2
         ? new Set(
           (response.headers.get("connection") ?? "").split(",").map((value) =>
@@ -580,11 +583,20 @@ export function createNodeRequestListener(
             ]
               .includes(key.toLowerCase()))
         ) continue;
-        if (key.toLowerCase() === "set-cookie" && setCookies.length > 0) continue;
+        if (key.toLowerCase() === "set-cookie") {
+          if (typeof getSetCookie !== "function") setCookies.push(value);
+          continue;
+        }
         _res.setHeader(key, value);
       }
       if (setCookies.length > 0 && !connectionHeaders?.has("set-cookie")) {
         _res.setHeader("set-cookie", setCookies);
+      }
+
+      // The public listener commits the status before pulling the first chunk.
+      if (mode === "public") {
+        const writer: { writeHead(status: number): void } = _res;
+        writer.writeHead(response.status);
       }
 
       if (flushResponseHeaders && method === "HEAD") {
@@ -607,7 +619,7 @@ export function createNodeRequestListener(
         while (true) {
           const { done, value } = await responseReader.read();
           if (done) break;
-          if (requestAbort.signal.aborted || _res.destroyed) {
+          if (_req.aborted || requestAbort.signal.aborted || _res.destroyed) {
             throw requestAbort.signal.reason ?? clientDisconnectedError();
           }
           const writable = writer.write(value);
@@ -619,9 +631,10 @@ export function createNodeRequestListener(
 
       if (!requestAbort.signal.aborted && !_res.destroyed) _res.end();
     } catch (error) {
-      if (requestAbort.signal.aborted || _res.destroyed) return;
+      if (_req.aborted || requestAbort.signal.aborted || _res.destroyed) return;
       const { serverLogger } = await import("#veryfront/utils/logger/logger.ts");
-      serverLogger.error("Request handler error:", error);
+      if (mode === "public") serverLogger.debug("toNodeHandler request failed", { error });
+      else serverLogger.error("Request handler error:", error);
       if (!_res.headersSent) {
         _res.statusCode = 500;
         _res.end("Internal Server Error");
@@ -775,7 +788,10 @@ async function createNodeServerInternal(
     return attempt;
   };
 
-  const requestListener = createNodeRequestListener(handler, hostname, dualProtocol);
+  const mode = dualProtocol ? "deno" : "node";
+  const requestListener = createNodeRequestListener(handler, hostname, mode);
+  const upgradeDenialListener = (response: Response) =>
+    createNodeRequestListener(() => response, hostname, mode);
   // Under Deno the listener is dispatched in the server loop's async context,
   // which can hold stores left by an earlier request.
   const listener = dualProtocol ? scopeTransportListener(requestListener) : requestListener;
@@ -828,7 +844,7 @@ async function createNodeServerInternal(
         denial.shouldKeepAlive = false;
         denial.assignSocket(socket as import("node:net").Socket);
         denial.once("finish", () => socket.end());
-        await createNodeRequestListener(() => response, hostname, dualProtocol)(request, denial);
+        await upgradeDenialListener(response)(request, denial);
         transportSettled = true;
         if (!requestAbort.signal.aborted) requestAbort.abort(denied);
         clearTransportState();

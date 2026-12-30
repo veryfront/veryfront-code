@@ -3489,7 +3489,15 @@ function extractAPIRouteHandlers(module: unknown): APIRoute | null {
     }
   }
 
-  return found ? handler : null;
+  if (!found) return null;
+  if (Object.hasOwn(mod, "maxBodySize")) {
+    const size = mod.maxBodySize;
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
+      throw new TypeError("maxBodySize must be a non-negative safe integer");
+    }
+    handler.maxBodySize = size;
+  }
+  return handler;
 }
 
 /**

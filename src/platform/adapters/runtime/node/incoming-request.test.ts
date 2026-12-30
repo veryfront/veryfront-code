@@ -7,6 +7,17 @@ import {
 } from "./incoming-request.ts";
 
 describe("Node incoming request", () => {
+  for (const version of [1, 2]) {
+    it(`round trips an HTTP/${version} request target`, () => {
+      const req = {
+        url: "//catalog/items?q=1",
+        httpVersionMajor: version,
+        headers: version === 1 ? { host: "example.test" } : { ":authority": "example.test" },
+      } as unknown as import("node:http").IncomingMessage;
+      assertEquals(incomingRequestUrl(req, "localhost"), "http://example.test//catalog/items?q=1");
+    });
+  }
+
   it("uses HTTP/2 authority, omits pseudo-headers and preserves repeated fields", () => {
     const req = {
       url: "/example",

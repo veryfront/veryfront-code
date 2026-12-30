@@ -28,7 +28,10 @@ export function incomingRequestUrl(req: IncomingRequest, fallbackHostname: strin
   const http2 = req.httpVersionMajor === 2;
   const authority = http2 ? req.headers[":authority"] : req.headers.host;
   const scheme = http2 && req.headers[":scheme"] === "https" ? "https" : "http";
-  const url = new NativeURL(req.url ?? "/", `${scheme}://${authority ?? fallbackHostname}`);
+  const target = req.url ?? "/";
+  // An explicit root dot segment keeps the complete path, including empty segments.
+  const path = Apply(StringStartsWith, target, ["/"]) ? `/.${target}` : `/./${target}`;
+  const url = new NativeURL(path, `${scheme}://${authority ?? fallbackHostname}`);
   return Apply(URLToString, url, []);
 }
 

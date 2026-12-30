@@ -155,6 +155,32 @@ export async function GET(ctx: APIContext) {
 
 ## Request parsing
 
+### Set a request body limit
+
+Self-hosted app and pages routes that run in the server process accept up to
+1 MiB (1,048,576 bytes) by default. Veryfront counts bytes as it reads the
+body. If the body exceeds the limit, Veryfront returns HTTP 413 before
+calling the route handler.
+
+Export `maxBodySize` as a non-negative integer in bytes to change the limit
+for one route. Include form fields and multipart boundaries when you size an
+upload route. This route accepts up to 5 MiB.
+
+```ts
+// app/api/size/route.ts
+export const maxBodySize = 5 * 1024 * 1024;
+
+export async function POST(request: Request) {
+  const body = await request.arrayBuffer();
+  return Response.json({ bytes: body.byteLength });
+}
+```
+
+Isolated workers keep their separate 10 MiB limit. For workflow requests,
+`createWorkflowHandler` also applies a 1 MiB default. To accept larger
+workflow inputs, set `maxBodySize` in the handler options and on the route
+that mounts it. The smaller limit applies.
+
 ### JSON body
 
 ```ts

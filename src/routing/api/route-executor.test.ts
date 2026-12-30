@@ -223,6 +223,97 @@ describe("routing/api/route-executor", () => {
     });
   });
 
+  for (
+    const [router, execute] of [
+      ["app", executeAppRoute],
+      ["pages", executePagesRoute],
+    ] as const
+  ) {
+    it(`applies the ${router} route defaults`, async () => {
+      let calls = 0;
+      const response = await execute(
+        {
+          POST: () => {
+            calls++;
+            return new Response();
+          },
+        },
+        new Request("http://localhost/api/test", {
+          method: "POST",
+          body: new Uint8Array(1024 * 1024 + 1),
+        }),
+        makeMatch(),
+        "/api/test",
+        makeAdapter(),
+      );
+      assertEquals(response.status, 413);
+      assertEquals(calls, 0);
+    });
+
+    it(`handles multiple chunks in the ${router} router`, async () => {
+      let chunks = 0;
+      let cancelled = false;
+      const request = new Request("http://localhost/api/test", {
+        method: "POST",
+        headers: { "content-length": "2" },
+        body: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (++chunks === 5) controller.close();
+            else controller.enqueue(Uint8Array.of(1, 2));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }, { highWaterMark: 0 }),
+        duplex: "half",
+      } as RequestInit);
+      const route = { maxBodySize: 3, POST: () => new Response() };
+      const response = await execute(route, request, makeMatch(), "/api/test", makeAdapter());
+      assertEquals(response.status, 413);
+      assertEquals(cancelled, true);
+      assertEquals(chunks < 5, true);
+    });
+  }
+
+  it("uses the app route setting for binary data", async () => {
+    const data = new Uint8Array(1024 * 1024 + 1);
+    data[0] = 255;
+    const route = {
+      maxBodySize: data.byteLength,
+      POST: (request: Request) => new Response(request.body),
+    };
+    const response = await executeAppRoute(
+      route,
+      new Request("http://localhost/api/test", {
+        method: "POST",
+        body: data,
+      }),
+      makeMatch(),
+      "/api/test",
+      makeAdapter(),
+    );
+    assertEquals(response.status, 200);
+    assertEquals(new Uint8Array(await response.arrayBuffer()), data);
+  });
+
+  it("supports both pages request readers at the boundary", async () => {
+    const route = {
+      maxBodySize: 2,
+      POST: async (ctx: APIContext) => Response.json([await ctx.body(), await ctx.request.text()]),
+    };
+    const response = await executePagesRoute(
+      route,
+      new Request("http://localhost/api/test", {
+        method: "POST",
+        body: "{}",
+      }),
+      makeMatch(),
+      "/api/test",
+      makeAdapter(),
+    );
+    assertEquals(await response.json(), [{}, "{}"]);
+  });
+
   describe("executeAppRoute()", () => {
     it("should call the matching HTTP method handler", async () => {
       const handler = {
