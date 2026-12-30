@@ -376,6 +376,14 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       `export function f(data, k) { let o; ({ o } = data || {}); o = { ...o }; return o[k]; }`,
     "an assigned property with a default and a new value":
       `export function f(data, k) { let o; const all = ({ o = { n: 1 } } = data); o = { ...o, all }; return o[k]; }`,
+    "a property with a named default and a new value":
+      `const defaults = {}; export function f(data, k) { let { o = defaults } = data; o = { ...o, n: 1 }; return o[k]; }`,
+    "a property with a default from a named object and a new value":
+      `const all = { o: {} }; export function f(data, k) { let { o = all.o } = data; o = { ...o, n: 1 }; return o[k]; }`,
+    "a property with an imported default and a new value":
+      `import { defaults } from "./d.ts"; export function f(data, k) { let { o = defaults } = data; o = { ...o, n: 1 }; return o[k]; }`,
+    "an assigned property with a type and a new value":
+      `export function f(data, k) { let o; ({ o: (o as any) } = data); o = {}; return o[k]; }`,
     "the rest of a named list without a removed item":
       `const list = [Object, 1]; const [_, ...shown] = list; export { shown };`,
     "a removed property": `export const f = (o) => { const { id: _, ...rest } = o; return rest; };`,

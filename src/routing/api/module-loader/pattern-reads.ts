@@ -266,12 +266,12 @@ function boundNames(target: unknown): string[] {
 /** The names a node binds or assigns to without saying what they are. */
 function otherNames(node: ASTNode): string[] {
   if (FUNCTION_TYPES.has(node.type)) {
-    return [...boundNames(node.id), ...nodes(node.params).flatMap(boundNames)];
+    const own = node.type === "FunctionDeclaration" ? [] : boundNames(node.id);
+    return [...own, ...nodes(node.params).flatMap(boundNames)];
   }
   switch (node.type) {
     case "VariableDeclarator":
       return isPattern(node.id) || !isNode(node.init) ? boundNames(node.id) : [];
-    case "ClassDeclaration":
     case "ClassExpression":
       return boundNames(node.id);
     case "ImportSpecifier":
@@ -291,16 +291,23 @@ function otherNames(node: ASTNode): string[] {
   }
 }
 
+/** The value a declaration gives its name, if it says so. */
+function declaredValue(node: ASTNode): ASTNode | null {
+  if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") return node;
+  return node.type === "VariableDeclarator" && !isPattern(node.id) && isNode(node.init)
+    ? node.init
+    : null;
+}
+
 function literalsOf(program: ASTNode): Literals {
   const literals: Literals = new Map();
   const pending = [program];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     for (const child of children(node)) pending.push(child);
     for (const name of otherNames(node)) literals.set(name, null);
-    if (node.type !== "VariableDeclarator" || !isNode(node.init) || isPattern(node.id)) continue;
-    for (const name of boundNames(node.id)) {
-      literals.set(name, literals.has(name) ? null : node.init);
-    }
+    const value = declaredValue(node);
+    if (value === null) continue;
+    for (const name of boundNames(node.id)) literals.set(name, literals.has(name) ? null : value);
   }
   return literals;
 }
@@ -377,7 +384,7 @@ function leadsToValue(value: unknown, literals: Literals): boolean {
 
 /** What decides {@linkcode leadsToValue}: `true` for a value to follow, or its parts. */
 function partsOf(value: ASTNode, literals: Literals): unknown[] {
-  if (FUNCTION_TYPES.has(value.type) || value.type === "ClassExpression") return [true];
+  if (FUNCTION_TYPES.has(value.type) || value.type.startsWith("Class")) return [true];
   switch (value.type) {
     case "Identifier": {
       const name = value.name as string;
@@ -428,7 +435,16 @@ function readsWrittenValue(read: ASTNode, literals: Literals): boolean {
     ? (owner.elements as unknown[])[Number(name)]
     : nodes(owner.properties).findLast((entry) => name !== null && propertyName(entry) === name)
       ?.value;
-  return isNode(written) && !DATA_TYPES.has(unwrap(written).type);
+  return isNode(written) && !DATA_TYPES.has(literalBehind(written, literals).type);
+}
+
+/** Whether the module shows nothing worth following behind a default. */
+function isIdleDefault(value: ASTNode, literals: Literals): boolean {
+  if (leadsToValue(value, literals)) return false;
+  const behind = literalBehind(value, literals);
+  // A property that a written object gets later can be anything.
+  return behind.type !== "MemberExpression" ||
+    !DATA_TYPES.has(literalBehind(behind.object as ASTNode, literals).type);
 }
 
 /**
@@ -436,20 +452,20 @@ function readsWrittenValue(read: ASTNode, literals: Literals): boolean {
  * about, or that is plain data. The analysis judges it like any such pattern.
  */
 function unknownRead(target: ASTNode, value: ASTNode, literals: Literals): [ASTNode, ASTNode] {
-  const read = value.type === "LogicalExpression" && !leadsToValue(value.right, literals) &&
-      DATA_TYPES.has(unwrap(value.right as ASTNode).type)
+  const read = value.type === "LogicalExpression" && isIdleDefault(value.right as ASTNode, literals)
     ? value.left as ASTNode
     : value;
-  if (target.type !== "Identifier" || read.type !== "MemberExpression") return [target, value];
-  const name = propertyName({ ...read, key: read.property });
+  const name = unwrap(target);
+  if (name.type !== "Identifier" || read.type !== "MemberExpression") return [target, value];
+  const key = propertyName({ ...read, key: read.property });
   if (
-    name === null || INHERITED_NAMES.has(name) || leadsToValue(read.object, literals) ||
+    key === null || INHERITED_NAMES.has(key) || leadsToValue(read.object, literals) ||
     readsWrittenValue(read, literals)
   ) return [target, value];
   const property = make("ObjectProperty", target, {
     // The analysis knows an index only as text in a pattern.
-    key: make("StringLiteral", target, { value: name }),
-    value: target,
+    key: make("StringLiteral", target, { value: key }),
+    value: name,
     computed: false,
     shorthand: false,
   });
