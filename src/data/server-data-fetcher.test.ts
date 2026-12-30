@@ -8,6 +8,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { __resolveDataWorkerIdentityForTests, ServerDataFetcher } from "./server-data-fetcher.ts";
+import { DataFetcher } from "./data-fetcher.ts";
 import type { DataContext, DataResult, PageWithData } from "./types.ts";
 import { notFound, redirect } from "./helpers.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
@@ -47,7 +48,7 @@ describe("ServerDataFetcher", () => {
   it("prepares no module while the project environment is unknown", async () => {
     let prepared = 0;
     const read = () =>
-      new ServerDataFetcher().fetchIsolatedModule(createContext(), {
+      new DataFetcher().fetchModuleDataIsolated(createContext(), {
         workerScope: "unknown-environment",
         modulePath: "pages/page.tsx",
         projectDir: "/project",

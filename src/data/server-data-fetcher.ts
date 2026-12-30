@@ -35,12 +35,9 @@ import {
   resolveWorkerGeneration,
   snapshotWorkerGenerationIdentity,
 } from "#veryfront/security/sandbox/worker-generation.ts";
-import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
+import { requireKnownProjectEnv } from "./project-env.ts";
 import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
-import {
-  isProjectEnvUnavailable,
-  type ProjectEnvSnapshot,
-} from "#veryfront/platform/compat/process/project-env-contract.ts";
+import type { ProjectEnvSnapshot } from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { INITIALIZATION_ERROR, PROJECT_EXECUTION_UNAVAILABLE } from "#veryfront/errors";
 import { readBodyBytesWithLimit } from "#veryfront/security/input-validation/limits.ts";
 import { createApplicationRequestHeaders } from "#veryfront/security/http/application-request.ts";
@@ -104,13 +101,6 @@ function appendIdentityPart(parts: string[], value: string): void {
   parts.push(`${value.length}:${value}`);
 }
 
-function assertProjectEnvAvailable(projectEnv: ProjectEnvSnapshot | undefined): void {
-  if (!isProjectEnvUnavailable(projectEnv)) return;
-  throw PROJECT_EXECUTION_UNAVAILABLE.create({
-    detail: "The project environment is unavailable",
-  });
-}
-
 /**
  * The project worker a data fetch (or, with kind `"ssr"`, a page render) runs
  * in. Both kinds share one identity: the same project, source generation,
@@ -121,8 +111,7 @@ export async function resolveDataWorkerAdmission(
   kind: "data" | "ssr" = "data",
 ): Promise<DataWorkerAdmission> {
   const sourceIntegrationPolicy = requireActiveSourceIntegrationPolicy();
-  const projectEnv = getTrustedProjectEnvSnapshot();
-  assertProjectEnvAvailable(projectEnv);
+  const projectEnv = requireKnownProjectEnv();
   const skills = snapshotWorkerSkillCatalog();
   const hasScope = options.workerScope !== undefined;
   const hasGeneration = options.sourceGeneration !== undefined;
@@ -313,7 +302,7 @@ export class ServerDataFetcher {
     timeoutMs: number = DATA_FETCH_TIMEOUT_MS,
   ): Promise<DataResult> {
     // Says nothing about the project's data, so it stays out of the breaker.
-    if (useIsolation) assertProjectEnvAvailable(getTrustedProjectEnvSnapshot());
+    if (useIsolation) requireKnownProjectEnv();
     const pathname = context.url?.pathname ?? "unknown";
     // The breaker is per project. The host-owned scope comes first: the
     // application request a data function sees has its routing headers
