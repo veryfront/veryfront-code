@@ -1,3 +1,4 @@
+import type { ProjectChildSelection } from "./project-child-run.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { catalogApprovalPolicy } from "#veryfront/integrations/catalog-tool-definition.ts";
 import { MAX_INTEGRATION_CALL_REQUEST_BYTES } from "#veryfront/integrations/limits.ts";
@@ -59,6 +60,7 @@ type InheritedRunAdmitter = (toolCallId: string, prompt: string) => (
   input: Omit<Parameters<typeof createConversationAgentRun>[0], "conversationId"> & {
     conversationId?: string;
     acceptedTaskInputReceipt?: HostedAcceptedTaskInputReceipt;
+    projectChild?: ProjectChildSelection;
   },
 ) => Promise<ConversationRunProjection>;
 

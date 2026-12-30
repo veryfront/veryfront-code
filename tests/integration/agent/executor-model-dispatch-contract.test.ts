@@ -505,6 +505,60 @@ describe("hosted executor model request contracts", () => {
     }
   });
 
+  for (const modelId of ["gemini-2.5-flash", "gemini-3.5-flash"]) {
+    it(`preserves explicit thinking off through hosted ${modelId} native schemas`, async () => {
+      const build: Builder = (call) => ({
+        ...buildGoogleGenerateContentRequest(
+          "veryfront-cloud",
+          call,
+          createWarningCollector(),
+          {},
+          modelId,
+        ),
+      });
+      const channels = await connected("google", build, 4096, modelId);
+      try {
+        for (const mode of ["generate", "stream"] as const) {
+          const invoke = async (call: ModelRuntimeCallOptions) => {
+            if (mode === "generate") await channels.runtime.doGenerate(call);
+            else {
+              const { stream } = await channels.runtime.doStream(call);
+              for await (const _chunk of stream) { /* Drain fixture. */ }
+            }
+          };
+          const call = { ...options, reasoning: { enabled: false } };
+          const baseline = build(call).generationConfig as Record<string, unknown>;
+          const responseJsonSchema = { type: "object", properties: { answer: { type: "string" } } };
+          for (const bucket of ["google", "veryfront-cloud"]) {
+            await invoke({
+              ...call,
+              providerOptions: {
+                [bucket]: {
+                  generationConfig: { ...baseline, responseJsonSchema },
+                },
+              },
+            });
+            assertEquals(channels.events.at(-1)?.request?.reasoning, { enabled: false });
+            const { thinkingConfig: _thinkingConfig, ...erased } = baseline;
+            const count = channels.bodies.length;
+            await assertRejects(() =>
+              invoke({
+                ...call,
+                providerOptions: {
+                  [bucket]: {
+                    generationConfig: { ...erased, responseJsonSchema },
+                  },
+                },
+              }), Error);
+            assertEquals(channels.bodies.length, count);
+          }
+        }
+      } finally {
+        await channels.close();
+      }
+    });
+  }
+
   it("preserves a native Google JSON schema with exact neutral control and reasoning values", async () => {
     const responseJsonSchema = {
       type: "object",

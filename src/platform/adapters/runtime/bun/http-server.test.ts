@@ -81,6 +81,22 @@ function createRuntime(nativeServer: FakeNativeServer): {
 }
 
 describe("Bun HTTP server lifecycle", () => {
+  it("round trips a request target", async () => {
+    const native = new FakeNativeServer();
+    const fake = createRuntime(native);
+    const server = await createBunServerWithRuntime(
+      fake.runtime,
+      (request) => new Response(request.url),
+    );
+    try {
+      const request = new Request("http://example.test//catalog/items?q=1");
+      const response = await fake.getOptions().fetch(request, native);
+      assertEquals(await response!.text(), "http://example.test//catalog/items?q=1");
+    } finally {
+      await server.stop();
+    }
+  });
+
   it("records Bun's native request peer before dispatching the request", async () => {
     const native = new FakeNativeServer("127.0.0.1", 41_237, "203.0.113.8");
     const fake = createRuntime(native);

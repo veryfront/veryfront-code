@@ -2,6 +2,7 @@ import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { readStructuredAgentOutput } from "#veryfront/agent/output-schema.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Agent, AgentResponse } from "#veryfront/agent/types.ts";
+import { getAgentInvocationCalls } from "#veryfront/agent/request-calls.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import {
   markWorkflowToolStepContext,
@@ -613,7 +614,7 @@ export class StepExecutor {
     const agentInput = typeof input === "string" ? input : JSON.stringify(input);
 
     const response: AgentResponse = await callProjectFunction(
-      resolvedAgent.generate,
+      getAgentInvocationCalls(resolvedAgent)?.generate ?? resolvedAgent.generate,
       resolvedAgent,
       [{ input: agentInput, context, ...signalFields(abortSignal) }],
       { signal: abortSignal },

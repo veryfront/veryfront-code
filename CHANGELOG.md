@@ -6,6 +6,19 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Agent memory lasts for one request, tool call or workflow step
+
+If you set `memory` on an agent, send the full conversation with each request to
+`createAgUiHandler`, `createAgUiRuntimeHandler` or `agent.respond()`. Each request
+starts with fresh memory. The same applies to channel invocations.
+
+Each agent tool call, workflow step and loop iteration also starts fresh. Pass
+earlier output in the tool's input or the step's input or context. Supply the
+full input for each eval example, repetition and local agent trigger run.
+
+Direct calls to `agent.generate()` and `agent.stream()` keep their history
+on the instance as before.
+
 ### Breaking: Skill scripts take arguments, not environment variables
 
 `veryfront__execute_skill_script` no longer has an `env` input. This affects only
@@ -17,6 +30,36 @@ A server in proxy mode, or one that is pinned to a single project, no longer run
 skill scripts itself. Without a sandbox credential, the tool now returns an error.
 Set `SANDBOX_AUTH_TOKEN` or `VERYFRONT_API_TOKEN` there. `veryfront dev`,
 `veryfront start` and a self-hosted `veryfront serve` run scripts as before.
+
+### Added: Optional configuration from the RAG guide
+
+You can keep your existing configuration. See the [RAG guide](docs/guides/build-a-rag-app.md)
+for the optional settings.
+
+Affected exports
+
+- `./embedding#UploadHandlerConfig changed`
+
+### Breaking: Set the request size for large API uploads
+
+Self-hosted API routes that run in the server process and workflow HTTP
+handlers now default to 1 MiB per body. Larger bodies receive HTTP 413.
+Before upgrading, [set `maxBodySize` in bytes](docs/guides/api-routes.md#set-a-request-body-limit)
+on routes that accept larger requests. For workflows, set it in the
+`createWorkflowHandler` options too.
+
+This also applies to routes that mount `createChatUploadHandler` or
+`createUploadHandler`. Match the route export to the factory's complete
+multipart budget. The chat and RAG guides and the docs-agent template include
+the required export. Factory options alone do not change the route limit.
+
+In-process routes now buffer the full body before invoking the handler.
+Request-body streams become available after the upload finishes.
+
+Affected exports
+
+- `.#APIRoute changed`
+- `./workflow#WorkflowHandlerOptions changed`
 
 ## 0.1.1298 - 2026-12-30
 

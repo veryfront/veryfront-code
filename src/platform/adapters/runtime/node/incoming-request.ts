@@ -15,10 +15,18 @@ export const NativeAbortController = AbortController;
 
 const NativeURL = URL;
 const URLToString = NativeURL.prototype.toString;
+const URLPathname = Object.getOwnPropertyDescriptor(NativeURL.prototype, "pathname")!.get!;
+const URLSearch = Object.getOwnPropertyDescriptor(NativeURL.prototype, "search")!.get!;
+const NativeReadableStream = ReadableStream;
+const cancelledBodies = new WeakSet<IncomingRequest>();
+const WeakSetHas = WeakSet.prototype.has;
+const WeakSetAdd = WeakSet.prototype.add;
 const Apply = Reflect.apply;
 const ObjectKeys = Object.keys;
 const ArrayIsArray = Array.isArray;
 const StringStartsWith = String.prototype.startsWith;
+const RegExpTest = RegExp.prototype.test;
+const ABSOLUTE_HTTP_TARGET = /^https?:\/\//i;
 
 /** Private correlation header injected by Node upgrade transports. */
 export const NODE_WEBSOCKET_UPGRADE_ID_HEADER = "x-veryfront-node-upgrade-id";
@@ -28,8 +36,37 @@ export function incomingRequestUrl(req: IncomingRequest, fallbackHostname: strin
   const http2 = req.httpVersionMajor === 2;
   const authority = http2 ? req.headers[":authority"] : req.headers.host;
   const scheme = http2 && req.headers[":scheme"] === "https" ? "https" : "http";
-  const url = new NativeURL(req.url ?? "/", `${scheme}://${authority ?? fallbackHostname}`);
+  let target = req.url ?? "/";
+  if (Apply(RegExpTest, ABSOLUTE_HTTP_TARGET, [target])) {
+    const absolute = new NativeURL(target);
+    target = `${Apply(URLPathname, absolute, [])}${Apply(URLSearch, absolute, [])}`;
+  }
+  // An explicit root dot segment keeps the complete path, including empty segments.
+  const path = Apply(StringStartsWith, target, ["/"]) ? `/.${target}` : `/./${target}`;
+  const url = new NativeURL(path, `${scheme}://${authority ?? fallbackHostname}`);
   return Apply(URLToString, url, []);
+}
+
+export function isIncomingRequestBodyCancelled(req: IncomingRequest): boolean {
+  return Apply(WeakSetHas, cancelledBodies, [req]);
+}
+
+function incomingRequestBody(req: IncomingRequest): ReadableStream<Uint8Array> {
+  // Keep the response half open when an application stops reading the body.
+  // The listener closes the transport after sending that application's reply.
+  const iterator = req.iterator({ destroyOnReturn: false });
+  return new NativeReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { done, value } = await iterator.next();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel() {
+      Apply(WeakSetAdd, cancelledBodies, [req]);
+      req.pause();
+      void iterator.return?.().catch(() => undefined);
+    },
+  }, { highWaterMark: 0 });
 }
 
 function appendField(
@@ -83,7 +120,9 @@ export function createIncomingRequest(
 
   // The native helpers consume pairs by index, preserve separate cookies and
   // pass null-prototype header and option records to the captured constructor.
-  const body = upgradeId !== undefined || method === "GET" || method === "HEAD" ? null : req;
+  const body = upgradeId !== undefined || method === "GET" || method === "HEAD"
+    ? null
+    : incomingRequestBody(req);
   const init = createNativeRequestInit(undefined, {
     method,
     headers,

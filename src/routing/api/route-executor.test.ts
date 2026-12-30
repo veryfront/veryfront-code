@@ -33,6 +33,10 @@ import type { ApplicationIdentity } from "#veryfront/security/application-auth/t
 import { serverLogger } from "#veryfront/utils";
 import { __registerLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
+import { createChatUploadHandler } from "#veryfront/chat/upload-handler.ts";
+import { createUploadHandler } from "#veryfront/embedding/upload-handler.ts";
+import type { BlobStorage } from "#veryfront/workflow/blob/types.ts";
+import type { RagStore } from "#veryfront/embedding/types.ts";
 
 function makeAdapter(mode = "development"): RuntimeAdapter {
   const envMap = new Map<string, string>([["MODE", mode]]);
@@ -221,6 +225,160 @@ describe("routing/api/route-executor", () => {
         "Bearer local-application-token",
       ]]);
     });
+  });
+
+  for (
+    const [router, execute] of [
+      ["app", executeAppRoute],
+      ["pages", executePagesRoute],
+    ] as const
+  ) {
+    it(`applies the ${router} route defaults`, async () => {
+      let calls = 0;
+      const response = await execute(
+        {
+          POST: () => {
+            calls++;
+            return new Response();
+          },
+        },
+        new Request("http://localhost/api/test", {
+          method: "POST",
+          body: new Uint8Array(1024 * 1024 + 1),
+        }),
+        makeMatch(),
+        "/api/test",
+        makeAdapter(),
+      );
+      assertEquals(response.status, 413);
+      assertEquals(calls, 0);
+    });
+
+    it(`handles multiple chunks in the ${router} router`, async () => {
+      let chunks = 0;
+      let cancelled = false;
+      const request = new Request("http://localhost/api/test", {
+        method: "POST",
+        headers: { "content-length": "2" },
+        body: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (++chunks === 5) controller.close();
+            else controller.enqueue(Uint8Array.of(1, 2));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }, { highWaterMark: 0 }),
+        duplex: "half",
+      } as RequestInit);
+      const route = { maxBodySize: 3, POST: () => new Response() };
+      const response = await execute(route, request, makeMatch(), "/api/test", makeAdapter());
+      assertEquals(response.status, 413);
+      assertEquals(cancelled, true);
+      assertEquals(chunks < 5, true);
+    });
+  }
+
+  it("uses the app route setting for binary data", async () => {
+    const data = new Uint8Array(1024 * 1024 + 1);
+    data[0] = 255;
+    const route = {
+      maxBodySize: data.byteLength,
+      POST: (request: Request) => new Response(request.body),
+    };
+    const response = await executeAppRoute(
+      route,
+      new Request("http://localhost/api/test", {
+        method: "POST",
+        body: data,
+      }),
+      makeMatch(),
+      "/api/test",
+      makeAdapter(),
+    );
+    assertEquals(response.status, 200);
+    assertEquals(new Uint8Array(await response.arrayBuffer()), data);
+  });
+
+  for (const kind of ["chat", "rag"]) {
+    it(`uses the ${kind} upload route setting`, async () => {
+      const size = 2 * 1024 * 1024;
+      let storedSize = 0;
+      const storage: BlobStorage = {
+        put(blob) {
+          if (!(blob instanceof Blob)) throw new TypeError("Expected a Blob");
+          storedSize = blob.size;
+          return Promise.resolve({
+            __kind: "blob",
+            id: "file-1",
+            size: blob.size,
+            mimeType: "text/plain",
+            createdAt: new Date(0),
+          });
+        },
+        stat: () => Promise.resolve(null),
+        getStream: () => Promise.resolve(null),
+        getText: () => Promise.resolve(null),
+        getBytes: () => Promise.resolve(null),
+        delete: () => Promise.resolve(),
+        exists: () => Promise.resolve(false),
+      };
+      const store: RagStore = {
+        ingest(_title, text) {
+          storedSize = text.length;
+          return Promise.resolve("doc-1");
+        },
+        search: () => Promise.resolve([]),
+        listDocuments: () => Promise.resolve([]),
+        removeDocument: () => Promise.resolve(),
+        indexContentDir: () => Promise.resolve(),
+      };
+      const { POST } = kind === "chat"
+        ? createChatUploadHandler({ storage, authorize: () => true })
+        : createUploadHandler(store, { auth: { authorize: () => true } });
+      const request = () => {
+        const form = new FormData();
+        form.append("file", new File(["a".repeat(size)], "note.txt", { type: "text/plain" }));
+        return new Request("http://localhost/api/test", { method: "POST", body: form });
+      };
+      const defaultResponse = await executeAppRoute(
+        { POST },
+        request(),
+        makeMatch(),
+        "/api/test",
+        makeAdapter(),
+      );
+      assertEquals(defaultResponse.status, 413);
+      assertEquals(storedSize, 0);
+      const response = await executeAppRoute(
+        { POST, maxBodySize: size + 64 * 1024 },
+        request(),
+        makeMatch(),
+        "/api/test",
+        makeAdapter(),
+      );
+      assertEquals(response.status, 200);
+      await response.body?.cancel();
+      assertEquals(storedSize, size);
+    });
+  }
+
+  it("supports both pages request readers at the boundary", async () => {
+    const route = {
+      maxBodySize: 2,
+      POST: async (ctx: APIContext) => Response.json([await ctx.body(), await ctx.request.text()]),
+    };
+    const response = await executePagesRoute(
+      route,
+      new Request("http://localhost/api/test", {
+        method: "POST",
+        body: "{}",
+      }),
+      makeMatch(),
+      "/api/test",
+      makeAdapter(),
+    );
+    assertEquals(await response.json(), [{}, "{}"]);
   });
 
   describe("executeAppRoute()", () => {

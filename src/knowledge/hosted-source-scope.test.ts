@@ -1,13 +1,17 @@
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
+  assertExists,
   assertInstanceOf,
   assertRejects,
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
+import {
+  createAgentKnowledgeSource,
+  createAgentKnowledgeTool,
+} from "#veryfront/agent/runtime/knowledge-tools.ts";
 import type { AgentConfig } from "#veryfront/agent/types.ts";
 import {
   claimFrameworkKnowledgeMarker,
@@ -55,6 +59,25 @@ function frameworkTool(knowledge: AgentConfig["knowledge"]) {
 }
 
 describe("hosted knowledge source binding", () => {
+  it("requires exact quotes even when the agent allows close paraphrases", async () => {
+    for (const knowledge of [true, "knowledge/**"]) {
+      const source = createAgentKnowledgeSource({
+        system: "Quote or closely paraphrase it with the page number when possible.",
+        knowledge,
+        tools: true,
+      });
+      if (!source) throw new Error("knowledge source expected");
+      const [tool] = await source.listTools();
+      assertExists(tool);
+      assertEquals(tool.name, "veryfront__search_knowledge");
+      assertStringIncludes(tool.description, "character for character");
+      assertStringIncludes(tool.description, "single returned passage or document");
+      assertStringIncludes(tool.description, "at least six words when possible");
+      assertStringIncludes(tool.description, "Never edit or add brackets inside quotation marks");
+      assertStringIncludes(tool.description, "Rephrase your own sentence around the quote");
+    }
+  });
+
   it("serves the framework tool from the bound source release", async () => {
     const { scope, calls } = sourceScope(true);
     const result = await runWithHostedKnowledgeSource(

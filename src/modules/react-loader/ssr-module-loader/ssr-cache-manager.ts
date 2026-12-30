@@ -7,6 +7,7 @@
  * @module module-system/react-loader/ssr-module-loader/ssr-cache-manager
  */
 
+import { getPlainModuleSource } from "#veryfront/modules/environment-source.ts";
 import { usesServerClientBoundaries } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import { RUNTIME_VERSION } from "#veryfront/utils/version.ts";
 import { dirname } from "#veryfront/compat/path/index.ts";
@@ -131,8 +132,8 @@ export class SSRCacheManager {
   }
 
   isProductionContentSource(): boolean {
-    const sourceId = this.options.contentSourceId;
-    if (!sourceId) return !this.options.dev;
+    if (!this.options.contentSourceId) return !this.options.dev;
+    const sourceId = getPlainModuleSource(this.options.contentSourceId);
 
     if (sourceId.startsWith("preview-") || sourceId === "preview" || sourceId === "preview-draft") {
       return false;

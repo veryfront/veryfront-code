@@ -377,8 +377,7 @@ Deno.test("prepareDefaultHostedChildForkToolAssembly closes sources when tool se
 
   assertEquals(result, {
     ok: false,
-    errorMessage:
-      "Requested fork tools not available in runtime: not_a_real_tool. Available: create_file, web_fetch, web_search.",
+    errorMessage: "Requested fork tools not available in runtime: not_a_real_tool.",
   });
   assertEquals(closeCalls, ["tooling", "runtime"]);
 });
@@ -412,8 +411,7 @@ Deno.test("prepareDefaultHostedChildForkToolAssembly still closes the runtime wh
     result,
     {
       ok: false,
-      errorMessage:
-        "Requested fork tools not available in runtime: not_a_real_tool. Available: create_file, web_fetch, web_search.",
+      errorMessage: "Requested fork tools not available in runtime: not_a_real_tool.",
     },
     "selection failure must be returned, not rethrown from a rejecting closer",
   );
