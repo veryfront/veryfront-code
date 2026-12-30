@@ -1849,6 +1849,7 @@ it("opens the next RC only after a successful stable publication on main", async
     "${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' && inputs.maintenance_release_number == '' && needs.version-check.outputs.is_stable == 'true' && needs.version-check.outputs.stable_release_requested == 'true' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' }}",
   );
   assertEquals(job.permissions, {});
+  assertEquals(job.environment, "pull-request-auto-merge");
   assertEquals(job.concurrency, {
     group: "prepare-next-rc",
     "cancel-in-progress": false,
@@ -1865,15 +1866,21 @@ it("opens the next RC only after a successful stable publication on main", async
     "actions/create-github-app-token@",
   );
   assertEquals(steps[0].with, {
-    "client-id": "${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}",
-    "private-key": "${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}",
+    "client-id": "${{ vars.VERYFRONT_AUTO_MERGE_APP_CLIENT_ID }}",
+    "private-key": "${{ secrets.VERYFRONT_AUTO_MERGE_APP_PRIVATE_KEY }}",
     owner: "veryfront",
     repositories: "veryfront-code",
     "permission-contents": "write",
     "permission-pull-requests": "write",
   });
   assertStringIncludes(String(steps[1].uses), "actions/github-script@");
-  assertEquals(asRecord(steps[1].with, "script inputs")["retries"], 0);
+  const inputs = asRecord(steps[1].with, "script inputs");
+  assertEquals(inputs.retries, 0);
+  assertEquals(inputs["github-token"], "${{ steps.app-token.outputs.token }}");
+  assertEquals(steps[2].env, {
+    GH_TOKEN: "${{ steps.app-token.outputs.token }}",
+    PR_URL: "${{ steps.prepare.outputs.pr_url }}",
+  });
   assertEquals(steps[1].env, {
     STABLE_VERSION: "${{ needs.release.outputs.version }}",
   });
@@ -1942,6 +1949,10 @@ async function runNextRcFixture(options: NextRcFixtureOptions = {}) {
       }
       return Promise.resolve({ data });
     };
+  const parentTrees = new Map<unknown, string>([
+    ["main-sha", "main-tree"],
+    ["old-main-sha", "old-main-tree"],
+  ]);
   const github = {
     rest: {
       pulls: {
@@ -2001,11 +2012,7 @@ async function runNextRcFixture(options: NextRcFixtureOptions = {}) {
                 sha: options.movedMain ? "old-main-sha" : "main-sha",
               }],
               tree: {
-                sha: args.commit_sha === "main-sha"
-                  ? "main-tree"
-                  : args.commit_sha === "old-main-sha"
-                  ? "old-main-tree"
-                  : options.orphan,
+                sha: parentTrees.get(args.commit_sha) ?? options.orphan,
               },
             },
           }),
@@ -2177,7 +2184,7 @@ it("resumes auto-merge only for its own generated PR and preserves explicit hold
   const pr = {
     number: 42,
     title: "chore(release): prepare 0.1.1296-rc",
-    user: { login: "veryfront-code-release[bot]" },
+    user: { login: "veryfront-code-auto-merge[bot]" },
     head: {
       ref: "release/prepare-0.1.1296-rc",
       repo: { full_name: "example/code" },
@@ -2198,6 +2205,7 @@ it("resumes auto-merge only for its own generated PR and preserves explicit hold
   for (
     const held of [
       { ...pr, draft: true },
+      { ...pr, auto_merge: { merge_method: "squash" } },
       { ...pr, labels: [{ name: "blocked" }] },
       { ...pr, user: { login: "maintainer" } },
       { ...pr, head: { ...pr.head, ref: "manual/rc" } },

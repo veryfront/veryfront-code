@@ -542,11 +542,15 @@ describe("repository hardening", () => {
     assertEquals(workflow.includes("actions/checkout"), false);
   });
 
-  it("recognizes the release automation in both CLA identity checks", async () => {
+  it("checks contributors on automated RC PRs and recognizes the PR App", async () => {
     const workflow = await readText(".github/workflows/cla.yml");
     const cla = jobBlock(workflow, "cla");
 
-    assert(cla.includes("github.event.pull_request.user.login != 'veryfront-code-release[bot]'"));
-    assert(cla.includes("veryfront-code-release\\[bot\\]"));
+    assertEquals(
+      cla.includes("github.event.pull_request.user.login != 'veryfront-code-auto-merge[bot]'"),
+      false,
+    );
+    assert(cla.includes("pulls/${PR_NUMBER}/commits"));
+    assert(cla.includes("veryfront-code-auto-merge\\[bot\\]"));
   });
 });

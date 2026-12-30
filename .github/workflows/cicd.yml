@@ -3354,20 +3354,20 @@ jobs:
   prepare-next-rc:
     needs: [version-check, release, publish-public-release]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' && inputs.maintenance_release_number == '' && needs.version-check.outputs.is_stable == 'true' && needs.version-check.outputs.stable_release_requested == 'true' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 5
-    environment: production
+    environment: pull-request-auto-merge
     permissions: {}
     concurrency:
       group: prepare-next-rc
       cancel-in-progress: false
     steps:
-      - name: Create release GitHub App token
-        id: release-app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      - name: Create repository auto-merge App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.VERYFRONT_AUTO_MERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.VERYFRONT_AUTO_MERGE_APP_PRIVATE_KEY }}
           owner: veryfront
           repositories: veryfront-code
           permission-contents: write
@@ -3379,7 +3379,7 @@ jobs:
         env:
           STABLE_VERSION: ${{ needs.release.outputs.version }}
         with:
-          github-token: ${{ steps.release-app-token.outputs.token }}
+          github-token: ${{ steps.app-token.outputs.token }}
           retries: 0
           script: |
             const { owner, repo } = context.repo;
@@ -3399,13 +3399,13 @@ jobs:
             const open = await github.paginate(github.rest.pulls.list, {
               owner, repo, base: "main", state: "open", per_page: 100,
             });
-            const isOwned = (pr) => pr.user?.login === "veryfront-code-release[bot]" &&
+            const isOwned = (pr) => pr.user?.login === "veryfront-code-auto-merge[bot]" &&
               pr.head?.repo?.full_name === `${owner}/${repo}` && pr.head.ref === branch;
             const existingPr = open.find(isOwned) ?? open.find((pr) => pr.title === title &&
               pr.head?.repo?.full_name === `${owner}/${repo}`);
             if (existingPr) {
               // Resume only automation this job owns. Explicit holds remain authoritative.
-              if (isOwned(existingPr) && !existingPr.draft &&
+              if (isOwned(existingPr) && !existingPr.draft && !existingPr.auto_merge &&
                   !existingPr.labels?.some((label) => label.name === "blocked")) {
                 core.setOutput("pr_url", existingPr.html_url);
               }
@@ -3514,7 +3514,7 @@ jobs:
       - name: Enable normal auto-merge
         if: ${{ steps.prepare.outputs.pr_url != '' }}
         env:
-          GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_URL: ${{ steps.prepare.outputs.pr_url }}
         run: gh pr merge "$PR_URL" --repo "$GITHUB_REPOSITORY" --auto
 
