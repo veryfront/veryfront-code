@@ -798,9 +798,12 @@ describe("release assets: scaffolded project build", () => {
         for (const route of ["/", "/alias"]) {
           assert(manifest.routes[route]?.modules.includes(target), route);
           assert(!manifest.routes[route]?.modules.includes(`${target}.js`), route);
-          const page = manifest.modules[route === "/" ? "pages/index.tsx" : "pages/alias.tsx"];
+          const page: ReleaseAssetEntry | undefined =
+            manifest.modules[route === "/" ? "pages/index.tsx" : "pages/alias.tsx"];
           assertExists(page);
-          const upload = rec.uploads.find((entry) => entry.hash === page.contentHash);
+          const upload: Recorded["uploads"][number] | undefined = rec.uploads.find((entry) =>
+            entry.hash === page.contentHash
+          );
           assertExists(upload);
           assertStringIncludes(
             new TextDecoder().decode(upload.bytes),
