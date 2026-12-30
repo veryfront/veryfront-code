@@ -126,11 +126,13 @@ export function runStreamLifecycle<TProviderPart>(
       );
       cleanup();
     };
-    const attemptDeadline = createAbsoluteDeadline({
-      timer: createClockDeadlineTimer(policy.clock),
-      delayMs: policy.attemptTimeoutMs,
-      onDeadline: settleAttemptTimeout,
-    });
+    const armAttemptDeadline = () =>
+      createAbsoluteDeadline({
+        timer: createClockDeadlineTimer(policy.clock),
+        delayMs: Math.max(0, deadlines.attemptDeadlineMs - policy.clock.nowMs()),
+        onDeadline: settleAttemptTimeout,
+      });
+    let attemptDeadline = armAttemptDeadline();
     try {
       if (activeCancellation.source) return;
       try {
@@ -317,6 +319,15 @@ export function runStreamLifecycle<TProviderPart>(
         }
         let signals: readonly StreamProviderSignal[];
         try {
+          // Hosted required-finish streams use the attempt budget as a
+          // provider inactivity deadline. Synthetic status frames never renew it.
+          if (
+            policy.streamRequiresFinish && input.provider.isProviderActivity?.(next.value) !== false
+          ) {
+            attemptDeadline.dispose();
+            deadlines.renewAttemptDeadline();
+            attemptDeadline = armAttemptDeadline();
+          }
           signals = input.provider.decode(next.value, reducer.snapshot);
         } catch (error) {
           settleProviderFailure(

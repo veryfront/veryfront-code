@@ -23,6 +23,7 @@ export type StreamReadRace<T> =
 
 export interface StreamDeadlineController {
   readonly attemptDeadlineMs: number;
+  renewAttemptDeadline(): void;
   resumeProviderWait(snapshot: Readonly<StreamSnapshot>): void;
   pauseProviderWait(): void;
   noteSemanticProgress(snapshot: Readonly<StreamSnapshot>): void;
@@ -79,7 +80,8 @@ export function createStreamDeadlineController(input: {
   attemptDeadlineMs: number;
   disposeSignal: AbortSignal;
 }): StreamDeadlineController {
-  const { clock, policy, attemptDeadlineMs, disposeSignal } = input;
+  const { clock, policy, disposeSignal } = input;
+  let attemptDeadlineMs = input.attemptDeadlineMs;
   let activeKind: StreamProviderDeadlineKind | null = null;
   let remainingMs = 0;
   let deadlineAbsMs: number | null = null;
@@ -136,7 +138,12 @@ export function createStreamDeadlineController(input: {
   };
 
   return {
-    attemptDeadlineMs,
+    get attemptDeadlineMs() {
+      return attemptDeadlineMs;
+    },
+    renewAttemptDeadline() {
+      attemptDeadlineMs = clock.nowMs() + policy.attemptTimeoutMs;
+    },
     resumeProviderWait(snapshot) {
       const now = clock.nowMs();
       const kind = selectKind(snapshot);
