@@ -24,13 +24,15 @@ export interface UseChatScrollOptions {
 /** Result of {@link useChatScroll}. */
 export interface UseChatScrollResult<
   T extends HTMLElement,
-  C extends HTMLElement = HTMLDivElement,
+  C extends HTMLElement = HTMLElement,
 > {
   /** Attach to the scrollable container. */
   scrollRef: React.RefObject<T | null>;
   /**
    * Attach to the element that grows as content arrives (the inner content
    * wrapper). Its height is observed to follow streaming output.
+   * Name its element type as the second type argument, for example
+   * `useChatScroll<HTMLDivElement, HTMLDivElement>(…)`.
    */
   contentRef: React.RefObject<C | null>;
   /** True while the viewport sits within `threshold` of the bottom. */
@@ -57,7 +59,7 @@ export interface UseChatScrollResult<
  */
 export function useChatScroll<
   T extends HTMLElement,
-  C extends HTMLElement = HTMLDivElement,
+  C extends HTMLElement = HTMLElement,
 >(
   contentKey: number,
   { threshold = 64 }: UseChatScrollOptions = {},

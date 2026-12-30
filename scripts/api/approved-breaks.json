@@ -627,5 +627,27 @@
     "digests": {
       "./agent#AgentConfig changed": "029d1bb3f08d"
     }
+  },
+  {
+    "reason": "useChatScroll and UseChatScrollResult take an optional second type argument for the element of contentRef. It defaults to HTMLElement, the type used before.",
+    "migration": "None. To attach contentRef to a div, call useChatScroll<HTMLDivElement, HTMLDivElement>().",
+    "compatible": true,
+    "breaks": [
+      "./chat#useChatScroll changed"
+    ],
+    "digests": {
+      "./chat#useChatScroll changed": "73e9fb26f608"
+    }
+  },
+  {
+    "reason": "UseChatScrollResult takes the same optional second type argument as useChatScroll. It defaults to HTMLElement, the type used before.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "./chat#UseChatScrollResult changed"
+    ],
+    "digests": {
+      "./chat#UseChatScrollResult changed": "06511ab86ed3"
+    }
   }
 ]
