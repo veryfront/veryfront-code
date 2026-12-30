@@ -1478,9 +1478,6 @@
       "jsr:@std/testing@1.0.17"
     ],
     "packageJson": {
-      "dependencies": [
-        "npm:knip@6.57.0"
-      ],
       "overrides": {
         "tldts": "7.4.16",
         "tldts-core": "7.4.16"

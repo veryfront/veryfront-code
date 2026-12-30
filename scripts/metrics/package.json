@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "scripts": {
+    "dead-code": "knip --directory ../.. --config scripts/metrics/knip.mjs --no-config-hints"
+  },
+  "devDependencies": {
+    "knip": "6.8.0"
+  }
+}

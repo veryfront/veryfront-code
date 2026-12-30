@@ -4,10 +4,7 @@
     "tldts": "7.4.16",
     "tldts-core": "7.4.16"
   },
-  "devDependencies": {
-    "knip": "6.57.0"
-  },
   "scripts": {
-    "metrics:dead-code": "knip --config scripts/lint/knip.mjs --no-config-hints"
+    "metrics:dead-code": "npm --prefix scripts/metrics run dead-code --"
   }
 }
