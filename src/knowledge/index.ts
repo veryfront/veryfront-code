@@ -1803,6 +1803,19 @@ export function createSearchKnowledgeTool(
     return searchScopedProjectKnowledge(lookup, config, context, owner);
   }
 
+  const searchDescription = frameworkSearch
+    ? "Search authorized knowledge by path, frontmatter and document text. " +
+      "A document-text match returns the matching passages and, for a paged document, their page. " +
+      "page_info.next is present only when more results exist: to continue, pass it as cursor. " +
+      "Never write a cursor yourself."
+    : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target.";
+  const quoteRule =
+    "Copy every quote character for character from a single returned passage or document. " +
+    "Never edit or add brackets inside quotation marks, even to fix grammar. " +
+    "Rephrase your own sentence around the quote or quote a shorter exact span. " +
+    "Prefer a span of at least six words when possible so it can be cited. " +
+    "Keep paraphrases outside quotation marks.";
+
   return tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>({
     id,
     ...(frameworkOwned && {
@@ -1814,12 +1827,7 @@ export function createSearchKnowledgeTool(
       },
     }),
     description: description ??
-      (frameworkSearch
-        ? "Search authorized knowledge by path, frontmatter and document text. " +
-          "A document-text match returns the matching passages and, for a paged document, their page. " +
-          "page_info.next is present only when more results exist: to continue, pass it as cursor. " +
-          "Never write a cursor yourself."
-        : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target."),
+      (frameworkOwned ? `${searchDescription} ${quoteRule}` : searchDescription),
     inputSchema: knowledgeInputSchema(),
     execute: async (input, context) =>
       withoutEmptyNextPage(await executeSearchKnowledge(input, context)),
