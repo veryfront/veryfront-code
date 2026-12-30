@@ -14,7 +14,7 @@ export const schedulesHelp: CommandHelp = {
   ],
   notes: [
     "Listings show the schedule timezone after the cron expression when the definition sets one.",
-    "Listings show the stored schedule status and health on the main branch when available.",
+    "Listings show status and health on main and by environment ID. JSON keeps main in storedSchedule and lists environmentSchedules separately.",
     'Each line shows the last run start time when available, or "never" if no start was recorded.',
     "In JSON, storedSchedule contains id, status, and optional health_status with state and last_run_at.",
     "The last_run_at field is null if no run start was recorded.",
