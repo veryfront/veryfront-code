@@ -7,6 +7,7 @@ import {
   type ClientPageIslandLayout,
   hasUseClientDirective,
   hasUseServerDirective,
+  isAppRouterPath,
   planClientPageIsland,
 } from "./page-island.ts";
 
@@ -51,6 +52,28 @@ function createOptions(
 }
 
 describe("rendering/rsc/page-island", () => {
+  it("recognizes App Router files by their folder in the project", () => {
+    const cases: [path: string, projectDir: string, appDir: string, expected: boolean][] = [
+      ["/app/app/page.tsx", "/app", "app", true],
+      ["app/page.tsx", "/app", "app", true],
+      ["app/pages/page.tsx", "/app", "app", true],
+      ["/app/pages/index.tsx", "/app", "app", false],
+      ["pages/index.tsx", "/app", "app", false],
+      ["/app/src/app/page.tsx", "/app", "src/app", true],
+      ["/app/src/pages/index.tsx", "/app", "src/app", false],
+      ["/srv/app/pages/index.tsx", "/srv/app", "app", false],
+      ["/project/app/page.tsx", "/project", "app", true],
+      // Relative to the project, with a leading slash.
+      ["/app/page.tsx", "/project", "app", true],
+      ["/pages/index.tsx", "/project", "app", false],
+      ["/app/page.tsx", "/", "app", true],
+      ["/pages/index.tsx", "/", "app", false],
+    ];
+    for (const [path, projectDir, appDir, expected] of cases) {
+      assertEquals(isAppRouterPath(path, projectDir, appDir), expected, `${path} in ${projectDir}`);
+    }
+  });
+
   it("recognizes use client within a directive prologue after leading trivia", () => {
     const source =
       `\uFEFF#!/usr/bin/env -S deno run\n/* license */\n\"use strict\"\n// boundary\n'use client'\nexport default null;`;

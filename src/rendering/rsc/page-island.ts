@@ -192,6 +192,8 @@ export function isAppRouterPath(pagePath: string, projectDir: string, appDir: st
   const pageFile = normalize(isAbsolute(pagePath) ? pagePath : join(projectRoot, pagePath));
 
   if (isPathInside(pageFile, appRoot)) return true;
+  // A path in the project is complete, also if the project's own folder is named `app`.
+  if (isPathInside(pageFile, projectRoot)) return false;
 
   // Hydration paths can be project-relative while retaining a leading slash.
   const projectRelativePage = normalize(join(projectRoot, pagePath.replace(/^[/\\]+/, "")));
