@@ -594,6 +594,9 @@ describe("the head of a layout that also runs in the browser", () => {
     assertEquals(canonicals.map((link) => link.getAttribute("href")), ["/inner"]);
   });
 
+  /** The tags that have an effect. */
+  const NAMED = ["rel", "name", "property"].map((name) => `[${name}]:not([${name}=""])`).join();
+
   it("knows a tag of the page that names its kind in another way", async () => {
     const tags: [string, Record<string, string>][] = [
       ['<meta property="og:title" content="page">', { name: "og:title", content: "layout" }],
@@ -611,7 +614,7 @@ describe("the head of a layout that also runs in the browser", () => {
       await stop();
       await start(pageTag, [{ tagName: "meta", attributes: Object.entries(layoutTag) }]);
       await render(React.createElement("meta", layoutTag));
-      const metas = [...dom.window.document.head.querySelectorAll("meta:is([name], [property])")];
+      const metas = [...dom.window.document.head.querySelectorAll(NAMED)];
       assertEquals(metas.map((meta) => meta.getAttribute("content")), ["page"], pageTag);
     }
   });
@@ -642,6 +645,59 @@ describe("the head of a layout that also runs in the browser", () => {
     await render(null);
     await render([link("/outer")]);
     assertEquals(canonicals(), ["/outer"]);
+  });
+
+  it("applies the page's tag again after a layout's, and then leaves both alone", async () => {
+    await stop();
+    const layoutTag = { name: "viewport", content: "layout" };
+    await start('<meta name="viewport" content="page">', [
+      { tagName: "meta", attributes: Object.entries(layoutTag) },
+    ]);
+    const { document, MutationObserver } = dom.window;
+    const changed: (string | null)[] = [];
+    new MutationObserver((records: MutationRecord[]) => {
+      for (const { target } of records) {
+        const tag = target as Element;
+        if (tag.getAttribute("name")) changed.push(tag.getAttribute("content"));
+      }
+    }).observe(document.head, { subtree: true, attributes: true });
+    const viewport = React.createElement("meta", { key: "viewport", ...layoutTag });
+    await render([viewport]);
+    await settle();
+    assertEquals(changed.at(-1), "page");
+    changed.length = 0;
+    await render([viewport, React.createElement("meta", { key: "a", name: "a", content: "b" })]);
+    await settle();
+    assertEquals(changed, []);
+  });
+
+  it("does not bring back a name that React removed", async () => {
+    await stop();
+    const layoutTag = { name: "og:title", property: "og:title", content: "layout" };
+    await start("<title>Page</title>", [{
+      tagName: "meta",
+      attributes: Object.entries(layoutTag),
+    }]);
+    const page = React.createElement("meta", { key: "p", property: "og:title", content: "page" });
+    const layout = (property?: string) =>
+      React.createElement("meta", { ...layoutTag, key: "l", property });
+    await render([page, layout("og:title")]);
+    await render([page, layout()]);
+    await render([layout()]);
+    const [tag, ...others] = dom.window.document.head.querySelectorAll('meta[content="layout"]');
+    assertEquals(others, []);
+    assertEquals([tag!.getAttribute("name"), tag!.getAttribute("property")], ["og:title", null]);
+  });
+
+  it("shows the next layout's title from the server once the inner layout is gone", async () => {
+    await stop();
+    const titles = ["Outer", "Middle", "Inner"];
+    await start(titles.toReversed().map((text) => `<title>${text}</title>`).join(""), [], titles);
+    const { part } = latePart(title("middle", "Middle"));
+    await render([title("outer", "Outer"), part, title("inner", "Inner")]);
+    assertEquals(dom.window.document.title, "Inner");
+    await render([title("outer", "Outer"), part]);
+    assertEquals(dom.window.document.title, "Middle");
   });
 
   it("shows a title that Head adds before a late layout's", async () => {
@@ -691,7 +747,7 @@ describe("the head of a layout that also runs in the browser", () => {
           const tree = [TAGS[0], ...tags];
           await (mode === "render" ? render(tree) : hydrate(tree));
 
-          const canonicals = dom.window.document.head.querySelectorAll("link[rel]");
+          const canonicals = dom.window.document.head.querySelectorAll(NAMED);
           assertEquals([...canonicals].map((node) => node.getAttribute("href")), [page]);
         });
       }

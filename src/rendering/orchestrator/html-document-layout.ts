@@ -258,8 +258,10 @@ export function findOverriddenLayoutTags(
  *   manages have. React would write another title into them otherwise. `Head` can
  *   take over a title in place, so the attribute that shows this is observed.
  * - Of the tags that name the same thing, such as the canonical address, one has
- *   an effect: the page's, or else the innermost layout's. The others lose the
- *   attribute that names it until that one goes away or names something else.
+ *   an effect: the page's, or else the innermost layout's. In the others the
+ *   attribute that names it is empty until that one goes away or names something
+ *   else. A browser can apply a viewport or referrer tag as soon as it changes, so
+ *   the one that has an effect is applied again after that.
  *
  * The last two go on after the start, because a layout's tags may arrive late.
  * A tag that React uses always stays. The script ignores its own changes and tags
@@ -294,20 +296,31 @@ export function buildLayoutHeadScript(
     replaceable.push({node:node,place:place,names:[]});
     return hasOther(kind(node),[node]);
   }
+  function isOff(t){return t.names.length>0}
+  function setNames(node,names){names.forEach(function(n){if(node.getAttribute(n[0])==="")node.setAttribute(n[0],n[1])})}
+  function restore(t){setNames(t.node,t.names);t.names=[]}
+  function turnOff(t){
+    t.names=["rel","name","property"].filter(function(n){return t.node.getAttribute(n)}).map(function(n){return [n,t.node.getAttribute(n)]});
+    t.names.forEach(function(n){t.node.setAttribute(n[0],"")});
+    [].forEach.call(head.children,function(e){if(e.tagName==="META"&&kind(e)===t.kind)e.setAttribute("content",e.getAttribute("content")||"")});
+  }
   function chooseReplaceable(){
     replaceable=replaceable.filter(function(t){return t.node.parentNode===head}).sort(function(a,b){return a.place-b.place});
-    replaceable.forEach(function(t){t.names.forEach(function(n){if(!t.node.hasAttribute(n[0]))t.node.setAttribute(n[0],n[1])})});
+    replaceable.forEach(function(t){
+      if(t.names.some(function(n){return t.node.getAttribute(n[0])!==""}))restore(t);
+      var named=t.node.cloneNode(false);
+      setNames(named,t.names);
+      t.kind=kind(named);
+    });
+    var nodes=replaceable.map(function(t){return t.node});
     var lost=replaceable.filter(function(t,index){
-      return hasOther(kind(t.node),replaceable.slice(index).map(function(o){return o.node}));
+      return hasOther(t.kind,nodes)||replaceable.slice(0,index).some(function(o){return o.kind===t.kind});
     });
-    replaceable.forEach(function(t){t.names=[]});
-    lost.forEach(function(t){
-      t.names=["rel","name","property"].filter(function(n){return t.node.hasAttribute(n)}).map(function(n){return [n,t.node.getAttribute(n)]});
-      t.names.forEach(function(n){t.node.removeAttribute(n[0])});
-    });
+    replaceable.forEach(function(t){if(isOff(t)&&lost.indexOf(t)<0)restore(t)});
+    lost.forEach(function(t){if(!isOff(t))turnOff(t)});
   }
-  var SERVER=layoutTitles.length,PAGE=SERVER+1,titles=[],server=head.querySelector("title");
-  function track(node,rank){titles.push({node:node,rank:rank})}
+  var SERVER=layoutTitles.length,PAGE=SERVER+1,titles=[];
+  function track(node,rank,place){titles.push({node:node,rank:rank,place:place})}
   function hasPageTitle(){return titles.some(function(t){return t.rank===PAGE})}
   function showBestTitle(){
     var best=titles.reduce(function(a,b){return b.rank>=a.rank?b:a},{rank:-1}).node;
@@ -324,32 +337,32 @@ export function buildLayoutHeadScript(
       titles.forEach(function(t){if(t.node===e)replaced=t});
       return false;
     });
-    if(node.tagName==="TITLE")track(node,!isLayoutTitle?PAGE:replaced?replaced.rank:place);
+    if(node.tagName==="TITLE")track(node,!isLayoutTitle?PAGE:replaced?replaced.rank:place,place);
     return isLayoutTitle;
   }
   function isStart(node){return usedByReact(node)&&!/^(stylesheet|preload|modulepreload|preconnect|dns-prefetch)$/.test(node.rel)}
-  head.querySelectorAll("title").forEach(function(t){t.setAttribute("itemprop","")});
-  if(server)track(server,server.text===layoutTitles[SERVER-1]?SERVER-1:SERVER);
-  var observer=new MutationObserver(function(records){
+  head.querySelectorAll("title").forEach(function(t,index){
+    var place=layoutTitles.lastIndexOf(t.text);
+    t.setAttribute("itemprop","");
+    if(index===0&&place!==SERVER-1)track(t,SERVER,place);
+    else if(place>=0)track(t,place,place);
+  });
+  function update(records){
     var starts=false,hadPageTitle=hasPageTitle(),hasNewLayoutTitle=false;
     records.forEach(function(r){r.addedNodes.forEach(function(node){
       starts=isStart(node)||starts;
       hasNewLayoutTitle=added(node)||hasNewLayoutTitle;
     })});
     titles=titles.filter(function(t){return t.node.parentNode===head});
-    if(hadPageTitle&&hasNewLayoutTitle&&!hasPageTitle())titles.forEach(function(t){if(t.rank===SERVER)t.rank=layoutTitles.lastIndexOf(t.node.text)});
+    if(hadPageTitle&&hasNewLayoutTitle&&!hasPageTitle())titles.forEach(function(t){if(t.rank===SERVER)t.rank=t.place});
     chooseReplaceable();
     showBestTitle();
     started=started||starts;
     observer.takeRecords();
     changes.takeRecords();
-  });
-  var changes=new MutationObserver(function(){
-    chooseReplaceable();
-    showBestTitle();
-    observer.takeRecords();
-    changes.takeRecords();
-  });
+  }
+  var observer=new MutationObserver(update);
+  var changes=new MutationObserver(function(){update(observer.takeRecords())});
   observer.observe(head,{childList:true});
   changes.observe(head,{subtree:true,attributes:true,attributeFilter:["${HEAD_REACT_MANAGED_ATTRIBUTE}","rel","name","property","media"]});
 })();
