@@ -278,7 +278,7 @@ const resolveWorkerHelper = claimWorkerHelperReader("integrations");
 
 /**
  * Which credential a framework integration request carries. `run` is the exact run
- * credential project tools also receive; both helper kinds narrow it away from project
+ * credential held privately by the host; both helper kinds narrow it away from project
  * code, and `host` is a single-project runtime's own credential.
  */
 type IntegrationRequestCredentialKind = "run" | "worker-helper" | "scoped-helper" | "host";
