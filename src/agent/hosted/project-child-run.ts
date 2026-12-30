@@ -1,5 +1,5 @@
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
-import { waitForHostedChildStatusPoll } from "./child-status.ts";
+import { waitForHostedChildStatusPoll } from "./child-status-poll.ts";
 import { agentLogger } from "#veryfront/utils";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { getRuntimeAgentRuntimeOverridesSchema } from "../runtime/agent-invocation-contract.ts";
@@ -106,7 +106,8 @@ async function resolveProjectSelection(input: ProjectChildRequest) {
   for (const { id, source_path } of catalog.data.data) {
     if (selected(id)) return selection;
     // Files without an explicit ID register under their camelCase file name.
-    if (source_path?.endsWith("/" + id + ".ts") && selected(filenameToId(source_path))) {
+    const implicit = [".ts", ".tsx"].some((ext) => source_path?.endsWith("/" + id + ext));
+    if (implicit && source_path && selected(filenameToId(source_path))) {
       return selection;
     }
   }

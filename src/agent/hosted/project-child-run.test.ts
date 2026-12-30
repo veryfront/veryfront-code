@@ -318,22 +318,27 @@ it("retains the admitted IDs when cancellation cannot be confirmed", async () =>
   });
 });
 
-it("handles an implicit camelCase tool ID and ignores an unrelated catalog entry", async () => {
-  const result = await request(
-    {
-      ...selection,
-      resolveTools: () => Promise.resolve({ names: ["myCalculator"], excluded: [] }),
-    },
-    () => Promise.resolve(Response.json(child)),
-    {
-      tools: () =>
-        Response.json({
-          data: [{ id: "other" }, { id: "my-calculator", source_path: "tools/my-calculator.ts" }],
-        }),
-    },
-  );
-  assertEquals(result?.status, "completed");
-});
+for (const extension of [".ts", ".tsx"]) {
+  it(`handles an implicit camelCase tool ID from a ${extension} file and ignores an unrelated catalog entry`, async () => {
+    const result = await request(
+      {
+        ...selection,
+        resolveTools: () => Promise.resolve({ names: ["myCalculator"], excluded: [] }),
+      },
+      () => Promise.resolve(Response.json(child)),
+      {
+        tools: () =>
+          Response.json({
+            data: [{ id: "other" }, {
+              id: "my-calculator",
+              source_path: "tools/my-calculator" + extension,
+            }],
+          }),
+      },
+    );
+    assertEquals(result?.status, "completed");
+  });
+}
 
 it("collects the admission receipt before cancelling when the parent aborts during POST", async () => {
   const parent = new AbortController();
