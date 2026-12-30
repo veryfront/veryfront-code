@@ -1,3 +1,5 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
+
 /** Wait for the next child status poll, waking promptly on cancellation. */
 export async function waitForHostedChildStatusPoll(
   ms: number,
@@ -8,10 +10,12 @@ export async function waitForHostedChildStatusPoll(
   }
 
   await new Promise<void>((resolve) => {
-    const timeoutId = setTimeout(() => {
-      abortSignal?.removeEventListener("abort", resolveOnAbort);
-      resolve();
-    }, ms);
+    const timeoutId = runOutsideRequests(() =>
+      setTimeout(() => {
+        abortSignal?.removeEventListener("abort", resolveOnAbort);
+        resolve();
+      }, ms)
+    );
 
     const resolveOnAbort = () => {
       clearTimeout(timeoutId);
