@@ -16,7 +16,10 @@ const VF_SOURCE_SUFFIX = " */\n";
  * This enables recovery when URL mapping is missing from distributed cache.
  */
 export function embedSourceUrl(code: string, sourceUrl: string): string {
-  if (code.startsWith(VF_SOURCE_PREFIX)) return code;
+  // Downloaded code can start with such a comment itself. Only the real address counts.
+  while (extractSourceUrl(code) !== null) {
+    code = code.slice(code.indexOf(VF_SOURCE_SUFFIX) + VF_SOURCE_SUFFIX.length);
+  }
   return `${VF_SOURCE_PREFIX}${sourceUrl}${VF_SOURCE_SUFFIX}${code}`;
 }
 

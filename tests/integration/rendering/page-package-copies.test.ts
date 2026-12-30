@@ -2,6 +2,7 @@ import "../../_helpers/context.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
+import nodeModule from "node:module";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { withStoredSite } from "../routing/stored-site.test-helpers.ts";
@@ -78,6 +79,28 @@ async function separately(run: () => Promise<void>): Promise<void> {
 }
 
 describe("page packages of several projects", () => {
+  // First, because the hooks are installed once.
+  it("answers each page with an error while the hooks can't be installed", () =>
+    separately(async () => {
+      const runtime = nodeModule as { registerHooks?: unknown };
+      const { registerHooks } = runtime;
+      runtime.registerHooks = () => {
+        throw new Error("no hooks now");
+      };
+      try {
+        for (const router of ["pages", "app"] as const) {
+          for (const name of ["no-hooks-first", "no-hooks-second", "no-hooks-first"]) {
+            assertEquals(await open(name, router, "production"), "status 500", router);
+          }
+        }
+      } finally {
+        runtime.registerHooks = registerHooks;
+      }
+      for (const name of ["no-hooks-first", "no-hooks-second"]) {
+        assertEquals(await open(name, "pages", "preview"), `value ${name} ${name} true`);
+      }
+    }));
+
   for (const router of ["pages", "app"] as const) {
     it(`gives each project its own packages in the ${router} router`, () =>
       separately(async () => {
