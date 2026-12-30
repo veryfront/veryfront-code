@@ -941,3 +941,46 @@ describe("agent runtime tool schema target without model facts", () => {
     assertEquals(names.length, 128);
   });
 });
+
+for (const mode of ["generate", "stream"] as const) {
+  it(`proxy ${mode} keeps the configured result reader schema stable before oversized output`, async () => {
+    const model = scriptedModel([
+      {
+        toolCalls: [{
+          id: "search",
+          name: "veryfront__tool_search",
+          input: { query: "list_records" },
+        }],
+      },
+      {
+        toolCalls: [{
+          id: "records",
+          name: "veryfront__tool_call",
+          input: { name: "list_records", input: {} },
+        }],
+      },
+      { text: "listed" },
+    ], { modelId: "hosted/proxy-result-context", only: mode });
+    const assistant = agent({
+      id: "proxy-result-context",
+      model: "hosted/proxy-result-context",
+      system: "List records.",
+      skills: false,
+      tools: { list_records: listRecordsTool() },
+      toolLoading: "proxy",
+      maxSteps: 4,
+      toolResultContext: { maxInlineBytes: 32, previewBytes: 24 },
+      resolveModelTransport: () => ({ model }),
+    });
+    if (mode === "generate") await assistant.generate({ input: "list records" });
+    else await (await assistant.stream({ input: "list records" })).toDataStreamResponse().text();
+    const initial = model.toolNames(0);
+    assert(initial.includes("veryfront__get_tool_result"));
+    assertEquals(model.toolNames(1), initial);
+    assertEquals(model.toolNames(2), initial);
+    const result = firstToolOutputValue(model.calls[2], "veryfront__tool_call") as {
+      type?: string;
+    };
+    assertEquals(result.type, "tool_result_reference");
+  });
+}

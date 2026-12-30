@@ -617,5 +617,15 @@
     "digests": {
       "./task#TaskRunResult changed": "f074897b1689"
     }
+  },
+  {
+    "reason": "Add opt-in proxy loading to AgentConfig.toolLoading; the only changed stable declaration against 0.1.1297 is this union addition.",
+    "migration": "Handle proxy in exhaustive toolLoading checks. Existing eager/deferred configurations retain their behavior.",
+    "breaks": [
+      "./agent#AgentConfig changed"
+    ],
+    "digests": {
+      "./agent#AgentConfig changed": "029d1bb3f08d"
+    }
   }
 ]

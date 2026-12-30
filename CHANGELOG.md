@@ -26,6 +26,21 @@ The query parameter `__vf_page_data` is reserved in every project. Rename it if
 your project uses it. Projects without root middleware need no other changes.
 See the page data section of the middleware guide.
 
+### Breaking: Handle proxy tool loading in exhaustive mode checks
+
+`AgentConfig.toolLoading` accepts `"proxy"` alongside `"eager"` and `"deferred"`.
+If you exhaustively match the loading mode, add a `"proxy"` case. Existing eager
+and deferred configurations keep their behavior.
+
+Select `toolLoading: "proxy"` to discover ordinary functions by compact signature
+and call them through `veryfront__tool_call` without adding their full schemas to
+later model requests. Bootstrap tools, provider-native tools, framework form and
+skill controls, and agent delegates retain direct schemas.
+
+Affected exports
+
+- `./agent#AgentConfig changed`
+
 ### Reject uncompilable agent output schemas
 
 Agents now reject a raw `outputSchema` before calling the model when the registered

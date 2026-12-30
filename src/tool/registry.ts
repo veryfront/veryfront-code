@@ -1,3 +1,4 @@
+import { inheritDirectToolIdentity } from "./direct-identity.ts";
 import { readSensitiveArguments } from "./sensitive-arguments.ts";
 import { normalizeToolDisplay } from "./display.ts";
 import { readToolDiscoveryMetadata } from "./discovery-metadata.ts";
@@ -148,7 +149,7 @@ export function toolToProviderDefinition(tool: Tool): ToolDefinition {
     } schema for "${tool.id}"`,
   );
 
-  return {
+  return inheritDirectToolIdentity(tool, {
     name: tool.id,
     description: tool.description,
     parameters: jsonSchema,
@@ -159,5 +160,5 @@ export function toolToProviderDefinition(tool: Tool): ToolDefinition {
     ...(display ? { display } : {}),
     ...(sensitiveArguments ? { sensitiveArguments } : {}),
     ...snapshotProviderMcpMetadata(tool.mcp, tool.id),
-  };
+  });
 }
