@@ -24,7 +24,7 @@ import { embedding } from "./embedding.ts";
 import { chunk, documentTypeHasPageMarkers } from "./chunk.ts";
 import { createVeryfrontCloudRagStore } from "./veryfront-cloud/rag-store.ts";
 import { resolveConfiguredEmbeddingModel } from "./model-resolution.ts";
-import { validateRagDocumentSize } from "./rag-document-size.ts";
+import { MAX_TEXT_LENGTH, validateRagDocumentSize } from "./rag-document-size.ts";
 import type {
   RagChunk,
   RagDocumentMeta,
@@ -350,8 +350,6 @@ export function createLocalJsonRagStore(
   const contentExtensions = new Set(config.contentExtensions ?? [".md", ".mdx", ".txt"]);
   const chunkOptions = config.chunkOptions;
   let storeDataCache: StoreDataCache | null = null;
-
-  const MAX_TEXT_LENGTH = 5 * 1024 * 1024; // 5 MB text limit per document
 
   /** Stop an operation whose caller has ended it. Nothing is persisted after this throws. */
   function assertNotCancelled(): void {
