@@ -1611,7 +1611,7 @@ function createImportMapPlugin(options: {
           // Hand it to the HTTP plugin's namespace rather than to esbuild's
           // default resolver, which cannot fetch a URL: that plugin is what
           // enforces the remote allow-list on the module and its own imports.
-          logger.debug(`Import map resolved to HTTP URL: ${args.path} -> ${resolvedPath}`);
+          logger.debug(`Import map resolved to HTTP URL: ${remoteOrigin(resolvedPath)}`);
           return { path: resolvedPath, namespace: "http-url" };
         }
 
@@ -2802,6 +2802,9 @@ function buildTranspiledModuleSourceUncached(options: {
         return target === "" ? null : target;
       };
       const request: BundleOptions = {
+        // Raw diagnostics echo the import line, including URL credentials and
+        // queries. Host builds already report errors through buildFailure.
+        ...(frameworkLinkage === "host" ? { logLevel: "silent" } : {}),
         bundle: true,
         write: false,
         format: "esm",
@@ -2902,6 +2905,7 @@ function buildTranspiledModuleSourceUncached(options: {
               : {}),
           }),
           createHTTPPlugin({
+            hostExecution: frameworkLinkage === "host",
             allowedHosts,
             analyze,
             projectDir,
@@ -2933,6 +2937,9 @@ function buildTranspiledModuleSourceUncached(options: {
           }
           throw error;
         });
+        if (frameworkLinkage === "host") {
+          for (const warning of result.warnings ?? []) logger.warn(redactFreeText(warning.text));
+        }
         if (result.errors?.length) throw buildFailure(result.errors, projectDir, workingDir);
         return result;
       };

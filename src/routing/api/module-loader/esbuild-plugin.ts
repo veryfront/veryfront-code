@@ -39,6 +39,8 @@ const HTTP_MODULE_FETCH_MAX_ATTEMPTS = 3;
 const HTTP_MODULE_FETCH_RETRY_DELAY_MS = 100;
 
 interface HTTPPluginOptions {
+  /** The handler runs in the host process and can use installed dependencies. */
+  hostExecution?: boolean;
   allowedHosts: string[];
   /** Runs each fetched module's capability analysis; in-process by default. */
   analyze?: SourceAnalyzer;
@@ -355,6 +357,19 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
                 } as Message,
               ],
             };
+          }
+
+          // These two bundles exceed the source analysis budget or use computed
+          // reads it cannot verify. Keep the host checker strict and tell the
+          // project how to use the same major without fetching the bundle.
+          if (
+            opts.hostExecution && u.origin === "https://esm.sh" &&
+            (u.pathname === "/zod@3" || u.pathname === "/zod@4")
+          ) {
+            const dependency = u.pathname.slice(1);
+            const text = `Veryfront cannot validate the remote bundle for esm.sh/${dependency}. ` +
+              `Run \`npm install ${dependency}\` in your project and use \`import { z } from "zod"\`.`;
+            return { errors: [{ text, detail: createApiImportRejection(text) }] };
           }
 
           if (u.hostname === "esm.sh") {

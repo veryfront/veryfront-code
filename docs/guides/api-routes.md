@@ -328,6 +328,13 @@ A working handler returns the expected status code and a JSON or streamed
 body. A `404` means the file path does not match the URL; a `405` means the
 HTTP method handler is not exported.
 
+## Use Zod in a local API route
+
+The local API loader cannot validate the remote bundles at `https://esm.sh/zod@3`
+and `https://esm.sh/zod@4`. Run `npm install zod@3` or `npm install zod@4` in
+your project to match the version you use. Replace the URL import with
+`import { z } from "zod"`.
+
 ## Reduce an oversized route
 
 An isolated worker accepts up to 4 MiB (4,194,304 bytes) of prepared code
