@@ -91,7 +91,7 @@ const structuredCloneValue = structuredClone;
 /**
  * Memory backend configuration
  */
-export interface MemoryBackendConfig extends BackendConfig, WorkflowJsonSerializationOptions {
+interface MemoryBackendConfig extends BackendConfig, WorkflowJsonSerializationOptions {
   /** Maximum queue size (default: 10000) */
   maxQueueSize?: number;
 }

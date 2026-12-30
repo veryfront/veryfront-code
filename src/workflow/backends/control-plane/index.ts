@@ -10,12 +10,7 @@
 
 import { ORCHESTRATION_ERROR } from "#veryfront/errors";
 import type { Checkpoint, WorkflowChildRunWaitBoundary, WorkflowRun } from "../../types.ts";
-import {
-  loadMemoryRunState,
-  MemoryBackend,
-  type MemoryBackendConfig,
-  readMemoryRunState,
-} from "../memory.ts";
+import { loadMemoryRunState, MemoryBackend, readMemoryRunState } from "../memory.ts";
 import type { WorkflowBackend, WorkflowRunUpdate } from "../types.ts";
 import {
   entryName,
@@ -58,7 +53,7 @@ export interface ControlPlaneWorkflowBackendConfig {
   runId: string;
   /** Credential of this execution. It replaces the one of the execution that saved the progress. */
   token: string;
-  memory?: MemoryBackendConfig;
+  memory?: ConstructorParameters<typeof MemoryBackend>[0];
 }
 
 const TERMINAL: ReadonlySet<WorkflowRun["status"]> = new Set(["completed", "failed", "cancelled"]);
