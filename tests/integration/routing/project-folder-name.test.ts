@@ -53,7 +53,7 @@ describe("a project folder with the name of the app folder", () => {
         for (const rsc of [true, false]) {
           it(`opens pages of the Pages Router without a document load, ${label}, RSC ${rsc}`, async () => {
             await withStoredSite(site("pages", rsc), async (request) => {
-              // With RSC on, a page without "use client" starts by itself in every folder.
+              // With RSC on, a page without "use client" still loads its document in `/app`.
               for (const name of rsc ? ["open"] : ["open", "plain"]) {
                 const file = `pages/${name}.tsx`;
                 assertEquals(await readClick(request, `/${name}`, file), {
