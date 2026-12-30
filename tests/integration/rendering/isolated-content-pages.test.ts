@@ -351,6 +351,29 @@ export const generateMetadata = () => ({ title: "Generated" });`,
       'content="noindex"',
     ],
     [
+      "a function that reads the module's other exports",
+      `export const metadata = { title: "Own" };
+export function generateMetadata() { return { title: this.metadata.title + "!" }; }`,
+      ">Own!</title>",
+    ],
+    [
+      "an object with a key that names the prototype",
+      `export const metadata = { title: "Own" };
+export const generateMetadata = () => JSON.parse('{ "__proto__": { "title": "Other" } }');`,
+      ">Own</title>",
+    ],
+    [
+      "a function that preloads",
+      `import { preconnect, preload } from "react-dom";
+
+export function generateMetadata() {
+  preconnect("https://example.com");
+  preload("https://example.com/a.css", { as: "style" });
+  return { title: "Preloaded" };
+}`,
+      ">Preloaded</title>",
+    ],
+    [
       "values that are no objects",
       `export const metadata = "text"; export const generateMetadata = () => null;`,
       ">Matter</title>",
@@ -409,13 +432,16 @@ calls: {calls.total}
         `export function generateMetadata() { throw new TypeError("No metadata"); }\n\n# Page\n`,
       "app/rejected/page.mdx":
         `export async function generateMetadata() { throw new TypeError("No metadata"); }\n\n# Page\n`,
+      "app/waiting/page.mdx":
+        `export function generateMetadata() { throw Promise.resolve("No metadata"); }\n\n# Page\n`,
     }, async (projectDir) => {
-      for (const slug of ["thrown", "rejected"]) {
+      for (const slug of ["thrown", "rejected", "waiting"]) {
         for (const isolated of [false, true]) {
           const error = await assertRejects(() => render(projectDir, slug, isolated), Error);
           // The page never rendered, so its error component has nothing to replace.
           assertEquals(resolveSSRFailure(error, { isLocalProject: false }).kind, "server-error");
-          assertStringIncludes(String(error), "No metadata");
+          if (slug !== "waiting") assertStringIncludes(String(error), "No metadata");
+          else assert(!String(error).includes("timed out"), String(error));
         }
       }
     });
@@ -426,8 +452,15 @@ calls: {calls.total}
       "app/layout.tsx": ROOT_LAYOUT,
       "app/function/page.mdx": `export const metadata = { title: () => "Own" };\n\n# Page\n`,
       "app/map/page.mdx": `export const metadata = { og: new Map() };\n\n# Page\n`,
+      "app/cycle/page.mdx": `export function generateMetadata() {
+  const own = { title: "Own" };
+  return Object.assign(own, { own });
+}
+
+# Page
+`,
     }, async (projectDir) => {
-      for (const slug of ["function", "map"]) {
+      for (const slug of ["function", "map", "cycle"]) {
         const error = await assertRejects(() => render(projectDir, slug, true), Error);
         const failure = resolveSSRFailure(error, { isLocalProject: false });
         assert(failure.kind === "overloaded", `${slug}: ${error}`);

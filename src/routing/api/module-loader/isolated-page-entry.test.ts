@@ -20,6 +20,13 @@ describe("readIsolatedPageMetadata", () => {
     );
   });
 
+  it("reads past the tags that React adds", () => {
+    const html = `<link rel="preconnect" href="https://example.com"/>${
+      markup(["object", [["title", "Own"]]])
+    }`;
+    assertEquals(readIsolatedPageMetadata(html), { title: "Own" });
+  });
+
   it("keeps a key that names the prototype as plain data", () => {
     const metadata = readIsolatedPageMetadata(
       markup(["object", [["__proto__", ["object", [["title", "Own"]]]]]]),
@@ -35,7 +42,6 @@ describe("readIsolatedPageMetadata", () => {
         "<p></p>",
         "<h1>Page</h1>",
         "<p>%</p>",
-        `${markup(["object", []])}<b></b>`,
         markup("text"),
         markup(["object", "text"]),
         markup(["object", [1]]),

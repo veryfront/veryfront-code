@@ -75,7 +75,7 @@ function encodeMetadata(value: unknown): unknown {
       return ["object", Object.entries(value).map(([key, item]) => [key, encodeMetadata(item)])];
     }
   }
-  throw new Error("__UNSUPPORTED__");
+  throw new TypeError("Not plain data");
 }
 
 function decodeMetadata(encoded: unknown): unknown {
@@ -96,7 +96,8 @@ function decodeMetadata(encoded: unknown): unknown {
 /** The metadata in the markup of an entry rendered with {@link ISOLATED_METADATA_KEY}. */
 export function readIsolatedPageMetadata(html: string): Record<string, unknown> {
   try {
-    const encoded = /^<p>([^<]*)<\/p>$/.exec(html)![1]!;
+    // React may add tags of its own, such as for a preload the page asked for.
+    const encoded = /<p>([^<]*)<\/p>/.exec(html)![1]!;
     const metadata = decodeMetadata(JSON.parse(decodeURIComponent(encoded)));
     if (metadata && typeof metadata === "object") return metadata as Record<string, unknown>;
   } catch {
@@ -136,10 +137,6 @@ export function createIsolatedPageEntrySource(
   const loadingKey = JSON.stringify(ISOLATED_LOADING_KEY);
   const clientLayoutsKey = JSON.stringify(ISOLATED_CLIENT_LAYOUTS_KEY);
   const metadataKey = JSON.stringify(ISOLATED_METADATA_KEY);
-  const encodeSource = encodeMetadata.toString().replace(
-    "__UNSUPPORTED__",
-    `${UNSUPPORTED_RENDER_PREFIX} metadata values other than plain data yet`,
-  );
   return `import { createElement, Suspense, use } from "react";
 ${imports.join("\n")}
 ${classifyComponentExport.toString()}
@@ -157,15 +154,28 @@ function contentPage(namespace, specifier) {
   if (!Content) throw new Error("No content exported from " + specifier);
   return () => createElement(Content, { components: {} });
 }
-const encodeMetadata = ${encodeSource};
-async function readMetadata({ metadata, generateMetadata }, context) {
-  const collected = metadata && typeof metadata === "object" ? { ...metadata } : {};
-  if (typeof generateMetadata === "function") {
-    const generated = await generateMetadata(context);
-    if (generated && typeof generated === "object") Object.assign(collected, generated);
+const encodeMetadata = ${encodeMetadata.toString()};
+async function readMetadata(namespace, context) {
+  let collected = {};
+  try {
+    const { metadata } = namespace;
+    if (metadata && typeof metadata === "object") collected = { ...metadata };
+    if (typeof namespace.generateMetadata === "function") {
+      const generated = await namespace.generateMetadata(context);
+      if (generated && typeof generated === "object") collected = { ...collected, ...generated };
+    }
+  } catch (error) {
+    // React would wait for a thrown promise.
+    throw error instanceof Error ? error : new Error(String(error));
   }
-  // A quote is the one character that this leaves and markup escapes.
-  return encodeURIComponent(JSON.stringify(encodeMetadata(collected))).replaceAll("'", "%27");
+  try {
+    // A quote is the one character that this leaves and markup escapes.
+    return encodeURIComponent(JSON.stringify(encodeMetadata(collected))).replaceAll("'", "%27");
+  } catch {
+    throw new Error(${
+    JSON.stringify(`${UNSUPPORTED_RENDER_PREFIX} metadata values other than plain data yet`)
+  });
+  }
 }
 // The parent starts the reading, so it runs once however often this one waits.
 const Metadata = ({ reading }) => createElement("p", null, use(reading));
