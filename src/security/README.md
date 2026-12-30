@@ -619,11 +619,12 @@ worker composes the tree with the router, page and server-render context
 providers, renders it with the extension's offline renderer and returns the HTML
 with the head payloads the page registered. The host validates those payloads
 (token format, uniqueness, count and size) before committing any of them. In
-renders and data functions the project's environment, without the server's own
-API token, is what `process.env` and `getEnv` read. Page data still runs in the
-project worker as with `WORKER_ISOLATION_DATA=1`. Renders are admitted and
-time-limited by the same worker pool budget; a render that overruns
-`SSR_RENDER_TIMEOUT_MS`, or whose request is aborted, terminates its worker.
+renders and data functions, `process.env`, `Deno.env` and `getEnv` read the
+project's environment, and what the code prints goes to the project's log. Page
+data still runs in the project worker as with `WORKER_ISOLATION_DATA=1`. Renders
+are admitted and time-limited by the same worker pool budget; a render that
+overruns `SSR_RENDER_TIMEOUT_MS`, or whose request is aborted, terminates its
+worker.
 
 Features the worker cannot render yet (MDX metadata exports, project components
 used in MDX without an import, a custom App component, some dependency pins,
