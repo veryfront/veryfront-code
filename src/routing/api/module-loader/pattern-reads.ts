@@ -40,8 +40,22 @@ function isNode(value: unknown): value is ASTNode {
     typeof (value as { type?: unknown }).type === "string";
 }
 
+/** Limits the work of this file, which the analysis cannot count or stop. */
+const MAX_LOOKED = 10_000_000;
+
+let looked = 0;
+
+function countLooked(count: number): void {
+  looked += count;
+  // The analysis treats this like a module that is too complex.
+  if (looked > MAX_LOOKED) throw new RangeError("too much behind the patterns");
+}
+
+/** The nodes of a list. It counts them, because every search goes through here. */
 function nodes(value: unknown): ASTNode[] {
-  return Array.isArray(value) ? value.filter(isNode) : [];
+  if (!Array.isArray(value)) return [];
+  countLooked(value.length);
+  return value.filter(isNode);
 }
 
 function children(node: ASTNode): ASTNode[] {
@@ -127,6 +141,7 @@ function isTracked(node: ASTNode): boolean {
 
 /** Whether the module takes values out in a form that {@linkcode writePatternsAsReads} changes. */
 export function hasTrackedPattern(program: ASTNode): boolean {
+  looked = 0;
   const pending = [program];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isTracked(node)) return true;
@@ -141,16 +156,7 @@ export function hasTrackedPattern(program: ASTNode): boolean {
  */
 const MAX_ADDED_NODES = 200_000;
 
-/** Limits the search for what expressions hold, which the analysis cannot stop. */
-const MAX_LOOKED = 10_000_000;
-
 let addedNodes = 0;
-let looked = 0;
-
-function countLooked(count: number): void {
-  looked += count;
-  if (looked > MAX_LOOKED) throw new RangeError("too much behind the patterns");
-}
 
 function countAdded(count: number): void {
   addedNodes += count;
@@ -649,6 +655,7 @@ function propertiesLeft(source: Source, pattern: ASTNode, at: ASTNode): ASTNode[
   const written = nodes(source.value.properties);
   countAdded(written.length);
   // A property with an unknown name could be one that the pattern took.
+  countLooked(taken.length * written.length);
   if (taken.includes(null) || written.some((entry) => propertyName(entry) === null)) return null;
   const left = written.filter((entry) => !taken.includes(propertyName(entry)));
   return source.named ? left.map((entry) => propertyNow(source, entry, at)) : copy(left);

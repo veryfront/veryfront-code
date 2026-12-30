@@ -182,6 +182,15 @@ describe("routing/api/module-loader the second source check", () => {
     assertEquals(performance.now() - started < 10_000, true);
   });
 
+  it("has nothing to add when many reads look through a very large class", async () => {
+    const takes = Array.from({ length: 20_000 }, (_, n) => `let { q${n} } = K;`);
+    const source = `class K { ${"a; ".repeat(100_000)} }
+      export function w() { ${takes.join(" ")} }`;
+    const started = performance.now();
+    assertEquals(await analyzePatterns(source, {}), null);
+    assertEquals(performance.now() - started < 10_000, true);
+  });
+
   it("does not stand in the way of a very long list", async () => {
     const source = `export const words = [${"1,".repeat(150_000)}];`;
     const analysis = await analyzeAndFindPatterns(source, {}, new BabelParseOnlyParser());
