@@ -237,7 +237,9 @@ describe("the environment of page data in the project's own worker", () => {
         ));
         // One line is printed after the result.
         await waitFor(() =>
-          logs.every((lines) => lines.some(({ message }) => /late/.test(message)))
+          names.every((name, index) =>
+            logs[index]!.some(({ message }) => message === `late ${name}`)
+          )
         );
         for (const [index, lines] of logs.entries()) {
           const printed = lines.filter(({ fields }) => fields.event_kind === "route_console");
