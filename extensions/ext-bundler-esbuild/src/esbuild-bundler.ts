@@ -939,6 +939,7 @@ async function runBuild(
       metafile: result.metafile as Metafile | undefined,
     };
   } catch (error) {
+    recordServiceLoss(error);
     await fileAccess.failure(error);
     const { errors, warnings } = error as Partial<BundleResult>;
     // A failure to print must not hide why the build failed.
@@ -989,12 +990,21 @@ async function retryAfterRefusedAnswer<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Record that the service is lost as soon as it is known, before the events of its process. */
+function recordServiceLoss(error?: unknown): void {
+  const service = esbuildService;
+  if (!service) return;
+  const isStopped = error instanceof Error &&
+    /^The service (?:was stopped|is no longer running)/.test(error.message);
+  if (!isStopped && isLiveService(service)) return;
+  const { exitCode, signalCode } = service.child;
+  recordUnexpectedManagedServiceLoss(service, exitCode, signalCode);
+}
+
 async function finalizePluginDisposals(mapped: MappedBundleOptions): Promise<void> {
   await mapped.importPatterns.dispose();
-  const service = esbuildService;
-  const isServiceLost = esbuildServiceLost ||
-    (service !== null && !service.expectedClose && !isLiveService(service));
-  mapped.activatePluginDisposals(isServiceLost);
+  recordServiceLoss();
+  mapped.activatePluginDisposals(esbuildServiceLost);
 }
 
 /**
@@ -1056,6 +1066,7 @@ export class EsbuildBundler implements Bundler {
         await prepareStdin(next);
         return await invokeEsbuild(() => current.context(next.options)).catch(
           async (error: unknown) => {
+            recordServiceLoss(error);
             await next.fileAccess.failure(error);
             throw error;
           },

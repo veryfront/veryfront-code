@@ -322,6 +322,33 @@ describe("source maps that a build reads", () => {
     assert(styles[1]!.includes(styles[0]!.trim()), styles[1]);
   });
 
+  it("keeps only its own map when a style is printed", async () => {
+    await write(join(project, "printed.map"), map(join(other, "note.txt")));
+    const padding = `/*${"x".repeat(9_000)}*/`;
+    for (const parts of ["//**/*/**/# ", "//**/*/**/@ ", "//**/*#/**/ "]) {
+      const contents =
+        `a { color: red }\n${padding}\nb { --x:${parts}sourceMappingURL=printed.map }`;
+      const file = await write(join(project, "printed.css"), contents);
+      const builds: BundleOptions[] = [
+        { entryPoints: [file] },
+        { stdin: { contents, loader: "css", resolveDir: project, sourcefile: "entry.css" } },
+      ];
+      for (const options of builds) {
+        const settings = { outdir: root, sourcemap: "inline", readableFolders: [project] } as const;
+        const text = await outcome(() => bundle({ ...options, ...settings }));
+        assert(text.includes("sourceMappingURL"), text.slice(0, 500));
+        assert(!text.includes(NOTE), parts);
+      }
+    }
+  });
+
+  it("keeps the map of a large style", async () => {
+    const contents = `a { color: red }\n/*${"x".repeat(9_000)}*/\nb { color: blue }`;
+    const stdin = { contents, loader: "css", sourcefile: "own.css" } as const;
+    const text = await outcome(() => bundle({ stdin, outdir: root, sourcemap: "inline" }));
+    assert(text.includes("own.css") && text.includes("xxx"), text.slice(0, 500));
+  });
+
   it("keeps the value of a custom property", async () => {
     const value = "#sourceMappingURL=a @sourceMappingURL=b";
     const contents = `a { --note: ${value}; color: red }`;
