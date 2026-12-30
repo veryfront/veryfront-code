@@ -493,7 +493,7 @@ describe("templates", () => {
     assertEquals(layout.includes("dark:bg-neutral-900"), false);
     assertEquals(page.includes('className="h-screen"'), true);
     assertEquals(page.includes("api="), false);
-    assertStringIncludes(page, "placeholder={agent ? `Ask ${agent.name}…` : undefined}");
+    assertStringIncludes(page, `placeholder={agent ? \`Ask \${agent.name}…\` : undefined}`);
   });
 
   it("uses the current app-mode chat surface in starter templates", async () => {
