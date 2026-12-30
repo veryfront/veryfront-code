@@ -1,3 +1,4 @@
+import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assert,
@@ -2228,6 +2229,59 @@ describe("RenderPipeline behavior", () => {
 
     assertEquals(pageData.appPath, "components/app.tsx");
   });
+
+  for (const resolvedRouter of ["app", "pages"] as const) {
+    it(`keeps the ${resolvedRouter} match for isolated page-data error boundaries`, async () => {
+      const previous = getHostEnv("WORKER_ISOLATION_SSR");
+      const master = getHostEnv("WORKER_ISOLATION_ENABLED");
+      await __resetPoolForTests();
+      setEnv("WORKER_ISOLATION_ENABLED", "1");
+      setEnv("WORKER_ISOLATION_SSR", "1");
+      try {
+        const pagePath = "/project/src/pages/[id]/page.tsx";
+        const pipeline = createPipeline(pagePath, {
+          config: {
+            experimental: { rsc: true },
+            directories: { app: "src", pages: "src/pages" },
+          } as any,
+        });
+        const internal = pipeline as any;
+        internal.config.pageResolver.resolvePage = async () => ({
+          resolvedRouter,
+          entity: { path: pagePath, content: "export default null;", frontmatter: {} },
+        });
+        internal.config.adapter.fs.readFile = async (path: string) => {
+          if (path === "/project/src/error.tsx") return "export default null;";
+          throw createNotFoundLikeError(path);
+        };
+        internal.resolveDataFetching = async () => ({
+          pageProps: {},
+          params: { id: "7" },
+          layoutProps: new Map(),
+        });
+        internal.extractMdxMetadata = async () => ({ frontmatter: {}, headings: [] });
+        internal.resolvePageDataCss = async () => ({});
+        const result = await pipeline.resolvePageData(
+          resolvedRouter === "app" ? "/pages/7" : "/7/page",
+          { dependencyPinningCacheKey: "off" },
+        );
+        assertEquals(result.errorPath, resolvedRouter === "app" ? "src/error.tsx" : undefined);
+        assertEquals(
+          await internal.usesServerClientBoundaries({
+            resolvedRouter,
+            entity: { path: pagePath, content: "export default null;" },
+          }, []),
+          resolvedRouter === "app",
+        );
+      } finally {
+        await __resetPoolForTests();
+        if (master === undefined) deleteEnv("WORKER_ISOLATION_ENABLED");
+        else setEnv("WORKER_ISOLATION_ENABLED", master);
+        if (previous === undefined) deleteEnv("WORKER_ISOLATION_SSR");
+        else setEnv("WORKER_ISOLATION_SSR", previous);
+      }
+    });
+  }
 
   it("resolvePageData includes the matched app-router error boundary path", async () => {
     const slug = "/blog/hello";

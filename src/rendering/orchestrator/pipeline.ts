@@ -535,6 +535,7 @@ export class RenderPipeline {
         pageInfo.entity.path,
         this.config.projectDir,
         this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
+        pageInfo.resolvedRouter,
       ) && !hasUseClientDirective(pageInfo.entity.content ?? "", pageInfo.entity.path);
     const fs = this.config.adapter.fs;
     if (!serverPage || !fs) return false;
@@ -572,6 +573,7 @@ export class RenderPipeline {
       .filter((layout) => Boolean(layout.path));
 
     return planClientPageIsland({
+      resolvedRouter: pageInfo.resolvedRouter,
       pageSource: pageInfo.entity.content ?? "",
       pagePath: pageInfo.entity.path,
       projectDir: this.config.projectDir,
@@ -2092,6 +2094,7 @@ export class RenderPipeline {
         const resolved = isolatedRender
           ? (await awaitAbortable(
             findAppRouterComponents({
+              resolvedRouter: pageInfo.resolvedRouter,
               pagePath: pageInfo.entity.path,
               projectDir: this.config.projectDir,
               adapter: this.config.adapter,

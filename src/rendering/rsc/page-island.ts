@@ -26,6 +26,7 @@ export interface ClientPageIslandPlan {
 }
 
 export interface ClientPageIslandPlanOptions {
+  resolvedRouter?: "app" | "pages";
   pageSource: string;
   pagePath: string;
   projectDir: string;
@@ -216,12 +217,15 @@ export function startsAsAppRouterPage(
   pagePath: string,
   projectDir: string,
   appDir: string,
+  resolvedRouter?: "app" | "pages",
 ): boolean {
+  // Overlapping roots can serve one file through either router. The request match wins.
+  if (resolvedRouter === "app") return true;
   const projectRoot = normalize(projectDir);
   const appRoot = normalize(isAbsolute(appDir) ? appDir : join(projectRoot, appDir));
   const pageFile = normalize(isAbsolute(pagePath) ? pagePath : join(projectRoot, pagePath));
 
-  if (isPathInside(pageFile, appRoot)) return true;
+  if (isPathInside(pageFile, appRoot)) return resolvedRouter !== "pages";
 
   // Hydration paths can be project-relative while retaining a leading slash.
   const projectRelativePage = normalize(join(projectRoot, pagePath.replace(/^[/\\]+/, "")));
@@ -306,11 +310,13 @@ export async function planClientPageIsland(
     strategy !== "rsc-module" ||
     !fs ||
     !hasUseClientDirective(pageSource, pagePath) ||
-    !startsAsAppRouterPage(pagePath, projectDir, appDir)
+    !startsAsAppRouterPage(pagePath, projectDir, appDir, options.resolvedRouter)
   ) {
     return null;
   }
-  const isPagesRouterPage = !isAppRouterPath(pagePath, projectDir, appDir);
+  const isPagesRouterPage = options.resolvedRouter !== undefined
+    ? options.resolvedRouter === "pages"
+    : !isAppRouterPath(pagePath, projectDir, appDir);
   if (isPagesRouterPage && await options.isWrapped?.() === false) return null;
 
   if (isPagesRouterPage) {
