@@ -14,3 +14,12 @@ export function getAgentExecutionConfig(config: AgentConfig): AgentConfig {
   }
   return config;
 }
+
+/** The configured default is independent of the choices offered for an override. */
+export function getModelOverrideError(
+  { allowedModels }: Pick<AgentConfig, "allowedModels">,
+  model: string | undefined,
+): string | undefined {
+  if (!model || !allowedModels?.length || allowedModels.includes(model)) return;
+  return `Model "${model}" is not allowed. Allowed models: ${allowedModels.join(", ")}`;
+}

@@ -6,7 +6,7 @@ import {
   type NormalizedProjectKnowledgeScopeSelector,
   normalizeProjectKnowledgeScopeSelector,
 } from "#veryfront/knowledge/index.ts";
-import { registerOmittedModelConfig } from "./runtime/execution-config.ts";
+import { getModelOverrideError, registerOmittedModelConfig } from "./runtime/execution-config.ts";
 import { recordAgentSharingSnapshot } from "./sharing-snapshot.ts";
 import { lockAgentSharing, readOwnAgentVisibility } from "./agent-visibility.ts";
 import type {
@@ -120,8 +120,10 @@ const STREAMING_HEADERS: Record<string, string> = {
 
 const getAgentRespondRequestSchema = defineSchema((v) =>
   v.object({
-    messages: v.array(getMessageSchema()).optional().default([]),
-    context: v.record(v.string(), v.unknown()).optional(),
+    messages: v.array(getMessageSchema()).refine(
+      (messages) => messages.every((message) => message.role !== "system"),
+      { message: "Invalid request message role" },
+    ).optional().default([]),
     model: v.string().optional(),
     maxOutputTokens: v.number().int().positive().optional(),
   })
@@ -298,27 +300,15 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
       );
     },
 
-    respond(request): Promise<Response> {
+    respond(request, options): Promise<Response> {
       return withSpan(
         "agent.factory.respond",
         async () => {
           const body = await parseAgentRespondRequest(request);
           if (body instanceof Response) return body;
 
-          // Validate model override against allowlist when configured
-          const modelOverride = body.model;
-          if (modelOverride && publicConfig.allowedModels?.length) {
-            if (!publicConfig.allowedModels.includes(modelOverride)) {
-              return new Response(
-                JSON.stringify({
-                  error: `Model "${modelOverride}" is not allowed. Allowed models: ${
-                    publicConfig.allowedModels.join(", ")
-                  }`,
-                }),
-                { status: 403, headers: { "Content-Type": "application/json" } },
-              );
-            }
-          }
+          const error = getModelOverrideError(publicConfig, body.model);
+          if (error) return Response.json({ error }, { status: 403 });
 
           const messages = body.messages;
           const skillSnapshot = resolveSkillSnapshot();
@@ -326,12 +316,12 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
             runtime,
             messages,
             withAllowedSkillIdsContext(
-              body.context,
+              options?.context,
               skillSnapshot.allowedSkillIds,
               shouldAttachAllowedSkillIds,
             ),
             undefined,
-            modelOverride,
+            body.model,
             body.maxOutputTokens,
           );
 

@@ -6,6 +6,17 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking
+
+#### Update agent route inputs
+
+Pass route context with `agent.respond(request, { context })`. The one-argument
+form still works and ignores the body's `context` field. Keep system instructions
+on the agent. HTTP messages accept the user, assistant, and tool roles.
+
+When `allowedModels` is nonempty, use a listed override for `generate()`,
+`stream()`, and HTTP requests. Omit the override to use the configured default.
+
 ## 0.1.1298 - 2026-12-30
 
 ### Breaking

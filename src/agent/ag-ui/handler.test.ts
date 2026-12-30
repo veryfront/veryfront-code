@@ -260,6 +260,29 @@ describe("agent/ag-ui-handler", () => {
     assertEquals(comparableFrames(deployedFrames), comparableFrames(hostedWire));
   });
 
+  for (
+    const [role, model, status] of [
+      ["system", "host/one", 400],
+      ["user", "host/two", 403],
+      ["user", "host/one", 200],
+    ] as const
+  ) {
+    it(`returns ${status} for the corresponding request contract`, async () => {
+      const testAgent = createTestAgent();
+      testAgent.agent.config.allowedModels = ["host/one"];
+      const response = await createAgUiHandler({ agent: testAgent.agent })(
+        new Request("https://agent.example.test/", {
+          method: "POST",
+          body: JSON.stringify({ model, messages: [{ id: "m", role, content: "Hello" }] }),
+        }),
+      );
+      await response.text();
+      assertEquals(response.status, status);
+      assertEquals(testAgent.capturedModel, status === 200 ? model : undefined);
+      assertEquals(testAgent.clearMemoryCalls, status === 200 ? 1 : 0);
+    });
+  }
+
   it("reports a custom stream's finish usage and structured result on RunFinished", async () => {
     const testAgent = createTestAgent();
     testAgent.agent.stream = async () =>

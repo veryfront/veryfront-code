@@ -102,6 +102,26 @@ function createTestAgent() {
 }
 
 describe("agent/ag-ui-runtime-handler", () => {
+  it("validates every message before starting a run", async () => {
+    const testAgent = createTestAgent();
+    const response = await createAgUiRuntimeHandler({ agent: testAgent.agent })(
+      new Request("https://agent.example.test/", {
+        method: "POST",
+        body: JSON.stringify({
+          threadId: crypto.randomUUID(),
+          runId: "run_1",
+          messages: [
+            { id: "m", role: "user", content: "Hello" },
+            { id: "n", role: "system", content: "Be brief." },
+          ],
+        }),
+      }),
+    );
+    await response.text();
+    assertEquals(response.status, 400);
+    assertEquals(testAgent.clearMemoryCalls, 0);
+  });
+
   it("streams AG-UI events from the canonical runtime request contract", async () => {
     const testAgent = createTestAgent();
     const threadId = crypto.randomUUID();
@@ -118,7 +138,7 @@ describe("agent/ag-ui-runtime-handler", () => {
           threadId,
           runId: "run_runtime_1",
           messages: [
-            { id: "sys-1", role: "system", content: "Behave." },
+            { id: "assistant-1", role: "assistant", content: "Behave." },
             { id: "user-1", role: "user", content: "Hello" },
           ],
           context: [{ type: "text", text: "Current file: app.tsx" }],

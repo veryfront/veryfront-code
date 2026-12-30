@@ -251,9 +251,17 @@ export function normalizeAgUiRuntimeRequest(
   } as AgUiRuntimeRequest;
 }
 
+// Internal runs also use the canonical schema and can include server instructions.
+const getHttpRuntimeRequestSchema = defineSchema(() =>
+  getAgUiRuntimeRequestSchema().refine(
+    ({ messages }) => messages.every((message) => message.role !== "system"),
+    { message: "Invalid request message role" },
+  )
+);
+
 /** Request payload for parse AG-UI runtime. */
 export async function parseAgUiRuntimeRequest(request: Request): Promise<AgUiRuntimeRequest> {
-  return getAgUiRuntimeRequestSchema().parse(await parseAgUiJsonBody(request));
+  return getHttpRuntimeRequestSchema().parse(await parseAgUiJsonBody(request));
 }
 
 /** Error shape for parse AG-UI runtime request or. */
