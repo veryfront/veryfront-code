@@ -49,7 +49,7 @@ export async function runTasks(
   run: TaskRunner,
   onDone: (result: TaskResult) => void = () => {},
 ): Promise<TaskResult[]> {
-  const results: TaskResult[] = new Array(names.length);
+  const results: TaskResult[] = [];
   let next = 0;
   const worker = async () => {
     while (next < names.length) {
