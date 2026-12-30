@@ -1,4 +1,4 @@
-import { getModuleSourceId, withPlainModuleSource } from "#veryfront/modules/environment-source.ts";
+import { getModuleSourceId, loadFromModuleSource } from "#veryfront/modules/environment-source.ts";
 import { join } from "#veryfront/compat/path/index.ts";
 import type * as React from "react";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -81,11 +81,10 @@ export async function loadModuleFromSource(
           signal: options?.signal,
         });
 
-        try {
-          return await loader.loadRawModule(filePath, source);
-        } catch (error) {
-          throw withPlainModuleSource(error, contentSourceId);
-        }
+        return await loadFromModuleSource(
+          contentSourceId,
+          () => loader.loadRawModule(filePath, source),
+        );
       }
 
       const transformOpts: TransformOptions = {

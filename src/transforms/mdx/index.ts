@@ -1,4 +1,4 @@
-import { getModuleSourceId } from "#veryfront/modules/environment-source.ts";
+import { getModuleSourceId, loadFromModuleSource } from "#veryfront/modules/environment-source.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 /**
@@ -201,7 +201,10 @@ export class MDXRenderer {
 
     // Module resolution stops on the signal itself; evaluating the compiled
     // module does not, so an aborted render also stops waiting for it.
-    return await waitForSharedPromise(loadModuleESM(compiledProgramCode, context), signal);
+    return await loadFromModuleSource(
+      context.contentSourceId,
+      () => waitForSharedPromise(loadModuleESM(compiledProgramCode, context), signal),
+    );
   }
 
   render(_compiledCode: string, _options: MDXRenderOptions = {}): React.ReactElement {
