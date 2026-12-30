@@ -11098,6 +11098,40 @@ export default tool({
     unsubscribe();
   });
 
+  it("answers an active resume before the control plane's fifteen-minute request ceiling", async () => {
+    using time = new FakeTime(Date.UTC(2026, 11, 30));
+    const { client, settle } = resumableClient(waitingOnReview);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    client.approve = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    let answered = false;
+    const pending = executeResume(client, {
+      type: "approval",
+      node_id: "manager-review",
+      approved: true,
+      approver: "user:u1",
+    }).then((result) => {
+      answered = true;
+      return result;
+    });
+    await entered.promise;
+    try {
+      await time.tickAsync(10 * 60 * 1_000 + 1);
+      assertEquals(answered, true, "the runtime must leave five minutes for transport and cleanup");
+      const { payload } = await pending;
+      assertEquals(payload.status, "waiting");
+      assertExists(payload.waiting.resume_at);
+    } finally {
+      settle({ status: "completed", output: {} });
+      release.resolve();
+      await time.tickAsync(5 * 60 * 1_000);
+      await pending;
+    }
+  });
+
   it("does not turn a timed-out resume request into durable workflow cancellation", async () => {
     const { client, settle } = resumableClient(waitingOnReview);
     const requestController = new AbortController();
