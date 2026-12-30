@@ -2453,21 +2453,24 @@ async function runDiscoveredWorkflow(
   const continueInNextDispatchAfter = startedAt +
     (deps.workflowResumeTimeoutMs ?? DEFAULT_WORKFLOW_RESUME_TIMEOUT_MS);
   let continuesInNextDispatch = false;
-  const pauseRequested = async (runId: string): Promise<boolean> => {
-    if (!acknowledgePause) return false;
+  const pauseRequested = async (
+    acknowledge: NonNullable<typeof acknowledgePause>,
+    runId: string,
+  ): Promise<boolean> => {
     const now = deps.now();
     if (
       lastPauseCheckAt !== undefined && now - lastPauseCheckAt < WORKFLOW_PAUSE_CHECK_INTERVAL_MS
     ) return false;
-    const answer = await awaitRunPauseDecision(acknowledgePause, signal, deps, runId);
+    const answer = await awaitRunPauseDecision(acknowledge, signal, deps, runId);
     lastPauseCheckAt = deps.now();
     return answer;
   };
   const shouldPause = async (runId: string): Promise<boolean> => {
-    if (!pauseChecksEnabled || runId !== request.runId) return false;
+    // Continuing from a boundary needs the same capability, so without it the run never stops at one.
+    if (!acknowledgePause || !pauseChecksEnabled || runId !== request.runId) return false;
     if (isAbortSignalAborted(signal)) return false;
     // A person's pause comes first: only a manual resume may continue that one.
-    if (await pauseRequested(runId)) return true;
+    if (await pauseRequested(acknowledgePause, runId)) return true;
     continuesInNextDispatch = openProgressBackend !== undefined &&
       deps.now() >= continueInNextDispatchAfter;
     return continuesInNextDispatch;
@@ -2482,7 +2485,7 @@ async function runDiscoveredWorkflow(
           retainExecutionStopEvidence: true,
           onStart: onExecutionOwned,
           stepExecutor: { runAgentNode, ...createWorkflowCodeStepEventHooks(request.runId) },
-          ...(acknowledgePause || openProgressBackend ? { shouldPause } : {}),
+          ...(acknowledgePause ? { shouldPause } : {}),
         },
       }),
       {

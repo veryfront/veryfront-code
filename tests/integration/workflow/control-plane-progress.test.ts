@@ -98,6 +98,7 @@ async function dispatch(
   extra: Record<string, unknown> = {},
   eventToken: string | null = "synthetic-event-token",
   deps: Partial<ProjectRunExecuteHandlerDeps> = {},
+  stopToken: string | null = "synthetic-stop-token",
 ) {
   const handler = new ProjectRunExecuteHandler({
     findWorkflowById: () =>
@@ -135,7 +136,7 @@ async function dispatch(
       "content-type": "application/json",
       "x-veryfront-control-plane-jws": jws,
       authorization: "Bearer synthetic-invocation",
-      "x-veryfront-run-stop-token": "synthetic-stop-token",
+      ...(stopToken ? { "x-veryfront-run-stop-token": stopToken } : {}),
       ...(eventToken ? { "x-veryfront-run-event-token": eventToken } : {}),
     },
     body,
@@ -224,6 +225,26 @@ describe("a workflow run whose progress the control plane keeps", () => {
     });
     assertEquals(body.waiting_reason, "manual_pause");
     assertEquals(calls, ["prepare"]);
+  });
+
+  it("finishes in one dispatch when it could not be continued in another", async () => {
+    const calls: string[] = [];
+    const definition = workflow({
+      id: "publish",
+      steps: [toolStep("one", calls), dependsOn(toolStep("two", calls), "one")],
+      output: (context) => context.two,
+    }).definition;
+    const { body } = await dispatch(
+      new FakeApi(),
+      definition,
+      {},
+      undefined,
+      { workflowResumeTimeoutMs: 0 },
+      null,
+    );
+    assertEquals(body.success, true, JSON.stringify(body));
+    assertEquals(body.status, undefined);
+    assertEquals(calls, ["one", "two"]);
   });
 
   it("does not stop a workflow that is within its time", async () => {
