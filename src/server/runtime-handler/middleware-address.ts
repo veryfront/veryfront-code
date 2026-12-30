@@ -135,16 +135,7 @@ export function toPageDataAnswer(
       : undefined;
     return redirect ?? refusePageData(request.method);
   }
-  const cacheControl = answer?.headers.get("cache-control");
-  if (!answer || !cacheControl || !/\bpublic\b/i.test(cacheControl)) return answer;
-  // Middleware may let only some visitors see the page, so no shared cache may keep it.
-  const headers = new Headers(answer.headers);
-  headers.set("cache-control", cacheControl.replace(/\bpublic\b/i, "private"));
-  return new Response(answer.body, {
-    status: answer.status,
-    statusText: answer.statusText,
-    headers,
-  });
+  return answer;
 }
 
 /** Whether a redirect leads to the address that the visitor requested. */

@@ -6,6 +6,7 @@
  * @module server/runtime-handler/worker-middleware
  */
 
+import { revalidateMiddlewareResponse } from "#veryfront/middleware/core/pipeline/response-cache.ts";
 import { INVALID_ARGUMENT, TIMEOUT_ERROR } from "#veryfront/errors";
 import {
   getMiddlewareReadSchema,
@@ -59,6 +60,8 @@ export interface WorkerMiddlewareOptions {
   identity: ApplicationIdentity | null;
   next: () => Promise<Response | undefined>;
   timeoutMs?: number;
+  /** Marks downstream asset caches only when project middleware matched. */
+  onMiddlewareMatch?: () => void;
 }
 
 /** Aborts once middleware itself has run for `limitMs`. */
@@ -179,8 +182,12 @@ class MiddlewareRequest {
     // A service runs from a worker message, outside the request's async context.
     const runInRequestContext = AsyncLocalStorage.snapshot();
     return {
-      [MIDDLEWARE_NEXT_SERVICE]: () => {
-        const next = runInRequestContext(() => this.#next());
+      [MIDDLEWARE_NEXT_SERVICE]: (matched) => {
+        if (matched !== null && typeof matched !== "boolean") {
+          throw INVALID_ARGUMENT.create({ detail: "Invalid middleware match" });
+        }
+        if (matched !== false) this.#options.onMiddlewareMatch?.();
+        const next = runInRequestContext(() => this.#next(matched !== false));
         this.#nextSettled ??= next.catch(() => {});
         return next;
       },
@@ -189,14 +196,15 @@ class MiddlewareRequest {
     };
   }
 
-  async #next(): Promise<MiddlewareNextResult> {
+  async #next(matched: boolean): Promise<MiddlewareNextResult> {
     if (this.#nextCalled || this.#ended) {
       throw INVALID_ARGUMENT.create({ detail: "next() can be called once" });
     }
     this.#nextCalled = true;
     this.#clock.stop();
     try {
-      const response = await this.#options.next();
+      const downstream = await this.#options.next();
+      const response = matched ? revalidateMiddlewareResponse(downstream) : downstream;
       if (this.#ended) {
         response?.body?.cancel().catch(() => {});
         return null;

@@ -12,6 +12,7 @@ import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-wor
 import { callWorkerHost } from "#veryfront/security/sandbox/worker-host-call.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env/storage.ts";
 import { MiddlewareContext, ORIGINAL_URL_KEY } from "./core/context.ts";
+import { composeProjectMiddleware } from "./core/pipeline/composer.ts";
 import { MiddlewarePipeline } from "./core/pipeline/index.ts";
 import { normalizeMiddlewareExport } from "./module-export.ts";
 import {
@@ -104,9 +105,10 @@ export const runWorkerMiddleware: ProjectWorkHandler = async (
   }
 
   let nextBody: ServerBody | undefined;
+  let matched = false;
   const next = async (): Promise<Response | undefined> => {
     const result = getMiddlewareNextResultSchema().parse(
-      await callWorkerHost(MIDDLEWARE_NEXT_SERVICE, null),
+      await callWorkerHost(MIDDLEWARE_NEXT_SERVICE, matched),
     );
     if (result === null) return undefined;
     const { hasBody, headers, ...status } = result;
@@ -122,7 +124,9 @@ export const runWorkerMiddleware: ProjectWorkHandler = async (
     (work.identity ?? null) as ApplicationIdentity | null,
   );
   if (work.originalUrl !== undefined) context.set(ORIGINAL_URL_KEY, work.originalUrl);
-  const response = await pipeline.compose()(context, next);
+  const response = await composeProjectMiddleware(pipeline.compose(), () => {
+    matched = true;
+  })(context, next);
   if (response === undefined) return null;
   if (!(response instanceof Response)) {
     throw new TypeError("Middleware must return a Response or nothing");

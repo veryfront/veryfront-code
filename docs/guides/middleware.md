@@ -470,3 +470,14 @@ curl -i http://localhost:3000/api/protected \
 
 For global CORS, include an `Origin` header and confirm the configured
 `Access-Control-Allow-Origin` value is set on the response.
+
+## Root middleware and response caching
+
+Files and pages that pass through root middleware use `private, no-cache` by
+default. Browsers revalidate each request, so middleware runs before a cached
+response can be reused. ETags remain available for conditional requests and 304
+responses carry the same cache policy. Existing `no-store` policies remain in force.
+
+Projects without root middleware and paths outside a pipeline's `useFor()` patterns
+keep their normal cache headers. Middleware can set `cache-control` after calling
+`next()` to supply its own policy.

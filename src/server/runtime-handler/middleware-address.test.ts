@@ -343,3 +343,85 @@ describe("redirect that adds the slash", () => {
     assertEquals((await answer?.json())?.dependencyPinningCacheKey, "on:abc");
   });
 });
+
+for (const [place, run] of [["server", inServer], ["worker", inWorker]] as const) {
+  describe(`middleware cache defaults in ${place}`, () => {
+    const headers = {
+      "content-type": "text/plain",
+      "cache-control": "public, max-age=3600",
+      etag: '"file-v1"',
+    };
+    const allow: MiddlewareHandler = (_c, next) => next();
+    for (const path of ["/file.txt", "/index.html", "/guide", "/asset.js"]) {
+      for (const method of ["GET", "HEAD"]) {
+        for (const status of [200, 304]) {
+          it(`revalidates ${method} ${path} with status ${status}`, async () => {
+            const response = await run(
+              allow,
+              new Request(`${SITE}${path}`, { method }),
+              () => Promise.resolve(new Response(null, { status, headers })),
+            );
+            assertEquals(response?.status, status);
+            assertEquals(response?.headers.get("cache-control"), "private, no-cache");
+            assertEquals(response?.headers.get("etag"), headers.etag);
+          });
+        }
+      }
+    }
+    it("keeps unmatched pipeline headers byte-identical", async () => {
+      const scoped = new MiddlewarePipeline().useFor(/^\/members\//, allow).compose();
+      const response = await run(
+        scoped,
+        new Request(`${SITE}/file.txt`),
+        () => Promise.resolve(new Response("file", { headers })),
+      );
+      assertEquals([...response!.headers], [...new Headers(headers)]);
+      assertEquals(await response!.text(), "file");
+    });
+    it("keeps an explicit middleware cache policy", async () => {
+      const middleware: MiddlewareHandler = async (_c, next) => {
+        const response = await next();
+        response?.headers.set("cache-control", "public, max-age=10");
+        return response;
+      };
+      const response = await run(
+        middleware,
+        new Request(`${SITE}/file.txt`),
+        () => Promise.resolve(new Response("file", { headers })),
+      );
+      assertEquals(response?.headers.get("cache-control"), "public, max-age=10");
+    });
+    it("checks middleware again before answering a conditional request", async () => {
+      let allowed = true;
+      let calls = 0;
+      const middleware: MiddlewareHandler = (_c, next) => {
+        calls++;
+        return allowed ? next() : new Response("refused", { status: 403 });
+      };
+      const first = await run(
+        middleware,
+        new Request(`${SITE}/file.txt`),
+        () => Promise.resolve(new Response("file", { headers })),
+      );
+      assertEquals(first?.headers.get("cache-control"), "private, no-cache");
+      await first?.body?.cancel();
+      allowed = false;
+      const second = await run(
+        middleware,
+        new Request(`${SITE}/file.txt`, {
+          headers: { "if-none-match": headers.etag },
+        }),
+      );
+      assertEquals(second?.status, 403);
+      assertEquals(calls, 2);
+    });
+    it("retains no-store downstream policies", async () => {
+      const response = await run(
+        allow,
+        new Request(`${SITE}/file.txt`),
+        () => Promise.resolve(new Response("file", { headers: { "cache-control": "no-store" } })),
+      );
+      assertEquals(response?.headers.get("cache-control"), "no-store");
+    });
+  });
+}

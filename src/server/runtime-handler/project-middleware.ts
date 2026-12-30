@@ -8,6 +8,7 @@ import {
 } from "#veryfront/channels/control-plane.ts";
 import { validateVeryfrontConfig } from "#veryfront/config/schemas/index.ts";
 import { MiddlewareContext, ORIGINAL_URL_KEY } from "#veryfront/middleware/core/context.ts";
+import { composeProjectMiddleware } from "#veryfront/middleware/core/pipeline/composer.ts";
 import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env";
 import {
@@ -348,7 +349,6 @@ export class ProjectMiddlewareRuntime {
     next: NextStep,
     ask: AskMiddleware,
   ): Promise<Response | undefined> {
-    markMiddlewareRequest(ctx);
     const pageUrl = getRequestedPageUrl(request.url);
     const isPageData = isPageDataRequest(request.url);
     if (!isPageData && pageUrl === undefined) {
@@ -522,6 +522,7 @@ export class ProjectMiddlewareRuntime {
               denyHeaders: ctx.applicationIdentityHeaderNames,
               identity: ctx.applicationIdentity ?? null,
               next: openPage,
+              onMiddlewareMatch: () => markMiddlewareRequest(ctx),
             }),
         );
       } catch (error) {
@@ -565,7 +566,10 @@ export class ProjectMiddlewareRuntime {
       const pipeline = new MiddlewarePipeline();
       for (const handler of middleware) pipeline.use(handler);
 
-      const composed = pipeline.compose();
+      const composed = composeProjectMiddleware(
+        pipeline.compose(),
+        () => markMiddlewareRequest(ctx),
+      );
       return await this.#askMiddleware(ctx, request, next, async (url, openPage) => {
         const middlewareContext = new MiddlewareContext(
           createApplicationRequest(request, {
