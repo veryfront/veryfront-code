@@ -31,6 +31,8 @@ export interface ArgSpec {
   type: "string" | "boolean" | "number" | "array";
   /** Positional argument index (0 = first arg after command) */
   positional?: number;
+  /** Accept an explicit empty or whitespace-only string payload. */
+  allowBlank?: boolean;
 }
 
 /**
@@ -111,7 +113,9 @@ function findValuelessStringOption<T>(
     for (const key of spec.keys) {
       const value = args[key];
       if (value === undefined || typeof value === "number") continue;
-      if (typeof value === "string" && (allowBlank || value.trim() !== "")) continue;
+      if (typeof value === "string" && (allowBlank || spec.allowBlank || value.trim() !== "")) {
+        continue;
+      }
       const error = Object.assign(
         new Error(`Option ${optionName(key)} requires a value.`),
         { issues: [] },
@@ -338,6 +342,7 @@ const COMMAND_VALUE_ARG_KEYS: Readonly<Record<string, readonly string[]>> = {
     "connection",
     "expected-generation",
     "args",
+    "args-file",
     "search",
     "tool",
     "redirect-uri",
@@ -404,6 +409,8 @@ const COMMAND_VALUE_ARG_KEYS: Readonly<Record<string, readonly string[]>> = {
     "action",
     "id",
     "input",
+    "cursor",
+    "status",
   ],
   schema: ["category", "c"],
   serve: ["mode", "m", "port", "p", "hostname", "host", "binary-path"],
@@ -512,7 +519,9 @@ export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "overwrite-local",
   "parallel",
   "prefetch",
+  "private",
   "prune",
+  "public",
   "quiet",
   "recursive",
   "remote",
@@ -629,6 +638,7 @@ function shouldConsumeLongOptionValue(
   positionalArgs: string[],
   followingCommand: string | undefined,
 ): boolean {
+  if (key === "args-file" && next === "-") return true;
   if (isBooleanFlag(key, positionalArgs) || !isValue(next)) return false;
 
   // Before the command word is known, an unknown option has unknown arity. Do
@@ -652,6 +662,8 @@ function parse(
   const result: Record<string, unknown> = { _: [] as string[], ...options.default };
   const aliasMap = new Map(Object.entries(options.alias ?? {}));
   const explicit: Record<string, true> = {};
+  // Flags can precede the command. Only schedule accepts repeated --status values.
+  const statusValues: unknown[] = [];
 
   function setValue(key: string, value: unknown): void {
     explicit[key] = true;
@@ -659,6 +671,7 @@ function parse(
       ? parseBooleanValue(value) ?? value
       : value;
 
+    if (key === "status") statusValues.push(converted);
     if (!ARRAY_FLAGS.has(key)) {
       result[key] = converted;
       return;
@@ -729,6 +742,9 @@ function parse(
     (result._ as string[]).push(arg);
   }
 
+  if ((result._ as string[])[0] === "schedule" && statusValues.length > 1) {
+    result.status = statusValues;
+  }
   result.__explicit = explicit;
   return result;
 }

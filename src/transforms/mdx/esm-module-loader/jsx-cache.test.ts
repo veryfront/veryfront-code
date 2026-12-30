@@ -1,3 +1,8 @@
+import {
+  requestContextStore,
+  runWithRequestContextAsync,
+} from "#veryfront/utils/logger/request-context.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import "#veryfront/schemas/_test-setup.ts";
 /** @module transforms/mdx/esm-module-loader/jsx-cache.test */
 
@@ -56,7 +61,15 @@ import {
   ModuleSourceLimitError,
 } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/limits.ts";
 import { getLocalFs } from "#veryfront/transforms/mdx/esm-module-loader/cache/index.ts";
-import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
+import {
+  __subscribeLogRecordEmitter,
+  createRequestLogger,
+  getBaseLogger,
+  getDefaultLevel,
+  type LogEntry,
+  LogLevel,
+  setLogLevel,
+} from "#veryfront/utils/logger/logger.ts";
 
 function limitErrorMessage(error: unknown): string {
   if (!(error instanceof ModuleSourceLimitError)) {
@@ -72,6 +85,105 @@ function extractCachedJsxPath(code: string): string {
 }
 
 describe("ensureCachedJsxModulePatched", () => {
+  it("arms prune maintenance when project code replaces the ambient context lookup", async () => {
+    const tempDir = await makeTempDir({ prefix: "vf-jsx-prune-context-mutation-" });
+    const original = AsyncLocalStorage.prototype.getStore;
+    const originalExit = requestContextStore.exit;
+    try {
+      requestContextStore.exit = () => {
+        throw new Error("project replaced exit");
+      };
+      AsyncLocalStorage.prototype.getStore = () => {
+        throw new Error("project replaced getStore");
+      };
+      __jsxCacheInternals.scheduleJsxCachePruneRetry(tempDir, 60_000, undefined, tempDir);
+      __jsxCacheInternals.scheduleJsxCachePruneRetry(tempDir, 30_000, undefined, tempDir);
+    } finally {
+      AsyncLocalStorage.prototype.getStore = original;
+      requestContextStore.exit = originalExit;
+      __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await remove(tempDir, { recursive: true });
+    }
+  });
+
+  it("keeps prune diagnostics outside the initiating request", async () => {
+    const tempDir = await makeTempDir({ prefix: "vf-jsx-prune-log-context-" });
+    const entries: LogEntry[] = [];
+    const level = getDefaultLevel();
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (entry.message.includes("Failed to scan JSX cache artifacts for pruning")) {
+        entries.push(entry);
+      }
+    });
+    try {
+      setLogLevel(LogLevel.DEBUG);
+      await runWithRequestContextAsync({
+        requestId: "prune-request",
+        projectSlug: "prune-project",
+        logger: createRequestLogger(getBaseLogger("renderer"), {
+          requestId: "prune-request",
+          projectSlug: "prune-project",
+        }),
+      }, () => __jsxCacheInternals.revisitJsxCacheDirectory(join(tempDir, "missing"), tempDir));
+      assertEquals(entries.length, 1);
+      const entry = entries[0];
+      assertExists(entry);
+      assertEquals(entry.project_slug, undefined);
+      assertEquals(entry.request_id, undefined);
+      assertEquals(entry.context?.projectSlug, undefined);
+    } finally {
+      setLogLevel(level);
+      unsubscribe();
+      __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await remove(tempDir, { recursive: true });
+    }
+  });
+
+  it("releases a filesystem lease when project code replaces the ambient context lookup", async () => {
+    const tempDir = await makeTempDir({ prefix: "vf-jsx-context-mutation-" });
+    const artifactPath = join(tempDir, "artifact.mjs");
+    const original = AsyncLocalStorage.prototype.getStore;
+    try {
+      AsyncLocalStorage.prototype.getStore = () => {
+        throw new Error("project replaced getStore");
+      };
+      assertEquals(await withJsxArtifactLock(artifactPath, async () => "completed"), "completed");
+    } finally {
+      AsyncLocalStorage.prototype.getStore = original;
+    }
+    try {
+      assertEquals(await withJsxArtifactLock(artifactPath, async () => "reacquired"), "reacquired");
+    } finally {
+      await remove(tempDir, { recursive: true });
+    }
+  });
+
+  it("keeps cached exports readable while patching relative dnt imports", async () => {
+    const tempDir = await makeTempDir({ prefix: "vf-jsx-patch-publication-" });
+    const cachedPath = join(tempDir, "jsx-patch.mjs");
+    const original = 'import "../../../_dnt.polyfills.js"; export const useRouter = () => null;';
+    await writeTextFile(cachedPath, original);
+    const fs = getLocalFs();
+    const originalWrite = fs.writeTextFile.bind(fs);
+    const observed: string[] = [];
+    fs.writeTextFile = async (path, code) => {
+      await originalWrite(path, "");
+      observed.push(await readTextFile(cachedPath));
+      await originalWrite(path, code);
+    };
+    try {
+      assertEquals(
+        await ensureCachedJsxModulePatched(cachedPath, join(FRAMEWORK_ROOT, "src/react/core.ts")),
+        true,
+      );
+      assertEquals(observed.length, 1);
+      assertEquals(observed[0], original, "patching must not truncate an already published module");
+    } finally {
+      fs.writeTextFile = originalWrite;
+      await remove(tempDir, { recursive: true });
+    }
+  });
+
   it("rewrites relative _dnt imports inside cached JSX modules", async () => {
     const tempDir = await makeTempDir({ prefix: "vf-jsx-cache-test-" });
 
@@ -190,6 +302,56 @@ describe("transformJsxImports", () => {
     // never depends on a future write); drop it so no test observes a
     // neighbour's pending cleanup.
     __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+  });
+
+  it("never exposes partial framework modules during concurrent publication", async () => {
+    const tempDir = await makeTempDir({ prefix: "vf-jsx-publication-" });
+    const sourcePath = "/tmp/source/core.ts";
+    const source =
+      "export const useRouter = () => null; export const PageContextProvider = () => null;";
+    const adapter = {
+      fs: { readFile: () => Promise.resolve(source) },
+    } as unknown as RuntimeAdapter;
+    const publicPath = join(tempDir, buildMdxJsxCacheFileName(sourcePath, source));
+    const fs = getLocalFs();
+    const originalWrite = fs.writeTextFile.bind(fs);
+    const observed: string[] = [];
+    fs.writeTextFile = async (path, code) => {
+      if (path.startsWith(tempDir) && path.includes("jsx-")) {
+        // Observe the truncate/write boundary as an importer without a writer lock.
+        await originalWrite(path, "");
+        if (await fs.exists(publicPath)) observed.push(await readTextFile(publicPath));
+      }
+      await originalWrite(path, code);
+    };
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 4 }, () =>
+          transformJsxImports(
+            `import { useRouter } from "file://${sourcePath}";`,
+            adapter,
+            tempDir,
+          )),
+      );
+      assertEquals(results.every((result) => extractCachedJsxPath(result) === publicPath), true);
+      assertEquals(
+        observed.every((code) =>
+          code.includes("useRouter") && code.includes("PageContextProvider")
+        ),
+        true,
+        "an importer must see a complete module or no published file, never a partial module",
+      );
+      const code = await readTextFile(publicPath);
+      assert(code.includes("useRouter") && code.includes("PageContextProvider"));
+      for await (const entry of readDir(tempDir)) {
+        assertEquals(entry.name.includes(".pending-"), false);
+      }
+    } finally {
+      fs.writeTextFile = originalWrite;
+      const { stop } = await import("veryfront/extensions/bundler");
+      await stop();
+      await remove(tempDir, { recursive: true });
+    }
   });
 
   it("uses a distinct cached JSX module when source content changes at the same path", async () => {

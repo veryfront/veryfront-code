@@ -4,17 +4,14 @@ import { FILE_NOT_FOUND, VeryfrontError } from "#veryfront/errors";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
+import { isPrivateRouteFolder } from "#veryfront/release-assets/route-path.ts";
 import type { EntityInfo } from "#veryfront/types";
 import {
   type EntityResolutionOptions,
   getEntityBySlug,
   withEntityResolutionAdmission,
 } from "#veryfront/types/entities/getEntityInfo.ts";
-import {
-  detectAppRouter,
-  getAppRouteEntity,
-  primeRouterDetectionCache,
-} from "../router-detection.ts";
+import { appRouteExists, detectAppRouter, getAppRouteEntity } from "../router-detection.ts";
 
 const PAGE_EXTENSIONS = /\.(mdx|md|tsx|jsx|ts|js)$/;
 const APP_ROUTER_PAGE_PATTERN = /^page\.(mdx|md|tsx|jsx|ts|js)$/;
@@ -73,6 +70,34 @@ export class PageResolver {
     slug: string,
     options: EntityResolutionOptions = {},
   ): Promise<EntityInfo> {
+    return this.findPage(slug, options, getAppRouteEntity);
+  }
+
+  /** The page of a slug if the App Router serves it, else null. */
+  async resolveAppPage(
+    slug: string,
+    options: EntityResolutionOptions = {},
+  ): Promise<EntityInfo | null> {
+    let appPage: EntityInfo | null = null;
+    await this.findPage(slug, options, async (...lookup) => {
+      appPage = await getAppRouteEntity(...lookup);
+      return appPage;
+    });
+    return appPage;
+  }
+
+  /** Resolve a slug, taking from `findAppRoute` what an App Router match yields. */
+  private findPage<T>(
+    slug: string,
+    options: EntityResolutionOptions,
+    findAppRoute: (
+      projectDir: string,
+      slug: string,
+      adapter: RuntimeAdapter,
+      appDirName: string,
+      options: EntityResolutionOptions,
+    ) => Promise<T | null>,
+  ): Promise<T | EntityInfo> {
     const resolutionOptions: EntityResolutionOptions = {
       ...options,
       scopeKey: options.scopeKey ?? this.projectId ?? this.projectDir,
@@ -83,21 +108,17 @@ export class PageResolver {
         throwIfAborted(resolutionOptions.signal);
         const appDirName = this.config.directories?.app ?? "app";
         const pagesDirName = this.config.directories?.pages ?? "pages";
-        const cacheKey = this.projectId ?? this.projectDir;
 
-        let pageInfo: EntityInfo | null | undefined;
+        let pageInfo: T | EntityInfo | null | undefined;
 
         if (this.config.router === "app") {
-          pageInfo = await getAppRouteEntity(
+          pageInfo = await findAppRoute(
             this.projectDir,
             slug,
             this.adapter,
             appDirName,
             resolutionOptions,
           );
-          if (pageInfo) {
-            primeRouterDetectionCache(cacheKey, "app");
-          }
         } else if (this.config.router === "pages") {
           pageInfo = await getEntityBySlug(
             this.projectDir,
@@ -106,9 +127,6 @@ export class PageResolver {
             pagesDirName,
             resolutionOptions,
           );
-          if (pageInfo) {
-            primeRouterDetectionCache(cacheKey, "pages");
-          }
         } else {
           // Auto mode stays structural: detect the dominant router once, then keep
           // pages fallback available for mixed or in-transition projects.
@@ -128,7 +146,7 @@ export class PageResolver {
           );
 
           if (useAppRouter) {
-            pageInfo = await getAppRouteEntity(
+            pageInfo = await findAppRoute(
               this.projectDir,
               slug,
               this.adapter,
@@ -230,7 +248,7 @@ export class PageResolver {
 
         const isRouteGroup = dirName.startsWith("(");
         const isParallelRoute = dirName.startsWith("@");
-        const isPrivateFolder = dirName.startsWith("_");
+        const isPrivateFolder = isPrivateRouteFolder(dirName);
 
         if (isParallelRoute || isPrivateFolder) {
           continue;
@@ -266,7 +284,11 @@ export class PageResolver {
     options: EntityResolutionOptions = {},
   ): Promise<boolean> {
     try {
-      await this.resolvePage(slug, options);
+      await this.findPage(
+        slug,
+        options,
+        async (...lookup) => await appRouteExists(...lookup) || null,
+      );
       return true;
     } catch (error: unknown) {
       if (error instanceof VeryfrontError && error.slug === "file-not-found") {

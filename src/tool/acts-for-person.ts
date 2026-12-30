@@ -123,10 +123,14 @@ export interface ActsForPeopleAudienceDeclaration {
 const AUDIENCE_URI_MAX_LENGTH = 2048;
 /** Most audiences one `actsForPeople.audiences` may name. */
 const AUDIENCES_MAX = 100;
-/** Most names one group or one tool's `actsForPerson` may hold. */
-const NAMES_MAX = 64;
+/** Most names one group or one tool's `actsForPerson` may hold. @internal */
+export const ACTS_FOR_PERSON_NAMES_MAX = 64;
+const AUDIENCE_SCOPE_MAX_LENGTH = 128;
+/** Longest tool declaration entry, including the '#' between URI and scope. @internal */
+export const ACTS_FOR_PERSON_NAME_MAX_LENGTH = AUDIENCE_URI_MAX_LENGTH + 1 +
+  AUDIENCE_SCOPE_MAX_LENGTH;
 /** One OAuth scope token (RFC 6749 section 3.3): printable ASCII without space, quote or backslash. */
-const AUDIENCE_SCOPE_PATTERN = /^[\x21\x23-\x5B\x5D-\x7E]{1,128}$/;
+const AUDIENCE_SCOPE_PATTERN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
 
 /**
  * The canonical form of an audience URI, as the Veryfront API compares it, or undefined when it is
@@ -154,7 +158,7 @@ export function normalizeAudienceUri(value: string): string | undefined {
 
 /** Whether `value` is one OAuth scope token an audience can list. @internal */
 export function isAudienceScopeToken(value: string): boolean {
-  return AUDIENCE_SCOPE_PATTERN.test(value);
+  return value.length <= AUDIENCE_SCOPE_MAX_LENGTH && AUDIENCE_SCOPE_PATTERN.test(value);
 }
 
 /**
@@ -274,8 +278,8 @@ export function snapshotActsForPerson(
   const field = "actsForPerson";
   if (!isArray(value)) invalid(owner, `"${field}" must be an array of delegated capability ids.`);
   const entries = slicePrivateArray(value as readonly unknown[]);
-  if (entries.length > NAMES_MAX) {
-    invalid(owner, `"${field}" may name at most ${NAMES_MAX} entries.`);
+  if (entries.length > ACTS_FOR_PERSON_NAMES_MAX) {
+    invalid(owner, `"${field}" may name at most ${ACTS_FOR_PERSON_NAMES_MAX} entries.`);
   }
   const seen = new Set<string>();
   const names: ActsForPersonName[] = [];
@@ -304,8 +308,8 @@ export function snapshotActsForPerson(
 function readAudienceScopeList(owner: string, field: string, value: unknown): string[] {
   if (!isArray(value)) invalid(owner, `"${field}" must be an array of scopes.`);
   const entries = slicePrivateArray(value as readonly unknown[]);
-  if (entries.length > NAMES_MAX) {
-    invalid(owner, `"${field}" may name at most ${NAMES_MAX} scopes.`);
+  if (entries.length > ACTS_FOR_PERSON_NAMES_MAX) {
+    invalid(owner, `"${field}" may name at most ${ACTS_FOR_PERSON_NAMES_MAX} scopes.`);
   }
   const seen = new Set<string>();
   const scopes: string[] = [];

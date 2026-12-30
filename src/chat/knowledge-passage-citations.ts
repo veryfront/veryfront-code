@@ -8,14 +8,17 @@
  * are not sources. No part names the document's path: the source id is opaque and
  * the title comes from the document's frontmatter.
  */
+import { knowledgeCitationTitle } from "./knowledge-source-document.ts";
 import type { ChatStreamEvent } from "./protocol.ts";
 import { lookup as lookupMediaType } from "#veryfront/platform/compat/media-types.ts";
 import { fnv1aHash } from "#veryfront/utils/hash-utils.ts";
 
-const SEARCH_KNOWLEDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "search_knowledge",
-  "veryfront__search_knowledge",
-]);
+/** The two knowledge search names understood by the citation matcher. */
+export function isKnowledgeSearchTool(
+  name: unknown,
+): name is "search_knowledge" | "veryfront__search_knowledge" {
+  return name === "search_knowledge" || name === "veryfront__search_knowledge";
+}
 
 /** Consecutive words an answer sentence must share with a passage to quote it. */
 const MIN_QUOTED_WORDS = 6;
@@ -97,7 +100,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function resolveSearchOutput(output: unknown): Record<string, unknown> | null {
+/** Read the result page from a direct, serialized or MCP-wrapped search. */
+export function resolveSearchOutput(output: unknown): Record<string, unknown> | null {
   if (typeof output === "string") {
     try {
       return resolveSearchOutput(JSON.parse(output));
@@ -151,12 +155,16 @@ function indexGrams(values: readonly string[]): Map<string, number[]> {
 
 function frontmatterTitle(frontmatter: unknown): string | null {
   if (!Array.isArray(frontmatter)) return null;
-  for (const field of frontmatter) {
-    if (!isRecord(field) || field.key !== "title" || typeof field.value !== "string") continue;
-    const title = field.value.trim();
-    if (title.length > 0) return title;
-  }
-  return null;
+  const field = (key: string): string | undefined => {
+    for (const item of frontmatter) {
+      if (!isRecord(item) || item.key !== key || typeof item.value !== "string") continue;
+      const value = item.value.trim();
+      if (value) return value;
+    }
+    return undefined;
+  };
+  const title = field("title");
+  return title ? knowledgeCitationTitle(title, field("source"), field("source_upload_id")) : null;
 }
 
 function isPage(value: unknown): value is number {
@@ -200,7 +208,7 @@ export function readSearchKnowledgePassages(input: {
   toolName: string | undefined;
   output: unknown;
 }): SearchPassage[] {
-  if (!input.toolName || !SEARCH_KNOWLEDGE_TOOL_NAMES.has(input.toolName)) return [];
+  if (!isKnowledgeSearchTool(input.toolName)) return [];
   const output = resolveSearchOutput(input.output);
   if (!output || !Array.isArray(output.data)) return [];
   return output.data.flatMap(readItemPassages);

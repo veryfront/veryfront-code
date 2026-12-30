@@ -1,3 +1,4 @@
+import { hasDirectToolIdentity } from "#veryfront/tool/direct-identity.ts";
 import {
   renamedPlatformToolNameCounterpart,
   resolveRenamedPlatformToolName,
@@ -31,6 +32,7 @@ import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
 import {
+  expandPlatformQuery,
   isPlatformResourceGroup,
   parseAppGroup,
   parsePlatformRange,
@@ -68,10 +70,12 @@ function isProviderSchemaVisibleToolDefinition(tool: ToolDefinition): boolean {
 
 /** Framework-owned model-facing tool used to load authorized schemas. */
 export const TOOL_SEARCH_TOOL_NAME = "veryfront__tool_search";
+export const TOOL_CALL_TOOL_NAME = "veryfront__tool_call";
 
 const DEFAULT_BOOTSTRAP_TOOL_NAMES = createPrivateSet(["veryfront__load_skill"]);
 const LEGACY_BOOTSTRAP_TOOL_NAMES = createPrivateSet(["load_skill"]);
 const TOOL_SEARCH_RESULT_LIMIT = 5;
+const TOOL_PREVIEW_RESULT_LIMIT = 10;
 const TOOL_GROUP_RESULT_LIMIT = 10;
 /** The platform's own namespace, which models also use as an alias for local platform tools. */
 const PLATFORM_TOOL_NAMESPACE = "veryfront";
@@ -218,6 +222,10 @@ export type ToolExposureState = {
 
 /** Authorized, visible, and deferred definitions for one model step. */
 export type ToolExposurePlan = {
+  /** Keep discovered schemas server-side; only the call envelope is model-facing. */
+  proxy?: boolean;
+  /** Provider-native tools still consume direct schema slots in proxy mode. */
+  maxProxyNativeTools?: number;
   authorized: ToolDefinition[];
   visible: ToolDefinition[];
   /** Includes optional startup tools selected for a deferred catalog. */
@@ -763,6 +771,7 @@ export type ToolMetadataSearchResult = {
   resultCount: number;
   loadedCount: 0;
   miss: boolean;
+  /** Distinct matches beyond the preview. Groups also report zero. */
   remaining?: number;
 };
 
@@ -1256,11 +1265,12 @@ interface ToolGroupQuery {
 /** Only explicit group syntax selects a group, never a partial tool id. */
 function toolGroupQuery(query: string): ToolGroupQuery | undefined {
   if (!isUtf8LengthWithin(query, TOOL_SEARCH_QUERY_MAX_BYTES)) return;
-  const trimmed = privateTextToLowerCase(privateTextTrim(query));
+  const expanded = expandPlatformQuery(privateTextTrim(query));
+  const trimmed = privateTextToLowerCase(expanded);
   if (isPlatformResourceGroup(trimmed)) {
     return { kind: "resource", matches: (candidate) => toolGroupPrefix(candidate) === trimmed };
   }
-  const range = parsePlatformRange(privateTextTrim(query));
+  const range = parsePlatformRange(expanded);
   if (range) return { kind: "subgroup", matches: range };
   const app = parseAppGroup(privateTextTrim(query));
   if (app) return { kind: "subgroup", matches: (candidate) => app(candidate.name) };
@@ -1285,26 +1295,40 @@ function unshadowedCandidates(candidates: SearchableTool[]): SearchableTool[] {
   );
 }
 
+// Models sometimes copy the resource path without its leading @. Only treat
+// it as a group when the same visible catalog contains a matching member.
+function implicitPlatformGroup(
+  raw: string,
+  eligible: SearchableTool[],
+): ToolGroupQuery | undefined {
+  if (!privateTextIncludes(raw, "/")) return;
+  const path = privateTextTrim(raw);
+  const group = toolGroupQuery(`@${path}`);
+  if (!group || !somePrivateArray(eligible, group.matches)) return;
+  const literal = privateTextToLowerCase(path);
+  if (somePrivateArray(eligible, (tool) => privateTextToLowerCase(tool.name) === literal)) return;
+  return group;
+}
+
 function rankToolExposureMatches(input: {
-  group: ToolGroupQuery | undefined;
   query: string;
   available: readonly ToolDefinition[];
   authorized: readonly ToolDefinition[];
-}): RankedTools & { hint: { suggestedGroup?: string } } {
+}): RankedTools & { group: ToolGroupQuery | undefined; hint: { suggestedGroup?: string } } {
   if (!isUtf8LengthWithin(input.query, TOOL_SEARCH_QUERY_MAX_BYTES)) {
-    return { ranked: [], hint: {} };
+    return { group: undefined, ranked: [], hint: {} };
   }
   // Strip question marks only from search text. Group, canonical and literal
   // tool names below must still be classified from the original input.
   const query = privateTextTrim(
     replacePrivateRegExp(/[?？]+$/u, normalizeSearchText(input.query), ""),
   );
-  if (!query) return { ranked: [], hint: {} };
+  if (!query) return { group: undefined, ranked: [], hint: {} };
   // Prefer the visible copy. A duplicate deferred entry would win
   // the status tie-break and load weaker matches alongside the visible tool.
   const eligible = unshadowedCandidates(collectSearchCandidates(input));
-  const { group } = input;
-  if (!group) return { ...rankCandidates(input.query, query, eligible), hint: {} };
+  const group = toolGroupQuery(input.query) ?? implicitPlatformGroup(input.query, eligible);
+  if (!group) return { group, ...rankCandidates(input.query, query, eligible), hint: {} };
 
   const members = sortSearchItems(
     mapPrivateArray(filterPrivateArray(eligible, group.matches), toSearchMatch),
@@ -1317,13 +1341,13 @@ function rankToolExposureMatches(input: {
   const ranked = members.length === 0 && group.kind === "namespace"
     ? rankCandidates(input.query, query, eligible).ranked
     : members;
-  if (ranked.length) return { ranked, hint: {} };
+  if (ranked.length) return { group, ranked, hint: {} };
   const suggestedGroup = suggestToolGroup(
-    privateTextToLowerCase(privateTextTrim(input.query)),
+    privateTextToLowerCase(expandPlatformQuery(privateTextTrim(input.query))),
     group.kind,
     eligible,
   );
-  return { ranked, hint: suggestedGroup ? { suggestedGroup } : {} };
+  return { group, ranked, hint: suggestedGroup ? { suggestedGroup } : {} };
 }
 
 function rankCandidates(
@@ -1599,25 +1623,28 @@ export function readToolExposureContract(input: {
  * Every field is a top-level scalar or a flat list of strings: nested argument
  * objects led models to stream invalid JSON under fine-grained tool streaming.
  */
-export function createToolSearchDefinition(): ToolDefinition {
+export function createToolSearchDefinition(options: { proxy?: boolean } = {}): ToolDefinition {
   return {
     name: TOOL_SEARCH_TOOL_NAME,
-    description:
-      'Search before declaring a requested tool unavailable. Use exactly one of query, names, schema, search or inventory. For listings, query the "list only" name when shown. For a group, copy its listed group prefix.',
+    description: options.proxy
+      ? "Discover tools through query or names, then call them with veryfront__tool_call using their signatures. Use search or inventory to preview metadata. Copy listed group prefixes."
+      : 'Search before declaring a requested tool unavailable. Use exactly one of query, names, schema, search or inventory. For listings, query the "list only" name when shown. For a group, copy its listed group prefix.',
     parameters: {
       type: "object",
       additionalProperties: false,
       properties: {
-        schema: {
-          type: "string",
-          minLength: 1,
-          description: "Load one exact name and return its input and any output schema.",
-        },
+        ...(options.proxy ? {} : {
+          schema: {
+            type: "string",
+            minLength: 1,
+            description: "Load one exact name and return its input and any output schema.",
+          },
+        }),
         search: {
           type: "string",
           minLength: 1,
           description:
-            `Preview up to ${TOOL_SEARCH_RESULT_LIMIT} phrase or ${TOOL_GROUP_RESULT_LIMIT} group matches with available signatures. Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads no tools.`,
+            `Preview up to ${TOOL_PREVIEW_RESULT_LIMIT} phrase or group matches with available signatures. Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads no tools.`,
         },
         inventory: {
           type: "string",
@@ -1652,15 +1679,45 @@ export function createToolSearchDefinition(): ToolDefinition {
           items: { type: "string", minLength: 1 },
           minItems: 1,
           maxItems: TOOL_SEARCH_RESULT_LIMIT,
-          description:
-            "Load two or more exact tool names. Bare platform names resolve to veryfront__ tools. See notFound for misses.",
+          description: options.proxy
+            ? "Discover exact tool names and their signatures for veryfront__tool_call. Bare platform names resolve to veryfront__ tools. See notFound for misses."
+            : "Load two or more exact tool names. Bare platform names resolve to veryfront__ tools. See notFound for misses.",
         },
         query: {
           type: "string",
-          description:
-            `Load for the next step by exact name, phrase or group (up to ${TOOL_GROUP_RESULT_LIMIT} members). Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes.`,
+          description: options.proxy
+            ? `Discover callable signatures by exact name, phrase or group (up to ${TOOL_GROUP_RESULT_LIMIT} members). Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes.`
+            : `Load for the next step by exact name, phrase or group (up to ${TOOL_GROUP_RESULT_LIMIT} members). Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes.`,
         },
       },
+    },
+  };
+}
+
+/** Controls whose framework semantics require their provider-visible identity. */
+export function isProxyDirectToolDefinition(definition: ToolDefinition): boolean {
+  return hasDirectToolIdentity(definition) ||
+    definition.name === "invoke_agent" || definition.name === "veryfront__invoke_agent" ||
+    isProviderNativeToolExposureDefinition(definition) ||
+    hasTrustedPlatformPolicyToolDefinition(definition) &&
+      (definition.name === "form_input" || definition.name === "veryfront__form_input" ||
+        definition.name === "load_skill" || definition.name === "veryfront__load_skill");
+}
+
+/** Stable execution envelope for tools discovered in proxy mode. */
+export function createToolCallDefinition(): ToolDefinition {
+  return {
+    name: TOOL_CALL_TOOL_NAME,
+    description:
+      "Call a previously discovered tool by its exact name and signature. Tools remain subject to their own validation and approval rules.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        name: { type: "string", minLength: 1, maxLength: 256 },
+        input: { type: "object", additionalProperties: true },
+      },
+      required: ["name", "input"],
     },
   };
 }
@@ -1765,6 +1822,13 @@ export function createToolExposurePlan(input: {
     };
   }
   assertNoReservedToolName(authorized);
+  if (input.mode === "proxy") {
+    for (let index = 0; index < authorized.length; index++) {
+      if (authorized[index]?.name === TOOL_CALL_TOOL_NAME) {
+        throw new Error(`"${TOOL_CALL_TOOL_NAME}" is reserved by the Veryfront runtime`);
+      }
+    }
+  }
 
   const hasCanonicalSkillLoader = somePrivateArray(
     authorized,
@@ -1779,17 +1843,48 @@ export function createToolExposurePlan(input: {
     ? undefined
     : Math.max(0, input.maxVisibleTools - bootstrapCount);
   let maxLoadedTools: number | undefined;
-  if (loadedCapacity !== undefined) {
+  if (loadedCapacity !== undefined && input.mode !== "proxy") {
     const searchToolSlots = loadable.length > loadedCapacity ? 1 : 0;
     maxLoadedTools = Math.max(0, loadedCapacity - searchToolSlots);
   }
   pruneLoadedToolNames(input.state, loadableNames);
   retainNewestLoadedToolNames(input.state, maxLoadedTools);
-  const { visible, visibleNames } = collectVisibleTools(
+  const selected = collectVisibleTools(
     authorized,
     bootstrap,
     input.state.loadedToolNames,
   );
+  if (input.mode === "proxy" && input.maxVisibleTools !== undefined && input.maxVisibleTools < 2) {
+    throw new Error("Proxy loading requires at least two provider tool slots");
+  }
+  if (
+    input.mode === "proxy" && input.maxVisibleTools !== undefined &&
+    bootstrapCount > input.maxVisibleTools - 2
+  ) {
+    throw new Error("bootstrapTools exceeds the model's visible tool schema limit in proxy mode");
+  }
+  const directSchemaCapacity = input.maxVisibleTools === undefined
+    ? undefined
+    : input.maxVisibleTools - 2;
+  const visible = input.mode === "proxy"
+    ? capEagerVisibleTools(
+      filterPrivateArray(selected.visible, (definition) =>
+        setHas(bootstrap, definition.name) || isProxyDirectToolDefinition(definition)),
+      directSchemaCapacity,
+      bootstrap,
+    )
+    : selected.visible;
+  const visibleNames = createPrivateSet(mapPrivateArray(visible, (definition) => definition.name));
+  if (input.mode === "proxy") {
+    for (let index = 0; index < authorized.length; index++) {
+      const definition = authorized[index]!;
+      if (
+        isProxyDirectToolDefinition(definition) && !setHas(visibleNames, definition.name)
+      ) {
+        input.state.loadedToolNames.delete(definition.name);
+      }
+    }
+  }
   const deferred: ToolDefinition[] = [];
   for (let index = 0; index < loadable.length; index++) {
     const tool = loadable[index]!;
@@ -1798,8 +1893,11 @@ export function createToolExposurePlan(input: {
   ReflectApply(ArraySort, deferred, [
     (left: ToolDefinition, right: ToolDefinition) => compareAscii(left.name, right.name),
   ]);
-  if (deferred.length > 0) {
-    visible[visible.length] = createToolSearchDefinition();
+  if (input.mode === "proxy") {
+    visible[visible.length] = createToolCallDefinition();
+  }
+  if (deferred.length > 0 || input.mode === "proxy") {
+    visible[visible.length] = createToolSearchDefinition({ proxy: input.mode === "proxy" });
   }
   ReflectApply(ArraySort, visible, [
     (left: ToolDefinition, right: ToolDefinition) => compareAscii(left.name, right.name),
@@ -1808,11 +1906,49 @@ export function createToolExposurePlan(input: {
   return {
     authorized,
     visible,
+    ...(input.mode === "proxy"
+      ? {
+        proxy: true,
+        ...(input.maxVisibleTools === undefined ? {} : {
+          maxProxyNativeTools: Math.max(0, input.maxVisibleTools - 2 - bootstrapCount),
+        }),
+      }
+      : {}),
     bootstrapToolNames: bootstrap,
     deferred,
     loadedToolNames: input.state.loadedToolNames,
     ...(maxLoadedTools === undefined ? {} : { maxLoadedTools }),
   };
+}
+
+/** Function discovery costs no schema slots; provider-native discovery still does. */
+function canLoadProxyNativeName(
+  name: string,
+  state: ToolExposureState,
+  step: ToolExposurePlan | undefined,
+  kept: Set<string>,
+): boolean {
+  if (!step?.proxy || step.maxProxyNativeTools === undefined) return true;
+  if (state.loadedToolNames.has(name)) {
+    ReflectApply(SetAdd, kept, [name]);
+    return true;
+  }
+  const direct = filterPrivateArray(step.authorized, isProxyDirectToolDefinition);
+  if (!somePrivateArray(direct, (definition) => definition.name === name)) return true;
+  const loaded = filterPrivateArray(
+    direct,
+    (definition) => state.loadedToolNames.has(definition.name),
+  );
+  const loadedNames = createPrivateSet(mapPrivateArray(loaded, (definition) => definition.name));
+  if (loadedNames.size >= step.maxProxyNativeTools) {
+    const replaceable = filterPrivateArray(loaded, (definition) =>
+      !setHas(kept, definition.name))[0];
+    if (step.maxProxyNativeTools === 0 || replaceable === undefined) return false;
+    state.loadedToolNames.delete(replaceable.name);
+  }
+  // New results in this batch hold their slots as well as earlier calls' results.
+  ReflectApply(SetAdd, kept, [name]);
+  return true;
 }
 
 /** Search currently authorized executable schemas without returning any schema. */
@@ -1828,15 +1964,14 @@ export function searchToolExposure(input: {
    */
   step?: ToolExposurePlan;
 }): ToolSearchResult {
-  const group = toolGroupQuery(input.query);
-  const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
   const reservation = openStepReservation(input.state, input.step);
   const search = rankToolExposureMatches({
-    group,
     query: input.query,
     available: input.available ?? [],
     authorized: input.authorized,
   });
+  const { group } = search;
+  const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
   let ranked = reconcileEvictedMatches(search.ranked, input.state, reservation);
   // Deferred members get the bounded batch before already callable members.
   // Repeating the group query in the next model step can then reach every member.
@@ -1892,7 +2027,9 @@ export function searchToolExposure(input: {
     }
     if (match.status !== "loaded") continue;
     if (!setHas(kept, match.name)) {
-      if (loading === loadLimit) {
+      if (
+        loading === loadLimit || !canLoadProxyNativeName(match.name, input.state, input.step, kept)
+      ) {
         if (notLoaded.length < resultLimit) pushPrivateArray(notLoaded, match.name);
         continue;
       }
@@ -1964,6 +2101,27 @@ export function readStepToolExposure(input: {
   state: ToolExposureState;
 }): { available: ToolDefinition[]; deferred: ToolDefinition[] } {
   const reservation = openStepReservation(input.state, input.plan);
+  if (input.plan.proxy) {
+    const available = filterPrivateArray(
+      input.plan.authorized,
+      (definition) =>
+        isProviderSchemaVisibleToolDefinition(definition) &&
+        (input.plan.bootstrapToolNames !== undefined &&
+            setHas(input.plan.bootstrapToolNames, definition.name) ||
+          setHas(input.state.loadedToolNames, definition.name)),
+    );
+    return {
+      available,
+      deferred: filterPrivateArray(
+        input.plan.authorized,
+        (definition) =>
+          isProviderSchemaVisibleToolDefinition(definition) &&
+          !(input.plan.bootstrapToolNames !== undefined &&
+            setHas(input.plan.bootstrapToolNames, definition.name)) &&
+          !setHas(input.state.loadedToolNames, definition.name),
+      ),
+    };
+  }
   const available: ToolDefinition[] = [];
   const deferred: ToolDefinition[] = slicePrivateArray(input.plan.deferred, 0);
   for (let index = 0; index < input.plan.visible.length; index++) {
@@ -2172,7 +2330,11 @@ export function loadToolExposureNames(input: {
     if (match.status !== "loaded") continue;
     // Already loaded by an earlier call in this step: it holds a kept slot.
     if (setHas(kept, match.name)) continue;
-    if (loading === loadLimit) continue;
+    if (
+      loading === loadLimit || !canLoadProxyNativeName(match.name, input.state, input.step, kept)
+    ) {
+      continue;
+    }
     loading += 1;
     input.state.loadedToolNames.delete(match.name);
     input.state.loadedToolNames.add(match.name);
@@ -2212,33 +2374,29 @@ export function searchToolExposureMetadata(input: {
   authorized: readonly ToolDefinition[];
   available?: readonly ToolDefinition[];
 }): ToolMetadataSearchResult {
-  const group = toolGroupQuery(input.query);
-  const { ranked, hint } = rankToolExposureMatches({
-    group,
+  const { group, ranked, hint } = rankToolExposureMatches({
     query: input.query,
     available: input.available ?? [],
     authorized: input.authorized,
   });
-  const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
-  const seen = createPrivateSet<string>([]);
+  const seen = createPrivateSet<string>();
   const matches: ToolMetadataMatch[] = [];
   for (let index = 0; index < ranked.length; index++) {
-    if (matches.length === resultLimit) break;
     const match = ranked[index]!;
     if (setHas(seen, match.name)) continue;
     ReflectApply(SetAdd, seen, [match.name]);
-    pushPrivateArray(matches, toMetadataMatch(match));
+    if (matches.length < TOOL_PREVIEW_RESULT_LIMIT) {
+      pushPrivateArray(matches, toMetadataMatch(match));
+    }
   }
+  const remaining = seen.size - matches.length;
   return {
     matches,
     resultCount: matches.length,
     loadedCount: 0,
     miss: matches.length === 0,
     ...hint,
-    ...(group === undefined ? {} : {
-      remaining: createPrivateSet(mapPrivateArray(ranked, (match) => match.name)).size -
-        matches.length,
-    }),
+    ...(group || remaining > 0 ? { remaining } : {}),
   };
 }
 

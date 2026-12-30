@@ -1,8 +1,13 @@
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
+import { isExtendedFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { serverLogger } from "#veryfront/utils";
 import { renderSnippet } from "#veryfront/rendering/snippet-renderer.ts";
+import {
+  isHostPageRenderingRefused,
+  SSR_ISOLATION_UNAVAILABLE_DETAIL,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
 import {
   createErrorResponse,
   FILE_NOT_FOUND,
@@ -10,6 +15,7 @@ import {
   SECURITY_VIOLATION,
   VeryfrontError,
 } from "#veryfront/errors";
+import { isHiddenPath, isSnippetFile } from "./route-visibility-policy.ts";
 import { validatePath, ValidationPresets } from "#veryfront/security";
 import {
   isHostProjectCodeExecutionAllowed,
@@ -51,11 +57,18 @@ export class SnippetHandler extends BaseHandler {
       return this.continue();
     }
 
-    if (requiresIsolatedProjectRuntime(ctx)) {
+    const filePath = this.resolveFilePath(pathname);
+    if (isHiddenPath(filePath) || !isSnippetFile(filePath, ctx.config)) {
+      return this.respondNotFound(ctx, filePath);
+    }
+
+    const requiresIsolatedRuntime = requiresIsolatedProjectRuntime(ctx);
+    if (requiresIsolatedRuntime || isHostPageRenderingRefused()) {
       return this.respond(
         buildProjectExecutionUnavailableResponse(this.helpers, req, ctx, {
-          detail:
-            "Shared runtimes require a dedicated isolated project runtime for snippet rendering",
+          detail: requiresIsolatedRuntime
+            ? "Shared runtimes require a dedicated isolated project runtime for snippet rendering"
+            : SSR_ISOLATION_UNAVAILABLE_DETAIL,
           instance: pathname,
         }),
       );
@@ -65,8 +78,6 @@ export class SnippetHandler extends BaseHandler {
       pathname,
       projectSlug: ctx.projectSlug,
     });
-
-    const filePath = this.resolveFilePath(pathname);
 
     logger.debug("Resolved file path", { filePath });
 
@@ -93,11 +104,14 @@ export class SnippetHandler extends BaseHandler {
         }
 
         const admittedPath = pathResult.canonicalPath;
-        const content = await fs.readFile(admittedPath);
+        // An exact read: other reads may answer with a file of another extension.
+        const content = isExtendedFSAdapter(fs)
+          ? await fs.readOptionalTextFile(admittedPath)
+          : await fs.readFile(admittedPath);
 
         if (!content) {
           logger.debug("File not found or empty", { filePath });
-          return this.respondNotFound(ctx, admittedPath);
+          return this.respondNotFound(ctx, filePath);
         }
 
         const moduleServerUrl = this.getModuleServerUrl(ctx.moduleServerUrl, url);
@@ -107,11 +121,13 @@ export class SnippetHandler extends BaseHandler {
 
         const result = await this.deps.renderSnippet(content, {
           mode: isDev ? "development" : "production",
+          environment: ctx.resolvedEnvironment ?? ctx.requestContext?.mode,
           projectDir: ctx.projectDir,
           adapter: stableAdapter,
           isLocalProject: ctx.isLocalProject,
           allowHostProjectCodeExecution: isHostProjectCodeExecutionAllowed(ctx),
-          projectId: dependencyIdentity.projectId,
+          // The enriched dependency identity can fall back to a slug.
+          projectId: ctx.projectId,
           contentSourceId: dependencyIdentity.contentSourceId,
           releaseId: dependencyIdentity.releaseId,
           dependencyPinningSource: createHandlerDependencyPinningSource(ctx),

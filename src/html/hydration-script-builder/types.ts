@@ -17,6 +17,7 @@ export interface HydrationDataStructure {
   appRouterRoot?: string;
   /** The page and advertised client layouts mount inside a server-owned layout island. */
   isolatedClientPage?: boolean;
+  clientBoundaries?: boolean;
   isClientPage?: boolean;
   pagePath?: string;
   pageType?: "mdx" | "md" | "tsx" | "jsx" | "ts" | "js";
@@ -30,6 +31,8 @@ export interface HydrationDataStructure {
   frontmatter?: Record<string, unknown>;
   /** Bounded, nonce-free route head descriptors for deterministic navigation handoff. */
   managedHeadPayload?: string;
+  /** The document has content outside the root that only a document navigation carries over. */
+  requiresFullDocumentNavigation?: boolean;
   layoutProps?: Record<string, Record<string, unknown>>;
   /**
    * Whether running in development mode.

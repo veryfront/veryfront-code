@@ -9,6 +9,7 @@ const logger = baseLogger.component("redis");
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const RECONNECT_DELAY_MS = 5_000;
 const CLIENT_OPTION_KEYS = new Set([
+  "environmentFallback",
   "url",
   "connectTimeout",
   "autoReconnect",
@@ -125,6 +126,10 @@ function captureClientOptions(value: RedisClientOptions): Readonly<RedisClientOp
     throw new TypeError("Redis client options contain an unknown option");
   }
 
+  const environmentFallback = readOwnDataProperty(value, "environmentFallback");
+  if (environmentFallback !== undefined && typeof environmentFallback !== "boolean") {
+    throw new TypeError("Redis client option environmentFallback must be a boolean");
+  }
   const urlValue = readOwnDataProperty(value, "url");
   const connectTimeout = readOwnDataProperty(value, "connectTimeout");
   const autoReconnect = readOwnDataProperty(value, "autoReconnect");
@@ -145,6 +150,7 @@ function captureClientOptions(value: RedisClientOptions): Readonly<RedisClientOp
     throw new TypeError("Redis client option username must be a string");
   }
   return Object.freeze({
+    ...(environmentFallback === undefined ? {} : { environmentFallback }),
     ...(urlValue === undefined ? {} : { url: urlValue as string }),
     ...(connectTimeout === undefined ? {} : { connectTimeout: connectTimeout as number }),
     ...(autoReconnect === undefined ? {} : { autoReconnect }),
@@ -194,7 +200,8 @@ function resolveClientOptions(
     );
   }
 
-  const configuredUrl = options.url ?? readEnv("REDIS_URL");
+  const configuredUrl = options.url ??
+    (options.environmentFallback === false ? undefined : readEnv("REDIS_URL"));
   const url = configuredUrl === undefined || configuredUrl.length === 0
     ? undefined
     : requireRedisUrl(configuredUrl);
@@ -205,8 +212,10 @@ function resolveClientOptions(
     );
   }
 
-  const password = options.password ?? readEnv("REDIS_PASSWORD");
-  const username = options.username ?? readEnv("REDIS_USERNAME");
+  const password = options.password ??
+    (options.environmentFallback === false ? undefined : readEnv("REDIS_PASSWORD"));
+  const username = options.username ??
+    (options.environmentFallback === false ? undefined : readEnv("REDIS_USERNAME"));
   const socket = useTls || options.connectTimeout !== undefined || options.autoReconnect === false
     ? {
       ...(useTls ? { tls: true } : {}),
@@ -651,7 +660,8 @@ export function createRedisClientManager(
 
   function isConfigured(options: RedisClientOptions = {}): boolean {
     const capturedOptions = captureClientOptions(options);
-    const configured = capturedOptions.url ?? readEnv("REDIS_URL");
+    const configured = capturedOptions.url ??
+      (capturedOptions.environmentFallback === false ? undefined : readEnv("REDIS_URL"));
     if (configured === undefined || configured.length === 0) return false;
     requireRedisUrl(configured);
     return true;

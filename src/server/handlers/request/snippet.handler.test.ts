@@ -188,6 +188,131 @@ describe("SnippetHandler host-execution capability", () => {
     assertNotEquals(readPath, undefined, "the granted path must reach the source read");
   });
 
+  it("serves only snippet files that are not pages", async () => {
+    const adapter = createMockAdapter();
+    const others = [
+      "app/plan/page.mdx",
+      "app/plan/card.snippet.mdx",
+      "docs/notes.md",
+      "docs/card.mdx",
+      "docs/card.snippet.md",
+      "app/plan/page.tsx",
+      "pages/plan.md",
+      "site/plan/page.mdx",
+      "content/routes/plan.mdx",
+      "lib/data.ts",
+      "package.json",
+      "middleware.ts",
+    ];
+    for (const file of [...others, "elements/card.snippet.mdx"]) {
+      adapter.fs.files.set(`/project/${file}`, "# Text");
+    }
+    const handler = new SnippetHandler({
+      renderSnippet: (content: string) => Promise.resolve({ html: content, frontmatter: {} }),
+    });
+    const status = async (pathname: string) => {
+      const result = await handler.handle(new Request(`http://localhost${pathname}`), {
+        projectDir: "/project",
+        isLocalProject: true,
+        adapter,
+        config: { directories: { app: "./site", pages: "content/routes" } },
+      } as unknown as HandlerContext);
+      return result.response?.status;
+    };
+
+    for (const file of others) {
+      const encoded = `%${file.charCodeAt(0).toString(16)}${file.slice(1)}`;
+      const names = [file, `/${file}`, file.toUpperCase(), encoded, encoded.replace("%", "%25")];
+      for (const name of names) {
+        assertEquals(await status(`/@/${name}`), 404, name);
+        assertEquals(await status(`/@/docs/..%2f${name}`), 404, name);
+      }
+    }
+    assertEquals(await status("/@/elements/card.snippet.mdx"), 200);
+  });
+
+  it("knows the page directories in every spelling of the settings", async () => {
+    const adapter = createMockAdapter();
+    for (const file of ["site/plan/card.snippet.mdx", "components/card.snippet.mdx"]) {
+      adapter.fs.files.set(`/project/${file}`, "# Text");
+    }
+    const handler = new SnippetHandler({
+      renderSnippet: (content: string) => Promise.resolve({ html: content, frontmatter: {} }),
+    });
+    const status = async (pathname: string, app: string) => {
+      const result = await handler.handle(new Request(`http://localhost${pathname}`), {
+        projectDir: "/project",
+        isLocalProject: true,
+        adapter,
+        config: { directories: { app } },
+      } as unknown as HandlerContext);
+      return result.response?.status;
+    };
+
+    for (const app of ["site", "./site/", "@/site", "src/../site", "SITE//", "site\\\\plan"]) {
+      assertEquals(await status("/@/site/plan/card.snippet.mdx", app), 404, app);
+      assertEquals(await status("/@components/card", app), 200, app);
+    }
+    for (const app of ["", ".", "./", "src/.."]) {
+      assertEquals(await status("/@components/card", app), 200, app);
+      assertEquals(await status("/@/site/plan/card.snippet.mdx", app), 404, app);
+    }
+  });
+
+  it("checks the name of the file that it reads", async () => {
+    const adapter = createMockAdapter();
+    const refused = [
+      "docs/plan%2esnippet%2emdx",
+      "docs/%61pp/card.snippet.mdx",
+      "%61pp/card.snippet.mdx",
+      "%70ages/card.snippet.mdx",
+      ".well-known/card.snippet.mdx",
+    ];
+    for (const file of [...refused, "components/100%-width.snippet.mdx"]) {
+      adapter.fs.files.set(`/project/${file}`, "# Text");
+    }
+    const handler = new SnippetHandler({
+      renderSnippet: (content: string) => Promise.resolve({ html: content, frontmatter: {} }),
+    });
+    const status = async (pathname: string) => {
+      const result = await handler.handle(new Request(`http://localhost${pathname}`), {
+        projectDir: "/project",
+        isLocalProject: true,
+        adapter,
+        config: { directories: { app: "docs/%61pp" } },
+      } as unknown as HandlerContext);
+      return result.response?.status;
+    };
+
+    for (const file of refused) assertEquals(await status(`/@/${file}`), 404, file);
+    assertEquals(await status("/@components/100%-width"), 200);
+  });
+
+  it("does not serve a hidden file", async () => {
+    const adapter = createMockAdapter();
+    for (const file of [".notes.md", "docs/.drafts/notes.md", "components/.card.snippet.mdx"]) {
+      adapter.fs.files.set(`/project/${file}`, "# Hidden");
+    }
+    const handler = new SnippetHandler({
+      renderSnippet: (content: string) => Promise.resolve({ html: content, frontmatter: {} }),
+    });
+    for (
+      const pathname of [
+        "/@/.notes.md",
+        "/@/docs/.drafts/notes.md",
+        "/@/%2enotes.md",
+        "/@components/.card",
+      ]
+    ) {
+      const result = await handler.handle(new Request(`http://localhost${pathname}`), {
+        projectDir: "/project",
+        isLocalProject: true,
+        adapter,
+      } as unknown as HandlerContext);
+      assertEquals(result.response?.status, 404, pathname);
+    }
+  });
+
   it("preserves the admitted prepared loader when source reads replace the adapter capability", async () => {
     const adapter = createMockAdapter();
     adapter.fs.files.set("/project/components/button.snippet.mdx", "# Button");
@@ -230,8 +355,10 @@ describe("SnippetHandler host-execution capability", () => {
 
   it("passes the canonical enriched release identity to snippet rendering", async () => {
     let renderedReleaseId: string | undefined;
+    let renderedProjectId: string | undefined;
     const handler = new SnippetHandler({
-      renderSnippet: (_content: string, options: { releaseId?: string }) => {
+      renderSnippet: (_content, options) => {
+        renderedProjectId = options.projectId;
         renderedReleaseId = options.releaseId;
         return Promise.resolve({ html: "<main>Snippet</main>", frontmatter: {} });
       },
@@ -273,6 +400,7 @@ describe("SnippetHandler host-execution capability", () => {
 
     assertEquals(result.response?.status, 200);
     assertEquals(renderedReleaseId, "canonical-release");
+    assertEquals(renderedProjectId, "serving-project");
   });
 });
 

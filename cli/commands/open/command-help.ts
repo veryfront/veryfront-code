@@ -12,7 +12,8 @@ export const openHelp: CommandHelp = {
     },
     {
       flag: "--env <name>",
-      description: "Environment to open with --site; otherwise the Environments panel",
+      description:
+        "Open the named environment (uses your saved login or API key); falls back to the list",
     },
     {
       flag: "--site",

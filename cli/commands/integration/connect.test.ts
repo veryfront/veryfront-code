@@ -2,6 +2,7 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { IntegrationClient, IntegrationConnectOptions } from "veryfront/integrations";
 import { connectIntegration } from "./connect.ts";
+import { setJsonMode } from "../../shared/json-output.ts";
 const options = {
   subcommand: "connect" as const,
   target: "github",
@@ -30,6 +31,28 @@ describe("bounded integration handoff", () => {
       "--redirect-uri",
     );
   });
+  it("rejects headless OAuth text before creating a connect session", async () => {
+    let sessions = 0;
+    const client = {
+      connect: async (_: string, input: IntegrationConnectOptions) => {
+        await (input.redirectUri as () => Promise<string>)();
+        sessions++;
+        return { status: "oauth_handoff" };
+      },
+    } as unknown as IntegrationClient;
+    setJsonMode(false);
+    await assertRejects(
+      () =>
+        connectIntegration(client, {
+          ...options,
+          noBrowser: true,
+          redirectUri: "veryfront:callback",
+        }),
+      Error,
+      "--json",
+    );
+    assertEquals(sessions, 0);
+  });
   it("exposes the handoff URL only in explicit headless output and never waits for a callback", async () => {
     const client = {
       connect: async (_: string, input: IntegrationConnectOptions) => {
@@ -44,21 +67,26 @@ describe("bounded integration handoff", () => {
         };
       },
     } as unknown as IntegrationClient;
-    assertEquals(
-      await connectIntegration(client, {
-        ...options,
-        noBrowser: true,
-        redirectUri: "veryfront:callback",
-      }),
-      {
-        status: "oauth_handoff",
-        integration: "github",
-        project_id: "project",
-        scope: "user",
-        connect_url: "https://synthetic.example/handoff",
-        expires_at: "2099-01-01T00:00:00.000Z",
-      },
-    );
+    setJsonMode(true);
+    try {
+      assertEquals(
+        await connectIntegration(client, {
+          ...options,
+          noBrowser: true,
+          redirectUri: "veryfront:callback",
+        }),
+        {
+          status: "oauth_handoff",
+          integration: "github",
+          project_id: "project",
+          scope: "user",
+          connect_url: "https://synthetic.example/handoff",
+          expires_at: "2099-01-01T00:00:00.000Z",
+        },
+      );
+    } finally {
+      setJsonMode(false);
+    }
   });
 });
 
@@ -72,12 +100,12 @@ describe("interactive observed connection", () => {
         let reads = 0, stopped = 0, opens = 0;
         const client = {
           project: { id: "project", slug: "project" },
-          status: () =>
+          getConnectionStatus: () =>
             Promise.resolve({
               connected: true,
               integration: "github",
-              connection_id: "account",
-              connection_generation_id: reads++ === 0 || !changed ? "old" : "new",
+              connectionId: "account",
+              connectionGenerationId: reads++ === 0 || !changed ? "old" : "new",
             }),
           listConnections: async function* () {
             yield {
@@ -128,7 +156,7 @@ describe("interactive observed connection", () => {
     let reads = 0, stopped = 0;
     const client = {
       project: { id: "project" },
-      status: () => {
+      getConnectionStatus: () => {
         reads++;
         return Promise.resolve({ connected: false });
       },
@@ -170,17 +198,21 @@ describe("connection metadata propagation", () => {
       let reads = 0, connects = 0, stopped = 0, clock = 0;
       const client = {
         project: { id: "project", slug: "project" },
-        status: (_: string, _scope: string, readOptions?: { abortSignal?: AbortSignal }) => {
+        getConnectionStatus: (
+          _: string,
+          _scope: string,
+          readOptions?: { signal?: AbortSignal },
+        ) => {
           reads++;
           if (reads > 1 && outcome === "aborted") {
             controller.abort(new DOMException("cancelled", "AbortError"));
-            readOptions?.abortSignal?.throwIfAborted();
+            readOptions?.signal?.throwIfAborted();
           }
           return Promise.resolve({
             connected: true,
             integration: "github",
-            connection_id: "account",
-            connection_generation_id: reads >= 3 ? "new" : "old",
+            connectionId: "account",
+            connectionGenerationId: reads >= 3 ? "new" : "old",
           });
         },
         listConnections: async function* () {
@@ -239,7 +271,7 @@ describe("local consent launch deadline", () => {
     let clock = 0, opens = 0, stopped = 0;
     const client = {
       project: { id: "project" },
-      status: () => Promise.resolve({ connected: false }),
+      getConnectionStatus: () => Promise.resolve({ connected: false }),
       connect: async (_: string, input: IntegrationConnectOptions) => {
         await (input.redirectUri as () => Promise<string>)();
         clock = 2000;
@@ -283,7 +315,7 @@ describe("cancellable browser launch", () => {
       let stopped = 0, launcherStopped = false;
       const client = {
         project: { id: "project" },
-        status: () => Promise.resolve({ connected: false }),
+        getConnectionStatus: () => Promise.resolve({ connected: false }),
         connect: async (_: string, input: IntegrationConnectOptions) => {
           await (input.redirectUri as () => Promise<string>)();
           return {

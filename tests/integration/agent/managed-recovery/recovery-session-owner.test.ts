@@ -10,7 +10,10 @@ import {
   getVerifiedControlPlaneRecoveryAdmission,
   verifyControlPlaneRequest,
 } from "#veryfront/internal-agents/control-plane-auth.ts";
-import { RecoverySessionOwner } from "#veryfront/internal-agents/recovery-session-owner.ts";
+import {
+  RecoveryOwnerAcquisitionConflictError,
+  RecoverySessionOwner,
+} from "#veryfront/internal-agents/recovery-session-owner.ts";
 import { DurableRunHome } from "#veryfront/internal-agents/durable-run-home.ts";
 
 const envKey = "CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY";
@@ -130,17 +133,22 @@ it("disk ownership permits only a newer signed live generation and never persist
     });
     assertEquals(validations, 3);
     let duplicateRetirements = 0;
-    await assertRejects(() =>
-      RecoverySessionOwner.acquire({
-        claims,
-        directory,
-        validateCurrentOwnership: async () => receipt(first),
-        awaitRetiredPreviousOwner: async () => {
-          duplicateRetirements++;
-        },
-      })
+    await assertRejects(
+      () =>
+        RecoverySessionOwner.acquire({
+          claims,
+          directory,
+          validateCurrentOwnership: async () => receipt(first),
+          awaitRetiredPreviousOwner: async () => {
+            duplicateRetirements++;
+          },
+        }),
+      RecoveryOwnerAcquisitionConflictError,
+      "Managed recovery generation cannot replace this owner",
     );
     assertEquals(duplicateRetirements, 0);
+    const unchangedHome = await DurableRunHome.open({ directory, identity });
+    assertEquals((await unchangedHome.read()).length, 1);
     const next = admission(1);
     const second = await RecoverySessionOwner.acquire({
       claims: await signed(next),

@@ -1,3 +1,5 @@
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
+import { readAgentAvatarUrl } from "#veryfront/agent/runtime-agent-config.ts";
 import { formAnswerHeader } from "#veryfront/chat/form-answer.ts";
 import { forwardFormAnswer } from "./form-answer.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
@@ -25,9 +27,10 @@ import {
   type PrivateApplicationInferenceRuntime,
   runWithRetainedApplicationInferenceAdmission,
 } from "../runtime/application-inference-admission.ts";
+import { checkAgentCanStart, isWorkerAgentRefusal } from "../hosted/worker-agent-refusal.ts";
 import type { Agent, AgentResponse, Message } from "../types.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
-import { fromError } from "#veryfront/errors";
+import { fromError, getErrorMessage } from "#veryfront/errors";
 import {
   AgentRuntime,
   RunAlreadyExistsError,
@@ -42,10 +45,7 @@ import {
 import { createChatUiMessageStreamFromDataStream } from "../streaming/chat-ui-message-stream.ts";
 import { streamDataStreamEvents } from "../streaming/data-stream.ts";
 import { createMirroredStepChunk, getStepIdentity } from "../streaming/step-identity.ts";
-import {
-  type AgUiChatUiChunkEncoder,
-  createAgUiChatUiChunkEncoder,
-} from "./chat-ui-chunk-encoder.ts";
+import { type AgUiChatUiChunkEncoder, createChatChunkEncoder } from "./chat-ui-chunk-encoder.ts";
 import type { ChatMessageMetadata, ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
 import { type AgUiRunEventRecording, createAgUiRunEventRecording } from "./run-event-recording.ts";
 import {
@@ -59,6 +59,7 @@ import {
   extractLastUserText,
 } from "../service/before-stream.ts";
 import type { ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
+import { agentLogger } from "#veryfront/utils";
 import {
   type AgUiRequest,
   normalizeAgUiMessages,
@@ -298,6 +299,15 @@ function createAgUiRequestErrorResponse(error: unknown): Response {
   const validationError = createAgUiSchemaValidationErrorResponse(error, "Invalid AG-UI request");
   if (validationError) return validationError;
 
+  if (isWorkerAgentRefusal(error)) {
+    // The settings can name agents and tools that are not public.
+    agentLogger.warn("An agent was refused", { reason: getErrorMessage(error) });
+    return Response.json(
+      { error: "This agent uses settings that cannot run in a project worker" },
+      { status: 501 },
+    );
+  }
+
   const vfError = fromError(error);
   if (isModelCredentialError(vfError)) {
     const projectHint = vfError?.type === "no_ai_available" ? undefined : missingCloudProjectHint();
@@ -478,7 +488,7 @@ function createAgUiInjectedStreamDispatch(
         onFinish: callbacks?.onFinish,
         model,
         maxOutputTokens,
-        abortSignal,
+        ...signalFields(abortSignal),
       });
       const body = result.toDataStreamResponse().body;
       if (!body) throw new Error("Agent stream is unavailable");
@@ -536,6 +546,7 @@ async function createAgUiStreamResponse(
     request: AgUiRequest;
     runId: string;
     threadId: string;
+    audience: "client" | "eval";
     upstreamBody: ReadableStream<Uint8Array> | null;
     upstreamStatus: number;
     upstreamStatusText?: string;
@@ -648,7 +659,7 @@ async function createAgUiStreamResponse(
           return;
         }
 
-        const encoder = createAgUiChatUiChunkEncoder({ modelId: agentModelId });
+        const encoder = createChatChunkEncoder({ modelId: agentModelId }, options.audience);
         recording = createAgUiRunEventRecording(runId, createRunChunkMirror);
         if (
           !(await pumpAgUiChatStreamEvents(
@@ -769,7 +780,7 @@ async function createDirectAgentUpstream(options: {
           onFinish: options.onFinish,
           model: options.request.model,
           maxOutputTokens: options.request.maxOutputTokens,
-          abortSignal: privateRuntime.signal,
+          ...signalFields(privateRuntime.signal),
         }),
     );
     const upstream = result.toDataStreamResponse();
@@ -792,7 +803,7 @@ async function createDirectAgentUpstream(options: {
         ? { maxOutputTokens: options.request.maxOutputTokens }
         : {}),
       onFinish: options.onFinish,
-      ...(options.localRun ? { abortSignal: options.localRun.signal } : {}),
+      ...(options.localRun ? { ...signalFields(options.localRun.signal) } : {}),
     });
   const result = await (options.localRun ? options.localRun.execute(startStream) : startStream());
 
@@ -846,6 +857,7 @@ function devApprovalContext(
 }
 
 async function createAgUiDirectStreamResponse(
+  audience: "client" | "eval",
   agent: Agent,
   request: AgUiRequest,
   rawRequest: Request,
@@ -943,9 +955,10 @@ async function createAgUiDirectStreamResponse(
     }
 
     return await createAgUiStreamResponse({
+      audience,
       agentId: agent.id,
       agentName: agent.config.name ?? agent.id,
-      agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
+      agentAvatarUrl: readAgentAvatarUrl(agent.config),
       request,
       runId: prepared.effectiveRunId,
       threadId,
@@ -1109,9 +1122,10 @@ async function createAgUiInjectedToolsStreamResponse(
     }
 
     return await createAgUiStreamResponse({
+      audience: "client",
       agentId: agent.id,
       agentName: agent.config.name ?? agent.id,
-      agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
+      agentAvatarUrl: readAgentAvatarUrl(agent.config),
       request,
       runId: effectiveRunId,
       threadId,
@@ -1326,6 +1340,19 @@ export function createAgUiHandler(
   agentIdOrConfig?: string | AgUiHandlerConfigWithAgent | AgUiHandlerOptions,
   options?: AgUiHandlerOptions,
 ) {
+  return buildAgUiHandler("client", agentIdOrConfig, options);
+}
+
+/** @internal For local eval execution only. No HTTP request can select this mode. */
+export function createLocalEvalHandler(config: AgUiHandlerConfigWithAgent) {
+  return buildAgUiHandler("eval", config);
+}
+
+function buildAgUiHandler(
+  audience: "client" | "eval",
+  agentIdOrConfig?: string | AgUiHandlerConfigWithAgent | AgUiHandlerOptions,
+  options?: AgUiHandlerOptions,
+) {
   // `createAgUiHandler(options)`: an object without an `agent` names no agent,
   // so it is the options, and the route resolves its agent per request.
   if (
@@ -1404,14 +1431,15 @@ export function createAgUiHandler(
     if (!agent) {
       return Response.json({ error: "Agent not found" }, { status: 404 });
     }
-    if (isAgentCheckRequest(applicationRequest)) {
-      return new Response(null, {
-        status: 204,
-        headers: { [AGENT_CHECK_ID_HEADER]: encodeURIComponent(agent.id) },
-      });
-    }
 
     try {
+      checkAgentCanStart(agent);
+      if (isAgentCheckRequest(applicationRequest)) {
+        return new Response(null, {
+          status: 204,
+          headers: { [AGENT_CHECK_ID_HEADER]: encodeURIComponent(agent.id) },
+        });
+      }
       const parsed = await parseAgUiRequestOrError(applicationRequest);
       if (isResponseLike(parsed)) {
         return parsed;
@@ -1444,6 +1472,7 @@ export function createAgUiHandler(
         : options?.context ?? {};
 
       return await createAgUiDirectStreamResponse(
+        audience,
         agent,
         parsed,
         applicationRequest,

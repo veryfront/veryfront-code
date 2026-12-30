@@ -33,21 +33,11 @@ describe(
           ].join("\n"),
         );
 
-        const port = await context.allocatePort();
-        const { startProductionServer } = await import(
-          "../../../../src/server/production-server.ts"
-        );
+        const { startFixture } = await import("./fixture.ts");
 
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
+        const { server, port } = await startFixture(context, {
           localProjects: { [context.projectId]: context.projectDir },
         });
-
-        await server.ready;
 
         try {
           const b64 = btoa(file)

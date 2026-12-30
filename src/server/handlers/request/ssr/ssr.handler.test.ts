@@ -29,7 +29,7 @@ import {
 } from "#veryfront/utils/perf-timer.ts";
 import { __injectDepsForTests as injectMemoryPressureDeps } from "#veryfront/server/shared/renderer/memory/pressure.ts";
 import { __setHostPageRenderingRefusedForTests } from "#veryfront/rendering/ssr-isolation-gate.ts";
-import { isolatedRenderUnsupported } from "#veryfront/rendering/orchestrator/isolated-page-render.ts";
+import { isolatedRenderUnsupported } from "#veryfront/rendering/isolated-worker-render.ts";
 import { resolveSSRFailure } from "#veryfront/rendering/ssr-outcome.ts";
 
 describe("server/handlers/request/ssr/ssr.handler", () => {
@@ -113,7 +113,22 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
       assertEquals(result.response, undefined);
     });
 
-    it("still renders dot-segment paths outside production", async () => {
+    it("continues for dot-segment paths in a hosted Preview", async () => {
+      const handler = new SSRHandler(createMockSSRService());
+      const ctx = makeCtx({ isLocalProject: false, resolvedEnvironment: "preview" });
+      for (const pathname of ["/.veryfront/notes", "/.notes", "/docs/.draft/page"]) {
+        const result = await handler.handle(new Request(`http://localhost${pathname}`), ctx);
+        assertEquals(result.continue, true, pathname);
+        assertEquals(result.response, undefined, pathname);
+      }
+      const shown = await handler.handle(
+        new Request("http://localhost/.well-known/security"),
+        ctx,
+      );
+      assertEquals(shown.response?.status, 200);
+    });
+
+    it("still renders dot-segment paths in local development", async () => {
       const handler = new SSRHandler(createMockSSRService());
       const req = new Request("http://localhost/.veryfront/secrets");
       const ctx = makeCtx({
@@ -128,7 +143,7 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
         },
       });
       const result = await handler.handle(req, ctx);
-      assertEquals(result.response?.status, 200, "dot routes must still render outside production");
+      assertEquals(result.response?.status, 200, "dot routes must still render locally");
     });
 
     it("continues for /_veryfront/ deeply nested paths", async () => {
@@ -935,25 +950,18 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
       }
     });
 
-    it("serves the framework 404 without probing project 404 or error pages while SSR isolation is requested", async () => {
-      // Custom 404 and error pages would render project code on the host.
+    it("serves the framework 404 when a project 404 page cannot render in the worker", async () => {
       __setHostPageRenderingRefusedForTests(true);
-      const probed: string[] = [];
       const adapter = createMockAdapter();
-      adapter.fs.stat = (path: string) => {
-        probed.push(path);
-        return Promise.resolve({
+      adapter.fs.stat = () =>
+        Promise.resolve({
           isFile: true,
           isDirectory: true,
           isSymlink: false,
           size: 1,
           mtime: null,
         });
-      };
-      adapter.fs.exists = (path: string) => {
-        probed.push(path);
-        return Promise.resolve(true);
-      };
+      adapter.fs.readFile = () => Promise.resolve("export default function (");
       try {
         const handler = new SSRHandler(createMockSSRService({
           renderPage: () =>
@@ -972,10 +980,39 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
         );
 
         assertEquals(result.response?.status, 404);
-        assertEquals(
-          probed.filter((path) => /404|500|_error|not-found|error\.|\/app(\/|$)/.test(path)),
-          [],
+        assertStringIncludes(await result.response?.text() ?? "", "missing-page");
+      } finally {
+        __setHostPageRenderingRefusedForTests(undefined);
+      }
+    });
+
+    it("does not look for an error page when the worker pool is out of room", async () => {
+      __setHostPageRenderingRefusedForTests(true);
+      const adapter = createMockAdapter();
+      const probed: string[] = [];
+      adapter.fs.stat = (path: string) => {
+        probed.push(path);
+        return Promise.reject(Object.assign(new Error("No test file"), { code: "ENOENT" }));
+      };
+      try {
+        const handler = new SSRHandler(createMockSSRService({
+          renderPage: () =>
+            Promise.resolve({
+              status: 503,
+              html: "<html>busy</html>",
+              isStreaming: false,
+              cacheStrategy: "no-cache" as const,
+              failure: { kind: "overloaded" as const, status: 503, error: new Error("busy") },
+              slug: "busy-page",
+            }),
+        }));
+        const result = await handler.handle(
+          new Request("http://localhost/busy-page"),
+          makeCtx({ adapter, isLocalProject: true }),
         );
+
+        assertEquals(result.response?.status, 503);
+        assertEquals(probed.filter((path) => path.endsWith("/pages")), []);
       } finally {
         __setHostPageRenderingRefusedForTests(undefined);
       }
@@ -1427,6 +1464,42 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
               kind: "app-router-error-boundary",
               html: "<html><body>segment boundary</body></html>",
               error: new Error("Render failed"),
+            } as const,
+            slug: "broken",
+          }),
+      });
+      const adapter = createMockAdapter();
+      const statted: string[] = [];
+      const inner = adapter.fs.stat;
+      adapter.fs.stat = (path: string) => {
+        statted.push(path);
+        return inner(path);
+      };
+      const handler = new SSRHandler(mockService);
+
+      const result = await handler.handle(
+        new Request("http://localhost/broken"),
+        makeCtx({ adapter }),
+      );
+
+      assertEquals(result.continue, false);
+      assertEquals(result.response!.status, 500);
+      assertStringIncludes(await result.response!.text(), "segment boundary");
+      assertEquals(statted.some((path) => path.endsWith("/pages")), false);
+    });
+
+    it("preserves completed boundary HTML when the cause is execution unavailable", async () => {
+      const mockService = createMockSSRService({
+        renderPage: () =>
+          Promise.resolve({
+            status: 500,
+            html: "<html><body>segment boundary</body></html>",
+            isStreaming: false,
+            cacheStrategy: "no-cache" as const,
+            failure: {
+              kind: "app-router-error-boundary",
+              html: "<html><body>segment boundary</body></html>",
+              error: isolatedRenderUnsupported("page feature"),
             } as const,
             slug: "broken",
           }),

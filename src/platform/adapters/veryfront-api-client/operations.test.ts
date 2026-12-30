@@ -992,6 +992,38 @@ describe("VeryfrontAPIOperations", () => {
     });
   });
 
+  describe("file names", () => {
+    afterEach(() => restoreMockFetch());
+
+    it("does not ask for a name that contains an encoded character", async () => {
+      const requested: string[] = [];
+      installMockFetch((input) => {
+        requested.push(String(input));
+        return Promise.resolve(new Response("{}", { status: 404 }));
+      });
+      const ops = createOps();
+      for (const name of ["pages/%67uide.tsx", "pages%2Fguide.tsx"]) {
+        for (
+          const read of [
+            () => ops.getBranchFile("project", "main", name),
+            () => ops.getEnvironmentFile("project", "production", name),
+            () => ops.getReleaseFile("project", "release", name),
+            () => ops.getBranchFileContentBytesWithinLimit("project", "main", name, 10),
+            () => ops.getEnvironmentFileContentBytesWithinLimit("project", "production", name, 10),
+            () => ops.getReleaseFileContentBytesWithinLimit("project", "release", name, 10),
+          ]
+        ) {
+          const error = await assertRejects(read, VeryfrontError);
+          assertEquals((error as VeryfrontError).status, 404);
+        }
+      }
+      assertEquals(requested, []);
+
+      await assertRejects(() => ops.getReleaseFile("project", "release", "docs/100%.md"));
+      assertStringIncludes(requested[0] ?? "", "docs%2F100%25.md");
+    });
+  });
+
   describe("lookupProjectByDomain", () => {
     it("strips the port and matches environment domains case-insensitively", async () => {
       let requestedUrl = "";
@@ -1595,6 +1627,31 @@ describe("VeryfrontAPIOperations", () => {
       assertEquals(contentHashHeader, "a".repeat(64));
       assertEquals(contentTypeHeader, "text/javascript");
       assertEquals(res.stored, true);
+    });
+
+    it("looks up which asset hashes the project already has", async () => {
+      let requestedUrl = "";
+      let method = "";
+      let body: unknown;
+      stubJsonFetch((url, init) => {
+        requestedUrl = url;
+        method = init?.method ?? "GET";
+        body = JSON.parse(String(init?.body));
+        return { stored_content_hashes: ["a".repeat(64)] };
+      });
+
+      const res = await createOps().lookupReleaseAssets("project-slug", "rel-1", [
+        "a".repeat(64),
+        "b".repeat(64),
+      ]);
+
+      assertEquals(method, "POST");
+      assertStringIncludes(
+        requestedUrl,
+        "/projects/project-slug/releases/rel-1/asset-manifest/assets/lookup",
+      );
+      assertEquals(body, { content_hashes: ["a".repeat(64), "b".repeat(64)] });
+      assertEquals(res.stored_content_hashes, ["a".repeat(64)]);
     });
 
     it("PUTs the full manifest body", async () => {

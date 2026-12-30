@@ -17,6 +17,7 @@ export type {
   SpaPageData,
 } from "./types.ts";
 import type { RouteData, SpaPageData } from "./types.ts";
+import { PAGE_ADDRESS, PAGE_DATA_HEADER } from "../page-data-address.ts";
 
 const logger = rendererLogger.component("veryfront");
 
@@ -52,6 +53,12 @@ function readDependencyPinningCacheKey(doc?: HydrationDocument): string {
   }
 }
 
+class PrefetchRefusedError extends Error {
+  constructor(path: string) {
+    super(`The data of ${path} is only sent on a click`);
+  }
+}
+
 export class PageLoader {
   private cache = new Map<string, RouteData>();
   private spaCache = new Map<string, SpaPageData>();
@@ -65,6 +72,8 @@ export class PageLoader {
   private readonly dependencyPinningCacheKey: string;
   private readonly reloadDocument: DocumentReloader;
   private snapshotRecoveryStarted = false;
+  /** Whether the server sends only pages, on a click, because the project has root middleware. */
+  opensDocuments = false;
 
   constructor(
     doc: HydrationDocument | undefined = typeof document === "undefined" ? undefined : document,
@@ -117,9 +126,17 @@ export class PageLoader {
   async fetchPageData(
     path: string,
     reloadOnSnapshotFailure = true,
+    isPrefetch = false,
   ): Promise<RouteData> {
     try {
-      return (await this.tryFetchJSON(path)) ?? await this.fetchAndParseHTML(path);
+      const data = await this.tryFetchJSON(path);
+      if (data) return data;
+      if (this.opensDocuments) {
+        if (isPrefetch) throw new PrefetchRefusedError(path);
+        // Root middleware is asked once, by the document, and may redirect anywhere.
+        return { requiresFullDocumentNavigation: true };
+      }
+      return await this.fetchAndParseHTML(path);
     } catch (error) {
       this.recoverSnapshotFailure(error, path, reloadOnSnapshotFailure);
       throw error;
@@ -127,9 +144,12 @@ export class PageLoader {
   }
 
   private async tryFetchJSON(path: string): Promise<RouteData | null> {
+    if (this.opensDocuments) return null;
     let response: Response;
     try {
       const navigationUrl = new URL(path, "http://veryfront.local");
+      // `index.json` is the home page here, so a page named index loads as a document.
+      if (navigationUrl.pathname === "/index") return null;
       const dataPath = navigationUrl.pathname === "/" ? "/index" : navigationUrl.pathname;
       const endpoint = `/_veryfront/data${dataPath}.json${navigationUrl.search}`;
       response = await fetch(endpoint, {
@@ -146,6 +166,7 @@ export class PageLoader {
         `Dependency snapshot is unavailable for ${path}`,
       );
     }
+    this.readWhatIsServed(response);
     if (!response.ok) return null;
 
     let data: RouteData;
@@ -180,6 +201,11 @@ export class PageLoader {
     return routeRequiresDocumentNavigation(data)
       ? { ...data, requiresFullDocumentNavigation: true }
       : data;
+  }
+
+  /** Root middleware may do more than answer, so it only runs for a click. */
+  private readWhatIsServed(response: Response): void {
+    if (response.headers.get(PAGE_DATA_HEADER) === PAGE_ADDRESS) this.opensDocuments = true;
   }
 
   private async fetchAndParseHTML(path: string): Promise<RouteData> {
@@ -229,6 +255,7 @@ export class PageLoader {
   private loadPageWithSnapshotRecovery(
     path: string,
     reloadOnSnapshotFailure: boolean,
+    isPrefetch = false,
   ): Promise<RouteData> {
     const cachedData = this.getCached(path);
     if (cachedData) {
@@ -241,7 +268,11 @@ export class PageLoader {
     if (pending) {
       logger.debug(`Reusing pending request for ${path}`);
       return this.withSnapshotRecovery(
-        pending,
+        // A click still loads the page when the prefetch was refused.
+        isPrefetch ? pending : pending.catch((error: unknown) => {
+          if (!(error instanceof PrefetchRefusedError)) throw error;
+          return this.loadPageWithSnapshotRecovery(path, reloadOnSnapshotFailure);
+        }),
         path,
         reloadOnSnapshotFailure,
       );
@@ -250,7 +281,7 @@ export class PageLoader {
     logger.debug(`Creating pending request for ${path}`);
 
     const request = this.createPendingRequest(pendingKey, this.pendingRequests, async () => {
-      const data = await this.fetchPageData(path, false);
+      const data = await this.fetchPageData(path, false, isPrefetch);
       this.setCache(path, data);
       return data;
     });
@@ -262,12 +293,12 @@ export class PageLoader {
   }
 
   async prefetch(path: string): Promise<void> {
-    if (this.isCached(path)) return;
+    if (this.isCached(path) || this.opensDocuments) return;
 
     logger.debug(`Prefetching ${path}`);
 
     try {
-      await this.loadPageWithSnapshotRecovery(path, false);
+      await this.loadPageWithSnapshotRecovery(path, false, true);
     } catch (error) {
       logger.warn(
         `[Veryfront] Failed to prefetch ${path}`,
@@ -282,9 +313,7 @@ export class PageLoader {
   ): Promise<SpaPageData> {
     try {
       const navigationUrl = new URL(path, "http://veryfront.local");
-      const normalizedPath = navigationUrl.pathname === "/"
-        ? "index"
-        : navigationUrl.pathname.replace(/^\//, "");
+      const normalizedPath = navigationUrl.pathname.replace(/^\//, "");
       const endpoint = `/_veryfront/page-data/${normalizedPath}.json${navigationUrl.search}`;
 
       logger.debug(`Fetching SPA page data from ${endpoint}`);
@@ -292,6 +321,7 @@ export class PageLoader {
       const response = await fetch(endpoint, {
         headers: this.navigationHeaders("spa"),
       });
+      this.readWhatIsServed(response);
 
       if (response.status === 409) {
         this.failDependencySnapshot(

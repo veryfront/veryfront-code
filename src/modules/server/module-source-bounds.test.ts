@@ -53,6 +53,15 @@ describe("serveModule source size bounds", () => {
       `${projectDir}/components/Small.json`,
       JSON.stringify({ ok: true }),
     );
+    await Deno.mkdir(`${projectDir}/pages`, { recursive: true });
+    await Deno.writeTextFile(
+      `${projectDir}/pages/index.tsx`,
+      [
+        `import small from "../components/Small.json";`,
+        `import huge from "../components/Huge.json";`,
+        `export default () => [small, huge];`,
+      ].join("\n"),
+    );
     // One byte past the admission boundary.
     await Deno.writeTextFile(
       `${projectDir}/components/Huge.json`,

@@ -1,3 +1,4 @@
+import type { QueryReads } from "./query-reads.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
@@ -11,6 +12,12 @@ import { getProjectReact } from "#veryfront/react";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
 import { flattenRouteParams } from "#veryfront/routing";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
+import { dirname, resolve } from "#veryfront/compat/path";
+import { toCanonicalProjectRelativePath } from "#veryfront/utils/project-relative-path.ts";
+import { replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
+import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
+import { assertContainedProjectAliasPath } from "#veryfront/transforms/shared/alias-containment.ts";
+import { frameworkSourceKeyOf } from "#veryfront/transforms/mdx/esm-module-loader/resolution/module-path.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import type { DependencyPinningSourceInput } from "#veryfront/transforms/esm/package-registry.ts";
@@ -274,12 +281,14 @@ export async function prepareMDXPageBundles(
   options?: {
     precompiledModule?: string;
     studioEmbed?: boolean;
+    isLocalProject?: boolean;
     /** Stops waiting between compile steps when the render is aborted. */
     abortSignal?: AbortSignal;
   },
 ): Promise<PreparedMDXPageBundles> {
   const { frontmatter, content, path } = pageInfo.entity;
   const fmArg = frontmatter && Object.keys(frontmatter).length > 0 ? frontmatter : undefined;
+  const hosted = options?.isLocalProject === false;
 
   const ssrBundle = await awaitAbortable(
     compileContent(
@@ -291,9 +300,31 @@ export async function prepareMDXPageBundles(
       "server",
       undefined,
       options?.studioEmbed,
+      hosted ? true : undefined,
     ),
     options?.abortSignal,
   );
+
+  if (hosted) {
+    // Hosted project files live in the project adapter. Resolve only authored
+    // relative imports to the same project alias consumed by the SSR loader.
+    ssrBundle.compiledCode = await replaceSpecifiers(ssrBundle.compiledCode, (specifier) => {
+      if (!specifier.startsWith("./") && !specifier.startsWith("../")) return null;
+      const sourcePath = toCanonicalProjectRelativePath(projectDir, path, "MDX page");
+      const sourceDir = dirname(resolve(projectDir, sourcePath));
+      const { path: importPath, suffix } = splitSpecifierSuffix(specifier);
+      const projectPath = toCanonicalProjectRelativePath(
+        projectDir,
+        resolve(sourceDir, importPath),
+        "MDX import",
+      );
+      if (frameworkSourceKeyOf(projectPath) !== null) {
+        throw RENDER_ERROR.create({ detail: "MDX relative import must refer to a project file" });
+      }
+      assertContainedProjectAliasPath(projectPath);
+      return `@/${projectPath}${suffix}`;
+    });
+  }
 
   const pageBundle = ssrBundle as PageBundle;
 
@@ -370,6 +401,8 @@ export function handleMDXPage(
     mode?: string;
     /** Cancels the page's module resolution when the render is aborted. */
     abortSignal?: AbortSignal;
+    /** Notes that `generateMetadata` gets the query. */
+    queryReads?: QueryReads;
   },
 ): Promise<MDXPageResult> {
   return withSpan(
@@ -379,6 +412,7 @@ export function handleMDXPage(
       const { pageBundle, serverModuleCode } = await prepareMDXPageBundles(pageInfo, projectDir, {
         precompiledModule: options?.precompiledModule,
         studioEmbed: options?.studioEmbed,
+        isLocalProject: options?.isLocalProject,
         abortSignal: options?.abortSignal,
       });
 
@@ -421,6 +455,7 @@ export function handleMDXPage(
         if (typeof mod.generateMetadata === "function") {
           try {
             const params = flattenRouteParams(options?.params);
+            options?.queryReads?.markDependent();
             const query = options?.url ? Object.fromEntries(options.url.searchParams) : {};
 
             // Project code may wait on I/O that ignores the render's signal.

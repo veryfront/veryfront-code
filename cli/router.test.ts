@@ -694,6 +694,26 @@ describe("cli/router helpers", () => {
       }
     });
 
+    it("documents env list and token in command help", async () => {
+      stubExit();
+      stubConsole();
+      try {
+        const code = await runAndCaptureExit({ _: ["env"], help: true } as ParsedArgs);
+        assertEquals(code, 0);
+        const help = consoleOutput.join("\n");
+        assertStringIncludes(help, "veryfront env list");
+        assertStringIncludes(help, "--name <name>");
+        assertStringIncludes(help, "veryfront env list --name preview");
+        assertStringIncludes(help, "environment ID");
+        assertStringIncludes(help, "veryfront env token --env production");
+        assertStringIncludes(help, "--project");
+        assertStringIncludes(help, "--dir");
+        assertStringIncludes(help, "--json");
+      } finally {
+        restoreAll();
+      }
+    });
+
     it("routes env to its subcommand handler", async () => {
       stubExit();
       stubConsole();
@@ -707,7 +727,7 @@ describe("cli/router helpers", () => {
         assertEquals(parsed.error.registrySlug, "invalid-argument");
         assertEquals(
           parsed.error.message,
-          "Environment subcommand is required. Usage: veryfront env token --env <name>",
+          "Environment subcommand is required. Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename|delete ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
         );
       } finally {
         restoreAll();

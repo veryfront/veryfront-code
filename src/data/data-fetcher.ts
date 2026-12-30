@@ -13,6 +13,7 @@ import { validateDataResult } from "./data-result-validation.ts";
 import { DATA_FETCH_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
 import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
+import { requireKnownProjectEnv } from "./project-env.ts";
 import { StaticPathsFetcher } from "./static-paths-fetcher.ts";
 import type { DataContext, DataResult, PageWithData, StaticPathsResult } from "./types.ts";
 
@@ -33,6 +34,8 @@ export interface FetchDataOptions {
   workerScope?: string;
   /** Immutable release or source-snapshot identity for reusable workers. */
   sourceGeneration?: string;
+  /** The failure that this fetch may repeat is counted already. */
+  repeatsFailure?: boolean;
 }
 
 /**
@@ -110,6 +113,7 @@ export class DataFetcher {
         allowHostProjectCodeExecution: options.allowHostProjectCodeExecution,
         workerScope: options.workerScope,
         sourceGeneration: options.sourceGeneration,
+        repeatsFailure: options.repeatsFailure,
       }
       : undefined;
 
@@ -142,6 +146,7 @@ export class DataFetcher {
     context: DataContext,
     options: IsolatedModuleDataFetchOptions,
   ): Promise<IsolatedModuleDataResult> {
+    requireKnownProjectEnv();
     if (this.serverFetcher === undefined) {
       const { ServerDataFetcher } = await import("./server-data-fetcher.ts");
       this.serverFetcher = new ServerDataFetcher();

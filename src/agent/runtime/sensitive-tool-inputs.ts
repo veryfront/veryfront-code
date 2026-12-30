@@ -260,11 +260,45 @@ export interface SensitiveToolInputs {
   scrubError(toolCallId: string, error: unknown): unknown;
 }
 
-/** Create the store for one model step. `sensitiveArgumentsOf` returns the marks of a tool, by name. */
+/**
+ * Create the store for one model step. The first callback returns a tool's sensitive argument names.
+ * The optional second callback resolves a proxy target: an empty list means no sensitive fields,
+ * and undefined means unknown, so the entire proxy input stays masked.
+ */
 export function createSensitiveToolInputs(
-  sensitiveArgumentsOf: (toolName: string) => readonly string[],
+  declaredSensitiveArgumentsOf: (toolName: string) => readonly string[],
+  targetSensitiveArgumentsOf?: (targetName: string) => readonly string[] | undefined,
 ): SensitiveToolInputs {
   const exact = createPrivateMap<string, ExactInput[]>();
+
+  // Identity distinguishes proxy envelopes from ordinary tools with an argument named input.
+  const proxyArguments = ["input"];
+  const sensitiveArgumentsOf = (name: string): readonly string[] =>
+    targetSensitiveArgumentsOf && name === "veryfront__tool_call"
+      ? proxyArguments
+      : declaredSensitiveArgumentsOf(name);
+
+  const targetNames = (input: JsonRecord): readonly string[] | undefined => {
+    if (
+      !objectHasOwn(input, "name") || typeof input.name !== "string" ||
+      !objectHasOwn(input, "input") || !isRecord(input.input)
+    ) return undefined;
+    try {
+      return targetSensitiveArgumentsOf?.(input.name);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const maskArguments = (input: JsonRecord, names: readonly string[]): JsonRecord => {
+    const nested = names === proxyArguments ? targetNames(input) : undefined;
+    if (nested === undefined) return maskSensitiveArguments(input, names);
+    return replaceSensitiveArguments(
+      input,
+      proxyArguments,
+      () => maskSensitiveArguments(input.input as JsonRecord, nested),
+    );
+  };
 
   /** Keeps a call's exact arguments and returns the masked ones. */
   const remember = (
@@ -273,7 +307,7 @@ export function createSensitiveToolInputs(
     input: JsonRecord,
     whole = false,
   ): JsonRecord => {
-    const masked = maskSensitiveArguments(input, names);
+    const masked = maskArguments(input, names);
     const entries = exact.get(toolCallId) ?? [];
     entries[entries.length] = { names, input, shown: privateJsonStringify(masked)!, whole };
     exact.set(toolCallId, entries);
@@ -293,7 +327,7 @@ export function createSensitiveToolInputs(
     const entries = exact.get(toolCallId);
     if (!entries) return undefined;
     if (entries.length === 1) return entries[0]!.input;
-    const shown = privateJsonStringify(maskSensitiveArguments(input, names));
+    const shown = privateJsonStringify(maskArguments(input, names));
     let found: ExactInput | undefined;
     for (let index = entries.length - 1; index >= 0; index--) {
       const entry = entries[index]!;
@@ -328,7 +362,7 @@ export function createSensitiveToolInputs(
     // An empty object is a placeholder as well: the arguments that streamed before it count.
     if (objectKeys(record).length === 0) return input;
     const masked = toolCallId === undefined
-      ? maskSensitiveArguments(record, names)
+      ? maskArguments(record, names)
       : remember(toolCallId, names, record, whole);
     return typeof input === "string" ? privateJsonStringify(masked) : masked;
   };
@@ -369,9 +403,7 @@ export function createSensitiveToolInputs(
   const releaseHeld = (callId: string, held: HeldInput, given?: JsonRecord): unknown[] => {
     const input = given ?? parseInput(held.buffer);
     if (!held.opened || input === undefined) return [];
-    const masked = given
-      ? maskSensitiveArguments(given, held.names)
-      : remember(callId, held.names, input);
+    const masked = given ? maskArguments(given, held.names) : remember(callId, held.names, input);
     // The client already has the opening brace.
     const delta = privateTextSlice(privateJsonStringify(masked)!, 1);
     return [{ type: "tool-input-delta", id: callId, delta }];
@@ -554,16 +586,33 @@ export function createSensitiveToolInputs(
       const names = sensitiveArgumentsOf(toolName);
       if (names.length === 0) return input;
       const known = recall(toolCallId, names, input);
-      return replaceSensitiveArguments(input, names, (name) => {
-        const value = known !== undefined && objectHasOwn(known, name) ? known[name] : undefined;
-        if (value === undefined || value === MASKED_ARGUMENT) {
-          throw INVALID_ARGUMENT.create({
-            detail:
-              `Tool "${toolName}" did not run: "${name}" is a sensitive argument, and the call has only its placeholder. Ask for the value again.`,
-          });
-        }
-        return value;
-      });
+      const restore = (
+        given: JsonRecord,
+        original: JsonRecord | undefined,
+        marked: readonly string[],
+      ) =>
+        replaceSensitiveArguments(given, marked, (name) => {
+          const value = original !== undefined && objectHasOwn(original, name)
+            ? original[name]
+            : undefined;
+          if (value === undefined || value === MASKED_ARGUMENT) {
+            throw INVALID_ARGUMENT.create({
+              detail:
+                `Tool "${toolName}" did not run: "${name}" is a sensitive argument, and the call has only its placeholder. Ask for the value again.`,
+            });
+          }
+          return value;
+        });
+      const nested = names === proxyArguments ? targetNames(input) : undefined;
+      if (nested !== undefined) {
+        return replaceSensitiveArguments(input, proxyArguments, () =>
+          restore(
+            input.input as JsonRecord,
+            known && isRecord(known.input) ? known.input : undefined,
+            nested,
+          ));
+      }
+      return restore(input, known, names);
     },
     scrubError(toolCallId, error) {
       const entries = exact.get(toolCallId);
@@ -571,8 +620,13 @@ export function createSensitiveToolInputs(
       const values: string[] = [];
       for (let index = 0; index < entries.length; index++) {
         const { names, input } = entries[index]!;
-        for (let name = 0; name < names.length; name++) {
-          if (objectHasOwn(input, names[name]!)) collectShownValues(input[names[name]!], values);
+        const nested = names === proxyArguments ? targetNames(input) : undefined;
+        const marked = nested ?? names;
+        const argumentsRecord = nested === undefined ? input : input.input as JsonRecord;
+        for (let name = 0; name < marked.length; name++) {
+          if (objectHasOwn(argumentsRecord, marked[name]!)) {
+            collectShownValues(argumentsRecord[marked[name]!], values);
+          }
         }
       }
       return values.length === 0 ? error : scrubThrown(error, values);

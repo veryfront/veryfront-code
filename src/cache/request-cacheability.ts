@@ -1,3 +1,38 @@
+import { filterQueryParams } from "./keys/utils.ts";
+import type { QueryParamCacheOptions } from "./keys/prefixes.ts";
+
+/** Requests with inputs absent from their cache key must render independently. */
+export function urlHasUnkeyedQueryParams(
+  url: URL | undefined,
+  options?: QueryParamCacheOptions,
+): boolean {
+  return url !== undefined &&
+    filterQueryParams(url.searchParams, options).length !== url.searchParams.size;
+}
+
+/**
+ * The request for the address that a shared cache entry stands for: without the query params
+ * that its key leaves out. Returns null when the request already is for that address.
+ */
+export function getSharedCacheRequest(
+  request: Request | undefined,
+  url: URL,
+  options?: QueryParamCacheOptions,
+): { request: Request | undefined; url: URL } | null {
+  if (!urlHasUnkeyedQueryParams(url, options)) return null;
+  const address = new URL(url);
+  address.search = new URLSearchParams(filterQueryParams(url.searchParams, options)).toString();
+  return {
+    url: address,
+    request: request &&
+      new Request(address, {
+        method: request.method,
+        headers: request.headers,
+        signal: request.signal,
+      }),
+  };
+}
+
 const CACHE_NEUTRAL_COOKIES = new Set([
   "lb",
 ]);

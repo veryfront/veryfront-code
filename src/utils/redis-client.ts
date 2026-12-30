@@ -1,4 +1,4 @@
-import { getEnv } from "#veryfront/platform/compat/process/env.ts";
+import { getHostEnv } from "#veryfront/platform/compat/process/env.ts";
 import type {
   RedisClient,
   RedisClientOptions,
@@ -64,5 +64,15 @@ export function disconnectRedisClient(): Promise<void> {
 }
 
 export function isRedisConfigured(): boolean {
-  return Boolean(getEnv("REDIS_URL"));
+  return Boolean(getHostEnv("REDIS_URL"));
+}
+
+/** Connection settings owned by the shared cache process. */
+export function getHostRedisClientOptions(): RedisClientOptions {
+  return {
+    url: getHostEnv("REDIS_URL"),
+    username: getHostEnv("REDIS_USERNAME"),
+    password: getHostEnv("REDIS_PASSWORD"),
+    environmentFallback: false,
+  };
 }

@@ -6,6 +6,8 @@ export interface RSCNode {
   html?: string;
   /** Unescaped text used by recursive client-boundary payloads. */
   text?: string;
+  /** Finite number child, kept as a number so the browser sees the server's type. */
+  value?: number;
 }
 
 export interface RSCChildrenPayload {
@@ -34,6 +36,8 @@ export interface ClientComponentMeta {
   rel?: string;
   /** Source-content fingerprint used to invalidate browser module identity. */
   contentHash?: string;
+  /** Selected component export, independent of the unique module ID. */
+  exportName?: string;
   exports: string[];
 }
 

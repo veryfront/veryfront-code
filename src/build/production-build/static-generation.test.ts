@@ -1,4 +1,5 @@
 import * as React from "react";
+import * as ReactDOMServer from "react-dom/server";
 import * as esbuild from "veryfront/extensions/bundler";
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/html/styles-builder/__tests__/css-processor-setup.ts";
@@ -23,6 +24,7 @@ import {
   __setServerModuleLoaderForTests,
   resetReactCache,
 } from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
+import { collectAppRoutes } from "#veryfront/server/build-routes.ts";
 import { buildAppRoutes, buildPagesRoutes } from "./static-generation.ts";
 
 function createMockAdapter(): RuntimeAdapter {
@@ -231,6 +233,36 @@ describe(
         assertEquals(error instanceof VeryfrontError, true);
         assertEquals((error as VeryfrontError).slug, "ssg-generation-error");
         assertEquals((error as Error).message, "Failed to build app route /broken");
+      });
+
+      it("writes grouped pages at their public paths with the group layout", async () => {
+        const adapter = createMemoryAdapter();
+        __injectReactDOMServerForTests(ReactDOMServer);
+        const projectDir = "/project";
+        const outputDir = "/output";
+        adapter.fs.files.set(
+          "/project/app/(team)/layout.tsx",
+          "export default ({ children }) => <main>Team layout{children}</main>;",
+        );
+        adapter.fs.files.set(
+          "/project/app/(team)/plan/page.tsx",
+          "export default () => <p>Team plan</p>;",
+        );
+        const routes = await collectAppRoutes(adapter, projectDir);
+        const stats = await buildAppRoutes(routes, {
+          adapter,
+          projectDir,
+          outputDir,
+          renderer: createMockRenderer(),
+          config: createMockConfig(),
+          enablePrefetch: false,
+          chunkManifest: null,
+        });
+        assertEquals(stats.ssgPaths, ["/plan"]);
+        const html = adapter.fs.files.get("/output/plan/index.html") ?? "";
+        assertStringIncludes(html, "Team layout");
+        assertStringIncludes(html, "Team plan");
+        assertEquals(adapter.fs.files.has("/output/(team)/plan/index.html"), false);
       });
 
       it("writes and links generated CSS for app router pages", async () => {
@@ -479,6 +511,28 @@ describe(
         assertEquals(html.includes("react@19.2.4"), false);
       });
 
+      it("keeps dollar signs in the page data as written", async () => {
+        const adapter = createMemoryAdapter();
+        const title = "$$ $' $`";
+        await buildPagesRoutes([{ slug: "page", path: "/page", file: "pages/page.mdx" }], {
+          adapter,
+          renderer: {
+            renderPage: () =>
+              Promise.resolve({
+                html: "<html><head></head><body>content</body></html>",
+                frontmatter: { title },
+              }),
+          } as unknown as VeryfrontRenderer,
+          projectDir: "/tmp/dollar",
+          outputDir: "/tmp/dollar-out",
+          config: createMockConfig(),
+          enablePrefetch: false,
+          chunkManifest: null,
+        });
+        const html = adapter.fs.files.get("/tmp/dollar-out/page/index.html") ?? "";
+        assertStringIncludes(html, JSON.stringify({ title }));
+      });
+
       it("should return empty stats for empty routes", async () => {
         const stats = await buildPagesRoutes([], {
           adapter: createMockAdapter(),
@@ -531,6 +585,95 @@ describe(
         assertEquals(stats.totalSize > 0, true);
       });
 
+      it("writes only the code of a page that a browser may receive", async () => {
+        const adapter = createMemoryAdapter();
+        const source = {
+          "app/server/page.tsx": `export default function Page() { return "server"; }`,
+          "app/client/page.tsx":
+            `"use client";\nexport default function Page() { return "client"; }`,
+          "app/notes/page.mdx": "# Notes",
+        };
+        for (const [path, content] of Object.entries(source)) {
+          adapter.fs.files.set(`/project/${path}`, content);
+        }
+        const code: Record<string, string> = {
+          server: source["app/server/page.tsx"],
+          client: source["app/client/page.tsx"],
+          notes: `export function getServerData() { return "server value"; }
+export default function MDXContent() { return "notes"; }`,
+        };
+        const rendered = {
+          html: "<html><head></head><body></body></html>",
+          frontmatter: {},
+          headings: [],
+        };
+        const renderer = {
+          renderPage: (slug: string) =>
+            Promise.resolve({
+              ...rendered,
+              pageModule: { slug, code: code[slug], type: slug === "notes" ? "mdx" : "component" },
+            }),
+        } as unknown as VeryfrontRenderer;
+
+        await buildPagesRoutes(
+          Object.keys(code).map((slug) => ({ slug, path: `/${slug}`, file: `app/${slug}/page` })),
+          {
+            adapter,
+            projectDir: "/project",
+            outputDir: "/output",
+            renderer,
+            config: { router: "app", experimental: { rsc: true } },
+            enablePrefetch: false,
+            chunkManifest: null,
+          },
+        );
+
+        const written = (slug: string) =>
+          adapter.fs.files.get(`/output/_veryfront/pages/${slug}.js`);
+        assertEquals(written("server"), undefined);
+        assertStringIncludes(written("client") ?? "", `return "client"`);
+        assertStringIncludes(written("notes") ?? "", `return "notes"`);
+        assertEquals(written("notes")?.includes("server value"), false);
+      });
+
+      it("follows the names of page files for the code of a page", async () => {
+        const adapter = createMemoryAdapter();
+        const page = "export default function Page() { return null; }";
+        const pages = {
+          about: ["app/about.tsx", page, false],
+          open: ["app/open.tsx", `"use client"; ${page}`, true],
+          start: ["pages/start.tsx", page, true],
+          _row: ["pages/_row.tsx", page, false],
+        } as const;
+        for (const [path, source] of Object.values(pages)) {
+          adapter.fs.files.set(`/project/${path}`, source);
+        }
+        const renderer = {
+          renderPage: (slug: string) =>
+            Promise.resolve({
+              html: "<html><head></head><body></body></html>",
+              frontmatter: {},
+              headings: [],
+              pageModule: { slug, code: page, type: "component" },
+            }),
+        } as unknown as VeryfrontRenderer;
+        for (const [slug, [file, , isWritten]] of Object.entries(pages)) {
+          await buildPagesRoutes([{ slug, path: `/${slug}`, file }], {
+            adapter,
+            projectDir: "/project",
+            outputDir: "/output",
+            renderer,
+            config: { router: file.startsWith("app/") ? "app" : "pages" },
+            enablePrefetch: false,
+            chunkManifest: null,
+          });
+          assertEquals(
+            [slug, adapter.fs.files.has(`/output/_veryfront/pages/${slug}.js`)],
+            [slug, isWritten],
+          );
+        }
+      });
+
       it("writes the index slug to the output root", async () => {
         const adapter = createMemoryAdapter();
         await buildPagesRoutes(
@@ -576,7 +719,7 @@ describe(
                 "/about": {
                   entry: "about.js",
                   chunks: ["about.js"],
-                  preload: ["shared.js"],
+                  preload: ["shared.js", "shared-$$-$&.js"],
                   css: ["about.css"],
                 },
               },
@@ -598,11 +741,31 @@ describe(
           '<link rel="modulepreload" href="/_veryfront/chunks/shared.js">',
           "chunks listed for preload are preloaded",
         );
+        assertStringIncludes(html, 'href="/_veryfront/chunks/shared-$$-$&.js"');
         assertStringIncludes(
           html,
           '<link rel="preload" as="style" href="/_veryfront/chunks/about.css">',
           "route stylesheets are preloaded",
         );
+      });
+
+      it("preserves literal dollar sequences in the client route slug", async () => {
+        const adapter = createMemoryAdapter();
+        await buildPagesRoutes(
+          [{ slug: "price-$$", path: "/price-$$", file: "pages/price-$$.mdx" }],
+          {
+            adapter,
+            projectDir: "/tmp/project",
+            outputDir: "/tmp/output",
+            renderer: createMockRenderer(),
+            config: createMockConfig(),
+            enablePrefetch: false,
+            chunkManifest: null,
+          },
+        );
+
+        const html = adapter.fs.files.get("/tmp/output/price-$$/index.html") ?? "";
+        assertStringIncludes(html, 'boot({ slug: "price-$$" })');
       });
 
       it("writes transition data with root content instead of the full HTML document", async () => {

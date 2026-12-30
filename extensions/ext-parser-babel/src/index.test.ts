@@ -129,6 +129,25 @@ describe("ext-parser-babel", () => {
       );
     });
 
+    it("identifies unbound require calls with parser-owned lexical binding rules", async () => {
+      const ast = await parser.parse({
+        code: [
+          "require(`./texts/${name}.txt`);",
+          "const load = require => require(`./texts/${name}.txt`);",
+          "{ const require = path => path; require(`./texts/${name}.txt`); }",
+          'type require = string; require("direct");',
+        ].join("\n"),
+        filePath: "computed.ts",
+      });
+      const calls: boolean[] = [];
+      parser.traverse(ast, {
+        CallExpression(path) {
+          calls.push(parser.isUnboundCommonJsCall?.(path) ?? false);
+        },
+      });
+      assertEquals(calls, [true, false, false, true]);
+    });
+
     it("reports only unbound static CommonJS imports", async () => {
       const specifiers = await parser.findStaticCommonJsImports?.({
         code: [

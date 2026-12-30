@@ -34,7 +34,7 @@ describe("agent sharing with a polluted Object.prototype", () => {
     const config = withPrototypeFields({ visibility: "project", listed: false }, () => {
       // Keep tool schema construction out of this prototype mutation.
       const polluted = agent({ id: "vis-polluted-agent", system: "Help.", tools: false });
-      assertEquals(polluted.config.visibility, undefined);
+      assertEquals((polluted.config as { visibility?: string }).visibility, undefined);
       assertEquals(polluted.config.listed, undefined);
       return polluted.config;
     });

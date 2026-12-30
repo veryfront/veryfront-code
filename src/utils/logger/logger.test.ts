@@ -59,6 +59,35 @@ function withJsonLogFormat<T>(fn: () => T): T {
 }
 
 describe("logger", () => {
+  it("omits nullish structured fields and aliases without losing present values", () => {
+    const capture = captureConsoleLog();
+    try {
+      withJsonLogFormat(() => {
+        for (const missing of [undefined, null]) {
+          getBaseLogger("TEST").info("absent identities", {
+            release_id: missing,
+            project_id: missing,
+            run_id: missing,
+            runId: "run-resolved",
+            agentId: missing,
+            duration_ms: 0,
+          });
+          const entry = JSON.parse(capture.getOutput());
+          assertEquals("release_id" in entry, false);
+          assertEquals("project_id" in entry, false);
+          assertEquals("agent_id" in entry, false);
+          assertEquals(entry.run_id, "run-resolved");
+          assertEquals(entry.duration_ms, 0);
+          assertEquals(entry.context, undefined);
+        }
+        getBaseLogger("TEST").info("resolved release", { release_id: "release-resolved" });
+        assertEquals(JSON.parse(capture.getOutput()).release_id, "release-resolved");
+      });
+    } finally {
+      capture.restore();
+    }
+  });
+
   it("emits the request environment as a structured filter field", () => {
     const entries: LogEntry[] = [];
     const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
@@ -1687,6 +1716,149 @@ describe("logger", () => {
       } finally {
         restore();
       }
+    });
+  });
+
+  describe("disabled log levels", () => {
+    async function withLogLevel(level: string, fn: () => Promise<void>): Promise<void> {
+      const previous = Deno.env.get("LOG_LEVEL");
+      Deno.env.set("LOG_LEVEL", level);
+      __resetLoggerConfigForTests();
+      try {
+        await fn();
+      } finally {
+        if (previous === undefined) Deno.env.delete("LOG_LEVEL");
+        else Deno.env.set("LOG_LEVEL", previous);
+        __resetLoggerConfigForTests();
+      }
+    }
+
+    function countComponentCalls(logger: Logger): { count: () => number } {
+      let calls = 0;
+      const component = logger.component.bind(logger);
+      Object.defineProperty(logger, "component", {
+        value: (name: string) => {
+          calls++;
+          return component(name);
+        },
+      });
+      return { count: () => calls };
+    }
+
+    it("skips request logger construction for a component call below the active level", async () => {
+      const entries: LogEntry[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+      const reqLogger = getBaseLogger("SERVER").child({ requestId: "req-disabled" });
+      const componentCalls = countComponentCalls(reqLogger);
+
+      try {
+        await withLogLevel(
+          "ERROR",
+          () =>
+            runWithRequestContextAsync({ logger: reqLogger, requestId: "req-disabled" }, () => {
+              serverLogger.component("ssr").debug("suppressed debug");
+              serverLogger.component("ssr").info("suppressed info");
+              serverLogger.debug("suppressed context debug");
+              return Promise.resolve();
+            }),
+        );
+
+        assertEquals(componentCalls.count(), 0);
+        assertEquals(entries.length, 0);
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("still emits enabled component calls through the request logger", async () => {
+      const entries: LogEntry[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+      const reqLogger = getBaseLogger("SERVER").child({ requestId: "req-enabled" });
+      const componentCalls = countComponentCalls(reqLogger);
+      const originalError = console.error;
+      console.error = () => {};
+
+      try {
+        await withLogLevel(
+          "ERROR",
+          () =>
+            runWithRequestContextAsync({ logger: reqLogger, requestId: "req-enabled" }, () => {
+              serverLogger.component("ssr").error("emitted error");
+              return Promise.resolve();
+            }),
+        );
+
+        assertEquals(componentCalls.count(), 1);
+        assertEquals(entries.map((entry) => entry.message), ["emitted error"]);
+        assertEquals(entries[0]?.request_id, "req-enabled");
+      } finally {
+        console.error = originalError;
+        unsubscribe();
+      }
+    });
+
+    it("still forwards disabled-level calls to a custom request logger", async () => {
+      const received: string[] = [];
+      const record = (message: string) => received.push(message);
+      const customLogger: Logger = {
+        debug: record,
+        info: record,
+        warn: record,
+        error: record,
+        time: (_label, fn) => fn(),
+        child: () => customLogger,
+        component: () => customLogger,
+      };
+
+      await withLogLevel(
+        "ERROR",
+        () =>
+          runWithRequestContextAsync({ logger: customLogger, requestId: "req-custom" }, () => {
+            serverLogger.component("ssr").debug("custom debug");
+            serverLogger.info("custom info");
+            return Promise.resolve();
+          }),
+      );
+
+      assertEquals(received, ["custom debug", "custom info"]);
+    });
+
+    it("contains a request logger whose prototype cannot be read on a disabled-level call", async () => {
+      const received: string[] = [];
+      const record = (message: string) => received.push(message);
+      const target: Logger = {
+        debug: record,
+        info: record,
+        warn: record,
+        error: record,
+        time: (_label, fn) => fn(),
+        child: () => target,
+        component: () => target,
+      };
+      const unclassifiable = new Proxy(target, {
+        getPrototypeOf() {
+          throw new Error("prototype trap");
+        },
+      });
+      const { proxy: revoked, revoke } = Proxy.revocable(target, {});
+      revoke();
+
+      await withLogLevel("ERROR", async () => {
+        await runWithRequestContextAsync({ logger: unclassifiable, requestId: "req-trap" }, () => {
+          serverLogger.debug("trap debug");
+          serverLogger.component("ssr").info("trap info");
+          return Promise.resolve();
+        });
+        await runWithRequestContextAsync({ logger: revoked, requestId: "req-revoked" }, () => {
+          serverLogger.debug("revoked debug");
+          serverLogger.component("ssr").info("revoked info");
+          return Promise.resolve();
+        });
+      });
+
+      // The trapped logger is still invoked; the revoked one falls back
+      // without throwing out of the log call.
+      assertEquals(received, ["trap debug", "trap info"]);
     });
   });
 });

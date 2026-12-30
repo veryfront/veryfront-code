@@ -4954,6 +4954,90 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(requests.some((request) => request.startsWith("PUT ")), true);
   });
 
+  it("skips assets the project has, and uploads them after the API refuses the manifest", async () => {
+    const body = {
+      runId: "run_release_asset_lookup",
+      kind: "task",
+      target: "task:release-asset-build",
+      projectId: "proj-1",
+      config: { release_id: "release-1", release_version: 1 },
+    };
+    const signed = await signedRequest(
+      "/api/control-plane/runs/run_release_asset_lookup/execute",
+      body,
+      { "x-token": "test-token" },
+    );
+    const ctx = createCtx(signed.publicKeyPem);
+    ctx.config = {};
+    const requests: string[] = [];
+    let manifestPuts = 0;
+
+    const result = await withMockFetch(
+      (async (input, init) => {
+        const url = String(input);
+        requests.push(`${observeFetchRequestInit(init).method ?? "GET"} ${url}`);
+        if (url.endsWith("/asset-manifest/builds")) {
+          return new Response(
+            JSON.stringify({ id: "build-1", manifest_version: 1, state: "building" }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.includes("/releases/release-1/files?")) {
+          return new Response(
+            JSON.stringify({
+              data: [{
+                id: "file-1",
+                version_id: "version-1",
+                path: "pages/index.tsx",
+                content: "export default function Page() { return null; }",
+                type: "page",
+                size: 49,
+                updated_at: "2026-09-30T00:00:00.000Z",
+              }],
+              page_info: { self: null, first: null, next: null, prev: null },
+              release_id: "release-1",
+              release_version: "1",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/asset-manifest/assets/lookup")) {
+          const { content_hashes } = JSON.parse(String(observeFetchRequestInit(init).body));
+          return Response.json({ stored_content_hashes: content_hashes });
+        }
+        if (url.endsWith("/asset-manifest/assets")) {
+          return new Response(JSON.stringify({ stored: true, existed: false }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.endsWith("/asset-manifest")) {
+          if (++manifestPuts === 1) {
+            return Response.json({ title: "Validation failed", status: 400 }, { status: 400 });
+          }
+          return new Response(JSON.stringify({ state: "ready", manifest_version: 1 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      }) as typeof fetch,
+      async () => await new ProjectRunExecuteHandler().handle(signed.request, ctx),
+    );
+
+    assertExists(result.response);
+    const payload = await result.response.json();
+    assertEquals(payload.success, true, payload.error);
+    assertEquals(payload.result.state, "ready");
+    const steps = requests
+      .map((request) => request.split("/asset-manifest")[1])
+      .filter((path): path is string => path !== undefined);
+    assertEquals(steps.slice(0, 3), ["/builds", "/assets/lookup", ""]);
+    assertEquals(steps.slice(3, -1).every((path) => path === "/assets"), true);
+    assert(steps.length > 4);
+    assertEquals(steps.at(-1), "");
+  });
+
   it("completes every built-in build on a shared runtime that refuses project code", async () => {
     const marker = "__buildRanProjectCode";
     const globals = globalThis as Record<string, unknown>;
@@ -6694,7 +6778,7 @@ export default tool({
             });
             if (firstCall && text === "one") {
               assertExists(context?.abortSignal);
-              return firstCall(context.abortSignal);
+              return firstCall(context.signal!);
             }
             if (oversized === "error" && text === "one") {
               throw new Error("\n".repeat(524_288));
@@ -12767,7 +12851,11 @@ describe("project run inference credential header", () => {
             }
             if (finish) finishKeys.push(new Headers(init?.headers).get("idempotency-key"));
             if (finish && outcome === "end500") {
-              return Promise.resolve(new Response(null, { status: 500 }));
+              return Promise.resolve(
+                Response.json({ code: "RUN_STORE_UNAVAILABLE", message: "private detail" }, {
+                  status: 500,
+                }),
+              );
             }
             if (
               finish && (outcome === "end520exhausted" ||
@@ -12805,7 +12893,11 @@ describe("project run inference credential header", () => {
       if (outcome === "end500") {
         assertEquals(entered, true);
         // Mandatory evidence failure takes precedence over the business error it could not persist.
-        assertStringIncludes(responseBody.error, "Project run observation append failed (500)");
+        assertStringIncludes(
+          responseBody.error,
+          "Project run observation append failed (500): RUN_STORE_UNAVAILABLE",
+        );
+        assertEquals(String(responseBody.error).includes("private detail"), false);
         assertEquals(String(responseBody.error).includes("Failed after 2 lines"), false);
         assertEquals(finishKeys.length, 1); // not a transient status: never retried
         return;
@@ -13923,7 +14015,16 @@ describe("project run inference credential header", () => {
   it("withholds nested exception diagnostics and reconstructs public provider errors", async () => {
     const privateDetail =
       "finalize failed: postgres://synthetic:private@db.internal/test /internal/runtime.ts";
-    for (const code of [undefined, privateDetail, "OVERLOADED_ERROR"]) {
+    for (
+      const code of [
+        undefined,
+        privateDetail,
+        "OVERLOADED_ERROR",
+        // Logged for operators, never part of the caller-visible error.
+        "RUN_CONTEXT_UNAVAILABLE",
+        "sk-ant-abc123DEF",
+      ]
+    ) {
       const runId = "run_nested_private_failure";
       const canonicalRunId = "11111111-1111-4111-8111-111111111111";
       const projectId = "22222222-2222-4222-8222-222222222222";
@@ -17730,7 +17831,7 @@ describe("server/handlers/request/project-run-execute.handler cancellation", () 
             description: "Hold the actual workflow operation through the HTTP timeout",
             inputSchema: defineSchema((v) => v.object({}).passthrough())(),
             execute: async (_input, context) => {
-              context?.abortSignal?.addEventListener("abort", () => {
+              context?.signal?.addEventListener("abort", () => {
                 cancellations++;
                 cancelled.resolve();
               }, { once: true });
@@ -22417,6 +22518,9 @@ describe("knowledge ingest progress persistence", () => {
     { rejection: "403", keepsResult: false },
     { rejection: "404", keepsResult: false },
     { rejection: "409", keepsResult: false },
+    // The status alone refuses authority; a body that never finishes must not
+    // let the observation deadline turn that into an ordinary lost event.
+    { rejection: "403-stalled", keepsResult: false },
   ];
 
   for (const { rejection, keepsResult } of outcomes) {
@@ -22479,6 +22583,16 @@ describe("knowledge ingest progress persistence", () => {
               if (events.some((event) => event.kind === "knowledge_ingest_progress")) {
                 progressAttempts++;
                 if (rejection === "network") throw new TypeError("connection reset");
+                if (rejection === "403-stalled") {
+                  return new Response(
+                    new ReadableStream({
+                      start(controller) {
+                        controller.enqueue(new TextEncoder().encode('{"code":"FORBID'));
+                      },
+                    }),
+                    { status: 403 },
+                  );
+                }
                 return new Response(null, { status: Number(rejection) });
               }
               cursor += events.length;
@@ -22511,7 +22625,9 @@ describe("knowledge ingest progress persistence", () => {
         assertEquals(payload.result, undefined);
         assertStringIncludes(
           String(payload.error),
-          `Project run observation append failed (${rejection})`,
+          rejection === "403-stalled"
+            ? "Project run observation append timed out"
+            : `Project run observation append failed (${rejection})`,
         );
       },
     );
@@ -24671,7 +24787,7 @@ describe("project run tool target", () => {
     assertEquals(calls, [{ amount: 12 }]);
   });
 
-  it("reports a dynamic tool's JSON-only output schema and records its violation", async () => {
+  it("rejects a dynamic tool's invalid JSON-only output", async () => {
     const handler = toolHandler({
       transfer: dynamicTool({
         id: "transfer",
@@ -24691,13 +24807,12 @@ describe("project run tool target", () => {
       target: "tool:transfer",
       input: {},
     });
-    assertEquals(body.success, true, JSON.stringify(body));
-    // The declared contract lives only in outputSchemaJson, so without the fallback the run
-    // reported no output schema identity and no violation at all.
+    assertEquals(body.success, false, JSON.stringify(body));
     assertExists(body.output_schema_sha256);
-    const violation = body.schema_violation as { phase?: string; reason?: string };
-    assertEquals(violation?.phase, "output");
-    assertEquals(violation?.reason, "invalid");
+    assertEquals(body.error_code, "OUTPUT_VALIDATION_FAILED");
+    assertEquals(body.result, undefined);
+    assertEquals((body.error_detail as { errors: { path: string }[] }).errors[0]?.path, "/ok");
+    assertEquals(body.schema_violation, undefined);
   });
 
   it("refuses input the tool's own inputSchema rejects, before the tool runs", async () => {
@@ -24813,7 +24928,7 @@ describe("project run tool target", () => {
         inputSchema: defineSchema((v) => v.object({}))(),
         execute: async (_input, ctx) => {
           controller.abort(new Error("Run cancelled"));
-          assertEquals(ctx?.abortSignal?.aborted, true);
+          assertEquals(ctx?.signal?.aborted, true);
           order.push("settled");
         },
       }),

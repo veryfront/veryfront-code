@@ -157,6 +157,43 @@ describe("ReadOperations", () => {
   });
 
   describe("readFileBytesWithinLimit", () => {
+    it("preserves refused config reads even when their message mentions 404", async () => {
+      for (const status of [403, 500]) {
+        const failure = Object.assign(new Error("404 Not Found from upstream"), { status });
+        const readOps = createReadyReadOps(
+          createMockClient({
+            getFileContentBytesWithinLimit: () => Promise.reject(failure),
+          }),
+          true,
+          createBranchContext(),
+        );
+        const error = await assertRejects(() =>
+          readOps.readFileBytesWithinLimit("tsconfig.json", 1024)
+        );
+        assertEquals(error, failure);
+      }
+    });
+
+    it("declares the optional root tsconfig 404 expected", async () => {
+      let expected: boolean | undefined;
+      const readOps = createReadyReadOps(
+        createMockClient({
+          getFileContentBytesWithinLimit: (
+            _path: string,
+            _limit: number,
+            options?: { expectedMissing?: boolean },
+          ) => {
+            expected = options?.expectedMissing;
+            return Promise.reject(notFoundError());
+          },
+        }),
+        true,
+        createBranchContext(),
+      );
+      await assertRejects(() => readOps.readFileBytesWithinLimit("tsconfig.json", 1024));
+      assertEquals(expected, true);
+    });
+
     it("uses the exact branch reader and bypasses materialized content caches", async () => {
       let exactCall: [string, number] | undefined;
       let unboundedCalls = 0;

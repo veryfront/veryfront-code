@@ -9,11 +9,12 @@
 import * as React from "react";
 import type { ChatMessage } from "#veryfront/agent/react";
 import { cn } from "../../theme.ts";
-import { useChatContextOptional } from "../contexts/chat-context.tsx";
+import { useChatRowContext } from "../contexts/chat-context.tsx";
 import { useMessageContext } from "../contexts/message-context.tsx";
 import { AgentAvatar } from "./agent-avatar.tsx";
 
-function metadataString(
+/** A message metadata value when it is a non-empty string. */
+export function metadataString(
   metadata: ChatMessage["metadata"] | undefined,
   key: string,
 ): string | undefined {
@@ -32,7 +33,24 @@ function formatTimestamp(createdAt: ChatMessage["createdAt"]): string {
   if (!createdAt) return "";
   const date = createdAt instanceof Date ? createdAt : new Date(createdAt);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  // Studio's message time: "27 Dec 13:38".
+  const day = date.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  const time = date.toLocaleTimeString("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  return `${day} ${time}`;
+}
+
+/** The exact time, for the timestamp's tooltip: "27 Dec 2026 13:38:12". */
+function formatExactTimestamp(createdAt: ChatMessage["createdAt"]): string {
+  if (!createdAt) return "";
+  const date = createdAt instanceof Date ? createdAt : new Date(createdAt);
+  if (Number.isNaN(date.getTime())) return "";
+  const day = date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  const time = date.toLocaleTimeString("en-GB", { hour12: false });
+  return `${day} ${time}`;
 }
 
 /** Props for `Message.Header.Name`. */
@@ -48,12 +66,12 @@ export function MessageHeaderName(
   { className, children, ref, ...props }: MessageHeaderNameProps,
 ): React.ReactElement {
   const { message } = useMessageContext();
-  const chat = useChatContextOptional();
+  const chat = useChatRowContext();
   const agentName = metadataString(message.metadata, "agentName") ??
     chat?.agent?.name ??
     metadataString(message.metadata, "agentId");
   return (
-    <span {...props} ref={ref} className={cn("min-w-0 truncate font-medium", className)}>
+    <span {...props} ref={ref} className={cn("min-w-0 truncate text-sm font-medium", className)}>
       {children ?? agentName ?? "Assistant"}
     </span>
   );
@@ -66,7 +84,7 @@ export interface MessageHeaderTimestampProps extends React.HTMLAttributes<HTMLSp
   ref?: React.Ref<HTMLSpanElement>;
 }
 
-/** Right-aligned timestamp displayed when the message has a valid creation time. */
+/** Right-aligned timestamp, shown while the message is hovered or focused, when the message has a valid creation time. */
 export function MessageHeaderTimestamp(
   { className, ref, ...props }: MessageHeaderTimestampProps,
 ): React.ReactElement | null {
@@ -77,7 +95,11 @@ export function MessageHeaderTimestamp(
     <span
       {...props}
       ref={ref}
-      className={cn("ml-auto text-sm text-[var(--soft)]", className)}
+      title={formatExactTimestamp(message.createdAt)}
+      className={cn(
+        "ml-auto cursor-default text-sm tabular-nums text-[var(--soft)] opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100",
+        className,
+      )}
       suppressHydrationWarning
     >
       {timestamp}
@@ -86,13 +108,23 @@ export function MessageHeaderTimestamp(
 }
 MessageHeaderTimestamp.displayName = "Message.Header.Timestamp";
 
-/** Assistant-only message header with addressable name and timestamp leaves. */
+/**
+ * Message header: the agent's avatar, name and hover time over a reply; over
+ * the user's own message, only the hover time, on the right, as in Studio.
+ */
 export function MessageHeader(
   { className, children, ref, ...props }: MessageHeaderProps,
 ): React.ReactElement | null {
   const { message, role } = useMessageContext();
-  const chat = useChatContextOptional();
-  if (role === "user") return null;
+  const chat = useChatRowContext();
+  if (role === "user") {
+    if (!children && !formatTimestamp(message.createdAt)) return null;
+    return (
+      <div {...props} ref={ref} className={cn("flex w-full items-center pt-px pb-2", className)}>
+        {children ?? <MessageHeaderTimestamp />}
+      </div>
+    );
+  }
 
   const agentName = metadataString(message.metadata, "agentName") ??
     chat?.agent?.name ??
@@ -112,9 +144,10 @@ export function MessageHeader(
             name={agentName}
             avatarUrl={avatarUrl}
             model={metadataString(message.metadata, "model")}
-            className="size-7"
+            className="size-5"
           />
           <MessageHeaderName />
+          <MessageHeaderTimestamp />
         </>
       )}
     </div>

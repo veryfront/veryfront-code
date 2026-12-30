@@ -556,6 +556,27 @@ describe("projectKnowledge", () => {
     });
   });
 
+  it("keeps an allowed label before a divider while masking an adjacent private link", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      const label = "[vacation policy]()";
+      const text = ["---", "---", "[confidential](private.md)", "", label, "", "---", "", "More."];
+      await writeTextFile(join(projectDir, "knowledge", "guide.md"), text.join("\n"));
+      await writeTextFile(join(projectDir, "knowledge", "private.md"), "Restricted text.");
+      const unrestricted = await searchProjectKnowledge({ query: "confidential" }, { projectDir });
+      assertEquals(unrestricted.mode, "search");
+      const options = {
+        projectDir,
+        scope: { "knowledge/**": true, "knowledge/private.md": false },
+      };
+      const visible = await searchProjectKnowledge({ query: "vacation policy" }, options);
+      assertEquals(visible.shard.total_items, 1);
+      assertEquals(visible.data[0]?.passages, [{ text: label }]);
+      const hidden = await searchProjectKnowledge({ query: "confidential" }, options);
+      assertEquals(hidden.mode, "browse");
+    });
+  });
+
   it("partitions the local knowledge manifest across lookup shards", async () => {
     await withTempDir(async (projectDir) => {
       await mkdir(join(projectDir, "knowledge"), { recursive: true });
@@ -1400,8 +1421,7 @@ describe("projectKnowledge", () => {
       if (
         parsed.pathname === "/projects/acme/releases/release-1/files" &&
         parsed.searchParams.get("include_server_functions") === "true" &&
-        parsed.searchParams.get("path") === "knowledge/" &&
-        !parsed.searchParams.has("pattern")
+        parsed.searchParams.get("pattern") === "knowledge/**.md"
       ) {
         return new Response(
           JSON.stringify({
@@ -1471,7 +1491,7 @@ describe("projectKnowledge", () => {
     );
     assertEquals(requestedUrls.length, 1);
     assertStringIncludes(requestedUrls[0] ?? "", "/projects/acme/releases/release-1/files");
-    assertStringIncludes(requestedUrls[0] ?? "", "path=knowledge%2F");
+    assertEquals(new URL(requestedUrls[0]!).searchParams.get("pattern"), "knowledge/**.md");
   });
 
   it("looks up hosted OKF knowledge from the request-scoped environment context", async () => {
@@ -1482,6 +1502,7 @@ describe("projectKnowledge", () => {
 
       const parsed = new URL(url);
       if (parsed.pathname === "/projects/acme/environments/Production/files") {
+        assertEquals(parsed.searchParams.get("pattern"), "knowledge/**.md");
         return new Response(
           JSON.stringify({
             data: [
@@ -1620,6 +1641,7 @@ describe("projectKnowledge", () => {
 
       const parsed = new URL(url);
       if (parsed.pathname === "/projects/acme/files") {
+        assertEquals(parsed.searchParams.get("pattern"), "knowledge/**.md");
         return new Response(
           JSON.stringify({
             data: [
@@ -1675,6 +1697,25 @@ describe("projectKnowledge", () => {
       "branch:feature-x",
       "a non-production request reads the requested branch",
     );
+  });
+
+  it("keeps the custom Markdown folder filter on every branch page", async () => {
+    const requests: string[] = [];
+    await withMockFetch((input) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      requests.push(url.searchParams.get("pattern") ?? "");
+      const next = url.searchParams.has("cursor") ? null : "continue";
+      return Promise.resolve(Response.json({
+        data: [],
+        page_info: { self: null, first: null, next, prev: null },
+      }));
+    }, () =>
+      searchProjectKnowledge(
+        { query: "policy" },
+        { contentDir: "./docs/team notes/" },
+        { projectSlug: "acme", authToken: "fixture", branch: "one" },
+      ));
+    assertEquals(requests, ["docs/team notes/**.md", "docs/team notes/**.md"]);
   });
 
   it("indexes project knowledge when requested explicitly", async () => {

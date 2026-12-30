@@ -207,6 +207,8 @@ For wrapping a single agent:
 import { agentAsTool, getAgent } from "veryfront/agent";
 
 const researcher = getAgent("researcher");
+if (!researcher) throw new Error("The researcher agent is not defined.");
+
 const researchTool = agentAsTool(researcher, "Research a topic");
 ```
 

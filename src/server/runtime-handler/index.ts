@@ -39,12 +39,19 @@ import {
 import { inheritRequestPeerProvenance } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import {
   inheritIngressCredentials,
+  readIngressHeader,
   sealIngressCredentials,
 } from "#veryfront/security/http/ingress-credentials.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { getConfig } from "#veryfront/config/loader.ts";
 import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
-import { errorToRFC9457Response, getErrorMessage, UNKNOWN_ERROR } from "#veryfront/errors";
+import {
+  createErrorResponseFromDefinition,
+  errorToRFC9457Response,
+  getErrorMessage,
+  PROJECT_EXECUTION_UNAVAILABLE,
+  UNKNOWN_ERROR,
+} from "#veryfront/errors";
 import { RouteRegistry } from "#veryfront/routing/registry/index.ts";
 import type { OptionsMiddlewareAdmission as ApiOptionsMiddlewareAdmission } from "#veryfront/routing/api/handler.ts";
 import type { Handler } from "#veryfront/types";
@@ -65,7 +72,7 @@ import {
 import { applyCORSHeaders } from "#veryfront/security/http/cors/headers.ts";
 import { isCspReportRequest } from "#veryfront/security/http/csp-report-endpoint.ts";
 import { isPreflightRequest } from "#veryfront/security/http/cors/preflight.ts";
-import { getEffectiveRequestOrigin } from "../utils/request-host.ts";
+import { getEffectiveRequestOrigin, requestAtOrigin } from "../utils/request-host.ts";
 
 // Re-export is at the bottom of the file
 import type { HandlerContext as _HandlerContext } from "../handlers/types.ts";
@@ -172,8 +179,10 @@ import {
   EnvironmentVariableCache,
   fetchProjectEnvVars,
   filterRuntimeProjectEnv,
+  getProjectEnvSnapshot,
   runWithProjectEnv,
 } from "../project-env/index.ts";
+import { markProjectEnvUnavailable } from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { runWithTrustedProjectEnv } from "../project-env/storage.ts";
 import { SCANNER_PATH_PATTERN } from "#veryfront/utils/constants/security.ts";
 import { projectMiddlewareRuntime, runInProjectFilesystemContext } from "./project-middleware.ts";
@@ -183,11 +192,15 @@ import {
   resolveProjectRuntimeContext,
 } from "./project-runtime-context.ts";
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "#veryfront/server/handlers/request/source-snapshot-freshness.ts";
+import { normalizeIdentityLabel, parseIdentityLabelHeader } from "./project-resolution.ts";
+import { keepOutOfCaches, readPageDataRequest } from "./page-data-request.ts";
 import { parseProxyEnvironment } from "./proxy-environment.ts";
+import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import {
-  isSharedProjectRuntime,
-  requiresIsolatedProjectRuntime,
-} from "#veryfront/security/project-locality.ts";
+  type HostProjectAssignment,
+  isAssignedToHost,
+} from "#veryfront/security/host-execution-policy.ts";
+import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
 
 // Re-export from dedicated module for lightweight imports
 export { parseProxyEnvironment, type ProxyEnvironment } from "./proxy-environment.ts";
@@ -214,7 +227,7 @@ export async function prepareOptionsBeforeProjectMiddleware(input: {
   runInRequestProjectEnv: ProjectEnvironmentRunner;
 }): Promise<RuntimeOptionsMiddlewareAdmission> {
   if (input.request.method !== "OPTIONS") return "not-applicable";
-  if (requiresIsolatedProjectRuntime(input.ctx)) return "bypass-middleware";
+  if (resolveProjectExecution(input.ctx, "api-route") === "refuse") return "bypass-middleware";
 
   const prepareApiAdmission = () =>
     withApiHandler(
@@ -660,8 +673,30 @@ export interface RuntimeHandlerOptions {
   allowHostProjectCodeExecution?: boolean;
   /** Project the operator pinned this runtime to, fixed when the server starts. */
   dedicatedProjectId?: string;
+  /** Projects the operator limited this runtime to. Requests for others are refused. */
+  projectAssignment?: HostProjectAssignment;
   /** Operator opt-in for shared account agents on an unpinned runtime, fixed when the server starts. */
   sharedAccountAgents?: boolean;
+}
+
+/** The refusal for a project that is not assigned to this server, if any. */
+function refuseUnassignedProject(
+  assignment: HostProjectAssignment | undefined,
+  project: { projectId?: string; projectSlug?: string } | undefined,
+  requested: { projectId?: string; projectSlug?: string; environmentId?: string } | undefined,
+): { detail: string; response: Response } | undefined {
+  if (!assignment) return undefined;
+  // The id is checked and the slug selects the source, so both must stay as requested.
+  const isRequested = project?.projectId === requested?.projectId &&
+    project?.projectSlug === requested?.projectSlug;
+  if (
+    requested?.projectSlug && isRequested &&
+    isAssignedToHost(assignment, requested.projectId, requested.environmentId)
+  ) return undefined;
+  const detail = "This server does not serve the requested project";
+  const response = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, { detail });
+  response.headers.set("cache-control", "no-store");
+  return { detail, response };
 }
 
 export function createVeryfrontHandler(
@@ -670,6 +705,7 @@ export function createVeryfrontHandler(
   opts: RuntimeHandlerOptions = { projectDir },
 ): ((req: Request) => Promise<Response>) & { ready?: Promise<void>; close(): Promise<void> } {
   const dedicatedProjectId = opts.dedicatedProjectId;
+  const projectAssignment = opts.projectAssignment;
   const installedProjectRun = opts.installedProjectRun === undefined
     ? undefined
     : parseExecutorInstallation(getExecutorProjectRunInstallSchema(), opts.installedProjectRun);
@@ -715,6 +751,10 @@ export function createVeryfrontHandler(
       typeof opts.projectRuns.handle !== "function" || typeof opts.projectRuns.close !== "function"
     )
   ) throw new TypeError("Project run broker requires a proxy without host project execution");
+  if (projectAssignment && (opts.managedAgents || opts.projectRuns)) {
+    // Their routes answer before a request's project is known.
+    throw new TypeError("A runtime limited to assigned projects cannot serve as a broker");
+  }
   const projectRunHandle = opts.projectRuns?.handle.bind(opts.projectRuns);
   const projectRunClose = opts.projectRuns?.close.bind(opts.projectRuns);
   const projectRunCapabilities = opts.projectRuns?.capabilities?.handle.bind(
@@ -813,12 +853,15 @@ export function createVeryfrontHandler(
   const isProxyMode = opts.config?.fs?.veryfront?.proxyMode === true;
   const shutdownProbeHandler = new HealthHandler();
 
-  const readyPromise = isProxyMode ? Promise.resolve() : apiHandler.initialize().catch((error) => {
+  // Report the initial startup result to the server. Later requests join the
+  // wrapper's current build so a failed route lookup can recover.
+  const ensureReady = () => isProxyMode ? Promise.resolve() : apiHandler.initialize();
+  const readyPromise = ensureReady();
+  void readyPromise.catch((error) => {
     logger.error("API handler initialization failed", {
       error: getErrorMessage(error),
       stack: error instanceof Error ? error.stack : undefined,
     });
-    throw error;
   });
 
   if (isProxyMode) {
@@ -840,6 +883,15 @@ export function createVeryfrontHandler(
     // have replaced Headers.prototype methods, and every later read on a
     // request that still carries run credentials would expose them.
     const req = sealIngressCredentials(incoming);
+    // Read here when the server is limited to assigned projects: project code can
+    // change the headers, and every value derived from them, from the next call on.
+    const requested = projectAssignment && {
+      projectId: readIngressHeader(req, "x-project-id"),
+      projectSlug: normalizeIdentityLabel(readIngressHeader(req, "x-project-slug")),
+      releaseId: readIngressHeader(req, "x-release-id"),
+      environmentId: readIngressHeader(req, "x-environment-id"),
+      environmentName: parseIdentityLabelHeader(readIngressHeader(req, "x-environment-name")),
+    };
     const url = new URL(req.url);
     // Stop admission before project resolution can load more tenant code.
     // Existing response bodies keep draining; kubelet probes remain reachable.
@@ -863,7 +915,7 @@ export function createVeryfrontHandler(
     // Fast path for monitoring endpoints
     if (isMonitoringPath(url.pathname)) {
       try {
-        await readyPromise;
+        await ensureReady();
         if (!isProxyMode) await securityLoader.ensureLoaded();
 
         if (url.pathname === "/readyz" && managedAgents && req.method !== "OPTIONS") {
@@ -889,6 +941,7 @@ export function createVeryfrontHandler(
         if (requiresApplicationAuth) {
           const preparedMonitoringRequest = await prepareProjectRequest({
             installedProject,
+            defaultEnvironment: opts.defaultEnvironment,
             req,
             url,
             isProxyMode,
@@ -965,7 +1018,7 @@ export function createVeryfrontHandler(
       const spanInfo = startRequestTracing(req, url.pathname);
       let response: Response;
       try {
-        await readyPromise;
+        await ensureReady();
         response = isServerShuttingDown()
           ? buildRuntimeShuttingDownResponse()
           : await managedAgents(req) ??
@@ -990,6 +1043,7 @@ export function createVeryfrontHandler(
 
     const preparedRequest = await prepareProjectRequest({
       installedProject,
+      defaultEnvironment: opts.defaultEnvironment,
       req,
       url,
       isProxyMode,
@@ -1000,7 +1054,11 @@ export function createVeryfrontHandler(
       endRequestLifecycle(lifecycle);
       return buildRuntimeShuttingDownResponse();
     }
-    const { headers, requestContext: reqCtx } = preparedRequest;
+    // The request runs with the identity that is checked, not with a later reading of it.
+    const headers = { ...preparedRequest.headers, ...requested };
+    const reqCtx = requested
+      ? { ...preparedRequest.requestContext, slug: requested.projectSlug ?? "" }
+      : preparedRequest.requestContext;
     const { proxyTrusted } = preparedRequest.proxyTrust;
 
     const loggerContext: RequestContext = {
@@ -1035,17 +1093,19 @@ export function createVeryfrontHandler(
       // accounting is touched. In particular, isolation creates per-slug
       // state on first access; admitting attacker-controlled slugs there would
       // let rejected requests grow shared-process state indefinitely.
-      if (preparedRequest.proxyGuard) {
+      const refusal = preparedRequest.proxyGuard ??
+        refuseUnassignedProject(projectAssignment, requested, requested);
+      if (refusal) {
         try {
-          logger.warn(preparedRequest.proxyGuard.detail, {
+          logger.warn(refusal.detail, {
             pathname: url.pathname,
             domain: preparedRequest.loggerFacts.domain,
             projectSlug: headers.projectSlug,
             host: req.headers.get("host"),
             forwardedHost: req.headers.get("x-forwarded-host"),
           });
-          endRequestTracing(spanInfo.span, preparedRequest.proxyGuard.response.status);
-          return preparedRequest.proxyGuard.response;
+          endRequestTracing(spanInfo.span, refusal.response.status);
+          return refusal.response;
         } finally {
           endRequestLifecycle(lifecycle);
         }
@@ -1148,6 +1208,7 @@ export function createVeryfrontHandler(
         let requestMetricsIncremented = false;
         let projectMiddlewareStarted = false;
         let isFrameworkOwnedPreflightForRetry = false;
+        let retries = 0;
         const markProjectMiddlewareStarted = () => {
           projectMiddlewareStarted = true;
         };
@@ -1161,7 +1222,7 @@ export function createVeryfrontHandler(
             return new Response("Not Found", { status: 404 });
           }
 
-          await profilePhase("runtime.ready", () => readyPromise);
+          await profilePhase("runtime.ready", ensureReady);
 
           await timeAsync("security:load", loadSecurity);
 
@@ -1218,6 +1279,16 @@ export function createVeryfrontHandler(
               }),
           );
           updateRequestProfileContext({ projectSlug: projectRes.projectSlug });
+          // A domain lookup can name a different project than the headers did.
+          const refusal = refuseUnassignedProject(projectAssignment, projectRes, requested);
+          if (refusal) {
+            logger.warn(refusal.detail, {
+              pathname: url.pathname,
+              requestedProjectId: requested?.projectId,
+              resolvedProjectId: projectRes.projectId,
+            });
+            return refusal.response;
+          }
 
           setProjectAttributes(
             spanInfo.span,
@@ -1310,14 +1381,22 @@ export function createVeryfrontHandler(
             : undefined;
           const runInRequestProjectEnv = <T>(operation: () => T): T => {
             if (isolatedEnvForRequest === undefined) return operation();
+            const run = () => {
+              // The proxy names the environment of every request that it passes on.
+              const snapshot = getProjectEnvSnapshot();
+              if (isProxyMode && !ctx.environmentId && snapshot) {
+                markProjectEnvUnavailable(snapshot);
+              }
+              return operation();
+            };
             if (trustedProjectEnvIdentity) {
               return runWithTrustedProjectEnv(
                 isolatedEnvForRequest,
                 trustedProjectEnvIdentity,
-                operation,
+                run,
               );
             }
-            return runWithProjectEnv(isolatedEnvForRequest, operation);
+            return runWithProjectEnv(isolatedEnvForRequest, run);
           };
 
           const runInFilesystemContext = <T>(operation: () => Promise<T>) =>
@@ -1354,7 +1433,6 @@ export function createVeryfrontHandler(
         };
 
         const executeHandler = async (request: Request): Promise<Response> => {
-          let retries = 0;
           while (true) {
             try {
               return await executeHandlerAttempt(request);
@@ -1400,19 +1478,30 @@ export function createVeryfrontHandler(
             // Deno.serve. Cloning it to attach the timeout signal lets the
             // handshake return 101, but the upgraded connection immediately
             // closes with an unexpected EOF.
-            const timeoutRequest = isHMRWebSocketUpgrade(req, url.pathname)
-              ? req
-              : inheritIngressCredentials(
+            const keepNativeRequest = isHMRWebSocketUpgrade(req, url.pathname);
+            // The isolated ingress builds its own public request after admission.
+            // Signed dispatch and direct requests keep their transport address.
+            const origin = !keepNativeRequest && !hostedHttp &&
+                preparedRequest.proxyTrust.forwardedHeadersTrusted &&
+                req.headers.has("x-forwarded-host") && isHostedHttpApplicationRequest(req)
+              ? getEffectiveRequestOrigin(req, url, true)
+              : undefined;
+            if (origin === null) {
+              return Promise.resolve(new Response("Invalid request origin", { status: 400 }));
+            }
+            let timeoutRequest = req;
+            if (!keepNativeRequest) {
+              // The timeout manager detaches its parent listener when headers
+              // arrive. Hosted executor streams still own the inbound abort.
+              const requestSignal = hostedHttp ? AbortSignal.any([req.signal, signal]) : signal;
+              const request = origin
+                ? requestAtOrigin(req, origin, requestSignal)
+                : new Request(req, { signal: requestSignal });
+              timeoutRequest = inheritIngressCredentials(
                 req,
-                inheritRequestPeerProvenance(
-                  req,
-                  new Request(req, {
-                    // The timeout manager detaches its parent listener when headers
-                    // arrive. Hosted executor streams still own the inbound abort.
-                    signal: hostedHttp ? AbortSignal.any([req.signal, signal]) : signal,
-                  }),
-                ),
+                inheritRequestPeerProvenance(req, request),
               );
+            }
             return runWithRequestProfiling(
               {
                 category: profileCategory,
@@ -1430,6 +1519,25 @@ export function createVeryfrontHandler(
         );
 
         if (error) {
+          if (isSourceSnapshotChangedError(error)) {
+            // Report the replay disposition alongside the HTTP outcome. A
+            // middleware invocation may have side effects even on a GET.
+            let reason = "method-not-replayable";
+            if (projectMiddlewareStarted) {
+              reason = "project-middleware-started";
+            } else if (retries >= SOURCE_SNAPSHOT_FRESHNESS_RETRY_LIMIT) {
+              reason = "retry-limit-reached";
+            }
+            logger.warn("Request rejected because source snapshot changed", {
+              pathname: url.pathname,
+              method: req.method,
+              retries,
+              reason,
+              projectMiddlewareStarted,
+              requestId: lifecycle.requestId,
+              ...getRequestTraceContext(spanInfo.span),
+            });
+          }
           captureApplicationError(error, {
             boundary: "renderer.request",
             method: req.method,
@@ -1469,9 +1577,18 @@ export function createVeryfrontHandler(
     });
   };
 
-  handler.ready = readyPromise;
+  const pageDataHandler = async (incoming: Request): Promise<Response> => {
+    // Before any header read, as in the handler itself.
+    const sealed = sealIngressCredentials(incoming);
+    // A separate project server reads the address itself.
+    const request = opts.hostedHttp ? sealed : readPageDataRequest(sealed);
+    const response = await handler(request);
+    return request === sealed ? response : keepOutOfCaches(response);
+  };
+
+  pageDataHandler.ready = readyPromise;
   let closing: Promise<void> | undefined;
-  handler.close = () =>
+  pageDataHandler.close = () =>
     closing ??= (async () => {
       const results = await Promise.allSettled([
         ...(managedAgents ? [Promise.resolve().then(() => managedAgents.close())] : []),
@@ -1483,7 +1600,7 @@ export function createVeryfrontHandler(
       if (failures.length) throw new AggregateError(failures, "Runtime broker retirement failed");
     })();
 
-  return handler;
+  return pageDataHandler;
 }
 
 // Re-export types and utilities for backward compatibility

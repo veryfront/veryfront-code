@@ -37,21 +37,22 @@ The CLI groups commands by category. Each command supports `--help` for its full
 
 ### Deploy & Sync
 
-| Command                 | Description                                                    |
-| ----------------------- | -------------------------------------------------------------- |
-| `veryfront deploy`      | Promote a branch to an environment                             |
-| `veryfront env`         | Mint a short-lived token for a protected environment           |
-| `veryfront integration` | Discover, connect, inspect, and call project integration tools |
-| `veryfront lock`        | Manage remote import lockfile for reproducible builds          |
-| `veryfront merge`       | Merge a branch into main (or another branch)                   |
-| `veryfront pull`        | Download project files from Veryfront remote                   |
-| `veryfront push`        | Push source to a cloud preview                                 |
-| `veryfront up`          | Create and publish the initial cloud preview                   |
+| Command                 | Description                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| `veryfront deploy`      | Promote a branch to an environment                                                         |
+| `veryfront env`         | Create, list, rename or delete environments, manage variables, or mint a short-lived token |
+| `veryfront integration` | Connect or disconnect integrations and inspect or call tools                               |
+| `veryfront lock`        | Manage remote import lockfile for reproducible builds                                      |
+| `veryfront merge`       | Merge a branch into main (or another branch)                                               |
+| `veryfront pull`        | Download project files from Veryfront remote                                               |
+| `veryfront push`        | Push source to a cloud preview                                                             |
+| `veryfront up`          | Create and publish the initial cloud preview                                               |
 
 ### Project
 
 | Command               | Description                                                   |
 | --------------------- | ------------------------------------------------------------- |
+| `veryfront api-keys`  | List API keys for the linked project                          |
 | `veryfront config`    | Show effective project configuration                          |
 | `veryfront demo`      | Interactive guided tour of Veryfront CLI                      |
 | `veryfront init`      | Initialize a new Veryfront project                            |
@@ -74,20 +75,20 @@ The CLI groups commands by category. Each command supports `--help` for its full
 
 ### AI & Automation
 
-| Command               | Description                                                             |
-| --------------------- | ----------------------------------------------------------------------- |
-| `veryfront chat`      | Ask a project agent one question and print its reply, without a browser |
-| `veryfront eval`      | List, run, and export discovered eval definitions                       |
-| `veryfront issues`    | File-based issue tracking (SDLC conventions)                            |
-| `veryfront mcp`       | Start MCP server for coding agents                                      |
-| `veryfront schedule`  | List, run, or activate source-defined schedules                         |
-| `veryfront schedules` | List source-defined schedules                                           |
-| `veryfront skills`    | List and inspect available agent skills                                 |
-| `veryfront task`      | Run a task from the tasks/ directory                                    |
-| `veryfront webhook`   | List or run source-defined webhooks                                     |
-| `veryfront webhooks`  | List source-defined webhooks                                            |
-| `veryfront worker`    | Start workflow run worker                                               |
-| `veryfront workflow`  | Run a workflow from the workflows directory                             |
+| Command               | Description                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------------ |
+| `veryfront chat`      | Ask a project agent one question and print its reply, without a browser                          |
+| `veryfront eval`      | List, run, and export discovered eval definitions                                                |
+| `veryfront issues`    | File-based issue tracking (SDLC conventions)                                                     |
+| `veryfront mcp`       | Start MCP server for coding agents                                                               |
+| `veryfront schedule`  | List and inspect schedules, view runs, run, activate, update, pause, resume, or delete schedules |
+| `veryfront schedules` | List source-defined schedules                                                                    |
+| `veryfront skills`    | List and inspect available agent skills                                                          |
+| `veryfront task`      | Run a task from the tasks/ directory                                                             |
+| `veryfront webhook`   | List or run source-defined webhooks                                                              |
+| `veryfront webhooks`  | List source-defined webhooks                                                                     |
+| `veryfront worker`    | Start workflow run worker                                                                        |
+| `veryfront workflow`  | Run a workflow from the workflows directory                                                      |
 
 ### Auth
 
@@ -97,4 +98,4 @@ The CLI groups commands by category. Each command supports `--help` for its full
 | `veryfront logout` | Clear stored authentication credentials |
 | `veryfront whoami` | Show the current authenticated identity |
 
-`veryfront whoami` validates an API key by listing projects (`GET /projects`), because the current user endpoint (`GET /me`) accepts only sign-in sessions. For an API key, `whoami` reports the credential type, not a user.
+`veryfront whoami` uses `GET /api-keys/self` to show the key name, prefix, type, scopes and expiry. Personal keys have no project or account restriction. Project and account keys show the ID they are restricted to. Use `--json` to include the key ID, scope, project and account IDs, and status. If the endpoint returns 404, the CLI checks `GET /projects` and reports only that you use an API key and where it came from.

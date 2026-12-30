@@ -306,14 +306,18 @@ describe("templates", () => {
     assertEquals(assistant.config.suggestions, [
       {
         type: "prompt",
-        title: "Shape an idea",
-        prompt: "Turn this rough idea into a focused plan with the first three steps: ",
+        title: "Write an email",
+        prompt: "Write a short, friendly email asking my team to move Friday's meeting to Monday.",
       },
       {
         type: "prompt",
-        title: "Run the numbers",
-        prompt:
-          "Calculate an 18% tip on $84.50, split the total among three people, and explain the result briefly.",
+        title: "Plan a weekend",
+        prompt: "Plan a relaxed weekend in Lisbon with one thing to do each morning and afternoon.",
+      },
+      {
+        type: "prompt",
+        title: "Split a bill",
+        prompt: "Work out an 18% tip on $84.50 and split the total between three people.",
       },
     ]);
   });
@@ -452,8 +456,13 @@ describe("templates", () => {
     const page = await Deno.readTextFile(
       new URL("./files/ai-agent/app/page.tsx", import.meta.url),
     );
-    assertEquals(agent.includes('name: "Assistant"'), true);
-    assertEquals(agent.includes('description: "Turn a rough idea into a clear next move."'), true);
+    assertEquals(agent.includes('name: "Your Agent"'), true);
+    assertEquals(
+      agent.includes('description: "Answers questions and helps you get things done."'),
+      true,
+    );
+    assertEquals(agent.includes("tools: { calculator: true }"), true);
+    assertEquals(agent.includes('avatarUrl: "/avatar.svg"'), true);
     assertEquals(
       agent.includes("Use the calculator tool for arithmetic instead of calculating mentally"),
       true,
@@ -464,20 +473,9 @@ describe("templates", () => {
       ),
       true,
     );
-    assertEquals(
-      agent.includes(
-        'prompt: "Turn this rough idea into a focused plan with the first three steps: "',
-      ),
-      true,
-    );
-    assertEquals(
-      agent.includes(
-        '"Calculate an 18% tip on $84.50, split the total among three people, and explain the result briefly."',
-      ),
-      true,
-    );
-    assertEquals(agent.includes('title: "Shape an idea"'), true);
-    assertEquals(agent.includes('title: "Run the numbers"'), true);
+    assertEquals(agent.includes('title: "Write an email"'), true);
+    assertEquals(agent.includes('title: "Shape an idea"'), false);
+    assertEquals(agent.includes('title: "Run the numbers"'), false);
     assertEquals(assistantEval.includes('target: "agent:assistant"'), true);
     assertEquals(
       assistantEval.includes(
@@ -1376,6 +1374,21 @@ describe("chat starters scaffold a Markdown renderer", () => {
           `${name} must import ${dependency} at exactly the version it installs`,
         );
       }
+    }
+  });
+
+  it("forwards semantic element overrides needed for inline citations", async () => {
+    for (const name of await chatTemplates()) {
+      const files = await getTemplate(name);
+      const renderer = files?.find((file) => file.path === "app/markdown-renderer.tsx");
+      assertExists(renderer);
+      assertStringIncludes(renderer.content, "source, components");
+      assertStringIncludes(renderer.content, "...components,");
+      assertEquals(
+        renderer.content.indexOf("...components,") < renderer.content.indexOf("a: ("),
+        true,
+        `${name} must preserve its link policy after accepting element overrides`,
+      );
     }
   });
 

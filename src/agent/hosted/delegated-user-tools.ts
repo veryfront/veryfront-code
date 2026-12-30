@@ -27,6 +27,7 @@
  * @module agent/hosted/delegated-user-tools
  */
 
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { Schema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import { type HostToolSet, tool, type ToolExecutionContext } from "#veryfront/tool";
@@ -260,7 +261,7 @@ async function readJson(
   path: string,
   context: ToolExecutionContext | undefined,
 ): Promise<unknown> {
-  const result = await getJson(api, path, context?.abortSignal);
+  const result = await getJson(api, path, readSignal(context));
   if (result.status < 200 || result.status > 299) throw apiFailure(result.status, result.problem);
   return result.body;
 }
@@ -301,6 +302,13 @@ function projectSearchSummary(body: unknown): unknown {
     }),
     ...(pageInfo ? { page_info: { next: pageInfo.next ?? null } } : {}),
   };
+}
+
+/** A project as the model reads it: its budget limit in credits only, without the deprecated USD limit. */
+function projectCreditsOnly(body: unknown): unknown {
+  if (!isPlainRecord(body) || !isPlainRecord(body.budget)) return body;
+  const { monthly_limit_usd: _legacyLimit, ...budget } = body.budget;
+  return { ...body, budget };
 }
 
 type ProjectAccountCount = { account_id: string; account_name?: string; count: number };
@@ -393,7 +401,7 @@ async function writeJson(
   body: Record<string, unknown>,
   context: ToolExecutionContext | undefined,
 ): Promise<unknown> {
-  const abortSignal = context?.abortSignal;
+  const abortSignal = readSignal(context);
   const idempotencyKey = await toolCallIdempotencyKey(api.runId, context, `${method} ${path}`);
   const response = await sendWrite(api, path, method, body, context, idempotencyKey);
   const status = delegatedResponseStatus(response);
@@ -436,6 +444,8 @@ const getRunsListSchema = defineSchema((v) =>
   v.object({
     project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("Project UUID or slug. Omit to list runs across the person's projects."),
+    account_id: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
+      .describe("Only runs of this account's projects. Only without project_reference."),
     status: v.array(v.string().min(1).max(64)).max(16).optional(),
     conversation_id: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("Only without project_reference."),
@@ -449,6 +459,8 @@ const getConversationsListSchema = defineSchema((v) =>
   v.object({
     project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("Project UUID or slug. Omit to list across the person's projects."),
+    account_id: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
+      .describe("Only conversations of this account's projects."),
     search: v.string().min(1).max(MAX_SEARCH_CHARS).optional(),
     sort_by: v.enum(["updated_at", "created_at", "title", "message_count"]).optional(),
     sort_order: v.enum(["asc", "desc"]).optional(),
@@ -543,7 +555,7 @@ async function readScheduleStatus(
   context: ToolExecutionContext | undefined,
 ): Promise<ScheduleStatus | undefined> {
   if (!api.capabilities().includes("schedules.list")) return undefined;
-  const abortSignal = context?.abortSignal;
+  const abortSignal = readSignal(context);
   let cursor: string | undefined;
   for (let page = 0; page < SCHEDULE_LOOKUP_MAX_PAGES; page++) {
     let result: DelegatedJson;
@@ -657,6 +669,7 @@ type ProjectsSearchInput = PageInput & {
 type ProjectGetInput = { project_reference: string };
 type RunsListInput = PageInput & {
   project_reference?: string;
+  account_id?: string;
   status?: string[];
   conversation_id?: string;
   sort_by?: "created_at" | "status" | "duration";
@@ -664,6 +677,7 @@ type RunsListInput = PageInput & {
 };
 type ConversationsListInput = PageInput & {
   project_reference?: string;
+  account_id?: string;
   search?: string;
   sort_by?: "updated_at" | "created_at" | "title" | "message_count";
   sort_order?: "asc" | "desc";
@@ -1624,7 +1638,7 @@ async function readSeatStanding(
   billing: string,
   context: ToolExecutionContext | undefined,
 ): Promise<SeatStanding> {
-  const abortSignal = context?.abortSignal;
+  const abortSignal = readSignal(context);
   let result: DelegatedJson;
   try {
     result = await getJson(api, `/accounts/${account}/subscription`, abortSignal);
@@ -1715,10 +1729,8 @@ function describeSeatsReduce(
 /** The budget fields a budget change keeps: what it caps, its limit and this month's use. */
 function budgetResult(budget: unknown): Record<string, unknown> {
   const result: Record<string, unknown> = pickStrings(budget, ["id"]);
-  for (const key of ["monthly_limit_credits", "monthly_limit_usd"]) {
-    const value = ownValue(budget, key);
-    if (typeof value === "number") result[key] = value;
-  }
+  const limit = ownValue(budget, "monthly_limit_credits");
+  if (typeof limit === "number") result.monthly_limit_credits = limit;
   const scope = ownValue(budget, "scope");
   if (typeof scope === "object" && scope !== null) {
     const picked: Record<string, string | null> = {};
@@ -1742,6 +1754,19 @@ function budgetResult(budget: unknown): Record<string, unknown> {
   return result;
 }
 
+/** Preserve the budget list and its pagination while removing the legacy USD limit. */
+function budgetListResult(body: unknown): unknown {
+  if (!isPlainRecord(body) || !Array.isArray(body.data)) return body;
+  return {
+    ...body,
+    data: body.data.map((budget) => {
+      if (!isPlainRecord(budget)) return budget;
+      const { monthly_limit_usd: _legacyLimit, ...creditsBudget } = budget;
+      return creditsBudget;
+    }),
+  };
+}
+
 /**
  * The current monthly limit of one budget of the account, read through the
  * `account.budgets.read` route. Refuses when the budget is not among the
@@ -1753,7 +1778,7 @@ async function readBudgetLimit(
   budgetId: string,
   context: ToolExecutionContext | undefined,
 ): Promise<number> {
-  const abortSignal = context?.abortSignal;
+  const abortSignal = readSignal(context);
   const seen = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < BUDGET_LOOKUP_MAX_PAGES; page++) {
@@ -2251,7 +2276,7 @@ function createCapabilityTools(
             cursor: input.cursor,
           }),
           context,
-        );
+        ).then(budgetListResult);
       },
     });
   }
@@ -2384,12 +2409,12 @@ export function createHostedDelegatedUserTools(
           api,
           `/projects/${requirePathSegment(input.project_reference, "project_reference")}`,
           context,
-        ),
+        ).then(projectCreditsOnly),
     }),
     user_runs_list: tool<RunsListInput, unknown>({
       id: "user_runs_list",
       description:
-        "List runs the person can see, across their projects or in one project. Newest first unless sorted.",
+        "List runs the person can see, across their projects, in one account or in one project. Newest first unless sorted.",
       inputSchema: getRunsListSchema(),
       execute: (input, context) => {
         const query = {
@@ -2402,13 +2427,22 @@ export function createHostedDelegatedUserTools(
         if (input.project_reference === undefined) {
           return readJson(
             api,
-            buildPath("/runs", { ...query, conversation_id: input.conversation_id }),
+            buildPath("/runs", {
+              ...query,
+              account_id: input.account_id,
+              conversation_id: input.conversation_id,
+            }),
             context,
           );
         }
         if (input.conversation_id !== undefined) {
           throw INVALID_ARGUMENT.create({
             detail: "conversation_id cannot be combined with project_reference",
+          });
+        }
+        if (input.account_id !== undefined) {
+          throw INVALID_ARGUMENT.create({
+            detail: "account_id cannot be combined with project_reference",
           });
         }
         return readJson(
@@ -2424,13 +2458,14 @@ export function createHostedDelegatedUserTools(
     user_conversations_list: tool<ConversationsListInput, unknown>({
       id: "user_conversations_list",
       description:
-        "List the person's conversations, across their projects or in one project, optionally matching a search text.",
+        "List the person's conversations, across their projects, in one account or in one project, optionally matching a search text.",
       inputSchema: getConversationsListSchema(),
       execute: (input, context) =>
         readJson(
           api,
           buildPath("/conversations", {
             project_reference: input.project_reference,
+            account_id: input.account_id,
             search: input.search,
             sort_by: input.sort_by,
             sort_order: input.sort_order,

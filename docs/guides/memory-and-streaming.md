@@ -202,11 +202,11 @@ export async function GET() {
 `getMemoryStats()` returns:
 
 ```ts
-{
+const stats = {
   totalMessages: 24,
   estimatedTokens: 3200,
-  type: "buffer"
-}
+  type: "buffer",
+};
 ```
 
 ## Native run events
@@ -258,10 +258,11 @@ The callback fires once, only on success, after the stream is flushed and closed
 
 ```ts title="app/api/ag-ui/route.ts"
 import { createAgUiHandler } from "veryfront/agent";
+import assistant from "../../../agents/assistant.ts";
 import { saveTurn } from "../../../lib/conversations.ts";
 
 export const POST = createAgUiHandler({
-  agent: "assistant",
+  agent: assistant,
   onComplete: async ({ threadId, messages, inputMessages, response }) => {
     // `messages` is the finalized assistant turn; `inputMessages` is what was
     // sent. Persist however you like, with no need to rebuild it from the stream.

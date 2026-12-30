@@ -1,4 +1,4 @@
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { generate, type KitDocument } from "../../../scripts/generate-api-sdk.ts";
 
@@ -76,5 +76,65 @@ describe("SDK formatter integration", () => {
     const result = await child.output();
     assertEquals(result.success, true);
     assertEquals(new TextDecoder().decode(result.stdout), source);
+  });
+});
+
+describe("pinned SDK schedule contract", () => {
+  it("keeps source schedule linkage, cron and health in the pinned contract", async () => {
+    const kit = JSON.parse(
+      await Deno.readTextFile(
+        new URL("../../../src/api/contract/openapi.sdk.json", import.meta.url),
+      ),
+    );
+    const item = kit.paths["/projects/{project_reference}/source-schedules"].get
+      .responses[200].content["application/json"].schema.properties.data.items;
+    assertEquals(item.properties.materialized_schedule_id.type, ["string", "null"]);
+    assert(!item.required.includes("materialized_schedule_id"));
+    assertEquals(item.properties.cron.type, "string");
+    assertEquals(item.properties.health.properties.max_staleness_seconds.type, "integer");
+    const responses = kit.paths["/projects/{project_reference}/schedules"].post.responses;
+    assertEquals(
+      responses[200].content["application/json"].schema,
+      responses[201].content["application/json"].schema,
+    );
+  });
+});
+
+describe("pinned SDK worker snapshots", () => {
+  it("keeps all snapshot aliases optional on numeric and exact claims and renewals", async () => {
+    const kit = JSON.parse(
+      await Deno.readTextFile(
+        new URL("../../../src/api/contract/openapi.sdk.json", import.meta.url),
+      ),
+    );
+    for (
+      const route of ["claim", "claim/exact", "runs/{run_id}/lease", "runs/{run_id}/lease/exact"]
+    ) {
+      const response = kit.paths[`/agent-workers/workers/{worker_id}/${route}`].post.responses[200];
+      const snapshot =
+        response.content["application/json"].schema.properties.run.properties.request_snapshot;
+      assertEquals(snapshot.required, ["messages", "agentSource"]);
+      const legacy = Object.keys(snapshot.properties).filter((key) => /[A-Z]/.test(key));
+      assertEquals(legacy.length, 16);
+      for (const key of legacy) {
+        const alias = key.replace(/[A-Z]/g, (letter) => "_" + letter.toLowerCase());
+        assert(Object.hasOwn(snapshot.properties, alias), `${route} is missing ${alias}`);
+        // openapi-typescript treats a defaulted response property as required.
+        assert(!Object.hasOwn(snapshot.properties[alias], "default"), `${route} defaults ${alias}`);
+        const expected = structuredClone(snapshot.properties[key]);
+        if (key === "integrationConnectionBindings") {
+          assertEquals(expected.default, []);
+          delete expected.default;
+        }
+        if (key === "agentConfig") {
+          // The alias comes from a newer API schema than the pinned camelCase field.
+          const approval = snapshot.properties[alias].properties.toolApproval;
+          assertEquals(approval.type, "array");
+          assertEquals(approval.items.required, ["approvers"]);
+          expected.properties.toolApproval = approval;
+        }
+        assertEquals(snapshot.properties[alias], expected, `${route} schema for ${alias}`);
+      }
+    }
   });
 });

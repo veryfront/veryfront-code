@@ -1,3 +1,4 @@
+import type { QueryReads } from "../query-reads.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -93,10 +94,18 @@ export interface RenderOptions {
   noHmr?: boolean;
   /** Force production client scripts even when rendering a local project */
   forceProductionScripts?: boolean;
+  /** Internal record of the query params that the render read. */
+  queryReads?: QueryReads;
+  /** Internal: the request joined a render that failed, so its own failure is no new one. */
+  repeatsFailure?: boolean;
   /** Internal SSR module-tracking session id for first-response manifest preloads */
   renderSessionId?: string;
   /** Project-relative layout props serialized for browser reconstruction. */
   layoutProps?: Record<string, Record<string, unknown>>;
+  /** App Router server page whose client components own independent roots. */
+  clientBoundaries?: boolean;
+  /** Server-side scope of module references for this document. */
+  clientBoundaryScope?: string;
   /** Internal server/client ownership plan for App Router page hydration. */
   clientPageIsland?: {
     clientLayoutPaths: string[];
@@ -152,4 +161,9 @@ export interface PageDataResponse {
    * endpoint never caches such a payload and does not send this field.
    */
   serverData?: boolean;
+  /**
+   * True when the payload is the same whatever the query params are that the cache
+   * key leaves out. Absent means that it may depend on them. Not sent to the browser.
+   */
+  ignoresLeftOutParams?: boolean;
 }

@@ -1,4 +1,8 @@
 import { sanitizeBoundedDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
+import {
+  beginRequestAttempt,
+  startRequestTiming,
+} from "#veryfront/platform/compat/http/request-timing.ts";
 import { retryWithBackoff } from "#veryfront/errors/error-handlers.ts";
 import { API_CLIENT_ERROR } from "#veryfront/errors/error-registry.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
@@ -35,6 +39,14 @@ import {
   type VeryfrontApiRequestUrlResolver,
 } from "./veryfront-api-url.ts";
 
+import { getCapturedDenoRuntime, isDeno } from "#veryfront/platform/compat/runtime.ts";
+
+// Capture connection lifecycle methods before project modules can replace them.
+const denoRuntime = isDeno ? getCapturedDenoRuntime() : undefined;
+const createHttpClient = denoRuntime?.createHttpClient;
+const IntrinsicObjectCreate = Object.create;
+const closeHttpClient = denoRuntime?.HttpClient.prototype.close;
+
 const log = serverLogger.component("veryfront-api-transport");
 const apiClientLog = serverLogger.component("veryfront-api-client");
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -48,6 +60,9 @@ const NON_RETRYABLE_RESPONSE_PROTOCOL_ERRORS = new WeakSet<object>();
 // host-private token.
 const NativeHeaders = Headers;
 const NativeURL = URL;
+const startsWith = String.prototype.startsWith;
+const slice = String.prototype.slice;
+const exec = RegExp.prototype.exec;
 const IntrinsicReflectApply = Reflect.apply;
 const HeadersPrototypeHas = NativeHeaders.prototype.has;
 const HeadersPrototypeGet = NativeHeaders.prototype.get;
@@ -183,6 +198,7 @@ function createValidatedVeryfrontApiTransport<T>(
   if (authMode !== "bearer" && authMode !== "api-key" && authMode !== "none") {
     throw new TypeError("Veryfront API authMode must be bearer, api-key or none");
   }
+  const projectsPrefix = resolveRequestUrl("/projects/");
   const defaultHeaderSnapshot = new NativeHeaders(defaultHeaders);
   const onRetry = config.onRetry;
   const { maxRetries, initialDelay, maxDelay } = retry;
@@ -215,6 +231,7 @@ function createValidatedVeryfrontApiTransport<T>(
       );
       const url = resolveRequestUrl(pathOrUrl);
       const method = init.method ?? "GET";
+      const operation = method === "GET" ? projectReadOperation(url, projectsPrefix) : undefined;
       const timeoutMs = init.timeoutMs ?? cfgTimeout;
       const requestHeaders = new NativeHeaders(init.headers);
       const body = init.body;
@@ -247,10 +264,16 @@ function createValidatedVeryfrontApiTransport<T>(
       let responseError: unknown;
       // The status of this attempt's response, kept even when decoding its body fails.
       let attemptStatus: number | undefined;
+      // A stream reset does not retire Deno's pooled HTTP2 session. After a
+      // header deadline, standard project reads must leave that session behind.
+      let freshProjectConnection = false;
       return await retryWithBackoff(
         async (signal, attempt) => {
           responseError = undefined;
           attemptStatus = undefined;
+          const timing = operation && signal ? startRequestTiming(signal, timeoutMs) : undefined;
+          let privateClient: Deno.HttpClient | undefined;
+          let awaitingHeaders = false;
           const doFetch = async (): Promise<T> => {
             const headers = new NativeHeaders(requestHeaders);
             for (const [k, v] of defaultHeaderSnapshot) {
@@ -291,8 +314,23 @@ function createValidatedVeryfrontApiTransport<T>(
             } else {
               // Indexed, not destructured: destructuring runs Array.prototype's
               // iterator over a tuple that holds the credential-bearing init.
-              const fetchArguments = nativeFetchArguments(url, requestInit);
+              if (freshProjectConnection && createHttpClient) {
+                privateClient = IntrinsicReflectApply(createHttpClient, denoRuntime, [
+                  IntrinsicObjectCreate(null),
+                ]) as Deno.HttpClient;
+              }
+              const fetchArguments = nativeFetchArguments(
+                url,
+                privateClient
+                  ? createNativeRequestInit(requestInit, { client: privateClient })
+                  : requestInit,
+              );
+              const direct = timing && beginRequestAttempt(signal);
+              direct?.dispatched();
+              awaitingHeaders = true;
               res = await trustedHostFetch(fetchArguments[0], fetchArguments[1]);
+              awaitingHeaders = false;
+              direct?.headers();
             }
             // A redirected 429 answers a later hop: the original request may have run.
             attemptStatus = res.redirected ? undefined : res.status;
@@ -320,7 +358,38 @@ function createValidatedVeryfrontApiTransport<T>(
             return await (wrapFetch ? wrapFetch(doFetch, url, method, attempt) : doFetch());
           } catch (error) {
             callerSignal?.throwIfAborted();
+            // The retry timer owns this signal after caller cancellation is excluded.
+            // Fetch can also reject with AbortError before that timer fires.
+            if (signal?.aborted) {
+              if (
+                awaitingHeaders && operation !== undefined &&
+                !config.onResponse && !responseInit.onResponse
+              ) freshProjectConnection = true;
+              log.warn(
+                "Request timed out",
+                timing
+                  ? { operation, ...timing.snapshot(), attempt: attempt + 1 }
+                  : { url: sanitizeUrlCredentials(url), timeoutMs, attempt: attempt + 1 },
+              );
+            } else if (timing && attempt === maxRetries) {
+              const { phase, elapsedMs, dispatchMs } = timing.snapshot();
+              if (phase !== "body" && phase !== "pre_dispatch") {
+                log.warn("Project API fetch failed", {
+                  operation,
+                  phase,
+                  elapsedMs,
+                  dispatchMs,
+                  attempt: attempt + 1,
+                });
+              }
+            }
             throw error;
+          } finally {
+            // Standard project reads decode the body within this attempt.
+            // Streaming decoders are excluded above and keep their ownership.
+            if (privateClient && closeHttpClient) {
+              IntrinsicReflectApply(closeHttpClient, privateClient, []);
+            }
           }
         },
         {
@@ -340,7 +409,6 @@ function createValidatedVeryfrontApiTransport<T>(
             ? ({ error, attempt, delay, isTimeout }) =>
               onRetry({ error, attempt, delay, isTimeout, url, timeoutMs })
             : ({ error, attempt, delay, isTimeout }) => {
-              if (isTimeout) logTimeout(url, timeoutMs, attempt);
               log.warn("Request failed, retrying...", {
                 attempt: attempt + 1,
                 maxRetries,
@@ -350,7 +418,6 @@ function createValidatedVeryfrontApiTransport<T>(
               });
             },
           wrapFinalError(lastError, lastAttempt) {
-            if (lastError.name === "AbortError") logTimeout(url, timeoutMs, lastAttempt);
             if (!customWrapFinalError && responseError instanceof VeryfrontError) {
               return responseError;
             }
@@ -382,8 +449,7 @@ export function createCanonicalVeryfrontApiTransport(
       afterFetch(status) {
         recordApiRequest(status);
       },
-      onRetry({ error, attempt, delay, isTimeout, url, timeoutMs }) {
-        if (isTimeout) logTimeout(url, timeoutMs, attempt);
+      onRetry({ error, attempt, delay, isTimeout }) {
         recordApiRetry();
         apiClientLog.warn("Request failed, retrying...", {
           attempt: attempt + 1,
@@ -501,12 +567,16 @@ export function readVeryfrontApiProblem(error: unknown): VeryfrontApiProblem | u
   return typeof error === "object" && error !== null ? responseProblems.get(error) : undefined;
 }
 
-function logTimeout(url: string, timeoutMs: number, attempt: number): void {
-  log.warn("Request timed out", {
-    url: sanitizeUrlCredentials(url),
-    timeoutMs,
-    attempt: attempt + 1,
-  });
+// Use fixed labels for renderer initialization. A URL may contain a project,
+// release identifier or pagination cursor, even after credential redaction.
+function projectReadOperation(url: string, prefix: string) {
+  if (!IntrinsicReflectApply(startsWith, url, [prefix])) return undefined;
+  const path = IntrinsicReflectApply(slice, url, [prefix.length]);
+  if (IntrinsicReflectApply(exec, /^[^/?#]+(?:[?#]|$)/, [path])) return "getProject";
+  if (IntrinsicReflectApply(exec, /^[^/?#]+\/releases\/[^/?#]+\/files(?:[?#]|$)/, [path])) {
+    return "listReleaseFiles";
+  }
+  return undefined;
 }
 
 /** Decode a canonical API response with bounded UTF-8 JSON/text and error bodies. */

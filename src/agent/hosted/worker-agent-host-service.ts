@@ -27,7 +27,8 @@ const encoder = new TextEncoder();
 
 type HostService = WorkerHostServices[string];
 
-function describeError(error: unknown): Record<string, unknown> {
+/** The public details of a failure, which `deserializeWorkerError` reads. */
+export function describeError(error: unknown): Record<string, unknown> {
   if (!isVeryfrontError(error)) {
     const message = error instanceof Error ? error.message : "The call failed";
     return { name: "Error", message: sanitizeDiagnosticText(message) };

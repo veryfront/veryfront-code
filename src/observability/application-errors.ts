@@ -1,6 +1,9 @@
 import { isApiImportRejection } from "#veryfront/errors/api-import-rejection.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
-import { isTenantSourceBuildError } from "#veryfront/errors/tenant-classification.ts";
+import {
+  isProjectComponentDiagnostic,
+  isTenantSourceBuildError,
+} from "#veryfront/errors/tenant-classification.ts";
 import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import { isTransientProjectEnvHttpFailure } from "#veryfront/server/project-env/transient-failure.ts";
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
@@ -229,7 +232,6 @@ export function initializeApplicationErrorReporter(options: {
 }
 
 const TENANT_BUILD_ERROR_CLASS = "tenant-build";
-const SOURCE_SNAPSHOT_CHANGED_ERROR_CLASS = "source-snapshot-changed";
 const UPSTREAM_TRANSIENT_ERROR_CLASS = "upstream-transient";
 
 /**
@@ -271,7 +273,6 @@ function isTenantBuildError(error: unknown): boolean {
 /** Keep expected failures visible without reporting them as framework faults. */
 function warningErrorClass(error: unknown): string | undefined {
   if (isTenantBuildError(error)) return TENANT_BUILD_ERROR_CLASS;
-  if (isSourceSnapshotChangedError(error)) return SOURCE_SNAPSHOT_CHANGED_ERROR_CLASS;
   if (isTransientProjectEnvHttpFailure(error)) return UPSTREAM_TRANSIENT_ERROR_CLASS;
   return undefined;
 }
@@ -337,7 +338,12 @@ export function isExpectedApplicationError(error: unknown): boolean {
     // and the remedy, so a second copy adds no diagnostic value; a tenant build
     // failure it cannot classify stays a `tenant-build` warning there. Raise the
     // level here instead if these are ever wanted for allow-list tuning.
-    if (isApiImportRejection(error)) return true;
+    if (isApiImportRejection(error) || isProjectComponentDiagnostic(error)) return true;
+    // A concurrent edit deliberately rejects the old generation. Warning logs
+    // and HTTP 503 telemetry describe the refusal; per-request exception events
+    // only reopen issues for expected source churn. Unmarked freshness failures
+    // still report adapter defects, even though they share the same 503 slug.
+    if (isSourceSnapshotChangedError(error)) return true;
     // Client-class (4xx) VeryfrontErrors describe caller or tenant content
     // (e.g. a rejected hosted config), not a server fault. They are still
     // logged at their throw sites; reporting them per request would flood the

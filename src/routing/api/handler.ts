@@ -1,3 +1,5 @@
+import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
+import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { serverLogger } from "#veryfront/utils";
 import { join } from "#veryfront/compat/path/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -16,7 +18,11 @@ import { applyCORSHeaders, DEFAULT_CORS_METHODS, handleCORSPreflight } from "#ve
 import { type APIContext } from "./context-builder.ts";
 import { ApiRouteMatcher, type RouteMatch } from "./api-route-matcher.ts";
 import type { APIRoute } from "./module-loader/types.ts";
-import { loadHandlerModule, prepareHandlerModule } from "./module-loader/loader.ts";
+import {
+  loadHandlerModule,
+  PreparedHandlerSizeError,
+  prepareHandlerModule,
+} from "./module-loader/loader.ts";
 import { ProjectBuildLimitError } from "./module-loader/source-analysis-pool.ts";
 import {
   resolveStaticRouteMethods as resolveStaticRouteMethodsFromSource,
@@ -25,12 +31,14 @@ import {
 } from "./module-loader/source-capability-analyzer.ts";
 import { discoverAppRoutes, discoverPagesRoutes } from "./route-discovery.ts";
 import {
+  agentsAlreadyRegistered,
   createAPIRouteErrorResponse,
   executeAppRoute,
   executePagesRoute,
   executePreparedAppRoute,
   executePreparedPagesRoute,
   type ExecuteRouteOptions,
+  type PrepareAgentHandoff,
   resolvePreparedRouteMethods,
 } from "./route-executor.ts";
 import { normalizeRouteMethod, resolveExecutableRouteMethods } from "./route-methods.ts";
@@ -51,11 +59,8 @@ import {
   createApplicationRequest,
   getApplicationPreflightHeaders,
 } from "#veryfront/security/http/application-request.ts";
-import {
-  isHostProjectCodeExecutionAllowed,
-  isSharedProjectRuntime,
-  requiresIsolatedProjectRuntime,
-} from "#veryfront/security/project-locality.ts";
+import { isHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
+import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
 import { createApplicationAuthRequestHandler } from "#veryfront/security/application-auth/application-auth-runtime.ts";
 import { AuthHandler } from "#veryfront/security/http/auth.ts";
 import {
@@ -144,6 +149,11 @@ export interface APIResponse {
 
 export interface APIRouteHandleOptions {
   beforeOptionsDispatch?: () => Promise<void>;
+  /**
+   * Registers the project's agents for a route of a runner process that hands
+   * its request to one. Without it such a route is refused.
+   */
+  prepareAgentHandoff?: PrepareAgentHandoff;
 }
 
 export type OptionsMiddlewareAdmission =
@@ -170,6 +180,7 @@ interface LoadAttempt {
   errorMessage: string | null;
   /** The project's build limits refused or stopped the build. */
   limitError?: ProjectBuildLimitError;
+  sizeError?: PreparedHandlerSizeError;
 }
 
 /**
@@ -258,13 +269,15 @@ export class APIRouteHandler {
 
         const pagesDir = this.config?.directories?.pages ?? "pages";
         const apiDir = join(this.projectDir, pagesDir, "api");
-        const apiDirExists = await adapter.fs.exists(apiDir);
+        const apiDirExists = await routeDirectoryExists(adapter, apiDir);
 
         logger.debug("Checking API directory", { apiDir, exists: apiDirExists });
 
         if (apiDirExists) {
           const deps = getDeps();
-          await deps.discoverPagesRoutes(this.router, apiDir, "/api", adapter);
+          await readRouteSource(() =>
+            deps.discoverPagesRoutes(this.router, apiDir, "/api", adapter)
+          );
           const discoveredRoutes = this.router.listRoutes();
           logger.debug("Discovered Pages API routes", {
             count: discoveredRoutes.length,
@@ -274,13 +287,13 @@ export class APIRouteHandler {
 
         const appDirName = this.config?.directories?.app ?? "app";
         const appDir = join(this.projectDir, appDirName);
-        const appDirExists = await adapter.fs.exists(appDir);
+        const appDirExists = await routeDirectoryExists(adapter, appDir);
 
         logger.debug("Checking App directory", { appDir, exists: appDirExists });
 
         if (appDirExists) {
           const deps = getDeps();
-          await deps.discoverAppRoutes(this.router, appDir, "", adapter);
+          await readRouteSource(() => deps.discoverAppRoutes(this.router, appDir, "", adapter));
           const allRoutes = this.router.listRoutes();
           logger.debug("All discovered routes after App Router", {
             count: allRoutes.length,
@@ -301,7 +314,7 @@ export class APIRouteHandler {
   ): Promise<{ frameworkOwned: boolean; response?: Response }> {
     if (request.method.toUpperCase() !== "OPTIONS") return { frameworkOwned: false };
     const isBrowserPreflight = isPreflightRequest(request);
-    if (requiresIsolatedProjectRuntime(ctx)) {
+    if (resolveProjectExecution(ctx, "api-route") === "refuse") {
       // The denied-execution wrapper creates the public fallback response.
       return { frameworkOwned: isBrowserPreflight };
     }
@@ -407,10 +420,11 @@ export class APIRouteHandler {
 
         const method = request.method.toUpperCase();
         const isApiPath = pathname === "/api" || pathname.startsWith("/api/");
+        const execution = resolveProjectExecution(ctx, "api-route");
         if (
           method === "OPTIONS" &&
           isApiPath &&
-          requiresIsolatedProjectRuntime(ctx)
+          execution === "refuse"
         ) {
           return this.automaticPreflight(request, undefined, ctx);
         }
@@ -476,7 +490,7 @@ export class APIRouteHandler {
 
         const isLocalProject = ctx?.isLocalProject === true;
         const allowHostProjectCodeExecution = isHostProjectCodeExecutionAllowed(ctx);
-        if (!allowHostProjectCodeExecution && isSharedProjectRuntime(ctx)) {
+        if (execution === "refuse") {
           const unavailable = createErrorResponseFromDefinition(
             PROJECT_EXECUTION_UNAVAILABLE,
             {
@@ -524,7 +538,22 @@ export class APIRouteHandler {
           }) ?? unservable;
         }
 
-        const { route, errorMessage, limitError } = await this.loadRoute(match, useHostRealm);
+        const { route, errorMessage, limitError, sizeError } = await this.loadRoute(
+          match,
+          useHostRealm,
+        );
+        if (sizeError) {
+          // A shared load can serve multiple requests. Decide visibility here, using
+          // only the registered pattern and the size diagnostic, never raw build errors.
+          const detail = `Route ${match.route.pattern}. ${sizeError.message}`;
+          logger.error(detail);
+          const showDetail = isLocalProject
+            ? ctx?.resolvedEnvironment !== "production"
+            : ctx?.resolvedEnvironment === "preview" && ctx.requestContext?.mode !== "production";
+          return internalServerError(showDetail ? detail : "Handler not found", {
+            headers: { "cache-control": "no-store" },
+          });
+        }
         if (limitError) {
           logger.warn("API route build refused by its project's build limits", {
             pathname,
@@ -613,6 +642,9 @@ export class APIRouteHandler {
             isLocalProject,
             applicationIdentity,
             projectKey: workerProjectKey(ctx),
+            prepareAgentHandoff: execution === "host"
+              ? agentsAlreadyRegistered
+              : options.prepareAgentHandoff,
           };
           response = isAppRoute
             ? await executePreparedAppRoute(applicationRequest, match, pathname, preparedOptions)
@@ -697,7 +729,7 @@ export class APIRouteHandler {
               modulePath,
               adapter,
               config: this.config ?? undefined,
-            });
+            }, { reportSizeError: true });
             const prepared: LoadedRoute = Object.freeze({ kind: "isolated", module });
             if (generation === this.cacheGeneration) this.routeCache.set(cacheKey, prepared);
             return { route: prepared, errorMessage: null };
@@ -724,6 +756,9 @@ export class APIRouteHandler {
           return { route: usable, errorMessage: null };
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
+          if (!useHostRealm && error instanceof PreparedHandlerSizeError) {
+            return { route: null, errorMessage: msg, sizeError: error };
+          }
           if (error instanceof ProjectBuildLimitError) {
             return { route: null, errorMessage: msg, limitError: error };
           }
@@ -961,3 +996,23 @@ export {
 } from "#veryfront/http/responses";
 
 const logger = serverLogger.component("api");
+
+async function readRouteSource<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    throw new DiscoveryUnavailableError("API route source could not be read", { cause: error });
+  }
+}
+
+async function routeDirectoryExists(adapter: RuntimeAdapter, path: string): Promise<boolean> {
+  return await readRouteSource(async () => {
+    try {
+      await adapter.fs.stat(path);
+      return true;
+    } catch (error) {
+      if (isNotFoundError(error)) return false;
+      throw error;
+    }
+  });
+}

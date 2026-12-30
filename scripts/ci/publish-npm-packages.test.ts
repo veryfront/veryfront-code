@@ -140,6 +140,145 @@ function shellFailureDiagnostics(
   }\nstderr:\n${bound(sanitize(decoder.decode(output.stderr)))}`;
 }
 
+describe("stable root publication", () => {
+  for (
+    const scenario of [
+      "available",
+      "missing",
+      "missing-optional",
+      "wrong-name",
+      "lookup-failed",
+      "wrong-version",
+      "wrong-pin",
+    ]
+  ) {
+    it(`stable root publication checks pinned extensions: ${scenario}`, async () => {
+      await withTempDir(async (stateDir) => {
+        const root = `${stateDir}/npm`;
+        await Deno.mkdir(root);
+        await Deno.writeTextFile(
+          `${root}/package.json`,
+          JSON.stringify({
+            name: "veryfront",
+            dependencies: {
+              "@veryfront/ext-yaml": scenario === "wrong-pin"
+                ? "0.1.1"
+                : "0.1.0",
+            },
+            optionalDependencies: { "@veryfront/ext-parser-babel": "0.1.0" },
+          }),
+        );
+        const log = `${stateDir}/log`;
+        await Deno.writeTextFile(log, "");
+        const output = await runBash(
+          [
+            "set -euo pipefail",
+            'source "$SCRIPT_PATH"',
+            "verify_npm_compatibility_artifact() { :; }",
+            'package_dirs() { echo "$ROOT"; }',
+            "canonical_tarball_for_package_dir() { echo package.tgz; }",
+            'publish_npm_package_with_retry() { echo publish >> "$LOG"; }',
+            "wait_for_stable_npm_git_heads() { :; }",
+            "fetch_npm_abbreviated_packument() {",
+            '  echo "lookup:$1" >> "$LOG"',
+            '  if [ "$SCENARIO" = lookup-failed ]; then return 1; fi',
+            `  if [ "$SCENARIO" = missing ]; then echo '{"versions":{}}'; return; fi`,
+            `  if [ "$SCENARIO" = missing-optional ] && [ "$1" = @veryfront/ext-parser-babel ]; then echo '{"versions":{}}'; return; fi`,
+            '  if [ "$SCENARIO" = wrong-name ]; then set -- @veryfront/ext-other; fi',
+            '  version=0.1.0; if [ "$SCENARIO" = wrong-version ]; then version=0.1.1; fi',
+            `  jq -n --arg name "$1" --arg version "$version" '{versions:{"0.1.0":{name:$name,version:$version}}}'`,
+            "}",
+            "run_release_publish",
+          ].join("\n"),
+          {
+            ROOT: root,
+            LOG: log,
+            SCENARIO: scenario,
+            VERSION: "0.1.0",
+            GITHUB_SHA: "expected-head",
+            NPM_PACK_DIR: "artifact",
+            NPM_INSTALL_INDEX_WAIT_ATTEMPTS: "1",
+          },
+        );
+        const lines = (await Deno.readTextFile(log)).trim().split("\n");
+        assertEquals(
+          output.code,
+          scenario === "available" ? 0 : 1,
+          decoder.decode(output.stderr),
+        );
+        assertEquals(lines.includes("publish"), scenario === "available");
+        if (scenario === "available") {
+          assertEquals(lines, [
+            "lookup:@veryfront/ext-yaml",
+            "lookup:@veryfront/ext-parser-babel",
+            "publish",
+          ]);
+        }
+      });
+    });
+  }
+});
+
+describe("stable root install index wait", () => {
+  async function verifyWithReads(
+    appearsOnRead: number,
+    attempts: number,
+  ) {
+    return await withTempDir(async (stateDir) => {
+      const root = `${stateDir}/npm`;
+      await Deno.mkdir(root);
+      await Deno.writeTextFile(
+        `${root}/package.json`,
+        JSON.stringify({
+          name: "veryfront",
+          dependencies: { "@veryfront/ext-yaml": "0.1.0" },
+        }),
+      );
+      const reads = `${stateDir}/reads`;
+      await Deno.writeTextFile(reads, "");
+      const output = await runBash(
+        [
+          "set -euo pipefail",
+          'source "$SCRIPT_PATH"',
+          "sleep() { :; }",
+          "fetch_npm_abbreviated_packument() {",
+          '  echo read >> "$READS"',
+          '  n="$(wc -l < "$READS" | tr -d \' \')"',
+          '  if [ "$n" -lt "$APPEARS_ON" ]; then echo \'{"versions":{}}\'; return; fi',
+          `  jq -n --arg name "$1" '{versions:{"0.1.0":{name:$name,version:"0.1.0"}}}'`,
+          "}",
+          'verify_stable_root_extensions "$ROOT"',
+        ].join("\n"),
+        {
+          ROOT: root,
+          READS: reads,
+          APPEARS_ON: String(appearsOnRead),
+          VERSION: "0.1.0",
+          NPM_INSTALL_INDEX_WAIT_ATTEMPTS: String(attempts),
+        },
+      );
+      const count = (await Deno.readTextFile(reads)).trim().split("\n").length;
+      return { output, count };
+    });
+  }
+
+  it("continues when the extension appears on the third read", async () => {
+    const { output, count } = await verifyWithReads(3, 5);
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(count, 3);
+  });
+
+  it("fails closed within the limit when the extension never appears", async () => {
+    const { output, count } = await verifyWithReads(1000, 4);
+    assertEquals(output.code, 1);
+    assertEquals(count, 4);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "unavailable in the npm install index; root latest is unchanged",
+    );
+  });
+});
+
 describe("npm package publishing", () => {
   for (
     const [current, candidate, expectedTag] of [
@@ -334,6 +473,7 @@ describe("npm package publishing", () => {
           '    *"artifacts?name=rc-publication-deferred-"*)',
           '      if [[ "$*" == *"name=rc-publication-deferred-$DEFERRED_ID&"* ]]; then echo 99; fi ;;',
           '    *"/zip") local id="${2##*/artifacts/}"; id="${id%/zip}"; (cd "$STATE_DIR" && jq -r --argjson id "$id" \'.[] | select(.id == $id) | .version\' "$MARKERS_FILE" > version && jq -r --argjson id "$id" \'.[] | select(.id == $id) | (.packages // ["@veryfront/ext-yaml"])[]\' "$MARKERS_FILE" > packages && zip -q - version packages) ;;',
+          '    *"/actions/runs/"*"/jobs"*) [ "${FAILED_PUBLICATION_JOBS:-0}" = unreadable ] && return 1; echo "${FAILED_PUBLICATION_JOBS:-0}" ;;',
           "    *) return 1 ;;",
           "  esac",
           "}",
@@ -793,10 +933,31 @@ describe("npm package publishing", () => {
           version: "0.1.1290-rc.27476",
           run_id: "400",
           recorded_at: "2026-12-13T20:13:50Z",
+          publication_failed: false,
           missing: ["@veryfront/ext-react-ssr"],
           details: ["@veryfront/ext-react-ssr: npm does not show 0.1.1290-rc.27476"],
         }],
       );
+    });
+
+    it("marks a publication whose publishing job failed, apart from a hold", async () => {
+      const { output } = await runRcTagSettle(
+        STUCK_REGISTRY,
+        { ...LATER, FAILED_PUBLICATION_JOBS: "1" },
+        [STUCK_INTENT],
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(JSON.parse(decoder.decode(output.stdout)).publication_failed, true);
+    });
+
+    it("reports an acknowledged version when the publishing jobs cannot be read", async () => {
+      const { output } = await runRcTagSettle(
+        STUCK_REGISTRY,
+        { ...LATER, FAILED_PUBLICATION_JOBS: "unreadable" },
+        [STUCK_INTENT],
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(JSON.parse(decoder.decode(output.stdout)).publication_failed, false);
     });
 
     it("reports a visible version whose rc tag is behind", async () => {
@@ -2790,6 +2951,101 @@ describe("npm package publishing", () => {
         publishFunction,
         OTHER_TLOG_OUTPUT,
       );
+      assertNotEquals(output.code, 0);
+      assertEquals(publishes.length, 1);
+    });
+  }
+
+  // npm reports a trusted-publishing write whose OIDC token exchange failed as a
+  // bare E404; only the debug log it names holds the exchange status.
+  const runOidcExchangePublish = async (
+    publishFunction: string,
+    exchangeLogLine: string | null,
+  ) => {
+    return await withTempDir(async (stateDir) => {
+      const packageDir = `${stateDir}/package`;
+      const npmLog = `${stateDir}/npm.log`;
+      const debugLog = `${stateDir}/debug.log`;
+      await Deno.mkdir(packageDir);
+      await Deno.writeTextFile(
+        `${packageDir}/package.json`,
+        JSON.stringify({ name: "@veryfront/ext-example" }),
+      );
+      await Deno.writeTextFile(npmLog, "");
+      if (exchangeLogLine !== null) {
+        await Deno.writeTextFile(debugLog, `silly oidc start\n${exchangeLogLine}\n`);
+      }
+      const firstFailure = [
+        "npm error code E404",
+        "npm error 404 Not Found - PUT https://registry.npmjs.org/@veryfront%2fext-example",
+        `npm error A complete log of this run can be found in: ${debugLog}`,
+      ].join("\n");
+      const output = await runBash(
+        [
+          "set -euo pipefail",
+          'source "$SCRIPT_PATH"',
+          "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
+          '  printf "%s\\n" "$*" >> "$NPM_LOG"',
+          '  if [ "$1" = "publish" ]; then',
+          '    if [ "$(grep -c "^publish" "$NPM_LOG")" -eq 1 ]; then',
+          '      printf "%s\\n" "$FIRST_FAILURE"',
+          "      return 1",
+          "    fi",
+          "    return 0",
+          "  fi",
+          '  if [ "$1" = "view" ]; then',
+          '    if [ "$(grep -c "^publish" "$NPM_LOG")" -le 1 ]; then return 1; fi',
+          '    printf "%s\\n" "$GITHUB_SHA"',
+          "    return 0",
+          "  fi",
+          "}",
+          `${publishFunction} "$PACKAGE_DIR"`,
+        ].join("\n"),
+        {
+          FIRST_FAILURE: firstFailure,
+          GITHUB_SHA: "0".repeat(40),
+          NPM_LOG: npmLog,
+          NPM_PUBLISH_CONFLICT_DELAY_SECONDS: "0",
+          PACKAGE_DIR: packageDir,
+          VERSION: "0.1.0",
+        },
+      );
+      const publishes = (await Deno.readTextFile(npmLog)).trim().split("\n")
+        .filter((line) => line.startsWith("publish"));
+      return { output, publishes };
+    });
+  };
+
+  const OIDC_EXCHANGE_URL = "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/%40veryfront%2fext-example";
+
+  for (
+    const publishFunction of [
+      "rc_publish_package_dir",
+      "release_publish_package_dir",
+    ]
+  ) {
+    it(`retries a 5xx OIDC token exchange that npm reports as E404 in ${publishFunction}`, async () => {
+      const { output, publishes } = await runOidcExchangePublish(
+        publishFunction,
+        `http fetch POST 503 ${OIDC_EXCHANGE_URL} 120ms`,
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(publishes.length, 2);
+      assertStringIncludes(decoder.decode(output.stdout), "attempt 1/");
+    });
+
+    it(`fails at once on an E404 whose OIDC token exchange was not a 5xx in ${publishFunction}`, async () => {
+      const { output, publishes } = await runOidcExchangePublish(
+        publishFunction,
+        `http fetch POST 403 ${OIDC_EXCHANGE_URL} 120ms`,
+      );
+      assertNotEquals(output.code, 0);
+      assertEquals(publishes.length, 1);
+    });
+
+    it(`fails at once on an E404 with no npm debug log in ${publishFunction}`, async () => {
+      const { output, publishes } = await runOidcExchangePublish(publishFunction, null);
       assertNotEquals(output.code, 0);
       assertEquals(publishes.length, 1);
     });

@@ -5,6 +5,7 @@
  * for route discovery, build asset scanning, and module discovery.
  */
 
+import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { join } from "#veryfront/compat/path/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { isBun, isDeno } from "#veryfront/platform/compat/runtime.ts";
@@ -30,6 +31,8 @@ async function getDefaultAdapter(): Promise<RuntimeAdapter> {
 
 interface FileDiscoveryOptions {
   baseDir: string;
+  /** Reject incomplete scans while preserving confirmed missing paths. */
+  abortOnReadError?: boolean;
   extensions?: string[];
   patterns?: string[];
   recursive?: boolean;
@@ -197,10 +200,12 @@ export async function* discoverFiles(
     recursive,
     followSymlinks,
     adapter: runtimeAdapter,
+    abortOnReadError: options.abortOnReadError ?? false,
   });
 }
 
 interface WalkDirectoryOptions {
+  abortOnReadError: boolean;
   dir: string;
   currentDepth: number;
   maxDepth: number;
@@ -297,12 +302,14 @@ async function* walkDirectory(options: WalkDirectoryOptions): AsyncGenerator<Fil
           isDirectory: false,
           depth: currentDepth,
         };
-      } catch (_) {
+      } catch (error) {
+        if (options.abortOnReadError && !isNotFoundError(error)) throw error;
         /* expected: broken symlinks cannot be stat'd */
       }
     }
-  } catch (_) {
-    /* expected: directory may be missing or inaccessible */
+  } catch (error) {
+    if (options.abortOnReadError && !isNotFoundError(error)) throw error;
+    /* best-effort callers tolerate missing or inaccessible directories */
   }
 }
 

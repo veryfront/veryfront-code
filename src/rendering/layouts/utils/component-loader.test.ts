@@ -23,6 +23,7 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { RenderModes } from "#veryfront/rendering/context/render-context.ts";
 import { hashString } from "#veryfront/cache/hash.ts";
 import { validateVeryfrontConfig } from "#veryfront/config";
+import { usesServerClientBoundaries } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import {
   clearImportMapCache,
   getCachedImportMap,
@@ -543,6 +544,41 @@ describe("rendering/layouts/utils/component-loader", () => {
 
       assertEquals(await Promise.all([first, second]), [Layout, Layout]);
       assertEquals(loadCalls, 1);
+    });
+
+    it("separates cached and concurrent layout loads by server boundary compilation mode", async () => {
+      const cache = createLayoutComponentCache();
+      const adapter = layoutAdapter("export default function Layout() { return null; }");
+      const OrdinaryLayout = () => null;
+      const BoundaryLayout = () => null;
+      const modes: boolean[] = [];
+      const load = (serverClientBoundaries: boolean) =>
+        loadTSXComponent(
+          "/project/app/layout.tsx",
+          "/project",
+          cache,
+          adapter,
+          "project-1",
+          "project-slug",
+          "release-1",
+          PRODUCTION_MODES,
+          "19.1.0",
+          {
+            loadComponentFromSource: (_source, _filePath, _projectDir, _adapter, options) => {
+              const enabled = usesServerClientBoundaries(options?.dependencyPinningSource);
+              modes.push(enabled);
+              return Promise.resolve(enabled ? BoundaryLayout : OrdinaryLayout);
+            },
+          },
+          "off",
+          undefined,
+          { projectDir: "/project", serverClientBoundaries },
+        );
+
+      assertEquals(await Promise.all([load(false), load(true)]), [OrdinaryLayout, BoundaryLayout]);
+      assertEquals(await load(false), OrdinaryLayout);
+      assertEquals(await load(true), BoundaryLayout);
+      assertEquals(modes.toSorted(), [false, true]);
     });
 
     it("retries after a failed component load", async () => {

@@ -50,7 +50,6 @@ import type {
   IntegrationClientConnection,
   IntegrationClientContext,
   IntegrationClientTool,
-  IntegrationConnectionStatus,
   IntegrationConnectionWaitOptions,
   IntegrationConnectOptions,
   IntegrationConnectOutcome,
@@ -62,6 +61,7 @@ import type {
 } from "./client-types.ts";
 
 import { createIntegrationErrorContext } from "./error-context.ts";
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { waitForIntegrationConnection } from "./connection-wait.ts";
 
 /** A bounded API failure. Call failures never authorize automatic replay. */
@@ -196,6 +196,12 @@ function boundedObject(
   }
   return snapshot.value;
 }
+function joinSignals(
+  first: AbortSignal | undefined,
+  second: AbortSignal | undefined,
+): AbortSignal | undefined {
+  return first && second ? AbortSignal.any([first, second]) : first ?? second;
+}
 function snapshotContext(input: IntegrationClientContext): IntegrationClientContext {
   if (!record(input)) throw new TypeError("Integration client context must be an object");
   const get = (name: string): unknown => {
@@ -209,20 +215,24 @@ function snapshotContext(input: IntegrationClientContext): IntegrationClientCont
   if (!isValidIntegrationApiToken(authToken)) {
     throw new TypeError("A valid explicit API credential is required");
   }
-  const apiBaseUrl = get("apiBaseUrl");
-  if (typeof apiBaseUrl !== "string") {
+  // `apiBaseUrl` and `abortSignal` are the names used before 0.1.1296.
+  const apiUrl = get("apiUrl") ?? get("apiBaseUrl");
+  if (typeof apiUrl !== "string") {
     throw new TypeError("An explicit HTTPS API origin is required");
   }
-  requireHostPrivateApiHttps(apiBaseUrl);
+  requireHostPrivateApiHttps(apiUrl);
   const projectReference = get("projectReference");
   if (!projectSlug(projectReference) && !uuid(projectReference)) {
     throw new TypeError("An explicit project UUID or slug is required");
   }
-  const abortSignal = get("abortSignal");
-  if (abortSignal !== undefined && !(abortSignal instanceof AbortSignal)) {
-    throw new TypeError("abortSignal must be an AbortSignal");
-  }
-  return Object.freeze({ apiBaseUrl, authToken, projectReference, abortSignal });
+  const signals = [get("signal"), get("abortSignal")].map((signal) => {
+    if (signal !== undefined && !(signal instanceof AbortSignal)) {
+      throw new TypeError("signal must be an AbortSignal");
+    }
+    return signal;
+  });
+  const signal = joinSignals(signals[0], signals[1]);
+  return Object.freeze({ apiUrl, authToken, projectReference, signal });
 }
 function parseToolResult(value: unknown): IntegrationToolResult {
   if (
@@ -326,6 +336,34 @@ function throwIntegrationRequestError(
 }
 
 /**
+ * Keep the method names used before 0.1.1296 working for deployed projects. The types no
+ * longer declare them.
+ */
+function withLegacyMethods(client: IntegrationClient): IntegrationClient {
+  return Object.freeze({
+    ...client,
+    discover: client.listIntegrations,
+    readiness: client.checkReadiness,
+    call: client.runTool,
+    async status(...args: Parameters<IntegrationClient["getConnectionStatus"]>) {
+      const { connectionId, connectionGenerationId, ...status } = await client.getConnectionStatus(
+        ...args,
+      );
+      // Callers of `status()` read both ID spellings when connected, and neither when not.
+      return connectionId && connectionGenerationId
+        ? {
+          ...status,
+          connectionId,
+          connectionGenerationId,
+          connection_id: connectionId,
+          connection_generation_id: connectionGenerationId,
+        }
+        : status;
+    },
+  });
+}
+
+/**
  * Bind explicit API credentials and an authorized project for catalog, status and tool calls.
  * Requires the API expected-project precondition and effective-project response header contract.
  * This client does not infer consent completion or executable readiness from connected status.
@@ -334,7 +372,7 @@ export async function createIntegrationClient(
   input: IntegrationClientContext,
 ): Promise<IntegrationClient> {
   const context = snapshotContext(input);
-  const resolveUrl = createVeryfrontApiRequestUrlResolver(context.apiBaseUrl);
+  const resolveUrl = createVeryfrontApiRequestUrlResolver(context.apiUrl);
   // Bound only after the authorized project preflight completes.
   let project: Readonly<{ id: string; slug: string }> | undefined = undefined;
 
@@ -360,9 +398,7 @@ export async function createIntegrationClient(
       requireProjectBinding = false,
     } = options;
     const outcomeUnknown = call || mutation;
-    const signal = context.abortSignal && operationSignal
-      ? AbortSignal.any([context.abortSignal, operationSignal])
-      : context.abortSignal ?? operationSignal;
+    const signal = joinSignals(context.signal, operationSignal);
     signal?.throwIfAborted();
     if (requireProjectBinding && !project) {
       throw new TypeError("Resolve the project before requesting integration tools");
@@ -456,12 +492,10 @@ export async function createIntegrationClient(
     key: "data" | "tools",
     query: Record<string, string>,
     valid: (item: IntegrationJsonObject) => boolean,
-    abortSignal?: AbortSignal,
+    operationSignal?: AbortSignal,
   ): AsyncIterable<T> {
     const scope = createIntegrationRequestSignalScope(
-      abortSignal && context.abortSignal
-        ? AbortSignal.any([abortSignal, context.abortSignal])
-        : abortSignal ?? context.abortSignal,
+      joinSignals(context.signal, operationSignal),
     );
     const seen = new Set<string>();
     let cursor: string | undefined;
@@ -552,7 +586,7 @@ export async function createIntegrationClient(
 
   const client: IntegrationClient = Object.freeze({
     project: selectedProject,
-    listIntegrations(options: { search?: string; sortOrder?: "asc" | "desc" } = {}) {
+    listIntegrations(options: Parameters<IntegrationClient["listIntegrations"]>[0] = {}) {
       return pages<IntegrationCatalogEntry>(
         "/integrations",
         "data",
@@ -560,24 +594,19 @@ export async function createIntegrationClient(
           sort_by: "name",
           sort_order: options.sortOrder ?? "asc",
           ...(options.search ? { search: options.search } : {}),
+          ...(options.category ? { category: options.category } : {}),
         },
         (item) =>
           identifier(item.name) && typeof item.display_name === "string" &&
           typeof item.description === "string" && typeof item.auth_type === "string",
       );
     },
-    discover(options?: { search?: string; sortOrder?: "asc" | "desc" }) {
-      return client.listIntegrations(options);
-    },
     getIntegration: getDetails,
-    readiness(toolName: string, options?: IntegrationSelectionOptions) {
-      return client.checkReadiness(toolName, options);
-    },
     async checkReadiness(
       toolName: string,
       options: IntegrationSelectionOptions = {},
     ): Promise<IntegrationSelectedReadiness> {
-      const { connectionId, expectedConnectionGenerationId, abortSignal } = options;
+      const { connectionId, expectedConnectionGenerationId } = options;
       const identity =
         typeof toolName === "string" && toolName.length <= MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH
           ? parseIntegrationToolIdentity(toolName)
@@ -607,7 +636,7 @@ export async function createIntegrationClient(
         `/projects/${selectedProject.id}/integrations/${
           encodeURIComponent(identity.integration)
         }/readiness?${params}`,
-        { signal: abortSignal },
+        { signal: readSignal(options) },
       );
       // The readiness route returns the readiness object itself, with no wrapper key.
       const value: unknown = body;
@@ -630,11 +659,8 @@ export async function createIntegrationClient(
       if (scope !== "user" && scope !== "project") {
         throw new TypeError("Connection scope must be user or project");
       }
-      context.abortSignal?.throwIfAborted();
-      options.abortSignal?.throwIfAborted();
-      const signal = context.abortSignal && options.abortSignal
-        ? AbortSignal.any([context.abortSignal, options.abortSignal])
-        : context.abortSignal ?? options.abortSignal;
+      const signal = joinSignals(context.signal, readSignal(options));
+      signal?.throwIfAborted();
       const details = await getDetails(integration, signal);
       signal?.throwIfAborted();
       const mode = details.credential_requirement.mode;
@@ -652,7 +678,7 @@ export async function createIntegrationClient(
       const session = await client.createConnectSession(integration, {
         scope,
         redirectUri: requireRedirectUri(redirectUri),
-        ...(signal ? { abortSignal: signal } : {}),
+        ...(signal ? { signal } : {}),
       });
       const handoff: IntegrationOAuthHandoff = {
         status: "oauth_handoff",
@@ -681,44 +707,27 @@ export async function createIntegrationClient(
           typeof item.description === "string" && record(item.inputSchema),
       );
     },
-    listConnections(integration: string, options: { abortSignal?: AbortSignal } = {}) {
+    listConnections(
+      integration: string,
+      options: NonNullable<Parameters<IntegrationClient["listConnections"]>[1]> = {},
+    ) {
       return pages<IntegrationClientConnection>(
         `/projects/${encodeURIComponent(selectedProject.id)}/connections`,
         "data",
-        { integration: integrationName(integration), sort_by: "created_at", sort_order: "asc" },
+        {
+          integration: integrationName(integration),
+          sort_by: "created_at",
+          sort_order: "asc",
+          ...(options.status !== undefined ? { status: options.status } : {}),
+          ...(options.search !== undefined ? { search: options.search } : {}),
+        },
         (item) =>
           uuid(item.id) && uuid(item.connection_generation_id) &&
           item.integration === integration && (item.scope === "user" || item.scope === "project") &&
           typeof item.status === "string" &&
           ["connected", "expired", "disconnected"].includes(item.status),
-        options.abortSignal,
+        readSignal(options),
       );
-    },
-    async status(
-      integration: string,
-      scope: "user" | "project",
-      options: { abortSignal?: AbortSignal } = {},
-    ) {
-      if (scope !== "user" && scope !== "project") {
-        throw new TypeError("OAuth status requires an explicit user or project scope");
-      }
-      const current = await client.getConnectionStatus(integration, scope, options);
-      // Keep the legacy status shape: both ID spellings when connected, neither when not.
-      const ids: Record<string, string> = current.connectionId && current.connectionGenerationId
-        ? {
-          connectionId: current.connectionId,
-          connectionGenerationId: current.connectionGenerationId,
-          connection_id: current.connectionId,
-          connection_generation_id: current.connectionGenerationId,
-        }
-        : {};
-      const status: IntegrationConnectionStatus = {
-        connected: current.connected,
-        ...ids,
-        integration,
-        scope,
-      };
-      return status;
     },
     async createConnectSession(
       name: string,
@@ -736,7 +745,7 @@ export async function createIntegrationClient(
       const result = await request(path, {
         method: "POST",
         body,
-        signal: options.abortSignal,
+        signal: readSignal(options),
       });
       const session = readConnectSession(result, name);
       const value: ConnectSession = { ...session };
@@ -752,7 +761,7 @@ export async function createIntegrationClient(
       const path = `${integrationResourcePath(name)}/connection-status`;
       const params = new URLSearchParams({ scope: connectionScope(scope) });
       const status = requireShape(
-        await request(`${path}?${params}`, { signal: options.abortSignal }),
+        await request(`${path}?${params}`, { signal: readSignal(options) }),
         (item) =>
           typeof item.connected === "boolean" && item.integration === name &&
           item.scope === scope &&
@@ -780,7 +789,7 @@ export async function createIntegrationClient(
       const deletion = requireShape(
         await request(`${path}/${encodeURIComponent(connectionId)}?${params}`, {
           method: "DELETE",
-          signal: options.abortSignal,
+          signal: readSignal(options),
           mutation: true,
         }),
         // The acknowledgement names no connection: ok confirms the delete of this one.
@@ -792,9 +801,6 @@ export async function createIntegrationClient(
         status: "deleted" as const,
         providerRevoked: deletion.provider_revoked as boolean,
       });
-    },
-    call(toolName: string, args: Record<string, unknown>, options?: IntegrationCallOptions) {
-      return client.runTool(toolName, args, options);
     },
     async runTool(
       toolName: string,
@@ -809,9 +815,7 @@ export async function createIntegrationClient(
         throw new TypeError("Tool name must use canonical integration__tool_id format");
       }
       validateToolConnectionPrecondition(options, generationPreconditionSupported);
-      const signal = context.abortSignal && options.abortSignal
-        ? AbortSignal.any([context.abortSignal, options.abortSignal])
-        : context.abortSignal ?? options.abortSignal;
+      const signal = joinSignals(context.signal, readSignal(options));
       signal?.throwIfAborted();
       const body = JSON.stringify({
         arguments: boundedObject(args, undefined, MAX_INTEGRATION_CALL_REQUEST_BYTES),
@@ -847,15 +851,9 @@ export async function createIntegrationClient(
     waitForConnection(integration: string, options: IntegrationConnectionWaitOptions) {
       return waitForIntegrationConnection(client, integration, {
         ...options,
-        ...(context.abortSignal
-          ? {
-            abortSignal: options.abortSignal
-              ? AbortSignal.any([context.abortSignal, options.abortSignal])
-              : context.abortSignal,
-          }
-          : {}),
+        signal: joinSignals(context.signal, readSignal(options)),
       });
     },
   });
-  return client;
+  return withLegacyMethods(client);
 }

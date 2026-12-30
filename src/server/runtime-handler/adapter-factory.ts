@@ -7,6 +7,7 @@
  * @module server/runtime-handler/adapter-factory
  */
 
+import { requestRecord } from "../utils/request-record.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import { CACHE_INVARIANT_VIOLATION, getErrorMessage } from "#veryfront/errors";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
@@ -29,6 +30,7 @@ import {
   isConfigOptionalControlPlaneRunRequest,
   isControlPlaneRuntimeCapabilitiesRequest,
 } from "#veryfront/channels/control-plane.ts";
+import { isProjectRunExecutionRoute } from "#veryfront/channels/control-plane-routes.ts";
 import { buildConfigCacheKey } from "#veryfront/cache/keys.ts";
 import { isWithinDirectory, joinPath } from "#veryfront/utils/path-utils.ts";
 import { timeAsync } from "./request-lifecycle.ts";
@@ -352,10 +354,10 @@ async function prepareProxyConfigLoad(
       detail: "Proxy project config requires an authenticated declarative evaluation context",
     });
   }
-  return {
+  return requestRecord({
     cacheKey: opts.projectId ?? opts.projectSlug,
     ...await opts.prepareHostedConfigContext(isLocalProject),
-  };
+  });
 }
 
 /**
@@ -404,13 +406,13 @@ export async function resolveAdapter(
 
   // This host metadata operation needs no source token, tenant configuration or local adapter bootstrap.
   if (isControlPlaneRuntimeCapabilitiesRequest(opts.req.method, opts.pathname)) {
-    return {
+    return requestRecord({
       projectDir: localProjectPath ?? effectiveProjectDir,
       adapter: effectiveAdapter,
       config: undefined,
       configOutcome: "deferred",
       isLocalProject,
-    };
+    });
   }
 
   if (isLocalProject && localProjectPath) {
@@ -479,13 +481,13 @@ export async function resolveAdapter(
         pathname: opts.pathname,
       });
       effectiveConfig = undefined;
-      return {
+      return requestRecord({
         projectDir: effectiveProjectDir,
         adapter: effectiveAdapter,
         config: effectiveConfig,
         configOutcome: "deferred",
         isLocalProject,
-      };
+      });
     }
 
     // Load config via proxy mode with project context.
@@ -613,7 +615,9 @@ export async function resolveAdapter(
             }
             return config;
           } catch (error: unknown) {
-            const configAbsent = hasNotFoundStatus(error);
+            // For a release, the adapter proves a missing config from the file
+            // list and doesn't pass on a 404. One that arrives is a failure.
+            const configAbsent = !hosted.sourceContext.productionMode && hasNotFoundStatus(error);
             if (configSourceSnapshot !== undefined && configAbsent) {
               previewDocumentSourceSnapshot = await validatePreviewConfigSourceSnapshot(
                 effectiveAdapter,
@@ -655,6 +659,12 @@ export async function resolveAdapter(
                   // config-bound marker.
                   environmentName: hosted.sourceContext.environmentName ??
                     opts.environmentName ?? null,
+                  ...(isProjectRunExecutionRoute(
+                      opts.req.method,
+                      opts.pathname ?? new URL(opts.req.url).pathname,
+                    )
+                    ? { singleUseCredential: true }
+                    : {}),
                 },
               );
             } finally {
@@ -735,12 +745,12 @@ export async function resolveAdapter(
     }
   }
 
-  return {
+  return requestRecord({
     projectDir: effectiveProjectDir,
     adapter: effectiveAdapter,
     config: effectiveConfig,
     configOutcome,
     isLocalProject,
     previewDocumentSourceSnapshot,
-  };
+  });
 }

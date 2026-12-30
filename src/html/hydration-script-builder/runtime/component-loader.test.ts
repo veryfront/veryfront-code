@@ -4,7 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import type { ModuleNamespace, RuntimeWindow } from "./env.ts";
 import type { RuntimeLogging } from "./shared.ts";
-import type { SnapshotModuleImporter } from "./snapshot-modules.ts";
+import type { AllowDocumentReload, SnapshotModuleImporter } from "./snapshot-modules.ts";
 import { type ComponentLoader, createComponentLoader } from "./component-loader.ts";
 
 const MODULE_SERVER_URL = "/_vf_modules";
@@ -30,7 +30,7 @@ interface LoaderHarness {
 function createLoaderHarness(
   importSnapshotBoundModule?: (
     moduleUrl: string,
-    allowDocumentReload?: boolean,
+    allowDocumentReload?: AllowDocumentReload,
   ) => Promise<ModuleNamespace>,
 ): LoaderHarness {
   const importedUrls: string[] = [];
@@ -68,6 +68,18 @@ describe("hydration-script-builder/runtime/component-loader", () => {
         loader.pathToModuleUrl("project/app/layout.tsx"),
         "/_vf_modules/app/layout.js",
       );
+    });
+
+    it("keeps local document module paths relative to the project root", async () => {
+      const { loader, importedUrls } = createLoaderHarness();
+      const data = { clientModuleStrategy: "fs", isolatedClientPage: true } as const;
+      assertEquals(
+        loader.pathToModuleUrl("knowledge/app/page.tsx", false, data),
+        "/_vf_modules/knowledge/app/page.js",
+      );
+      loader.setHMRRefreshTimestamp("123");
+      await loader.loadComponent("knowledge/app/(team)/layout.tsx", data);
+      assertEquals(importedUrls, ["/_vf_modules/knowledge/app/(team)/layout.js?t=123"]);
     });
 
     it("falls back to the raw path for unrecognised directories", () => {

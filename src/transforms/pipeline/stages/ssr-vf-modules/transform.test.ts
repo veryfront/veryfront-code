@@ -13,6 +13,7 @@ import { VeryfrontError } from "#veryfront/errors";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import { fromFileUrl, join, toFileUrl } from "#veryfront/compat/path/index.ts";
 import {
+  cacheTransformedCode,
   isCyclePlaceholder,
   reactReExportToEsmUrl,
   resolveAndTransformVeryfrontImport,
@@ -30,6 +31,35 @@ import {
 import { buildReactUrl } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import { resolveVeryfrontSourcePath } from "./path-resolver.ts";
 import { fnv1aHash, hashCodeHex } from "#veryfront/utils/hash-utils.ts";
+
+describe("cacheTransformedCode", () => {
+  it("exposes a framework module only after all exports have been written", async () => {
+    const files = new Map<string, string>();
+    const fs = Object.create(createFileSystem()) as ReturnType<typeof createFileSystem>;
+    fs.mkdir = () => Promise.resolve();
+    fs.exists = (path) => Promise.resolve(files.has(path));
+    fs.remove = (path) => {
+      files.delete(path);
+      return Promise.resolve();
+    };
+    fs.rename = (from, to) => {
+      files.set(to, files.get(from)!);
+      files.delete(from);
+      return Promise.resolve();
+    };
+    const visibleDuringWrite = new Set<string>();
+    fs.writeTextFile = (path, code) => {
+      files.set(path, "");
+      for (const name of files.keys()) visibleDuringWrite.add(name);
+      files.set(path, code);
+      return Promise.resolve();
+    };
+    const code = "export const useRouter = () => null;";
+    const path = await cacheTransformedCode(code, "core.ts", fs);
+    assertEquals(visibleDuringWrite.has(path), false);
+    assertEquals([...files], [[path, code]]);
+  });
+});
 
 describe("root-bundled npm source edges", () => {
   it("restores exact bundled entry and SDK imports without opening relative traversal", async () => {
@@ -159,6 +189,190 @@ describe("transformFrameworkCode depth-limit fallback", {
       assertEquals(code.includes("import.meta.url"), false);
     } finally {
       await Deno.remove(directory, { recursive: true });
+    }
+  });
+
+  it("reads a shared source once per graph and refreshes it for the next graph", async () => {
+    const tmp = await makeTempDir({ prefix: "vf-graph-source-" });
+    const dependency = join(FRAMEWORK_ROOT, "src/utils/constants/crypto.ts");
+    const sourcePath = join(FRAMEWORK_ROOT, "src/utils/constants/graph-fixture.ts");
+    const fs = createFileSystem();
+    const originalRead = fs.readTextFile.bind(fs);
+    let reads = 0;
+    let probes = 0;
+    const originalStat = Deno.stat;
+    Deno.stat = ((path: string | URL) => {
+      if (path === dependency) probes++;
+      return originalStat(path);
+    }) as typeof Deno.stat;
+    let value = 1;
+    fs.readTextFile = (path) => {
+      if (path !== dependency) return originalRead(path);
+      reads++;
+      return Promise.resolve(`export const FNV1A_PRIME_32 = ${value};`);
+    };
+    const ctx = { reactVersion: "19.2.4", projectDir: tmp, fs };
+    const source = `
+      import { FNV1A_PRIME_32 as internal } from "#veryfront/utils/constants/crypto.ts";
+      import { FNV1A_PRIME_32 as relative } from "./crypto.ts";
+      export const result = internal + relative;
+    `;
+    try {
+      await transformFrameworkCode(source, sourcePath, ctx);
+      assertEquals(reads, 1);
+      assertEquals(probes, 1);
+      value = 2;
+      await transformFrameworkCode(source + "export const next = true;", sourcePath, ctx);
+      assertEquals(reads, 2);
+      assertEquals(probes, 2);
+      const runtimeScope = await getSSRReactRuntimeCacheScope();
+      const key = buildFrameworkTransformCacheKey(
+        dependency,
+        "19.2.4",
+        tmp,
+        "export const FNV1A_PRIME_32 = 2;",
+        undefined,
+        runtimeScope,
+      );
+      assertStringIncludes(frameworkFileCache.get(key) ?? "", "2");
+    } finally {
+      Deno.stat = originalStat;
+      for (const cache of [frameworkFileCache, veryfrontTransformCache]) {
+        for (const key of cache.keys()) if (key.includes(tmp)) cache.delete(key);
+      }
+      await Deno.remove(tmp, { recursive: true });
+    }
+  });
+
+  it("retries a rejected framework source for later importers in the same graph", async () => {
+    const tmp = await makeTempDir({ prefix: "vf-graph-sibling-recovery-" });
+    const dependency = join(FRAMEWORK_ROOT, "src/utils/constants/crypto.ts");
+    const sourcePath = join(FRAMEWORK_ROOT, "src/utils/constants/graph-fixture.ts");
+    const importers = ["graph-first.ts", "graph-second.ts", "graph-third.ts"].map((name) =>
+      join(FRAMEWORK_ROOT, "src/utils/constants", name)
+    );
+    const originalStat = Deno.stat;
+    Deno.stat = ((path: string | URL) =>
+      originalStat(importers.includes(String(path)) ? dependency : path)) as typeof Deno.stat;
+    const fs = createFileSystem();
+    const originalRead = fs.readTextFile.bind(fs);
+    let reads = 0;
+    const importerSource = 'export { FNV1A_PRIME_32 } from "#veryfront/utils/constants/crypto.ts";';
+    fs.readTextFile = (path) => {
+      if (importers.includes(path)) {
+        return Promise.resolve(importerSource);
+      }
+      if (path !== dependency) {
+        return originalRead(path);
+      }
+      reads++;
+      return reads === 1
+        ? Promise.reject(new Error("source temporarily unavailable"))
+        : Promise.resolve("export const FNV1A_PRIME_32 = 1;");
+    };
+    try {
+      const source = importers.map((path, i) => {
+        const name = path.split("/").pop();
+        return `export { FNV1A_PRIME_32 as value${i} } from "./${name}";`;
+      }).join("\n");
+      await transformFrameworkCode(
+        source,
+        sourcePath,
+        { reactVersion: "19.2.4", projectDir: tmp, fs },
+      );
+      assertEquals(reads, 2, "later siblings retry a failed read and reuse its successful result");
+      const runtimeScope = await getSSRReactRuntimeCacheScope();
+      for (const path of importers.slice(1)) {
+        const key = buildFrameworkTransformCacheKey(
+          path,
+          "19.2.4",
+          tmp,
+          importerSource,
+          undefined,
+          runtimeScope,
+        );
+        const cached = frameworkFileCache.get(key);
+        assert(cached);
+        assertEquals(cached.includes("#veryfront/"), false);
+        assertStringIncludes(cached, "file://");
+      }
+    } finally {
+      Deno.stat = originalStat;
+      for (const cache of [frameworkFileCache, veryfrontTransformCache]) {
+        for (const key of cache.keys()) {
+          if (key.includes(tmp)) {
+            cache.delete(key);
+          }
+        }
+      }
+      await Deno.remove(tmp, { recursive: true });
+    }
+  });
+
+  it("does not retain a failed source read across independent graphs", async () => {
+    const tmp = await makeTempDir({ prefix: "vf-graph-source-failure-" });
+    const dependency = join(FRAMEWORK_ROOT, "src/utils/constants/crypto.ts");
+    const sourcePath = join(FRAMEWORK_ROOT, "src/utils/constants/graph-fixture.ts");
+    const fs = createFileSystem();
+    const originalRead = fs.readTextFile.bind(fs);
+    let reads = 0;
+    fs.readTextFile = (path) => {
+      if (path !== dependency) {
+        return originalRead(path);
+      }
+      reads++;
+      return reads === 1
+        ? Promise.reject(new Error("source temporarily unavailable"))
+        : Promise.resolve("export const FNV1A_PRIME_32 = 1;");
+    };
+    const ctx = { reactVersion: "19.2.4", projectDir: tmp, fs };
+    const source = 'export { FNV1A_PRIME_32 } from "./crypto.ts";';
+    try {
+      await assertRejects(
+        () =>
+          transformFrameworkCode(source, sourcePath, ctx),
+        Error,
+        "source temporarily unavailable",
+      );
+      await transformFrameworkCode(source, sourcePath, ctx);
+      assertEquals(reads, 2);
+    } finally {
+      for (const cache of [frameworkFileCache, veryfrontTransformCache]) {
+        for (const key of cache.keys()) if (key.includes(tmp)) cache.delete(key);
+      }
+      await Deno.remove(tmp, { recursive: true });
+    }
+  });
+
+  it("probes a previously missing source again in an independent graph", async () => {
+    const tmp = await makeTempDir({ prefix: "vf-graph-probe-failure-" });
+    const dependency = join(FRAMEWORK_ROOT, "src/utils/constants/graph-missing.ts");
+    const sourcePath = join(FRAMEWORK_ROOT, "src/utils/constants/graph-fixture.ts");
+    const metadataSource = join(FRAMEWORK_ROOT, "src/utils/constants/crypto.ts");
+    const originalStat = Deno.stat;
+    let available = false;
+    Deno.stat = ((path: string | URL) => {
+      if (path !== dependency) return originalStat(path);
+      if (available) return originalStat(metadataSource);
+      return Promise.reject(new Deno.errors.NotFound());
+    }) as typeof Deno.stat;
+    const fs = createFileSystem();
+    const originalRead = fs.readTextFile.bind(fs);
+    fs.readTextFile = (path) =>
+      path === dependency ? Promise.resolve("export const marker = 1;") : originalRead(path);
+    const ctx = { reactVersion: "19.2.4", projectDir: tmp, fs };
+    const source = 'export { marker } from "./graph-missing.ts";';
+    try {
+      await assertRejects(() => transformFrameworkCode(source, sourcePath, ctx, true));
+      available = true;
+      const transformed = await transformFrameworkCode(source, sourcePath, ctx, true);
+      assertStringIncludes(transformed, "file://");
+    } finally {
+      Deno.stat = originalStat;
+      for (const cache of [frameworkFileCache, veryfrontTransformCache]) {
+        for (const key of cache.keys()) if (key.includes(tmp)) cache.delete(key);
+      }
+      await Deno.remove(tmp, { recursive: true });
     }
   });
 

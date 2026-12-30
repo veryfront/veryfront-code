@@ -11,7 +11,13 @@ import {
   getCurrentRequestContext,
   runWithRequestContext,
 } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
-import { loadMiddlewareFile } from "./middleware.ts";
+import {
+  captureApplicationError,
+  isExpectedApplicationError,
+  setApplicationErrorReporter,
+} from "#veryfront/observability/application-errors.ts";
+import { FILE_NOT_FOUND } from "#veryfront/errors";
+import { loadMiddlewareFile, ProjectMiddlewareHostExecutionDeniedError } from "./middleware.ts";
 
 type FileAccess = "exists" | "stat" | "read";
 
@@ -38,7 +44,9 @@ function createVirtualAdapter(
     },
     stat: (path: string) => {
       fileAccess?.("stat");
-      if (!isFile(path) && !isDirectory(path)) return Promise.reject(new Error("not found"));
+      if (!isFile(path) && !isDirectory(path)) {
+        return Promise.reject(FILE_NOT_FOUND.create({ detail: path }));
+      }
       return Promise.resolve({
         isFile: isFile(path),
         isDirectory: !isFile(path),
@@ -107,6 +115,17 @@ describe("loadMiddlewareFile", () => {
 
     assertEquals(await loadMiddlewareFile("/app", adapter), []);
     assertEquals(sourceReads, 0);
+  });
+
+  it("does not take a failed lookup for a project without middleware", async () => {
+    const adapter = createVirtualAdapter(undefined);
+    // A failed hosted search must propagate through stat even if exists returns false.
+    adapter.fs.stat = () => Promise.reject(new Error("source unavailable"));
+
+    await assertRejects(
+      () => loadMiddlewareFile("/app", adapter),
+      ProjectMiddlewareHostExecutionDeniedError,
+    );
   });
 
   it("fails closed for invalid production middleware", async () => {
@@ -475,6 +494,77 @@ describe("dev-server/middleware: actionable rejection", () => {
 
       const error = await assertRejects(() => load(adapter, projectDir));
       assertStringIncludes(String(error), "outside the project root");
+      assertEquals(isExpectedApplicationError(error), true);
+    });
+
+    it("reports an unresolved middleware glob to the project without a renderer event", async () => {
+      const adapter = createVirtualAdapter(
+        "export default async (name: string) => import(`../missing-middleware-fixture/${name}.txt`);",
+      );
+      const error = await assertRejects(() => load(adapter), Error, "Could not resolve import");
+      assertInstanceOf(error, Error);
+      assertStringIncludes(error.message, "middleware.ts:1:");
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(fault) {
+          captures.push(fault);
+          return "event-id";
+        },
+        flush: () => Promise.resolve(true),
+      });
+      try {
+        captureApplicationError(error, { boundary: "renderer.request" });
+        assertEquals(captures, []);
+        assertEquals(isExpectedApplicationError(error), true);
+      } finally {
+        setApplicationErrorReporter(undefined);
+      }
+    });
+
+    it("recognizes an unresolved glob in a module imported by middleware", async () => {
+      const adapter = createVirtualAdapter('export { default } from "./policy.ts";', {
+        "/app/policy.ts":
+          "export default async (name: string) => import(`./missing-middleware-fixture/${name}.txt`);",
+      });
+      const error = await assertRejects(() => load(adapter), Error, "Could not resolve import");
+      assertInstanceOf(error, Error);
+      assertStringIncludes(error.message, "policy.ts:1:");
+      assertEquals(isExpectedApplicationError(error), true);
+    });
+
+    it("keeps failed import lookups reportable when exists hides the storage error", async () => {
+      const adapter = createVirtualAdapter(
+        'import "./policy.ts"; export default [];',
+        { "/app/policy.ts": passThrough },
+      );
+      const exists = adapter.fs.exists.bind(adapter.fs);
+      adapter.fs.exists = (path) =>
+        path === "/app/policy.ts" ? Promise.resolve(false) : exists(path);
+      const stat = adapter.fs.stat.bind(adapter.fs);
+      adapter.fs.stat = (path) => {
+        if (path === "/app/policy.ts") return Promise.reject(new Error("storage unavailable"));
+        return stat(path);
+      };
+
+      const error = await assertRejects(() => load(adapter));
+      assertEquals(isExpectedApplicationError(error), false);
+      assertStringIncludes(String(error), "storage unavailable");
+    });
+
+    it("keeps a middleware filesystem failure reportable alongside a missing import", async () => {
+      const adapter = createVirtualAdapter(
+        'import "./missing"; import "./policy.ts"; export default [];',
+        { "/app/policy.ts": passThrough },
+      );
+      const stat = adapter.fs.stat.bind(adapter.fs);
+      adapter.fs.stat = (path) => {
+        if (path === "/app/policy.ts") return Promise.reject(new Error("storage unavailable"));
+        return stat(path);
+      };
+      const error = await assertRejects(() => load(adapter), Error, "storage unavailable");
+      assertInstanceOf(error, Error);
+      assertStringIncludes(error.message, "Could not resolve middleware import");
+      assertEquals(isExpectedApplicationError(error), false);
     });
 
     it("rejects project-relative imports that do not exist", async () => {
@@ -490,6 +580,7 @@ describe("dev-server/middleware: actionable rejection", () => {
         String(error),
         'Could not resolve middleware import "./lib/policy.json"',
       );
+      assertEquals(isExpectedApplicationError(error), true);
     });
 
     it("preserves the request context in bundler callbacks", async () => {

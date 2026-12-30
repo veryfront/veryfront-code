@@ -1,8 +1,16 @@
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import type { FileSystemAdapter, RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { formAnswerHeader } from "#veryfront/chat/form-answer.ts";
 import { createContext, normalizeParams, parseCookies } from "./context-builder.ts";
 import type { RouteMatch } from "./api-route-matcher.ts";
-import { createError, errorToRFC9457Response, NOT_SUPPORTED, toError } from "#veryfront/errors";
+import {
+  createError,
+  createErrorResponseFromDefinition,
+  errorToRFC9457Response,
+  NOT_SUPPORTED,
+  PROJECT_EXECUTION_UNAVAILABLE,
+  toError,
+} from "#veryfront/errors";
 import {
   detachThrowableForBoundary,
   snapshotThrowableDiagnostic,
@@ -75,6 +83,7 @@ import {
 import { types as nodeUtilTypes } from "node:util";
 import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
 import {
+  isProjectEnvUnavailable,
   PROJECT_ENV_SNAPSHOT_LIMITS,
   type ProjectEnvSnapshot,
 } from "#veryfront/platform/compat/process/project-env-contract.ts";
@@ -146,6 +155,11 @@ const readRequestSignal = captureInheritedGetter<AbortSignal>(
   NativeRequest.prototype,
   "signal",
   "Request",
+);
+const readResponseStatus = captureInheritedGetter<number>(
+  Response.prototype,
+  "status",
+  "Response",
 );
 const headersGet = Headers.prototype.get;
 const headersForEach = Headers.prototype.forEach;
@@ -351,7 +365,13 @@ function snapshotProjectEnvRecordForWorker(
 }
 
 function snapshotProjectEnvForWorker(): ProjectEnvSnapshot | undefined {
-  return snapshotProjectEnvRecordForWorker(getProjectEnvSnapshot());
+  const snapshot = getProjectEnvSnapshot();
+  if (isProjectEnvUnavailable(snapshot)) {
+    throw PROJECT_EXECUTION_UNAVAILABLE.create({
+      detail: "The project environment is unavailable",
+    });
+  }
+  return snapshotProjectEnvRecordForWorker(snapshot);
 }
 
 /** @internal Captured-primordial project env snapshot regression hook. */
@@ -967,6 +987,27 @@ async function serializeRequest(
 /** @internal Captured-primordial request serialization regression hook. */
 export const __serializeRequestForTests = serializeRequest;
 
+/**
+ * Note that a route itself answered with a server error. Thrown errors and
+ * failed builds are logged where they happen, but an answer such as
+ * `new Response(null, { status: 500 })` leaves no other cause in the log.
+ * An answer the route got from a framework handler it calls counts as its own.
+ */
+function noteRouteServerError(response: Response, match: RouteMatch): Response {
+  const status = readResponseStatus(response);
+  if (status >= 500) {
+    const route = match.route.pattern;
+    logger.warn("API route answered with a server error", {
+      route,
+      status,
+      // Name the route here too, in place of the address of this one request.
+      pathname: route,
+      request_url: route,
+    });
+  }
+  return response;
+}
+
 function deserializeResponse(s: SerializedResponse): Response {
   return deserializeRouteResponse(s);
 }
@@ -1031,13 +1072,9 @@ function runInProjectDir<T>(projectDir: string | undefined, fn: () => T): T {
  * the project does not register answers 404, as on the host path.
  */
 async function runAgentHandoffOnHost(
-  handoff: WorkerAgentHandoffResponse,
+  snapshot: AgentHandoffSnapshot,
   clientRequest: Request,
 ): Promise<Response> {
-  const snapshot = snapshotAgentHandoff(handoff, getRequestSignal(clientRequest));
-  if (!snapshot) {
-    throw createRequestBodyReadError("Worker returned an invalid agent handoff");
-  }
   const { createAgUiHandler } = await import("#veryfront/agent/ag-ui/handler.ts");
   const options = snapshot.context === undefined ? undefined : { context: snapshot.context };
   // A route that named no agent is answered by the same unbound handler on the
@@ -1051,12 +1088,73 @@ async function runAgentHandoffOnHost(
   return await handler(snapshot.request);
 }
 
+/**
+ * Registers the project's agents before the server runs one that a route handed
+ * back. Returns the reason when it cannot. A form answer starts no agent, so it
+ * needs none registered.
+ */
+export type PrepareAgentHandoff = (
+  handoff: { startsAgent: boolean },
+) => Promise<string | undefined>;
+
+/** For a server that discovered the project before it dispatched the route. */
+export const agentsAlreadyRegistered: PrepareAgentHandoff = () => resolvePromise(undefined);
+
+/**
+ * What a route may set of the run's context on a server that does not run the
+ * project's code: its own user. The run takes everything else, such as the
+ * project, the credential and the API address, from the server's request. A
+ * list of what is allowed also covers fields that are added later.
+ */
+function selectRouteContext(
+  context: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  const userId = context && dataField(getOwnPropertyDescriptors(context), "userId");
+  return typeof userId === "string" ? { userId } : undefined;
+}
+
+/** Run a handed-back agent request on the host, or refuse it before running it. */
+async function answerAgentHandoff(
+  handoff: WorkerAgentHandoffResponse,
+  clientRequest: Request,
+  pathname: string,
+  prepareAgentHandoff: PrepareAgentHandoff | undefined,
+): Promise<Response> {
+  const snapshot = snapshotAgentHandoff(handoff, getRequestSignal(clientRequest));
+  if (!snapshot) {
+    throw createRequestBodyReadError("Worker returned an invalid agent handoff");
+  }
+  const startsAgent = snapshot.request.headers.get(formAnswerHeader) !== "1";
+  const refusal = prepareAgentHandoff
+    ? await prepareAgentHandoff({ startsAgent })
+    : "This runtime does not run a project's agents for an API route";
+  if (refusal === undefined) {
+    // Only a server that may run the project's code itself takes the route's whole context.
+    const context = prepareAgentHandoff === agentsAlreadyRegistered
+      ? snapshot.context
+      : selectRouteContext(snapshot.context);
+    return await runAgentHandoffOnHost({ ...snapshot, context }, clientRequest);
+  }
+  const refused = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, {
+    detail: refusal,
+    instance: pathname,
+  });
+  refused.headers.set("cache-control", "no-store");
+  return refused;
+}
+
 const MAX_WORKER_HANDOFF_HEADERS = 1_024;
+
+interface AgentHandoffSnapshot {
+  agentId?: string;
+  request: Request;
+  context?: Record<string, unknown>;
+}
 
 function snapshotAgentHandoff(
   handoff: WorkerAgentHandoffResponse,
   signal: AbortSignal,
-): { agentId?: string; request: Request; context?: Record<string, unknown> } | null {
+): AgentHandoffSnapshot | null {
   const descriptors = getDataDescriptors(handoff);
   if (!descriptors || dataField(descriptors, "type") !== "agent-handoff") return null;
 
@@ -1265,6 +1363,7 @@ function executeAppRouteIsolated(
   projectDir: string,
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
+  prepareAgentHandoff: PrepareAgentHandoff | undefined,
   projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
@@ -1315,9 +1414,12 @@ function executeAppRouteIsolated(
         );
 
         if (workerResponse.type === "route-stream") {
-          return streamedWorkerResponseToResponse(workerResponse, (records) => {
-            if (parent) traceProvider?.importSpans?.(records, parent);
-          });
+          return noteRouteServerError(
+            streamedWorkerResponseToResponse(workerResponse, (records) => {
+              if (parent) traceProvider?.importSpans?.(records, parent);
+            }),
+            match,
+          );
         }
         if (
           parent &&
@@ -1332,13 +1434,14 @@ function executeAppRouteIsolated(
         const response = workerResponse.type === "agent-handoff"
           ? await runInProjectDir(
             handoffProjectDir,
-            () => runAgentHandoffOnHost(workerResponse, request),
+            () => answerAgentHandoff(workerResponse, request, pathname, prepareAgentHandoff),
           )
           : workerResponseToResponse(
             workerResponse,
             pathname,
             isLocalProject,
           );
+        if (workerResponse.type === "result") noteRouteServerError(response, match);
         return method === "HEAD" ? normalizeRouteHeadResponse(response) : response;
       } catch (error) {
         return handleAPIError(error, pathname, isLocalProject);
@@ -1363,6 +1466,7 @@ function executePagesRouteIsolated(
   projectDir: string,
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
+  prepareAgentHandoff: PrepareAgentHandoff | undefined,
   projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
@@ -1421,9 +1525,12 @@ function executePagesRouteIsolated(
         );
 
         if (workerResponse.type === "route-stream") {
-          return streamedWorkerResponseToResponse(workerResponse, (records) => {
-            if (parent) traceProvider?.importSpans?.(records, parent);
-          });
+          return noteRouteServerError(
+            streamedWorkerResponseToResponse(workerResponse, (records) => {
+              if (parent) traceProvider?.importSpans?.(records, parent);
+            }),
+            match,
+          );
         }
         if (
           parent &&
@@ -1438,13 +1545,14 @@ function executePagesRouteIsolated(
         const response = workerResponse.type === "agent-handoff"
           ? await runInProjectDir(
             handoffProjectDir,
-            () => runAgentHandoffOnHost(workerResponse, request),
+            () => answerAgentHandoff(workerResponse, request, pathname, prepareAgentHandoff),
           )
           : workerResponseToResponse(
             workerResponse,
             pathname,
             isLocalProject,
           );
+        if (workerResponse.type === "result") noteRouteServerError(response, match);
         return method === "HEAD" ? normalizeRouteHeadResponse(response) : response;
       } catch (error) {
         return handleAPIError(error, pathname, isLocalProject);
@@ -1493,6 +1601,12 @@ export interface PreparedRouteExecutionOptions {
   readonly applicationIdentity?: ApplicationIdentity | null;
   /** Host-owned project identity for the worker pool's per-project limits. */
   readonly projectKey?: string;
+  /**
+   * Prepares the server to run an agent the route hands back to it. Without it
+   * the server registers no agents for the route, which then answers
+   * `project-execution-unavailable`.
+   */
+  readonly prepareAgentHandoff?: PrepareAgentHandoff;
 }
 
 export function executePreparedAppRoute(
@@ -1511,6 +1625,7 @@ export function executePreparedAppRoute(
     options.projectDir,
     options.isLocalProject,
     options.applicationIdentity ?? null,
+    options.prepareAgentHandoff,
     options.projectKey,
   );
 }
@@ -1531,13 +1646,14 @@ export function executePreparedPagesRoute(
     options.projectDir,
     options.isLocalProject,
     options.applicationIdentity ?? null,
+    options.prepareAgentHandoff,
     options.projectKey,
   );
 }
 
 export async function resolvePreparedRouteMethods(
   requestedMethod: string | undefined,
-  options: Omit<PreparedRouteExecutionOptions, "isLocalProject">,
+  options: Omit<PreparedRouteExecutionOptions, "isLocalProject" | "prepareAgentHandoff">,
   methodOptions: { includeFrameworkOptions?: boolean } = {},
 ): Promise<readonly string[]> {
   const semanticContext = await snapshotWorkerSemanticContext();
@@ -1638,6 +1754,7 @@ export function executeAppRoute(
         routeOptions.projectDir,
         isLocalProject,
         routeOptions.applicationIdentity,
+        routeOptions.allowHostProjectCodeExecution ? agentsAlreadyRegistered : undefined,
         // No project key: route options carry no project identity, so the
         // pool counts the request by its read roots.
       );
@@ -1678,9 +1795,10 @@ export function executeAppRoute(
         const result = isTrustedRouteResponsePromise(pendingResult)
           ? await pendingResult
           : pendingResult;
-        return method === "HEAD"
-          ? normalizeRouteHeadResponse(result)
-          : normalizeRouteResponse(result);
+        return noteRouteServerError(
+          method === "HEAD" ? normalizeRouteHeadResponse(result) : normalizeRouteResponse(result),
+          match,
+        );
       } catch (error) {
         return handleAPIError(error, pathname, isLocalProject);
       }
@@ -1722,6 +1840,7 @@ export function executePagesRoute(
         isolatedProjectDir,
         isLocalProject,
         routeOptions.applicationIdentity,
+        routeOptions.allowHostProjectCodeExecution ? agentsAlreadyRegistered : undefined,
         // No project key: route options carry no project identity, so the
         // pool counts the request by its read roots.
       );
@@ -1767,9 +1886,10 @@ export function executePagesRoute(
         const result = isTrustedRouteResponsePromise(pendingResult)
           ? await pendingResult
           : pendingResult;
-        return method === "HEAD"
-          ? normalizeRouteHeadResponse(result)
-          : normalizeRouteResponse(result);
+        return noteRouteServerError(
+          method === "HEAD" ? normalizeRouteHeadResponse(result) : normalizeRouteResponse(result),
+          match,
+        );
       } catch (error) {
         return handleAPIError(error, pathname, isLocalProject);
       }

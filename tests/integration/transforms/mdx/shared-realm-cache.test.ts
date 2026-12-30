@@ -561,6 +561,7 @@ describe("MDX cache shared-realm lifecycle", () => {
       Array.prototype[Symbol.iterator] = iterator;
       scope.release();
       __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await __jsxCacheInternals.waitForJsxCacheMaintenance();
       await remove(dir, { recursive: true });
     }
     assertEquals(rewritten.includes("_bridge"), true);
@@ -615,6 +616,7 @@ describe("MDX cache shared-realm lifecycle", () => {
       RegExp.prototype[Symbol.replace] = regexpReplace;
       scope.release();
       __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await __jsxCacheInternals.waitForJsxCacheMaintenance();
       await remove(dir, { recursive: true });
     }
     assertEquals(rewritten.includes('export const before = "https://example.com/a.js"'), true);
@@ -655,6 +657,7 @@ describe("MDX cache shared-realm lifecycle", () => {
       else delete (Array as unknown as Record<PropertyKey, unknown>)[Symbol.species];
       release?.();
       __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await __jsxCacheInternals.waitForJsxCacheMaintenance();
       await remove(dir, { recursive: true });
     }
   });
@@ -695,6 +698,7 @@ describe("MDX cache shared-realm lifecycle", () => {
       assertEquals(failure instanceof JsxCacheCapacityError, true);
     } finally {
       __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await __jsxCacheInternals.waitForJsxCacheMaintenance();
       await remove(dir, { recursive: true });
     }
   });
@@ -721,6 +725,7 @@ describe("MDX cache shared-realm lifecycle", () => {
     } finally {
       Date.now = now;
       __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await __jsxCacheInternals.waitForJsxCacheMaintenance();
       await remove(dir, { recursive: true });
     }
   });
@@ -762,6 +767,7 @@ describe("MDX cache shared-realm lifecycle", () => {
       assertEquals(await stat(tombstone).then(() => true, () => false), false);
     } finally {
       __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await __jsxCacheInternals.waitForJsxCacheMaintenance();
       await remove(dir, { recursive: true });
     }
   });
@@ -806,6 +812,7 @@ describe("MDX cache shared-realm lifecycle", () => {
       Object.create = create;
       scope.release();
       __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await __jsxCacheInternals.waitForJsxCacheMaintenance();
       await remove(dir, { recursive: true });
     }
   });
@@ -885,6 +892,7 @@ describe("MDX cache shared-realm lifecycle", () => {
       else delete (Array.prototype as unknown as { toJSON?: unknown }).toJSON;
       scope.release();
       __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await __jsxCacheInternals.waitForJsxCacheMaintenance();
       await remove(dir, { recursive: true });
     }
     assertEquals(exposed, false);
@@ -916,6 +924,7 @@ describe("MDX cache shared-realm lifecycle", () => {
       String.prototype.startsWith = original;
       release?.();
       __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await __jsxCacheInternals.waitForJsxCacheMaintenance();
       await remove(dir, { recursive: true });
     }
     assertEquals(changed, false);
@@ -946,6 +955,7 @@ describe("MDX cache shared-realm lifecycle", () => {
       assertEquals((await module.load()).fixtureValue, 29);
     } finally {
       __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await __jsxCacheInternals.waitForJsxCacheMaintenance();
       await remove(dir, { recursive: true });
     }
   });
@@ -1014,6 +1024,7 @@ describe("MDX cache shared-realm lifecycle", () => {
       Array.from = from;
       release?.();
       __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await __jsxCacheInternals.waitForJsxCacheMaintenance();
       try {
         assertEquals(poisonedCall, "");
         assertEquals(await stat(stalePath).then(() => true, () => false), false);

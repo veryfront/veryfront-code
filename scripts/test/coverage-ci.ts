@@ -59,6 +59,7 @@ export function buildDenoTestCommandArgs(
 ): string[] {
   return [
     "test",
+    "--preload=scripts/test/coverage-progress-preload.ts",
     "--preload=src/testing/preload.ts",
     "--no-check",
     ...((options.parallel ?? true) ? ["--parallel"] : []),
@@ -582,16 +583,29 @@ export async function runShardBatches(
   batches: readonly string[][],
   run = runDeno,
   report = writeShardReport,
+  progressOptions?: CoverageProgressOptions,
 ): Promise<void> {
   for (let attempt = 1; attempt <= 2; attempt++) {
     for (const batch of batches) {
-      await run(
-        buildDenoTestCommandArgs({
-          coverageDir,
-          files: batch,
-          parallel: shouldRunDenoBatchInParallel(true, batch),
-        }),
-        { ...UNIT_COVERAGE_ENV },
+      await withCoverageProgress(
+        batch,
+        (progressDir, signal) =>
+          run(
+            buildDenoTestCommandArgs({
+              coverageDir,
+              files: batch,
+              parallel: shouldRunDenoBatchInParallel(true, batch),
+            }),
+            {
+              ...UNIT_COVERAGE_ENV,
+              VERYFRONT_COVERAGE_PROGRESS_DIR: progressDir,
+              VERYFRONT_COVERAGE_TIMEOUT_MS: String(
+                progressOptions?.timeoutMs ?? 120_000,
+              ),
+            },
+            signal,
+          ),
+        progressOptions,
       );
     }
 
@@ -617,6 +631,95 @@ export async function runShardBatches(
     console.warn(
       `${message}. Saved profiles in ${saved}. Collecting the entire shard again.`,
     );
+  }
+}
+
+interface CoverageProgressOptions {
+  timeoutMs?: number;
+  intervalMs?: number;
+  warn?: (message: string) => void;
+}
+
+/** Track worker unload independently of Deno's interleaved test result output. */
+async function withCoverageProgress(
+  files: readonly string[],
+  run: (progressDir: string, signal: AbortSignal) => Promise<void>,
+  { intervalMs = 60_000, warn = console.warn }: CoverageProgressOptions = {},
+): Promise<void> {
+  const planned = files.map((file) => ({
+    file,
+    // Deno.mainModule preserves the path supplied to the CLI, including symlinks.
+    url: toFileUrl(resolve(file)).href,
+  }));
+  const progressDir = await Deno.makeTempDir({
+    prefix: "vf-coverage-progress-",
+  });
+  const controller = new AbortController();
+  let previousPending = planned.length;
+  const timer = setInterval(() => {
+    const unloaded = new Set<string>();
+    let checkpoint: string | undefined;
+    try {
+      for (const entry of Deno.readDirSync(progressDir)) {
+        if (!entry.isFile) continue;
+        const contents = Deno.readTextFileSync(join(progressDir, entry.name));
+        if (entry.name === "composer.watch") checkpoint = contents;
+        else unloaded.add(contents);
+      }
+    } catch (error) {
+      warn(
+        `Coverage shard: unable to read worker progress (${
+          (error as Error).name
+        }).`,
+      );
+      return;
+    }
+    const pending = planned.filter(({ url }) => !unloaded.has(url));
+    // A blocked JS thread cannot fire its own timeout. Allow one progress
+    // interval for the in-worker diagnostic to report pending promises.
+    if (checkpoint && !controller.signal.aborted) {
+      const [deadline, file, ...stack] = checkpoint.split("\n");
+      if (
+        file && !unloaded.has(file) &&
+        Date.now() >= Number(deadline) + intervalMs
+      ) {
+        const message =
+          `Coverage file timed out: ${file}\nLast worker checkpoint:\n${
+            stack.join("\n")
+          }`;
+        warn(message);
+        controller.abort(new Error(message));
+        return;
+      }
+    }
+    if (pending.length === previousPending) {
+      warn(
+        pending.length === 0
+          ? "Coverage shard: all test files reached unload; waiting for Deno test to exit."
+          : `Coverage shard: no additional test files reached unload in the last progress interval. ` +
+            `Outstanding files (${pending.length}):\n${
+              pending.map(({ file }) => `  ${file}`).join("\n")
+            }`,
+      );
+    }
+    previousPending = pending.length;
+  }, intervalMs);
+  try {
+    await run(progressDir, controller.signal);
+    controller.signal.throwIfAborted();
+  } finally {
+    clearInterval(timer);
+    try {
+      await Deno.remove(progressDir, { recursive: true });
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) {
+        warn(
+          `Coverage shard: unable to remove worker progress (${
+            (error as Error).name
+          }).`,
+        );
+      }
+    }
   }
 }
 
@@ -821,6 +924,7 @@ export function describeDenoExit(
 async function runDeno(
   args: string[],
   env?: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<void> {
   const child = new Deno.Command("deno", {
     args,
@@ -828,6 +932,7 @@ async function runDeno(
     env: buildTestProcessEnv(Deno.env.toObject(), env),
     stdout: "piped",
     stderr: "inherit",
+    signal,
   }).spawn();
   // Stream stdout through unchanged, keeping the tail to name the last file reported before a crash.
   const decoder = new TextDecoder();
@@ -837,6 +942,7 @@ async function runDeno(
     tail = (tail + decoder.decode(chunk, { stream: true })).slice(-64 * 1024);
   }
   const status = await child.status;
+  signal?.throwIfAborted();
   if (!status.success) {
     const message = describeDenoExit(args, status, lastReportedTestFile(tail));
     const summary = Deno.env.get("GITHUB_STEP_SUMMARY");

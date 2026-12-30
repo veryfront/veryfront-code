@@ -21,10 +21,10 @@ and transport surfaces.
   managed connections supply provider access, while local tools use host-
   resolved credentials.
 - **Transport:** REST, GraphQL, MCP, the TypeScript client, and the Veryfront
-  CLI all call the same hosted tools. REST, the TypeScript client, and the CLI
-  also read connection inventory and start OAuth. GraphQL and MCP discover and
-  call tools, create connect sessions, read connection status, and delete
-  connections, but do not list connections.
+  CLI all list connections and call the same hosted tools. GraphQL and MCP
+  support tool discovery, connect session creation, connection status, and
+  connection deletion. REST, the TypeScript client, and the CLI can start OAuth
+  directly.
 
 The hosted API flow is `discover → connect → status → call`. No integration
 policy setup is required. Every surface can select an exact connection when a
@@ -123,6 +123,12 @@ override is needed, and other outbound requests keep their existing restrictions
 
 ### Discover the tool
 
+Use `veryfront integration get gmail --project "$VERYFRONT_PROJECT"` to read
+its description, category, setup step titles, environment variable names and tool count.
+When the response includes connection counts, it also prints separate project and
+user summaries with connected, expired and disconnected counts.
+Add `--json` for full catalog details, including setup instructions and tool metadata.
+
 Tool discovery works before any connection exists. The response lists each
 tool's `name`, `description`, and `inputSchema`. Its `x-veryfront-project-id`
 header carries the project UUID that Veryfront resolved from the slug; the
@@ -137,8 +143,58 @@ PROJECT_ID=$(curl -sS -o /dev/null -D - \
   awk 'tolower($1) == "x-veryfront-project-id:" { print $2 }' | tr -d '\r')
 ```
 
-The CLI equivalent is
-`veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json`.
+In the CLI, search the catalog by name, then use the integration name from
+`data.integrations` to list its tools. Without `--json`, `integration list` and
+`integration get` show the category in parentheses after the name when available. To filter by one category, run
+`veryfront integration list --category communication`. You can combine
+`--category` with `--search`. If no integrations match `--category`, readable output
+lists the available categories from the full catalog in sorted order. JSON output
+remains unchanged.
+
+```bash
+veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
+veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
+```
+
+Without `--json`, `integration tools` prints one line per tool before and after you
+connect. Each line shows the catalog summary and any required argument names.
+If the catalog has no summary, the CLI uses the tool's own description. If you see
+`(requires labelId)`, include `labelId` in the JSON object you pass to
+`integration call` with `--args`. Use `--json` for the full input schema.
+
+The CLI appends `[write]` to tools classified as changing data. Read tools remain
+unmarked. Tools without catalog classification, including registered MCP server tools, show
+`[unknown]`. Use `--kind read` or `--kind write` to list only tools with that catalog
+classification:
+
+```bash
+veryfront integration tools github --kind write
+veryfront integration tools github --kind read --json
+```
+
+Both filters exclude tools without a classification, including registered MCP
+server tools without a catalog entry. For connected integrations, readable output
+reports how many unclassified tools were excluded. JSON output filters `data.tools`
+and adds `data.excluded_unclassified` when the excluded count is above zero. Without
+`--kind`, or when no tools are excluded, that key is absent. Before connection,
+JSON output filters `data.catalog_tools` without adding an exclusion count. An empty
+filtered array does not prove that unclassified tools are read-only.
+List tools without `--kind` to see all discovery rows, or use
+`integration get <integration> --json` to inspect catalog write flags.
+
+Before you connect an integration, readable output lists the catalog tools with
+the same read/write markers, followed by the command to connect. The `--kind`
+filter excludes unclassified tools from `catalog_tools` and leaves `connected`
+and `next_step` unchanged. Combine `--kind` with `--search` to search within the
+requested kind.
+
+Before you connect Gmail, `integration tools gmail --json` returns `tools: []` under `data`
+because the project lists only tools from connected integrations. Look for
+`connected: false`, read the tool definitions in `catalog_tools`, and follow
+`next_step` to connect Gmail and run the command again.
+
+The CLI omits these three extra fields if it cannot read the connections or
+catalog entry, or if the integration uses project credentials.
 
 ### Connect the provider account
 
@@ -243,10 +299,36 @@ JSON
 
 ### Call with GraphQL
 
-GraphQL has no connection inventory; take the IDs from the REST inventory or
-the CLI. The `integrationReadiness` query returns readiness, and the
-`runIntegrationTool` mutation runs the tool. `projectReference` accepts the
-slug or UUID:
+Use `projectConnections` to list Gmail connections. Pass the project slug or
+UUID as `projectReference`.
+
+```bash
+QUERY=$(cat <<'GRAPHQL'
+query GmailConnections($input: ProjectConnectionsInput!) {
+  projectConnections(input: $input) {
+    data { id connectionGenerationId scope displayName status }
+    pageInfo { endCursor }
+  }
+}
+GRAPHQL
+)
+jq -n --arg query "$QUERY" --arg project "$VERYFRONT_PROJECT" \
+  '{query: $query, variables: {input: {projectReference: $project, integration: "gmail", cursor: null}}}' |
+  curl -sS "$VERYFRONT_API_URL/graphql" -H "$AUTH" -H "Content-Type: application/json" --data @- |
+  jq '{errors, connections: .data.projectConnections}'
+```
+
+If `connections.pageInfo.endCursor` is set, replace `null` in `variables.input.cursor`
+with that quoted cursor and run the query again for the next page. Choose a
+`connected` row from `connections.data` and copy both values from that row.
+
+```bash
+CONNECTION_ID="<CONNECTION_ID>"
+CONNECTION_GENERATION_ID="<CONNECTION_GENERATION_ID>"
+```
+
+Check the selected connection with `integrationReadiness` before calling
+`runIntegrationTool`.
 
 ```bash
 QUERY=$(cat <<'GRAPHQL'
@@ -306,7 +388,7 @@ the shell variables:
 import { createIntegrationClient, type IntegrationClientConnection } from "veryfront/integrations";
 
 const client = await createIntegrationClient({
-  apiBaseUrl: "<API_BASE_URL>",
+  apiUrl: "<API_BASE_URL>",
   authToken: "<TOKEN>",
   projectReference: "<PROJECT_SLUG>",
 });
@@ -388,15 +470,106 @@ veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
   --args '{"q":"in:inbox","maxResults":1}' --json
 ```
 
+Without `--json`, `veryfront integration connect` prints the integration, scope,
+and connection outcome, followed by a next command. Setup requirements are reported
+without claiming a connection. Text output excludes consent URLs and credential
+details. An OAuth `--no-browser --redirect-uri` handoff requires `--json` before a
+connect session is created. Use `--json` to receive the one-time URL. JSON output
+retains the complete envelope.
+
+`veryfront integration connections` lists all visible connections by default.
+Use `--search "Platform team"` to match text in the integration name, connection
+display name, provider account name, project name or project slug. The search
+ignores case. In TypeScript, use
+`client.listConnections("gmail", { search: "Platform team" })`.
+
+Combine `--search` with `--status` and `--scope` to narrow the results.
+
+Readable rows show the ID, scope, status and connection generation ID, followed by the display name
+when available. Use `--json` for the complete connection rows.
+Use `--status expired,disconnected` to list only those states. The server applies
+both search and status filters before pagination. Accepted status values are `connected`, `expired` and
+`disconnected`, separated by commas. The TypeScript client accepts the same list
+as `client.listConnections("gmail", { status: "expired,disconnected" })`.
+Use `--scope user` or `--scope project` to list only that scope in either output format.
+
+Without `--json`, the command prints one line per connection
+with its ID, scope (`user` or `project`), status (`connected`, `expired`, or
+`disconnected`), and connection generation ID. An empty list without a search or status filter
+points you to `veryfront integration connect`. A list containing expired connections ends with
+one connect command per expired scope to reconnect them. In `--json` output, `data.next_step`
+contains the connect command for an empty list without search, status or scope filters, or one command
+per expired scope separated by newlines. The field is absent otherwise; `data.connections` keeps the
+complete connection rows.
+
+To remove one connection, use the ID and scope from `integration connections`.
+
+```bash
+veryfront integration disconnect gmail --project "$VERYFRONT_PROJECT" \
+  --connection "$CONNECTION_ID" --scope user
+```
+
+Disconnect prints the integration, connection ID, scope, and deletion outcome.
+If the provider does not confirm revocation, the CLI warns you on the same line.
+Check access in your provider account. Use `--json` for the result envelope,
+which reports the provider confirmation in `providerRevoked`.
+
+Without `--json`, a successful `integration call` prints readable fields,
+record rows, and text content. A failed call prints the error message, available
+condition details, tool error content, and a recovery command when one is available. Use `--json` to
+retain the complete result envelope for scripts.
+
+To avoid shell quoting, save the JSON object in a UTF-8 file named
+`args.json`.
+
+```json
+{ "q": "in:inbox", "maxResults": 1 }
+```
+
+Use `--args-file args.json` in place of `--args`. To read the same object
+from standard input, use `--args-file -`.
+
+```bash
+veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
+  --connection "$CONNECTION_ID" --expected-generation "$CONNECTION_GENERATION_ID" \
+  --args-file args.json --json
+```
+
+Use only one argument source per call. The input and the complete serialized
+request must each fit within 4 MiB.
+
 `--expected-generation` requires `--connection`. `status --tool` rejects
 `--scope` because the selected connection determines its scope.
+
+Run `veryfront integration status github` to see whether GitHub is connected
+for your user. Use `--scope project` to check the project instead. Without
+`--tool`, the CLI prints the status for that scope, one line per visible
+connection, and the selected ID if you pass `--connection`.
+
+When the requested scope has no active OAuth connection, the CLI prints the
+next step on its own line. It names the connect command for the resolved
+project, for example `veryfront integration connect github --project "<PROJECT_SLUG>"`.
+For project scope, the command includes `--scope project`.
+Connectors configured through project environment variables get no connect hint.
+Status still exits 0 when disconnected. Use `--json` for `status`, `connections`,
+and any `selected_connection` and `next_step` fields.
+
+Run `veryfront integration status github --tool github__get_current_user`
+to check local eligibility. The CLI shows the tool's selection state and any
+connection ID, scope and recorded account name. Each blocker and pending check
+appears on its own line. This check uses stored metadata and does not contact
+GitHub. Use `--json` for the full `selected_readiness` result.
 
 ### Call with MCP
 
 Point MCP clients at the project endpoint `/projects/<PROJECT_SLUG>/mcp`. The
 unscoped `/mcp` endpoint serves platform tools but cannot call integration tools
 because it has no project. Integration tools are listed by their canonical
-names. Select a connection with `_meta`, not with tool arguments. The
+names. Call `veryfront__list_project_connections` with `{"integration":"gmail"}`
+to list the project’s connections. While `structuredContent.page_info.next`
+is set, repeat the call with `cursor` set to that value. Copy the `id` and
+`connection_generation_id` from the same connected row in `structuredContent.data`.
+Select a connection with `_meta`, not with tool arguments. The
 example requests protocol revision `2025-11-25`, which the API supports, and
 sends it as `MCP-Protocol-Version` on every request. When `initialize` returns
 an `Mcp-Session-Id` header, send it on later requests, and send
@@ -450,6 +623,11 @@ places that result at a different path:
 | MCP        | The JSON-RPC `result`                                                                                                                  |
 | TypeScript | `outcome.result`, with `outcome.status` set to `success` or `tool_error`                                                               |
 | CLI        | `data.result` with `success: true`; a tool failure exits 1 with `error.code` set to `INTEGRATION_TOOL_ERROR` and the outcome in `data` |
+
+A CLI tool failure with condition slug `provider-not-connected` also includes a
+top-level `next_step` with the connect command for the resolved project, such as
+`veryfront integration connect github --project "<PROJECT_SLUG>"`. The failed
+call exits 1 and keeps the outcome in `data` without replaying the tool call.
 
 A tool failure keeps the native result and sets `isError: true`, with a code in
 `structuredContent.error`:
@@ -726,10 +904,10 @@ For credential types, scopes, and recovery that apply to every provider, see
 Browse the built-in connector catalog to find supported integrations. Whether you can use one
 depends on its package release and runtime configuration.
 
-| State                   | Meaning                                                                                 | Decided by                                        |
-| ----------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| Package-declared        | The package ships the connector template and lists its name.                            | The `veryfront` package version                   |
-| Environment-enabled     | The running process publishes the connector in its catalog, CLI, and MCP catalog tools. | Environment variables of that process             |
+| State               | Meaning                                                                                 | Decided by                            |
+| ------------------- | --------------------------------------------------------------------------------------- | ------------------------------------- |
+| Package-declared    | The package ships the connector template and lists its name.                            | The `veryfront` package version       |
+| Environment-enabled | The running process publishes the connector in its catalog, CLI, and MCP catalog tools. | Environment variables of that process |
 
 ### Package-declared
 

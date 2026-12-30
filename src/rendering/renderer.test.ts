@@ -8,11 +8,15 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { buildDependencyPinnedRenderCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 import { buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
-import {
-  DEPENDENCY_PINNING_ENV_FLAG,
-  RELEASE_ASSET_MANIFEST_ENV_FLAG,
-} from "#veryfront/release-assets/constants.ts";
+import { SERVICE_OVERLOADED } from "#veryfront/errors";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
+import { QueryReads } from "./query-reads.ts";
+import { errorBoundaryRendered } from "./ssr-outcome.ts";
+import { SSRTimeoutError } from "#veryfront/react/compat/ssr-adapter/timeout.ts";
+import { StreamTimeoutError, TimeoutError } from "./utils/stream-utils.ts";
+import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
 import {
   clearReleaseAssetManifestCache,
   registerManifestFetcherForRelease,
@@ -45,7 +49,7 @@ import {
   unwrapDataResponseMetadataError,
   wrapDataResponseMetadataError,
 } from "#veryfront/data/response-metadata.ts";
-import { redirect } from "#veryfront/data/helpers.ts";
+import { notFound, redirect } from "#veryfront/data/helpers.ts";
 
 function getEnv(name: string): string | undefined {
   // deno-lint-ignore no-explicit-any
@@ -307,7 +311,229 @@ describe("Renderer helpers", () => {
   });
 });
 
+describe("Renderer requests with params that the cache key leaves out", () => {
+  type Render = (options: RenderOptions) => Partial<RenderResult> | Promise<Partial<RenderResult>>;
+
+  /** Render `/search` for each group of queries, one group after the other. */
+  async function visit(
+    groups: string[][],
+    render: Render = () => ({}),
+    options: Partial<RenderOptions> = {},
+  ) {
+    const renderer = new Renderer({ cache: { store: createInMemoryStore() } });
+    const internals = renderer as unknown as {
+      initialized: boolean;
+      createServicesForContext: () => {
+        pipeline: { renderPage: (slug: string, options: RenderOptions) => Promise<RenderResult> };
+      };
+    };
+    internals.initialized = true;
+    const rendered: string[] = [];
+    internals.createServicesForContext = () => ({
+      pipeline: {
+        renderPage: async (_slug, options) => {
+          const query = options.url?.search ?? "";
+          const search = query === "" ? "plain" : query;
+          assertEquals(options.request && new URL(options.request.url).search, options.url?.search);
+          rendered.push(search);
+          await Promise.resolve();
+          return {
+            html: search,
+            frontmatter: {},
+            stream: null,
+            ignoresLeftOutParams: true,
+            ...await render(options),
+          } as RenderResult;
+        },
+      },
+    });
+    const ctx = { ...makeRenderContext(), cachePrefix: crypto.randomUUID() };
+    const seen: string[] = [];
+    const serverData: unknown[] = [];
+    for (const group of groups) {
+      const results = await Promise.all(group.map((query) => {
+        const url = new URL(`https://example.test/search${query}`);
+        return renderer.renderPage("search", ctx, {
+          url,
+          request: new Request(url),
+          environment: "production",
+          releaseId: "rel-1",
+          releaseAssetManifest: null,
+          ...options,
+        });
+      }));
+      seen.push(...results.map((result) => result.html));
+      serverData.push(...results.map((result) => result.serverData));
+    }
+    await renderer.destroy();
+    return { seen, rendered, serverData };
+  }
+
+  async function assertVisit(
+    args: Parameters<typeof visit>,
+    expected: { seen: string[]; rendered: string[] },
+  ) {
+    const { seen, rendered } = await visit(...args);
+    assertEquals({ seen, rendered }, expected);
+  }
+
+  for (const groups of [[["?utm_source=a"], [""]], [[""], ["?utm_source=a"]]]) {
+    it(`share the page of the address without them (${groups.join(", then ")})`, async () => {
+      await assertVisit([groups], { seen: ["plain", "plain"], rendered: ["plain"] });
+    });
+  }
+
+  it("share one render when they arrive together", async () => {
+    const queries = Array.from({ length: 12 }, (_, index) => `?utm_source=${index}`);
+    const { seen, rendered } = await visit([queries]);
+    assertEquals(new Set(seen), new Set(["plain"]));
+    assertEquals(rendered, ["plain"]);
+  });
+
+  it("keep the params that the key holds", async () => {
+    await assertVisit([[["?q=1&utm_source=a"], ["?q=2&utm_source=a"]]], {
+      seen: ["?q=1", "?q=2"],
+      rendered: ["?q=1", "?q=2"],
+    });
+  });
+
+  const own: Array<[string, Render]> = [
+    ["server data", () => ({ serverData: true })],
+    ["cookies", () => ({ cookies: ["a=b"] })],
+
+    ["response headers", () => ({ headers: { "x-a": "b" } })],
+    ["an error without the param", ({ url }) => {
+      if (!url?.search) throw new Error("no source");
+      return {};
+    }],
+  ];
+  for (const [name, render] of own) {
+    it(`get a render of their own on a page with ${name}`, async () => {
+      await assertVisit([[["?utm_source=a"], ["?utm_source=b"]], render], {
+        seen: ["?utm_source=a", "?utm_source=b"],
+        rendered: ["plain", "?utm_source=a", "?utm_source=b"],
+      });
+    });
+  }
+
+  it("get a render of their own when the stored page read them", async () => {
+    const reads: Render = () => ({ ignoresLeftOutParams: undefined });
+    await assertVisit([[["?utm_source=a"], [""], ["?utm_source=b"], [""]], reads], {
+      seen: ["?utm_source=a", "plain", "?utm_source=b", "plain"],
+      rendered: ["plain", "?utm_source=a", "?utm_source=b"],
+    });
+    await assertVisit([[[""], ["?utm_source=a"], ["?utm_source=b"]], reads], {
+      seen: ["plain", "?utm_source=a", "?utm_source=b"],
+      rendered: ["plain", "?utm_source=a", "?utm_source=b"],
+    });
+  });
+
+  it("share a page again as soon as it is stored", async () => {
+    let failed = false;
+    const once: Render = ({ url }) => {
+      if (url?.search || failed) return {};
+      failed = true;
+      throw new Error("brief");
+    };
+    await assertVisit([[["?utm_source=a"], [""], ["?utm_source=b"]], once], {
+      seen: ["?utm_source=a", "plain", "plain"],
+      rendered: ["plain", "?utm_source=a", "plain"],
+    });
+  });
+
+  it("mark a render of their own as not cacheable", async () => {
+    const render: Render = ({ url }) => {
+      if (!url?.search) throw new Error("no source");
+      return {};
+    };
+    const { serverData } = await visit([["?utm_source=a"], ["?utm_source=b"]], render);
+    assertEquals(serverData, [true, true]);
+  });
+
+  it("try the shared render once when they arrive together on a page with server data", async () => {
+    const queries = Array.from({ length: 6 }, (_, index) => `?utm_source=${index}`);
+    const { seen, rendered } = await visit([queries], () => ({ serverData: true }));
+    assertEquals(seen, queries);
+    assertEquals(rendered.toSorted(), ["plain", ...queries].toSorted());
+  });
+
+  it("get a render of their own when a param chose the color scheme", async () => {
+    const options = { colorScheme: "dark", colorSchemeFromParam: true } as const;
+    await assertVisit([[["?utm_source=a"]], undefined, options], {
+      seen: ["?utm_source=a"],
+      rendered: ["?utm_source=a"],
+    });
+  });
+
+  const capacityErrors: Array<[string, () => Error]> = [
+    ["the server is full", () => SERVICE_OVERLOADED.create({ detail: "full" })],
+    ["the project's process is full", () => new WorkerPoolLimitError("project_queue_full", "full")],
+    ["the page took too long", () => new TimeoutError("late", 1)],
+    ["React took too long", () => new SSRTimeoutError("late")],
+    ["the stream took too long", () => new StreamTimeoutError(1, "")],
+  ];
+  for (const [name, create] of capacityErrors) {
+    for (const wrapped of [false, true]) {
+      it(`are not rendered again when ${name}${wrapped ? " after setting headers" : ""}`, async () => {
+        let count = 0;
+        await assertRejects(() =>
+          visit([["?utm_source=a", "?utm_source=b", "?utm_source=c"]], () => {
+            count++;
+            const error = create();
+            throw wrapped
+              ? wrapDataResponseMetadataError(error, { headers: { "x-a": "b" } })
+              : error;
+          })
+        );
+        assertEquals(count, 1);
+      });
+    }
+  }
+});
+
 describe("Renderer response metadata", () => {
+  for (
+    const [kind, failure] of [
+      ["redirect", redirect("/new")],
+      ["not-found", notFound()],
+      [
+        "error-boundary",
+        Object.assign(new Error("page failed"), {
+          errorBoundaryHtml: "<!doctype html><p>Failure component</p>",
+        }),
+      ],
+    ] as const
+  ) {
+    it(`never caches a ${kind} render failure`, async () => {
+      const store = createInMemoryStore();
+      const renderer = new Renderer({ cache: { store } });
+      (renderer as unknown as { initialized: boolean }).initialized = true;
+      let renderCalls = 0;
+      (renderer as unknown as {
+        createServicesForContext: () => {
+          pipeline: { renderPage: () => Promise<RenderResult> };
+        };
+      }).createServicesForContext = () => ({
+        pipeline: {
+          renderPage: async () => {
+            renderCalls++;
+            throw failure;
+          },
+        },
+      });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const outcome = await renderer.renderPage(`/failed-${kind}`, makeRenderContext(), {
+          environment: "production",
+          releaseId: "rel-1",
+          releaseAssetManifest: null,
+        }).then(() => undefined, (error: unknown) => error);
+        assertStrictEquals(outcome, failure);
+        assertEquals(store.data.size, 0);
+      }
+      assertEquals(renderCalls, 2);
+    });
+  }
+
   it("preserves headers and cookies without caching a cookie response", async () => {
     const store = createInMemoryStore();
     const renderer = new Renderer({ cache: { store } });
@@ -1088,10 +1314,7 @@ describe("Renderer response metadata", () => {
 });
 
 describe("Renderer release asset cache isolation", () => {
-  const originalManifestFlag = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
-
   afterEach(() => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, originalManifestFlag ?? "");
     clearReleaseAssetManifestCache();
   });
 
@@ -1135,7 +1358,6 @@ describe("Renderer release asset cache isolation", () => {
   });
 
   it("checks the manifest-versioned cache prefix after awaiting a ready manifest", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: makeReadyManifest() }),
@@ -1171,7 +1393,6 @@ describe("Renderer release asset cache isolation", () => {
   });
 
   it("persists rendered HTML under the manifest-versioned cache prefix", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: makeReadyManifest() }),
@@ -1221,7 +1442,6 @@ describe("Renderer release asset cache isolation", () => {
   });
 
   it("keeps studio-embed renders off the manifest-versioned cache prefix", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: makeReadyManifest() }),
@@ -1373,6 +1593,82 @@ describe("Renderer release asset cache isolation", () => {
 
     assertEquals(renderCount, 1);
     assertEquals(store.data.get(cacheKey)?.result.html, "<html>fresh render</html>");
+  });
+
+  it("gives a joined request the deadline of a render", async () => {
+    const renderer = new Renderer({ cache: { store: createInMemoryStore() } });
+    const deadline = new SSRTimeoutError("late");
+    let count = 0;
+    Object.assign(renderer, {
+      initialized: true,
+      createServicesForContext: () => ({
+        pipeline: {
+          renderPage: () => {
+            count++;
+            const reads = new QueryReads();
+            return reads.run(async () => {
+              reads.markServerData();
+              await new Promise((resolve) => setTimeout(resolve, 0));
+              throw errorBoundaryRendered("<p>First</p>", "", deadline);
+            });
+          },
+        },
+      }),
+    });
+    const visit = () =>
+      renderer.renderPage("/late", makeRenderContext(), {
+        environment: "production",
+        releaseId: "rel-1",
+        releaseAssetManifest: null,
+      }).catch((error: unknown) => error);
+    const [first, second] = await Promise.all([visit(), visit()]);
+    assertEquals((first as { errorBoundaryHtml?: string }).errorBoundaryHtml, "<p>First</p>");
+    assertStrictEquals(second, deadline);
+    assertEquals(count, 1);
+    await renderer.destroy();
+  });
+
+  it("doesn't refresh a stale page for a request that can't use it", async () => {
+    const store = createInMemoryStore();
+    const ctx = {
+      ...makeRenderContext(),
+      cachePrefix: crypto.randomUUID(),
+      adapter: { fs: { exists: () => Promise.resolve(true) } },
+    } as unknown as RenderContext;
+    const rendered: string[] = [];
+    const renderer = new Renderer({ cache: { store } });
+    Object.assign(renderer, {
+      initialized: true,
+      getAllPages: () => Promise.resolve([]),
+      pageExists: () => Promise.resolve(true),
+      createServicesForContext: () => ({
+        pipeline: {
+          renderPage: (_slug: string, options: RenderOptions) => {
+            rendered.push(options.url?.search ?? "");
+            return Promise.resolve({ html: "own", frontmatter: {}, headings: [], stream: null });
+          },
+        },
+      }),
+    });
+    const visit = (search: string) => {
+      const url = new URL(`https://example.test/stale-own${search}`);
+      return renderer.renderPage("/stale-own", ctx, {
+        url,
+        request: new Request(url),
+        environment: "production",
+        releaseId: "rel-1",
+        releaseAssetManifest: null,
+      });
+    };
+    await visit("");
+    assertEquals(store.data.size, 1);
+    for (const entry of store.data.values()) {
+      Object.assign(entry, { expiresAt: Date.now() - 1, staleUntil: Date.now() + 60_000 });
+    }
+    await visit("?utm_source=a");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertEquals(rendered, ["", "?utm_source=a"]);
+    await renderer.destroy();
   });
 
   it("serves stale HTML without queueing a refresh at project capacity", async () => {
@@ -1773,10 +2069,10 @@ describe("Renderer release asset cache isolation", () => {
         };
       };
     }).getAllPages = () =>
-      Promise.resolve(["/", ...stalePages, "/docs/[slug]", "about", "/blog", "/blog"]);
+      Promise.resolve(["/", "/index", ...stalePages, "/docs/[slug]", "about", "/blog", "/blog"]);
     (renderer as unknown as {
       pageExists: (slug: string) => Promise<boolean>;
-    }).pageExists = (slug) => Promise.resolve(slug === "/about" || slug === "/blog");
+    }).pageExists = (slug) => Promise.resolve(["/about", "/blog", "/index"].includes(slug));
     (renderer as unknown as {
       createServicesForContext: () => {
         pipeline: {
@@ -1826,7 +2122,7 @@ describe("Renderer release asset cache isolation", () => {
       ...makeRenderContext(),
       adapter: { fs: {} } as RenderContext["adapter"],
     };
-    const url = new URL("https://preview.example.test/?utm_source=smoke");
+    const url = new URL("https://preview.example.test/?page=smoke");
     const result = await renderer.renderPage("/", ctx, {
       environment: "production",
       releaseId: "rel-1",
@@ -1849,11 +2145,18 @@ describe("Renderer release asset cache isolation", () => {
     assertEquals(renderedSlugs.includes("about"), false);
     assertEquals(renderedSlugs.includes("/docs/[slug]"), false);
     assertEquals(renderedSlugs.some((slug) => slug.startsWith("/aa-stale-")), false);
-    assertEquals(store.data.has(`${prefix}:page:/blog`), true);
-    assertEquals(store.data.has(`${prefix}:page:/about`), true);
-    assertEquals(store.data.has(`${prefix}:page:about`), false);
+    const cache = new ContextAwareCacheCoordinator({ store });
+    const cached = async (slug: string, requestOrigin = url.origin) => {
+      const key = buildDependencyPinnedRenderCacheKey(slug, "off", url.origin, { requestOrigin });
+      const entry = await cache.checkCache(slug, { ...ctx, cachePrefix: prefix }, undefined, key);
+      return entry.hit;
+    };
+    assertEquals(await cached("/blog"), true);
+    assertEquals(await cached("/about"), true);
+    assertEquals(await cached("about"), false);
+    assertEquals(await cached("/about", "https://other.example.test"), false);
 
-    for (const slug of ["/blog", "/about"]) {
+    for (const slug of ["/blog", "/about", "/index"]) {
       const prewarm = renderRequests.get(slug);
       assertEquals(prewarm?.url?.href, `https://preview.example.test${slug}`);
       assertEquals(prewarm?.request?.url, `https://preview.example.test${slug}`);
@@ -1863,6 +2166,21 @@ describe("Renderer release asset cache isolation", () => {
       assertEquals(prewarm?.request?.headers.has("cookie"), false);
       assertEquals(prewarm?.request?.headers.has("x-preview-context"), false);
     }
+
+    // A different port needs its own HTML, but shares the release's prewarm budget.
+    const otherUrl = new URL("https://preview.example.test:8443/?page=smoke");
+    await renderer.renderPage("/", ctx, {
+      environment: "production",
+      releaseId: "rel-1",
+      releaseAssetManifest: null,
+      nonce: "nonce-123",
+      request: new Request(otherUrl),
+      url: otherUrl,
+    });
+    await waitForProductionPrewarm(renderer);
+    assertEquals(renderedSlugs.filter((slug) => slug === "/").length, 2);
+    assertEquals(renderedSlugs.filter((slug) => slug === "/about").length, 1);
+    assertEquals(await cached("/about", otherUrl.origin), false);
   });
 
   it("bounds remembered prewarm contexts", async () => {
@@ -3295,6 +3613,23 @@ describe("Renderer dependency pin cache isolation", () => {
       }),
       legacyKey,
     );
+  });
+
+  it("separates anonymous render requests by public origin with pinning off", () => {
+    const renderer = new Renderer() as unknown as {
+      buildCacheKey(slug: string, ctx: RenderContext, options: RenderOptions): string | null;
+    };
+    const ctx = makeRenderContext();
+    const key = (host: string) => {
+      const url = new URL(`https://${host}/about`);
+      return renderer.buildCacheKey("about", ctx, {
+        request: new Request(url),
+        url,
+        dependencyPinningCacheKey: "off",
+      });
+    };
+    assertEquals(typeof key("site.example.test"), "string");
+    assertEquals(key("site.example.test") === key("custom.example.test"), false);
   });
 
   it("returns no render cache key for an admitted application identity", () => {

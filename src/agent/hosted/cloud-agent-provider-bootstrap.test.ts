@@ -94,6 +94,8 @@ Deno.test("hosted routes preserve custom telemetry providers without a Node API"
 });
 
 Deno.test("standalone hosted run denials use Node telemetry when the server shim is absent", async () => {
+  // Capture the no-op host before runtime construction can attach the Node bridge.
+  const hostTracerProvider = getGlobalTracerProvider();
   const exporter = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({
     spanProcessors: [new SimpleSpanProcessor(exporter)],
@@ -104,7 +106,7 @@ Deno.test("standalone hosted run denials use Node telemetry when the server shim
     for (const enabled of [true, false]) {
       const context = await hostedContext(enabled);
       const runtime = createNodeVeryfrontCloudAgentServiceRuntimeOptions(context);
-      const installation = installGlobalTelemetryAPI({ tracerProvider: getGlobalTracerProvider() });
+      const installation = installGlobalTelemetryAPI({ tracerProvider: hostTracerProvider });
       try {
         assert(runtime.trace);
         await runtime.trace("host.owned", () => Promise.resolve());
@@ -164,8 +166,11 @@ Deno.test("standalone hosted run denials use Node telemetry when the server shim
         assertEquals(traceContext, {});
       }
       exporter.reset();
+      // Each configuration represents a fresh host without a framework provider.
+      installGlobalTelemetryAPI({}).dispose();
     }
   } finally {
+    installGlobalTelemetryAPI({}).dispose();
     otelContext.disable();
     trace.disable();
     await provider.shutdown();
@@ -228,4 +233,34 @@ it("service startup snapshots both scoped lists without reading accessors", asyn
     "hostToolPolicy.optionalEagerToolsByScope.account",
   );
   assertEquals(reads, 0);
+});
+
+it("service startup validates and snapshots broad tool loading with or without scoped tools", async () => {
+  const resolve = (hostToolPolicy: HostedHostToolPolicy) =>
+    resolveNodeVeryfrontCloudAgentServiceOptions({
+      serviceName: "agent",
+      env: { OTEL_TRACES_ENABLED: "false" },
+      createBashTool: () => Promise.resolve({ tools: {} }),
+      hostToolPolicy,
+    });
+  for (const scopes of [undefined, { account: ["read"] }]) {
+    const policy = {
+      allow: ["read"],
+      optionalEagerToolsByScope: scopes,
+      broadToolLoading: "proxy",
+    } satisfies HostedHostToolPolicy;
+    const options = await resolve(policy);
+    Reflect.set(policy, "broadToolLoading", "deferred");
+    assertEquals(options.hostToolPolicy?.broadToolLoading, "proxy");
+  }
+  for (const value of ["eager", null, false]) {
+    const policy = Object.defineProperty({ allow: [] }, "broadToolLoading", { value });
+    await assertRejects(() => resolve(policy), Error, "hostToolPolicy.broadToolLoading");
+  }
+  const accessor = Object.defineProperty({ allow: [] }, "broadToolLoading", {
+    get() {
+      throw new Error("unexpected getter");
+    },
+  });
+  await assertRejects(() => resolve(accessor), Error, "hostToolPolicy.broadToolLoading");
 });

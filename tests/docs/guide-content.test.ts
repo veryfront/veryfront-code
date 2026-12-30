@@ -1323,6 +1323,13 @@ describe("guide content contracts", () => {
       // The reader must be able to create the file the sample imports.
       assertStringIncludes(guide, "app/markdown-renderer.tsx");
       assertStringIncludes(guide, "MarkdownRendererProps");
+      const renderer = firstFencedBlockContaining(guide, "export function MarkdownRenderer");
+      assert(renderer, path);
+      assertStringIncludes(renderer, "{ source, components }");
+      assert(
+        /components=\{\{\s*\.\.\.components,\s*a:[\s\S]*img:/.test(renderer),
+        path + " must forward overrides before applying its link and image policies",
+      );
 
       // "Verify it worked" must fail when the chat renders raw source,
       // otherwise the checklist passes on a visibly broken chat.
@@ -1572,10 +1579,9 @@ describe("guide content contracts", () => {
     assertStringIncludes(guide, `serves the Runs ${pin.contract} contract`);
     assertStringIncludes(guide, `for the ${pin.contract} contract`);
     assertEquals(guide.match(/Runs? \d+\.\d+\.\d+ contract/g)?.length, 1);
-    // get() is deprecated; every example reads the grouped resource.
+    // get() is no longer in the types; every example reads the grouped resource.
     assertEquals(guide.includes("runs.get("), false);
-    assertStringIncludes(guide, "The older `get()` is deprecated");
-    // Field guidance describes the grouped getRun() shape, with flat names scoped to get().
+    // Field guidance describes the grouped getRun() shape.
     assertStringIncludes(
       guide,
       "`execution` holds `logs`, `duration_ms`, `exit_code`",

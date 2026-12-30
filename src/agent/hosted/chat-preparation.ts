@@ -1,3 +1,4 @@
+import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { resolveProviderNativeToolProvider } from "../runtime/provider-native-tool-inventory.ts";
 import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import { bindHostedToolRunAuthorization } from "./terminal-credential.ts";
@@ -187,9 +188,9 @@ export type HostedChatRuntimeCreationPreparationInput<TRuntimeAgentDefinition> =
     deniedTools?: string[];
     skills?: import("#veryfront/skill/selector.ts").SkillSelector;
     toolLoading?: AgentConfig["toolLoading"];
-    bootstrapTools?: AgentConfig["bootstrapTools"];
-    optionalBootstrapTools?: AgentConfig["optionalBootstrapTools"];
-    bootstrapSkill?: AgentConfig["bootstrapSkill"];
+    bootstrapTools?: RuntimeAgentConfig["bootstrapTools"];
+    optionalBootstrapTools?: RuntimeAgentConfig["optionalBootstrapTools"];
+    bootstrapSkill?: RuntimeAgentConfig["bootstrapSkill"];
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
     knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
@@ -765,9 +766,9 @@ export async function prepareHostedChatExecution<
     tools?: boolean | string[];
     deniedTools?: string[];
     toolLoading?: AgentConfig["toolLoading"];
-    bootstrapTools?: AgentConfig["bootstrapTools"];
-    optionalBootstrapTools?: AgentConfig["optionalBootstrapTools"];
-    bootstrapSkill?: AgentConfig["bootstrapSkill"];
+    bootstrapTools?: RuntimeAgentConfig["bootstrapTools"];
+    optionalBootstrapTools?: RuntimeAgentConfig["optionalBootstrapTools"];
+    bootstrapSkill?: RuntimeAgentConfig["bootstrapSkill"];
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
     knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];

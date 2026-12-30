@@ -454,6 +454,9 @@ Include each new break key from `scripts/api/approved-breaks.json` in backticks
 in the relevant entry. The check ignores approvals already present in the
 previous stable tag with the same reason and migration.
 
+Run `deno task lint:changelog` to check that every entry has a category. CI runs
+it on every pull request.
+
 ### Prepare a stable release
 
 RC builds leave the pending entries in place. From a clean release branch,
@@ -531,9 +534,21 @@ This approves every reported change. For unrelated changes, add
 Commit `scripts/api/approved-breaks.json`, add the `sdk-breaking` label, and
 [write an upgrade note](#write-an-upgrade-note) that lists each break key. A maintainer reviews the approval with the pull
 request. An approval covers the declaration or test file as it was approved: change it again and
-it needs another one. It counts until the next release contains it. Add
-`--compatible` only when no project has to change anything. After 1.0, any other
-approved break also needs a new major version.
+it needs another one. It counts until the next release contains it. After 1.0,
+an approved break without `--compatible` also needs a new major version.
+
+Add `--compatible` only when no project has to change its application code:
+
+- **Compatible:** a new optional property, or a new field in a REST API response,
+  even when its type is required. Only typed response fixtures in tests may need
+  the field. Say so in `--migration` and in the upgrade note: the release check
+  doesn't ask for a note on compatible approvals.
+- **Not compatible:** a removed or renamed response field, a changed type or
+  meaning, a field that can now be `null` or missing, a new enum value or union
+  member in an existing field, or a new required request field.
+
+One approval covers every change to the export. If the same change also contains
+an incompatible part, approve it without `--compatible`.
 
 ### CI/CD Pipeline
 

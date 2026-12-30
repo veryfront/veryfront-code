@@ -204,6 +204,125 @@ describe("react/compat/ssr-adapter/string-renderer", () => {
     assertEquals(await rendering, "<!--$--><span>react-18-nonce</span><!--/$-->");
   });
 
+  it("preserves Suspense failures with the Node pipeable renderer", async () => {
+    const nodeServer = await import(
+      new URL("../../../../node_modules/react-dom/server.node.js", import.meta.url).href
+    );
+    const failure = new Error("node Suspense failure");
+    function Broken(): never {
+      throw failure;
+    }
+    const outcome = await renderToStringAdapter(
+      React.createElement(
+        React.Suspense,
+        { fallback: React.createElement("p", null, "loading") },
+        React.createElement(Broken),
+      ),
+      {
+        reactRuntime: {
+          react: React,
+          server: { ...nodeServer, renderToReadableStream: undefined },
+        },
+      },
+    ).catch((error: unknown) => error);
+    assertStrictEquals(outcome, failure);
+  });
+
+  it("bounds Node pipeable buffered output", async () => {
+    const nodeServer = await import(
+      new URL("../../../../node_modules/react-dom/server.node.js", import.meta.url).href
+    );
+    await assertRejects(
+      () =>
+        renderToStringAdapter(React.createElement("p", null, "Too large"), {
+          maxBufferedBytes: 4,
+          reactRuntime: {
+            react: React,
+            server: { ...nodeServer, renderToReadableStream: undefined },
+          },
+        }),
+      RangeError,
+      "exceeded 4 bytes",
+    );
+  });
+
+  it("does not start a pipeable renderer after its module-loading deadline", async () => {
+    let renders = 0;
+    setSSRAdapterDeadlineRuntimeForTests({
+      now: () => 0,
+      setTimer(callback) {
+        queueMicrotask(callback);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimer() {},
+    });
+    __injectReactDOMServerForTests({
+      renderToString: () => "must not render",
+      renderToStaticMarkup: () => "",
+      renderToReadableStream: undefined,
+      renderToPipeableStream: () => {
+        renders++;
+        return { pipe: (writable) => writable, abort() {} };
+      },
+    });
+    await assertRejects(
+      () => renderToStringAdapter(React.createElement("div")),
+      Error,
+      "SSR timeout",
+    );
+    assertEquals(renders, 0);
+  });
+
+  it("cancels a buffered pipeable render after its shell", async () => {
+    const owner = new AbortController();
+    const piped = Promise.withResolvers<void>();
+    const reason = new Error("stop buffered pipeable render");
+    let aborted = 0;
+    __injectReactDOMServerForTests({
+      renderToString: () => "must not render",
+      renderToStaticMarkup: () => "",
+      renderToReadableStream: undefined,
+      renderToPipeableStream: (_element, options) => {
+        queueMicrotask(() => options?.onShellReady?.());
+        return {
+          pipe(writable) {
+            piped.resolve();
+            return writable;
+          },
+          abort() {
+            aborted++;
+          },
+        };
+      },
+    });
+    const rendering = renderToStringAdapter(React.createElement("div"), { signal: owner.signal });
+    await piped.promise;
+    owner.abort(reason);
+    assertStrictEquals(await rendering.catch((error: unknown) => error), reason);
+    assertEquals(aborted, 1);
+  });
+
+  it("rejects server errors inside user-authored Suspense boundaries", async () => {
+    const reactVersion = resolveInstalledReactRange() ?? "18.3.1";
+    const projectReact = await getProjectReact(reactVersion);
+    function ClientOnlyByThrowing(): never {
+      throw new Error("client-only server throw");
+    }
+    await assertRejects(
+      () =>
+        renderToStringAdapter(
+          projectReact.createElement(
+            projectReact.Suspense,
+            { fallback: projectReact.createElement("p", null, "Client fallback") },
+            projectReact.createElement(ClientOnlyByThrowing),
+          ),
+          { reactVersion },
+        ),
+      Error,
+      "client-only server throw",
+    );
+  });
+
   it("does not let a throwing error observer replace the render failure", async () => {
     __injectReactDOMServerForTests({
       renderToString: () => {
@@ -223,6 +342,79 @@ describe("react/compat/ssr-adapter/string-renderer", () => {
       Error,
       "render failed",
     );
+  });
+
+  it("streams only what the string renderer cannot finish", async () => {
+    const suspended = "A component suspended while responding to synchronous input.";
+    const render = async (failure?: string, options = {}) => {
+      const calls: string[] = [];
+      const observed: string[] = [];
+      __injectReactDOMServerForTests({
+        renderToString: () => {
+          calls.push("string");
+          if (failure) throw new Error(failure);
+          return "<p>string</p>";
+        },
+        renderToStaticMarkup: () => "",
+        // Compiled binaries use the string renderer first.
+        get renderToReadableStream() {
+          if (calls.length === 0) return undefined;
+          return async () => {
+            calls.push("stream");
+            return Object.assign(createReadableSSRStream("<p>stream</p>"), {
+              allReady: Promise.resolve(),
+            });
+          };
+        },
+      });
+      const result = await renderToStringAdapter(React.createElement("p"), {
+        ...options,
+        onError: (error) => observed.push(error.message),
+      }).catch((error) => error.name);
+      return { result, calls, observed };
+    };
+
+    assertEquals(await render(), { result: "<p>string</p>", calls: ["string"], observed: [] });
+    for (const failure of [suspended, "Minified React error #426; visit https://react.dev"]) {
+      assertEquals(await render(failure), {
+        result: "<p>stream</p>",
+        calls: ["string", "stream"],
+        observed: [],
+      });
+    }
+    assertEquals(await render("page failed"), {
+      result: "Error",
+      calls: ["string"],
+      observed: ["page failed"],
+    });
+    const limited = await render(suspended, { maxBufferedBytes: 4 });
+    assertEquals(limited.calls, ["string", "stream"]);
+    assertEquals(limited.observed.length, 1);
+  });
+
+  it("streams again when the string renderer leaves a Suspense boundary to the client", async () => {
+    const calls: string[] = [];
+    __injectReactDOMServerForTests({
+      renderToString: () => {
+        calls.push("string");
+        return "<div><!--$!--><template></template><i>fallback</i><!--/$--></div>";
+      },
+      renderToStaticMarkup: () => "",
+      get renderToReadableStream() {
+        if (calls.length === 0) return undefined;
+        return async () => {
+          calls.push("stream");
+          return Object.assign(createReadableSSRStream("<div><p>later</p></div>"), {
+            allReady: Promise.resolve(),
+          });
+        };
+      },
+    });
+    assertEquals(
+      await renderToStringAdapter(React.createElement("div")),
+      "<div><p>later</p></div>",
+    );
+    assertEquals(calls, ["string", "stream"]);
   });
 
   it("does not invoke the string renderer after readable setup fails", async () => {
@@ -411,22 +603,28 @@ describe("react/compat/ssr-adapter/string-renderer", () => {
       renderToReadableStream: undefined,
     });
 
-    await assertRejects(
+    const observed: Error[] = [];
+    const stringError = await assertRejects(
       () =>
         renderToStringAdapter(React.createElement("div"), {
           maxBufferedBytes: 4,
+          onError: (error) => observed.push(error),
         }),
       RangeError,
       "exceeded 4 bytes",
     );
-    await assertRejects(
+    const staticError = await assertRejects(
       () =>
         renderToStaticMarkupAdapter(React.createElement("div"), {
           maxBufferedBytes: 3,
+          onError: (error) => observed.push(error),
         }),
       RangeError,
       "exceeded 3 bytes",
     );
+    assertEquals(observed.length, 2);
+    assertStrictEquals(observed[0], stringError);
+    assertStrictEquals(observed[1], staticError);
   });
 
   it("rejects invalid buffered output limits before rendering", async () => {

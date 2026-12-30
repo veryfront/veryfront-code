@@ -1,3 +1,4 @@
+import { authoredImports } from "./import-map-provenance.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assert,
@@ -8596,6 +8597,42 @@ export default config as const;
       }, TypeError);
     });
 
+    it("refuses hosted config with an invalid middleware.normalizeUrl", async () => {
+      const sourceContext = { productionMode: false, branch: "main" } as const;
+      const preparedContext = await prepareDeclarativeConfigContext({
+        environmentName: "preview",
+        environment: {},
+      });
+      const load = (value: string) => {
+        clearConfigCache();
+        const adapter = setup();
+        Object.assign(adapter.fs, {
+          getUnderlyingAdapter: () => adapter.fs,
+          isMultiProjectMode: () => true,
+          isVeryfrontAdapter: () => true,
+          exists: async (path: string) => path === "/veryfront.config.ts",
+          readFile: async (path: string) => {
+            if (path !== "/veryfront.config.ts") throw configCandidateNotFound(path);
+            return `export default { middleware: { normalizeUrl: ${value} } };`;
+          },
+        });
+        return runWithRequestContext(
+          { projectSlug: "demo", projectId: "project-1", token: "token", branch: "main" },
+          () =>
+            getHostedConfig("/hosted-normalize-url", adapter, {
+              cacheKey: "project-1",
+              sourceContext,
+              preparedContext,
+            }),
+        );
+      };
+
+      assertEquals((await load("true")).middleware?.normalizeUrl, true);
+      for (const value of [`"true"`, "1", "null"]) {
+        await assertRejects(() => load(value), Error, "middleware.normalizeUrl");
+      }
+    });
+
     it("gives a hosted project without a config file one defaults object across loads", async () => {
       clearConfigCache();
       const adapter = setup();
@@ -8643,6 +8680,7 @@ export default config as const;
       const otherProject = await load("project-no-config-other");
 
       assertEquals(first.title, "Veryfront App");
+      assertEquals(authoredImports(first.resolve?.importMap?.imports), {});
       assert(first === second, "expected one defaults object per project");
       assert(first !== otherProject, "defaults must not be shared across projects");
       assert(Object.isFrozen(first));

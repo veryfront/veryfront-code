@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { FILE_NOT_FOUND } from "#veryfront/errors";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { HandlerContext } from "#veryfront/types";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
@@ -53,6 +54,12 @@ function createAdapter(
     exists: (path: string) => {
       assertContext();
       return Promise.resolve(middlewareSource !== undefined && path.endsWith("/middleware.ts"));
+    },
+    stat: (path: string) => {
+      assertContext();
+      return middlewareSource !== undefined && path.endsWith("/middleware.ts")
+        ? Promise.resolve({ isFile: true, isDirectory: false, isSymlink: false })
+        : Promise.reject(FILE_NOT_FOUND.create({ detail: path }));
     },
     readFile: () => {
       assertContext();
@@ -716,7 +723,7 @@ describe("ProjectMiddlewareRuntime", () => {
         Promise.resolve([
           async (c, next) => {
             calls.push("first:before");
-            if (c.req.headers.get("x-block") === "1") {
+            if (c.request.headers.get("x-block") === "1") {
               return new Response("blocked", { status: 401 });
             }
             const response = await next();
@@ -768,13 +775,13 @@ describe("ProjectMiddlewareRuntime", () => {
         Promise.resolve([
           (c) =>
             Response.json({
-              authorization: c.req.headers.get("authorization"),
-              cookie: c.req.headers.get("cookie"),
-              proxyAuthorization: c.req.headers.get("proxy-authorization"),
-              forwardedHost: c.req.headers.get("x-forwarded-host"),
-              projectId: c.req.headers.get("x-project-id"),
-              platformToken: c.req.headers.get("x-token"),
-              dispatchSignature: c.req.headers.get("x-veryfront-dispatch-jws"),
+              authorization: c.request.headers.get("authorization"),
+              cookie: c.request.headers.get("cookie"),
+              proxyAuthorization: c.request.headers.get("proxy-authorization"),
+              forwardedHost: c.request.headers.get("x-forwarded-host"),
+              projectId: c.request.headers.get("x-project-id"),
+              platformToken: c.request.headers.get("x-token"),
+              dispatchSignature: c.request.headers.get("x-veryfront-dispatch-jws"),
             }),
         ]),
     });
@@ -862,10 +869,10 @@ describe("ProjectMiddlewareRuntime", () => {
         Promise.resolve([
           (c) =>
             Response.json({
-              subjectLower: c.req.headers.get("x-auth-subject"),
-              subjectMixed: c.req.headers.get("X-Auth-Subject"),
-              email: c.req.headers.get("x-auth-email"),
-              authorization: c.req.headers.get("authorization"),
+              subjectLower: c.request.headers.get("x-auth-subject"),
+              subjectMixed: c.request.headers.get("X-Auth-Subject"),
+              email: c.request.headers.get("x-auth-email"),
+              authorization: c.request.headers.get("authorization"),
             }),
         ]),
     });
@@ -904,8 +911,8 @@ describe("ProjectMiddlewareRuntime", () => {
       loadMiddleware: () =>
         Promise.resolve([
           async (c, next) => {
-            assertEquals(c.req === request, false);
-            assertEquals(c.req.headers.get("upgrade"), "websocket");
+            assertEquals(c.request === request, false);
+            assertEquals(c.request.headers.get("upgrade"), "websocket");
             middlewareSawRequest = true;
             return await next();
           },

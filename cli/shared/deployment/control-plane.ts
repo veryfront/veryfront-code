@@ -25,6 +25,11 @@ export interface DeployEnvironment {
     id: string;
     release: { id: string; name: string | null } | null;
   } | null;
+  activeDeployment?: {
+    id: string;
+    releaseId: string;
+    status: string;
+  } | null;
   domains?: string[];
 }
 
@@ -61,7 +66,11 @@ export interface DeployReleaseAssetManifestReadOptions {
 export interface DeployControlPlane {
   readonly controlPlane: string;
   getProject(reference: string): Promise<DeployProjectRecord>;
-  getEnvironment(reference: string, name: string): Promise<DeployEnvironment | null>;
+  getEnvironment(
+    reference: string,
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<DeployEnvironment | null>;
   createRelease(
     reference: string,
     input: { name?: string; branch: string },
@@ -150,13 +159,20 @@ interface WireEnvironmentDeployment {
   } | null;
 }
 
-interface WireEnvironment {
+export interface WireEnvironment {
   id: string;
   name: string;
   protected: boolean;
   project_id?: string;
+  hostname?: string | null;
   deployment?: WireEnvironmentDeployment | null;
+  active_deployment?: {
+    id: string;
+    release_id: string;
+    status: string;
+  } | null;
   domains?: string[];
+  updated_at?: string | null;
 }
 
 interface WireRelease {
@@ -183,7 +199,7 @@ interface WireDeployment {
 interface ListEnvironmentsResponse {
   data: WireEnvironment[];
   page_info?: {
-    next?: string;
+    next?: string | null;
   };
 }
 
@@ -216,6 +232,15 @@ function normalizeEnvironment(environment: WireEnvironment): DeployEnvironment {
     protected: environment.protected,
     ...(projectId ? { projectId } : {}),
     ...(environment.deployment !== undefined ? { deployment: environment.deployment } : {}),
+    ...(environment.active_deployment !== undefined
+      ? {
+        activeDeployment: environment.active_deployment === null ? null : {
+          id: environment.active_deployment.id,
+          releaseId: environment.active_deployment.release_id,
+          status: environment.active_deployment.status,
+        },
+      }
+      : {}),
     ...(environment.domains ? { domains: environment.domains } : {}),
   };
 }
@@ -287,6 +312,40 @@ function getErrorStatus(error: unknown): number | undefined {
   return typeof status === "number" ? status : undefined;
 }
 
+/** Yield the environment records as served, following all cursor pages. */
+export async function* readEnvironments(
+  client: Pick<ApiClient, "get">,
+  reference: string,
+  name?: string,
+  signal?: AbortSignal,
+  search?: string,
+  isProtected?: boolean,
+  sort?: "name" | "updated",
+  order?: "asc" | "desc",
+): AsyncIterable<WireEnvironment> {
+  let cursor: string | null | undefined;
+  do {
+    signal?.throwIfAborted();
+    const params: Record<string, string> = { limit: "100" };
+    if (name !== undefined) params.name = name;
+    if (search !== undefined) params.search = search;
+    if (isProtected !== undefined) params.protected = String(isProtected);
+    if (sort !== undefined || order !== undefined) {
+      params.sort_by = sort === "updated" ? "updated_at" : "name";
+      params.sort_order = order ?? (sort === "updated" ? "desc" : "asc");
+    }
+    if (cursor) params.cursor = cursor;
+
+    const response = await client.get<ListEnvironmentsResponse>(
+      `/projects/${reference}/environments`,
+      params,
+      signal ? { signal, retryPolicy: "none" } : undefined,
+    );
+    yield* response.data;
+    cursor = response.page_info?.next;
+  } while (cursor);
+}
+
 export function createHttpDeployControlPlane(
   config: ResolvedConfig,
   client: ApiClient = createApiClient(config),
@@ -333,29 +392,16 @@ export function createHttpDeployControlPlane(
       return normalizeProject(await getProjectTarget(client, reference));
     },
 
-    async getEnvironment(reference, name) {
-      let cursor: string | undefined;
+    async getEnvironment(reference, name, signal) {
       let match: WireEnvironment | undefined;
       let count = 0;
 
-      do {
-        const params: Record<string, string> = { limit: "100", name };
-        if (cursor) params.cursor = cursor;
-
-        const response = await client.get<ListEnvironmentsResponse>(
-          `/projects/${reference}/environments`,
-          params,
-        );
-
-        // Older APIs can ignore the filter. Check every page before choosing a target.
-        for (const environment of response.data) {
-          if (environment.name !== name) continue;
-          match = environment;
-          count++;
-        }
-
-        cursor = response.page_info?.next;
-      } while (cursor);
+      // Older APIs can ignore the filter. Check every page before choosing a target.
+      for await (const environment of readEnvironments(client, reference, name, signal)) {
+        if (environment.name !== name) continue;
+        match = environment;
+        count++;
+      }
 
       if (count > 1) {
         const quotedName = JSON.stringify(name);

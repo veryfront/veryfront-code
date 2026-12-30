@@ -8,7 +8,11 @@ import {
 import { isWebhookDefinition, type WebhookDefinition } from "./types.ts";
 import { normalizeWebhookDefinition } from "./validation.ts";
 
-/** Inputs for deterministic source webhook discovery. */
+/**
+ * Inputs for deterministic source webhook discovery.
+ *
+ * @beta
+ */
 export interface WebhookDiscoveryOptions {
   /** Project root containing configured webhook source directories. */
   projectDir: string;
@@ -22,10 +26,18 @@ export interface WebhookDiscoveryOptions {
   allowHostProjectCodeExecution?: boolean;
 }
 
-/** Valid webhooks and bounded per-file discovery diagnostics. */
+/**
+ * Valid webhooks and bounded per-file discovery diagnostics.
+ *
+ * @beta
+ */
 export type WebhookDiscoveryResult = SourceTriggerDiscoveryResult<WebhookDefinition>;
 
-/** Discover and validate source-defined webhooks across configured directories. */
+/**
+ * Discover and validate source-defined webhooks across configured directories.
+ *
+ * @beta
+ */
 export async function discoverWebhooks(
   options: WebhookDiscoveryOptions,
 ): Promise<WebhookDiscoveryResult> {

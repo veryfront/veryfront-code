@@ -1,4 +1,6 @@
-import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
+import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
+import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { resolveRenamedPlatformToolName } from "#veryfront/tool/platform-tool-renames.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import {
@@ -122,7 +124,7 @@ export interface PrepareAgentRuntimeStepInput {
   activeSkillId?: string | undefined;
   activeSkillToolAvailability: SkillToolAvailability | undefined;
   allowedRemoteToolNames: string[] | undefined;
-  config: AgentConfig;
+  config: RuntimeAgentConfig;
   effectiveModel?: string;
   /** The authenticated gateway model's resolved wire surface, when available. */
   wireSurface?: VeryfrontCloudSurfaceId;
@@ -309,6 +311,13 @@ function reserveToolSlots(
   return Math.max(0, maxTools - reservedToolSlots);
 }
 
+/** Measure complete preparation separately from model and event delivery. */
+export async function prepareTracedAgentRuntimeStep(
+  input: PrepareAgentRuntimeStepInput,
+): Promise<PreparedAgentRuntimeStep> {
+  return await withSpan("chat.prepareStep", () => prepareAgentRuntimeStep(input));
+}
+
 /** Resolve per-step runtime state and the tools visible for that step. */
 export async function prepareAgentRuntimeStep(
   input: PrepareAgentRuntimeStepInput,
@@ -317,15 +326,19 @@ export async function prepareAgentRuntimeStep(
   const hasTrustedBranch = input.toolContextBase !== undefined &&
     ObjectHasOwn(input.toolContextBase, "branch");
   const trustedBranch = input.toolContextBase?.branch;
-  const runtimeState = await input.resolveRuntimeState(
-    input.messages,
-    hasTrustedBranch ? { ...input.runtimeContext, branch: trustedBranch } : input.runtimeContext,
-    input.mode,
-    input.step,
-    input.systemPrompt,
-    input.providerOptionKey ??
-      resolveModelProviderOptionKey(input.effectiveModel ?? input.config.model, input.modelRuntime),
-  );
+  const runtimeState = await withSpan("chat.resolveStepState", () =>
+    input.resolveRuntimeState(
+      input.messages,
+      hasTrustedBranch ? { ...input.runtimeContext, branch: trustedBranch } : input.runtimeContext,
+      input.mode,
+      input.step,
+      input.systemPrompt,
+      input.providerOptionKey ??
+        resolveModelProviderOptionKey(
+          input.effectiveModel ?? input.config.model,
+          input.modelRuntime,
+        ),
+    ));
   const toolContext: ToolExecutionContext = inheritTerminalRunControl(
     runtimeState.context,
     inheritTerminalRunControl(input.toolContextBase, {
@@ -340,8 +353,10 @@ export async function prepareAgentRuntimeStep(
   if (hasTrustedBranch) {
     toolContext.branch = trustedBranch;
   }
-  if (input.toolContextBase?.abortSignal !== undefined) {
-    toolContext.abortSignal = input.toolContextBase.abortSignal;
+  const runSignal = readSignal(input.toolContextBase);
+  if (runSignal !== undefined) {
+    toolContext.signal = runSignal;
+    toolContext.abortSignal = runSignal;
   }
   if (trustedAllowedSkillIds !== undefined) {
     toolContext.allowedSkillIds = [...trustedAllowedSkillIds];
@@ -369,23 +384,24 @@ export async function prepareAgentRuntimeStep(
   );
   const authorizedCatalog = input.supportsToolCalling || input.includeStartupAuthorizedTools ||
       configuredBootstrapNames.length > 0
-    ? await input.getAvailableTools(input.config.tools, {
-      callerAgentId: input.agentId,
-      includeSkillTools: shouldIncludeSkillTools(input.config, input.agentId),
-      allowedRemoteToolNames: input.allowedRemoteToolNames,
-      forwardedRemoteToolDefinitions: input.forwardedRemoteToolDefinitions,
-      remoteToolSources: input.remoteToolSources,
-      remoteToolContext: toolContext,
-      unavailableOptionalRemoteToolNames: input.unavailableOptionalRemoteToolNames,
-      unavailableOptionalRemoteToolPrefixes: input.unavailableOptionalRemoteToolPrefixes,
-      onIntegrationToolDiscovery: (result) => {
-        if (input.supportsToolCalling) integrationToolDiscovery = result;
-      },
-      sourceIntegrationPolicy: input.sourceIntegrationPolicy,
-      strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
-      frameworkLocalTools: input.frameworkLocalTools,
-      includeProviderSchemaHiddenTools: true,
-    })
+    ? await withSpan("chat.loadStepTools", () =>
+      input.getAvailableTools(input.config.tools, {
+        callerAgentId: input.agentId,
+        includeSkillTools: shouldIncludeSkillTools(input.config, input.agentId),
+        allowedRemoteToolNames: input.allowedRemoteToolNames,
+        forwardedRemoteToolDefinitions: input.forwardedRemoteToolDefinitions,
+        remoteToolSources: input.remoteToolSources,
+        remoteToolContext: toolContext,
+        unavailableOptionalRemoteToolNames: input.unavailableOptionalRemoteToolNames,
+        unavailableOptionalRemoteToolPrefixes: input.unavailableOptionalRemoteToolPrefixes,
+        onIntegrationToolDiscovery: (result) => {
+          if (input.supportsToolCalling) integrationToolDiscovery = result;
+        },
+        sourceIntegrationPolicy: input.sourceIntegrationPolicy,
+        strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
+        frameworkLocalTools: input.frameworkLocalTools,
+        includeProviderSchemaHiddenTools: true,
+      }))
     : [];
   let tools = input.supportsToolCalling ? authorizedCatalog : [];
 
@@ -512,9 +528,10 @@ export async function prepareAgentRuntimeStep(
     input.reservedToolSlots,
   );
   const toolLoadingMode = resolveRuntimeToolLoading(input.config).mode;
+  const discoverySlotCount = toolLoadingMode === "proxy" ? 3 : 2;
   // Knowledge search joins the optional startup names, so it is shown only when
   // this step still authorizes it and the provider schema limit leaves room.
-  const startupOptionalBootstrapNames = toolLoadingMode === "deferred" &&
+  const startupOptionalBootstrapNames = toolLoadingMode !== "eager" &&
       trustedKnowledgeToolName !== undefined &&
       !somePrivateArray(optionalBootstrapNames, (name) => name === trustedKnowledgeToolName)
     ? concatPrivateArrays(optionalBootstrapNames, [trustedKnowledgeToolName])
@@ -540,7 +557,8 @@ export async function prepareAgentRuntimeStep(
       model: input.toolSchemaModel ?? input.effectiveModel ?? input.config.model,
       wireSurface: input.wireSurface,
       requiredToolNames: [...bootstrapToolNames],
-      reservedToolSlots: (input.reservedToolSlots ?? 0) + (toolLoadingMode === "deferred" ? 2 : 0),
+      reservedToolSlots: (input.reservedToolSlots ?? 0) +
+        (toolLoadingMode !== "eager" ? discoverySlotCount : 0),
     });
     for (const name of selected) {
       IntrinsicReflectApply(IntrinsicSetAdd, bootstrapToolNames, [name]);
@@ -556,7 +574,7 @@ export async function prepareAgentRuntimeStep(
   // An eager catalog is capped later by provider compatibility selection, which
   // retains the authored startup tools; only a deferred startup set can overflow.
   if (
-    toolLoadingMode === "deferred" &&
+    toolLoadingMode !== "eager" &&
     configuredBootstrapNames.length > 0 && maxVisibleTools !== undefined &&
     toolExposurePlan.visible.length > maxVisibleTools
   ) {
@@ -569,13 +587,9 @@ export async function prepareAgentRuntimeStep(
     ? withRuntimeToolInventory(
       baseSystemPrompt,
       toolExposurePlan.visible.map((tool) => tool.name),
-      // Naming what is deferred is the difference between a tool the model
-      // can seek and one it has no reason to believe exists.
-      toolExposurePlan.deferred.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        discovery: readToolDiscoveryMetadata(tool),
-      })),
+      // Preserve platform provenance for the same group map used on provider requests.
+      toolExposurePlan.deferred,
+      { proxy: toolExposurePlan.proxy },
     )
     : baseSystemPrompt;
   const systemPrompt = typeof baseSystemPrompt === "string" &&

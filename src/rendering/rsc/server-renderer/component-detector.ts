@@ -1,5 +1,23 @@
+import { clientReference } from "../server-jsx/jsx-runtime.ts";
 import type * as React from "react";
 import type { ClientComponentMeta } from "../types.ts";
+
+const manifestScopes = new WeakMap<Map<string, ClientComponentMeta>, string>();
+
+export function setClientManifestScope(
+  manifest: Map<string, ClientComponentMeta>,
+  scope: string,
+): void {
+  manifestScopes.set(manifest, scope);
+}
+
+function registeredReference(
+  Component: RSCComponent,
+  manifest?: Map<string, ClientComponentMeta>,
+): string | undefined {
+  const scope = manifest && manifestScopes.get(manifest);
+  return scope ? clientReference(Component, scope) : undefined;
+}
 
 export type RSCComponentProps = Record<string, unknown>;
 
@@ -25,11 +43,16 @@ export function isClientComponent(
     return true;
   }
 
-  return clientManifest.has(getComponentId(Component));
+  return !!registeredReference(Component, clientManifest) ||
+    clientManifest.has(getComponentId(Component));
 }
 
-export function getComponentId(Component: RSCComponent): string {
-  return Component.__rsc_id ?? (Component.displayName || Component.name || "Unknown");
+export function getComponentId(
+  Component: RSCComponent,
+  manifest?: Map<string, ClientComponentMeta>,
+): string {
+  return Component.__rsc_id ?? registeredReference(Component, manifest) ??
+    (Component.displayName || Component.name || "Unknown");
 }
 
 export function registerClientRef(
@@ -42,6 +65,7 @@ export function registerClientRef(
 
   const path = clientManifest.get(id)?.path ??
     Component.__rsc_path ??
+    registeredReference(Component, clientManifest) ??
     `/_veryfront/client/${id}.js`;
 
   clientRefs.set(id, path);

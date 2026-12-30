@@ -9,13 +9,13 @@ export type IntegrationJsonObject = { [key: string]: BoundedJsonValue };
 /** Explicit caller-owned context. Credentials are never inferred from runtime globals. */
 export interface IntegrationClientContext {
   /** Trusted HTTPS API origin supplied by the credential owner. */
-  readonly apiBaseUrl: string;
+  readonly apiUrl: string;
   /** Explicit platform credential; never inferred from process or project state. */
   readonly authToken: string;
   /** An exact project UUID or slug. */
   readonly projectReference: string;
   /** Cancels construction and every operation performed by this client. */
-  readonly abortSignal?: AbortSignal;
+  readonly signal?: AbortSignal;
 }
 
 /** Integration catalog summary; additional native metadata is retained. */
@@ -49,30 +49,18 @@ export type IntegrationClientConnection = IntegrationJsonObject & {
   status: "connected" | "expired" | "disconnected";
 };
 
-/** The legacy OAuth status shape, with the requested scope recorded by the client. */
-export type IntegrationConnectionStatus = IntegrationJsonObject & {
-  connected: boolean;
-  integration: string;
-  /** Scope of the status request. Required when using this status as a consent baseline. */
-  readonly scope?: "user" | "project";
-  connection_id?: string;
-  connection_generation_id?: string;
-  connectionId?: string;
-  connectionGenerationId?: string;
-};
-
 /** Options for `createConnectSession`. */
 export interface CreateConnectSessionOptions {
   /** Connection owner: `user` for your own connection, `project` for the shared one. */
   readonly scope: "user" | "project";
   /** Absolute URI the browser returns to after consent. */
   readonly redirectUri: string;
-  readonly abortSignal?: AbortSignal;
+  readonly signal?: AbortSignal;
 }
 
 /** Options for `getConnectionStatus` and `deleteConnection`. */
 export interface ConnectionRequestOptions {
-  readonly abortSignal?: AbortSignal;
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -127,7 +115,7 @@ export interface IntegrationSelectionOptions {
   readonly connectionId?: string;
   /** Refuse replacement of the observed connection. Requires connectionId and server support. */
   readonly expectedConnectionGenerationId?: string;
-  readonly abortSignal?: AbortSignal;
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -145,7 +133,7 @@ export interface IntegrationConnectOptions {
   readonly scope?: "user" | "project";
   /** Lazy allocation lets UI adapters start a callback receiver only for OAuth. */
   readonly redirectUri?: string | (() => string | Promise<string>);
-  readonly abortSignal?: AbortSignal;
+  readonly signal?: AbortSignal;
 }
 
 /** One-time browser handoff. connect_url is accessible but excluded from default serialization. */
@@ -167,16 +155,16 @@ export type IntegrationConnectOutcome = IntegrationOAuthHandoff | {
 };
 
 /**
- * Bounded wait for consent completion. Read `status()` before starting consent and pass it
+ * Bounded wait for consent completion. Read `getConnectionStatus()` before starting consent and pass it
  * as `before`, so the unchanged prior connection is never mistaken for the new one.
- * The baseline must include the same scope, as recorded by `status()`.
+ * The baseline must include the same scope, as recorded by `getConnectionStatus()`.
  */
 export interface IntegrationConnectionWaitOptions {
   readonly scope: "user" | "project";
-  readonly before?: IntegrationConnectionStatus;
+  readonly before?: ConnectionStatus;
   /** Local wait budget in milliseconds, at most 15 minutes. */
   readonly timeoutMs: number;
-  readonly abortSignal?: AbortSignal;
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -190,7 +178,7 @@ export type IntegrationConnectionWaitOutcome =
     readonly integration: string;
     readonly scope: "user" | "project";
     readonly connection: IntegrationClientConnection;
-    readonly connection_status: IntegrationConnectionStatus;
+    readonly connection_status: ConnectionStatus;
   }
   | {
     readonly status: "timed_out";
@@ -206,18 +194,9 @@ export interface IntegrationClient {
     toolName: string,
     options?: IntegrationSelectionOptions,
   ): Promise<IntegrationSelectedReadiness>;
-  /** @deprecated Use `checkReadiness`. */
-  readiness(
-    toolName: string,
-    options?: IntegrationSelectionOptions,
-  ): Promise<IntegrationSelectedReadiness>;
   /** Traverse the integration catalog. */
   listIntegrations(
-    options?: { search?: string; sortOrder?: "asc" | "desc" },
-  ): AsyncIterable<IntegrationCatalogEntry>;
-  /** @deprecated Use `listIntegrations`. */
-  discover(
-    options?: { search?: string; sortOrder?: "asc" | "desc" },
+    options?: { search?: string; category?: string; sortOrder?: "asc" | "desc" },
   ): AsyncIterable<IntegrationCatalogEntry>;
   /** Read native connector setup requirements; this does not start consent. */
   getIntegration(integration: string): Promise<IntegrationDetails>;
@@ -229,24 +208,19 @@ export interface IntegrationClient {
   /** Traverse visible connection metadata without selecting a different identity. */
   listConnections(
     integration: string,
-    options?: { abortSignal?: AbortSignal },
+    options?: {
+      signal?: AbortSignal;
+      /** Comma-separated connection states: connected, expired or disconnected. */
+      status?: string;
+      /** Case-insensitive search across integration, connection, provider account and project names. */
+      search?: string;
+    },
   ): AsyncIterable<IntegrationClientConnection>;
   /** Start an API OAuth handoff or return catalog credential setup requirements. */
   connect(
     integration: string,
     options?: IntegrationConnectOptions,
   ): Promise<IntegrationConnectOutcome>;
-  /**
-   * Read OAuth connectivity for an explicit scope, not executable readiness.
-   *
-   * @deprecated Use `getConnectionStatus`. `status()` reads the same route and returns the
-   * legacy response shape.
-   */
-  status(
-    integration: string,
-    scope: "user" | "project",
-    options?: { abortSignal?: AbortSignal },
-  ): Promise<IntegrationConnectionStatus>;
   /** Create a one-time link that connects an OAuth integration to the project. */
   createConnectSession(
     name: string,
@@ -272,12 +246,6 @@ export interface IntegrationClient {
   ): Promise<IntegrationConnectionWaitOutcome>;
   /** Run one integration tool by its `integration__tool_id` name. Runs are never replayed. */
   runTool(
-    toolName: string,
-    args: Record<string, unknown>,
-    options?: IntegrationCallOptions,
-  ): Promise<IntegrationCallOutcome>;
-  /** @deprecated Use `runTool`. */
-  call(
     toolName: string,
     args: Record<string, unknown>,
     options?: IntegrationCallOptions,

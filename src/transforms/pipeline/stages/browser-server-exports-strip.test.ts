@@ -18,7 +18,7 @@ import {
 import {
   browserServerExportsStripInternals,
   browserServerExportsStripPlugin,
-  moduleReferenceWalkers,
+  moduleReferences,
   stripServerOnlyExports,
 } from "./browser-server-exports-strip.ts";
 import { runPipeline } from "../index.ts";
@@ -453,21 +453,859 @@ describe("browser-server-exports-strip", () => {
       assertStringIncludes((error as Error).message, "pages/x.tsx");
     });
 
-    it("fails the build when a hook is re-exported from another module", async () => {
-      const code = `export { loadIt as getServerData } from "./loader.ts";`;
+    it("exports a stub for a hook that comes from another module", async () => {
+      const page = `export default function Page() { return null; }`;
+      for (
+        const hook of [
+          `export { loadIt as getServerData } from "./loader.ts";`,
+          `export { other, loadIt as getServerData } from "./loader.ts";`,
+          `import { loadIt as getServerData } from "./loader.ts"; export { getServerData };`,
+          `import { loadIt } from "./loader.ts"; export { loadIt as getServerData };`,
+          `import getServerData from "./loader.ts"; export { getServerData };`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(`${hook}\n${page}`, "pages/x.tsx");
 
-      const error = await assertRejects(() => stripServerOnlyExports(code, "pages/x.tsx"));
-
-      assertStringIncludes((error as Error).message, "getServerData");
+        assertStringIncludes(result, "as getServerData");
+        assertNotIncludes(result, "loadIt");
+        assertEquals(result.includes("./loader.ts"), hook.includes("other"), hook);
+        assertStringIncludes(result, "function Page");
+      }
     });
 
-    it("fails the build when a hook is exported from a destructuring pattern", async () => {
-      const code = [
-        `import { loaders } from "./loaders.ts";`,
-        `export const { getServerData } = loaders;`,
-      ].join("\n");
+    it("empties a hook that is assigned after its declaration", async () => {
+      const result = await stripServerOnlyExports(
+        `import { load } from "./loader.ts";
+export let getServerData;
+getServerData = async () => load("server value");
+export default function Page() { return null; }`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server value");
+      assertNotIncludes(result, "./loader.ts");
+    });
+
+    it("drops a declaration whose name a parameter or a local reuses", async () => {
+      const result = await stripServerOnlyExports(
+        `const rows = ["server value"];
+export function getServerData() { return { props: { rows } }; }
+export default function Page({ rows }) { return rows.map((row) => <p>{row}</p>); }`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server value");
+      assertStringIncludes(result, "rows.map");
+    });
+
+    it("drops the comments of removed declarations", async () => {
+      const result = await stripServerOnlyExports(
+        `/*! server note */
+const key = "server value";
+export function getServerData() { return key; }
+export default function Page() { return null; }`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server note");
+    });
+
+    it("accepts destructuring that only a hook reads when asked to", async () => {
+      const code = `const { KEY, OTHER } = { KEY: "server value", OTHER: 1 };
+export function getServerData() { return KEY; }
+export default function Page() { return null; }`;
+      const options = { dropServerDestructuring: true };
+
+      assertNotIncludes(await stripServerOnlyExports(code, "x.jsx", options), "server value");
+      const used = `${code}\nexport const o = OTHER;`;
+      assertStringIncludes(await stripServerOnlyExports(used, "x.jsx", options), "server value");
+
+      // The page or another module can rely on what the call does.
+      for (
+        const setup of [
+          `const { KEY = "none", OTHER } = settings();`,
+          `const KEY = settings();`,
+          `const KEY = await settings();`,
+          `const [KEY] = settings();`,
+        ]
+      ) {
+        const kept = await stripServerOnlyExports(
+          code.replace(/^const .*$/m, setup),
+          "x.jsx",
+          options,
+        );
+        assertStringIncludes(kept, "settings()");
+        assertNotIncludes(kept, "return KEY");
+      }
+    });
+
+    it("drops destructuring that a local of the same name seemed to use", async () => {
+      const taken = `const { rows, count } = { rows: ["server value"], count: 1 };`;
+      for (
+        const helpers of [
+          `function load() { return rows; }`,
+          `const read = () => rows;\nfunction load() { return read(); }`,
+          `function load(again) { return again ? load(false) : rows; }`,
+        ]
+      ) {
+        const code = `${taken}
+${helpers}
+export function getServerData() { return { props: { load: load(true) } }; }
+export default function Page({ load }) { return load; }`;
+
+        const result = await stripServerOnlyExports(code, "pages/x.tsx");
+
+        assertNotIncludes(result, "server value");
+        assertStringIncludes(result, "function Page");
+      }
+    });
+
+    it("keeps what runs code when only a value with a hook uses it", async () => {
+      const strip = (code: string) =>
+        stripServerOnlyExports(
+          `${code}\nexport default function Page() { return null; }`,
+          "pages/x.tsx",
+        );
+
+      const literal = await strip(`const { url, region } = { url: "server value", region: 1 };
+const { getServerData, other } = { getServerData: async () => url, other: 1 };
+export { getServerData };`);
+      assertNotIncludes(literal, "server value");
+
+      for (
+        const code of [
+          `const { getServerData } = create();\nexport { getServerData };`,
+          `const tools = create();\nconst { getServerData } = tools;\nexport { getServerData };`,
+          `const { load } = create();\nexport { load as getServerData };`,
+          `const [load] = create();\nexport { load as getServerData };`,
+          `const { url } = create();
+const { getServerData } = { getServerData: () => url };
+export { getServerData };`,
+        ]
+      ) {
+        const result = await strip(`import { create } from "@/lib/page.ts";\n${code}`);
+        assertStringIncludes(result, "= create()", code);
+        assertStringIncludes(result, "@/lib/page.ts", code);
+        assertStringIncludes(result, "as getServerData", code);
+      }
+    });
+
+    it("refuses duplicate helper aliases when only a type names the helper's value", async () => {
+      await assertRejects(() =>
+        stripServerOnlyExports(
+          `var dp = Object.defineProperty;
+var dp = Object.defineProperty;
+var __name = (target, value) => dp(target, "name", { value, configurable: true });
+const load = () => "server value";
+__name(load, "load");
+type Load = typeof load;
+export const getServerData = () => load();
+export default function Page() { return null; }`,
+          "pages/x.tsx",
+        )
+      );
+    });
+
+    it("keeps a value whose name a local reuses when making it changes the page", async () => {
+      const result = await stripServerOnlyExports(
+        `const labels = [];
+const client = labels.push("ready");
+function View({ client }) { return client; }
+export function getServerData() { return { props: { client } }; }
+export default function Page() { return View({ client: labels.join(",") }); }`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, `labels.push("ready")`);
+    });
+
+    it("follows every kind of helper to the state it changes", async () => {
+      for (
+        const helper of [
+          `export function add() { return labels.push("ready"); }`,
+          `export const add = () => labels.push("ready");`,
+          `export class add { static { this.now = () => labels.push("ready"); } }`,
+          `export const { add } = { add: () => labels.push("ready") };`,
+          `{ var add = () => labels.push("ready"); }`,
+          `namespace Q { export const now = () => labels.push("ready"); } import add = Q.now;`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const labels = [];
+${helper}
+class Status { static now = add(); static own = Status; }
+export function getServerData() { return { props: { status: Status.name } }; }
+export default function Page() { return labels.join(","); }`,
+          "pages/x.tsx",
+        );
+
+        assertStringIncludes(result, "class Status");
+      }
+    });
+
+    it("keeps a value that shares state with a statement that stays", async () => {
+      for (
+        const [stays, value] of [
+          [`const off = bus.on((v) => labels.push(v));`, `bus.emit(1)`],
+          [`const done = (bus.list = labels);`, `bus.list.push(1)`],
+          [``, `Object.assign(Page, { title: "ready" })`],
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const labels = [];
+const bus = create();
+${stays}
+const client = ${value};
+function View({ client }) { return client; }
+export function getServerData() { return { props: { client } }; }
+export default function Page() { return View({ client: labels.join(",") }); }`,
+          "pages/x.jsx",
+        );
+
+        assertStringIncludes(result, `const client = `, value);
+      }
+    });
+
+    it("keeps a class that shares the module's own built-in name or JSX factory", async () => {
+      for (
+        const code of [
+          `class Error extends globalThis.Error { static all = []; }
+class Status extends Error { static added = Error.all.push(Status.name); }
+export default function Page() { return Error.all.join(","); }`,
+          `/** @jsxRuntime classic */
+/** @jsx h */
+function h() { return h.label; }
+class Status { static added = h.label = Status.name; }
+export default function Page() { return <div />; }`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `${code}\nexport function getServerData() { return { props: { name: Status.name } }; }`,
+          "pages/x.jsx",
+        );
+
+        assertStringIncludes(result, "class Status");
+      }
+    });
+
+    it("drops an import alias that only a hook uses", async () => {
+      const result = await stripServerOnlyExports(
+        `const box: any = {};
+const secret = { key: "server value", box };
+import Key = secret.key;
+box.ready = true;
+export function getServerData() { return { props: { key: Key } }; }
+export default function Page() { return box.ready; }`,
+        "pages/x.tsx",
+      );
+
+      assertNotIncludes(result, "server value");
+    });
+
+    it("drops a value whose name only an enum member reuses", async () => {
+      const result = await stripServerOnlyExports(
+        `const box: any = globalThis;
+box.ready = true;
+const admin = box.find("server value");
+enum Role { admin = 1, all = admin }
+export function getServerData() { return { props: { admin } }; }
+export default function Page() { return Role.all; }`,
+        "pages/x.tsx",
+      );
+
+      assertNotIncludes(result, "server value");
+    });
+
+    it("keeps a class that runs code when only a hook taken out of a value uses it", async () => {
+      const result = await stripServerOnlyExports(
+        `const labels = [];
+class Setup extends create(labels) { read() { return Setup; } }
+const { getServerData, other } = { getServerData: () => [Setup, "server value"], other: 1 };
+export { getServerData };
+export default function Page() { return labels.join(",") + other; }`,
+        "pages/x.tsx",
+      );
+
+      assertStringIncludes(result, "create(labels)");
+      assertNotIncludes(result, "server value");
+    });
+
+    it("drops a hook's own class that uses itself", async () => {
+      const result = await stripServerOnlyExports(
+        `class Db {
+  static open(url) { return new Db("server value", url); }
+}
+export function getServerData() { return Db.open(1); }
+export default function Page() { return null; }`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server value");
+    });
+
+    it("keeps setup that looks used and runs code", async () => {
+      const setups = [
+        `const i18n = initI18n();`,
+        `const i18n = await initI18n();`,
+        `const i18n = new I18n(initI18n);`,
+        `const { i18n } = initI18n();`,
+        `const { i18n } = { get i18n() { return initI18n(); } };`,
+        `const i18n = Object.assign(Map, { ready: initI18n });`,
+        `const i18n = (process.env.READY = initI18n);`,
+        `class i18n extends initI18n() {}`,
+        `const { i18n } = { initI18n };`,
+        `const i18n = settings, setup = initI18n;`,
+        `declare const settings: unknown; const i18n = settings, setup = initI18n;`,
+        `using i18n = initI18n;`,
+        `const i18n = initI18n;`,
+        `enum i18n { Ready = initI18n as any }`,
+        `let i18n = 1, other = initI18n(i18n);`,
+      ];
+      for (const setup of setups) {
+        const used = setup.includes("other") ? "other" : "i18n";
+        const code = `import { initI18n } from "@/lib/i18n.ts";
+import { Greeting } from "@/lib/greeting.tsx";
+${setup}
+export function getServerData() { return { props: { ${used}: String(${used}) } }; }
+export default function Page({ ${used} }) { return <p>{${used}} <Greeting /></p>; }`;
+
+        const result = await stripServerOnlyExports(code, "pages/x.tsx");
+
+        assertEquals(result.split("initI18n").length, code.split("initI18n").length, setup);
+        assertNotIncludes(result, `String(${used})`);
+      }
+    });
+
+    it("keeps a value made by a module that the page imports from too", async () => {
+      for (
+        const [first, second] of [
+          ["./labels.js", "./labels.js"],
+          ["@/lib/labels", "../lib/labels.ts"],
+          ["@/labels", "../labels/index.ts"],
+          ["@/labels.client", "../labels.client.ts"],
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `import { register } from "${first}";
+import { labels } from "${second}";
+const client = register("ready");
+function View({ client }) { return client; }
+export function getServerData() { return { props: { client } }; }
+export default function Page() { return View({ client: labels.join(",") }); }`,
+          "pages/x.jsx",
+        );
+
+        assertStringIncludes(result, `register("ready")`);
+      }
+    });
+
+    it("keeps an assignment to a hook that runs code or that the page reads", async () => {
+      for (
+        const assigned of [
+          `getServerData = register(() => 7);`,
+          `{ getServerData = register(() => 7); }`,
+          `namespace C { getServerData = register(() => 7); }`,
+          `getServerData = () => 7; labels.push(getServerData());`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const labels = [];
+function register(value) { labels.push(1); return value; }
+export let getServerData;
+${assigned}
+export default function Page() { return labels.join(","); }`,
+          "pages/x.tsx",
+        );
+
+        assertStringIncludes(result, "() => 7");
+      }
+    });
+
+    it("keeps an object with a hook when making the hook changes the page", async () => {
+      for (
+        const taken of [
+          `{ getServerData, Page } = { getServerData: (state.count++, () => 7), Page: () => state.count }`,
+          `{ getServerData = (state.count++, () => 7), Page } = { Page: () => state.count }`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const state = { count: 0 };
+const ${taken};
+export { getServerData, Page as default };`,
+          "pages/x.jsx",
+        );
+
+        assertStringIncludes(result, "state.count++");
+      }
+    });
+
+    it("keeps reading a hook that an object inherits", async () => {
+      const result = await stripServerOnlyExports(
+        `const state = { count: 0 };
+const { getServerData, Page } = {
+  __proto__: { get getServerData() { return state.count++; } },
+  Page: () => state.count,
+};
+export { getServerData, Page as default };`,
+        "pages/x.jsx",
+      );
+
+      const pattern = result.slice(0, result.indexOf("__proto__"));
+      assertStringIncludes(pattern, "getServerData");
+    });
+
+    it("keeps an exported MDX value when making it changes the page", async () => {
+      const page = (value: string) =>
+        `const labels = [];
+export const client = ${value};
+export function getServerData() { return { props: { client } }; }
+export default function MDXContent() { return labels.join(","); }`;
+      const strip = (code: string) =>
+        stripServerOnlyExports(code, "pages/x.mdx", {
+          dropContentExports: true,
+          dropServerDestructuring: true,
+        });
+
+      assertStringIncludes(await strip(page(`labels.push("ready")`)), `labels.push("ready")`);
+      assertStringIncludes(await strip(page(`connect(labels)`)), "connect(labels)");
+      assertNotIncludes(await strip(page(`["server value"]`)), "server value");
+
+      const forwarded = await strip(`const labels = [];
+const setup = labels.push("ready");
+export const { getServerData } = { getServerData: () => setup + "server value" };
+export default function MDXContent() { return labels.join(","); }`);
+      assertStringIncludes(forwarded, `labels.push("ready")`);
+      assertNotIncludes(forwarded, "server value");
+      assertStringIncludes(
+        await strip(`import { create } from "./loaders.ts";
+export const { getServerData } = create();
+export default function MDXContent() { return null; }`),
+        "create()",
+      );
+    });
+
+    it("refuses a hook that is exported where it is taken out of a value", async () => {
+      await assertRejects(
+        () =>
+          stripServerOnlyExports(
+            `export const { getServerData } = create("server value");
+export default function Page() { return null; }`,
+            "pages/x.tsx",
+          ),
+        Error,
+        "export const { … } = …",
+      );
+    });
+
+    it("strips a hook next to a local of another hook's name", async () => {
+      for (
+        const block of [
+          `namespace C { export let getServerData; getStaticPaths = () => value; }`,
+          `namespace C { export let getServerData; { getStaticPaths = () => value; } }`,
+          `{ let getServerData; getStaticPaths = () => value; }`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const value = "server value";
+export function getServerData() { return { props: {} }; }
+export let getStaticPaths;
+${block}
+export default function Page() { return null; }`,
+          "pages/x.tsx",
+        );
+
+        assertNotIncludes(result, "server value");
+      }
+    });
+
+    it("keeps a hook's class or enum that changes what the page reads", async () => {
+      for (
+        const declared of [
+          `class Status { static label = (labels.ready = Status.name); }`,
+          `class Status { static { labels.push(Status.name); } }`,
+          `class Status { static label = register(Status); }`,
+          `class Status { [register("ready")]() { return Status; } }`,
+          `class Status { [register("ready")] = Status; }`,
+          `class Status { @register read() { return Status; } }`,
+          `class Status { static { const list = labels; list.ready = Status; } }`,
+          `class Status { static { for (labels.ready of [Status]); } }`,
+          `var Status = { [register("ready")]() { return Status; } };`,
+          `class Status { static { [labels.ready] = [Status]; } }`,
+          `class Status { static { const { list } = { list: labels }; list.ready = Status; } }`,
+          `class Status { static all = [...register(Status)]; }`,
+          `class Status extends labels.Base { copy() { return new Status(); } }`,
+          `class Status extends Base { copy() { return new Status(); } }`,
+          `class Status { static text = \`\${labels}\`; static own = Status; }`,
+          `enum Status { Ready = labels.push("ready") }`,
+          `var Status = ((Status2) => {
+  Status2[Status2["Ready"] = labels.push("ready")] = "Ready";
+  return Status2;
+})(Status || {});`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const labels: any = [];
+function register(value) { return labels.push(value); }
+const Base = new Proxy(class {}, { get: register });
+${declared}
+export function getServerData() { return { props: { status: Status.name } }; }
+export default function Page() { return labels.join(","); }`,
+          "pages/x.tsx",
+        );
+
+        assertEquals(/(class|enum|var) Status/.test(result), true, declared);
+      }
+    });
+
+    it("drops a hook's class or enum that changes nothing else", async () => {
+      for (
+        const declared of [
+          `class Status { client = connect("server value", Status); }`,
+          `class Status { static read() { return connect("server value", Status); } }`,
+          `enum Status { Ready = "server value" }`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `${declared}
+export function getServerData() { return { props: { status: Status.name } }; }
+export default function Page() { return null; }`,
+          "pages/x.tsx",
+        );
+
+        assertNotIncludes(result, "server value");
+      }
+    });
+
+    it("keeps an assignment to a namespace's own name", async () => {
+      const assigned = `getServerData = () => "client value";`;
+      for (
+        const block of [
+          `export let getServerData; ${assigned}`,
+          `var getServerData; ${assigned}`,
+          `{ var getServerData; } ${assigned}`,
+          `export function getServerData() {} ${assigned}`,
+          `export let getServerData; namespace Inner { ${assigned} }`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `export function getServerData() { return "server value"; }
+namespace Client { ${block} }
+export default function Page() { return null; }`,
+          "pages/x.tsx",
+        );
+
+        assertNotIncludes(result, "server value");
+        assertStringIncludes(result, "client value");
+      }
+    });
+
+    it("strips a hook that a namespace assigns", async () => {
+      const assigned = `getServerData = () => value;`;
+      for (
+        const code of [
+          `export let getServerData; namespace Server { ${assigned} }`,
+          `let getServerData; export { getServerData }; namespace Server { ${assigned} }`,
+          `export let getServerData; namespace Server.Data { ${assigned} }`,
+          `export let getServerData; namespace Server { declare let getServerData; ${assigned} }`,
+          `export let getServerData; namespace Server { { declare var getServerData; } ${assigned} }`,
+          `export let getServerData; namespace Server { { let getServerData; } ${assigned} }`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const value = "server value";
+${code}
+export default function Page() { return null; }`,
+          "pages/x.tsx",
+        );
+
+        assertNotIncludes(result, "server value");
+      }
+    });
+
+    it("drops destructuring that only a hook assigned later uses", async () => {
+      const result = await stripServerOnlyExports(
+        `const { rows, count } = { rows: ["server value"], count: 1 };
+let getServerData;
+getServerData = () => ({ props: { rows } });
+export { getServerData };
+export default function Page() { return null; }`,
+        "pages/x.tsx",
+      );
+
+      assertNotIncludes(result, "server value");
+      assertStringIncludes(result, "function Page");
+    });
+
+    it("exports a stub for a hook that is taken out of a value", async () => {
+      for (
+        const hook of [
+          `export const { getServerData } = create("server value");`,
+          `export const { getServerData, other } = create("server value");`,
+          `const { getServerData } = create("server value"); export { getServerData };`,
+          `const { load, unused } = create("server value"); export { load as getServerData };`,
+          `const [load] = create("server value"); export { load as getServerData };`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `import { create } from "./loaders.ts";\n${hook}\nexport default function Page() {}`,
+          "pages/x.tsx",
+          { dropServerDestructuring: true },
+        );
+
+        assertStringIncludes(result, "as getServerData");
+        // The call can do more than make the hook, so it stays.
+        assertStringIncludes(result, "server value");
+        assertStringIncludes(result, "./loaders.ts");
+      }
+    });
+
+    it("fails the build when a hook and another export share a value", async () => {
+      const code = `import { loaders } from "./loaders.ts";
+export const { getServerData, other } = loaders;`;
 
       await assertRejects(() => stripServerOnlyExports(code, "pages/x.tsx"));
+    });
+
+    it("keeps a page whose hook shares a value and has an export clause", async () => {
+      for (
+        const code of [
+          `const { getServerData, Page } = create();\nexport { getServerData, Page as default };`,
+          `const { getServerData, Page } = create();\nexport { getServerData };\nexport default Page;`,
+          `const [getServerData, Page] = create();\nexport { getServerData, Page as default };`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(code, "pages/x.tsx");
+        assertStringIncludes(result, "_getServerData as getServerData");
+        assertStringIncludes(result, "= create()");
+        assertStringIncludes(result, "default");
+      }
+    });
+
+    it("warns with the file name when a hook stays in a shared value", async () => {
+      const warnings: string[] = [];
+      const original = console.warn;
+      console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+      try {
+        const own = `export const getServerData = () => 1;\nexport default function Page() {}`;
+        await stripServerOnlyExports(own, "pages/own.tsx");
+        assertEquals(warnings, []);
+
+        const shared = `const { getServerData, Page } = create("server value");
+export { getServerData, Page as default };`;
+        await stripServerOnlyExports(shared, "/srv/projects/site/app/shared/page.tsx");
+      } finally {
+        console.warn = original;
+      }
+
+      assertEquals(warnings.length, 1);
+      assertStringIncludes(warnings[0] ?? "", "app/shared/page.tsx");
+      assertNotIncludes(warnings[0] ?? "", "/srv");
+      assertNotIncludes(warnings[0] ?? "", "server value");
+    });
+
+    it("takes a hook out of a literal that browser code also reads", async () => {
+      const result = await stripServerOnlyExports(
+        `import { load } from "./loader.ts";
+const key = "server value";
+export const { getServerData, title } = { getServerData: () => load(key), title: "client" };
+export default function Page() { return title; }`,
+        "pages/x.tsx",
+        { dropServerDestructuring: true },
+      );
+
+      assertNotIncludes(result, "server value");
+      assertNotIncludes(result, "./loader.ts");
+      assertStringIncludes(result, `title: "client"`);
+      assertStringIncludes(result, "as getServerData");
+    });
+
+    it("keeps the siblings of a hook in a nested value and rejects what it cannot take apart", async () => {
+      const nested =
+        `const { pair: { load, title } } = { pair: { load: () => "server value", title: "client" } };
+export { load as getServerData };
+export default function Page() { return title; }`;
+      assertStringIncludes(await stripServerOnlyExports(nested, "pages/x.jsx"), "title");
+
+      for (
+        const code of [
+          `export const { ["getServerData"]: getServerData, title } = { getServerData: () => 1, title: "client" };`,
+          `export const { getServerData, ...title } = { getServerData: () => 1, more: "client" };`,
+        ]
+      ) {
+        await assertRejects(() => stripServerOnlyExports(code, "pages/x.jsx"));
+      }
+    });
+
+    it("drops what the default of a hook uses", async () => {
+      const result = await stripServerOnlyExports(
+        `import { load } from "./loader.js";
+export const { getServerData = () => load(), title } = { title: "client" };
+export default function Page() { return title; }`,
+        "pages/x.jsx",
+        { dropServerDestructuring: true },
+      );
+
+      assertNotIncludes(result, "./loader.js");
+      assertStringIncludes(result, `title: "client"`);
+    });
+
+    it("stubs every name of a hook that is taken out of a value", async () => {
+      const result = await stripServerOnlyExports(
+        `export const { load } = { load: () => "server value" };
+export { load as getServerData };`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server value");
+      assertStringIncludes(result, "as load");
+      assertStringIncludes(result, "as getServerData");
+    });
+
+    it("keeps a value whose other parts use the hook", async () => {
+      const result = await stripServerOnlyExports(
+        `const { load, label } = {
+  load: () => "client",
+  get label() { return this.load(); },
+};
+export { load as getServerData };
+export default function Page() { return label; }`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, `load: () => "client"`);
+    });
+
+    it("keeps a hook that the rest of its value or the page itself uses", async () => {
+      for (
+        const code of [
+          `const { load, label = load() } = { load: () => "client" };
+export { load as getServerData };
+export default function Page() { return label; }`,
+          `const { load, label } = { load: () => "client", label: () => load() };
+export { load as getServerData };
+export default function Page() { return label(); }`,
+          `const { Page } = { Page: () => "client" };
+export { Page as getServerData, Page as default };`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(code, "pages/x.jsx");
+        const url = `data:text/javascript,${encodeURIComponent(result)}`;
+        assertEquals((await import(url)).default(), "client");
+      }
+    });
+
+    it("keeps the other name of a hook that browser code calls", async () => {
+      const result = await stripServerOnlyExports(
+        `const { shared } = { shared: () => "client" };
+export { shared as getServerData, shared as renderLabel };
+export default function Page() { return shared(); }`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, "shared as renderLabel");
+      assertNotIncludes(result, "shared as getServerData");
+    });
+
+    it("keeps an assigned value that browser code uses too", async () => {
+      const result = await stripServerOnlyExports(
+        `export let getServerData;
+const Page = (getServerData = function Shared() { return "client"; });
+export default Page;`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, `"client"`);
+    });
+
+    it("keeps the comment of the next statement", async () => {
+      const result = await stripServerOnlyExports(
+        `export function getServerData() {} /*! server value */
+/* About the page */
+export default function Page() { return null; }`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server value");
+      assertStringIncludes(result, "About the page");
+    });
+
+    it("empties the other ways to give a hook its value", async () => {
+      for (
+        const value of [
+          `export let getServerData; void (getServerData = () => "server value");`,
+          `export { getServerData }; { var getServerData = () => "server value"; }`,
+          `export function /*! server value */ getServerData() {}`,
+          `export const /*! server value */ getServerData = () => {};`,
+          `export let getServerData; if (globalThis.x) getServerData = () => "server value";`,
+          `export let getServerData; globalThis.x && (getServerData = () => "server value");`,
+          `export let getServerData: any; (getServerData as any) = () => "server value";`,
+          `export var getServerData; { var getServerData = () => "server value"; }`,
+          `/*! server value */ export function getServerData() {}`,
+          `enum Table { Orders = "server value" }\nexport function getServerData() { return Table.Orders; }`,
+        ]
+      ) {
+        assertNotIncludes(await stripServerOnlyExports(value, "pages/x.ts"), "server value");
+      }
+    });
+
+    it("leaves locals with the name of a hook alone", async () => {
+      const result = await stripServerOnlyExports(
+        `export const getServerData = () => "server value";
+let value;
+{ let getServerData; getServerData = () => "block"; value = getServerData(); }
+switch (1) { case 1: let getServerData; getServerData = () => "case"; value = getServerData; }
+try { value(); } catch (getServerData) { getServerData = "caught"; }
+export default function Page() { return value; }`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server value");
+      assertStringIncludes(result, `"block"`);
+      assertStringIncludes(result, `"caught"`);
+      assertStringIncludes(result, `"case"`);
+    });
+
+    it("keeps a binding that a private method shadows", async () => {
+      const result = await stripServerOnlyExports(
+        `const label = "client";
+export function getServerData() { return label; }
+class View {
+  #inner() { var label = "inner"; return label; }
+  value() { return label; }
+}
+export default function Page() { return new View().value(); }`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, `const label = "client"`);
+    });
+
+    it("keeps JSX pragmas and names of the module when it adds a stub", async () => {
+      const result = await stripServerOnlyExports(
+        `import { h } from "./factory.js";
+import { load } from "./loader.js";
+const __vfServerOnly_getServerData = "client";
+/** @jsx h */
+export { load as getServerData };
+export default function Page() { return <p>{__vfServerOnly_getServerData}</p>; }`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, "@jsx h");
+      assertStringIncludes(result, `const __vfServerOnly_getServerData = "client"`);
+      assertStringIncludes(result, "const ___vfServerOnly_getServerData = ");
+    });
+
+    it("keeps a `var` that a nested block declares again", async () => {
+      const result = await stripServerOnlyExports(
+        `var table = start();
+export function getServerData() { return table; }
+if (globalThis.ready) { var table = table.concat("more"); show(table); }
+export default function Page() { return null; }`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, "table = start()");
     });
 
     // The pre-check runs before anything else, so a module with no hook at all
@@ -1080,6 +1918,49 @@ describe("browser-server-exports-strip", () => {
       await assertUnsafeServerDestructuring(code);
     });
 
+    it("keeps what a top-level statement does with a value of a hook", async () => {
+      const page = `export default function Page() { return i18n.t("text"); }`;
+      for (
+        const [declared, setup] of [
+          [
+            `const locales = ["en", "de"];`,
+            `locales.forEach(function (locale) { i18n.register(locale); });`,
+          ],
+          [
+            `const { url, other } = conf();\nconst locales = new Pool(url);`,
+            `locales.on("error");`,
+          ],
+        ] as const
+      ) {
+        const code = [
+          `import { conf, i18n, Pool } from "../lib/setup.ts";`,
+          declared,
+          setup,
+          `export const getServerData = () => locales.length;`,
+          page,
+        ].join("\n");
+        const result = await stripServerOnlyExports(code, "page.tsx");
+        assertStringIncludes(result, declared.split("\n").at(-1)!);
+        assertStringIncludes(result, setup.slice(0, setup.indexOf("(")));
+      }
+    });
+
+    it("serves a page that uses the name of a destructuring default for its own value", async () => {
+      const hook = `export function getServerData() { return { props: { rows } }; }`;
+      for (
+        const page of [
+          `export default function Page({ rows }) { return rows.join(", "); }`,
+          `export default (props) => { const { rows } = props; return rows; };`,
+          `export default function Page(props) { try { return props; } catch (rows) { return rows; } }`,
+        ]
+      ) {
+        const code = `const { rows = ["fallback"] } = {};\n${hook}\n${page}`;
+        const result = await stripServerOnlyExports(code, "page.tsx");
+        assertNotIncludes(result, "props: { rows }");
+        assertStringIncludes(result, "fallback");
+      }
+    });
+
     it("removes one destructuring declarator without dropping its client sibling", async () => {
       const code = [
         `import { getEnv } from "veryfront";`,
@@ -1501,9 +2382,12 @@ describe("browser-server-exports-strip", () => {
     }
 
     function assertOneBareProjectImport(code: string): void {
-      const sideEffectImports = code.match(/import\s*["'][^"']+["'];/g) ?? [];
-      assertEquals(sideEffectImports.length, 1, code);
-      assertStringIncludes(sideEffectImports[0] ?? "", "/_veryfront/fs/");
+      const sideEffectImports = code.matchAll(/import\s*["']([^"']+)["'];/g);
+      assertEquals(
+        Array.from(sideEffectImports, (match) => match[1]),
+        ["./client-metrics.js"],
+        code,
+      );
       assertEquals(occurrences(code, "initClientMetrics"), 0);
     }
 
@@ -1959,41 +2843,30 @@ describe("browser-server-exports-strip", () => {
   });
 
   describe("TypeScript reference classification", () => {
-    /**
-     * Both walkers' answers restricted to `names`, so a fixture asserts which
-     * module-level bindings each one attributes to runtime code without
-     * listing every local it also sees.
-     */
+    /** The answer restricted to `names`, without every local it also sees. */
     async function referencesAmong(
       code: string,
       names: string[],
       filePath = "page.tsx",
-    ): Promise<{ referenced: string[]; free: string[] }> {
+    ): Promise<string[]> {
       const parser = tryResolve<CodeParser>("CodeParser");
       if (!parser) throw new Error("no CodeParser extension is registered");
       const ast = await parser.parse({ code, filePath });
-      const { referenced, free } = moduleReferenceWalkers(ast);
-      const pick = (found: Set<string>) => names.filter((name) => found.has(name));
-      return { referenced: pick(referenced), free: pick(free) };
+      const found = moduleReferences(ast);
+      return names.filter((name) => found.has(name));
     }
 
-    /**
-     * The defect this classification fixes is the two walkers disagreeing, so
-     * every fixture asserts the same expectation against both.
-     */
-    async function assertWalkers(
+    async function assertReferences(
       code: string,
       names: string[],
       expected: string[],
     ): Promise<void> {
-      const { referenced, free } = await referencesAmong(code, names);
-      assertEquals(referenced, expected, "referencedIdentifiers");
-      assertEquals(free, expected, "freeReferencedIdentifiers");
+      assertEquals(await referencesAmong(code, names), expected);
     }
 
     describe("erased type positions do not reference a binding", () => {
       it("ignores `typeof` in a parameter type annotation", async () => {
-        await assertWalkers(
+        await assertReferences(
           [
             `import { KEY, used } from "./server.ts";`,
             `export default function Page(p: { k: typeof KEY }) { return used(p); }`,
@@ -2004,7 +2877,7 @@ describe("browser-server-exports-strip", () => {
       });
 
       it("ignores a type alias over `ReturnType<typeof loadUser>`", async () => {
-        await assertWalkers(
+        await assertReferences(
           [
             `import { loadUser, render } from "./server.ts";`,
             `type User = ReturnType<typeof loadUser>;`,
@@ -2016,7 +2889,7 @@ describe("browser-server-exports-strip", () => {
       });
 
       it("ignores an interface member type", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { Loader, run } from "./server.ts";
 interface Shape { l: Loader; m(a: Loader): Loader }
 export default function Page() { return run(); }`,
@@ -2026,7 +2899,7 @@ export default function Page() { return run(); }`,
       });
 
       it("ignores the type operand of `as` and `satisfies` but keeps the value", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { Cast, raw, SAT } from "./server.ts";
 export const a = raw as Cast;
 export const b = raw satisfies typeof SAT;`,
@@ -2036,7 +2909,7 @@ export const b = raw satisfies typeof SAT;`,
       });
 
       it("ignores heritage clauses in a type position", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { Iface, Base, Mixin } from "./server.ts";
 interface Derived extends Base<Iface> { x: number }
 export class Page extends Mixin implements Iface {}`,
@@ -2046,7 +2919,7 @@ export class Page extends Mixin implements Iface {}`,
       });
 
       it("ignores type parameters and type arguments", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { Bound, TArg, call } from "./server.ts";
 export function f<T extends Bound>(x: T) { return call<TArg>(x); }`,
           ["Bound", "TArg", "call"],
@@ -2055,7 +2928,7 @@ export function f<T extends Bound>(x: T) { return call<TArg>(x); }`,
       });
 
       it("ignores type-only import and export specifiers", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { hashOf, type Cfg } from "./server.ts";
 import type { Only } from "./types.ts";
 export type { Cfg };
@@ -2067,7 +2940,7 @@ export const h = hashOf("x");`,
       });
 
       it("ignores `declare` forms and declared function signatures", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { Amb, live } from "./server.ts";
 declare const ambient: Amb;
 declare function ambientFn(a: Amb): Amb;
@@ -2126,7 +2999,7 @@ export const v = live();`,
       });
 
       it("ignores an ambient namespace but not its runtime sibling", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { AMBIENT_ONLY, RUNTIME_ONLY } from "./server.ts";
 declare namespace Ambient { const a: typeof AMBIENT_ONLY; }
 namespace Runtime { export const b = RUNTIME_ONLY; }
@@ -2139,7 +3012,7 @@ export const used = Runtime.b;`,
 
     describe("value-emitting TypeScript nodes do reference a binding", () => {
       it("keeps an enum member initialiser", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { compute, SEED } from "./server.ts";
 export enum Level { Low = compute(SEED) }`,
           ["compute", "SEED"],
@@ -2227,7 +3100,7 @@ export enum Level { Low = compute(SEED) }`,
       });
 
       it("keeps a runtime namespace body", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { NSREF } from "./server.ts";
 export namespace Runtime { export const value = NSREF; }`,
           ["NSREF"],
@@ -2236,7 +3109,7 @@ export namespace Runtime { export const value = NSREF; }`,
       });
 
       it("keeps a parameter property default", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { Dep, DEFAULT_DEP } from "./server.ts";
 export class Service { constructor(private readonly dep: Dep = DEFAULT_DEP) {} }`,
           ["Dep", "DEFAULT_DEP"],
@@ -2245,7 +3118,7 @@ export class Service { constructor(private readonly dep: Dep = DEFAULT_DEP) {} }
       });
 
       it("keeps an import-equals alias target", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { NS } from "./server.ts";
 import Alias = NS.Sub;
 export const v = Alias;`,
@@ -2255,7 +3128,7 @@ export const v = Alias;`,
       });
 
       it("keeps an export assignment operand", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { handler } from "./server.ts";
 export = handler;`,
           ["handler"],
@@ -2264,7 +3137,7 @@ export = handler;`,
       });
 
       it("keeps an `accessor` field initialiser", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { ACCESSOR_INIT } from "./server.ts";
 export class Page { accessor field = ACCESSOR_INIT; }`,
           ["ACCESSOR_INIT"],
@@ -2273,7 +3146,7 @@ export class Page { accessor field = ACCESSOR_INIT; }`,
       });
 
       it("keeps decorator arguments on a class and on its members", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { decorate, CLASS_TOKEN, inject, MEMBER_TOKEN, METHOD_TOKEN } from "./server.ts";
 @decorate(CLASS_TOKEN)
 export class Page {
@@ -2286,7 +3159,7 @@ export class Page {
       });
 
       it("keeps the value side of `as`, `satisfies`, `!` and instantiation", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { raw, maybe, generic, TArg } from "./server.ts";
 export const a = raw as unknown;
 export const b = maybe!;
@@ -2297,12 +3170,9 @@ export const c = generic<TArg>;`,
       });
 
       it("treats runtime TypeScript declaration names as bindings, not reads", async () => {
-        // The flat walker remains conservative for module-declaration
-        // liveness, but enum declaration and member IDs are fixed names, not
-        // reads. Import liveness uses the scope-aware walker. That walker must
-        // report none of the local names, because its answer also grows the
-        // hook dependency closure and can delete an unrelated declaration.
-        const { referenced, free } = await referencesAmong(
+        // The answer also grows the hook dependency closure, so a local name in
+        // it could delete an unrelated declaration.
+        const found = await referencesAmong(
           `import { Level, Low, Runtime, Alias } from "./server.ts";
 export function hook() {
   enum Level { Low = 1 }
@@ -2312,8 +3182,7 @@ export function hook() {
           ["Level", "Low", "Runtime", "Alias"],
         );
 
-        assertEquals(free, []);
-        assertEquals(referenced, ["Level", "Runtime"]);
+        assertEquals(found, []);
       });
     });
 
@@ -2416,6 +3285,68 @@ export function hook() {
 
         assertStringIncludes(result, `{ token }`);
         assertStringIncludes(result, `return token`);
+      });
+
+      it("keeps a declaration that a namespace of the same name reads", async () => {
+        for (
+          const [declaration, name, use] of [
+            [`function Widget() { return "client"; }`, "Widget", "Widget"],
+            [`class Widget { text = "client"; }`, "Widget", "Widget"],
+            [`enum Widget { Text = "client" }`, "Widget", "Widget.Text"],
+            [`function Widget() { return "client"; }`, "Widget.Inner", "Widget"],
+          ]
+        ) {
+          const result = await stripServerOnlyExports(
+            [
+              declaration,
+              `namespace ${name} { globalThis.renderWidget = ${use}; }`,
+              `export function getServerData() { return Widget; }`,
+              `export default function Page() { return null; }`,
+            ].join("\n"),
+            "pages/x.tsx",
+          );
+
+          assertStringIncludes(result, `"client"`);
+        }
+      });
+
+      it("keeps a declaration that an ambient name does not hide", async () => {
+        for (
+          const use of [
+            `namespace N { declare const Widget: any; globalThis.widget = Widget; }`,
+            `namespace N { declare class Widget {} globalThis.widget = Widget; }`,
+            `namespace N { namespace Widget { export type T = 1; } globalThis.widget = Widget; }`,
+            `namespace N { namespace Widget {} globalThis.widget = Widget; }`,
+            `globalThis.widget = () => { { declare var Widget: any; } return Widget; };`,
+            `class C { constructor(@note(Widget) Widget: any) {} }\nglobalThis.widget = C;`,
+          ]
+        ) {
+          const result = await stripServerOnlyExports(
+            [
+              `function Widget() { return "client"; }`,
+              use,
+              `export function getServerData() { return Widget; }`,
+              `export default function Page() { return null; }`,
+            ].join("\n"),
+            "pages/x.tsx",
+          );
+
+          assertStringIncludes(result, `"client"`);
+        }
+      });
+
+      it("drops a function that only an ambient namespace of its name reads", async () => {
+        const result = await stripServerOnlyExports(
+          `import { key } from "./keys.ts";
+function Widget() { return "server value" + key; }
+declare namespace Widget { export { Widget }; }
+export function getServerData() { return Widget(); }
+export default function Page() { return null; }`,
+          "pages/x.tsx",
+        );
+
+        assertNotIncludes(result, "server value");
+        assertNotIncludes(result, "./keys.ts");
       });
 
       it("keeps an import that matches a nested namespace segment", async () => {
@@ -2532,6 +3463,95 @@ export function hook() {
 
         assertStringIncludes(result, "const Low = boot()");
         assertStringIncludes(result, "analytics.ts");
+      });
+
+      it("drops what an MDX page exports for its hook only", async () => {
+        const code = [
+          `import { load } from "../lib/data.ts";`,
+          `export const table = ["orders"];`,
+          `export const title = ["Orders"];`,
+          `export const metadata = { list: ["Orders"] };`,
+          `export function unused() {}`,
+          `export function getServerData() { return load(table, title, metadata); }`,
+          `export default function MDXContent() { return title; }`,
+        ].join("\n");
+
+        const options = { dropContentExports: true };
+        const result = await stripServerOnlyExports(code, "page.mdx", options);
+
+        assertNotIncludes(result, "table");
+        assertNotIncludes(result, "load");
+        assertStringIncludes(result, "export const title");
+        assertStringIncludes(result, "export const metadata");
+        assertStringIncludes(result, "export function unused");
+        assertStringIncludes(
+          await stripServerOnlyExports(code, "page.tsx", options),
+          "export const table",
+        );
+        // Another module can import it.
+        assertStringIncludes(await stripServerOnlyExports(code, "page.mdx"), "export const table");
+      });
+
+      it("reads an MDX page as JavaScript", async () => {
+        const code = [
+          `export const [on, a, b] = [1, 2, 3];`,
+          `export function getServerData() { return "server"; }`,
+          `export default function MDXContent() { return on ? (a, b) : (event) => b; }`,
+        ].join("\n");
+        const result = await stripServerOnlyExports(code, "page.mdx", {
+          dropContentExports: true,
+        });
+        assertNotIncludes(result, `"server"`);
+        assertStringIncludes(result, "(a, b)");
+      });
+
+      it("reads an MDX page that exports a name before it imports it", async () => {
+        const code = [
+          `export { load as query, format as price };`,
+          `import { load, format } from "../lib/data.ts";`,
+          `export function getServerData() { return load(); }`,
+          `export default function MDXContent() { return format(1); }`,
+        ].join("\n");
+        const result = await stripServerOnlyExports(code, "page.mdx", {
+          dropContentExports: true,
+        });
+        assertNotIncludes(result, "load as query");
+        assertStringIncludes(result, "format as price");
+      });
+
+      it("drops the second names an MDX page exports for its hook only", async () => {
+        const code = [
+          `import { load, query } from "../lib/data.ts";`,
+          `import { Chart } from "../components/chart.tsx";`,
+          `export async function loadRows() { return await load(token); }`,
+          `const token = "row-token";`,
+          `export const title = ["Orders"];`,
+          `export { loadRows as rows, query, title as heading, Chart as Graph };`,
+          `export { token as "second token" };`,
+          `export { note as metadata, page as default };`,
+          `const note = { list: ["Orders"] };`,
+          `const table = [query, "orders"];`,
+          `export async function getServerData() { return [await loadRows(), title, note, table]; }`,
+          `function page() { return title; }`,
+        ].join("\n");
+
+        const options = { dropContentExports: true };
+        const result = await stripServerOnlyExports(code, "page.mdx", options);
+
+        for (const gone of ["loadRows", "rows", "token", "query", "lib/data.ts"]) {
+          assertNotIncludes(result, gone);
+        }
+        assertStringIncludes(result, "title as heading");
+        assertStringIncludes(result, "Chart as Graph");
+        assertStringIncludes(result, "components/chart.tsx");
+        assertStringIncludes(result, "note as metadata");
+        assertStringIncludes(result, "page as default");
+        assertStringIncludes(result, "getServerData");
+
+        // Other modules keep every name they export.
+        const script = await stripServerOnlyExports(code, "page.tsx", options);
+        assertStringIncludes(script, "loadRows as rows");
+        assertStringIncludes(await stripServerOnlyExports(code, "page.mdx"), "loadRows as rows");
       });
     });
   });

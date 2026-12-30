@@ -12,6 +12,7 @@ import {
 } from "./component-detector.ts";
 import { escapeHtml, renderAttributes, treeToHTML } from "./html-generator.ts";
 import { serializeProps } from "./prop-serializer.ts";
+import { unwrapServerBoundaryType } from "../server-jsx/jsx-runtime.ts";
 
 const logger = serverLogger.component("rsc");
 
@@ -40,7 +41,7 @@ export async function renderTree<Props extends RSCComponentProps = RSCComponentP
   const rscComponent = Component as RSCComponent;
 
   if (isClientComponent(rscComponent, clientManifest)) {
-    const componentId = getComponentId(rscComponent);
+    const componentId = getComponentId(rscComponent, clientManifest);
     registerClientRef(componentId, rscComponent, clientManifest, clientRefs);
 
     return {
@@ -83,7 +84,14 @@ export async function processElement(
   reactRuntime?: ReactServerRuntime,
 ): Promise<RSCNode> {
   const runtimeReact = reactRuntime?.react ?? React;
-  const { type } = element;
+  const type = unwrapServerBoundaryType(element.type);
+  if (type !== element.type) {
+    // Render the authored element: the wrappers need a React render context.
+    element = runtimeReact.createElement(type as React.ElementType, {
+      ...(element.props as Record<string, unknown>),
+      key: element.key ?? undefined,
+    });
+  }
   // Cast props for React 19 compatibility (props is unknown in R19 types)
   const props = element.props as Record<string, unknown>;
 
@@ -188,7 +196,7 @@ async function renderBoundaryChild(
     return { type: "fragment", children: [] };
   }
 
-  const type = child.type;
+  const type = unwrapServerBoundaryType(child.type);
   const props = child.props as Record<string, unknown>;
   if (type === runtimeReact.Fragment) {
     return {
@@ -221,7 +229,7 @@ async function renderBoundaryChild(
   if (typeof type === "function") {
     const Component = type as RSCComponent;
     if (isClientComponent(Component, clientManifest)) {
-      const componentId = getComponentId(Component);
+      const componentId = getComponentId(Component, clientManifest);
       registerClientRef(componentId, Component, clientManifest, clientRefs);
       return {
         type: "client",
@@ -252,6 +260,10 @@ async function renderBoundaryChild(
       : { type: "fragment", children: renderedChildren };
   }
 
-  const html = await renderToStringAdapter(child, { reactVersion, reactRuntime });
+  const authoredChild = type === child.type ? child : runtimeReact.createElement(
+    type as React.ElementType,
+    { ...props, key: child.key ?? undefined },
+  );
+  const html = await renderToStringAdapter(authoredChild, { reactVersion, reactRuntime });
   return { type: "html", html };
 }

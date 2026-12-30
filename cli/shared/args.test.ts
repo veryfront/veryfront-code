@@ -22,7 +22,7 @@ import { COMMANDS } from "../help/command-definitions.ts";
 import type { ParsedArgs } from "./types.ts";
 import { parseDeployArgs } from "../commands/deploy/command.ts";
 import { parsePushArgs } from "../commands/push/command.ts";
-import { parseEnvironmentTokenArgs } from "../commands/env/command.ts";
+import { parseEnvironmentListArgs, parseEnvironmentTokenArgs } from "../commands/env/command.ts";
 
 if (!tryResolve<SchemaValidator>("SchemaValidator")) {
   register<SchemaValidator>("SchemaValidator", createZodAdapter());
@@ -205,6 +205,7 @@ describe("cli/shared/args", () => {
     }[] = [
       { name: "deploy", argv: ["deploy"], parser: parseDeployArgs },
       { name: "push", argv: ["push"], parser: parsePushArgs },
+      { name: "env list", argv: ["env", "list"], parser: parseEnvironmentListArgs },
       { name: "env token", argv: ["env", "token"], parser: parseEnvironmentTokenArgs },
     ];
     // A blank value may instead fail the command's own schema rule first;
@@ -275,6 +276,31 @@ describe("cli/shared/args", () => {
   });
 
   describe("parseCliArgs", () => {
+    it("collects repeated status flags only for schedules, even before the command", () => {
+      const flags = ["--status", "failed", "--status=cancelled"];
+      const args = parseCliArgs([...flags, "schedule", "runs", "weekday-digest"]);
+      assertEquals(args.status, ["failed", "cancelled"]);
+      assertEquals(args._, ["schedule", "runs", "weekday-digest"]);
+      assertEquals(
+        parseCliArgs(["integration", "connections", "--status", "expired", "--status", "connected"])
+          .status,
+        "connected",
+      );
+    });
+
+    it("keeps schedule run cursors as string values before or after the schedule id", () => {
+      for (
+        const argv of [
+          ["schedule", "runs", "weekday-digest", "--cursor", "00123"],
+          ["schedule", "runs", "--cursor", "00123", "weekday-digest"],
+        ]
+      ) {
+        const args = parseCliArgs(argv);
+        assertEquals(args.cursor, "00123");
+        assertEquals(args._, ["schedule", "runs", "weekday-digest"]);
+      }
+    });
+
     it("should keep the positional argument after --binary", () => {
       const args = parseCliArgs(["serve", "--binary", "project"]);
 

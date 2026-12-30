@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { getErrorMessage } from "#veryfront/errors";
 import { isErrorAcrossRealms } from "#veryfront/platform/compat/error-introspection.ts";
 import { getEnv, unrefTimer } from "#veryfront/platform/compat/process.ts";
@@ -172,7 +173,7 @@ function parseEnvironmentInteger(
   );
 }
 
-function normalizeFallbackUrl(value: unknown): string {
+export function normalizeRendererOrigin(value: unknown): string {
   if (
     typeof value !== "string" ||
     value.length === 0 ||
@@ -313,7 +314,7 @@ export class RendererRouter {
     options: RendererRouterOptions = {},
   ) {
     assertPlainOptions(options);
-    this.fallbackUrl = normalizeFallbackUrl(fallbackUrl);
+    this.fallbackUrl = normalizeRendererOrigin(fallbackUrl);
     this.refreshMs = resolveInteger(
       readOwnOption(options, "refreshMs"),
       DEFAULT_REFRESH_MS,
@@ -371,9 +372,11 @@ export class RendererRouter {
     }
 
     this.readyPromise = this.refresh();
-    this.refreshTimer = setInterval(() => {
-      void this.refresh();
-    }, this.refreshMs);
+    this.refreshTimer = runOutsideRequests(() =>
+      setInterval(() => {
+        void this.refresh();
+      }, this.refreshMs)
+    );
     unrefTimer(this.refreshTimer);
   }
 

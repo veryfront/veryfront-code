@@ -190,6 +190,64 @@ Veryfront temporarily supports legacy imports that add or remove the leading
 Veryfront logs a deprecation warning with the project-root-relative replacement.
 Update the import to the suggested specifier before the fallback is removed.
 
+When a page completes a module address in code, such as
+`"/_vf_modules/lib/widgets/" + name + ".js"`, the matching files in that folder are
+public. This also applies when a constant of the file holds the folder. A folder that
+is written in a module address makes every file in it public, whatever the folder is
+called. Do not put server code in it. The whole folder with its subfolders is public when
+Veryfront cannot read how the code completes the address, or when a project has more than
+200 different addresses of this kind. The folders `server`, `middleware` and `_private`
+work only when they are written in the address itself. On published sites, `name` can
+contain a `/` only if the code of the page writes it as a whole string, such as
+`"tabs/main"`. Server components and data functions can use a whole address or a fixed
+folder.
+
+A folder that a call or a component passes works only for file names that the code
+writes out, as in `getUrl("lib/widgets", "chart")`. For any other name, write the folder
+in the address. Previews and published sites answer such a file with 404. A standalone
+server can still load it if no server code uses the file:
+
+```tsx
+// Only for names in the code, such as <Widget dir="lib/widgets" name="chart" />
+const Widget = ({ dir, name }) => <script type="module" src={`/_vf_modules/${dir}/${name}.js`} />;
+
+// For every name
+const Widget = ({ name }) => <script type="module" src={`/_vf_modules/lib/widgets/${name}.js`} />;
+```
+
+Keep files that only an address names in `components/`, `layouts/`, `lib/` or `src/`.
+Published sites include files from other folders only when a page imports them.
+
+When a data function chooses the file, write the folder in the address of the page
+and return only the name:
+
+```tsx
+export async function getServerData() {
+  return { props: { name: "chart" } };
+}
+
+export default function Page({ name }: { name: string }) {
+  return <script type="module" src={`/_vf_modules/lib/widgets/${name}.js`} />;
+}
+```
+
+An address that takes its folder from the data function, such as
+`"/_vf_modules/" + path + ".js"`, is not completed. Without a fixed folder, keep the
+list of paths in the browser code of the page and return the key. Every file that such
+a list names is public, also when the page shows only some of them.
+
+A computed import without a fixed folder, such as `import(path)`, works in previews and
+on standalone servers. It loads the files that pages use and scripts that no server code
+imports. If Veryfront cannot tell what the server code imports, such as a tool with its
+own `import(path)`, it loads only the files that pages use. The same happens after a
+restart while a file does not compile, until you fix that file. The server log names it.
+Release builds do not support these imports.
+
+In hosted previews, you can use a computed `import()` in a browser event handler that the
+page's data functions never call. In `getServerData`, `getStaticData`, API routes and other
+server code, write the path as a string literal. If a data function uses a computed import,
+the build error names the file and line.
+
 ## Generated directories
 
 These directories hold derived output only, so deleting them is safe: the next
@@ -246,8 +304,10 @@ refetches the remote dependencies it needs.
   project root. Veryfront auto-discovers them there, not inside `app/` or
   `src/`. See [Customizing discovery paths](#customizing-discovery-paths).
 - Start a component that uses state, effects, or event handlers with
-  `"use client"`. Without it, the component renders only on the server and its
-  handlers never run. See [Pages and routing](./pages-and-routing.md).
+  `"use client"`. With React Server Components on, a component without it renders
+  only on the server and its handlers never run, unless a client component
+  imports it. See
+  [Pages and routing](./pages-and-routing.md#client-components).
 - Without an `id`, an agent, tool or prompt is named after its file in camelCase:
   `tools/get-weather.ts` registers as `getWeather`.
 - Set `maxSteps` on an agent that calls many tools. Without it, the agent stops

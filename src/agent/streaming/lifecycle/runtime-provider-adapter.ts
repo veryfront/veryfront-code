@@ -164,6 +164,7 @@ export function createRuntimeStreamProviderAdapter(input: {
 }): StreamProviderAdapter<unknown> {
   return {
     open: input.open,
+    isProviderActivity: (part) => !isRecord(part) || part.type !== "data-tool-call-status",
     decode: (part, snapshot) => decodeRuntimeStreamPart(part, snapshot, input.options),
     classifyError: (error) => classifyRuntimeProviderError(error),
   };

@@ -28,6 +28,7 @@ import type {
   GenerateOptions,
   GenerateResult,
   InjectJsxNodePositionsOptions,
+  NodePath,
   ParseOptions,
   TraverseVisitor,
 } from "veryfront/extensions/parser";
@@ -490,6 +491,12 @@ class BabelCodeParser extends BabelParseOnlyParser implements CodeParser {
     for (const nodeType of FUNCTION_NODE_TYPES) visitor[nodeType] = visit;
     this.traverse(ast, visitor);
     return found;
+  }
+
+  isUnboundCommonJsCall(path: NodePath): boolean {
+    const callee = astNode(path.node.callee);
+    return path.node.type === "CallExpression" && callee?.type === "Identifier" &&
+      callee.name === "require" && !hasRuntimeBinding(path as ScopeAwareBabelPath, "require");
   }
 
   async findStaticCommonJsImports(

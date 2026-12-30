@@ -299,6 +299,7 @@ export class MultiProjectFSAdapter implements FSAdapter {
       releaseId: productionMode ? releaseId : null,
       branch: productionMode ? null : branch,
       environmentName,
+      singleUseCredential: options?.singleUseCredential,
     }, async () => {
       logger.debug("Inside asyncLocalStorage.run callback", {
         projectSlug,
@@ -693,7 +694,7 @@ export class MultiProjectFSAdapter implements FSAdapter {
   }
 
   async getAllSourceFiles(
-    options: { waitForWarmup?: boolean } = {},
+    options: { waitForWarmup?: boolean; omitStaleContent?: boolean } = {},
   ): Promise<Array<{ path: string; content?: string }>> {
     try {
       const adapter = await this.#getAdapter();

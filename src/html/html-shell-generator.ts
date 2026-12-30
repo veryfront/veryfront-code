@@ -6,10 +6,6 @@ import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { serverLogger } from "#veryfront/utils";
 import { isMarkdownPreview as checkMarkdownPreview } from "#veryfront/transforms/md/utils.ts";
 import {
-  getReadyManifestForRenderAsync,
-  isReleaseAssetManifestEnabled,
-} from "#veryfront/release-assets/manifest-cache.ts";
-import {
   RELEASE_MODULE_RUNTIME_VERSION_PARAM,
   RELEASE_MODULE_VERSION_PARAM,
 } from "#veryfront/release-assets/constants.ts";
@@ -38,6 +34,7 @@ import {
 import type { HTMLGenerationOptions } from "./types.ts";
 import { buildImportMap, buildRootAttributes, shouldDisableLayout } from "./utils.ts";
 import { appendDependencyPinningPathKey } from "#veryfront/transforms/import-rewriter/url-builder.ts";
+import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
 
 function trimBoundarySlashes(value: string): string {
@@ -121,10 +118,7 @@ function generateModulePreloadHints(
   const addedUrls = new Set<string>();
   const projectDir = options.projectDir ?? "";
   const studioEmbed = options.studioEmbed;
-  const fallbackReleaseId = !studioEmbed && !releaseManifest && options.releaseId &&
-      isReleaseAssetManifestEnabled()
-    ? options.releaseId
-    : undefined;
+  const fallbackReleaseId = !studioEmbed && !releaseManifest ? options.releaseId : undefined;
   const relativePagePath = options.pagePath
     ? getRelativePagePath(options.pagePath, projectDir)
     : "";
@@ -135,7 +129,8 @@ function generateModulePreloadHints(
     isLocalProject: options.isLocalProject,
     environment: options.environment,
   });
-  const serverOwnsAppRouterPage = clientModuleStrategy === "rsc-module" &&
+  const serverOwnsAppRouterPage =
+    (clientModuleStrategy === "rsc-module" || options.clientBoundaries) &&
     options.isolatedClientPage !== true &&
     (relativePagePath === appRouterRoot || relativePagePath.startsWith(`${appRouterRoot}/`));
 
@@ -200,7 +195,10 @@ export function generateHTMLShellParts(
   props?: ComponentProps,
   contentForTailwind?: string,
   projectCSSPromise?: Promise<ProjectCSSResult>,
-  hydrationDataOverrides?: { managedHeadPayload?: string },
+  hydrationDataOverrides?: {
+    managedHeadPayload?: string;
+    requiresFullDocumentNavigation?: boolean;
+  },
 ): Promise<{ start: string; end: string }> {
   return withSpan(
     SpanNames.HTML_GENERATE_SHELL_PARTS,
@@ -230,7 +228,10 @@ async function generateHTMLShellPartsImpl(
   props?: ComponentProps,
   contentForTailwind?: string,
   prefetchedProjectCSSPromise?: Promise<ProjectCSSResult>,
-  hydrationDataOverrides?: { managedHeadPayload?: string },
+  hydrationDataOverrides?: {
+    managedHeadPayload?: string;
+    requiresFullDocumentNavigation?: boolean;
+  },
 ): Promise<{ start: string; end: string }> {
   const stylesheetContent = options.globalCSS;
 
@@ -283,12 +284,21 @@ async function generateHTMLShellPartsImpl(
   const explicitReleaseManifest =
     (options as HTMLGenerationOptions & { releaseAssetManifest?: ReleaseAssetManifest | null })
       .releaseAssetManifest;
-  const releaseManifest = options.studioEmbed
-    ? null
-    : explicitReleaseManifest !== undefined
-    ? explicitReleaseManifest
-    : await profilePhase("html.release_asset_manifest", () =>
-      getReadyManifestForRenderAsync(options.releaseId));
+  let releaseManifest: ReleaseAssetManifest | null = null;
+  if (!options.studioEmbed) {
+    releaseManifest = explicitReleaseManifest === undefined
+      ? await profilePhase(
+        "html.release_asset_manifest",
+        () =>
+          getReleaseManifestForPage(options.releaseId, {
+            adapter: options.adapter,
+            projectDir: options.projectDir,
+            projectId: options.projectId,
+            config: options.config,
+          }),
+      )
+      : explicitReleaseManifest;
+  }
 
   const importMapPromise = buildImportMap({
     adapter: options.adapter,
@@ -312,6 +322,7 @@ async function generateHTMLShellPartsImpl(
     {
       pretty: useDevScripts,
       managedHeadPayload: hydrationDataOverrides?.managedHeadPayload ?? managedHeadPayload,
+      requiresFullDocumentNavigation: hydrationDataOverrides?.requiresFullDocumentNavigation,
     },
   );
 
@@ -323,15 +334,21 @@ async function generateHTMLShellPartsImpl(
     });
   }
 
-  const modeScripts = useDevScripts
-    ? getDevScripts(meta.slug || "", options.config, params, props, nonce, {
-      skipDevHMR,
-      skipErrorLogger,
-      // Preview renders user-facing output, so it must not be marked as a
-      // development render even though it serves the dev scripts for HMR.
-      skipDevFlag: isPreviewMode,
-    })
-    : getProdScriptsForPath(prodHydrationModulePath ?? getProdHydrationModulePath(), nonce);
+  const modeScripts =
+    (useDevScripts
+      ? getDevScripts(meta.slug ?? "", options.config, params, props, nonce, {
+        skipDevHMR,
+        skipErrorLogger,
+        // Preview renders user-facing output, so it must not be marked as a
+        // development render even though it serves the dev scripts for HMR.
+        skipDevFlag: isPreviewMode,
+      })
+      : getProdScriptsForPath(prodHydrationModulePath ?? getProdHydrationModulePath(), nonce)) +
+    (options.clientBoundaries
+      ? `<script type="module" src="/_veryfront/rsc/client.js?hydrate=1"${
+        buildNonceAttribute(nonce)
+      }></script>`
+      : "");
 
   const modeStyles = useDevScripts ? getErrorOverlayStyles(nonce) : "";
 

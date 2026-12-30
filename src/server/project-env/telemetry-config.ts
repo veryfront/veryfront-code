@@ -1,3 +1,4 @@
+import { requestRecord } from "../utils/request-record.ts";
 import { isHostAllowedInternalProviderOrigin } from "#veryfront/security/http/outbound-fetch.ts";
 import { readOwnDataProperty } from "#veryfront/security/project-locality.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
@@ -268,5 +269,8 @@ export async function resolveProjectTraceConfig(
     serviceVersion,
     deploymentEnvironment,
   };
-  return { status: "enabled", config: freeze({ ...config, revision: await revision(config) }) };
+  return requestRecord({
+    status: "enabled",
+    config: freeze({ ...config, revision: await revision(config) }),
+  });
 }

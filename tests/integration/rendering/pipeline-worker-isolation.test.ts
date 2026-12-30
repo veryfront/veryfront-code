@@ -19,13 +19,16 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { join } from "#veryfront/compat/path";
+import { dirname, join } from "#veryfront/compat/path";
 import { makeTempDir, waitFor } from "#veryfront/testing/deno-compat.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { __resetPoolForTests, getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
 import { DataFetcher } from "#veryfront/data/data-fetcher.ts";
-import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
+import {
+  prepareDataModule,
+  prepareHandlerModule,
+} from "#veryfront/routing/api/module-loader/loader.ts";
 import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import {
@@ -103,12 +106,14 @@ async function writeProject(
   name: string,
   pageSource: string,
   extra: Record<string, string> = {},
+  page = "pages/index.tsx",
 ): Promise<{ projectDir: string; pagePath: string }> {
   const projectDir = await Deno.realPath(await makeTempDir({ prefix: `${name}-` }));
-  await Deno.mkdir(join(projectDir, "pages"), { recursive: true });
-  const pagePath = join(projectDir, "pages", "index.tsx");
+  const pagePath = join(projectDir, page);
+  await Deno.mkdir(dirname(pagePath), { recursive: true });
   await Deno.writeTextFile(pagePath, pageSource);
   for (const [relative, source] of Object.entries(extra)) {
+    await Deno.mkdir(dirname(join(projectDir, relative)), { recursive: true });
     await Deno.writeTextFile(join(projectDir, relative), source);
   }
   return { projectDir, pagePath };
@@ -158,6 +163,115 @@ describe("RenderPipeline worker isolation", () => {
     Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
     Deno.env.set("WORKER_ISOLATION_DATA", "1");
   }
+
+  const picker = `"use client";
+export default function Pick() {
+  const load = (path: string) => import(path);
+  return <button onClick={() => load("/some/module.js")}>Load</button>;
+}`;
+  const refusal = "unconstrained dynamic import cannot be allow-listed statically";
+
+  for (const page of ["pages/index.tsx", "app/page.tsx"]) {
+    it(`prepares ${page} with only a browser import and no data function`, async () => {
+      enableDataIsolation();
+      const { projectDir, pagePath } = await writeProject("isolated-picker", picker, {}, page);
+      const data = await resolveData(createPipeline(projectDir, "project-a"), pagePath, "");
+      assertEquals(data.pageProps, {});
+    });
+
+    it(`runs data for ${page} without resolving a component's computed imports`, async () => {
+      enableDataIsolation();
+      const { projectDir, pagePath } = await writeProject(
+        "isolated-picker-component",
+        `import Pick from "../pick.tsx";
+${REALM_PROBE}
+export const getServerData = () => ({ props: { realm: realm() } });
+export default function Page() { return <Pick />; }`,
+        {
+          "pick.tsx": picker.replace(
+            "import(path)",
+            "path ? import(path) : import(`./picks/${path}.ts`)",
+          ),
+        },
+        page,
+      );
+      const data = await resolveData(createPipeline(projectDir, "project-a"), pagePath, "");
+      assertEquals(data.pageProps, { realm: "worker" });
+    });
+  }
+
+  it("reports the server import when the same page also has a browser import", async () => {
+    enableDataIsolation();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-mixed-import",
+      picker + "\nexport const getServerData = (p: string) => import(p);",
+    );
+    const error = await assertRejects(
+      () => resolveData(createPipeline(projectDir, "project-a"), pagePath, ""),
+      Error,
+      refusal,
+    );
+    assert(error instanceof Error);
+    assertStringIncludes(error.message, "pages/index.tsx:6:");
+    assertStringIncludes(error.message, "string literal");
+  });
+
+  it("refuses a computed import in a helper called by a data function", async () => {
+    enableDataIsolation();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-helper-import",
+      'import { load } from "../load.ts"; export const getServerData = () => load("/x.js");',
+      { "load.ts": "export const load = (path: string) => import(path);" },
+    );
+    const error = await assertRejects(
+      () => resolveData(createPipeline(projectDir, "project-a"), pagePath, ""),
+      Error,
+      refusal,
+    );
+    assert(error instanceof Error);
+    assertStringIncludes(error.message, "load.ts:1:");
+  });
+
+  it("refuses a template in static data even when the folder exists", async () => {
+    enableDataIsolation();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-template-import",
+      "export const getStaticData = (name: string) => import(`./picks/${name}.ts`);",
+      { "pages/picks/a.ts": "export default 1;" },
+    );
+    await assertRejects(
+      () => prepareDataModule({ projectDir, modulePath: pagePath, adapter: denoAdapter }),
+      Error,
+      refusal,
+    );
+  });
+
+  it("still refuses dynamic require alongside a browser import", async () => {
+    enableDataIsolation();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-require",
+      picker + "\nexport const getServerData = (path: string) => require(path);",
+    );
+    await assertRejects(
+      () => prepareDataModule({ projectDir, modulePath: pagePath, adapter: denoAdapter }),
+      Error,
+      refusal,
+    );
+  });
+
+  it("still refuses a computed import in an isolated API handler", async () => {
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-api-import",
+      "export const GET = (path: string) => import(path);",
+      {},
+      "api/pick.ts",
+    );
+    await assertRejects(
+      () => prepareHandlerModule({ projectDir, modulePath: pagePath, adapter: denoAdapter }),
+      Error,
+      refusal,
+    );
+  });
 
   it("leaves data fetching in the host realm when isolation is off", async () => {
     // Control: proves the realm probe and the host marker tell the realms apart.
@@ -611,32 +725,5 @@ export default function Page() {
 
     assertEquals(resolution.pageProps, { pageRealm: "worker" });
     assertEquals((globalThis as Record<string, unknown>)[HOST_MARKER], undefined);
-  });
-
-  it("refuses SPA page data on the host while SSR isolation is requested", async () => {
-    // Pages render in the project worker (tests/integration/rendering/
-    // isolated-page-render.test.ts); SPA page data still evaluates the page on
-    // the host, so it fails closed before any page work starts.
-    Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
-    Deno.env.set("WORKER_ISOLATION_SSR", "1");
-    await __resetPoolForTests();
-    let hostPageWork = 0;
-    const busyResolver = {
-      resolvePage: () => {
-        hostPageWork++;
-        const end = Date.now() + BUSY_MS;
-        while (Date.now() < end) { /* CPU-bound project page */ }
-        throw new Error("unreachable");
-      },
-    } as unknown as RenderPipelineConfig["pageResolver"];
-    const pipeline = createPipeline("/project-a", "project-a", busyResolver);
-    const start = performance.now();
-
-    const pageDataError = await assertRejects(() => pipeline.resolvePageData("", {}));
-    const elapsedMs = performance.now() - start;
-
-    assertStringIncludes(String((pageDataError as Error).message), "WORKER_ISOLATION_SSR");
-    assertEquals(hostPageWork, 0, "no project page work may start on the host");
-    assert(elapsedMs < 250, `refusal took ${Math.round(elapsedMs)}ms`);
   });
 });

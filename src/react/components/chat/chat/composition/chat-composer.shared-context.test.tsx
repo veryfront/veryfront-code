@@ -9,7 +9,8 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import type { ChangeEvent, FormEvent } from "react";
-import { JSDOM } from "npm:jsdom@28.0.0";
+import { createRequire } from "node:module";
+import { installComponentDom } from "#veryfront/testing/dom-globals.ts";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -47,39 +48,34 @@ function makeChat(overrides: Partial<UseChatResult> = {}): UseChatResult {
   };
 }
 
-function installDomGlobals(dom: JSDOM): () => void {
-  const window = dom.window;
-  const previous = {
-    window: globalThis.window,
-    document: globalThis.document,
-    navigator: globalThis.navigator,
-    self: globalThis.self,
-    Node: globalThis.Node,
-    Element: globalThis.Element,
-    HTMLElement: globalThis.HTMLElement,
-    KeyboardEvent: globalThis.KeyboardEvent,
-    MouseEvent: globalThis.MouseEvent,
-  };
-
-  Object.assign(globalThis, {
-    window,
-    document: window.document,
-    navigator: window.navigator,
-    self: window,
-    Node: window.Node,
-    Element: window.Element,
-    HTMLElement: window.HTMLElement,
-    KeyboardEvent: window.KeyboardEvent,
-    MouseEvent: window.MouseEvent,
-  });
-
-  return () => {
-    Object.assign(globalThis, previous);
-    dom.window.close();
-  };
+async function createComposerDom(
+  html = '<!doctype html><html><body><div id="root"></div></body></html>',
+) {
+  // jsdom synchronously requires ESM dependencies. Keep it out of Deno's
+  // test module initialization to avoid loader deadlocks (denoland/deno#37354).
+  const { JSDOM } = await import("npm:jsdom@28.0.0");
+  const dom = new JSDOM(html, { url: "https://example.com/" });
+  const restore = installComponentDom(dom, { windowGlobals: ["self", "KeyboardEvent"] });
+  return { dom, restore };
 }
 
 describe("react/components/chat/chat/composition/chat-composer shared context", () => {
+  const require = createRequire(import.meta.url);
+  const entry = require.resolve("jsdom");
+  const loadedAtRegistration = Boolean(require.cache[entry]);
+
+  it("loads jsdom on demand and serializes the document", async () => {
+    assertEquals(loadedAtRegistration, false, "jsdom loaded during module registration");
+    const { dom, restore } = await createComposerDom("<!doctype html><p id=a>x &amp; y</p>");
+    try {
+      assertEquals(Boolean(require.cache[entry]), true);
+      assertEquals(dom.window.document.getElementById("a")?.textContent, "x & y");
+      assertEquals(dom.window.document.body.innerHTML, '<p id="a">x &amp; y</p>');
+    } finally {
+      restore();
+    }
+  });
+
   it("a propless ChatInput.Root reads the session input from the enclosing Chat.Root", () => {
     const html = renderToString(
       <Chat.Root chat={makeChat({ input: "draft from session" })}>
@@ -98,11 +94,7 @@ describe("react/components/chat/chat/composition/chat-composer shared context", 
   });
 
   it("a propless ChatInput.Submit dispatches through the shared session", async () => {
-    const dom = new JSDOM(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
-      { url: "https://example.com/" },
-    );
-    const restore = installDomGlobals(dom);
+    const { restore } = await createComposerDom();
     let sessionSubmits = 0;
     const chat = makeChat({
       input: "ready",
@@ -141,11 +133,7 @@ describe("react/components/chat/chat/composition/chat-composer shared context", 
   });
 
   it("submits context attachments through the shared session", async () => {
-    const dom = new JSDOM(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
-      { url: "https://example.com/" },
-    );
-    const restore = installDomGlobals(dom);
+    const { restore } = await createComposerDom();
     let submitted: Parameters<UseChatResult["sendMessage"]>[0] | undefined;
     let textOnlySubmits = 0;
     const chat = makeChat({
@@ -252,11 +240,7 @@ describe("react/components/chat/chat/composition/chat-composer shared context", 
   });
 
   it("submits the resolved flat input instead of the session draft", async () => {
-    const dom = new JSDOM(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
-      { url: "https://example.com/" },
-    );
-    const restore = installDomGlobals(dom);
+    const { restore } = await createComposerDom();
     let submitted: Parameters<UseChatResult["sendMessage"]>[0] | undefined;
     let textOnlySubmits = 0;
     let clearedInput: string | undefined;
@@ -476,11 +460,7 @@ describe("react/components/chat/chat/composition/chat-composer shared context", 
       "the context input must not leak past an explicit prop",
     );
 
-    const dom = new JSDOM(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
-      { url: "https://example.com/" },
-    );
-    const restore = installDomGlobals(dom);
+    const { restore } = await createComposerDom();
     let sessionSubmits = 0;
     let explicitSubmits = 0;
     const chat = makeChat({
@@ -579,11 +559,7 @@ describe("react/components/chat/chat/composition/chat-composer shared context", 
     );
     assertStringIncludes(html, "standalone draft", "standalone composer keeps its explicit input");
 
-    const dom = new JSDOM(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
-      { url: "https://example.com/" },
-    );
-    const restore = installDomGlobals(dom);
+    const { restore } = await createComposerDom();
     let submits = 0;
     let root: Root | undefined;
 
@@ -684,11 +660,7 @@ describe("react/components/chat/chat/composition/chat-composer shared context", 
   });
 
   it("restores field focus after selecting an attachment inherited from Chat.Root", async () => {
-    const dom = new JSDOM(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
-      { url: "https://example.com/" },
-    );
-    const restore = installDomGlobals(dom);
+    const { dom, restore } = await createComposerDom();
     let attachCalls = 0;
     let root: Root | undefined;
 

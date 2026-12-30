@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import { readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
@@ -74,8 +75,8 @@ export function createHostedFormInputTool(
   const form = tool<FormInputToolInput, unknown>({
     description: visitorAnswers
       ? "Ask the visitor for non-secret information. Use a separate field for each question. Never request credentials or approvals."
-      : `Ask the user one or more questions. Prefer choices: when the answer is one of a known set, use radio with 2-6 short options (multiple: true if several can apply, allowOther: true if the list may miss theirs) and mark one option recommended: true. Use text/textarea only for open answers such as names, URLs or free descriptions. For API keys, passwords or tokens, use a password field. For a yes/no approval, use one confirm field and put exactly what is being approved in details as { label, value } entries. Ask each question as its own field; Studio shows them one at a time. The request is durable and waits for submission or expiry.
-Example form_input call: {"title":"Plan your support agent","fields":[{"type":"radio","name":"channels","label":"Which channels should it support?","multiple":true,"allowOther":true,"options":[{"value":"email","label":"Email","recommended":true},{"value":"chat","label":"Chat"}]},{"type":"radio","name":"handoff","label":"When should it ask a person?","options":[{"value":"uncertain","label":"When unsure","recommended":true},{"value":"always","label":"Before every reply"}]}]}`,
+      : `Ask each question in its own field, shown one at a time; waits for submission or expiry. Prefer choices: radio with 2-6 short options, one recommended: true; multiple: true for several answers, allowOther: true for unlisted answers. Use text/textarea for open answers. For API keys, passwords or tokens, use a password field. For yes/no approval use one confirm field; details lists exactly what is approved as { label, value } entries.
+Example form_input call: {"title":"Support plan","fields":[{"type":"radio","name":"channels","label":"Channels?","multiple":true,"allowOther":true,"options":[{"value":"email","label":"Email","recommended":true},{"value":"chat","label":"Chat"}]},{"type":"radio","name":"handoff","label":"Handoff?","options":[{"value":"unsure","label":"When unsure","recommended":true},{"value":"always","label":"Always"}]}]}`,
     inputSchema: getDurableFormInputToolInputSchema(),
     execute: async (input, execOptions) => {
       if (inheritedExecution) {
@@ -116,7 +117,7 @@ Example form_input call: {"title":"Plan your support agent","fields":[{"type":"r
       }
       pendingControlPlaneForm = true;
       return waitForControlPlaneReplay(
-        execOptions?.abortSignal,
+        readSignal(execOptions),
         "Durable form suspension requires execution cancellation",
       );
     },

@@ -128,7 +128,9 @@ function selectedProjectDirectory() {
     "overwrite-local",
     "parallel",
     "prefetch",
+    "private",
     "prune",
+    "public",
     "quiet",
     "recursive",
     "remote",
@@ -266,6 +268,19 @@ const nativeBinary = join(
   process.platform === "win32" ? "veryfront.exe" : "veryfront",
 );
 
+// The JS CLI loads about 4,000 framework modules. Node's on-disk compile cache
+// lets later starts reuse their compiled code instead of compiling every module
+// again (about 90 ms per start). Node keeps a cache NODE_COMPILE_CACHE already
+// enabled and leaves it off when the user sets NODE_DISABLE_COMPILE_CACHE=1.
+function enableCompileCache() {
+  if (typeof nodeModule.enableCompileCache !== "function") return;
+  try {
+    nodeModule.enableCompileCache();
+  } catch {
+    // The cache only speeds up later starts; never let it stop this one.
+  }
+}
+
 async function runJsFallback() {
   // Only the bundled JS CLI needs a modern Node: the compat layer reads
   // process.getBuiltinModule (Node 22.3.0+) while its module graph loads and
@@ -275,6 +290,7 @@ async function runJsFallback() {
     console.error(formatUnsupportedNodeMessage(process.versions.node));
     process.exit(1);
   }
+  enableCompileCache();
   await import("../esm/cli/main.js");
 }
 
@@ -424,6 +440,7 @@ if (launch.pnpStartup) {
     // Select the whole project framework graph before global polyfills or React
     // imports load. This keeps framework contexts and the renderer on one peer.
     process.argv[1] = projectCli;
+    enableCompileCache();
     try {
       await import(pathToFileURL(projectCli).href);
     } catch (error) {

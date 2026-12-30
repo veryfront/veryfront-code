@@ -27,6 +27,7 @@ import { SKILL_MD_FILENAME } from "#veryfront/skill/types.ts";
 import { registerTool } from "#veryfront/mcp";
 import { ensureError } from "#veryfront/errors";
 import { filenameToId } from "./discovery-utils.ts";
+import { createFailedModuleError } from "./failed-module.ts";
 import {
   discoveryFileExists,
   findTypeScriptFiles,
@@ -105,7 +106,7 @@ function reportShadowedGlobalCapability(input: {
   agentId: string;
   shortName: string;
   file: string;
-  result?: DiscoveryResult;
+  result?: Pick<DiscoveryResult, "errors">;
 }): void {
   const global = input.kind === "tool"
     ? toolRegistry.get(input.shortName)
@@ -121,6 +122,9 @@ function reportShadowedGlobalCapability(input: {
     });
   }
 }
+
+/** The part of a discovery result that skill registration writes to. */
+export type SkillDiscoveryTarget = Pick<DiscoveryResult, "skills" | "errors">;
 
 /** Input payload for registering an agent's colocated capabilities. */
 export type RegisterAgentColocatedCapabilitiesInput = {
@@ -202,7 +206,7 @@ export async function registerAgentColocatedTools(
       }
     } catch (error) {
       if (error instanceof DiscoveryUnavailableError) throw error;
-      input.result?.errors.push({ file, error: ensureError(error) });
+      input.result?.errors.push(createFailedModuleError(file, ensureError(error), "tool"));
     }
   }
 
@@ -244,7 +248,9 @@ async function buildSkillFromDir(input: {
  * registered ids.
  */
 export async function registerAgentColocatedSkills(
-  input: RegisterAgentColocatedCapabilitiesInput,
+  input: Omit<RegisterAgentColocatedCapabilitiesInput, "result"> & {
+    result?: SkillDiscoveryTarget;
+  },
 ): Promise<string[]> {
   const candidates: Array<{ id: string; shortName: string; skillDir: string }> = [];
 
@@ -293,6 +299,7 @@ export async function registerAgentColocatedSkills(
       input.result?.skills.set(skill.id, skill);
       registeredIds.push(skill.id);
     } catch (error) {
+      if (error instanceof DiscoveryUnavailableError) throw error;
       input.result?.errors.push({
         file: `${candidate.skillDir}/${SKILL_MD_FILENAME}`,
         error: ensureError(error),

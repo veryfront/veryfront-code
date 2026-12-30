@@ -1,3 +1,4 @@
+import { startFixture } from "./fixture.ts";
 import {
   assert,
   assertEquals,
@@ -10,7 +11,6 @@ import "../../../_helpers/log-guard.ts";
 
 import { isNotFoundError, mkdir, remove, writeTextFile } from "#veryfront/compat/fs.ts";
 import { join } from "#veryfront/compat/path";
-import { startProductionServer } from "../../../../src/server/production-server.ts";
 import { type TestContext, withTestContext } from "../../../_helpers/context.ts";
 import { fetchViaLoopbackWithHost } from "../../../_helpers/server.ts";
 import { assertDrained } from "../../../_helpers/utils.ts";
@@ -26,27 +26,6 @@ if (typeof globalThis.addEventListener === "function") {
   });
 }
 
-async function startServer(
-  context: TestContext,
-  port: number,
-  signal: AbortSignal,
-  debug?: boolean,
-  defaultEnvironment?: "preview" | "production",
-) {
-  const server = await startProductionServer({
-    projectDir: context.projectDir,
-    port,
-    bindAddress: "127.0.0.1",
-    debug,
-    signal,
-    defaultProjectSlug: context.projectId,
-    defaultProjectId: context.projectId,
-    ...(defaultEnvironment ? { defaultEnvironment } : {}),
-  });
-  await server.ready;
-  return server;
-}
-
 describe(
   "Production Server (adapter-backed)",
   {
@@ -60,9 +39,11 @@ describe(
 
     it("starts and serves health endpoints, 404 for others", async () => {
       await withTestContext("production-server", async (context: TestContext) => {
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal, true);
+        const { server, port } = await startFixture(context, {
+          signal: controller.signal,
+          debug: true,
+        });
 
         const h = await fetch(`http://127.0.0.1:${port}/healthz`);
         assertEquals(h.status, 200);
@@ -86,9 +67,8 @@ describe(
       await withTestContext("production-server-static", async (context: TestContext) => {
         await writeTextFile(`${context.projectDir}/public/hello.txt`, "hi");
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal);
+        const { server, port } = await startFixture(context, { signal: controller.signal });
 
         const res = await fetch(`http://127.0.0.1:${port}/hello.txt`, {
           headers: { origin: "http://example.com" },
@@ -150,9 +130,8 @@ describe(
       `,
         );
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal);
+        const { server, port } = await startFixture(context, { signal: controller.signal });
 
         const a = await fetch(`http://127.0.0.1:${port}/api/hello`);
         const aj = await a.json();
@@ -216,9 +195,8 @@ describe(
           `export default async function Page(){ return '<div>Hi</div>'; }`,
         );
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal);
+        const { server, port } = await startFixture(context, { signal: controller.signal });
 
         const hyd = await fetch(`http://127.0.0.1:${port}/_veryfront/rsc/client.js`);
         assertEquals(hyd.status, 200);
@@ -254,9 +232,8 @@ describe(
           `export default function Page(){ throw new Error('fail'); }`,
         );
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal);
+        const { server, port } = await startFixture(context, { signal: controller.signal });
 
         const res = await fetch(`http://127.0.0.1:${port}/boom`);
         assertMatch(res.headers.get("content-type") ?? "", /text\/html/i);
@@ -282,9 +259,8 @@ describe(
            export default function Page(){ return <div>Permanent redirect</div>; }`,
         );
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal);
+        const { server, port } = await startFixture(context, { signal: controller.signal });
 
         const res = await fetch(`http://127.0.0.1:${port}/redirect`, {
           redirect: "manual",
@@ -306,7 +282,7 @@ describe(
       });
     });
 
-    it("renders App Router loading fallback HTML when a suspended page later errors", async () => {
+    it("returns an uncached error boundary when a loading page later errors", async () => {
       await withTestContext("production-server-app-loading-error", async (context: TestContext) => {
         try {
           await remove(join(context.projectDir, "app"), { recursive: true });
@@ -335,16 +311,18 @@ describe(
           `export default async function Page(){ await new Promise(r=>setTimeout(r, 20)); throw new Error('boom'); }`,
         );
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal);
+        const { server, port } = await startFixture(context, { signal: controller.signal });
 
         const res = await fetch(`http://127.0.0.1:${port}/a/b`);
-        assertEquals(res.status, 200);
+        assertEquals(res.status, 500);
         assertMatch(res.headers.get("content-type") ?? "", /text\/html/i);
         const html = await res.text();
-        assertStringIncludes(html, "Loading A...");
-        assertStringIncludes(html, "veryfront-hydration-data");
+        assertMatch(html, />ErrA:<!-- -->boom<\/p>/);
+        assertEquals(html.includes("Loading A..."), false);
+        assertEquals(res.headers.get("etag"), null);
+        assertStringIncludes(res.headers.get("cache-control") ?? "", "no-store");
+        assertEquals(html.includes("veryfront-hydration-data"), false);
 
         controller.abort();
         await server.stop();
@@ -373,21 +351,14 @@ describe(
           `export default function Page(){ throw new Error('boom'); }`,
         );
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
         // Start the server with the project registered as local so the SSR
         // error overlay path is active (post-VULN-SRV-1/2, the overlay gates
         // strictly on `isLocalProject`).
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
+        const { server, port } = await startFixture(context, {
           signal: controller.signal,
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
           localProjects: { [context.projectId]: context.projectDir },
         });
-        await server.ready;
 
         const res = await fetch(`http://127.0.0.1:${port}/a/b`);
         assertEquals(res.status, 500);
@@ -402,7 +373,7 @@ describe(
       });
     });
 
-    it("renders the nearest app not-found.tsx with request-scoped node positions", async () => {
+    it("renders the nearest app not-found.tsx with configured node positions", async () => {
       await withTestContext("production-server-app-not-found", async (context: TestContext) => {
         try {
           await remove(join(context.projectDir, "app"), { recursive: true });
@@ -421,48 +392,44 @@ describe(
           `export default function NotFound(){ return <p id="deep-not-found">Missing B</p>; }`,
         );
 
-        const port = await context.allocatePort();
-        const controller = new AbortController();
-        const server = await startServer(
-          context,
-          port,
-          controller.signal,
-          undefined,
-          "production",
-        );
-
-        // Both requests compile through one production server. The trusted
-        // Host-derived request environment is the only varying input, matching
-        // hosted routing and exercising cross-environment cache isolation.
+        // Compile Preview first, then production, to check that shared rendering
+        // caches retain the explicitly configured standalone environment.
         for (
           const scenario of [
             { name: "preview", expectNodePositions: true },
             { name: "production", expectNodePositions: false },
           ] as const
         ) {
-          const host = `${context.projectId}.${scenario.name}.localhost`;
-          const res = await fetchViaLoopbackWithHost({
-            port,
-            host,
-            path: "/a/b/missing",
+          const controller = new AbortController();
+          const { server, port } = await startFixture(context, {
+            signal: controller.signal,
+            defaultEnvironment: scenario.name,
           });
-          assertEquals(res.status, 404);
-          assertMatch(res.headers.get("content-type") ?? "", /text\/html/i);
-          const html = await res.text();
-          // The id attribute only survives a real SSR render:
-          // extractNotFoundText rebuilds the text as a bare <p>, so this
-          // pins the assertions below to the render path.
-          assertStringIncludes(html, 'id="deep-not-found"');
-          assertStringIncludes(html, "Missing B");
-          assertEquals(
-            html.includes('data-node-file="app/a/b/not-found.tsx"'),
-            scenario.expectNodePositions,
-          );
-          assertEquals(html.includes("Root Missing"), false);
+          try {
+            const host = `${context.projectId}.${scenario.name}.localhost`;
+            const res = await fetchViaLoopbackWithHost({
+              port,
+              host,
+              path: "/a/b/missing",
+            });
+            assertEquals(res.status, 404);
+            assertMatch(res.headers.get("content-type") ?? "", /text\/html/i);
+            const html = await res.text();
+            // The id attribute only survives a real SSR render:
+            // extractNotFoundText rebuilds the text as a bare <p>, so this
+            // pins the assertions below to the render path.
+            assertStringIncludes(html, 'id="deep-not-found"');
+            assertStringIncludes(html, "Missing B");
+            assertEquals(
+              html.includes('data-node-file="app/a/b/not-found.tsx"'),
+              scenario.expectNodePositions,
+            );
+            assertEquals(html.includes("Root Missing"), false);
+          } finally {
+            controller.abort();
+            await server.stop();
+          }
         }
-
-        controller.abort();
-        await server.stop();
       });
     });
 
@@ -475,9 +442,8 @@ describe(
           `---\ntitle: Custom Title\ndescription: Custom Description\n---\n\n# Hello\n`,
         );
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal);
+        const { server, port } = await startFixture(context, { signal: controller.signal });
 
         const res = await fetch(`http://127.0.0.1:${port}/`);
         assertEquals(res.status, 200);
@@ -505,9 +471,8 @@ describe(
          export default function Page(){ return '<h1>Hi</h1>'; }`,
         );
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal);
+        const { server, port } = await startFixture(context, { signal: controller.signal });
 
         const res = await fetch(`http://127.0.0.1:${port}/meta`);
         assertEquals(res.status, 200);
@@ -538,9 +503,8 @@ describe(
           `export default async function Page(){ return '<div>RSC Stream</div>'; }`,
         );
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal);
+        const { server, port } = await startFixture(context, { signal: controller.signal });
 
         const resp = await fetch(`http://127.0.0.1:${port}/_veryfront/rsc/stream?page=/rsc`);
         assertEquals(resp.status, 200);
@@ -599,9 +563,8 @@ describe(
         await mkdir(appDir, { recursive: true });
         await writeTextFile(join(appDir, "page.mdx"), `# Home SSR\n\nContent here.`);
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal);
+        const { server, port } = await startFixture(context, { signal: controller.signal });
 
         const res1 = await fetch(`http://127.0.0.1:${port}/`);
         assertEquals(res1.status, 200);
@@ -650,9 +613,8 @@ describe(
           `export async function GET(_req: Request, { params }: any){ return Response.json({ rest: params.rest ?? '' }); }`,
         );
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal);
+        const { server, port } = await startFixture(context, { signal: controller.signal });
 
         const g = await fetch(`http://127.0.0.1:${port}/post/hello`);
         const gj = await g.json();
@@ -706,9 +668,8 @@ describe(
           `"use client"\nexport default function Button(){ return <button id="btn">Click</button>; }`,
         );
 
-        const port = await context.allocatePort();
         const controller = new AbortController();
-        const server = await startServer(context, port, controller.signal);
+        const { server, port } = await startFixture(context, { signal: controller.signal });
 
         const renderRes = await fetch(`http://127.0.0.1:${port}/_veryfront/rsc/render/rsc`, {
           headers: { origin: "https://rsc.test" },

@@ -3,9 +3,59 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "#veryfront/compat/path";
 import { makeTempDir, mkdir, readTextFile, remove, writeTextFile } from "#veryfront/compat/fs.ts";
 import { VeryfrontError } from "#veryfront/errors";
+import { readTypeScriptCompilerOptions } from "#veryfront/extensions/bundler/typescript-config.ts";
 import { readTypeScriptDecoratorOptions } from "veryfront/extensions/bundler";
 
 describe("readTypeScriptDecoratorOptions", () => {
+  it("retains inherited paths origins and honors child overrides", async () => {
+    const projectDir = await makeTempDir();
+    try {
+      for (
+        const [baseUrl, paths] of [
+          [undefined, undefined],
+          ["./overridden", undefined],
+          [undefined, { "@child/*": ["./child/*"] }],
+        ] as const
+      ) {
+        const files = new Map([
+          [
+            join(projectDir, "tsconfig.json"),
+            JSON.stringify({
+              extends: "./config/base.json",
+              compilerOptions: { experimentalDecorators: true, baseUrl, paths },
+            }),
+          ],
+          [
+            join(projectDir, "config/base.json"),
+            JSON.stringify({
+              compilerOptions: { paths: { "@lib/*": ["./lib/*"] }, useDefineForClassFields: false },
+            }),
+          ],
+        ]);
+        const options = await readTypeScriptCompilerOptions({
+          configPath: join(projectDir, "tsconfig.json"),
+          async readTextFile(path) {
+            const source = files.get(path);
+            if (source === undefined) throw new Error("Missing fixture");
+            return source;
+          },
+        });
+        assertEquals(
+          options.paths,
+          paths ? { "@child/*": [join(projectDir, "child/*")] } : {
+            "@lib/*": [
+              baseUrl ? join(projectDir, "overridden/lib/*") : join(projectDir, "config/lib/*"),
+            ],
+          },
+        );
+        assertEquals(options.useDefineForClassFields, false);
+        assertEquals(options.experimentalDecorators, true);
+      }
+    } finally {
+      await remove(projectDir, { recursive: true });
+    }
+  });
+
   it("resolves inherited JSONC compiler flags with child overrides", async () => {
     const files = new Map<string, string>([
       [

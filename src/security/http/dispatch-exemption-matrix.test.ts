@@ -364,7 +364,7 @@ const GATES: readonly Gate[] = [
       // withholds every `x-veryfront-*` header from project code.
       const gating: MiddlewareFunction[] = [
         (c, next) =>
-          c.req.headers.get("authorization")
+          c.request.headers.get("authorization")
             ? next()
             : Promise.resolve(new Response("Unauthorized", { status: 401 })),
       ];

@@ -55,7 +55,7 @@ const pipeline = new MiddlewarePipeline();
 
 // Add middleware
 pipeline.use(async (context, next) => {
-  console.log("Before:", context.req.url);
+  console.log("Before:", context.request.url);
   const response = await next();
   console.log("After:", response.status);
   return response;
@@ -128,7 +128,7 @@ pipeline.use(logger({ format: "json" }));
 pipeline.use(logger({
   format: "custom",
   customFormat: (ctx, start, end) => {
-    return `${ctx.req.method} ${ctx.req.url} ${end - start}ms`;
+    return `${ctx.request.method} ${ctx.request.url} ${end - start}ms`;
   },
 }));
 ```
@@ -256,7 +256,7 @@ interface AuthOptions {
 
 const auth: MiddlewareFactory<AuthOptions> = (options) => {
   return async (ctx, next) => {
-    const token = ctx.req.headers.get("Authorization");
+    const token = ctx.request.headers.get("Authorization");
 
     if (!token) {
       return new Response("Unauthorized", { status: 401 });
@@ -280,12 +280,12 @@ The middleware context provides helpers for common operations:
 
 ```ts
 // Request helpers
-ctx.req.url; // Request URL
-ctx.req.method; // HTTP method
-ctx.req.headers; // Headers object
-await ctx.req.json(); // Parse JSON body
-await ctx.req.text(); // Get text body
-await ctx.req.formData(); // Parse form data
+ctx.request.url; // Request URL
+ctx.request.method; // HTTP method
+ctx.request.headers; // Headers object
+await ctx.request.json(); // Parse JSON body
+await ctx.request.text(); // Get text body
+await ctx.request.formData(); // Parse form data
 
 // Response helpers
 ctx.json(data, status); // JSON response

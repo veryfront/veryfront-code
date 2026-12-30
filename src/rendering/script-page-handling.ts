@@ -1,3 +1,5 @@
+import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
+import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { pathToFileURL } from "node:url";
 import { isBuiltin } from "node:module";
@@ -12,7 +14,8 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { DEFAULT_DASHBOARD_PORT, rendererLogger } from "#veryfront/utils";
 import { rewriteNpmImports } from "#veryfront/transforms/npm-import-rewrites.ts";
-import { dirname, join } from "#veryfront/compat/path/index.ts";
+import { dirname, isAbsolute, join, resolve } from "#veryfront/compat/path/index.ts";
+import { isPathContainedBy } from "#veryfront/platform/adapters/path-containment.ts";
 import { cwd } from "#veryfront/platform/compat/process.ts";
 import { createError, RENDER_ERROR, toError } from "#veryfront/errors";
 import { flattenRouteParams } from "#veryfront/routing";
@@ -54,6 +57,8 @@ interface ScriptPageOptions {
   reactPeers?: LocalReactPeerSnapshot;
   config: VeryfrontConfig;
   projectDir: string;
+  /** Without it, the page names no files of its release. */
+  projectId?: string;
   adapter: RuntimeAdapter;
   params?: Record<string, string | string[]>;
   url?: URL;
@@ -170,9 +175,15 @@ function buildPageContext(
 async function resolveAppComponentPath(
   projectDir: string,
   adapter: RuntimeAdapter,
+  configured: VeryfrontConfig["app"],
 ): Promise<string | undefined> {
-  for (const ext of APP_COMPONENT_EXTENSIONS) {
-    const candidate = join(projectDir, `components/app${ext}`);
+  if (configured === false) return undefined;
+  const paths = configured
+    ? [configured]
+    : APP_COMPONENT_EXTENSIONS.map((ext) => `components/app${ext}`);
+  for (const path of paths) {
+    const candidate = isAbsolute(path) ? path : join(projectDir, path);
+    if (!isPathContainedBy(candidate, projectDir)) continue;
     if (await adapter.fs.exists(candidate)) return candidate;
   }
   return undefined;
@@ -225,7 +236,7 @@ export async function handleScriptPage(
     } as MDXFrontmatter;
 
     const appComponentPath = await awaitAbortable(
-      resolveAppComponentPath(options.projectDir, options.adapter),
+      resolveAppComponentPath(options.projectDir, options.adapter, options.config?.app),
       signal,
     );
 
@@ -317,20 +328,26 @@ async function generateFullHtml(
   const prodHydrationModulePath = releaseHydrationModulePath ??
     (options.mode === "production" ? getProdHydrationModulePath() : undefined);
 
-  const htmlOptions: HTMLGenerationOptions = {
+  const htmlOptions: HTMLGenerationOptions & {
+    releaseAssetManifest: ReleaseAssetManifest | null;
+  } = {
     adapter: options.adapter,
+    releaseAssetManifest: await getReleaseManifestForPage(options.releaseId, {
+      ...options,
+      projectId: options.projectId,
+    }),
     reactPeers: options.reactPeers,
     mode: options.mode as "development" | "production",
     config: options.config,
     moduleServerOrigin: options.url?.origin,
     nestedLayouts: [],
     appPath: appComponentPath,
+    projectDir: options.projectDir,
     nonce: options.nonce,
     releaseId: options.releaseId,
     prodHydrationModulePath,
     ...(hasEnabledDependencySnapshot
       ? {
-        projectDir: options.projectDir,
         dependencyPinningCacheKey: options.dependencyPinningCacheKey,
         dependencyPinningDependencies: options.dependencyPinningDependencies,
         dependencyPinningConfiguredVersions: options.dependencyPinningConfiguredVersions,
@@ -404,9 +421,13 @@ async function readFileWithFallback(
 async function transpileWithEsbuild(
   source: string,
   modulePath: string,
-  resolveDir: string,
+  projectDir: string,
+  adapter: RuntimeAdapter,
 ): Promise<string> {
   const { build } = await import("veryfront/extensions/bundler");
+  const { createRelativeFsPlugin } = await import(
+    "#veryfront/server/handlers/dev/files/esbuild-plugins.ts"
+  );
   const loader = getEsbuildLoader(modulePath);
 
   const result = await build({
@@ -419,22 +440,25 @@ async function transpileWithEsbuild(
     jsxImportSource: "react",
     resolveExtensions: [".ts", ".tsx", ".js", ".jsx", ".mjs"],
     external: ESBUILD_EXTERNALS,
-    plugins: [{
-      name: "node-builtins",
-      setup(build) {
-        build.onResolve(
-          { filter: /.*/ },
-          ({ path }) =>
-            isBuiltin(path)
-              ? { path: path.startsWith("node:") ? path : `node:${path}`, external: true }
-              : undefined,
-        );
+    plugins: [
+      createRelativeFsPlugin(resolve(projectDir), adapter),
+      {
+        name: "node-builtins",
+        setup(build) {
+          build.onResolve(
+            { filter: /.*/ },
+            ({ path }) =>
+              isBuiltin(path)
+                ? { path: path.startsWith("node:") ? path : `node:${path}`, external: true }
+                : undefined,
+          );
+        },
       },
-    }],
+    ],
     stdin: {
       contents: source,
       loader,
-      resolveDir,
+      resolveDir: dirname(modulePath),
       sourcefile: modulePath,
     },
   });
@@ -497,9 +521,8 @@ async function loadScriptModule(
   );
   logger.debug(`Read ${source.length} bytes from adapter`);
 
-  const resolveDir = dirname(normalizedPath) || projectDir;
   const transpiled = await awaitAbortable(
-    transpileWithEsbuild(source, modulePath, resolveDir),
+    transpileWithEsbuild(source, normalizedPath, projectDir, adapter),
     signal,
   );
   logger.debug(`Transpiled ${modulePath}`);

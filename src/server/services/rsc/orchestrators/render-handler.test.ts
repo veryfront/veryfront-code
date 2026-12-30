@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import "#veryfront/transforms/plugins/__tests__/code-parser-setup.ts";
 import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { DEPENDENCY_SNAPSHOT_STORE_UNAVAILABLE } from "#veryfront/errors/error-registry/server.ts";
@@ -7,7 +8,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { RenderHandler } from "./render-handler.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
-import type { RSCRenderer } from "#veryfront/rendering/rsc/server-renderer/index.ts";
+import { RSCRenderer } from "#veryfront/rendering/rsc/server-renderer/index.ts";
 import {
   clearReactVersionCache,
   createDependencyPinningSource,
@@ -553,3 +554,73 @@ describe("server/services/rsc/orchestrators/render-handler", () => {
     });
   });
 });
+
+for (const clientRoutes of [["a"], ["a", "b"]]) {
+  for (const mode of ["development", "production"] as const) {
+    it(`renders ${clientRoutes.length} client pages and a same-named server page in ${mode}`, async () => {
+      const { buildClientManifest } = await import(
+        "#veryfront/rendering/rsc/component-analyzer.ts"
+      );
+      const React = await import("react");
+      const adapter = createMockAdapter();
+      adapter.fs.files.set("/project/app/page.tsx", "export default function Page() {}");
+      for (const route of clientRoutes) {
+        adapter.fs.files.set(
+          `/project/app/${route}/page.tsx`,
+          `'use client'; export default function Page() {}`,
+        );
+      }
+      const manifest = await buildClientManifest("/project", "app", adapter.fs);
+      const renderer = new RSCRenderer({ clientManifest: manifest, projectDir: "/project", mode });
+      const handler = new RenderHandler("/project", () => renderer, mode, "app", {
+        adapter,
+        moduleLoader: () =>
+          Promise.resolve({
+            default: function Page() {
+              return React.createElement("h1", null, "Server home");
+            },
+          }),
+      });
+      const home = await handler.handle("/", new URLSearchParams());
+      assertEquals(home.status, 200);
+      const homePayload = await home.json();
+      assertStringIncludes(homePayload.html, "Server home");
+      assertEquals(homePayload.clientRefs, {});
+      for (const route of clientRoutes) {
+        const response = await handler.handle(`/${route}`, new URLSearchParams());
+        assertEquals(response.status, 200);
+        const payload = await response.json();
+        assertEquals(Object.keys(payload.clientRefs), [`app/${route}/page.tsx`]);
+        assertStringIncludes(payload.html, `data-rsc-component="app/${route}/page.tsx"`);
+        assertEquals(payload.html.includes("Server home"), false);
+      }
+    });
+  }
+}
+
+for (const mode of ["development", "production"] as const) {
+  it(`preserves the named Page export in ${mode} HTML and manifest`, async () => {
+    const { buildClientManifest } = await import("#veryfront/rendering/rsc/component-analyzer.ts");
+    const { ManifestHandler } = await import("./manifest-handler.ts");
+    const adapter = createMockAdapter();
+    adapter.fs.files.set(
+      "/project/app/page.tsx",
+      `'use client'; export const metadata = {}; export function Page() {}`,
+    );
+    const manifest = await buildClientManifest("/project", "app", adapter.fs);
+    const renderer = new RSCRenderer({ clientManifest: manifest, projectDir: "/project", mode });
+    const handler = new RenderHandler("/project", () => renderer, mode, "app", {
+      adapter,
+      moduleLoader: () => Promise.resolve({ metadata: {}, Page: () => null }),
+    });
+    const response = await handler.handle("/", new URLSearchParams());
+    assertEquals(response.status, 200);
+    const payload = await response.json();
+    assertStringIncludes(payload.html, '#Page"');
+    for (const isLocalProject of [true, false]) {
+      const body =
+        await (await new ManifestHandler("/project", { isLocalProject }).handle(manifest)).json();
+      assertEquals(body.modules[0].clientRef.endsWith("#Page"), true);
+    }
+  });
+}

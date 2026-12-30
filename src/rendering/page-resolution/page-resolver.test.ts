@@ -11,7 +11,7 @@ import { PageResolver } from "./page-resolver.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import {
   clearRouterDetectionCacheForProject,
-  primeRouterDetectionCache,
+  detectAppRouter,
 } from "#veryfront/rendering/router-detection.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -99,7 +99,7 @@ describe("rendering/page-resolution/page-resolver", () => {
     });
 
     it("should accept optional projectId", async () => {
-      // The router-detection cache is keyed by projectId, so a primed entry is
+      // The router-detection cache is keyed by projectId, so an earlier result is
       // the observable proof that the constructor kept the identity.
       const adapter = createMockAdapter(
         {
@@ -111,9 +111,14 @@ describe("rendering/page-resolution/page-resolver", () => {
       const config = createMockConfig();
       clearRouterDetectionCacheForProject("my-project");
       clearRouterDetectionCacheForProject("/project");
-      primeRouterDetectionCache("my-project", "app");
 
       try {
+        const appAdapter = createMockAdapter(
+          { "/project": [{ name: "app", isFile: false, isDirectory: true }] },
+          ["/project/app"],
+        );
+        await detectAppRouter("/project", config, appAdapter, { projectId: "my-project" });
+
         const resolver = new PageResolver({
           projectDir: "/project",
           projectId: "my-project",
@@ -134,7 +139,7 @@ describe("rendering/page-resolution/page-resolver", () => {
         assertEquals(
           await withoutProjectId.getRouterMode(),
           "pages",
-          "a resolver without projectId must not read another project's primed detection",
+          "a resolver without projectId must not read another project's detection",
         );
       } finally {
         clearRouterDetectionCacheForProject("my-project");
@@ -648,6 +653,115 @@ describe("rendering/page-resolution/page-resolver", () => {
         false,
         "a missing page must resolve false",
       );
+    });
+
+    function createVirtualAppAdapter(files: string[], resolved: Record<string, string>) {
+      const reads: string[] = [];
+      const adapter = {
+        id: "memory",
+        fs: {
+          ...virtualTextRead(async (path: string) => {
+            reads.push(path);
+            if (!files.includes(path)) throw fileNotFoundError();
+            return "export default function Page() { return null; }";
+          }),
+          resolveFile: async (path: string) => resolved[path] ?? null,
+          stat: async (path: string) => {
+            if (!files.includes(path)) throw fileNotFoundError();
+            return { isFile: true, isDirectory: false, isSymlink: false, size: 1, mtime: null };
+          },
+          readDir: async function* (path: string) {
+            if (path === "/project/app") {
+              yield { name: "[slug]", isFile: false, isDirectory: true };
+            }
+            if (path === "/project/app/[slug]") {
+              yield { name: "page.tsx", isFile: true, isDirectory: false };
+            }
+          },
+          writeFile: async () => {},
+          mkdir: async () => {},
+        },
+        env: { get: () => undefined },
+      } as unknown as RuntimeAdapter;
+      const resolver = new PageResolver({
+        projectDir: "/project",
+        projectId: "exists-metadata",
+        config: createMockConfig({ router: "app" }),
+        adapter,
+      });
+      return { adapter, reads, resolver };
+    }
+
+    it("finds App Router pages from metadata without reading their source", async () => {
+      const { reads, resolver } = createVirtualAppAdapter(
+        ["/project/app/page.tsx", "/project/app/[slug]/page.tsx"],
+        { "/project/app/page": "/project/app/page.tsx" },
+      );
+
+      assertEquals(await resolver.pageExists(""), true);
+      assertEquals(await resolver.pageExists("article"), true);
+      assertEquals(reads, [], "existence must not download page source");
+
+      assertEquals((await resolver.resolvePage("")).entity.path, "/project/app/page.tsx");
+      assertEquals(reads, ["/project/app/page.tsx"], "rendering still reads the source");
+    });
+
+    it("does not report a page the resolver names but the project no longer holds", async () => {
+      const { resolver } = createVirtualAppAdapter(
+        [],
+        { "/project/app/page": "/project/app/page.tsx" },
+      );
+
+      assertEquals(await resolver.pageExists(""), false);
+    });
+
+    it("finds a page the file listing does not show yet by reading it", async () => {
+      const page = "/project/app/page.tsx";
+      const { adapter, reads, resolver } = createVirtualAppAdapter(
+        [page],
+        { "/project/app/page": page },
+      );
+      adapter.fs.stat = () => Promise.reject(fileNotFoundError());
+
+      assertEquals(await resolver.pageExists(""), true);
+      assertEquals(reads, [page]);
+    });
+
+    it("does not report a page resolved outside the app directory", async () => {
+      const outside = "/project/pages/app/page.tsx";
+      const { resolver } = createVirtualAppAdapter([outside], { "/project/app/page": outside });
+
+      assertEquals(await resolver.pageExists(""), false);
+    });
+
+    it("reports a failed metadata lookup instead of a missing page", async () => {
+      const { adapter, resolver } = createVirtualAppAdapter(
+        ["/project/app/page.tsx"],
+        { "/project/app/page": "/project/app/page.tsx" },
+      );
+      const failure = new Error("control plane unavailable");
+      adapter.fs.stat = () => Promise.reject(failure);
+
+      assertStrictEquals(await assertRejects(() => resolver.pageExists(""), Error), failure);
+    });
+
+    it("does not trust metadata where links may be resolved", async () => {
+      const { adapter, reads, resolver } = createVirtualAppAdapter(
+        ["/project/app/page.tsx"],
+        { "/project/app/page": "/project/app/page.tsx" },
+      );
+      Reflect.deleteProperty(adapter.fs, "symlinkSemantics");
+      let stats = 0;
+      adapter.fs.stat = () => {
+        stats++;
+        return Promise.reject(new Error("metadata must not be trusted"));
+      };
+
+      // Without a root-bound snapshot reader the full read refuses such a file system.
+      const error = await assertRejects(() => resolver.pageExists(""), VeryfrontError);
+      assertInstanceOf(error, VeryfrontError);
+      assertStringIncludes(error.message, "snapshot reader");
+      assertEquals([stats, reads.length], [0, 0]);
     });
 
     it("propagates a resolution failure instead of reporting the page missing", async () => {

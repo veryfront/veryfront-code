@@ -1,10 +1,10 @@
-import { isDataControlResult } from "#veryfront/data/helpers.ts";
+import { findDataControlResult } from "#veryfront/data/helpers.ts";
 import type { DataResponseMetadata, DataResult } from "#veryfront/data/types.ts";
 import {
   getAttachedDataResponseMetadata,
   normalizeDataResponseMetadata,
 } from "#veryfront/data/response-metadata.ts";
-import { VeryfrontError } from "#veryfront/errors";
+import { ensureError, VeryfrontError } from "#veryfront/errors";
 
 export type SSRControlOutcome =
   | ({ kind: "not-found" } & DataResponseMetadata)
@@ -52,27 +52,24 @@ interface RedirectResultContext {
 
 interface ErrorBoundarySignal {
   errorBoundaryHtml?: unknown;
+  errorBoundaryCause?: unknown;
+}
+
+/**
+ * What a render throws once an App Router error component rendered as the
+ * response body: the finished document, answered as an uncached 500.
+ */
+export function errorBoundaryRendered(html: string, ssrHash: string, cause: unknown): Error {
+  return Object.assign(new Error("app-router-error-boundary-rendered"), {
+    errorBoundaryHtml: html,
+    errorBoundarySsrHash: ssrHash,
+    errorBoundaryCause: ensureError(cause),
+  });
 }
 
 export function findSSRControlOutcome(error: unknown): SSRControlOutcome | null {
-  const seen = new Set<unknown>();
-  const stack: unknown[] = [error];
-
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current || typeof current !== "object" || seen.has(current)) continue;
-
-    if (isDataControlResult(current)) {
-      return toSSRControlOutcome(current);
-    }
-
-    seen.add(current);
-    stack.push((current as { cause?: unknown }).cause);
-    const aggregated = (current as { errors?: unknown }).errors;
-    if (Array.isArray(aggregated)) stack.push(...aggregated);
-  }
-
-  return null;
+  const control = findDataControlResult(error);
+  return control ? toSSRControlOutcome(control) : null;
 }
 
 export function isSSRControlOutcome(error: unknown): boolean {
@@ -151,10 +148,11 @@ export function resolveSSRFailure(
   const errorObj = error instanceof Error ? error : new Error(String(error));
   const errorBoundaryHtml = (error as ErrorBoundarySignal | undefined)?.errorBoundaryHtml;
   if (typeof errorBoundaryHtml === "string") {
+    const cause = (error as ErrorBoundarySignal).errorBoundaryCause;
     return {
       kind: "app-router-error-boundary",
       html: errorBoundaryHtml,
-      error: errorObj,
+      error: cause instanceof Error ? cause : errorObj,
     };
   }
 

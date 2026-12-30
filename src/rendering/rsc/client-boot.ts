@@ -1,3 +1,4 @@
+import { prepareFrameworkTitlesForReact } from "#veryfront/html/client-head-manager.ts";
 /**
  * Client boot script for RSC hydration and streaming
  * This file is bundled by esbuild at runtime and served as client.js
@@ -248,6 +249,7 @@ async function hydratePageComponent(
       hydrationData,
     );
 
+    prepareFrameworkTitlesForReact(document);
     if (shouldRenderPageComponent(strategy)) {
       ReactDOM.createRoot(hydrationRoot).render(component);
     } else {
@@ -302,7 +304,7 @@ export async function boot(): Promise<void> {
       globalThis.window?.location.search ?? "",
       hydrationData?.dependencyPinningCacheKey,
     );
-    if (shouldHydrateOnly()) {
+    if (shouldHydrateOnly() || hydrationData?.clientBoundaries) {
       await hydrateMarkers();
       return;
     }

@@ -24,6 +24,12 @@ export function containsPathControlCharacters(value: string): boolean {
   return false;
 }
 
+/** App Router groups organize source files without consuming a URL segment. */
+export function isRouteGroup(name: string): boolean {
+  return name.startsWith("(") && name.endsWith(")") && !name.includes("/") &&
+    !name.includes("\\") && !containsPathControlCharacters(name);
+}
+
 export type RouteParameterKind =
   | "dynamic"
   | "catch-all"
@@ -128,6 +134,39 @@ interface RouterBasePath {
 export interface RouterDirectories {
   app?: string;
   pages?: string;
+  /** The router that the project sets. It decides for a file that is in both folders. */
+  router?: "app" | "pages";
+}
+
+/** The router folder that a file of the project is in, by its place in the project. */
+function findRouterBasePath(
+  pageEntityId: string,
+  directories: RouterDirectories,
+  projectDir: string,
+): RouterBasePath | undefined {
+  const path = pageEntityId.replaceAll("\\", "/");
+  const project = `${projectDir.replaceAll("\\", "/").replace(/(?<!\/)\/+$/, "")}/`;
+  // A relative folder can't be told apart from a folder in the project.
+  if (!/^(?:[A-Za-z]:)?\//.test(project)) return undefined;
+  // Only a complete path has the project folder in front.
+  const projectPath = path.startsWith(project)
+    ? path.slice(project.length)
+    : path.replace(/^\/+/, "");
+
+  const findBelow = (type: "app" | "pages") => {
+    const root = (directories[type] ?? type).replaceAll("\\", "/")
+      .replace(/(?:^\/+)|(?:(?<!\/)\/+$)/g, "");
+    return root && projectPath.startsWith(`${root}/`)
+      ? { type, relativePath: projectPath.slice(root.length + 1) }
+      : undefined;
+  };
+  const app = findBelow("app");
+  const pages = findBelow("pages");
+  if (!app || !pages) return app ?? pages;
+  if (directories.router) return directories.router === "pages" ? pages : app;
+  // With a pages folder inside the app folder, only page and route files are the App Router's.
+  const pagesIsInApp = pages.relativePath.length < app.relativePath.length;
+  return pagesIsInApp && !/(?:^|\/)(?:page|route)\.[^/]+$/.test(projectPath) ? pages : app;
 }
 
 function extractPathBelowRoot(pageEntityId: string, root: string): string | null {
@@ -147,7 +186,13 @@ function extractPathBelowRoot(pageEntityId: string, root: string): string | null
 export function extractRouterBasePath(
   pageEntityId: string,
   directories: RouterDirectories = {},
+  projectDir?: string,
 ): RouterBasePath {
+  const inProject = projectDir === undefined
+    ? undefined
+    : findRouterBasePath(pageEntityId, directories, projectDir);
+  if (inProject) return inProject;
+
   const appRelativePath = extractPathBelowRoot(pageEntityId, directories.app ?? "app");
   if (appRelativePath !== null) {
     return { type: "app", relativePath: appRelativePath };
@@ -175,22 +220,28 @@ interface ExtractedRouteParams {
  *
  * @param pageEntityId - The page entity ID (file path)
  * @param slug - The URL slug to match against
+ * @param directories - The configured router folders
+ * @param projectDir - The folder of the project. Its own name is not part of the route.
  * @returns Extracted parameters and whether matching succeeded
  */
 export function extractRouteParams(
   pageEntityId: string,
   slug: string,
   directories: RouterDirectories = {},
+  projectDir?: string,
 ): ExtractedRouteParams {
   const params: Record<string, string | string[]> = Object.create(null);
 
-  const { relativePath } = extractRouterBasePath(pageEntityId, directories);
+  const { type, relativePath } = extractRouterBasePath(pageEntityId, directories, projectDir);
   if (!relativePath) return { params, matched: false };
 
   const pathSegments = relativePath
     .split("/")
+    .filter((segment) => type !== "app" || !isRouteGroup(segment))
     .map(removeFileExtension)
-    .filter((segment) => segment.length > 0 && segment !== "page" && segment !== "route");
+    .filter((segment) => segment.length > 0);
+  // Only the file of an App Router page is not part of the address, not a folder of that name.
+  if (type === "app" && /^(?:page|route)$/.test(pathSegments.at(-1) ?? "")) pathSegments.pop();
 
   const slugSegments = slug.split("/").filter(Boolean);
 
@@ -286,4 +337,57 @@ export function extractParamsFromPattern(
  */
 export function matchesPattern(pattern: string, slug: string): boolean {
   return extractParamsFromPattern(pattern, slug) !== null;
+}
+
+/**
+ * Whether a file an adapter resolved is `stem` plus one page extension. An
+ * adapter may answer with a sibling, whose page has another address. Paths may
+ * be absolute or relative to `projectDir`.
+ */
+export function isPageFileOf(resolvedPath: string, stem: string, projectDir: string): boolean {
+  const toProjectPath = (path: string) => {
+    const normalized = path.replaceAll("\\", "/");
+    const root = projectDir.replaceAll("\\", "/").replace(/\/$/, "");
+    return (normalized.startsWith(`${root}/`) ? normalized.slice(root.length) : normalized)
+      .replace(/^(?:\.?\/)+/, "");
+  };
+  const withoutExtension = toProjectPath(resolvedPath).replace(/\.(?:mdx?|tsx?|jsx?)$/, "");
+  return withoutExtension !== toProjectPath(resolvedPath) &&
+    withoutExtension === toProjectPath(stem);
+}
+
+/** Files with a role in their folder. Their names are not addresses. */
+const APP_ROLE_FILE_NAMES = new Set([
+  "page",
+  "index",
+  "layout",
+  "template",
+  "default",
+  "loading",
+  "error",
+  "global-error",
+  "not-found",
+  "route",
+]);
+
+/** Route groups, intercepted routes and slots are not part of an address. */
+export function isOrganizingDirectory(name: string): boolean {
+  return name.startsWith("(") || name.startsWith("@");
+}
+
+/** Whether a file stem, from the app directory, can hold a page of `getAppPageStems`. */
+export function isAppPageStem(stem: string): boolean {
+  const segments = stem.split("/");
+  const name = segments.at(-1)!;
+  return !segments.some(isOrganizingDirectory) &&
+    (name === "page" || name === "index" || !APP_ROLE_FILE_NAMES.has(name));
+}
+
+/** File stems, from the app directory, that hold the App Router page of an address. */
+export function getAppPageStems(slug: string): string[] {
+  if (slug === "") return ["page", "", "index"];
+  const segments = slug.split("/");
+  if (segments.some(isOrganizingDirectory)) return [];
+  const flat = APP_ROLE_FILE_NAMES.has(segments.at(-1)!) ? [] : [slug];
+  return [`${slug}/page`, ...flat, `${slug}/index`];
 }

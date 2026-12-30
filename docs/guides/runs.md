@@ -18,8 +18,7 @@ runs through the built-in eval task.
 - The run that `runs.getRun()` returns groups its execution details: `target`
   is `{ type, id }`, `input`, `config`, `output`, `error` and `artifacts` sit at
   the top level, and `execution` holds `logs`, `duration_ms`, `exit_code` and
-  `timeout_seconds`. The deprecated `get()` returns the older flat shape,
-  with those fields at the top level.
+  `timeout_seconds`.
 - Runtime adapters such as process execution are implementation details.
 
 ## Prerequisites
@@ -45,6 +44,43 @@ const runs = createRunsClient({
 If you are already running inside a Veryfront request context, the client can
 also pick up request-scoped auth and project context automatically.
 
+## Validate Runs responses in the browser
+
+Use `veryfront/runs/contract` for generated response validation, contract types,
+and operation routes in browser applications. It loads no SDK transport and
+requires no Node builtin shims. The existing `veryfront/runs/target` SDK entry
+continues to include its server transport.
+
+```ts
+import { type RunsResponseOf, validateRunsResponse } from "veryfront/runs/contract";
+
+function readRun(body: unknown): RunsResponseOf<"Run"> {
+  const result = validateRunsResponse("Run", body);
+  if (!result.ok) throw new Error("Invalid Runs response");
+  return result.value;
+}
+```
+
+The validator uses the pinned generated contract for runs, list pages, waits,
+event history, and input requests. It returns validation issues with JSON Pointer
+paths when a response fails the contract.
+
+For `POST /runs`, including retries, use `CreateRunResult`. You get a
+`CreatedRun` when you can read the run. Otherwise, you get a
+`RunCreationReceipt` with only the run UUID and status. Use `id` on a full run
+and `run_id` on a receipt to look up the run by UUID.
+
+```ts
+import { type RunsResponseOf, validateRunsResponse } from "veryfront/runs/contract";
+
+function admittedRunId(body: unknown): string {
+  const result = validateRunsResponse("CreateRunResult", body);
+  if (!result.ok) throw new Error("Invalid run admission response");
+  const run: RunsResponseOf<"CreateRunResult"> = result.value;
+  return "id" in run ? run.id : run.run_id;
+}
+```
+
 ## Create a task run
 
 ```ts
@@ -62,7 +98,7 @@ console.log(accepted.run.status);
 The task, workflow, and eval create helpers accept an optional `name` (1 to
 255 characters) and send it as the canonical run `title`. Omit `name` to leave
 the title to the server, which derives it from the target. Full-resource
-create responses, `get()`, and `list()` retain `title`, as does the canonical
+create responses and `list()` retain `title`, as does the canonical
 `getRun()` resource; a compact create receipt carries only `run_id` and
 `status`, so it has no `title`.
 
@@ -102,8 +138,7 @@ target declares an input or output schema, the run from `runs.getRun()` also
 carries `schemas.input` and `schemas.output`, each with the canonical JSON
 Schema the run was admitted against and its `sha256`. Each is `null` when the
 target declares no schema, and `schemas` is absent on API versions that
-predate it. The deprecated `get()` exposes the digests as
-`input_schema_sha256` and `output_schema_sha256`.
+predate it.
 
 See [Run input and output](./run-input-output.md) for what each run kind
 stores, declared schemas, rejected input, `null` output, and JSON
@@ -133,9 +168,6 @@ await runs.createEvalRun({
 });
 ```
 
-The deprecated `startMode` option remains accepted for source compatibility,
-but task-based eval runs ignore it.
-
 `createEvalRun()` sends `target: { type: "task", id: "eval" }` and places the
 provided eval target in `config.eval_id`. Historical eval executions read back
 as task resources through the canonical API.
@@ -162,9 +194,7 @@ console.log(run.output);
 
 `getRun()` requires the canonical run UUID and returns the grouped run
 resource: its `id` is the UUID, `target` is an object, labels stay available,
-and execution diagnostics live in `execution`. The older `get()` is deprecated:
-it reads the same resource and adapts it to the flat shape existing framework
-callers use. Retain the ETag when preparing a metadata update:
+and execution diagnostics live in `execution`. Retain the ETag when preparing a metadata update:
 
 ```ts
 let etag: string | null = null;
@@ -232,15 +262,18 @@ compaction raises `ContextCompactionError` before generating a summary.
 
 ## Typed Runs contract SDK
 
-`veryfront/runs/target` publishes the typed SDK for the 0.8.9 contract pinned by the npm package. It has one method per contract operation, and its request
-and response types come from that pinned contract. The SDK sends every request
+`veryfront/runs/target` publishes the typed SDK for the 0.8.2 contract pinned
+from maintained API main by the npm package. Its existing methods derive request
+and response types from the pinned contract. `RunsContractOperations` also exposes
+the complete API declarations. The SDK sends every request
 through the canonical Veryfront API transport from `createRunsApiTransport`,
 which handles the API origin, credentials, retries, body limits and telemetry. Set
-`authMode: "api-key"` to send a project API key as `X-API-Key`. Set `baseUrl` to your API origin. The legacy client at
+`authMode: "api-key"` to send a project API key as `X-API-Key`. Set `apiUrl` to your API origin. The legacy client at
 `veryfront/runs` uses the canonical wire contract and adapts the grouped Run
 resource for existing framework callers. Creation returns either this full
 resource or a compact receipt with only `run_id` and `status`. Both variants
-use `run_id` as the canonical UUID. Narrow with `"output" in accepted.run`
+include `run_id`, the public run identifier. Full resources also carry the UUID
+in `id`. Narrow with `"output" in accepted.run`
 before reading full-resource fields, or call `runs.getRun(accepted.run.run_id)`
 to read the current run.
 Caller-selected aliases and workflow `startMode` are rejected; retries use
@@ -256,8 +289,8 @@ import {
 
 const sdk = createRunsSdk({
   transport: createRunsApiTransport({
-    baseUrl: "<RUNS_API_ORIGIN>",
-    getToken: () => process.env.VERYFRONT_API_KEY!,
+    apiUrl: "<RUNS_API_ORIGIN>",
+    authToken: process.env.VERYFRONT_API_KEY!,
   }),
 });
 
@@ -287,15 +320,15 @@ const review = await sdk.createRun({
 });
 ```
 
-The package ships the pinned contract as TypeScript types, not runtime
-validators. An app that consumes the SDK at its own boundary uses these types
-instead of copying the contract, for example `RunsOutput<"getRun">` or
-`RunsContractComponents["schemas"]["Run"]`. If it also validates responses at
-runtime, it types each validator against them. Then a contract change that
-removes or retypes a field fails to compile. A new optional field still
-compiles, so update the validator when the pinned contract changes. Error
-responses reject with a `VeryfrontError`, and `runsProblemOf(error)` returns the
-RFC 9457 problem body.
+The package ships the pinned contract as TypeScript types and shared response
+validators. Use `RunsOutput<"getRun">` or `RunsContractComponents["schemas"]["Run"]`
+for static types, and `validateRunsResponse("Run", body)` to check an unknown
+response at your app boundary. The validator returns a typed value on success or
+contract issues with JSON Pointer paths. Input request validation retains the
+server's `can_respond` value. Use `ListRunEventsResponse` for native history and
+`RunStreamFrame` for native stream frames. The canonical-v1 facade exposes its
+own event parsers. Error responses reject with a `VeryfrontError`, and
+`runsProblemOf(error)` returns the RFC 9457 problem body.
 
 ### Error codes
 
@@ -337,6 +370,45 @@ Schedules are definitions that create runs later. One-time and cron-style
 schedules belong to the platform scheduling API, not to task or workflow
 definitions. Scheduler and runtime-adapter details stay behind the platform API.
 
+Run `veryfront schedule list` or `veryfront schedules` to list local definitions.
+When a definition sets a timezone, the line shows it after the cron expression,
+for example `(30 8 * * 1-5 Europe/Berlin)`. Without a timezone, the line shows
+only the cron expression.
+For a linked project, each line shows the stored schedule status on the main
+branch (`active`, `paused`, or `deleting`) or `[not stored on main]` when no match exists.
+When Cloud reports health and the last run start time, the same line shows
+`[stored: active, health: stale, last run: 2026-12-01T08:00:00.000Z]`.
+If Cloud reports a null start time, the line shows `last run: never`.
+When Cloud reports the next fire time in UTC, the line adds
+`next run: 2026-12-29T08:00:00.000Z`, or `next run: none` if Cloud reports none.
+When Veryfront reports a system pause reason, the line adds `paused: <reason>`
+inside the stored status bracket.
+When Veryfront reports a timezone warning, the line appends
+`timezone warning: <message>` inside the same bracket.
+When the last failure is newer than the last successful run, the line appends
+`last failure: <time> (<code>)` inside the same bracket. It also shows the failure
+when no successful run is recorded. If no failure code is available, it shows
+only the failure time. Equal timestamps and recovered failures add no text.
+The CLI matches by source trigger ID, so a match does not confirm that you
+pushed your latest edits.
+
+With `--json`, each item includes `storedSchedule` with `id` and `status`, or
+`null` for no match. When available, `storedSchedule.health_status` includes
+`state` and `last_run_at`. The last run start is `null` if no start was recorded.
+When available, `storedSchedule.next_run_at` holds the next fire time. It is `null`
+for a paused, deleting or completed schedule, when the run limit is reached, or
+when no next fire can be calculated.
+`storedSchedule.paused_reason` holds the system pause reason when available. It
+is `null` or omitted when Cloud reports no reason.
+`storedSchedule.timezone_warning` holds the timezone warning when available. It
+is `null` for a supported timezone and omitted when unavailable or malformed.
+When available, `storedSchedule.last_failure_at`, `last_failure_code` and
+`last_successful_at` hold the last failure time, failure code and last successful
+run time. These fields can be `null`; older APIs can omit them. JSON retains the
+failure fields after recovery even when the readable line shows no failure.
+If Cloud is unavailable or your login has expired, the CLI
+still lists local definitions and omits the status and `storedSchedule`.
+
 ## Verify it worked
 
 After creating a run, watch its status and event stream:
@@ -377,8 +449,8 @@ own result.
 
 ## Runs target CLI reference
 
-Use `veryfront project runs <command>` with an API that serves the Runs 0.8.9
-contract. The CLI calls the typed Runs SDK.
+Use `veryfront project runs <command>` with an API that serves the Runs 0.8.2
+contract from maintained API main. The CLI calls the typed Runs SDK.
 
 Set `VERYFRONT_API_URL` to your API origin. Use your normal CLI login or a project API key with `--credential-mode api-key`.
 

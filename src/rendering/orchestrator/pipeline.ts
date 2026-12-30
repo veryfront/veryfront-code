@@ -1,3 +1,8 @@
+import {
+  serverClientBoundaryCacheScope,
+  serverClientBoundaryScope,
+} from "#veryfront/rendering/rsc/server-jsx/config.ts";
+import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { getSSRReactRuntimeCacheScope } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import {
@@ -25,8 +30,16 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
+import { warnAboutUnsupportedAuthoring } from "./unsupported-authoring.ts";
+import { preparedSourceGeneration, unsupportedImportRefusal } from "../isolated-worker-render.ts";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
+import {
+  CLIENT_PAGE_CONTAINER,
+  type DocumentState,
+  findBuildChange,
+  PAGE_CONTAINER,
+} from "#veryfront/routing/page-data-address.ts";
 import { createBuildVersion } from "#veryfront/utils/version.ts";
 import { profilePhase, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -37,7 +50,10 @@ import {
   buildDependencyPinnedRenderCacheKey,
   type RenderCacheKeyComposition,
 } from "#veryfront/cache/keys/dependency-pinning.ts";
-import { requestHasCacheSensitiveState } from "#veryfront/cache/request-cacheability.ts";
+import {
+  requestHasCacheSensitiveState,
+  urlHasUnkeyedQueryParams,
+} from "#veryfront/cache/request-cacheability.ts";
 import {
   extractRelativePath as extractRelativePathShared,
   extractRouteParams as extractRouteParamsShared,
@@ -66,10 +82,12 @@ import { selectDataFunctionFor, selectsServerData } from "#veryfront/data/data-f
 import {
   isDataIsolationEnabled,
   isSSRIsolationEnabled,
+  WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
-import { assertHostPageRenderingAllowed } from "../ssr-isolation-gate.ts";
+import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
+import { findAppRouterComponents } from "./isolated-app-router.ts";
 import {
   assertIsolatedRenderSupported,
   renderPageInProjectWorker,
@@ -89,6 +107,7 @@ import {
 import { clearSSRModuleCacheForProject } from "#veryfront/modules/react-loader/index.ts";
 import { setupSSRGlobals } from "../ssr-globals.ts";
 import { LAYOUT_EXTENSIONS } from "../layouts/types.ts";
+import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
 import {
   type ProgressTimeoutControl,
   TimeoutError,
@@ -110,17 +129,29 @@ import {
   getCSSImportReferences,
   runWithCSSCollector,
 } from "#veryfront/modules/react-loader/css-import-collector.ts";
+import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { assembleRenderResult } from "./render-result-assembly.ts";
-import { isMdxEsmExportMismatchError, recoverStaleMdxEsmPreviewCaches } from "../page-rendering.ts";
+import { QueryReads } from "../query-reads.ts";
+import { isContentModulePath } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
+import {
+  isMdxEsmExportMismatchError,
+  prepareMDXPageBundles,
+  recoverStaleMdxEsmPreviewCaches,
+} from "../page-rendering.ts";
 import {
   createDependencyPinningSource,
   resolveDependencyPinningSnapshot,
   resolveProjectReactVersion,
+  withDependencyPinningSourceBoundaryMode,
 } from "#veryfront/transforms/esm/package-registry.ts";
 import {
   type ClientPageIslandPlan,
+  hasUseClientDirective,
+  isClientLayout,
   planClientPageIsland,
+  startsAsAppRouterPage,
 } from "#veryfront/rendering/rsc/page-island.ts";
+import { mayHaveWrapper } from "../layouts/utils/discovery.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
 
 // Extracted modules
@@ -210,6 +241,8 @@ interface PageCssResult {
   css: string | undefined;
   cssAction: PageDataResponse["cssAction"] | undefined;
   cssError: string | undefined;
+  /** False when the styles, or their absence, may depend on what the page read. */
+  ignoresLeftOutParams: boolean;
 }
 
 interface FetchedDataResult {
@@ -280,6 +313,11 @@ function throwRenderAttemptError(
 /** `{ serverData: true }` when any data result came from `getServerData`. */
 function serverDataFlag(results: readonly FetchedDataResult[]): { serverData?: true } {
   return results.some((result) => result.serverData === true) ? { serverData: true } : {};
+}
+
+interface PreloadedPageModules {
+  loadedPage?: Awaited<ReturnType<PageRenderer["preloadComponentPage"]>>;
+  frameworkProviders?: Awaited<ReturnType<LayoutOrchestrator["preloadFrameworkProviders"]>>;
 }
 
 function mergeRenderDataOptions(
@@ -390,6 +428,15 @@ function throwFetchedDataError(error: Error, responseMetadata: DataResponseMetad
   throw error;
 }
 
+/**
+ * Whether a layout renders its own <html> is known only once the page is rendered, so with
+ * layout documents on every route is entered by a document load, which applies the layout's
+ * head as a direct visit does.
+ */
+function requiresDocument(plan: ClientPageIslandPlan | null, clientBoundaries: boolean): boolean {
+  return Boolean(plan?.loadsDocument) || clientBoundaries || isLayoutDocumentsEnabled();
+}
+
 function buildClientPageIslandOptions(pageIslandPlan: ClientPageIslandPlan | null) {
   return pageIslandPlan
     ? {
@@ -472,6 +519,39 @@ export class RenderPipeline {
     });
   }
 
+  private async usesServerClientBoundaries(
+    pageInfo: EntityInfo,
+    nestedLayouts: LayoutItem[],
+  ): Promise<boolean> {
+    const serverPage = isRSCEnabled(this.config.config) &&
+      startsAsAppRouterPage(
+        pageInfo.entity.path,
+        this.config.projectDir,
+        this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
+      ) && !hasUseClientDirective(pageInfo.entity.content ?? "", pageInfo.entity.path);
+    const fs = this.config.adapter.fs;
+    if (!serverPage || !fs) return false;
+    // Preserve the existing document hydration path for client layouts. Their
+    // context and server children cannot be reproduced by independent roots.
+    for (const layout of nestedLayouts) {
+      const path = layout.componentPath ?? layout.path;
+      if (path && await isClientLayout({ kind: layout.kind, path }, fs)) return false;
+    }
+    return true;
+  }
+
+  private withBoundaryMode(options: RenderOptions, enabled: boolean): RenderOptions {
+    if (!isRSCEnabled(this.config.config)) return options;
+    return {
+      ...options,
+      dependencyPinningSource: withDependencyPinningSourceBoundaryMode(
+        options.dependencyPinningSource,
+        this.config.projectDir,
+        enabled,
+      ),
+    };
+  }
+
   private planClientPageIsland(
     pageInfo: EntityInfo,
     nestedLayouts: LayoutItem[],
@@ -495,6 +575,38 @@ export class RenderPipeline {
         isLocalProject: this.config.isLocalProject,
         environment: options?.environment,
       }),
+      isWrapped: async () =>
+        nestedLayouts.length > 0 || Boolean(this.config.config?.app) ||
+        await mayHaveWrapper(pageInfo.entity.path, this.config.projectDir, this.config.adapter),
+    });
+  }
+
+  /** Warn, without waiting, about page and layout code that has no effect. */
+  private checkAuthoring(
+    pageInfo: EntityInfo,
+    nestedLayouts: LayoutItem[],
+    clientBoundaries: boolean,
+    pageIslandPlan: ClientPageIslandPlan | null,
+    options: RenderOptions | undefined,
+  ): void {
+    const serverPaths = new Set(pageIslandPlan?.serverLayouts.map((layout) => layout.path));
+    const layouts = nestedLayouts.map((layout) => {
+      const path = layout.componentPath ?? layout.path ?? "";
+      return { path, staysOnServer: clientBoundaries || serverPaths.has(path) };
+    });
+    void warnAboutUnsupportedAuthoring({
+      projectId: options?.projectId ?? this.config.projectId ?? this.config.projectDir,
+      releaseId: options?.releaseId,
+      projectDir: this.config.projectDir,
+      fs: this.config.adapter.fs,
+      isLocalProject: this.config.isLocalProject,
+      serverComponents: isRSCEnabled(this.config.config),
+      appDir: this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
+      files: [{
+        path: pageInfo.entity.path,
+        source: pageInfo.entity.content,
+        isPage: true,
+      }, ...layouts],
     });
   }
 
@@ -567,12 +679,19 @@ export class RenderPipeline {
     modulePath: string,
     options: RenderOptions | undefined,
   ): Promise<PreparedWorkerModule> {
+    // The page renders in the worker with these versions, so its data does too.
+    const dependencies = isSSRIsolationEnabled()
+      ? options?.dependencyPinningDependencies
+      : undefined;
     const prepare = () =>
       prepareDataModule({
         projectDir: this.config.projectDir,
         modulePath,
         adapter: this.config.adapter,
         config: this.config.config,
+        dependencies,
+      }).catch((error: unknown) => {
+        throw unsupportedImportRefusal(error) ?? error;
       });
     if (this.config.mode === "development") return prepare();
 
@@ -581,6 +700,7 @@ export class RenderPipeline {
       options?.contentSourceId ?? this.config.contentSourceId ?? null,
       options?.releaseId ?? null,
       modulePath,
+      dependencies ? Object.entries(dependencies).sort(([a], [b]) => a < b ? -1 : 1) : null,
     ]);
     const cached = this.preparedDataModules.get(key);
     if (cached) return cached;
@@ -741,14 +861,20 @@ export class RenderPipeline {
         pagePath,
       });
 
-      const extracted = extractRouteParamsShared(pagePath, slug, this.config.directories);
+      const extracted = extractRouteParamsShared(
+        pagePath,
+        slug,
+        this.config.directories,
+        this.config.projectDir,
+      );
       if (extracted.matched) {
         params = extracted.params;
         renderPageLog.debug("Extracted route params", { slug, params });
       }
     }
 
-    const dataContext: DataContext = {
+    // Deployed pages still read `applicationIdentity`, the name used before 0.1.1296.
+    const dataContext: DataContext & { applicationIdentity: DataContext["identity"] } = {
       signal: options.abortSignal ?? options.request?.signal,
       params,
       query: options.staticDataOnly ? new URLSearchParams() : options.url.searchParams,
@@ -760,7 +886,11 @@ export class RenderPipeline {
 
     const fileExtension = getExtensionName(pagePath);
     const isComponentPage = ["tsx", "jsx", "ts", "js"].includes(fileExtension);
-    const routerPath = extractRouterBasePath(pagePath, this.config.directories);
+    const routerPath = extractRouterBasePath(
+      pagePath,
+      this.config.directories,
+      this.config.projectDir,
+    );
 
     const modulesToLoad = collectModulesToLoad(
       pagePath,
@@ -779,6 +909,11 @@ export class RenderPipeline {
         dataContext,
         options,
       );
+      if (dataResults.length > 0) options.queryReads?.markDependent();
+      // A failed function doesn't say which kind it was.
+      if (dataResults.some(({ serverData, error }) => serverData || error)) {
+        options.queryReads?.markServerData();
+      }
       const responseMetadata = this.applyFetchedDataResults(
         slug,
         dataResults,
@@ -821,6 +956,12 @@ export class RenderPipeline {
     if (dataJobs.length === 0) {
       return { params, pageProps, layoutProps };
     }
+    // A data function gets the whole address.
+    options.queryReads?.markDependent();
+    if (
+      !options.staticDataOnly &&
+      dataJobs.some(({ mod }) => selectsServerData(mod as PageWithData, this.config.mode))
+    ) options.queryReads?.markServerData();
 
     const dataWorkerIdentity = await awaitAbortable(
       this.resolveDataWorkerIdentity(options),
@@ -835,7 +976,13 @@ export class RenderPipeline {
           () =>
             withDeadlineSignal(
               (signal) =>
-                this.fetchHostModuleData(dataJobs, dataContext, signal, dataWorkerIdentity),
+                this.fetchHostModuleData(
+                  dataJobs,
+                  dataContext,
+                  signal,
+                  dataWorkerIdentity,
+                  options.repeatsFailure,
+                ),
               DATA_FETCH_TIMEOUT_MS,
               `Data fetch for ${slug}`,
               dataContext.signal,
@@ -873,6 +1020,7 @@ export class RenderPipeline {
     dataContext: DataContext,
     signal: AbortSignal,
     identity: DataWorkerIdentity,
+    repeatsFailure: boolean | undefined,
   ): Promise<FetchedDataResult[]> {
     return Promise.all(dataJobs.map(async (job) => {
       try {
@@ -880,6 +1028,7 @@ export class RenderPipeline {
         const fetchOptions: FetchDataOptions = {
           modulePath: jobPath,
           projectDir: this.config.projectDir,
+          repeatsFailure,
           ...identity,
         };
         const result = await this.dataFetcher.fetchData(
@@ -936,6 +1085,7 @@ export class RenderPipeline {
                     select,
                     prepareModule: () => this.prepareDataModule(job.path, options),
                     timeoutMs: remainingMs,
+                    repeatsFailure: options.repeatsFailure,
                     ...identity,
                   },
                 );
@@ -978,11 +1128,10 @@ export class RenderPipeline {
     return {
       ...base,
       workerScope: this.config.projectId ?? this.config.projectDir,
-      sourceGeneration: JSON.stringify({
-        prepared: true,
-        releaseId: options.releaseId ?? null,
-        contentSourceId: options.contentSourceId ?? this.config.contentSourceId ?? null,
-        environment: options.environment ?? null,
+      sourceGeneration: preparedSourceGeneration({
+        releaseId: options.releaseId,
+        contentSourceId: options.contentSourceId ?? this.config.contentSourceId,
+        environment: options.environment,
       }),
     };
   }
@@ -1100,6 +1249,45 @@ export class RenderPipeline {
     );
   }
 
+  /**
+   * Load the page and the framework providers around it while the page's data
+   * is still being fetched. On a cold server each of them waits on several
+   * shared cache lookups, which would otherwise follow the data fetch.
+   *
+   * Never rejects: whatever failed to load is absent from the result, and the
+   * render loads it again and reports the failure.
+   */
+  private async preloadPageModules(
+    pageInfo: EntityInfo,
+    cachedModule: RenderResult["pageModule"] | undefined,
+    options: RenderOptions,
+    signal: AbortSignal,
+  ): Promise<PreloadedPageModules> {
+    // A script page answers by itself and is never wrapped.
+    if (/\.[jt]s$/.test(pageInfo.entity.path)) return {};
+    const [page, providers] = await Promise.allSettled([
+      this.config.pageRenderer.preloadComponentPage(pageInfo, cachedModule, {
+        ...options,
+        abortSignal: signal,
+      }),
+      this.config.layoutOrchestrator.preloadFrameworkProviders({
+        projectSlug: options?.projectSlug,
+        requestUrl: options?.url,
+        dependencyPinningCacheKey: options?.dependencyPinningCacheKey,
+        dependencyPinningDependencies: options?.dependencyPinningDependencies,
+        dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
+        dependencyPinningSource: options?.dependencyPinningSource,
+        reactPeers: options?.reactPeers,
+        environment: options?.environment,
+        signal,
+      }),
+    ]);
+    return {
+      loadedPage: page.status === "fulfilled" ? page.value : undefined,
+      frameworkProviders: providers.status === "fulfilled" ? providers.value : undefined,
+    };
+  }
+
   private async renderPageAttempt(input: {
     slug: string;
     options: RenderOptions;
@@ -1109,7 +1297,10 @@ export class RenderPipeline {
     shouldCache: boolean;
     pipelineStartTime: number;
   }): Promise<RenderResult> {
-    const { slug, options, timing, cacheResult, cacheKey, shouldCache, pipelineStartTime } = input;
+    const { slug, timing, cacheResult, cacheKey, shouldCache, pipelineStartTime } = input;
+    const queryReads = input.options.queryReads ?? new QueryReads();
+    queryReads.expectPage();
+    let options: RenderOptions = { ...input.options, queryReads };
     const pageResolveStart = performance.now();
     const pageInfo = await profilePhase(
       "render.resolve_page",
@@ -1132,6 +1323,7 @@ export class RenderPipeline {
     let responseHeaders: Record<string, string> | undefined;
     let responseCookies: ResponseCookie[] | undefined;
     let serverData = false;
+    const pagePreloadAbort = new AbortController();
 
     try {
       const skipLayouts = isDotPath({
@@ -1152,6 +1344,12 @@ export class RenderPipeline {
       );
       timing.layoutCollect = Math.round(performance.now() - layoutCollectStart);
 
+      const clientBoundaries = await this.usesServerClientBoundaries(
+        pageInfo,
+        layoutResult.nestedLayouts,
+      );
+      options = this.withBoundaryMode(options, clientBoundaries);
+
       const isolatedRender = isSSRIsolationEnabled();
       const isolatedRenderSupport = {
         pageInfo,
@@ -1161,13 +1359,13 @@ export class RenderPipeline {
         adapter: this.config.adapter,
         config: this.config.config,
         options,
-        hasClientPageIsland: async () =>
-          (await this.planClientPageIsland(pageInfo, layoutResult.nestedLayouts, options)) !==
-            null,
       };
       if (isolatedRender) {
         // Refuse a page this worker render cannot serve before its data runs.
-        await assertIsolatedRenderSupported(isolatedRenderSupport);
+        await awaitAbortable(
+          assertIsolatedRenderSupported(isolatedRenderSupport),
+          options?.abortSignal,
+        );
       } else {
         // Measure, without waiting, what isolated rendering would refuse on this page.
         void noteIsolatedRenderReadiness(isolatedRenderSupport);
@@ -1180,6 +1378,17 @@ export class RenderPipeline {
           : Promise.resolve();
       // An earlier failure leaves this unawaited; a cancelled preload rejects.
       layoutPreloadPromise.catch(() => {});
+      const pagePreloadSignal = options?.abortSignal
+        ? joinPrivateAbortSignals(options.abortSignal, pagePreloadAbort.signal)
+        : pagePreloadAbort.signal;
+      const pagePreloadPromise: Promise<PreloadedPageModules> = isolatedRender
+        ? Promise.resolve({})
+        : this.preloadPageModules(
+          pageInfo,
+          cacheResult?.cachedModule,
+          options,
+          pagePreloadSignal,
+        );
 
       let dataFetchingProps: Record<string, unknown> | undefined;
       let resolvedParams: Record<string, string | string[]> = options?.params
@@ -1226,6 +1435,8 @@ export class RenderPipeline {
                   responseCookies = dataResolution.cookies;
                   serverData = dataResolution.serverData === true;
                 } catch (error) {
+                  // The data decided the response, so nothing will use the page.
+                  pagePreloadAbort.abort(error);
                   if (error instanceof VeryfrontError) throw error;
 
                   renderPageLog.error("Data fetching error", {
@@ -1241,15 +1452,33 @@ export class RenderPipeline {
       }
       timing.dataFetch = Math.round(performance.now() - dataFetchStart);
 
-      const mergedOptions = mergeRenderDataOptions(
-        renderInputOptions,
-        dataFetchingProps,
-        resolvedParams,
-      );
+      const mergedOptions = {
+        ...mergeRenderDataOptions(renderInputOptions, dataFetchingProps, resolvedParams),
+        clientBoundaries,
+        clientBoundaryScope: clientBoundaries
+          ? serverClientBoundaryScope(
+            renderInputOptions.dependencyPinningSource,
+            renderInputOptions.projectId ?? this.config.projectId ?? this.config.projectDir,
+          )
+          : undefined,
+      };
 
       if (isolatedRender) {
+        // The project's process gets the whole query and doesn't report what it read.
+        queryReads.markDependent();
         const ssrStart = performance.now();
         const identity = await this.resolveIsolatedDataWorkerIdentity(options);
+        const clientPage = await awaitAbortable(
+          this.planClientPageIsland(pageInfo, layoutResult.nestedLayouts, mergedOptions),
+          options?.abortSignal,
+        );
+        this.checkAuthoring(
+          pageInfo,
+          layoutResult.nestedLayouts,
+          clientBoundaries,
+          clientPage,
+          options,
+        );
         const { ssrResult, pageBundle } = await profilePhase(
           "render.ssr_isolated",
           () =>
@@ -1264,7 +1493,7 @@ export class RenderPipeline {
                 mergedOptions,
                 layoutDataMap,
                 serializeLayoutProps(layoutDataMap, this.config.projectDir),
-                undefined,
+                buildClientPageIslandOptions(clientPage),
               ),
               layoutDataMap,
               resolvedParams,
@@ -1285,7 +1514,7 @@ export class RenderPipeline {
           ssrResult,
           pageBundle,
           clientModuleCode: pageBundle.clientModuleCode,
-          pageModuleType: "component",
+          pageModuleType: isContentModulePath(pageInfo.entity.path) ? "mdx" : "component",
           shouldCache,
           skipCachePersist: options?.skipCachePersist,
           cacheCoordinator: this.config.cacheCoordinator,
@@ -1301,6 +1530,10 @@ export class RenderPipeline {
       }
 
       const bundlePrepStart = performance.now();
+      const { loadedPage, frameworkProviders } = await awaitAbortable(
+        pagePreloadPromise,
+        options?.abortSignal,
+      );
       const pageBundleResult = await profilePhase(
         "render.prepare_bundles",
         () =>
@@ -1312,6 +1545,7 @@ export class RenderPipeline {
                 slug,
                 cacheResult?.cachedModule,
                 mergedOptions,
+                loadedPage,
               ),
             { "render.slug": slug },
           ),
@@ -1343,6 +1577,13 @@ export class RenderPipeline {
           mergedOptions,
         ),
         options?.abortSignal,
+      );
+      this.checkAuthoring(
+        pageInfo,
+        layoutResult.nestedLayouts,
+        clientBoundaries,
+        pageIslandPlan,
+        options,
       );
       const clientPageIsland = buildClientPageIslandOptions(pageIslandPlan);
       const serializedLayoutProps = serializeLayoutProps(
@@ -1392,6 +1633,8 @@ export class RenderPipeline {
                 options?.environment,
                 options?.dependencyPinningConfiguredVersions,
                 options?.reactPeers,
+                frameworkProviders,
+                queryReads,
               ),
             {
               "render.slug": slug,
@@ -1474,6 +1717,7 @@ export class RenderPipeline {
         headers: responseHeaders,
         cookies: responseCookies,
         serverData,
+        ignoresLeftOutParams: queryReads.ignoresLeftOutParams,
       });
 
       timing.total = Math.round(performance.now() - pipelineStartTime);
@@ -1495,9 +1739,12 @@ export class RenderPipeline {
     options = {
       ...options,
       reactPeers,
-      reactRuntimeCacheScope: reactPeers
-        ? await awaitAbortable(getSSRReactRuntimeCacheScope(reactPeers), options?.abortSignal)
-        : undefined,
+      reactRuntimeCacheScope: serverClientBoundaryCacheScope(
+        reactPeers
+          ? await awaitAbortable(getSSRReactRuntimeCacheScope(reactPeers), options?.abortSignal)
+          : undefined,
+        isRSCEnabled(this.config.config),
+      ),
     };
     const pipelineStartTime = performance.now();
     const timing: Record<string, number> = {};
@@ -1554,23 +1801,23 @@ export class RenderPipeline {
       clearSSRModuleCacheForProject(projectId, { preserveActiveTransforms: true });
     }
 
+    const renderWithReads = () => {
+      const queryReads = options?.queryReads ?? new QueryReads();
+      const attempt = {
+        slug,
+        options: { ...options, queryReads },
+        timing,
+        cacheResult,
+        cacheKey,
+        shouldCache,
+        pipelineStartTime,
+      };
+      return queryReads.run(() => this.renderPageAttempt(attempt));
+    };
     const renderOnce = () =>
       withSpan(
         "render.page",
-        async () => {
-          const { result } = await runWithCSSCollector(() => {
-            return this.renderPageAttempt({
-              slug,
-              options,
-              timing,
-              cacheResult,
-              cacheKey,
-              shouldCache,
-              pipelineStartTime,
-            });
-          });
-          return result;
-        },
+        async () => (await runWithCSSCollector(renderWithReads)).result,
         {
           "render.slug": slug,
           "render.project_id": options?.projectId || this.config.projectDir,
@@ -1613,7 +1860,44 @@ export class RenderPipeline {
 
   /** Resolve page data for SPA client-side navigation without rendering HTML. */
   async resolvePageData(slug: string, options?: RenderOptions): Promise<PageDataResponse> {
-    assertHostPageRenderingAllowed();
+    const queryReads = new QueryReads();
+    return await queryReads.run(() => this.resolvePageDataAttempt(slug, queryReads, options));
+  }
+
+  /**
+   * Whether only a document load can show the page. The browser would find out from its data,
+   * but this can be asked before any code of the project runs for the visitor.
+   */
+  async opensAsDocument(
+    slug: string,
+    documentState: DocumentState,
+    options?: RenderOptions,
+  ): Promise<boolean> {
+    if (isLayoutDocumentsEnabled()) return true;
+    const { build, containers } = documentState;
+    const currentBuild = createBuildVersion(this.resolveProjectUpdatedAt());
+    if (build && findBuildChange(build, currentBuild)) return true;
+    const signal = options?.abortSignal;
+    const { projectDir } = this.config;
+    const pageInfo = await this.config.pageResolver.resolvePage(slug, { signal });
+    const { nestedLayouts } = isDotPath({ slug, filePath: pageInfo.entity.path, projectDir })
+      ? EMPTY_LAYOUT_RESULT
+      : await this.config.layoutOrchestrator.collectLayouts(pageInfo, signal);
+    const plan = await this.planClientPageIsland(pageInfo, nestedLayouts, options);
+    const container = plan ? CLIENT_PAGE_CONTAINER : PAGE_CONTAINER;
+    if (containers && !containers.includes(container)) return true;
+    return requiresDocument(
+      plan,
+      await this.usesServerClientBoundaries(pageInfo, nestedLayouts),
+    );
+  }
+
+  private async resolvePageDataAttempt(
+    slug: string,
+    queryReads: QueryReads,
+    options?: RenderOptions,
+  ): Promise<PageDataResponse> {
+    const isolatedRender = isSSRIsolationEnabled();
     setupSSRGlobals();
     const dependencyPinningSource = options?.dependencyPinningSource ??
       this.getDependencyPinningSource();
@@ -1630,6 +1914,7 @@ export class RenderPipeline {
     );
     options = {
       ...options,
+      queryReads,
       dependencyPinningCacheKey: dependencySnapshot.cacheKey,
       dependencyPinningDependencies: dependencySnapshot.dependencies,
       dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
@@ -1659,6 +1944,28 @@ export class RenderPipeline {
       "page_data.collect_layouts",
       () => this.config.layoutOrchestrator.collectLayouts(pageInfo, options?.abortSignal),
     );
+
+    const clientBoundaries = await this.usesServerClientBoundaries(
+      pageInfo,
+      layoutResult.nestedLayouts,
+    );
+    options = this.withBoundaryMode(options, clientBoundaries);
+
+    if (isolatedRender) {
+      // Refuse what a request for the page itself refuses, before its data runs.
+      await awaitAbortable(
+        assertIsolatedRenderSupported({
+          pageInfo,
+          nestedLayouts: layoutResult.nestedLayouts,
+          layoutBundle: layoutResult.layoutBundle,
+          projectDir: this.config.projectDir,
+          adapter: this.config.adapter,
+          config: this.config.config,
+          options,
+        }),
+        options?.abortSignal,
+      );
+    }
 
     const pagePath = extractRelativePathShared(pageInfo.entity.path, this.config.projectDir);
     const fileExtension = getExtensionName(pageInfo.entity.path);
@@ -1722,24 +2029,38 @@ export class RenderPipeline {
     const errorPath = await profilePhase(
       "page_data.resolve_error_path",
       async () => {
-        const resolved = await this.config.ssrOrchestrator.resolveErrorComponentPath({
-          pageInfo,
-          pageBundle: {} as PageBundle,
-          layoutBundle: layoutResult.layoutBundle,
-          nestedLayouts: layoutResult.nestedLayouts,
-          collectedMetadata: {},
-          slug,
-          cssImports: [],
-          options,
-        });
+        // The host lookup loads the component; this one finds it by path.
+        const resolved = isolatedRender
+          ? (await awaitAbortable(
+            findAppRouterComponents({
+              pagePath: pageInfo.entity.path,
+              projectDir: this.config.projectDir,
+              adapter: this.config.adapter,
+              config: this.config.config,
+            }),
+            options?.abortSignal,
+          )).errorPath
+          : await this.config.ssrOrchestrator.resolveErrorComponentPath({
+            pageInfo,
+            pageBundle: {} as PageBundle,
+            layoutBundle: layoutResult.layoutBundle,
+            nestedLayouts: layoutResult.nestedLayouts,
+            collectedMetadata: {},
+            slug,
+            cssImports: [],
+            options,
+          });
         return resolved ? extractRelativePathShared(resolved, this.config.projectDir) : undefined;
       },
     );
 
-    const { css, cssAction, cssError } = await profilePhase(
+    const { css, cssAction, cssError, ignoresLeftOutParams } = await profilePhase(
       "page_data.resolve_css",
       () => this.resolvePageDataCss(slug, options, projectUpdatedAt, dataResolution),
     );
+
+    const requiresFullDocumentNavigation = requiresDocument(pageIslandPlan, clientBoundaries) ||
+      undefined;
 
     resolvePageDataLog.debug("Resolved page data", {
       slug,
@@ -1749,7 +2070,7 @@ export class RenderPipeline {
       appPath,
       errorPath,
       isolatedClientPage: pageIslandPlan ? true : undefined,
-      requiresFullDocumentNavigation: pageIslandPlan?.serverLayouts.length ? true : undefined,
+      requiresFullDocumentNavigation,
       headingsCount: headings.length,
       hasCss: !!css,
       cssAction,
@@ -1774,7 +2095,7 @@ export class RenderPipeline {
       appPath,
       errorPath,
       isolatedClientPage: pageIslandPlan ? true : undefined,
-      requiresFullDocumentNavigation: pageIslandPlan?.serverLayouts.length ? true : undefined,
+      requiresFullDocumentNavigation,
       releaseId: options?.releaseId,
       releaseAssetModules: buildReleaseAssetModules(options?.releaseAssetManifest),
       headings,
@@ -1782,6 +2103,9 @@ export class RenderPipeline {
       cssAction,
       cssError,
       ...(dataResolution.serverData ? { serverData: true } : {}),
+      ...(queryReads.ignoresLeftOutParams && ignoresLeftOutParams
+        ? { ignoresLeftOutParams: true }
+        : {}),
     };
   }
 
@@ -1797,15 +2121,21 @@ export class RenderPipeline {
     }
 
     try {
-      const bundleResult = await this.config.pageRenderer.preparePageBundles(
-        pageInfo,
-        slug,
-        undefined,
-        {
-          ...options,
-          ...(Object.keys(params).length > 0 ? { params } : {}),
-        },
-      );
+      // An isolated page is only compiled here, never imported.
+      const bundleResult = isSSRIsolationEnabled()
+        ? await prepareMDXPageBundles(pageInfo, this.config.projectDir, {
+          studioEmbed: options?.studioEmbed,
+          abortSignal: options?.abortSignal,
+        })
+        : await this.config.pageRenderer.preparePageBundles(
+          pageInfo,
+          slug,
+          undefined,
+          {
+            ...options,
+            ...(Object.keys(params).length > 0 ? { params } : {}),
+          },
+        );
 
       const pageBundle = bundleResult.pageBundle;
       return {
@@ -1862,7 +2192,12 @@ export class RenderPipeline {
     dataResolution: DataResolutionResult,
   ): Promise<PageCssResult> {
     if (this.hasReadyReleaseCss(options)) {
-      return { css: undefined, cssAction: "clear", cssError: undefined };
+      return {
+        css: undefined,
+        cssAction: "clear",
+        cssError: undefined,
+        ignoresLeftOutParams: true,
+      };
     }
 
     const cssCacheKey = getPageCssCacheKey(
@@ -1874,10 +2209,20 @@ export class RenderPipeline {
       options?.url?.origin,
     );
 
-    const cachedCss = getCachedPageCss(cssCacheKey);
+    const canShareCss = !urlHasUnkeyedQueryParams(
+      options?.url ?? (options?.request ? new URL(options.request.url) : undefined),
+      this.config.queryParamOptions,
+    );
+    const cachedCss = canShareCss ? getCachedPageCss(cssCacheKey) : undefined;
     if (cachedCss) {
       resolvePageDataLog.debug("CSS cache hit", { slug, cssLength: cachedCss.length });
-      return { css: cachedCss, cssAction: undefined, cssError: undefined };
+      // Only styles that don't depend on the request are stored.
+      return {
+        css: cachedCss,
+        cssAction: undefined,
+        cssError: undefined,
+        ignoresLeftOutParams: true,
+      };
     }
 
     let cssSignal: AbortSignal | undefined;
@@ -1885,7 +2230,13 @@ export class RenderPipeline {
       return await withDeadlineSignal(
         (signal) => {
           cssSignal = signal;
-          return this.generatePageDataCss(slug, options, dataResolution, cssCacheKey, signal);
+          return this.generatePageDataCss(
+            slug,
+            options,
+            dataResolution,
+            canShareCss ? cssCacheKey : null,
+            signal,
+          );
         },
         CSS_SSR_TIMEOUT_MS,
         `CSS SSR for ${slug}`,
@@ -1895,7 +2246,22 @@ export class RenderPipeline {
       // A cancelled request must fail, not resolve with a CSS error.
       throwIfAborted(options?.abortSignal);
       if (cssSignal?.aborted && error === cssSignal.reason) {
-        return { css: undefined, cssAction: undefined, cssError: undefined };
+        // The page didn't finish, so nobody knows what it would have read.
+        return {
+          css: undefined,
+          cssAction: undefined,
+          cssError: undefined,
+          ignoresLeftOutParams: false,
+        };
+      }
+      // The page cannot be rendered here, or not now: its data without styles
+      // would be cached as a good answer.
+      if (
+        isSSRIsolationEnabled() &&
+        (projectExecutionUnavailableDetail(error) !== undefined ||
+          error instanceof WorkerPoolLimitError)
+      ) {
+        throw error;
       }
       const errorMessage = error instanceof Error ? error.message : String(error);
       // Surface CSS generation failures instead of silently swallowing them.
@@ -1910,6 +2276,7 @@ export class RenderPipeline {
         css: undefined,
         cssAction: undefined,
         cssError: `CSS generation failed: ${errorMessage}`,
+        ignoresLeftOutParams: false,
       };
     }
   }
@@ -1919,11 +2286,13 @@ export class RenderPipeline {
     slug: string,
     options: RenderOptions | undefined,
     dataResolution: DataResolutionResult,
-    cssCacheKey: string,
+    cssCacheKey: string | null,
     signal: AbortSignal,
   ): Promise<PageCssResult> {
+    const queryReads = new QueryReads();
     const cssRenderOptions: InternalRenderOptions = {
       ...options,
+      queryReads,
       abortSignal: signal,
       delivery: "string",
       skipCacheCheck: true,
@@ -1937,7 +2306,12 @@ export class RenderPipeline {
     );
 
     if (!renderResult?.html) {
-      return { css: undefined, cssAction: undefined, cssError: undefined };
+      return {
+        css: undefined,
+        cssAction: undefined,
+        cssError: undefined,
+        ignoresLeftOutParams: false,
+      };
     }
 
     let cssAction: PageDataResponse["cssAction"] | undefined;
@@ -1974,8 +2348,16 @@ export class RenderPipeline {
     }
 
     throwIfAborted(signal);
-    if (css) cachePageCss(cssCacheKey, css);
-    return { css, cssAction, cssError: undefined };
+    // The key names neither the query nor the data that the page shows.
+    const canStoreCss = queryReads.ignoresLeftOutParams &&
+      options?.queryReads?.ignoresLeftOutParams === true;
+    if (css && cssCacheKey !== null && canStoreCss) cachePageCss(cssCacheKey, css);
+    return {
+      css,
+      cssAction,
+      cssError: undefined,
+      ignoresLeftOutParams: queryReads.ignoresLeftOutParams,
+    };
   }
 
   private hasReadyReleaseCss(options: RenderOptions | undefined): boolean {
@@ -2018,12 +2400,15 @@ export class RenderPipeline {
     options: RenderOptions | undefined,
     dependencyPinningCacheKey: string,
   ): string | null {
+    const url = options?.url ?? (options?.request ? new URL(options.request.url) : undefined);
     const composition: RenderCacheKeyComposition = {
       ...this.config.renderCacheKeyComposition,
       colorScheme: options?.colorScheme,
       reactRuntimeScope: options?.reactRuntimeCacheScope,
+      requestOrigin: options?.cacheKey ? undefined : url?.origin,
     };
     const environment = options?.environment === "preview" ? "preview" : "production";
+    if (urlHasUnkeyedQueryParams(url, this.config.queryParamOptions)) return null;
     if (options?.cacheKey) {
       const cacheKey = `${options.cacheKey}:environment-${environment}`;
       return buildDependencyPinnedRenderCacheKey(
@@ -2043,12 +2428,12 @@ export class RenderPipeline {
     }
 
     const baseKey = `${
-      buildQueryAwareCacheKey(slug, options?.url, this.config.queryParamOptions)
+      buildQueryAwareCacheKey(slug, url, this.config.queryParamOptions)
     }:environment-${environment}`;
     return buildDependencyPinnedRenderCacheKey(
       baseKey,
       dependencyPinningCacheKey,
-      options?.url?.origin,
+      url?.origin,
       composition,
     );
   }

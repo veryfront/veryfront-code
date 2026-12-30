@@ -1,3 +1,4 @@
+import type { QueryReads } from "./query-reads.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import * as React from "react";
@@ -9,7 +10,12 @@ import { createDefaultMDXComponents } from "./utils/index.ts";
 import { extractRouteParams } from "#veryfront/utils/route-path-utils.ts";
 import type { ComponentProps, EntityInfo, MDXComponents, PageBundle } from "#veryfront/types";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
-import { handleComponentPage, prepareComponentPageBundle } from "./component-handling.ts";
+import {
+  handleComponentPage,
+  loadComponentPage,
+  type LoadedComponentPage,
+  prepareComponentPageBundle,
+} from "./component-handling.ts";
 import { handleMDXPage } from "./page-rendering.ts";
 import { SSR_RENDER_TIMEOUT_MS } from "./orchestrator/module-collection.ts";
 import { withDeadlineSignal } from "./utils/stream-utils.ts";
@@ -23,6 +29,8 @@ import type { DependencyPinningSourceInput } from "#veryfront/transforms/esm/pac
 import type { RenderEnvironment } from "#veryfront/rendering/context/render-context.ts";
 
 interface PageRenderOptions {
+  /** Notes the query params that the page reads while it renders. */
+  queryReads?: QueryReads;
   reactPeers?: LocalReactPeerSnapshot;
   params?: Record<string, string | string[]>;
   url?: URL;
@@ -187,6 +195,11 @@ export class PageRenderer {
     return { type: "mdx", extension };
   }
 
+  /** Components an MDX page or layout can use without importing them. */
+  getRegisteredComponentNames(): string[] {
+    return this.componentRegistry.getRegisteredNames();
+  }
+
   /**
    * The hydration bundle of a TSX/JSX page rendered in its project worker.
    * Transforms the page for the browser without importing it on the host.
@@ -223,11 +236,70 @@ export class PageRenderer {
     });
   }
 
+  /**
+   * Load a TSX/JSX page before its data is known. Pass the result to
+   * `preparePageBundles`, which then only builds the element. Other page types
+   * have nothing to load early.
+   */
+  async preloadComponentPage(
+    pageInfo: EntityInfo,
+    cachedModule: RenderResult["pageModule"] | undefined,
+    options?: PageRenderOptions,
+  ): Promise<LoadedComponentPage | undefined> {
+    if (this.detectPageType(pageInfo).type !== "component") return undefined;
+    const reactVersion = await this.awaitReactVersion(options);
+    return await loadComponentPage(
+      pageInfo,
+      this.projectDir,
+      this.adapter,
+      this.componentLoadOptions(reactVersion, cachedModule, options),
+    );
+  }
+
+  /** The React version wait can be shared, so an aborted render only stops waiting for it. */
+  private awaitReactVersion(options?: PageRenderOptions): Promise<string> {
+    return awaitAbortable(
+      this.getReactVersion(
+        options?.dependencyPinningCacheKey,
+        options?.dependencyPinningDependencies,
+        options?.dependencyPinningConfiguredVersions,
+        options?.reactPeers,
+      ),
+      options?.abortSignal,
+    );
+  }
+
+  private componentLoadOptions(
+    reactVersion: string,
+    cachedModule: RenderResult["pageModule"] | undefined,
+    options?: PageRenderOptions,
+  ): NonNullable<Parameters<typeof loadComponentPage>[3]> {
+    return {
+      cachedClientModule: cachedModule?.type === "component" ? cachedModule.code : undefined,
+      moduleServerUrl: this.moduleServerUrl,
+      moduleServerOrigin: options?.url?.origin,
+      projectId: options?.projectId,
+      studioEmbed: options?.studioEmbed,
+      mode: this.mode,
+      environment: options?.environment ?? this.environment,
+      contentSourceId: options?.contentSourceId,
+      reactVersion,
+      reactPeers: options?.reactPeers,
+      dependencyPinningCacheKey: options?.dependencyPinningCacheKey,
+      dependencyPinningDependencies: options?.dependencyPinningDependencies,
+      dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
+      dependencyPinningSource: options?.dependencyPinningSource,
+      serverExternalPackages: this.config.build?.serverExternalPackages,
+      signal: options?.abortSignal,
+    };
+  }
+
   preparePageBundles(
     pageInfo: EntityInfo,
     slug: string,
     cachedModule: RenderResult["pageModule"] | undefined,
     options?: PageRenderOptions,
+    loadedPage?: LoadedComponentPage,
   ): Promise<PageBundleResult> {
     const pageType = this.detectPageType(pageInfo);
 
@@ -253,6 +325,7 @@ export class PageRenderer {
                     reactPeers: options?.reactPeers,
                     config: this.config,
                     projectDir: this.projectDir,
+                    projectId: options?.projectId,
                     adapter: this.adapter,
                     params: options?.params,
                     url: options?.url,
@@ -274,17 +347,7 @@ export class PageRenderer {
           return { collectedMetadata: {}, scriptResult };
         }
 
-        // These waits can be shared with other renders, so an aborted render
-        // stops waiting without cancelling them.
-        const reactVersion = await awaitAbortable(
-          this.getReactVersion(
-            options?.dependencyPinningCacheKey,
-            options?.dependencyPinningDependencies,
-            options?.dependencyPinningConfiguredVersions,
-            options?.reactPeers,
-          ),
-          options?.abortSignal,
-        );
+        const reactVersion = await this.awaitReactVersion(options);
 
         if (pageType.type === "component") {
           let params = options?.params;
@@ -292,7 +355,8 @@ export class PageRenderer {
             const extracted = extractRouteParams(
               pageInfo.entity.path,
               slug,
-              this.config.directories,
+              { ...this.config.directories, router: this.config.router },
+              this.projectDir,
             );
             params = extracted.matched ? extracted.params : undefined;
           }
@@ -312,25 +376,9 @@ export class PageRenderer {
                 this.componentRegistry,
                 this.adapter,
                 {
+                  ...this.componentLoadOptions(reactVersion, cachedModule, options),
                   props: componentProps,
-                  cachedClientModule: cachedModule?.type === "component"
-                    ? cachedModule.code
-                    : undefined,
-                  moduleServerUrl: this.moduleServerUrl,
-                  moduleServerOrigin: options?.url?.origin,
-                  projectId: options?.projectId,
-                  studioEmbed: options?.studioEmbed,
-                  mode: this.mode,
-                  environment: options?.environment ?? this.environment,
-                  contentSourceId: options?.contentSourceId,
-                  reactVersion,
-                  reactPeers: options?.reactPeers,
-                  dependencyPinningCacheKey: options?.dependencyPinningCacheKey,
-                  dependencyPinningDependencies: options?.dependencyPinningDependencies,
-                  dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
-                  dependencyPinningSource: options?.dependencyPinningSource,
-                  serverExternalPackages: this.config.build?.serverExternalPackages,
-                  signal: options?.abortSignal,
+                  loadedPage,
                 },
               ),
             { "render.component_path": pageInfo.entity.path },
@@ -369,6 +417,7 @@ export class PageRenderer {
               {
                 params: options?.params,
                 url: options?.url,
+                queryReads: options?.queryReads,
                 precompiledModule: cachedModule?.type === "mdx" ? cachedModule.code : undefined,
                 projectId: options?.projectId,
                 studioEmbed: options?.studioEmbed,

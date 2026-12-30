@@ -1,3 +1,4 @@
+import { requestRecord } from "../utils/request-record.ts";
 import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
 import { decodeIdentityHeaderValue } from "#veryfront/utils/header-identity.ts";
 import { parseProjectDomain } from "../utils/domain-parser.ts";
@@ -7,6 +8,7 @@ import {
   isControlPlaneRuntimeCapabilitiesRequest,
   isSignedControlPlaneDispatch,
 } from "#veryfront/channels/control-plane.ts";
+import { isProjectRunExecutionRoute } from "#veryfront/channels/control-plane-routes.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
@@ -58,6 +60,7 @@ export interface PrepareProjectRequestInput {
   req: Request;
   url: URL;
   isProxyMode: boolean;
+  defaultEnvironment?: "preview" | "production";
   trustProxy?: ProxyTrustVerifier;
   installedProject?: InstalledProjectHttpBinding;
 }
@@ -188,7 +191,7 @@ export async function prepareProjectRequest(
   if (input.installedProject) {
     if (isProxyMode) throw new TypeError("Installed project identity cannot be used in proxy mode");
     const binding = input.installedProject;
-    return {
+    return requestRecord({
       url,
       headers: {
         projectId: binding.projectId,
@@ -229,20 +232,31 @@ export async function prepareProjectRequest(
         environment: "production",
         releaseId: binding.releaseId,
       },
-    };
+    });
   }
   const proxyTrusted = isProxyMode ? await (input.trustProxy ?? isProxyTrusted)(req) : undefined;
-  // In shared mode, only the same operator-owned proxy decision that admits
-  // the request may authorize canonical cache and secret-fetch identity.
-  // Standalone runtimes retain their existing direct-header contract.
-  const identityHeadersTrusted = !isProxyMode || proxyTrusted === true;
+  // Local development and evaluation can supply project metadata directly.
+  // A standalone production listener keeps its configured runtime settings.
+  const standaloneProduction = !isProxyMode && input.defaultEnvironment === "production";
+  const identityHeadersTrusted = isProxyMode ? proxyTrusted === true : !standaloneProduction;
   const forwardedHeadersTrusted = proxyTrusted ??
     (getHostEnv("VERYFRONT_TRUST_FORWARDED_HEADERS") === "1");
-  const headers = extractRequestHeaders(req, url, forwardedHeadersTrusted, identityHeadersTrusted);
+  const headers = extractRequestHeaders(
+    req,
+    url,
+    proxyTrusted,
+    identityHeadersTrusted,
+    !standaloneProduction,
+  );
   const requestContext = createRequestContext(req, {
     proxyTrusted: forwardedHeadersTrusted,
     allowHostTokenFallback: !isProxyMode,
   });
+  if (standaloneProduction) {
+    requestContext.mode = "production";
+    requestContext.branch = null;
+    requestContext.slug = headers.projectSlug ?? "";
+  }
 
   const hostHeader = getEffectiveRequestHost(req, url, forwardedHeadersTrusted);
   const previewIds = requestContext.mode === "preview"
@@ -257,7 +271,7 @@ export async function prepareProjectRequest(
   }
   const domain = hostHeader.replace(/:\d+$/, "");
 
-  return {
+  return requestRecord({
     url,
     headers,
     requestContext,
@@ -291,7 +305,7 @@ export async function prepareProjectRequest(
       identityHeadersTrusted,
       !!previewIds && (headers.projectId !== previewIds.projectId || !requestContext.branch),
     ),
-  };
+  });
 }
 
 export async function resolveProjectIdentity(
@@ -303,14 +317,14 @@ export async function resolveProjectIdentity(
 
   if (input.installedProject) {
     const binding = input.installedProject;
-    return {
+    return requestRecord({
       projectId: binding.projectId,
       projectSlug: binding.projectSlug,
       releaseId: binding.releaseId,
       environmentName: binding.environmentName,
       proxyEnv: "production",
       parsedDomain: installedProjectDomain(binding),
-    };
+    });
   }
 
   return await resolveProject(input.req, input.url, input.headers, {
@@ -372,14 +386,14 @@ export async function resolveProjectRuntimeContext(
         )
         : {};
 
-      return {
+      return requestRecord({
         sourceContext,
         preparedContext: await prepareDeclarativeConfigContext({
           environmentName,
           environment,
         }),
         environment,
-      };
+      });
     })();
     return hostedConfigLoadPromise;
   };
@@ -439,14 +453,14 @@ export async function resolveProjectRuntimeContext(
   input.onEnvironmentResolved?.(envRes);
 
   if (envRes.errorResponse) {
-    return {
+    return requestRecord({
       adapter: adapterRes,
       environment: envRes,
       handlerContext: undefined,
       rawEnvVars: {},
       projectTraceConfig: { status: "disabled" },
       sourceIntegrationPolicy: normalizeSourceIntegrationPolicy(undefined),
-    };
+    });
   }
 
   // The process-wide SecurityConfigLoader is valid only for a standalone
@@ -479,6 +493,7 @@ export async function resolveProjectRuntimeContext(
       adapterRes.configOutcome !== "deferred"
     ? await deriveProjectCspOrigins({
       signal: input.req.signal,
+      singleUseCredential: isProjectRunExecutionRoute(input.req.method, input.url.pathname),
       adapter: adapterRes.adapter,
       projectSlug: projectRes.projectSlug,
       projectId: projectRes.projectId,
@@ -631,14 +646,14 @@ export async function resolveProjectRuntimeContext(
     );
   }
 
-  return {
+  return requestRecord({
     adapter: adapterRes,
     environment: envRes,
     handlerContext,
     rawEnvVars,
     projectTraceConfig,
     sourceIntegrationPolicy,
-  };
+  });
 }
 
 function createProxyGuard(
@@ -750,6 +765,8 @@ export async function deriveProjectCspOrigins(args: {
   releaseId: string | undefined;
   branch: string | null | undefined;
   environmentName: string | undefined;
+  /** See `ProjectContextOptions.singleUseCredential`. */
+  singleUseCredential?: boolean;
 }): Promise<SecurityConfig["derivedCsp"]> {
   // Each early return below is indistinguishable, from the served header, from
   // a project that references no external origins. Naming which one fired is
@@ -838,6 +855,7 @@ export async function deriveProjectCspOrigins(args: {
         releaseId: args.releaseId ?? null,
         branch: args.branch ?? null,
         environmentName: args.environmentName ?? null,
+        ...(args.singleUseCredential ? { singleUseCredential: true } : {}),
       },
     ) as SecurityConfig["derivedCsp"];
   } catch (error) {

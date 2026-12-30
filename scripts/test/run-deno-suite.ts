@@ -1,5 +1,6 @@
+import { stripVTControlCharacters } from "node:util";
 import { parseArgs } from "#std/flags";
-import { planSuiteFiles, type SuitePlanId } from "./run-suite.ts";
+import type { SuitePlanId } from "./run-suite.ts";
 import {
   buildTestProcessEnv,
   DENO_TEST_ENV,
@@ -111,6 +112,7 @@ export const DENO_SUITE_PROFILES: Readonly<
     extraFlags: [
       "--ignore=tests/bun,tests/e2e," +
       "tests/integration/compiled-binary-e2e.memory-recycle.test.ts," +
+      "tests/integration/compiled-binary-e2e.module-load-guard.test.ts," +
       "tests/integration/compiled-binary-e2e.shard-1.test.ts," +
       "tests/integration/compiled-binary-e2e.shard-2.test.ts," +
       "tests/integration/compiled-binary-e2e.shard-3.test.ts",
@@ -290,6 +292,88 @@ export function buildDenoSuiteCommandArgs(
   ];
 }
 
+/** Match the pretty reporter's result lines, excluding captured test output. */
+export function createDenoFailureDetector() {
+  const decoder = new TextDecoder();
+  let pending = "";
+  let inOutput = false;
+  return (chunk: Uint8Array): boolean => {
+    const lines = (pending + decoder.decode(chunk, { stream: true })).split(
+      "\n",
+    );
+    // Only the result suffix matters. Do not retain arbitrarily long log lines.
+    pending = lines.pop()!.slice(-512);
+    for (const raw of lines) {
+      const line = stripVTControlCharacters(raw).trimEnd();
+      const marker =
+        /^-+ (?:pre-test |post-test )?output -+$|-{5} (?:pre-test |post-test )?output( end) -{5}$/
+          .exec(
+            line,
+          );
+      if (marker) inOutput = !marker[1];
+      if (
+        !inOutput &&
+        / \.\.\. FAILED (?:\(due to \d+ failed steps?\) )?\(\d[^)]*\)$/.test(
+          line,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+}
+
+/**
+ * Deno reports nested failures before the enclosing suite finishes. Even
+ * --fail-fast waits for running suites, so a blocked sibling can prevent the
+ * shard from ever receiving a status. Give normal failures time to print
+ * their stacks, then ask Deno to list pending tests and exit.
+ */
+export async function waitForIntegrationBatch(
+  child: Deno.ChildProcess,
+  { output = Deno.stdout.writable, graceMs = 30_000 }: {
+    output?: WritableStream<Uint8Array>;
+    graceMs?: number;
+  } = {},
+): Promise<Deno.CommandStatus> {
+  const failed = createDenoFailureDetector();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let exited = false;
+  let interrupted = false;
+
+  function interrupt() {
+    interrupted = true;
+    console.error(
+      "[integration] Batch did not exit after a failed test. Interrupting Deno.",
+    );
+    child.kill("SIGINT");
+    // A worker can install its own signal handler.
+    timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+  }
+
+  const monitor = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      controller.enqueue(chunk);
+      if (!exited && timer === undefined && failed(chunk)) {
+        timer = setTimeout(interrupt, graceMs);
+      }
+    },
+  });
+  const [status] = await Promise.all([
+    child.status.then((status) => {
+      exited = true;
+      clearTimeout(timer);
+      return status;
+    }),
+    child.stdout.pipeThrough(monitor).pipeTo(output, { preventClose: true }),
+  ]);
+  if (interrupted && status.success) {
+    throw new Error("Integration batch reported a failure before interruption");
+  }
+  return status;
+}
+
 /** Report the raw child termination before preserving its failure exit code. */
 export function handleDenoSuiteStatus(
   status: Deno.CommandStatus,
@@ -322,6 +406,7 @@ if (import.meta.main) {
     );
     Deno.exit(2);
   }
+  const { planSuiteFiles } = await import("./run-suite.ts");
   const plan = await planSuiteFiles({ suite });
   const profile = DENO_SUITE_PROFILES[suite];
   const batches = partitionDenoSuiteFiles(
@@ -337,7 +422,7 @@ if (import.meta.main) {
         }/${batches.length} (${files.length} files)`,
       );
     }
-    const status = await new Deno.Command("deno", {
+    const child = new Deno.Command("deno", {
       args: buildDenoSuiteCommandArgs(suite, files, {
         ...(flags.coverageDir ? { coverageDir: flags.coverageDir } : {}),
         parallel: shouldRunDenoBatchInParallel(profile.parallel, files),
@@ -346,9 +431,10 @@ if (import.meta.main) {
       clearEnv: true,
       env: buildDenoSuiteProcessEnv(suite, Deno.env.toObject()),
       stdin: "inherit",
-      stdout: "inherit",
+      stdout: "piped",
       stderr: "inherit",
-    }).spawn().status;
+    }).spawn();
+    const status = await waitForIntegrationBatch(child);
     handleDenoSuiteStatus(status, suite, index + 1, batches.length);
   }
 }

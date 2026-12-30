@@ -98,6 +98,33 @@ Background revalidation and shared work such as CSS compilation can finish
 and populate caches. Synchronous rendering with `renderToString` runs to
 completion.
 
+### Keep a helper on the server
+
+Add `import "server-only";` to a helper that only server components or data
+functions should load. For example, put the marker in the loader used by
+`getServerData` above.
+
+```ts
+// app/server/loaders.ts
+import "server-only";
+import type { DataContext } from "veryfront";
+
+export function loadDashboard({ query }: DataContext) {
+  return { user: { name: query.get("name") ?? "Ada" } };
+}
+```
+
+When building pages, server components, data functions and API routes,
+Veryfront resolves the marker to an empty module. You do not need to install
+a package. `npm:server-only` and versioned imports such as `server-only@0.0.1`
+and `npm:server-only@0.0.1` work the same way.
+
+If a client component imports the helper, even through another module,
+Veryfront refuses to bundle it for the browser. Move the call into a server
+component or a data function and pass only the values the browser needs as
+props. The marker protects the module source. Values you return in `props`
+are still visible to the browser.
+
 ## Set response headers and cookies
 
 Return `headers` or `cookies` from `getServerData` to add metadata to the full
@@ -301,7 +328,7 @@ For data that loads after the page renders, fetch in a client component:
 import { useEffect, useState } from "react";
 
 export default function Search() {
-  const [results, setResults] = useState([]);
+  const [results, setResults] = useState<{ id: string; title: string }[]>([]);
 
   useEffect(() => {
     fetch("/api/search?q=react")
@@ -326,3 +353,30 @@ export default function Search() {
 - For client-side fetching, open the browser dev tools network tab. The
   request should fire after the page paints and the rendered output should
   match the response.
+
+### Variable keys in data functions
+
+Your own files can read a variable key, such as `texts[lang][key]`, when the
+compiled server runs them in a separate process for the project. The table can
+come from the same file, another file, a prop or a parameter.
+
+In every other project worker, a data function can read a variable key only from
+a plain object declared in the same module. To support both, keep a translation
+table beside the helper that reads it, and import that helper from your page:
+
+```ts
+const texts: Record<string, string> = { greeting: "Hello" };
+
+export function text(key: string) {
+  return texts[key];
+}
+```
+
+Nested lookups such as `texts[lang][key]` are refused there, even when the table
+is declared in the same module. Use a flat table or a `Map` for these lookups.
+
+In those workers, use a `Map` and its `get(key)` method for a table that is
+passed as a parameter or imported from another module. The module check cannot prove that an arbitrary value
+is a plain object. A variable property key on a function can reach its
+`constructor` and execute code outside the remote import checks, so that lookup
+is refused before the module runs.

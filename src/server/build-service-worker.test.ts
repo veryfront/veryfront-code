@@ -191,7 +191,7 @@ describe("server/build-service-worker", () => {
             },
           }),
         );
-        assertStringIncludes(output, "/_veryfront/main.js");
+        assertStringIncludes(output, "/_veryfront/chunks/main.js");
       });
 
       it("should include CSS files from chunks", () => {
@@ -210,7 +210,7 @@ describe("server/build-service-worker", () => {
             },
           }),
         );
-        assertStringIncludes(output, "/_veryfront/main.css");
+        assertStringIncludes(output, "/_veryfront/chunks/main.css");
       });
 
       it("should include import dependencies from chunks", () => {
@@ -244,6 +244,27 @@ describe("server/build-service-worker", () => {
           }),
         );
         assertStringIncludes(output, "/_veryfront/chunks/shared-utils.js");
+      });
+
+      it("resolves splitter paths against the chunk directory, not its parent", () => {
+        const urls = parseStaticCacheUrls(generateServiceWorker(
+          createManifest({
+            chunks: {
+              version: "1.0",
+              routes: {},
+              chunks: {
+                "mail.js": { file: "mail.js", imports: ["chunks/chunk-ABC.js"] },
+              },
+              shared: ["chunks/chunk-ABC.js"],
+            },
+            routes: [{ path: "/mail", slug: "mail", chunks: ["chunks/chunk-ABC.js"] }],
+          }),
+        ));
+        assertEquals(
+          urls.filter((url) => url !== "/sw.js" && !DEFAULT_STATIC_CACHE_URLS.includes(url)),
+          ["/_veryfront/chunks/chunks/chunk-ABC.js", "/_veryfront/chunks/mail.js"],
+          "the splitter writes entries to _veryfront/chunks and shared chunks to _veryfront/chunks/chunks",
+        );
       });
     });
 
@@ -441,9 +462,9 @@ describe("server/build-service-worker", () => {
         assertStringIncludes(output, "/_veryfront/prefetch.js");
 
         // Chunk files
-        assertStringIncludes(output, "/_veryfront/main.js");
-        assertStringIncludes(output, "/_veryfront/main.css");
-        assertStringIncludes(output, "/_veryfront/about.js");
+        assertStringIncludes(output, "/_veryfront/chunks/main.js");
+        assertStringIncludes(output, "/_veryfront/chunks/main.css");
+        assertStringIncludes(output, "/_veryfront/chunks/about.js");
 
         // Import dependencies
         assertStringIncludes(output, "/_veryfront/chunks/vendor.js");

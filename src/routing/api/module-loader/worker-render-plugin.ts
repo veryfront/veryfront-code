@@ -6,12 +6,16 @@
  * copy of React fails at the first hook. React imports therefore resolve to the
  * namespace the worker publishes before it evaluates the module.
  *
- * The framework's React runtime (`veryfront/head`, `veryfront/router`,
- * `veryfront/context`) is bundled from framework source against that same
- * React. Its contexts are keyed by `Symbol.for`, so every bundled copy shares
- * one provider identity. Any other framework or `react-dom` import is refused
- * at build time with a clear reason, so an unsupported page fails closed on
- * the host before the worker is asked to run it.
+ * The framework's React components (`veryfront/head`, `veryfront/chat` and
+ * the rest of `worker-render-framework-imports.ts`) are bundled from framework
+ * source against that same React. A page and its layouts are one module, so
+ * they share each component's contexts; the router and page contexts, which
+ * the worker provides, are keyed by `Symbol.for`. npm packages the project
+ * does not install link from the dependency store against that same React.
+ * `react-dom` is the renderer's own as well. Any other framework import and
+ * any other React version are refused at build time with a clear reason, so an
+ * unsupported page fails closed on the host before the worker is asked to run
+ * it.
  *
  * @module routing/api/module-loader/worker-render-plugin
  */
@@ -19,35 +23,48 @@
 import type { OnLoadArgs, OnResolveArgs, Plugin } from "veryfront/extensions/bundler";
 import * as pathHelper from "#veryfront/compat/path";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
-import {
-  classifyComponentExport,
-  selectComponentExport,
-} from "#veryfront/modules/react-loader/extract-component.ts";
 import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
+import {
+  parseConfiguredExternalEsmShUrl,
+  parseEsmShUrl,
+} from "#veryfront/transforms/shared/esm-sh-specifier.ts";
+import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
+import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
+import { versionAdmission } from "#veryfront/platform/compat/semver.ts";
 import { scopedCssModuleProxyExpression } from "#veryfront/transforms/pipeline/stages/ssr-css-strip.ts";
 import { resolveCssModuleKey } from "#veryfront/transforms/css-modules/naming.ts";
+import {
+  isPackageInstalled,
+  isRegistryVersion,
+  type PackageSourceSelector,
+} from "./dependency-store-plugin.ts";
 import {
   type ProjectSourceSnapshot,
   rethrowProjectBoundaryViolation,
 } from "./project-source-snapshot.ts";
+import { UNSUPPORTED_RENDER_PREFIX } from "./isolated-page-entry.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import { resolveFrameworkSourcePath } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import {
-  isSafeFrameworkSourceKey,
-  resolveFrameworkSourcePath,
-} from "#veryfront/platform/compat/framework-source-resolver.ts";
+  FRAMEWORK_CONFIG_KEY,
+  FRAMEWORK_CONFIG_SOURCE,
+  generatedFrameworkSource,
+  renderedFrameworkKey,
+  resolveFrameworkImport,
+  withheldExportOf,
+} from "./worker-render-framework-imports.ts";
 
 /** Global key the worker publishes the renderer's React namespace under. */
 export const WORKER_RENDER_REACT_KEY = "veryfront.isolated-ssr.react.v1";
 
-/** Prefix of the build error for an import isolated rendering cannot link yet. */
-export const UNSUPPORTED_RENDER_IMPORT_PREFIX = "Isolated page rendering does not support";
+/** Global key the renderer publishes its `react-dom` under, beside its React. */
+export const WORKER_RENDER_REACT_DOM_KEY = "veryfront.isolated-ssr.react-dom.v1";
 
 const REACT_NAMESPACE = "vf-worker-render-react";
 const FRAMEWORK_NAMESPACE = "vf-worker-render-framework";
 const STYLESHEET_NAMESPACE = "vf-worker-render-stylesheet";
 
-/** Framework entry points bundled into a worker-rendered module. */
-const FRAMEWORK_RUNTIME_KEY = "react/runtime/core";
+/** Framework entry points that only render, which a data module gets a stub for. */
 export const BUNDLED_FRAMEWORK_SPECIFIERS: ReadonlySet<string> = new Set([
   "veryfront/head",
   "veryfront/router",
@@ -57,11 +74,13 @@ export const BUNDLED_FRAMEWORK_SPECIFIERS: ReadonlySet<string> = new Set([
   "veryfront/react/context",
 ]);
 
-const REACT_SOURCE = `
-const React = globalThis[Symbol.for(${JSON.stringify(WORKER_RENDER_REACT_KEY)})];
-if (!React) throw new Error("The project worker did not publish its renderer's React");
-module.exports = React;
+function publishedModuleSource(name: string, key: string): string {
+  return `
+const published = globalThis[Symbol.for(${JSON.stringify(key)})];
+if (!published) throw new Error("The project worker did not publish its renderer's ${name}");
+module.exports = published;
 `;
+}
 
 /**
  * The automatic JSX runtime expressed through \`createElement\`: \`props\`
@@ -75,38 +94,97 @@ function jsx(type, props, key) {
 module.exports = { jsx, jsxs: jsx, jsxDEV: jsx, Fragment: React.Fragment };
 `;
 
+const REACT_MODULE_SOURCES: ReadonlyMap<string, string> = new Map([
+  ["react", publishedModuleSource("react", WORKER_RENDER_REACT_KEY)],
+  ["react-dom", publishedModuleSource("react-dom", WORKER_RENDER_REACT_DOM_KEY)],
+  ["jsx-runtime", JSX_RUNTIME_SOURCE],
+]);
+
+function unsupportedMessage(what: string): string {
+  return `${UNSUPPORTED_RENDER_PREFIX} ${what} yet`;
+}
+
 function unsupported(what: string): { errors: Array<{ text: string }> } {
-  return { errors: [{ text: `${UNSUPPORTED_RENDER_IMPORT_PREFIX} ${what} yet` }] };
+  return { errors: [{ text: unsupportedMessage(what) }] };
 }
 
-function stripSourceExtension(key: string): string {
-  return key.replace(/\.(?:tsx|ts|jsx|js)$/, "");
-}
+/** The React entry points the renderer's React provides. */
+const RENDERER_REACT_SUBPATHS: ReadonlySet<string> = new Set([
+  "",
+  "/jsx-runtime",
+  "/jsx-dev-runtime",
+]);
+const RENDERER_REACT_DOM_SUBPATHS: ReadonlySet<string> = new Set([""]);
 
-/** Resolve an import made by bundled framework source to a framework key. */
-function resolveFrameworkImport(specifier: string, importerKey: string): string | null {
-  let key: string;
-  if (specifier.startsWith("#veryfront/")) {
-    key = specifier.slice("#veryfront/".length);
-  } else if (specifier.startsWith("./") || specifier.startsWith("../")) {
-    key = pathHelper.normalize(pathHelper.join(pathHelper.dirname(importerKey), specifier));
-  } else {
-    return null;
+/**
+ * A module esm.sh has already built, such as `/es2022/swr.mjs`. It imports a
+ * fixed copy of React by path, so the store cannot link it to the renderer's.
+ */
+const ESM_SH_BUILD_PATH = /^\/(?:X-[^/]+\/|(?:es\d{4}|esnext|deno|denonext|node)\/.*\.mjs$)/;
+
+function decodedVersion(version: string): string {
+  try {
+    return decodeURIComponent(version);
+  } catch {
+    return version;
   }
-  key = stripSourceExtension(key);
-  return isSafeFrameworkSourceKey(key) && !key.startsWith("../") ? key : null;
+}
+
+/**
+ * Where a package of a render build comes from. Every spelling of React with
+ * a version (`react@19`, `npm:react`, an esm.sh URL) links to the renderer's
+ * React, so a module never gets a second copy, and `react-dom` likewise. A
+ * version the renderer does not satisfy is refused.
+ */
+export const selectRenderPackageSource: PackageSourceSelector = (request, { url, store }) => {
+  const { name, version } = request;
+  if (isReactPackage(name)) {
+    const subpath = request.subpath.replace(/\.js$/, "");
+    const provided = name === "react" ? RENDERER_REACT_SUBPATHS : RENDERER_REACT_DOM_SUBPATHS;
+    if (!provided.has(subpath)) {
+      throw new Error(unsupportedMessage(`"${name}${subpath}"`));
+    }
+    const range = version === null ? "*" : decodedVersion(version);
+    if (versionAdmission(REACT_DEFAULT_VERSION, range) !== true) {
+      throw new Error(unsupportedMessage(`"${name}@${range}"`));
+    }
+    return { specifier: `${name}${subpath}` };
+  }
+  const built = ESM_SH_BUILD_PATH.test(request.subpath);
+  // The remote import plugin loads what the store cannot link by URL.
+  if (url) return built || !store.acceptsVersion(version) ? "remote" : "store";
+  if (built) throw new Error(unsupportedMessage(`"${name}${request.subpath}"`));
+  if (!store.acceptsVersion(version)) {
+    const what = `the package "${name}" at "${
+      version ?? "latest"
+    }", which is not an exact version,`;
+    throw new Error(unsupportedMessage(what));
+  }
+  return "store";
+};
+
+function isReactPackage(name: string | undefined): boolean {
+  return name === "react" || name === "react-dom";
 }
 
 /** Where a worker render build reads stylesheets and reports them. */
 export interface WorkerRenderProjectOptions {
   projectDir: string;
   /** The build's project view; it refuses any file outside the project. */
-  sourceSnapshot: Pick<ProjectSourceSnapshot, "read">;
+  sourceSnapshot: Pick<ProjectSourceSnapshot, "read" | "readTextFile">;
   /** Receives each stylesheet the module graph imports, for the document. */
   stylesheets: CSSImportReference[];
-  /** The project's own npm packages, which the build leaves external. */
-  userPackages?: ReadonlySet<string>;
+  /** The npm packages the project declares; the build leaves an installed one external. */
+  userPackages?: ReadonlyMap<string, string>;
+  /** Whether `userPackages` holds the versions the render must use. */
+  pinned?: boolean;
+  /** What the import map puts in place of a package's import, if anything. */
+  mappedTarget?: (args: OnResolveArgs, name: string) => string | null;
 }
+
+/** An import map target the build leaves for the worker to load. */
+const LEFT_EXTERNAL = /^(?!https?:|file:)[a-z][a-z\d+.-]*:/i;
+const PACKAGE_IMPORT = /^(?:@[^/]+\/)?[^./@#][^/]*/;
 
 /** React entry points a package can depend on. */
 const REACT_PACKAGES: ReadonlySet<string> = new Set(["react", "react-dom", "preact"]);
@@ -120,6 +198,7 @@ function packageNameOf(specifier: string): string {
 }
 
 interface PackageManifest {
+  version?: unknown;
   dependencies?: Record<string, unknown>;
   peerDependencies?: Record<string, unknown>;
   optionalDependencies?: Record<string, unknown>;
@@ -179,6 +258,111 @@ async function packageUsesReact(
     }
   }
   return false;
+}
+
+/** Whether a declaration names a source other than the package's own registry versions. */
+function isOtherSource(declared: string): boolean {
+  // The registry pattern leaves out build metadata, as in `1.0.0+build`.
+  return !isRegistryVersion(declared) && versionAdmission("0.0.0", declared) === null;
+}
+
+function otherSourceRefusal(name: string, declared: string): string {
+  return `the package "${name}" at "${declared}", which is not a registry version,`;
+}
+
+/**
+ * Refuse a built module that still imports a declared package from another
+ * source (`npm:other@1`, `workspace:*`). The import is about to become a
+ * registry specifier of the package's own name, which is a different package.
+ */
+export async function assertRegistryPackages(
+  code: string,
+  userPackages: ReadonlyMap<string, string>,
+): Promise<void> {
+  if (![...userPackages.values()].some(isOtherSource)) return;
+  for (const { n: specifier } of await parseImports(code)) {
+    if (typeof specifier !== "string") continue;
+    const name = packageNameOf(specifier);
+    const declared = userPackages.get(name);
+    if (declared !== undefined && isOtherSource(declared)) {
+      throw new Error(unsupportedMessage(otherSourceRefusal(name, declared)));
+    }
+  }
+}
+
+/** Refuse a built module that uses a `veryfront` export a render cannot serve. */
+export function assertRenderedExports(code: string): void {
+  const name = withheldExportOf(code);
+  if (name !== undefined) {
+    throw new Error(unsupportedMessage(`the import "${name}" of "veryfront"`));
+  }
+}
+
+/** Names why a package the project declares cannot be rendered, if it cannot. */
+async function userPackageRefusal(
+  sourceSnapshot: WorkerRenderProjectOptions["sourceSnapshot"],
+  projectDir: string,
+  { name, declared, pinned }: { name: string; declared: string; pinned: boolean },
+): Promise<string | undefined> {
+  // Both an installed and a linked package load from the registry by name.
+  if (!await isPackageInstalled(sourceSnapshot, projectDir, name)) {
+    return isRegistryVersion(declared)
+      ? undefined
+      : `the package "${name}" at "${declared}", which is not installed,`;
+  }
+  if (await packageUsesReact(sourceSnapshot, projectDir, name)) {
+    return `the package "${name}", which uses React,`;
+  }
+  return pinned
+    ? await installedVersionRefusal(sourceSnapshot, projectDir, name, declared)
+    : undefined;
+}
+
+/** Names an installed package whose version is not the pinned one. */
+async function installedVersionRefusal(
+  sourceSnapshot: WorkerRenderProjectOptions["sourceSnapshot"],
+  projectDir: string,
+  name: string,
+  declared: string,
+): Promise<string | undefined> {
+  // Nothing says which version of another source is installed.
+  if (isOtherSource(declared)) return otherSourceRefusal(name, declared);
+  const directory = pathHelper.join(projectDir, "node_modules", name);
+  const installed = (await readPackageManifest(sourceSnapshot, directory))?.version;
+  return typeof installed === "string" && versionAdmission(installed, declared) !== false
+    ? undefined
+    : `the package "${name}" at "${declared}" with "${installed}" installed`;
+}
+
+/**
+ * Refuses a pinned page's data build when its data functions use an installed
+ * package at another version, as the page's own build does.
+ */
+export function createPinnedDataPackagesPlugin(
+  options: Required<
+    Pick<
+      WorkerRenderProjectOptions,
+      "projectDir" | "sourceSnapshot" | "userPackages" | "mappedTarget"
+    >
+  >,
+): Plugin {
+  const { mappedTarget, projectDir, sourceSnapshot, userPackages } = options;
+  return {
+    name: "vf-pinned-data-packages",
+    setup(build): void {
+      build.onResolve(
+        { filter: PACKAGE_IMPORT },
+        wrapWithCurrentContext(async (args: OnResolveArgs) => {
+          const name = packageNameOf(args.path);
+          const declared = userPackages.get(name);
+          if (declared === undefined || mappedTarget(args, name) !== null) return undefined;
+          if (!await isPackageInstalled(sourceSnapshot, projectDir, name)) return undefined;
+          const what = await installedVersionRefusal(sourceSnapshot, projectDir, name, declared);
+          return what === undefined ? undefined : unsupported(what);
+        }),
+      );
+    },
+  };
 }
 
 interface PendingPackage {
@@ -285,6 +469,13 @@ export function createWorkerRenderPlugin(
           return { contents: stylesheetModuleSource(moduleKey), loader: "js" as const };
         }),
       );
+      // Content is linked as the component it compiles to, never as text.
+      build.onLoad({ filter: /\.mdx?$/ }, (args) => {
+        const asked = args.with?.type ?? args.suffix;
+        return asked
+          ? unsupported(`"${asked}" on the import of ${pathHelper.basename(args.path)}`)
+          : undefined;
+      });
       build.onResolve({ filter: /^react(?:\/index(?:\.js)?)?$/ }, () => ({
         path: "react",
         namespace: REACT_NAMESPACE,
@@ -293,25 +484,50 @@ export function createWorkerRenderPlugin(
         path: "jsx-runtime",
         namespace: REACT_NAMESPACE,
       }));
+      build.onResolve({ filter: /^react-dom(?:\/index(?:\.js)?)?$/ }, () => ({
+        path: "react-dom",
+        namespace: REACT_NAMESPACE,
+      }));
       build.onResolve({ filter: /^react(?:-dom)?\// }, (args) => unsupported(`"${args.path}"`));
-      build.onResolve({ filter: /^react-dom$/ }, () => unsupported(`"react-dom"`));
+      // React behind an esm.sh prefix (`/stable/react@19`) is a copy the
+      // dependency store does not link, wherever it is imported from.
+      build.onLoad({ filter: /^https?:\/\/esm\.sh\//i, namespace: "http-url" }, (args) => {
+        const parsed = parseConfiguredExternalEsmShUrl(args.path);
+        const name = parsed?.packageName;
+        if (!isReactPackage(name) || parseEsmShUrl(args.path)?.packageName === name) {
+          return undefined;
+        }
+        return unsupported(`"${name}@${parsed?.version ?? "latest"}" at that esm.sh path`);
+      });
       build.onLoad({ filter: /.*/, namespace: REACT_NAMESPACE }, (args) => ({
-        contents: args.path === "react" ? REACT_SOURCE : JSX_RUNTIME_SOURCE,
+        contents: REACT_MODULE_SOURCES.get(args.path)!,
         loader: "js",
       }));
 
+      build.onResolve({ filter: /^veryfront\/head\/jsx-runtime$/ }, () => ({
+        path: renderedFrameworkKey("veryfront/head")!,
+        namespace: FRAMEWORK_NAMESPACE,
+      }));
       build.onResolve({ filter: /^veryfront(?:\/|$)/ }, (args) => {
-        if (BUNDLED_FRAMEWORK_SPECIFIERS.has(args.path)) {
-          return { path: FRAMEWORK_RUNTIME_KEY, namespace: FRAMEWORK_NAMESPACE };
-        }
-        return unsupported(`the framework import "${args.path}"`);
+        const key = renderedFrameworkKey(args.path);
+        if (key === undefined) return unsupported(`the framework import "${args.path}"`);
+        return { path: key, namespace: FRAMEWORK_NAMESPACE };
       });
+      build.onResolve({ filter: /^node:/, namespace: FRAMEWORK_NAMESPACE }, (args) => ({
+        path: args.path,
+        external: true,
+      }));
       build.onResolve({ filter: /.*/, namespace: FRAMEWORK_NAMESPACE }, (args) => {
         const key = resolveFrameworkImport(args.path, args.importer);
         if (key === null) return unsupported(`the framework import "${args.path}"`);
         return { path: key, namespace: FRAMEWORK_NAMESPACE };
       });
       build.onLoad({ filter: /.*/, namespace: FRAMEWORK_NAMESPACE }, async (args) => {
+        if (args.path === FRAMEWORK_CONFIG_KEY) {
+          return { contents: FRAMEWORK_CONFIG_SOURCE, loader: "json" };
+        }
+        const generated = generatedFrameworkSource(args.path);
+        if (generated !== undefined) return { contents: generated, loader: "js" };
         const found = await resolveFrameworkSourcePath(args.path, {
           includeIndexFallback: false,
         });
@@ -320,76 +536,36 @@ export function createWorkerRenderPlugin(
         return { contents, loader: /\.tsx(?:\.src)?$/.test(found.path) ? "tsx" : "ts" };
       });
 
-      // A project package stays external, so React inside it would not be the
-      // renderer's. One that reaches React is refused before the render.
+      // An installed package stays external, so React inside it would not be
+      // the renderer's. One that reaches React is refused before the render.
+      // One that is not installed links from the dependency store, whose
+      // modules import React by name and get the renderer's.
       const userPackages = stylesheetOptions?.userPackages;
       if (!stylesheetOptions || !userPackages || userPackages.size === 0) return;
-      const { projectDir, sourceSnapshot } = stylesheetOptions;
-      const verdicts = new Map<string, Promise<boolean>>();
+      const { mappedTarget, projectDir, sourceSnapshot } = stylesheetOptions;
+      const refusals = new Map<string, Promise<string | undefined>>();
       build.onResolve(
-        { filter: /^(?:@[^/]+\/)?[^./@#][^/]*/ },
+        { filter: PACKAGE_IMPORT },
         wrapWithCurrentContext(async (args: OnResolveArgs) => {
           if (args.namespace === FRAMEWORK_NAMESPACE) return undefined;
           const name = packageNameOf(args.path);
           if (!userPackages.has(name) || REACT_PACKAGES.has(name)) return undefined;
-          let verdict = verdicts.get(name);
-          if (!verdict) {
-            verdict = packageUsesReact(sourceSnapshot, projectDir, name);
-            verdicts.set(name, verdict);
+          const target = mappedTarget?.(args, name) ?? null;
+          // The build links a mapped project file or remote module itself.
+          if (target !== null && !LEFT_EXTERNAL.test(target)) return undefined;
+          // A mapping names its own version, so the installed one is not used.
+          const pinned = stylesheetOptions.pinned === true && target === null;
+          const key = `${pinned}:${name}`;
+          let refusal = refusals.get(key);
+          if (!refusal) {
+            const declared = userPackages.get(name)!;
+            refusal = userPackageRefusal(sourceSnapshot, projectDir, { name, declared, pinned });
+            refusals.set(key, refusal);
           }
-          return await verdict
-            ? unsupported(`the package "${name}", which uses React,`)
-            : undefined;
+          const what = await refusal;
+          return what === undefined ? undefined : unsupported(what);
         }),
       );
     },
   };
-}
-
-/** Page prop carrying each layout's data props, innermost layout first. */
-export const ISOLATED_LAYOUT_PROPS_KEY = "__veryfrontIsolatedLayoutProps";
-
-/**
- * Source of one render entry that imports the page and its layouts, so they
- * share a single module graph: a context created in a shared project module
- * is the same object for the layout that provides it and the page that reads
- * it. Each module's component is chosen as on the host (`default`, else the
- * first renderable named export; see `selectComponentExport`). The default
- * export renders the page wrapped in its layouts (innermost first); it renders
- * no markup of its own. Specifiers are relative to the page's directory.
- */
-export function createIsolatedPageEntrySource(
-  pageSpecifier: string,
-  layoutSpecifiers: readonly string[],
-): string {
-  const specifiers = [pageSpecifier, ...layoutSpecifiers];
-  const imports = specifiers.map((specifier, index) =>
-    `import * as Module${index} from ${JSON.stringify(specifier)};`
-  );
-  const components = specifiers.map((specifier, index) =>
-    `component(Module${index}, ${JSON.stringify(specifier)})`
-  );
-  const key = JSON.stringify(ISOLATED_LAYOUT_PROPS_KEY);
-  return `import { createElement } from "react";
-${imports.join("\n")}
-${classifyComponentExport.toString()}
-const selectComponentExport = ${selectComponentExport.toString()};
-function component(namespace, specifier) {
-  // Every import has finished evaluating, so reading the exports at once
-  // cannot meet an uninitialised binding.
-  const named = Object.entries(namespace).map(([name, value]) => [name, () => value]);
-  const found = selectComponentExport(namespace.default, named);
-  if (!found) throw new Error("No component exported from " + specifier);
-  return found;
-}
-const [Page, ...layouts] = [${components.join(", ")}];
-export default function VeryfrontIsolatedPage(props) {
-  const { [${key}]: layoutProps = [], ...pageProps } = props;
-  let element = createElement(Page, pageProps);
-  for (let index = 0; index < layouts.length; index++) {
-    element = createElement(layouts[index], layoutProps[index] ?? {}, element);
-  }
-  return element;
-}
-`;
 }

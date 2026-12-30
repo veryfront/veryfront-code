@@ -21,7 +21,7 @@ export interface BabelParseOnlyParserContract {
 export interface BabelParseOnlyOptions extends ParseOptions {
   /** Decorator grammar to parse, or both for backward compatibility. */
   readonly decoratorMode?: "current" | "compatible";
-  /** Source grammar to parse. Defaults to TypeScript for CodeParser compatibility. */
+  /** Source grammar to parse. Defaults to JavaScript for Markdown and MDX, else TypeScript. */
   readonly syntax?: "javascript" | "typescript";
 }
 
@@ -97,12 +97,15 @@ function isAstNode(value: unknown): value is ASTNode {
 export class BabelParseOnlyParser implements BabelParseOnlyParserContract {
   async parse(options: BabelParseOnlyOptions): Promise<ASTNode> {
     const decoratorMode = options.decoratorMode ?? "compatible";
-    const syntax = options.syntax ?? "typescript";
+    // Compiled MDX is JavaScript, and TypeScript reads some of it differently.
+    const syntax = options.syntax ??
+      (/\.mdx?$/i.test(options.filePath ?? "") ? "javascript" : "typescript");
     const filePath = parseablePath(options.filePath, syntax)?.toLowerCase() ?? "";
     const parseOptions: parser.ParserOptions = {
       sourceType: "unambiguous",
+      // Extensionless scripts use the JavaScript loader, including CommonJS returns.
       allowReturnOutsideFunction: options.allowReturnOutsideFunction === true ||
-        /\.(?:cjs|js)$/.test(filePath),
+        /\.(?:cjs|js)$/.test(filePath) || /(?:^|[/\\])[^/\\.]+$/.test(filePath),
       plugins: pickPlugins(filePath, syntax),
     };
     const ast = (() => {

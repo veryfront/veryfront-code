@@ -9,6 +9,9 @@ export const parsePlugin: TransformPlugin = {
 
   async transform(ctx: TransformContext): Promise<string> {
     const ssr = isSSR(ctx);
+    // Let the shared browser resolver handle project imports just like TSX.
+    // Premature rewriting loses relative paths and duplicates module prefixes.
+    const preserveImports = !ssr || ctx.ssrImports === "references";
 
     const result = await compileContent(
       ctx.dev ? "development" : "production",
@@ -19,7 +22,7 @@ export const parsePlugin: TransformPlugin = {
       ssr ? "server" : "browser",
       ssr ? undefined : ctx.moduleServerUrl,
       undefined,
-      ctx.ssrImports === "references" ? true : undefined,
+      preserveImports ? true : undefined,
     );
 
     if (result.frontmatter) {

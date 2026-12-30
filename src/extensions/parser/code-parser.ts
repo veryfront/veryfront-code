@@ -112,6 +112,9 @@ export interface CodeParser {
    * active parser predates it.
    */
   findStaticCommonJsImports?(options: ParseOptions): Promise<readonly string[]>;
+  /** Determine whether a call references the unbound CommonJS require global. */
+  isUnboundCommonJsCall?(path: NodePath): boolean;
+
   /**
    * Inject `data-node-*` attributes into every JSX element in the source,
    * enabling Studio Navigator to map rendered elements back to their

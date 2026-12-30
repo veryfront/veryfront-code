@@ -216,7 +216,7 @@ describe("release assets: control-plane build dispatch", () => {
       projectMiddleware: [
         (c, next) => {
           middlewareCalls++;
-          if (!c.req.headers.get("authorization")) {
+          if (!c.request.headers.get("authorization")) {
             return Promise.resolve(new Response("Unauthorized", { status: 401 }));
           }
           return next();

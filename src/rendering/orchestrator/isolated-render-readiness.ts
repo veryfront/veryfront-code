@@ -2,15 +2,18 @@
  * Readiness census for isolated server rendering.
  *
  * While `WORKER_ISOLATION_SSR` is off, a page renders on the host as before.
- * This notes, once per page per process, which feature would make isolated
- * rendering refuse that page, so the missing features can be measured before
- * the flag is turned on. It never changes, delays or fails the render.
+ * This notes, once per page per process, which features would make isolated
+ * rendering refuse that page, so the logs show what each page needs. It never
+ * changes, delays or fails the render.
  *
  * @module rendering/orchestrator/isolated-render-readiness
  */
 
 import { rendererLogger as logger } from "#veryfront/utils";
-import { isolatedRenderBlocker, type IsolatedRenderSupportInput } from "./isolated-page-render.ts";
+import {
+  allIsolatedRenderBlockers,
+  type IsolatedRenderSupportInput,
+} from "./isolated-render-blockers/index.ts";
 
 /** Pages noted since the set was last cleared. Bounded: cleared when full. */
 const MAX_NOTED_PAGES = 5000;
@@ -23,11 +26,11 @@ let sink: ReadinessSink = logSink;
 /** Note the page's isolated-render readiness once. Never throws or rejects. */
 export function noteIsolatedRenderReadiness(input: IsolatedRenderSupportInput): Promise<void> {
   let key: string;
-  let check: Promise<string | undefined>;
+  let check: Promise<string[]>;
   try {
     key = `${input.projectDir}\u0000${input.pageInfo.entity.path}`;
     if (noted.has(key)) return Promise.resolve();
-    check = isolatedRenderBlocker(input);
+    check = allIsolatedRenderBlockers(input);
   } catch (error) {
     failed(error);
     return Promise.resolve();
@@ -35,10 +38,11 @@ export function noteIsolatedRenderReadiness(input: IsolatedRenderSupportInput): 
   if (noted.size >= MAX_NOTED_PAGES) noted.clear();
   noted.add(key);
   return check.then(
-    (feature) => {
+    (features) => {
       sink("Isolated render readiness", {
-        isolatedRenderReady: feature === undefined,
-        isolatedRenderBlocker: feature ?? "none",
+        isolatedRenderReady: features.length === 0,
+        isolatedRenderBlocker: features[0] ?? "none",
+        isolatedRenderBlockers: features,
       });
     },
     (error: unknown) => {

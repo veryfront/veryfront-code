@@ -1,3 +1,6 @@
+import { SERVER_JSX_IMPORT_SOURCE } from "#veryfront/rendering/rsc/server-jsx/source.ts";
+import { serverClientBoundaryScope } from "#veryfront/rendering/rsc/server-jsx/config.ts";
+import { usesExperimentalDecorators } from "../shared/decorator-options.ts";
 import { DEFAULT_REACT_VERSION } from "../esm/react-cdn.ts";
 import { captureLocalReactPeers } from "#veryfront/platform/compat/react-paths.ts";
 /**
@@ -255,6 +258,14 @@ export function runPipeline(
 
       const ctx = await createTransformContext(source, filePath, projectDir, effectiveOptions);
       if (ssrImports === "references") ctx.ssrImports = ssrImports;
+      const experimentalDecorators = await usesExperimentalDecorators(
+        source,
+        filePath,
+        projectDir,
+        effectiveOptions.importMapAdapter,
+        effectiveOptions.dependencyHashCache,
+      );
+      ctx.metadata.set("experimentalDecorators", experimentalDecorators);
       ctx.debug = config?.debug ?? false;
       ctx.onProgress?.({ phase: "pipeline:context", filePath });
 
@@ -270,10 +281,15 @@ export function runPipeline(
       if (pluginCacheIdentity.cacheable) {
         const [configHash, depsHash] = await Promise.all([
           computePipelineConfigIdentity({
+            experimentalDecorators,
             ssrImports,
             reactVersion: ctx.reactVersion,
             reactPeers: ctx.reactPeers,
             jsxImportSource: ctx.jsxImportSource,
+            clientBoundaryScope:
+              ctx.jsxImportSource === SERVER_JSX_IMPORT_SOURCE && effectiveOptions.ssr
+                ? serverClientBoundaryScope(ctx.dependencyPinningSource, ctx.projectId)
+                : undefined,
             moduleServerUrl: ctx.moduleServerUrl,
             moduleServerOrigin: ctx.moduleServerOrigin,
             vendorBundleHash: ctx.vendorBundleHash,

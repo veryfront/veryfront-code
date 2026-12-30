@@ -1,46 +1,52 @@
 {
-  "_source": "Introspection of the integration query and mutation types served by the Veryfront API (captured 2026-09-27; integrationReadiness, integrationTools and runIntegrationTool added 2026-10-12 from the API type definitions). Refresh when those GraphQL types change. The deprecated executeIntegrationTool alias is left out so guide snippets must use runIntegrationTool.",
+  "_source": "Generated from veryfront/veryfront-api docs/reference/graphql-schema.graphql at 0672d67d552ae8b24acba3798c3e4beb3a6a705c. Existing type subset only; Query and Mutation retain the guide operations. The deprecated executeIntegrationTool alias is excluded. Refresh with scripts/docs/generate-integrations-graphql-schema.ts <SDL> <API-commit>.",
   "Boolean": {
     "kind": "SCALAR"
   },
   "ConnectionPagination": {
     "fields": {
-      "first": {
-        "args": {},
-        "type": "String"
+      "endCursor": {
+        "type": "String",
+        "args": {}
       },
-      "next": {
-        "args": {},
-        "type": "String"
+      "hasNextPage": {
+        "type": "Boolean!",
+        "args": {}
+      },
+      "hasPreviousPage": {
+        "type": "Boolean!",
+        "args": {}
       },
       "prev": {
-        "args": {},
-        "type": "String"
+        "type": "String",
+        "args": {}
       },
-      "self": {
-        "args": {},
-        "type": "String"
+      "startCursor": {
+        "type": "String",
+        "args": {}
       }
     },
     "kind": "OBJECT"
   },
   "ExecuteIntegrationToolInput": {
     "inputFields": {
-      "args": "JSON!",
+      "agentId": "String",
+      "args": "JSON",
       "connectionId": "ID",
       "expectedConnectionGenerationId": "ID",
       "projectReference": "String",
+      "registeredToolCall": "RegisteredToolCallInput",
+      "runId": "String",
+      "toolCallAdmission": "IntegrationToolAdmissionInput",
+      "toolCallArgumentsSha256": "String",
       "toolName": "String!"
     },
     "kind": "INPUT_OBJECT"
   },
   "GetIntegrationInput": {
     "inputFields": {
-      "connectionId": "ID",
-      "expectedConnectionGenerationId": "ID",
       "name": "String!",
-      "projectReference": "String",
-      "toolName": "String"
+      "projectReference": "String"
     },
     "kind": "INPUT_OBJECT"
   },
@@ -52,17 +58,37 @@
   },
   "IntegrationAuth": {
     "fields": {
+      "authorizationUrl": {
+        "type": "String",
+        "args": {}
+      },
+      "callbackPath": {
+        "type": "String",
+        "args": {}
+      },
+      "optionalScopes": {
+        "type": "[String!]",
+        "args": {}
+      },
       "provider": {
-        "args": {},
-        "type": "String"
+        "type": "String",
+        "args": {}
+      },
+      "requiredApis": {
+        "type": "[IntegrationRequiredApi!]",
+        "args": {}
       },
       "scopes": {
-        "args": {},
-        "type": "[String!]"
+        "type": "[String!]",
+        "args": {}
+      },
+      "tokenUrl": {
+        "type": "String",
+        "args": {}
       },
       "type": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -70,20 +96,20 @@
   "IntegrationByoOAuthAppOverride": {
     "fields": {
       "clientIdEnvVar": {
-        "args": {},
-        "type": "String"
+        "type": "String",
+        "args": {}
       },
       "clientSecretEnvVar": {
-        "args": {},
-        "type": "String"
+        "type": "String",
+        "args": {}
       },
       "required": {
-        "args": {},
-        "type": "Boolean!"
+        "type": "Boolean!",
+        "args": {}
       },
       "supported": {
-        "args": {},
-        "type": "Boolean!"
+        "type": "Boolean!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -91,20 +117,20 @@
   "IntegrationCredentialRequirement": {
     "fields": {
       "byoOAuthAppOverride": {
-        "args": {},
-        "type": "IntegrationByoOAuthAppOverride!"
+        "type": "IntegrationByoOAuthAppOverride!",
+        "args": {}
       },
       "managedOAuth": {
-        "args": {},
-        "type": "Boolean!"
+        "type": "Boolean!",
+        "args": {}
       },
       "mandatoryEnvVars": {
-        "args": {},
-        "type": "[String!]!"
+        "type": "[String!]!",
+        "args": {}
       },
       "mode": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -112,73 +138,105 @@
   "IntegrationDetails": {
     "fields": {
       "auth": {
-        "args": {},
-        "type": "IntegrationAuth!"
+        "type": "IntegrationAuth!",
+        "args": {}
+      },
+      "availability": {
+        "type": "String!",
+        "args": {}
+      },
+      "category": {
+        "type": "String",
+        "args": {}
       },
       "configSchema": {
-        "args": {},
-        "type": "JSON"
+        "type": "JSON",
+        "args": {}
+      },
+      "credentialEnvVarNames": {
+        "type": "[String!]!",
+        "args": {}
       },
       "credentialRequirement": {
-        "args": {},
-        "type": "IntegrationCredentialRequirement!"
+        "type": "IntegrationCredentialRequirement!",
+        "args": {}
       },
       "description": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "displayName": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "envVars": {
-        "args": {},
-        "type": "[IntegrationEnvVar!]!"
+        "type": "[IntegrationEnvVar!]!",
+        "args": {}
       },
       "icon": {
-        "args": {},
-        "type": "String"
+        "type": "String",
+        "args": {}
+      },
+      "iconUrl": {
+        "type": "String",
+        "args": {}
       },
       "name": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
+      },
+      "projectConnections": {
+        "type": "ManagedIntegrationConnectionCounts!",
+        "args": {}
+      },
+      "projectUserConnections": {
+        "type": "ManagedIntegrationConnectionCounts!",
+        "args": {}
       },
       "prompts": {
-        "args": {},
-        "type": "[IntegrationPrompt!]!"
+        "type": "[IntegrationPrompt!]!",
+        "args": {}
       },
-      "selectedReadiness": {
-        "args": {},
-        "type": "SelectedIntegrationReadiness"
+      "setupGuide": {
+        "type": "IntegrationSetupGuide",
+        "args": {}
       },
       "suggestedWith": {
-        "args": {},
-        "type": "[String!]"
+        "type": "[String!]",
+        "args": {}
       },
       "tools": {
-        "args": {},
-        "type": "[IntegrationTool!]!"
+        "type": "[IntegrationTool!]!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
   },
   "IntegrationEnvVar": {
     "fields": {
+      "default": {
+        "type": "String",
+        "args": {}
+      },
       "description": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
+      },
+      "docsUrl": {
+        "type": "String",
+        "args": {}
       },
       "name": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "required": {
-        "args": {},
-        "type": "Boolean!"
+        "type": "Boolean!",
+        "args": {}
       },
       "sensitive": {
-        "args": {},
-        "type": "Boolean!"
+        "type": "Boolean!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -186,29 +244,41 @@
   "IntegrationPayload": {
     "fields": {
       "error": {
-        "args": {},
-        "type": "String"
+        "type": "String",
+        "args": {}
+      },
+      "errorCode": {
+        "type": "String",
+        "args": {}
       },
       "integration": {
-        "args": {},
-        "type": "IntegrationDetails"
+        "type": "IntegrationDetails",
+        "args": {}
       }
     },
     "kind": "OBJECT"
   },
   "IntegrationPrompt": {
     "fields": {
+      "category": {
+        "type": "String",
+        "args": {}
+      },
+      "icon": {
+        "type": "String",
+        "args": {}
+      },
       "id": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "prompt": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "title": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -216,16 +286,28 @@
   "IntegrationTool": {
     "fields": {
       "description": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "id": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
+      },
+      "inputSchema": {
+        "type": "JSON",
+        "args": {}
+      },
+      "kind": {
+        "type": "String!",
+        "args": {}
       },
       "name": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
+      },
+      "requiresWrite": {
+        "type": "Boolean!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -233,16 +315,20 @@
   "IntegrationToolDefinition": {
     "fields": {
       "description": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "inputSchema": {
-        "args": {},
-        "type": "JSON!"
+        "type": "JSON!",
+        "args": {}
+      },
+      "kind": {
+        "type": "String",
+        "args": {}
       },
       "name": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -250,16 +336,16 @@
   "IntegrationToolList": {
     "fields": {
       "pageInfo": {
-        "args": {},
-        "type": "ConnectionPagination"
+        "type": "ConnectionPagination",
+        "args": {}
       },
       "tools": {
-        "args": {},
-        "type": "[IntegrationToolDefinition!]!"
+        "type": "[IntegrationToolDefinition!]!",
+        "args": {}
       },
       "total": {
-        "args": {},
-        "type": "Int"
+        "type": "Int",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -267,20 +353,20 @@
   "IntegrationToolResult": {
     "fields": {
       "_meta": {
-        "args": {},
-        "type": "JSON"
+        "type": "JSON",
+        "args": {}
       },
       "content": {
-        "args": {},
-        "type": "JSON!"
+        "type": "JSON!",
+        "args": {}
       },
       "isError": {
-        "args": {},
-        "type": "Boolean"
+        "type": "Boolean",
+        "args": {}
       },
       "structuredContent": {
-        "args": {},
-        "type": "JSON"
+        "type": "JSON",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -288,45 +374,201 @@
   "JSON": {
     "kind": "SCALAR"
   },
-  "Mutation": {
+  "ManagedConnection": {
     "fields": {
-      "runIntegrationTool": {
-        "args": {
-          "input": "ExecuteIntegrationToolInput!"
-        },
-        "type": "IntegrationToolResult!"
+      "canDisconnect": {
+        "type": "Boolean!",
+        "args": {}
+      },
+      "canReconnect": {
+        "type": "Boolean!",
+        "args": {}
+      },
+      "connectionGenerationId": {
+        "type": "ID!",
+        "args": {}
+      },
+      "createdAt": {
+        "type": "String",
+        "args": {}
+      },
+      "displayName": {
+        "type": "String",
+        "args": {}
+      },
+      "id": {
+        "type": "ID!",
+        "args": {}
+      },
+      "integration": {
+        "type": "String!",
+        "args": {}
+      },
+      "lastErrorAt": {
+        "type": "String",
+        "args": {}
+      },
+      "lastErrorCode": {
+        "type": "String",
+        "args": {}
+      },
+      "lastUsedAt": {
+        "type": "String",
+        "args": {}
+      },
+      "project": {
+        "type": "ManagedConnectionProject",
+        "args": {}
+      },
+      "refreshFailedAt": {
+        "type": "String",
+        "args": {}
+      },
+      "scope": {
+        "type": "String!",
+        "args": {}
+      },
+      "status": {
+        "type": "String!",
+        "args": {}
+      },
+      "updatedAt": {
+        "type": "String",
+        "args": {}
+      },
+      "userId": {
+        "type": "ID",
+        "args": {}
       }
     },
     "kind": "OBJECT"
   },
+  "ManagedConnectionCounts": {
+    "fields": {
+      "connected": {
+        "type": "Int!",
+        "args": {}
+      },
+      "disconnected": {
+        "type": "Int!",
+        "args": {}
+      },
+      "error": {
+        "type": "Int!",
+        "args": {}
+      },
+      "expired": {
+        "type": "Int!",
+        "args": {}
+      },
+      "integration": {
+        "type": "String!",
+        "args": {}
+      }
+    },
+    "kind": "OBJECT"
+  },
+  "ManagedConnectionList": {
+    "fields": {
+      "counts": {
+        "type": "[ManagedConnectionCounts!]!",
+        "args": {}
+      },
+      "data": {
+        "type": "[ManagedConnection!]!",
+        "args": {}
+      },
+      "pageInfo": {
+        "type": "ConnectionPagination!",
+        "args": {}
+      },
+      "total": {
+        "type": "Int!",
+        "args": {}
+      }
+    },
+    "kind": "OBJECT"
+  },
+  "ManagedConnectionProject": {
+    "fields": {
+      "accountId": {
+        "type": "ID",
+        "args": {}
+      },
+      "id": {
+        "type": "ID!",
+        "args": {}
+      },
+      "name": {
+        "type": "String!",
+        "args": {}
+      },
+      "slug": {
+        "type": "String!",
+        "args": {}
+      }
+    },
+    "kind": "OBJECT"
+  },
+  "Mutation": {
+    "fields": {
+      "runIntegrationTool": {
+        "type": "IntegrationToolResult!",
+        "args": {
+          "input": "ExecuteIntegrationToolInput!"
+        }
+      }
+    },
+    "kind": "OBJECT"
+  },
+  "ProjectConnectionsInput": {
+    "inputFields": {
+      "cursor": "String",
+      "integration": "String",
+      "limit": "Int",
+      "projectReference": "String!",
+      "search": "String",
+      "sortBy": "String",
+      "sortOrder": "String",
+      "status": "[String!]"
+    },
+    "kind": "INPUT_OBJECT"
+  },
   "Query": {
     "fields": {
       "integration": {
+        "type": "IntegrationPayload!",
         "args": {
           "input": "GetIntegrationInput!"
-        },
-        "type": "IntegrationPayload!"
+        }
       },
       "integrationReadiness": {
+        "type": "SelectedIntegrationReadiness!",
         "args": {
           "connectionId": "ID",
           "expectedConnectionGenerationId": "ID",
           "name": "String!",
           "projectReference": "String!",
           "toolName": "String!"
-        },
-        "type": "SelectedIntegrationReadiness!"
+        }
       },
       "integrationTools": {
+        "type": "IntegrationToolList!",
         "args": {
           "cursor": "String",
           "integration": "String",
           "limit": "Int",
           "name": "String",
-          "order": "String",
-          "projectReference": "String"
-        },
-        "type": "IntegrationToolList!"
+          "projectReference": "String",
+          "sortBy": "IntegrationToolSortBy",
+          "sortOrder": "IntegrationToolSortOrder"
+        }
+      },
+      "projectConnections": {
+        "type": "ManagedConnectionList!",
+        "args": {
+          "input": "ProjectConnectionsInput!"
+        }
       }
     },
     "kind": "OBJECT"
@@ -334,20 +576,20 @@
   "SelectedIntegrationAccount": {
     "fields": {
       "displayName": {
-        "args": {},
-        "type": "String"
+        "type": "String",
+        "args": {}
       },
       "evidence": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "id": {
-        "args": {},
-        "type": "String"
+        "type": "String",
+        "args": {}
       },
       "state": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -355,8 +597,8 @@
   "SelectedIntegrationConnectionState": {
     "fields": {
       "state": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -364,12 +606,12 @@
   "SelectedIntegrationCredentialEvidence": {
     "fields": {
       "evidence": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "missingKeys": {
-        "args": {},
-        "type": "[String!]!"
+        "type": "[String!]!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -377,24 +619,24 @@
   "SelectedIntegrationLocalEligibility": {
     "fields": {
       "basis": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "blockers": {
-        "args": {},
-        "type": "[String!]!"
+        "type": "[String!]!",
+        "args": {}
       },
       "pendingChecks": {
-        "args": {},
-        "type": "[String!]!"
+        "type": "[String!]!",
+        "args": {}
       },
       "requiredCapability": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "state": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -402,8 +644,8 @@
   "SelectedIntegrationProviderVerification": {
     "fields": {
       "state": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -411,32 +653,32 @@
   "SelectedIntegrationReadiness": {
     "fields": {
       "account": {
-        "args": {},
-        "type": "SelectedIntegrationAccount!"
+        "type": "SelectedIntegrationAccount!",
+        "args": {}
       },
       "connection": {
-        "args": {},
-        "type": "SelectedIntegrationConnectionState!"
+        "type": "SelectedIntegrationConnectionState!",
+        "args": {}
       },
       "credentials": {
-        "args": {},
-        "type": "SelectedIntegrationCredentialEvidence!"
+        "type": "SelectedIntegrationCredentialEvidence!",
+        "args": {}
       },
       "localEligibility": {
-        "args": {},
-        "type": "SelectedIntegrationLocalEligibility!"
+        "type": "SelectedIntegrationLocalEligibility!",
+        "args": {}
       },
       "providerVerification": {
-        "args": {},
-        "type": "SelectedIntegrationProviderVerification!"
+        "type": "SelectedIntegrationProviderVerification!",
+        "args": {}
       },
       "selection": {
-        "args": {},
-        "type": "SelectedIntegrationSelection!"
+        "type": "SelectedIntegrationSelection!",
+        "args": {}
       },
       "version": {
-        "args": {},
-        "type": "Int!"
+        "type": "Int!",
+        "args": {}
       }
     },
     "kind": "OBJECT"
@@ -444,40 +686,40 @@
   "SelectedIntegrationSelection": {
     "fields": {
       "connectionGenerationId": {
-        "args": {},
-        "type": "ID"
+        "type": "ID",
+        "args": {}
       },
       "connectionId": {
-        "args": {},
-        "type": "ID"
+        "type": "ID",
+        "args": {}
       },
       "integration": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "mode": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "projectId": {
-        "args": {},
-        "type": "ID!"
+        "type": "ID!",
+        "args": {}
       },
       "requestedConnectionId": {
-        "args": {},
-        "type": "ID"
+        "type": "ID",
+        "args": {}
       },
       "scope": {
-        "args": {},
-        "type": "String"
+        "type": "String",
+        "args": {}
       },
       "state": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       },
       "toolName": {
-        "args": {},
-        "type": "String!"
+        "type": "String!",
+        "args": {}
       }
     },
     "kind": "OBJECT"

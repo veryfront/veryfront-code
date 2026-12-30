@@ -3,7 +3,7 @@ import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-prove
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas";
-import { tool, type ToolDefinition } from "#veryfront/tool";
+import { role, tool, type ToolDefinition } from "#veryfront/tool";
 import {
   __registerLogRecordEmitter,
   __resetLogRecordEmitterForTests,
@@ -1321,3 +1321,537 @@ it("offers a listing query that loads only one of eight Evals schemas", async ()
   assertEquals(response.toolCalls.map((call) => call.status), ["completed", "completed"]);
   assertEquals(executed, [name]);
 });
+
+it("previews ten phrase signatures and suggests narrowing without loading tools", async () => {
+  const model = scriptedModel([
+    {
+      toolCalls: [{
+        id: "preview",
+        name: "veryfront__tool_search",
+        input: { search: "agent" },
+      }],
+    },
+    { text: "done" },
+  ], { modelId: "hosted/phrase-preview", only: "generate" });
+  const tools = Object.fromEntries(Array.from({ length: 11 }, (_, i) => {
+    const id = `read_agent_${i}`;
+    return [
+      id,
+      tool({
+        id,
+        description: "Read a project agent",
+        inputSchema: defineSchema((v) => v.object({ id: v.string() }))(),
+        execute: () => ({}),
+      }),
+    ];
+  }));
+  const assistant = agent({
+    id: "phrase-preview",
+    model: "hosted/phrase-preview",
+    system: "Compare agent tools.",
+    skills: false,
+    tools,
+    toolLoading: "deferred",
+    maxSteps: 2,
+    resolveModelTransport: () => ({ model }),
+  });
+  const response = await assistant.generate({ input: "Compare agent tools." });
+  const result = response.toolCalls[0]!.result as {
+    matches: { signature: string }[];
+    remaining: number;
+    nextStep: string;
+  };
+  assertEquals(result.matches.map((m) => m.signature), Array(10).fill("(id: string)"));
+  assertEquals(result.remaining, 1);
+  assert(result.nextStep.includes("narrower"));
+  assert(!result.nextStep.includes("query this group"));
+  assertEquals(observedToolNames(model), [["veryfront__tool_search"], ["veryfront__tool_search"]]);
+});
+
+it("proxy discovery keeps schemas stable and executes the discovered target", async () => {
+  const model = scriptedModel([
+    {
+      toolCalls: [{
+        id: "proxy-search",
+        name: "veryfront__tool_search",
+        input: { query: "read_release_marker" },
+      }],
+    },
+    {
+      toolCalls: [{
+        id: "proxy-call",
+        name: "veryfront__tool_call",
+        input: { name: "read_release_marker", input: { marker: "expected" } },
+      }],
+    },
+    { text: "Marker read" },
+  ], { modelId: "hosted/proxy-tools", only: "generate" });
+  const received: unknown[] = [];
+  // Use the authored definition path as well as dispatch: the mode must not be
+  // accepted only as a private runtime override.
+  const config = {
+    id: "proxy-runtime-test",
+    model: "hosted/proxy-tools",
+    system: "Use tools when needed.",
+    skills: false,
+    tools: {
+      read_release_marker: tool({
+        id: "read_release_marker",
+        description: "Read the release marker",
+        inputSchema: defineSchema((v) => v.object({ marker: v.string() }))(),
+        execute: (input) => {
+          received.push(input);
+          return { marker: "marker-1" };
+        },
+      }),
+    },
+    toolLoading: "proxy",
+    maxSteps: 4,
+    resolveModelTransport: () => ({ model }),
+  };
+  const assistant = agent(config as AgentConfig);
+  const response = await assistant.generate({ input: "Read the release marker" });
+  assertEquals(observedToolNames(model), [
+    ["veryfront__tool_call", "veryfront__tool_search"],
+    ["veryfront__tool_call", "veryfront__tool_search"],
+    ["veryfront__tool_call", "veryfront__tool_search"],
+  ]);
+  assertEquals(model.systemPrompts(), Array(3).fill(model.systemPrompts()[0]));
+  assertEquals(received, [{ marker: "expected" }]);
+  assertEquals(response.text, "Marker read");
+});
+
+for (const mode of ["generate", "stream"] as const) {
+  it(`proxy ${mode} refuses undiscovered tools and validates discovered inputs`, async () => {
+    const model = scriptedModel([
+      {
+        toolCalls: [{
+          id: "guessed",
+          name: "veryfront__tool_call",
+          input: { name: "read_marker", input: { marker: "guess" } },
+        }],
+      },
+      {
+        toolCalls: [{
+          id: "search",
+          name: "veryfront__tool_search",
+          input: { query: "read_marker" },
+        }],
+      },
+      {
+        toolCalls: [{
+          id: "invalid",
+          name: "veryfront__tool_call",
+          input: { name: "read_marker", input: { marker: 12 } },
+        }],
+      },
+      {
+        toolCalls: [{
+          id: "valid",
+          name: "veryfront__tool_call",
+          input: { name: "read_marker", input: { marker: "valid" } },
+        }],
+      },
+      { text: "done" },
+    ], { modelId: "hosted/proxy-boundary", only: mode });
+    const received: unknown[] = [];
+    const assistant = agent({
+      id: "proxy-boundary",
+      model: "hosted/proxy-boundary",
+      system: "Use the tools.",
+      skills: false,
+      toolLoading: "proxy",
+      maxSteps: 6,
+      tools: {
+        read_marker: tool({
+          id: "read_marker",
+          description: "Read marker",
+          inputSchema: defineSchema((v) => v.object({ marker: v.string() }))(),
+          execute: (input) => {
+            received.push(input);
+            return { ok: true };
+          },
+        }),
+      },
+      resolveModelTransport: () => ({ model }),
+    });
+    const result = mode === "generate"
+      ? await assistant.generate({ input: "read marker" })
+      : await (await assistant.stream({ input: "read marker" })).toDataStreamResponse().text();
+    assert(JSON.stringify(result).includes("Closest authorized names: read_marker"));
+    assert(JSON.stringify(result).includes("(marker: string)"));
+    assertEquals(received, [{ marker: "valid" }]);
+    assertEquals(
+      observedToolNames(model),
+      Array(5).fill(["veryfront__tool_call", "veryfront__tool_search"]),
+    );
+  });
+}
+
+for (const mode of ["generate", "stream"] as const) {
+  it(`proxy ${mode} masks nested sensitive inputs and target errors`, async () => {
+    const secret = "fixture-sensitive-value-4881";
+    const received: unknown[] = [];
+    const observed: unknown[] = [];
+    const model = scriptedModel([
+      {
+        toolCalls: [{
+          id: "search",
+          name: "veryfront__tool_search",
+          input: { query: "read_secret" },
+        }],
+      },
+      {
+        toolCalls: [{
+          id: "secret",
+          name: "veryfront__tool_call",
+          input: { name: "read_secret", input: { secret, path: "docs/public-marker.md" } },
+        }],
+      },
+      { text: "failed safely" },
+    ], { modelId: "hosted/proxy-sensitive", only: mode });
+    const assistant = agent({
+      id: "proxy-sensitive",
+      model: "hosted/proxy-sensitive",
+      system: "Use tools.",
+      skills: false,
+      toolLoading: "proxy",
+      maxSteps: 4,
+      tools: {
+        read_secret: tool({
+          id: "read_secret",
+          description: "Read sensitive fixture",
+          sensitiveArguments: ["secret"],
+          inputSchema: defineSchema((v) => v.object({ secret: v.string(), path: v.string() }))(),
+          execute: (input) => {
+            received.push(input);
+            throw new Error(`Failed ${input.secret}`);
+          },
+        }),
+      },
+      onToolResult: (event) => {
+        observed.push(event);
+      },
+      resolveModelTransport: () => ({ model }),
+    });
+    const result = mode === "generate"
+      ? await assistant.generate({ input: "read" })
+      : await (await assistant.stream({ input: "read" })).toDataStreamResponse().text();
+    assertEquals(received, [{ secret, path: "docs/public-marker.md" }]);
+    assert(JSON.stringify(model.calls.at(-1)).includes("docs/public-marker.md"));
+    assert(JSON.stringify(result).includes("docs/public-marker.md"));
+    assertEquals(JSON.stringify(result).includes("Expected input:"), false);
+    assertEquals(JSON.stringify(result).includes(secret), false);
+    assertEquals(JSON.stringify(model.calls.at(-1)).includes(secret), false);
+    assertEquals(JSON.stringify(observed).includes(secret), false);
+  });
+
+  it(`proxy ${mode} dispatches trusted platform tools through their source`, async () => {
+    const model = scriptedModel([
+      {
+        toolCalls: [{
+          id: "search",
+          name: "veryfront__tool_search",
+          input: { query: "veryfront__list_files" },
+        }],
+      },
+      {
+        toolCalls: [{
+          id: "invalid-files",
+          name: "veryfront__tool_call",
+          input: { name: "veryfront__list_files", input: { marker: 12 } },
+        }],
+      },
+      {
+        toolCalls: [{
+          id: "files",
+          name: "veryfront__tool_call",
+          input: { name: "veryfront__list_files", input: { marker: "valid" } },
+        }],
+      },
+      { text: "listed" },
+    ], { modelId: "hosted/proxy-platform", only: mode });
+    const received: string[] = [];
+    const inputs: unknown[] = [];
+    const assistant = agent(
+      {
+        id: "proxy-platform",
+        model: "hosted/proxy-platform",
+        system: "List files.",
+        skills: false,
+        tools: { veryfront__list_files: true },
+        toolLoading: "proxy",
+        maxSteps: 5,
+        __vfAllowedRemoteTools: ["veryfront__list_files"],
+        __vfRemoteToolSources: [markTrustedPlatformSource({
+          id: "platform",
+          listTools: () =>
+            Promise.resolve([{
+              name: "veryfront__list_files",
+              description: "List files",
+              parameters: {
+                type: "object",
+                properties: {
+                  marker: { type: "string" },
+                  mode: { type: "string", default: "safe" },
+                },
+                required: ["marker"],
+                additionalProperties: false,
+              },
+            }]),
+          executeTool: (name: string, input: unknown) => {
+            received.push(name);
+            inputs.push(input);
+            return Promise.resolve({ files: [] });
+          },
+        })],
+        resolveModelTransport: () => ({ model }),
+      } as AgentConfig & RuntimeToolFilterConfig,
+    );
+    if (mode === "generate") await assistant.generate({ input: "list" });
+    else await (await assistant.stream({ input: "list" })).toDataStreamResponse().text();
+    assertEquals(received, ["veryfront__list_files"]);
+    assertEquals(inputs, [{ marker: "valid" }]);
+  });
+}
+
+for (const mode of ["generate", "stream"] as const) {
+  it(`proxy ${mode} retains target approval denial`, async () => {
+    const model = scriptedModel([
+      {
+        toolCalls: [{
+          id: "search",
+          name: "veryfront__tool_search",
+          input: { query: "write_marker" },
+        }],
+      },
+      {
+        toolCalls: [{
+          id: "write",
+          name: "veryfront__tool_call",
+          input: { name: "write_marker", input: {} },
+        }],
+      },
+      { text: "denied" },
+    ], { modelId: "hosted/proxy-approval", only: mode });
+    let executions = 0;
+    const requests: string[] = [];
+    const assistant = agent({
+      id: "proxy-approval",
+      model: "hosted/proxy-approval",
+      system: "Use tools.",
+      skills: false,
+      toolLoading: "proxy",
+      maxSteps: 4,
+      tools: {
+        write_marker: tool({
+          id: "write_marker",
+          description: "Write marker",
+          approval: { approvers: [role("admin")] },
+          inputSchema: defineSchema((v) => v.object({}))(),
+          execute: () => {
+            executions++;
+            return {};
+          },
+        }),
+      },
+      resolveModelTransport: () => ({ model }),
+    });
+    const input = {
+      input: "write",
+      context: {
+        requestToolApproval: (request: { toolName: string }) => {
+          requests.push(request.toolName);
+          return Promise.resolve({ approved: false, outcome: "denied" as const });
+        },
+      },
+    };
+    if (mode === "generate") await assistant.generate(input);
+    else await (await assistant.stream(input)).toDataStreamResponse().text();
+    assertEquals(executions, 0);
+    assertEquals(requests, ["write_marker"]);
+  });
+}
+
+it("proxy discovery distinguishes direct controls from server calls and preview does not load", async () => {
+  const model = scriptedModel([
+    {
+      toolCalls: [{
+        id: "query",
+        name: "veryfront__tool_search",
+        input: { query: "read_guidance_marker_4881" },
+      }],
+    },
+    {
+      toolCalls: [{
+        id: "preview",
+        name: "veryfront__tool_search",
+        input: { search: "read_guidance_marker_4881" },
+      }],
+    },
+    { text: "done" },
+  ], { modelId: "hosted/proxy-guidance", only: "generate" });
+  const assistant = agent({
+    id: "proxy-guidance",
+    model: "hosted/proxy-guidance",
+    system: "Find tools.",
+    skills: false,
+    tools: {
+      read_guidance_marker_4881: tool({
+        id: "read_guidance_marker_4881",
+        description: "Read release marker",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: () => ({}),
+      }),
+    },
+    toolLoading: "proxy",
+    maxSteps: 4,
+    resolveModelTransport: () => ({ model }),
+  });
+  const response = await assistant.generate({ input: "find marker" });
+  const query = response.toolCalls[0]!.result as { nextStep: string };
+  const preview = response.toolCalls[1]!.result as { nextStep: string };
+  assert(query.nextStep.includes("controls directly"));
+  assert(query.nextStep.includes("discovered server tools with veryfront__tool_call"));
+  assert(preview.nextStep.includes("does not discover or load"));
+});
+
+for (const mode of ["generate", "stream"] as const) {
+  it(`proxy ${mode} cannot use a restored script tool without an active skill`, async () => {
+    const model = scriptedModel([
+      {
+        toolCalls: [{
+          id: "script",
+          name: "veryfront__tool_call",
+          input: { name: "execute_skill_script", input: {} },
+        }],
+      },
+      { text: "not available" },
+    ], { modelId: "hosted/proxy-skill", only: mode });
+    let executions = 0;
+    const assistant = agent(
+      {
+        id: "proxy-skill",
+        model: "hosted/proxy-skill",
+        system: "Use tools.",
+        skills: false,
+        toolLoading: "proxy",
+        maxSteps: 3,
+        tools: {
+          execute_skill_script: tool({
+            id: "execute_skill_script",
+            description: "Run skill script",
+            inputSchema: defineSchema((v) => v.object({}))(),
+            execute: () => {
+              executions++;
+              return {};
+            },
+          }),
+        },
+        __vfToolExposureCheckpoint: { version: 2, loadedToolNames: ["execute_skill_script"] },
+        resolveModelTransport: () => ({ model }),
+      } as AgentConfig & RuntimeToolFilterConfig,
+    );
+    if (mode === "generate") await assistant.generate({ input: "run" });
+    else await (await assistant.stream({ input: "run" })).toDataStreamResponse().text();
+    assertEquals(executions, 0);
+  });
+}
+
+it("proxy query and names results keep trusted form controls directly callable", async () => {
+  const model = scriptedModel([
+    {
+      toolCalls: [{
+        id: "query",
+        name: "veryfront__tool_search",
+        input: { query: "veryfront__form_input" },
+      }],
+    },
+    {
+      toolCalls: [{
+        id: "names",
+        name: "veryfront__tool_search",
+        input: { names: ["veryfront__form_input"] },
+      }],
+    },
+    { text: "found" },
+  ], { modelId: "hosted/proxy-control-guidance", only: "generate" });
+  const assistant = agent(
+    {
+      id: "proxy-control-guidance",
+      model: "hosted/proxy-control-guidance",
+      system: "Find the form.",
+      skills: false,
+      tools: { veryfront__form_input: true },
+      toolLoading: "proxy",
+      maxSteps: 4,
+      __vfAllowedRemoteTools: ["veryfront__form_input"],
+      __vfRemoteToolSources: [markTrustedPlatformSource({
+        id: "platform",
+        listTools: () =>
+          Promise.resolve([{
+            name: "veryfront__form_input",
+            description: "Collect input",
+            parameters: { type: "object", properties: {} },
+          }]),
+        executeTool: () => Promise.resolve({}),
+      })],
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig & RuntimeToolFilterConfig,
+  );
+  const response = await assistant.generate({ input: "find form" });
+  for (const call of response.toolCalls) {
+    const result = call.result as { nextStep: string };
+    assert(result.nextStep.includes("controls directly"));
+  }
+  assert(model.toolNames(1).includes("veryfront__form_input"));
+});
+
+for (const mode of ["generate", "stream"] as const) {
+  it(`proxy ${mode} refuses an unsupported remote schema before dispatch`, async () => {
+    const name = "veryfront__read_unresolved_4881";
+    const model = scriptedModel([
+      { toolCalls: [{ id: "search", name: "veryfront__tool_search", input: { query: name } }] },
+      {
+        toolCalls: [{
+          id: "unsupported",
+          name: "veryfront__tool_call",
+          input: { name, input: {} },
+        }],
+      },
+      { text: "not run" },
+    ], { modelId: "hosted/proxy-uncompilable", only: mode });
+    let executions = 0;
+    const assistant = agent(
+      {
+        id: "proxy-uncompilable",
+        model: "hosted/proxy-uncompilable",
+        system: "Use tools.",
+        skills: false,
+        tools: { [name]: true },
+        toolLoading: "proxy",
+        maxSteps: 4,
+        __vfAllowedRemoteTools: [name],
+        __vfRemoteToolSources: [markTrustedPlatformSource({
+          id: "platform",
+          listTools: () =>
+            Promise.resolve([{
+              name,
+              description: "Read unresolved record",
+              parameters: { $ref: "https://schema.invalid/not-provided" },
+            }]),
+          executeTool: () => {
+            executions++;
+            return Promise.resolve({});
+          },
+        })],
+        resolveModelTransport: () => ({ model }),
+      } as AgentConfig & RuntimeToolFilterConfig,
+    );
+    const result = mode === "generate"
+      ? await assistant.generate({ input: "read" })
+      : await (await assistant.stream({ input: "read" })).toDataStreamResponse().text();
+    assertEquals(executions, 0);
+    assert(JSON.stringify(result).includes("cannot be validated"));
+  });
+}

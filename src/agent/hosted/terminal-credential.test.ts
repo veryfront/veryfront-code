@@ -5,6 +5,7 @@ import {
   hasHostedToolRunAuthorization,
 } from "./tool-run-authorization.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { prepareRemoteToolCall } from "#veryfront/tool/prepared-remote-call.ts";
 import {
   createHostedConversationRunChunkMirrorFromCapability,
   createHostedRunEventWriterCapability,
@@ -374,21 +375,65 @@ describe("private terminal credential routing", () => {
         ),
     );
 
+    const target = { type: "task", id: "echo" };
     const args = {
-      input: {
-        project_id: "project-1",
-        target: { type: "task", id: "echo" },
-        input: { marker: "ok" },
-      },
+      input: { project_id: "project-1", target, input: { marker: "ok" } },
       idempotency_key: "task-once",
     };
+    const flat = {
+      project_reference: "project-1",
+      target,
+      idempotency_key: "task-once",
+    };
+    const explicit = { ...flat, parent_run_id: "supplied-parent", tool_call_id: "supplied-call" };
+    const context = rootContext({ toolCallId: "call-task" });
     for (const name of ["create_run", "veryfront__create_run"]) {
-      await source.executeTool(name, args, rootContext({ toolCallId: "call-task" }));
-      assertEquals(calls.at(-1)!.args, {
-        ...args,
-        input: { ...args.input, parent_run_id: canonicalRunId, tool_call_id: "call-task" },
-      });
-      assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOKEN_HEADER), null);
+      for (
+        const [called, expected] of [
+          [flat, flat],
+          [{ project_reference: "project-1", input: { target } }, {
+            project_reference: "project-1",
+            target,
+          }],
+          [explicit, explicit],
+          [{ ...flat, input: { target: "business" } }, { ...flat, input: { target: "business" } }],
+          [args, { ...flat, input: { marker: "ok" } }],
+          [{ ...args, project_reference: "project-1" }, { ...flat, input: { marker: "ok" } }],
+        ] as const
+      ) {
+        const sent = { parent_run_id: canonicalRunId, tool_call_id: "call-task", ...expected };
+        await source.executeTool(name, called, context);
+        assertEquals(calls.at(-1)!.args, sent);
+        assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOKEN_HEADER), null);
+
+        const before = calls.length;
+        const prepared = await prepareRemoteToolCall(source, name, called, context);
+        assertEquals(prepared?.input, sent);
+        assertEquals(calls.length, before);
+        await prepared!.execute(context);
+        assertEquals(calls.length, before + 1);
+        assertEquals(calls.at(-1)!.args, sent);
+      }
+      const saved = {
+        project_reference: "project-1",
+        source: { type: "webhook", id: "hook" },
+        input: { target: "business" },
+      };
+      for (
+        const unchanged of [
+          saved,
+          { ...flat, node_id: "step", parent_run_id: canonicalRunId },
+          { input: { ...args.input, node_id: "step", parent_run_id: canonicalRunId } },
+          { ...args, project_reference: "other-project" },
+          { ...args, extra: "invalid" },
+          { input: { ...args.input, idempotency_key: "nested" } },
+          { input: { ...args.input, project_reference: "nested" } },
+        ]
+      ) {
+        assertEquals(await prepareRemoteToolCall(source, name, unchanged, context), undefined);
+        await source.executeTool(name, unchanged, context);
+        assertEquals(calls.at(-1)!.args, unchanged);
+      }
     }
     assertEquals(args.input, {
       project_id: "project-1",
@@ -401,14 +446,25 @@ describe("private terminal credential routing", () => {
         rootContext({ runId: "run-other", toolCallId: "other" }),
       ]
     ) {
-      await source.executeTool("create_run", args, context);
-      assertEquals(calls.at(-1)!.args, args);
+      for (const called of [args, flat]) {
+        await source.executeTool("create_run", called, context);
+        assertEquals(calls.at(-1)!.args, called);
+      }
     }
     mirror.dispose();
   });
 
-  for (const name of ["create_run", "veryfront__create_run"]) {
-    it(`waits for durable tool start before forwarding ${name}`, async () => {
+  for (
+    const [name, shape] of [
+      ["create_run", "flat"],
+      ["veryfront__create_run", "flat"],
+      ["create_run", "wrapped"],
+      ["veryfront__create_run", "wrapped"],
+      ["create_run", "hydrated"],
+      ["veryfront__create_run", "hydrated"],
+    ] as const
+  ) {
+    it(`waits for durable tool start before forwarding ${shape} ${name}`, async () => {
       const value = request();
       const token = `header.${
         btoa(JSON.stringify({
@@ -460,9 +516,17 @@ describe("private terminal credential routing", () => {
       );
       // Project routing can assemble its actual source after the private setup scope ends.
       const source = factory({ endpoint: "https://active.example/mcp" }, { kind: "veryfront-api" });
-      const admission = source.executeTool(name, {
-        input: { target: { type: "task", id: "echo" } },
-      }, rootContext({ toolCallId: "call-task" }));
+      const direct = { target: { type: "task", id: "echo" } };
+      const inputs = {
+        flat: direct,
+        wrapped: { input: direct },
+        hydrated: { project_reference: "project-1", input: direct },
+      };
+      const admission = source.executeTool(
+        name,
+        inputs[shape],
+        rootContext({ toolCallId: "call-task" }),
+      );
       let persistence: Promise<void> | undefined;
       try {
         await Promise.resolve();
@@ -479,7 +543,7 @@ describe("private terminal credential routing", () => {
         await admission;
         assertEquals(calls.length, 1);
         assertEquals(
-          (calls[0]!.args as { input: { tool_call_id: string } }).input.tool_call_id,
+          (calls[0]!.args as { tool_call_id: string }).tool_call_id,
           "call-task",
         );
       } finally {
@@ -521,16 +585,14 @@ describe("private terminal credential routing", () => {
             endpoint: "https://active.example/mcp",
           }, { kind: "veryfront-api" }),
       );
-      await assertRejects(
-        () =>
-          source.executeTool(
-            "create_run",
-            { input: { target: { type: "task", id: "echo" } } },
-            rootContext({ toolCallId: "call-task" }),
-          ),
-        Error,
-        "Parent tool start persistence authority is required",
-      );
+      const direct = { target: { type: "task", id: "echo" } };
+      for (const args of [direct, { input: direct }]) {
+        await assertRejects(
+          () => source.executeTool("create_run", args, rootContext({ toolCallId: "call-task" })),
+          Error,
+          "Parent tool start persistence authority is required",
+        );
+      }
       assertEquals(calls.length, 0);
     });
   }

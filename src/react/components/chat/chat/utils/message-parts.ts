@@ -180,12 +180,8 @@ export function groupPartsInOrder(parts: ChatMessagePart[]): PartGroup[] {
   return groups;
 }
 
-/**
- * Extract sources from native citations and tool result parts.
- * Native source parts map directly, while tool outputs may expose a
- * `documents` array.
- */
-export function extractSourcesFromParts(parts: ChatMessagePart[]): Source[] {
+/** Numbered markers refer only to the native sources emitted by the runtime. */
+export function extractNativeSources(parts: ChatMessagePart[]): Source[] {
   const sources: Source[] = [];
 
   for (const part of parts) {
@@ -203,9 +199,15 @@ export function extractSourcesFromParts(parts: ChatMessagePart[]): Source[] {
         ...(part.page != null ? { page: part.page } : {}),
         ...(part.passage ? { snippet: part.passage } : {}),
       });
-      continue;
     }
+  }
+  return sources;
+}
 
+/** List native sources in citation order, then append each tool result’s `documents` array. */
+export function extractSourcesFromParts(parts: ChatMessagePart[]): Source[] {
+  const sources = extractNativeSources(parts);
+  for (const part of parts) {
     if (part.type !== "tool-result") continue;
 
     const result = (part as { result?: unknown }).result;
@@ -216,23 +218,20 @@ export function extractSourcesFromParts(parts: ChatMessagePart[]): Source[] {
 
     for (const doc of docs) {
       if (!doc || typeof doc !== "object") continue;
-      const d = doc as Record<string, unknown>;
-      sources.push({
-        title: typeof d.title === "string"
-          ? d.title
-          : typeof d.name === "string"
-          ? d.name
-          : "Source",
-        url: typeof d.url === "string" ? d.url : undefined,
-        score: typeof d.score === "number" ? d.score : undefined,
-        snippet: typeof d.snippet === "string"
-          ? d.snippet
-          : typeof d.content === "string"
-          ? d.content.slice(0, 200)
-          : undefined,
-      });
+      sources.push(toolDocumentSource(doc as Record<string, unknown>));
     }
   }
 
   return sources;
+}
+
+function toolDocumentSource(doc: Record<string, unknown>): Source {
+  const title = typeof doc.title === "string" ? doc.title : doc.name;
+  const content = typeof doc.content === "string" ? doc.content.slice(0, 200) : undefined;
+  return {
+    title: typeof title === "string" ? title : "Source",
+    url: typeof doc.url === "string" ? doc.url : undefined,
+    score: typeof doc.score === "number" ? doc.score : undefined,
+    snippet: typeof doc.snippet === "string" ? doc.snippet : content,
+  };
 }

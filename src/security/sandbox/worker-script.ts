@@ -87,7 +87,12 @@ import {
 } from "node:path";
 import { types as nodeUtilTypes } from "node:util";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
-import { isDataControlResult, toDataControlResult } from "#veryfront/data/helpers.ts";
+import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
+import {
+  findDataControlResult,
+  isDataControlResult,
+  toDataControlResult,
+} from "#veryfront/data/helpers.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import { createBodyReader } from "#veryfront/routing/api/context-builder.ts";
 import {
@@ -118,6 +123,7 @@ import {
 } from "#veryfront/routing/api/response-normalization.ts";
 import type { ProjectWorkHandler } from "./project-work-handler.ts";
 import { installWorkerConsole, runWithWorkerConsole } from "./worker-console.ts";
+import { withoutServerOnlyVariables } from "./worker-project-env.ts";
 import { createWorkerExitControls } from "./worker-exit-controls.ts";
 import { composeIsolatedPage, publishWorkerRenderReact } from "./worker-page-render.ts";
 import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
@@ -2176,7 +2182,7 @@ function snapshotRouteMethodsWorkerRequest(
       "projectDir",
       "sourceIntegrationPolicy",
     ],
-    ["requestedMethod", "includeFrameworkOptions", "projectEnv", "skills"],
+    ["requestedMethod", "includeFrameworkOptions", "projectEnv", "skills", "consoleLevelMask"],
     "payload",
   );
   return {
@@ -2196,6 +2202,7 @@ function snapshotRouteMethodsWorkerRequest(
       MAX_WORKER_PATH_CHARS,
       false,
     ),
+    consoleLevelMask: snapshotConsoleLevelMask(request),
     requestedMethod: snapshotOptionalString(
       request,
       "requestedMethod",
@@ -2350,7 +2357,7 @@ function snapshotPreparedPageRender(
   const render = requireRecordShape(
     pageRender.value,
     ["router", "pageContext"],
-    ["nonce"],
+    ["nonce", "clientBoundaries"],
     "pageRender",
   );
   const router = requireRecordShape(
@@ -2362,6 +2369,10 @@ function snapshotPreparedPageRender(
   const isPreview = readDataProperty(router, "isPreview");
   if (typeof isPreview !== "boolean") return invalidWorkerRequest("pageRender.router");
   const nonce = readOptionalDataProperty(render, "nonce");
+  const clientBoundaries = readOptionalDataProperty(render, "clientBoundaries");
+  if (clientBoundaries.present && typeof clientBoundaries.value !== "boolean") {
+    return invalidWorkerRequest("pageRender.clientBoundaries");
+  }
   return {
     pageModule: snapshotPreparedWorkerModule(pageModule.value),
     layoutModules: layouts,
@@ -2380,6 +2391,7 @@ function snapshotPreparedPageRender(
       },
       pageContext: snapshotStructuredDataRecord(readDataProperty(render, "pageContext"), budget),
       ...(nonce.present ? { nonce: requireString(nonce.value, "pageRender.nonce", 256) } : {}),
+      ...(clientBoundaries.present ? { clientBoundaries: clientBoundaries.value as boolean } : {}),
     },
   };
 }
@@ -2518,7 +2530,7 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
         "context",
         "sourceIntegrationPolicy",
       ],
-      ["projectEnv", "module", "select", "skills"],
+      ["projectEnv", "module", "select", "skills", "consoleLevelMask"],
       "payload",
     );
     const moduleField = readOptionalDataProperty(request, "module");
@@ -2536,6 +2548,7 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
     }
     return {
       type,
+      consoleLevelMask: snapshotConsoleLevelMask(request),
       id: requireString(
         readDataProperty(request, "id"),
         "id",
@@ -2913,7 +2926,8 @@ function buildModuleSemanticIdentity(
     }
   }
 
-  identity += "env;";
+  // Modules see an empty environment and none at all differently.
+  identity += env ? "env;" : "no-env;";
   if (env) {
     const envKeys = sortedOwnKeys(env);
     for (let index = 0; index < envKeys.length; index++) {
@@ -3343,34 +3357,40 @@ async function handleFetchData(
 ): Promise<{ result: SerializedDataResult; fetcher: DataFunctionKind }> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
-    async () => {
+    () => {
       applyWorkerSkillCatalog(req.skills);
-      const mod = req.module
-        ? await loadPreparedModule(req.module, {
-          logicalModuleId: req.modulePath,
-          sourceIntegrationPolicy: req.sourceIntegrationPolicy,
-          projectEnv: req.projectEnv,
-          kind: "page",
-        })
-        : await loadModule(req.modulePath);
-      const selected = selectDataFunction(mod, req.select);
-      if (!selected.fn) return { result: { props: {} }, fetcher: "none" };
-
-      const context = deserializeDataContext(req.context);
-      // Signals cannot cross the worker boundary. The pool terminates the
-      // worker on cancellation, including fetches using this local signal.
-      const signal = context.request.signal;
-      const dataContext = selected.kind === "static"
-        ? { params: context.params, url: context.url, signal }
-        : { ...context, signal };
-      return {
-        result: snapshotDataResultForBoundary(
-          await runServerData(selected.fn, dataContext),
-        ),
-        fetcher: selected.kind,
-      };
+      return runWithRequestEnvironment(req.projectEnv, () => fetchModuleData(req));
     },
   );
+}
+
+async function fetchModuleData(
+  req: FetchDataRequest,
+): Promise<{ result: SerializedDataResult; fetcher: DataFunctionKind }> {
+  const mod = req.module
+    ? await loadPreparedModule(req.module, {
+      logicalModuleId: req.modulePath,
+      sourceIntegrationPolicy: req.sourceIntegrationPolicy,
+      projectEnv: req.projectEnv,
+      kind: "page",
+    })
+    : await loadModule(req.modulePath);
+  const selected = selectDataFunction(mod, req.select);
+  if (!selected.fn) return { result: { props: {} }, fetcher: "none" };
+
+  const context = deserializeDataContext(req.context);
+  // Signals cannot cross the worker boundary. The pool terminates the
+  // worker on cancellation, including fetches using this local signal.
+  const signal = context.request.signal;
+  const dataContext = selected.kind === "static"
+    ? { params: context.params, url: context.url, signal }
+    : { ...context, signal };
+  return {
+    result: snapshotDataResultForBoundary(
+      await runServerData(selected.fn, dataContext),
+    ),
+    fetcher: selected.kind,
+  };
 }
 
 async function handlePagesRoute(
@@ -3493,6 +3513,18 @@ async function handleInspectApiRouteMethods(
 // ---------------------------------------------------------------------------
 // SSR Rendering Handler
 // ---------------------------------------------------------------------------
+
+/** Load and run project code with the request's project environment as its own, if it has one. */
+async function runWithRequestEnvironment<T>(
+  projectEnv: Record<string, string> | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (projectEnv === undefined) return await run();
+  // Loaded only here, as for project work: it puts the project environment
+  // behind this process's own environment readers.
+  const { runWithTrustedProjectEnv } = await import("#veryfront/server/project-env/storage.ts");
+  return await runWithTrustedProjectEnv(withoutServerOnlyVariables(projectEnv), {}, run);
+}
 
 /**
  * Handle SSR rendering in the isolated Worker.
@@ -3933,13 +3965,25 @@ async function processSSRWorkerRequest(
       };
       sendControlMessage(outputLimit);
     } else {
+      let failureError = error;
+      let controlResult: WorkerSSRWireError["controlResult"];
+      try {
+        const control = findDataControlResult(error);
+        if (control) {
+          controlResult = validateDataResult(toDataControlResult(control), "getServerData");
+        }
+      } catch (validationError) {
+        // Invalid page results fail this request, not the worker protocol.
+        failureError = validationError;
+      }
       const failure: WorkerSSRWireError = {
         type: "ssr-wire-error",
         id: execution.id,
         generation: execution.generation,
         token: execution.token,
         sequence: execution.sequence,
-        error: serializeError(error),
+        error: serializeError(failureError),
+        ...(controlResult ? { controlResult } : {}),
       };
       sendControlMessage(failure);
     }
@@ -4174,6 +4218,12 @@ function handleRouteControlMessage(type: "route-stream-credit" | "route-cancel",
 const WORK_HANDLERS: Record<ProjectWorkKind, () => Promise<ProjectWorkHandler>> = {
   agent: async () =>
     (await import("#veryfront/agent/hosted/worker-agent-work.ts")).runWorkerAgentWork,
+  task: async () => (await import("#veryfront/task/worker-task-work.ts")).runWorkerTaskWork,
+  middleware: async () =>
+    (await import("#veryfront/middleware/worker-middleware-work.ts")).runWorkerMiddleware,
+  eval: async () => (await import("#veryfront/eval/worker-eval-work.ts")).runWorkerEvalWork,
+  workflow: async () =>
+    (await import("#veryfront/workflow/isolation/worker-workflow-work.ts")).runWorkerWorkflowWork,
 };
 
 function loadWorkHandler(kind: ProjectWorkKind): Promise<ProjectWorkHandler> {
@@ -4232,7 +4282,7 @@ async function processRunWorkRequest(
 ): Promise<void> {
   survivesUnhandledFaults = true;
   // Loaded only here: it puts the project environment behind this process's own
-  // environment readers, which workers for other requests do without.
+  // environment readers, which a worker without one does not need.
   const { runWithTrustedProjectEnv } = await import("#veryfront/server/project-env/storage.ts");
   if (running.cancelled) {
     sendControlMessage(
@@ -4304,7 +4354,12 @@ async function processWorkerRequest(
     if (request.type === "fetch-data") {
       const dataResult = await runWithWorkerHostCalls(
         request.id,
-        () => handleFetchData(request),
+        () =>
+          runWithWorkerConsole(
+            request.id,
+            () => handleFetchData(request),
+            request.consoleLevelMask,
+          ),
       );
       const response: WorkerDataResultResponse = {
         type: "data-result",
@@ -4320,7 +4375,16 @@ async function processWorkerRequest(
       const response: WorkerRouteMethodsResponse = {
         type: "api-route-methods",
         id: request.id,
-        methods: await handleInspectApiRouteMethods(request),
+        // This loads the route's module, which can print.
+        methods: await runWithWorkerConsole(
+          request.id,
+          () =>
+            runWithRequestEnvironment(
+              request.projectEnv,
+              () => handleInspectApiRouteMethods(request),
+            ),
+          request.consoleLevelMask,
+        ),
       };
       sendControlMessage(response);
       return;
@@ -4335,7 +4399,7 @@ async function processWorkerRequest(
     recorder = createWorkerTraceRecorder(request.traceparent);
     const running = route = openRouteRequest(request.id);
     const signal = apply(abortControllerSignalGetter, running.abort, []) as AbortSignal;
-    const executeRoute = async () => {
+    const runRoute = async () => {
       runWithWorkerSourceIntegrationPolicy(
         request.sourceIntegrationPolicy,
         () => stopRouteRequestInThisContext(running),
@@ -4356,6 +4420,7 @@ async function processWorkerRequest(
       }
       return routed;
     };
+    const executeRoute = () => runWithRequestEnvironment(request.projectEnv, runRoute);
     const outcome = await runWithWorkerHostCalls(
       request.id,
       () =>
@@ -4427,13 +4492,10 @@ async function processWorkerRequest(
         preparedFailure.failed ? preparedFailure.cause : error,
         dataModuleDigest,
       ),
-      // Other work of this worker may run for minutes, so the host replaces it.
-      ...(preparedFailure.failed && request.type === "run-work" ? { moduleFailed: true } : {}),
+      // The failed import stays cached. The pool retires this worker after its other calls finish.
+      ...(preparedFailure.failed ? { moduleFailed: true } : {}),
     };
     sendControlMessage(errorResponse);
-    if (preparedFailure.failed && request.type !== "run-work") {
-      closeWorkerProcess?.();
-    }
   } finally {
     if (route) apply(mapDelete, activeRouteRequests, [request.id]);
   }

@@ -190,8 +190,29 @@ export function isRefusedRunDispatch(
   attemptErrors: readonly unknown[],
 ): boolean {
   return isControlPlaneRunDispatchPost(request, pathname) &&
-    attemptErrors.length > 0 &&
-    attemptErrors.every(isConnectionRefusedError);
+    isEveryAttemptRefused(attemptErrors);
+}
+
+function isEveryAttemptRefused(attemptErrors: readonly unknown[]): boolean {
+  return attemptErrors.length > 0 && attemptErrors.every(isConnectionRefusedError);
+}
+
+function isNameLookupError(error: unknown): boolean {
+  return errorChainMatches(
+    error,
+    (message, code) =>
+      code === "ENOTFOUND" || code === "EAI_AGAIN" ||
+      message.includes("failed to lookup address information"),
+  );
+}
+
+/**
+ * Whether no upstream attempt got a connection, because each was refused or
+ * the host name did not resolve. Nothing was delivered then.
+ */
+export function isEveryAttemptUnconnected(attemptErrors: readonly unknown[]): boolean {
+  return attemptErrors.length > 0 &&
+    attemptErrors.every((error) => isConnectionRefusedError(error) || isNameLookupError(error));
 }
 
 function getRequestBodyReplayKind(request: Request): RequestBodyReplayKind {

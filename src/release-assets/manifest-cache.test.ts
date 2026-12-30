@@ -10,6 +10,7 @@ import {
   getReadyManifestForRenderAsync,
   registerManifestFetcherForRelease,
 } from "./manifest-cache.ts";
+import { FakeTime } from "#std/testing/time";
 import type { ReleaseAssetManifest } from "./manifest-schema.ts";
 import { RELEASE_ASSET_MANIFEST_SCHEMA_VERSION } from "./constants.ts";
 
@@ -72,21 +73,13 @@ function readyManifestResponse(releaseId: string, manifestVersion: number) {
 }
 
 describe("release asset manifest fetcher ownership", () => {
-  const originalFlag = Deno.env.get("VERYFRONT_RELEASE_ASSET_MANIFEST");
-
   afterEach(() => {
     clearReleaseAssetManifestCache();
-    if (originalFlag === undefined) {
-      Deno.env.delete("VERYFRONT_RELEASE_ASSET_MANIFEST");
-    } else {
-      Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", originalFlag);
-    }
   });
 
   it("does not let an older adapter cleanup remove a newer fetcher", async () => {
     const calls: string[] = [];
     clearReleaseAssetManifestCache();
-    Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", "1");
 
     const cleanupOlder = registerManifestFetcherForRelease("release-1", async () => {
       calls.push("older");
@@ -114,7 +107,6 @@ describe("release asset manifest fetcher ownership", () => {
     // published as `ready` and refused here, which takes a site's whole client
     // bundle offline. Before this, the only operator-visible signal was a 503
     // and a timing mark, so version skew and a corrupt payload looked alike.
-    Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", "1");
     const skewed = manifest("release-skew", 1);
     registerManifestFetcherForRelease("release-skew", () =>
       Promise.resolve({
@@ -148,7 +140,6 @@ describe("release asset manifest fetcher ownership", () => {
     // classifying on it routed this rejection to debug, silencing one of the
     // exact reasons the diagnostic exists to surface. Classification follows
     // the publisher's claimed state instead.
-    Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", "1");
     registerManifestFetcherForRelease("release-envelope", () =>
       Promise.resolve({
         state: "ready",
@@ -170,7 +161,6 @@ describe("release asset manifest fetcher ownership", () => {
   });
 
   it("keeps cache identities distinct for delimiter-shaped release IDs", async () => {
-    Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", "1");
     const calls: string[] = [];
     registerManifestFetcherForRelease("release", () => {
       calls.push("release");
@@ -197,9 +187,8 @@ describe("release asset manifest fetcher ownership", () => {
     );
   });
 
-  it("admits browser modules regardless of the release-manifest rollout flag", async () => {
+  it("serves the same manifest to browser-module admission and to rendering", async () => {
     clearReleaseAssetManifestCache();
-    Deno.env.delete("VERYFRONT_RELEASE_ASSET_MANIFEST");
     registerManifestFetcherForRelease(
       "release-1",
       () => Promise.resolve(readyManifestResponse("release-1", 1)),
@@ -208,17 +197,11 @@ describe("release asset manifest fetcher ownership", () => {
     assertEquals(
       (await getReadyManifestForBrowserModuleAdmission("release-1"))?.releaseId,
       "release-1",
-      "browser-module admission must never be gated by the rollout flag",
     );
-    assertEquals(
-      await getReadyManifestForRenderAsync("release-1"),
-      null,
-      "render reads stay gated by the rollout flag",
-    );
+    assertEquals((await getReadyManifestForRenderAsync("release-1"))?.releaseId, "release-1");
   });
 
   it("does not let a superseded in-flight fetch publish stale state", async () => {
-    Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", "1");
     let resolveOlder:
       | ((value: ReturnType<typeof readyManifestResponse>) => void)
       | undefined;
@@ -243,8 +226,111 @@ describe("release asset manifest fetcher ownership", () => {
     assertEquals((await getReadyManifestForRenderAsync("release-1"))?.manifestVersion, 2);
   });
 
+  it("hands parallel cold reads to the replacement fetcher", async () => {
+    const started = Promise.withResolvers<void>();
+    const oldResult = Promise.withResolvers<ReturnType<typeof readyManifestResponse>>();
+    let oldSignal: AbortSignal | undefined;
+    registerManifestFetcherForRelease("release-1", (_id, { signal }) => {
+      oldSignal = signal;
+      started.resolve();
+      return oldResult.promise;
+    });
+    const reads = Array.from(
+      { length: 60 },
+      (_, i) =>
+        i % 2 === 0
+          ? getReadyManifestForBrowserModuleAdmission("release-1")
+          : getReadyManifestForRenderAsync("release-1"),
+    );
+    await started.promise;
+
+    let replacementCalls = 0;
+    registerManifestFetcherForRelease("release-1", () => {
+      replacementCalls++;
+      return Promise.resolve(readyManifestResponse("release-1", 2));
+    });
+    reads.push(getReadyManifestForBrowserModuleAdmission("release-1"));
+    assertEquals(oldSignal?.aborted, true);
+    const results = await Promise.all(reads);
+    assertEquals(results.map((value) => value?.manifestVersion), Array(61).fill(2));
+    assertEquals(replacementCalls, 1);
+
+    oldResult.resolve(readyManifestResponse("release-1", 1));
+    assertEquals((await getReadyManifestForRenderAsync("release-1"))?.manifestVersion, 2);
+  });
+
+  it("keeps one deadline across successive owner handoffs", async () => {
+    using time = new FakeTime();
+    const firstStarted = Promise.withResolvers<void>();
+    const secondStarted = Promise.withResolvers<void>();
+    const thirdStarted = Promise.withResolvers<void>();
+    registerManifestFetcherForRelease("release-1", () => {
+      firstStarted.resolve();
+      return new Promise(() => undefined);
+    });
+    const pending = getReadyManifestForBrowserModuleAdmission("release-1");
+    await firstStarted.promise;
+    await time.tickAsync(4_000);
+    registerManifestFetcherForRelease("release-1", () => {
+      secondStarted.resolve();
+      return new Promise(() => undefined);
+    });
+    await secondStarted.promise;
+    await time.tickAsync(4_000);
+    registerManifestFetcherForRelease("release-1", () => {
+      thirdStarted.resolve();
+      return new Promise(() => undefined);
+    });
+    await thirdStarted.promise;
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await time.tickAsync(1_999);
+    assertEquals(settled, false);
+    await time.tickAsync(1);
+    await time.tickAsync(0);
+    assertEquals(settled, true);
+    assertEquals(await pending, null);
+    // The shared successor fetch has its own consumers and lifetime.
+    clearReleaseAssetManifestCache();
+  });
+
+  it("returns null when the replacement registration is removed", async () => {
+    const started = Promise.withResolvers<void>();
+    const cleanup = registerManifestFetcherForRelease("release-1", () => {
+      started.resolve();
+      return new Promise(() => undefined);
+    });
+    const pending = getReadyManifestForBrowserModuleAdmission("release-1");
+    await started.promise;
+    cleanup();
+    assertEquals(await pending, null);
+  });
+
+  it("keeps replacement reads closed when the new manifest is unavailable", async () => {
+    registerManifestFetcherForRelease("release-1", () => new Promise(() => undefined));
+    const pending = getReadyManifestForBrowserModuleAdmission("release-1");
+    registerManifestFetcherForRelease("release-1", () => Promise.resolve(null));
+    assertEquals(await pending, null);
+  });
+
+  it("does not follow a replacement across a cache clear", async () => {
+    registerManifestFetcherForRelease("release-1", () => new Promise(() => undefined));
+    const pending = getReadyManifestForBrowserModuleAdmission("release-1");
+    clearCachedReleaseAssetManifests();
+    registerManifestFetcherForRelease(
+      "release-1",
+      () => Promise.resolve(readyManifestResponse("release-1", 2)),
+    );
+    assertEquals(await pending, null);
+    assertEquals(
+      (await getReadyManifestForBrowserModuleAdmission("release-1"))?.manifestVersion,
+      2,
+    );
+  });
+
   it("aborts a pending fetch when its cache generation is cleared", async () => {
-    Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", "1");
     let signal: AbortSignal | undefined;
     let markStarted: (() => void) | undefined;
     const started = new Promise<void>((resolve) => {
@@ -266,7 +352,6 @@ describe("release asset manifest fetcher ownership", () => {
   });
 
   it("rejects a manifest returned for a different release", async () => {
-    Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", "1");
     registerManifestFetcherForRelease(
       "release-1",
       () => Promise.resolve(readyManifestResponse("release-2", 1)),
@@ -276,7 +361,6 @@ describe("release asset manifest fetcher ownership", () => {
   });
 
   it("never invokes another release owner's fetcher", async () => {
-    Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", "1");
     const calls: string[] = [];
     registerManifestFetcherForRelease("release-a", (releaseId) => {
       calls.push(releaseId);

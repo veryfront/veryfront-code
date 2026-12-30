@@ -3,7 +3,13 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { realPath } from "#veryfront/platform/compat/fs.ts";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
 import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
+import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
+import { isExtendedFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
+import { READ_OPERATION_EXTENSION_PRIORITY } from "#veryfront/platform/adapters/fs/veryfront/extension-priority.ts";
+import { stripKnownExtension } from "#veryfront/platform/adapters/fs/veryfront/stat-operations-helpers.ts";
+import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
+import { FILE_EXTENSIONS, getLoaderForFile } from "./loader-helpers.ts";
 
 interface ProjectBoundaryRoots {
   readonly configuredProject: string;
@@ -25,6 +31,65 @@ export interface ProjectSourceSnapshot {
   read(path: string): Promise<ProjectSourceFile>;
   readTextFile(path: string): Promise<string>;
   readTextFileWithinLimit(path: string, maximumBytes: number, label: string): Promise<string>;
+  /**
+   * The file an import of `path` names: the path as written, the path with a
+   * file ending, or a folder's index file. Null when none is found. A build
+   * asks once per path, so a failed lookup fails every use of that path.
+   */
+  locate(path: string): Promise<string | null>;
+  /** Whether a read failed for another reason than that no such file exists. */
+  hasFailedRead(): boolean;
+}
+
+/** Whether the path names a directory, which an import can do by mistake. */
+function isDirectoryError(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    if (current.name === "IsADirectory" || (current as { code?: unknown }).code === "EISDIR") {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
+}
+
+/** What a file system answers for a path that no file can be read from, now or later. */
+const UNREADABLE_PATH_CODES = new Set<unknown>(["EACCES", "EPERM", "ELOOP", "ENODATA"]);
+/** Deno's names for the same answers. Its errors can come without a code. */
+const UNREADABLE_PATH_NAMES = new Set(["PermissionDenied", "NotCapable", "FilesystemLoop"]);
+
+/**
+ * Whether an import goes on to its next candidate path after this error. A
+ * hosted project's missing file can arrive as the API's plain 404.
+ */
+function isUnusablePathError(error: unknown): boolean {
+  if (isNotFoundError(error) || isDirectoryError(error)) return true;
+  let current = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    const { status, code } = current as { status?: unknown; code?: unknown };
+    const isUnreadable = UNREADABLE_PATH_CODES.has(code) || UNREADABLE_PATH_NAMES.has(current.name);
+    if (status === 404 || isUnreadable) return true;
+    current = current.cause;
+  }
+  return false;
+}
+
+/** Whether a wrapped file system says that it has no such operation. */
+function isNotSupportedError(error: unknown): boolean {
+  return error instanceof Error && error.name === "NotSupportedError";
+}
+
+const unreadableSourceErrors = new WeakSet<object>();
+
+/** Mark a build error that a failed source read caused, and return it. */
+export function markUnreadableSource<T>(error: T): T {
+  if (typeof error === "object" && error !== null) unreadableSourceErrors.add(error);
+  return error;
+}
+
+/** Whether a build failed because source could not be read, so another try may succeed. */
+export function isUnreadableSourceError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && unreadableSourceErrors.has(error);
 }
 
 export class ProjectBoundaryViolationError extends TypeError {
@@ -33,6 +98,22 @@ export class ProjectBoundaryViolationError extends TypeError {
 
 export function rethrowProjectBoundaryViolation(error: unknown): void {
   if (error instanceof ProjectBoundaryViolationError) throw error;
+}
+
+/** The order in which the server renderer looks for a module's file and a folder's index file. */
+const MODULE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
+
+/** The endings of a file that a hosted project reads for a path without an ending. */
+const HOSTED_FILE_EXTENSIONS = [...FILE_EXTENSIONS, ...READ_OPERATION_EXTENSION_PRIORITY];
+
+/** The first ending with which the folder's listing has a file of this path's name. */
+function findExtension(
+  names: ReadonlySet<string> | null,
+  path: string,
+  extensions: readonly string[],
+): string | undefined {
+  const name = pathHelper.basename(path);
+  return extensions.find((extension) => names?.has(name + extension));
 }
 
 async function canonicalPathIfPresent(path: string): Promise<string | null> {
@@ -119,13 +200,44 @@ export async function createProjectSourceSnapshot(
 ): Promise<ProjectSourceSnapshot> {
   const roots = await resolveProjectRoots(projectDir);
   const snapshots = new Map<string, Promise<string>>();
+  const files = new Map<string, Promise<ProjectSourceFile>>();
+  const listings = new Map<string, Promise<ReadonlySet<string> | null>>();
+  let failedRead = false;
 
-  async function read(path: string): Promise<ProjectSourceFile> {
+  /**
+   * Notes a failed read. A build may go on without a file, for example with the
+   * next candidate path.
+   */
+  async function recordFailure<T>(
+    read: () => Promise<T>,
+    isContentError: (error: unknown) => boolean = () => false,
+  ): Promise<T> {
+    try {
+      return await read();
+    } catch (error) {
+      if (!isNotFoundError(error) && !isDirectoryError(error) && !isContentError(error)) {
+        failedRead = true;
+      }
+      throw error;
+    }
+  }
+
+  // A path is authorized once per build, so every use of it gets one file.
+  function read(path: string): Promise<ProjectSourceFile> {
     const logicalPath = pathHelper.resolve(path);
+    let file = files.get(logicalPath);
+    if (!file) {
+      file = readUncached(logicalPath);
+      files.set(logicalPath, file);
+    }
+    return file;
+  }
+
+  async function readUncached(logicalPath: string): Promise<ProjectSourceFile> {
     const readPath = await resolveAuthorizedReadPath(logicalPath, roots);
     let contents = snapshots.get(readPath);
     if (!contents) {
-      contents = adapter.fs.readFile(readPath);
+      contents = recordFailure(() => adapter.fs.readFile(readPath));
       snapshots.set(readPath, contents);
     }
 
@@ -136,11 +248,119 @@ export async function createProjectSourceSnapshot(
     });
   }
 
+  async function readText(path: string): Promise<string> {
+    return (await read(path)).contents;
+  }
+
+  /** The first path that can be read. A path that fails for now is never skipped. */
+  async function firstReadable(paths: string[]): Promise<string | null> {
+    for (const path of paths) {
+      try {
+        return (await read(path)).logicalPath;
+      } catch (error) {
+        if (!isUnusablePathError(error)) throw error;
+      }
+    }
+    return null;
+  }
+
+  /** The names of the files in a folder, or null when it cannot be listed. */
+  async function listFilesUncached(folder: string): Promise<ReadonlySet<string> | null> {
+    const names = new Set<string>();
+    const { fs } = adapter;
+    if (typeof fs.readDir !== "function") return null;
+    try {
+      const readPath = await resolveAuthorizedReadPath(folder, roots);
+      await recordFailure(async () => {
+        for await (const entry of fs.readDir(readPath)) {
+          if (!entry.isDirectory) names.add(entry.name);
+        }
+      }, isNotSupportedError);
+    } catch (error) {
+      const hasNoListing = isUnusablePathError(error) || isNotSupportedError(error) ||
+        error instanceof ProjectBoundaryViolationError;
+      if (!hasNoListing) throw error;
+      return null;
+    }
+    return names;
+  }
+
+  function listFiles(folder: string): Promise<ReadonlySet<string> | null> {
+    let names = listings.get(folder);
+    if (!names) {
+      names = listFilesUncached(folder);
+      listings.set(folder, names);
+    }
+    return names;
+  }
+
+  /** The listed file, unless reading it shows that `path` was read from another one. */
+  async function sameFile(path: string, listedPath: string): Promise<string> {
+    if (await firstReadable([listedPath]) === null) return path;
+    const [read, listed] = await Promise.all([readText(path), readText(listedPath)]);
+    return read === listed ? listedPath : path;
+  }
+
+  async function locateUncached(path: string): Promise<string | null> {
+    const readable = await firstReadable(FILE_EXTENSIONS.map((extension) => path + extension));
+    // A virtual file system reads `x.ts` for `x`, and for `x.js`, without
+    // saying so. Only a path that would be taken for plain JavaScript needs
+    // the file's real name.
+    const isAmbiguous = readable === path && getLoaderForFile(path) === "js";
+    if (readable !== null && !isAmbiguous) return readable;
+
+    const stem = stripKnownExtension(path, READ_OPERATION_EXTENSION_PRIORITY);
+    if (readable === null) return stem === path ? await folderIndex(path) : await typedFile(path);
+
+    const names = await listFiles(pathHelper.dirname(path));
+    // A file system can also ignore the case of a name.
+    const written = pathHelper.basename(path).toLowerCase();
+    if ([...names ?? []].some((name) => name.toLowerCase() === written)) return path;
+    const extension = findExtension(names, stem, READ_OPERATION_EXTENSION_PRIORITY);
+    return extension === undefined ? path : await sameFile(path, stem + extension);
+  }
+
+  /** The index file of a folder, unless a file has the folder's name and only its read failed. */
+  async function folderIndex(path: string): Promise<string | null> {
+    const siblings = await listFiles(pathHelper.dirname(path));
+    if (!siblings) return null;
+    const { fs } = adapter;
+    const isHosted = isExtendedFSAdapter(fs) && fs.isVeryfrontAdapter();
+    const taken = isHosted ? HOSTED_FILE_EXTENSIONS : FILE_EXTENSIONS;
+    if (findExtension(siblings, path, taken) !== undefined) return null;
+    const index = pathHelper.join(path, "index");
+    const extension = findExtension(await listFiles(path), index, MODULE_EXTENSIONS);
+    return extension === undefined ? null : index + extension;
+  }
+
+  /** TypeScript lets `x.js` name the file `x.ts`. Other endings name one file. */
+  async function typedFile(path: string): Promise<string | null> {
+    if (!/\.jsx?$/.test(path)) return null;
+    const names = await listFiles(pathHelper.dirname(path));
+    if (names?.has(pathHelper.basename(path))) return null;
+    const stem = stripKnownExtension(path, READ_OPERATION_EXTENSION_PRIORITY);
+    const extension = findExtension(names, stem, MODULE_EXTENSIONS);
+    return extension === undefined ? null : stem + extension;
+  }
+
+  const located = new Map<string, Promise<string | null>>();
+  // The bundler calls plugins outside the request, and a hosted project's
+  // files are found through the request's context.
+  const locate = wrapWithCurrentContext((path: string): Promise<string | null> => {
+    const logicalPath = pathHelper.resolve(path);
+    let result = located.get(logicalPath);
+    if (!result) {
+      result = locateUncached(logicalPath);
+      located.set(logicalPath, result);
+    }
+    return result;
+  });
+
   return Object.freeze({
     read,
-    async readTextFile(path: string): Promise<string> {
-      return (await read(path)).contents;
-    },
+    locate,
+    hasFailedRead: () => failedRead,
+    readTextFile: readText,
     async readTextFileWithinLimit(
       path: string,
       maximumBytes: number,
@@ -161,11 +381,12 @@ export async function createProjectSourceSnapshot(
         adapter.fs,
         "Project source snapshot",
       );
-      const contents = boundedReader.readUtf8(
-        readPath,
-        maximumBytes,
-        label,
-      ).then((result) => result.content);
+      const contents = recordFailure(
+        async () => (await boundedReader.readUtf8(readPath, maximumBytes, label)).content,
+        // The reader names the label when it does not accept the contents. A
+        // network failure can be a TypeError too.
+        (error) => error instanceof TypeError && error.message.startsWith(label),
+      );
       snapshots.set(readPath, contents);
       try {
         return await contents;

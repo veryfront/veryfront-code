@@ -1,3 +1,4 @@
+import { MDX_SOURCE_LIMIT } from "veryfront/errors";
 import { compile } from "@mdx-js/mdx";
 import type { Pluggable } from "unified";
 import type { ContentCompileOptions, ContentProcessingResult } from "veryfront/extensions/content";
@@ -14,6 +15,10 @@ import { recmaLocalDefaultExport } from "../plugins/recma-local-default-export.t
 
 type PluggableList = Pluggable[];
 
+// The Markdown parser runs before remark transformers, so its work must be
+// bounded independently of the syntax tree budget.
+const MAX_MDX_SOURCE_CHARACTERS = 256 * 1024;
+
 export async function compileMdx(options: ContentCompileOptions): Promise<ContentProcessingResult> {
   const {
     projectDir,
@@ -28,6 +33,10 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
     remarkPlugins: additionalRemarkPlugins = [],
     rehypePlugins: additionalRehypePlugins = [],
   } = options;
+
+  if (content.length > MAX_MDX_SOURCE_CHARACTERS) {
+    throw MDX_SOURCE_LIMIT.create();
+  }
 
   const remarkPlugins = [
     ...getRemarkPlugins(),

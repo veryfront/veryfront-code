@@ -2610,15 +2610,6 @@ export const TEST_SEMANTIC_AUDIT_MIGRATION_ENTRIES:
         "Inject an environment/runtime-state boundary instead of mutating shared global runtime objects or intrinsic constructors and prototypes.",
       "removalPr": "PR 4i",
     }),
-    entry("src/cache/keys.test.ts", ["process"], {
-      "disposition": "replaceable-fake",
-      "owner": "config-tooling",
-      "rationale":
-        "Depends on or mutates process-global environment/runtime state and cannot run safely beside concurrent unit tests.",
-      "replacement":
-        "Inject an environment/runtime-state boundary (and transport fake where applicable) instead of reading or mutating Deno.env, process.env, signals, exits, or global runtime objects.",
-      "removalPr": "PR 4i",
-    }),
     entry("src/cache/verified-api-credential-context.test.ts", ["process"], {
       "disposition": "replaceable-fake",
       "owner": "config-tooling",
@@ -4775,19 +4766,6 @@ export const TEST_SEMANTIC_AUDIT_MIGRATION_ENTRIES:
         "Inject an environment/runtime-state boundary (and transport fake where applicable) instead of reading or mutating Deno.env, process.env, signals, exits, the shared working directory, or global runtime objects.",
       "removalPr": "PR 4n",
     }),
-    entry(
-      "src/react/components/chat/chat/composition/chat-composer.shared-context.test.tsx",
-      ["process"],
-      {
-        "disposition": "replaceable-fake",
-        "owner": "core-runtime",
-        "rationale":
-          "Depends on or mutates process-global environment/runtime state and cannot run safely beside concurrent unit tests.",
-        "replacement":
-          "Inject an environment/runtime-state boundary (and transport fake where applicable) instead of reading or mutating Deno.env, process.env, signals, exits, the shared working directory, or global runtime objects.",
-        "removalPr": "PR 4n",
-      },
-    ),
     entry("src/react/components/chat/chat/composition/chat-composer.test.tsx", [
       "process",
     ], {
@@ -5199,15 +5177,6 @@ export const TEST_SEMANTIC_AUDIT_MIGRATION_ENTRIES:
       "removalPr": "PR 4h",
     }),
     entry("src/release-assets/html-consumption.test.ts", ["process"], {
-      "disposition": "replaceable-fake",
-      "owner": "build-rendering",
-      "rationale":
-        "Depends on or mutates process-global environment/runtime state and cannot run safely beside concurrent unit tests.",
-      "replacement":
-        "Inject an environment/runtime-state boundary (and transport fake where applicable) instead of reading or mutating Deno.env, process.env, signals, exits, or global runtime objects.",
-      "removalPr": "PR 4h",
-    }),
-    entry("src/release-assets/manifest-cache.test.ts", ["process"], {
       "disposition": "replaceable-fake",
       "owner": "build-rendering",
       "rationale":

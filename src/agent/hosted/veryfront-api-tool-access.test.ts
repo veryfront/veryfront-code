@@ -1,3 +1,7 @@
+import { remoteMcpDispatchObserver } from "#veryfront/tool/remote-mcp-dispatch.ts";
+import "#veryfront/schemas/_test-setup.ts";
+import { createApprovedToolStarts } from "#veryfront/tool/approval-start-gate.ts";
+import { wrapRemoteToolSourceWithMcpPolicy } from "#veryfront/agent/mcp-tool-policy.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
@@ -311,7 +315,87 @@ Deno.test("resolveVeryfrontApiToolAccessProfileToolName prefers the operation's 
   );
 });
 
+Deno.test("access-profile discovery does not borrow a tool approval gate", async () => {
+  const starts = createApprovedToolStarts(() => {
+    throw new Error("discovery needs no start confirmation");
+  });
+  const requestToolApproval = starts.gate(() => {
+    throw new Error("discovery needs no approval");
+  });
+  const abortSignal = new AbortController().signal;
+  const context = {
+    projectId: "project-1",
+    authToken: "fixture-token",
+    abortSignal,
+    requestToolApproval,
+  };
+  let received: ToolExecutionContext | undefined;
+  const source = wrapRemoteToolSourceWithMcpPolicy({
+    id: "profile",
+    listTools: () => Promise.resolve([]),
+    executeTool: (_name, _args, nextContext) => {
+      received = nextContext;
+      return Promise.resolve(profile({
+        createServerVisibility: "visible",
+        deleteServerVisibility: "hidden",
+        resolvedAt: new Date().toISOString(),
+      }));
+    },
+  }, { allow: ["veryfront__get_tool_access_profile"] });
+  const visible = await starts.run(() =>
+    filterVeryfrontApiToolDefinitionsWithAccessProfile({
+      source,
+      projectId: "project-1",
+      toolDefinitions: [remoteTool("create_server"), remoteTool("delete_server")],
+      context,
+    })
+  );
+  assertEquals(visible.map(({ name }) => name), ["create_server"]);
+  assertEquals(received, { projectId: "project-1", authToken: "fixture-token", abortSignal });
+  assertEquals(context.requestToolApproval, requestToolApproval);
+});
+
 describe("createCachedVeryfrontApiToolVisibility", () => {
+  it("preserves discovery dispatch preparation when removing an approval gate", async () => {
+    const starts = createApprovedToolStarts(() => {
+      throw new Error("no tool start");
+    });
+    const context = {
+      requestToolApproval: starts.gate(() => {
+        throw new Error("no tool approval");
+      }),
+    };
+    const response = Promise.withResolvers<unknown>();
+    const events: string[] = [];
+    const source: RemoteToolSource = {
+      id: "profile",
+      listTools: () => Promise.resolve([]),
+      executeTool: (_name, _args, nextContext) => {
+        assertEquals(nextContext?.requestToolApproval, undefined);
+        const dispatched = remoteMcpDispatchObserver(nextContext);
+        assertEquals(typeof dispatched, "function");
+        events.push("dispatched");
+        dispatched!();
+        return response.promise;
+      },
+    };
+    const visible = await createCachedVeryfrontApiToolVisibility()({
+      source,
+      projectId: "project-1",
+      context,
+    }, () => {
+      events.push("prepared");
+      response.resolve(profile({
+        createServerVisibility: "visible",
+        deleteServerVisibility: "hidden",
+        resolvedAt: new Date().toISOString(),
+      }));
+    });
+    assertEquals(visible("create_server"), true);
+    assertEquals(events, ["dispatched", "prepared"]);
+    assertEquals(typeof context.requestToolApproval, "function");
+  });
+
   function createFilter() {
     const visibility = createCachedVeryfrontApiToolVisibility();
     return async (
@@ -390,7 +474,7 @@ describe("createCachedVeryfrontApiToolVisibility", () => {
     const { source, fetches } = profileSource({
       onFetch: async (context) => {
         if (fetches() === 1) await gate;
-        context?.abortSignal?.throwIfAborted();
+        context?.signal?.throwIfAborted();
       },
     });
     const filter = createFilter();
@@ -399,7 +483,7 @@ describe("createCachedVeryfrontApiToolVisibility", () => {
       source,
       toolDefinitions: tools,
       projectId: "project-1",
-      context: { abortSignal: controller.signal },
+      context: { signal: controller.signal },
     });
     const waiting = filter({ source, toolDefinitions: tools, projectId: "project-1" });
     controller.abort(new Error("step cancelled"));

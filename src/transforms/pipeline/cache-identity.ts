@@ -440,10 +440,12 @@ function encodeCustomPluginIdentities(
 }
 
 export interface PipelineConfigIdentityInput {
+  experimentalDecorators?: boolean;
   reactPeers?: LocalReactPeerSnapshot;
   ssrImports?: PipelineConfig["ssrImports"];
   reactVersion: string;
   jsxImportSource: string;
+  clientBoundaryScope?: string;
   studioEmbed: boolean;
   dev: boolean;
   ssr: boolean;
@@ -504,8 +506,13 @@ export async function computePipelineConfigIdentity(
     studioEmbed,
     dev,
   });
-  // v5 preserves MDX layout exports before minification.
-  let identity = "veryfront:transform-pipeline:v5;";
+  // v6 resolves MDX project imports through the shared browser resolver.
+  let identity = "veryfront:transform-pipeline:v6;";
+  if (
+    readOwnDataProperty(input, "experimentalDecorators", "Transform pipeline identity") === true
+  ) {
+    identity += "experimental-decorators=true;";
+  }
   if (ssrImports === "references") identity += "ssr-imports=references-v1;";
   identity += `base=${encodeIdentityPrimitive(baseIdentity)};`;
   identity += `ssr=${encodeIdentityPrimitive(ssr)};`;
@@ -515,6 +522,13 @@ export async function computePipelineConfigIdentity(
     };`;
   }
   identity += `project=${encodeIdentityPrimitive(projectDir)};`;
+  const clientBoundaryScope = boundedOption(
+    readOwnDataProperty(input, "clientBoundaryScope", "Transform pipeline identity"),
+    "Client boundary scope",
+  );
+  if (clientBoundaryScope !== null) {
+    identity += `client-boundary-scope=${encodeIdentityPrimitive(clientBoundaryScope)};`;
+  }
   const moduleServerUrl = boundedOption(
     readOwnDataProperty(input, "moduleServerUrl", "Transform pipeline identity"),
     "Module server URL",

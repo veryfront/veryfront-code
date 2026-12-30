@@ -19,7 +19,7 @@ import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 const logger = rendererLogger.component("router-detection");
 
 // Re-export from app-route-resolver for backward compatibility
-export { getAppRouteEntity } from "./app-route-resolver.ts";
+export { appRouteExists, getAppRouteEntity } from "./app-route-resolver.ts";
 
 const ROUTER_DETECTION_CACHE_MAX_ENTRIES = 200;
 const ROUTER_DETECTION_CACHE_TTL_MS = 60_000;
@@ -29,6 +29,9 @@ const routerDetectionCache = new LRUCache<string, boolean>({
   ttlMs: ROUTER_DETECTION_CACHE_TTL_MS,
 });
 
+/** Counts clearings, so that a detection that ran during one is not stored. */
+let clearCount = 0;
+
 let warnedMissingProjectId = false;
 
 /**
@@ -36,6 +39,7 @@ let warnedMissingProjectId = false;
  * @deprecated Use clearRouterDetectionCacheForProject for multi-tenant deployments
  */
 export function clearRouterDetectionCache(): void {
+  clearCount += 1;
   routerDetectionCache.clear();
 }
 
@@ -46,14 +50,28 @@ export function clearRouterDetectionCache(): void {
  * @param projectId - The project ID used as cache key. Falls back to projectDir for local dev.
  */
 export function clearRouterDetectionCacheForProject(projectId: string): void {
-  routerDetectionCache.delete(projectId);
+  clearCount += 1;
+  for (const key of routerDetectionCache.keys()) {
+    if (JSON.parse(key)[0] === projectId) routerDetectionCache.delete(key);
+  }
 }
 
-export function primeRouterDetectionCache(
+/**
+ * Name the files a detection result was read from. Releases and preview branches of one
+ * project can use different routers. Returns null when the adapter cannot name its source.
+ */
+async function getRouterDetectionCacheKey(
   projectKey: string,
-  mode: "app" | "pages",
-): void {
-  routerDetectionCache.set(projectKey, mode === "app");
+  adapter: RuntimeAdapter,
+): Promise<string | null> {
+  if (!adapter.fs.getSourceSnapshotIdentity) return JSON.stringify([projectKey]);
+  try {
+    const source = await adapter.fs.getSourceSnapshotIdentity();
+    return source ? JSON.stringify([projectKey, source]) : null;
+  } catch {
+    // Reading the files reports an adapter failure.
+    return null;
+  }
 }
 
 export interface DetectAppRouterOptions {
@@ -120,7 +138,8 @@ export function resolveRouterModeForPage(
  * Detect if app router should be used based on config and directory structure.
  *
  * In multi-tenant proxy mode, `projectDir` is the same for all projects ("/app"),
- * so the cache key must use `projectId` to avoid cross-project cache poisoning.
+ * so the cache key must use `projectId` to avoid cross-project cache poisoning. It also
+ * holds the release or preview branch.
  */
 export async function detectAppRouter(
   projectDir: string,
@@ -131,8 +150,9 @@ export async function detectAppRouter(
   if (config?.router === "app") return true;
   if (config?.router === "pages") return false;
 
-  const cacheKey = options?.projectId ?? projectDir;
-  const cached = routerDetectionCache.get(cacheKey);
+  const projectKey = options?.projectId ?? projectDir;
+  const cacheKey = await getRouterDetectionCacheKey(projectKey, adapter);
+  const cached = cacheKey === null ? undefined : routerDetectionCache.get(cacheKey);
   if (cached !== undefined) return cached;
 
   if (!options?.projectId && config?.fs?.type === "veryfront-api" && !warnedMissingProjectId) {
@@ -146,13 +166,21 @@ export async function detectAppRouter(
   return await withSpan(
     SpanNames.ROUTER_DETECT_APP,
     async () => {
+      const clearCountAtStart = clearCount;
       const result = await detectAppRouterImpl(projectDir, config, adapter);
-      routerDetectionCache.set(cacheKey, result);
+      // The files or the adapter's source can change while they are read.
+      if (
+        cacheKey !== null &&
+        await getRouterDetectionCacheKey(projectKey, adapter) === cacheKey &&
+        clearCount === clearCountAtStart
+      ) {
+        routerDetectionCache.set(cacheKey, result);
+      }
       return result;
     },
     {
       "router.project_dir": projectDir,
-      "router.cache_key": cacheKey,
+      "router.cache_key": cacheKey ?? projectKey,
       "router.config_router": config?.router ?? "auto",
     },
   );

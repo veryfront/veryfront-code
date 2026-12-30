@@ -35,7 +35,8 @@ import {
   resolveWorkerGeneration,
   snapshotWorkerGenerationIdentity,
 } from "#veryfront/security/sandbox/worker-generation.ts";
-import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
+import { requireKnownProjectEnv } from "./project-env.ts";
+import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
 import type { ProjectEnvSnapshot } from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { INITIALIZATION_ERROR, PROJECT_EXECUTION_UNAVAILABLE } from "#veryfront/errors";
 import { readBodyBytesWithLimit } from "#veryfront/security/input-validation/limits.ts";
@@ -59,6 +60,8 @@ export interface ServerDataFetchOptions {
   workerScope?: string;
   /** Immutable release or source-snapshot identity for reusable workers. */
   sourceGeneration?: string;
+  /** The failure that this fetch may repeat is counted already. */
+  repeatsFailure?: boolean;
 }
 
 /**
@@ -108,7 +111,7 @@ export async function resolveDataWorkerAdmission(
   kind: "data" | "ssr" = "data",
 ): Promise<DataWorkerAdmission> {
   const sourceIntegrationPolicy = requireActiveSourceIntegrationPolicy();
-  const projectEnv = getTrustedProjectEnvSnapshot();
+  const projectEnv = requireKnownProjectEnv();
   const skills = snapshotWorkerSkillCatalog();
   const hasScope = options.workerScope !== undefined;
   const hasGeneration = options.sourceGeneration !== undefined;
@@ -134,6 +137,8 @@ export async function resolveDataWorkerAdmission(
   appendIdentityPart(semanticParts, sourceIntegrationPolicy.mode);
   appendIdentityPart(semanticParts, JSON.stringify(sourceIntegrationPolicy));
   if (projectEnv) {
+    // A module sees an empty environment and none at all differently.
+    appendIdentityPart(semanticParts, "env");
     for (const key of Object.keys(projectEnv).sort(compareStrings)) {
       appendIdentityPart(semanticParts, key);
       appendIdentityPart(semanticParts, projectEnv[key]!);
@@ -206,7 +211,7 @@ export class ServerDataFetcher {
     const label = `getServerData for ${pathname}`;
     return this.runGuarded(
       context,
-      options?.workerScope,
+      options,
       useIsolation,
       async () =>
         useIsolation
@@ -246,7 +251,7 @@ export class ServerDataFetcher {
     // leave the data function a fresh deadline of its own.
     const deadlineAt = performance.now() + timeoutMs;
     let fetcher: DataFunctionKind = "none";
-    const result = await this.runGuarded(context, options.workerScope, true, async () => {
+    const result = await this.runGuarded(context, options, true, async () => {
       const label = `data fetch for ${pathname}`;
       throwIfAborted(context.signal);
       const module = await withTimeoutThrow(options.prepareModule(), timeoutMs, label, {
@@ -289,19 +294,21 @@ export class ServerDataFetcher {
     );
   }
 
-  private runGuarded(
+  private async runGuarded(
     context: DataContext,
-    projectScope: string | undefined,
+    options: ServerDataFetchOptions | undefined,
     useIsolation: boolean,
     run: () => Promise<DataResult>,
     timeoutMs: number = DATA_FETCH_TIMEOUT_MS,
   ): Promise<DataResult> {
+    // Says nothing about the project's data, so it stays out of the breaker.
+    if (useIsolation) requireKnownProjectEnv();
     const pathname = context.url?.pathname ?? "unknown";
     // The breaker is per project. The host-owned scope comes first: the
     // application request a data function sees has its routing headers
     // removed, so keying on those alone put every project behind one breaker
     // and let one project's failures fail every other project's data fast.
-    const projectId = projectScope ?? context.request?.headers?.get("x-project-id") ??
+    const projectId = options?.workerScope ?? context.request?.headers?.get("x-project-id") ??
       "default";
     const isPrefetch = context.request?.headers?.get("x-veryfront-prefetch") === "1";
     const breakerNamespace = isPrefetch ? "data-prefetch" : "data-fetch";
@@ -312,7 +319,7 @@ export class ServerDataFetcher {
       successThreshold: 2,
     });
 
-    return withSpan(
+    return await withSpan(
       "data.fetch_server",
       async () => {
         const start = performance.now();
@@ -331,6 +338,7 @@ export class ServerDataFetcher {
             }
           }, {
             isNeutralError: () =>
+              options?.repeatsFailure === true ||
               context.signal?.aborted === true && !(context.signal.reason instanceof TimeoutError),
           });
 
@@ -403,7 +411,8 @@ export class ServerDataFetcher {
     const applicationHeaders = context.request
       ? createApplicationRequestHeaders(context.request.headers)
       : undefined;
-    const applicationIdentity = context.applicationIdentity ?? context.identity ?? null;
+    const applicationIdentity = context.identity ??
+      (context as { applicationIdentity?: DataContext["identity"] }).applicationIdentity ?? null;
 
     throwIfAborted(signal);
     const admission = await resolveDataWorkerAdmission(options);
@@ -433,7 +442,7 @@ export class ServerDataFetcher {
               : snapshotApplicationIdentity(applicationIdentity),
           },
           sourceIntegrationPolicy: admission.sourceIntegrationPolicy,
-          projectEnv: admission.projectEnv,
+          projectEnv: admission.projectEnv && withoutServerOnlyVariables(admission.projectEnv),
           ...(admission.skills ? { skills: admission.skills } : {}),
         },
         // The host-owned worker scope names the project; a hosted runtime's

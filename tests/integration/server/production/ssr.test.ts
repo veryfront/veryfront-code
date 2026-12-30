@@ -1,10 +1,10 @@
+import { startFixture } from "./fixture.ts";
 import { assert, assertEquals, assertMatch, assertStringIncludes } from "#veryfront/testing/assert";
 import { afterAll, describe, it } from "#veryfront/testing/bdd";
 import "../../../_helpers/log-guard.ts";
 
 import { isNotFoundError, mkdir, remove, writeTextFile } from "#veryfront/compat/fs.ts";
 import { join } from "#veryfront/compat/path";
-import { startProductionServer } from "../../../../src/server/production-server.ts";
 import { type TestContext, withTestContext } from "../../../_helpers/context.ts";
 import { fetchViaLoopbackWithHost } from "../../../_helpers/server.ts";
 import { cleanupBundler } from "../../../../src/rendering/cleanup.ts";
@@ -32,6 +32,18 @@ async function removeAppDir(projectDir: string): Promise<void> {
   }
 }
 
+async function assertUncachedControlResponse(url: string): Promise<void> {
+  const res = await fetch(url, { redirect: "manual" });
+  const isRedirect = new URL(url).pathname.startsWith("/redirect-");
+  assertEquals(res.status, isRedirect ? 302 : 404);
+  if (isRedirect) {
+    assertEquals(new URL(res.headers.get("location")!, res.url).pathname, "/new");
+  }
+  assertEquals(res.headers.get("etag"), null);
+  assertStringIncludes(res.headers.get("cache-control") ?? "", "no-store");
+  assertEquals((await res.text()).includes("Loading control"), false);
+}
+
 registerUnhandledRejectionGuard();
 
 describe(
@@ -53,16 +65,7 @@ describe(
           `export default function Page(){ throw new Error('fail'); }`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/boom`);
@@ -75,7 +78,7 @@ describe(
       });
     });
 
-    it("renders App Router loading fallback HTML when a suspended page later errors", async () => {
+    it("returns an uncached error boundary when a loading page later errors", async () => {
       await withTestContext("production-server-app-loading-error", async (context: TestContext) => {
         await removeAppDir(context.projectDir);
 
@@ -100,24 +103,60 @@ describe(
           `export default async function Page(){ await new Promise(r=>setTimeout(r, 20)); throw new Error('boom'); }`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/a/b`);
-          assertEquals(res.status, 200);
+          assertEquals(res.status, 500);
           assertMatch(res.headers.get("content-type") ?? "", /text\/html/i);
           const html = await res.text();
-          assertStringIncludes(html, "Loading A...");
-          assertStringIncludes(html, "veryfront-hydration-data");
+          assertMatch(html, />ErrA:<!-- -->boom<\/p>/);
+          assertEquals(html.includes("Loading A..."), false);
+          assertEquals(res.headers.get("etag"), null);
+          assertStringIncludes(res.headers.get("cache-control") ?? "", "no-store");
+          assertEquals(html.includes("veryfront-hydration-data"), false);
+        } finally {
+          await server.stop();
+        }
+      });
+    });
+
+    it("preserves uncached redirect and notFound responses with loading components", async () => {
+      await withTestContext("production-server-loading-controls", async (context) => {
+        await removeAppDir(context.projectDir);
+        for (const loading of [false, true]) {
+          for (const kind of ["redirect", "notFound"]) {
+            const dir = join(context.projectDir, "app", `${kind}-${loading}`);
+            await mkdir(dir, { recursive: true });
+            if (loading) {
+              await writeTextFile(
+                join(dir, "loading.tsx"),
+                `export default function Loading() { return <p>Loading control</p>; }`,
+              );
+            }
+            await writeTextFile(
+              join(dir, "page.tsx"),
+              `export default function Page() {
+  const result = ${
+                kind === "redirect"
+                  ? '{ redirect: { destination: "/new", permanent: false } }'
+                  : "{ notFound: true }"
+              };
+  Object.defineProperty(result, Symbol.for("veryfront.dataControlResult"), { value: true });
+  throw result;
+}`,
+            );
+          }
+        }
+        const { server, port } = await startFixture(context);
+        try {
+          for (
+            const route of ["redirect-false", "redirect-true", "notFound-false", "notFound-true"]
+          ) {
+            for (let attempt = 0; attempt < 2; attempt++) {
+              await assertUncachedControlResponse(`http://127.0.0.1:${port}/${route}`);
+            }
+          }
         } finally {
           await server.stop();
         }
@@ -142,19 +181,11 @@ describe(
           `export default function Page(){ throw new Error('boom'); }`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
+        const { server, port } = await startFixture(context, {
           // Mark this project as local so the SSR error overlay path is active
           // (post-VULN-SRV-1/2, the overlay gates strictly on `isLocalProject`).
           localProjects: { [context.projectId]: context.projectDir },
         });
-        context.trackResource(server);
-        await server.ready;
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/a/b`);
@@ -176,10 +207,10 @@ describe(
      * attributes, so if SSR omits them the browser bundle cannot put them back.
      *
      * Hosted preview compiles as production. Both requests below use one
-     * production server and vary only the trusted Host-derived environment.
+     * production compilation with explicitly configured runtime environments.
      * Preview runs first so the production assertions also detect cache leaks.
      */
-    it("renders page, layout, and not-found node positions by request environment", async () => {
+    it("renders page, layout, and not-found node positions by configured environment", async () => {
       await withTestContext("production-server-node-positions", async (context: TestContext) => {
         await removeAppDir(context.projectDir);
 
@@ -209,25 +240,17 @@ describe(
           `export default function NotFound(){ return <p id="deep-not-found">Missing B</p>; }`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-          defaultEnvironment: "production",
-        });
-        context.trackResource(server);
-        await server.ready;
+        for (
+          const scenario of [
+            { name: "preview", expectNodePositions: true },
+            { name: "production", expectNodePositions: false },
+          ] as const
+        ) {
+          const { server, port } = await startFixture(context, {
+            defaultEnvironment: scenario.name,
+          });
 
-        try {
-          for (
-            const scenario of [
-              { name: "preview", expectNodePositions: true },
-              { name: "production", expectNodePositions: false },
-            ] as const
-          ) {
+          try {
             const host = `${context.projectId}.${scenario.name}.localhost`;
             const pageResponse = await fetchViaLoopbackWithHost({ port, host, path: "/" });
             assertEquals(pageResponse.status, 200);
@@ -264,9 +287,9 @@ describe(
               scenario.expectNodePositions,
             );
             assertEquals(notFoundHtml.includes("Root Missing"), false);
+          } finally {
+            await server.stop();
           }
-        } finally {
-          await server.stop();
         }
       });
     });
@@ -286,16 +309,7 @@ describe(
            export default function Page(){ return <div>Permanent redirect</div>; }`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/redirect`, {
@@ -353,16 +367,7 @@ describe(
            export default function Page(){ return <div>Should not render</div>; }`,
           );
 
-          const port = await context.allocatePort();
-          const server = await startProductionServer({
-            projectDir: context.projectDir,
-            port,
-            bindAddress: "127.0.0.1",
-            defaultProjectSlug: context.projectId,
-            defaultProjectId: context.projectId,
-          });
-          context.trackResource(server);
-          await server.ready;
+          const { server, port } = await startFixture(context);
 
           try {
             const missing = await fetch(`http://127.0.0.1:${port}/missing`);
@@ -390,16 +395,7 @@ describe(
           `---\ntitle: Custom Title\ndescription: Custom Description\n---\n\n# Hello\n`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/`);
@@ -428,16 +424,7 @@ describe(
          export default function Page(){ return '<h1>Hi</h1>'; }`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/meta`);
@@ -461,16 +448,7 @@ describe(
         await mkdir(appDir, { recursive: true });
         await writeTextFile(join(appDir, "page.mdx"), `# Home SSR\n\nContent here.`);
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
 
         try {
           const res1 = await fetch(`http://127.0.0.1:${port}/`);

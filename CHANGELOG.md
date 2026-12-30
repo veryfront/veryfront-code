@@ -6,7 +6,477 @@ versions are listed at
 
 ## Unreleased
 
-### Added: Schedule activation reports whether a schedule already existed
+## 0.1.1298 - 2026-12-30
+
+### Breaking
+
+#### Use one middleware address for a static `index.html`
+
+This affects only projects that set `middleware.normalizeUrl`. For a static
+`public/docs/index.html`, root middleware now gets `/docs` at both addresses that
+open the file, `/docs` and `/docs/index.html`. The file is served as before.
+
+- A middleware rule that names only `/docs/index.html` no longer matches. Write
+  it for `/docs`.
+- A redirect from `/docs` to `/docs/index.html` repeats without end if it looks at
+  the normal address. Remove it, or look at the requested address.
+- On macOS and Windows, a static HTML file opens only at its name as written,
+  letter case included. `/Docs` answers `404` for `public/docs/index.html`.
+- The address that the visitor requested is still in `c.get("originalUrl")`.
+
+#### Page data requests use the address of the page
+
+When a visitor clicks a link, the browser can request the page's data instead
+of its HTML. In a project with root middleware, that request now uses the
+address of the page, so middleware runs on the click and gets, for example,
+`/guide`.
+
+Check these points before you upgrade:
+
+- Counters and rate limits in middleware count these requests.
+- Middleware rules written for the earlier `/_veryfront/...` page data
+  addresses no longer match. Write them for the address of the page. The
+  earlier addresses answer `403`.
+- Page data is sent with `private, no-store` and is loaded on the click, not
+  before it.
+
+The query parameter `__vf_page_data` is reserved in every project. Rename it if
+your project uses it. Projects without root middleware need no other changes.
+See the page data section of the middleware guide.
+
+#### Handle proxy tool loading in exhaustive mode checks
+
+`AgentConfig.toolLoading` accepts `"proxy"` alongside `"eager"` and `"deferred"`.
+If you exhaustively match the loading mode, add a `"proxy"` case. Existing eager
+and deferred configurations keep their behavior.
+
+Select `toolLoading: "proxy"` to discover ordinary functions by compact signature
+and call them through `veryfront__tool_call` without adding their full schemas to
+later model requests. Bootstrap tools, provider-native tools, framework form and
+skill controls, and agent delegates retain direct schemas.
+
+Affected exports
+
+- `./agent#AgentConfig changed`
+
+#### Reject uncompilable agent output schemas
+
+Agents now reject a raw `outputSchema` before calling the model when the registered
+validator has no JSON Schema compiler or compilation throws. The error code is
+`OUTPUT_VALIDATION_FAILED` with `detail.reason: "schema_uncompilable"`. Install a
+validator with JSON Schema compilation support or use a materialized schema.
+Direct `generate()` and `stream()` calls expose this code and reason. Workflow
+worker transport preserves them, but stored workflow step errors and hosted agent
+responses can normalize setup errors. Compilable schemas keep their existing behavior.
+
+The API terminal writer enforces `OUTPUT_SCHEMA_IDENTITY_MISMATCH` when a
+successful task or workflow response omits or changes its pinned output schema
+identity. Such runs fail with no stored output. Deploy the corresponding API
+enforcement change with this runtime contract.
+
+## 0.1.1297 - 2026-12-29
+
+### Breaking
+
+#### Task and direct tool schemas fail invalid runs
+
+A task with invalid legacy config input now fails before `run()` with
+`INPUT_VALIDATION_FAILED`. Invalid task and direct tool output fails with
+`OUTPUT_VALIDATION_FAILED` and no returned output. A declared schema that no
+validator can compile fails closed with `error.detail.reason` set to
+`schema_uncompilable`. Validation errors are returned in `error.detail` instead
+of `metadata.schema_violation`. Schema-less tasks keep their existing behavior.
+
+Handle `OUTPUT_VALIDATION_FAILED` when matching `TaskRunResult.errorCode`,
+including in exhaustive switches. Correct invalid task output and legacy config
+before upgrading.
+
+Affected exports
+
+- `./task#TaskRunResult changed`
+
+#### Include the total in environment list fixtures
+
+Set `page_info.total` on a typed `listEnvironments` response fixture to the
+number of environments that match the filters across every page.
+
+`listEnvironments` now also accepts `search`, a case-insensitive substring of
+the environment name or an attached domain, and `protected`, `"true"` for
+private and `"false"` for public environments. Existing calls need no changes.
+
+Affected exports
+
+- `src/api/contract/api.generated#components changed`
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
+#### Include request counts in API key list fixtures
+
+Set `requests_30d` on each item in a typed `listApiKeys` response fixture.
+Use the number of requests in the past 30 days, including `0` for an unused
+key, or `null` when the caller cannot see usage. Fixtures for
+`listAccountApiKeys` stay the same.
+
+Both listings now accept `search`, `permission` and `expires` filters and
+`sort_by: "expires_at"`. Existing calls need no changes.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
+#### Type exact worker claim and lease outcomes
+
+Exact worker claim and lease renewal responses now require `outcome`, matching
+the API and the numeric operations. When constructing typed response fixtures,
+set claim outcomes to `idle` or `claimed`, and lease renewal outcomes to `renewed`,
+`lease_lost` or `run_terminal`. Continue execution only after `renewed`.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
+#### Environment variable response fixtures require `secret: true`
+
+Set `secret: true` on typed variable fixtures for create, get, update, write
+and list responses. Keep `value` masked as `"********"`. Older variables can
+omit `created_at` and `updated_at`.
+
+If you mock the full client returned by `createRuntimeApi`, add
+`lookupEnvironmentVariables`. Pass up to 100 comma-separated keys in
+`query.keys` and read masked matches from `data` and absent keys from `missing`.
+
+Affected exports
+
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+- `./api/identity-access#createIdentityAccessApi changed` (follow the API key migration below)
+- `./api/agents#createAgentsApi changed` (follow the removed-name migration below)
+- `./api/execution#createExecutionApi changed` (follow the removed-name migration below)
+
+#### One name for each setting
+
+Some settings had two names, and some modules named the same thing differently.
+The types now declare one name for each. **Deployed projects keep working**: the
+runtime still reads the earlier names. You see the change as type errors when you
+upgrade, and the table says what to write instead.
+
+| Where                                                                                           | Earlier name                                                   | Use                                                                            |
+| ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Tool context, `agent.generate()`, `agent.stream()`, `generate()`, prompt and approval functions | `abortSignal`                                                  | `signal`                                                                       |
+| `createIntegrationClient()`                                                                     | `apiBaseUrl`, `abortSignal`                                    | `apiUrl`, `signal`                                                             |
+| `createApiConfig()`, `createConversationsApiTransport()`, `createRunsApiTransport()`            | `baseUrl`, `getToken`                                          | `apiUrl`, `authToken` (a string or a function)                                 |
+| `Sandbox`, `LazySandbox`                                                                        | `getAuthToken`                                                 | `authToken` with a function                                                    |
+| Integration client                                                                              | `status()`, `discover()`, `readiness()`, `call()`              | `getConnectionStatus()`, `listIntegrations()`, `checkReadiness()`, `runTool()` |
+| Integration client                                                                              | type `IntegrationConnectionStatus`                             | `ConnectionStatus`, with `connectionId` and `connectionGenerationId`           |
+| `agent()`                                                                                       | `avatar_url`                                                   | `avatarUrl`                                                                    |
+| `agent()`                                                                                       | `bootstrapSkill`, `bootstrapTools`, `optionalBootstrapTools`   | `eagerSkills`, `eagerTools`, `optionalEagerTools`                              |
+| `agent()`                                                                                       | `visibility`                                                   | Remove it. Publish an agent through the account publication API.               |
+| Runs client                                                                                     | `get()`                                                        | `getRun()`, which groups execution details under `execution`                   |
+| Runs client                                                                                     | `events({ afterEventId })`                                     | `events({ cursor })` with `page_info.next`                                     |
+| Runs client                                                                                     | `createEvalRun({ startMode })`                                 | Remove it. It had no effect.                                                   |
+| `webhook()`                                                                                     | `agentMessage.conversationMode`, `agentMessage.conversationId` | The same fields on `target`                                                    |
+| API route, page data and middleware context                                                     | `req`, `applicationIdentity`                                   | `request`, `identity`                                                          |
+| CSRF options                                                                                    | `ttlSec`                                                       | `ttlSeconds`                                                                   |
+| OAuth callback handlers                                                                         | `skipStateValidation`, `getUserId`                             | Remove them. State is always validated.                                        |
+| `parseJsonBody()`                                                                               | `sanitize`                                                     | Escape when you render                                                         |
+| Workflow backends                                                                               | `defaultTtl`, `runTtl`                                         | Remove them. They had no effect.                                               |
+| Custom workflow backends                                                                        | `publishEvent()`, `subscribeEvents()`                          | Remove them. The runtime does not call them.                                   |
+| Tool context                                                                                    | `authToken`                                                    | `delegatedPlatformTools` with `context.executePlatformTool()`                  |
+
+When you test a tool, pass `signal` in its context. If the tool also runs on an
+earlier release, read `context?.signal ?? context?.abortSignal`.
+
+Don't use `signal` for application data in an agent's context: the run's
+cancellation signal replaces it before tools run. If you put an `AbortSignal`
+there, it cancels the tools together with the run's own.
+
+Affected exports
+
+- `./agent#AgentConfig changed`
+- `./agent#AgentGenerateInput changed`
+- `./agent#AgentStreamInput changed`
+- `./api#createApiConfig changed`
+- `./conversations#ConversationsApiTransportOptions changed`
+- `./integrations#ConnectionRequestOptions changed`
+- `./integrations#CreateConnectSessionOptions changed`
+- `./integrations#IntegrationClient changed`
+- `./integrations#IntegrationClientContext changed`
+- `./integrations#IntegrationConnectionStatus export-removed`
+- `./integrations#IntegrationConnectionWaitOptions changed`
+- `./integrations#IntegrationConnectionWaitOutcome changed`
+- `./integrations#IntegrationConnectOptions changed`
+- `./integrations#IntegrationSelectionOptions changed`
+- `./llm#GenerateInput changed`
+- `./middleware#Context changed`
+- `./oauth#OAuthCallbackHandlerOptions changed`
+- `./prompt#PromptRenderContext changed`
+- `./runs#CreateEvalRunInput changed`
+- `./runs#ListRunEventsOptions changed`
+- `./runs#VeryfrontRunsClient changed`
+- `./sandbox#LazySandboxOptions changed`
+- `./sandbox#SandboxClientOptions changed`
+- `./sandbox#SandboxOptions changed`
+- `./security#CsrfConfig changed`
+- `./security#CsrfTokenOptions changed`
+- `./security#ParseJsonOptions changed`
+- `./tool#ToolApprovalContext changed`
+- `./tool#ToolExecutionContext changed`
+- `./webhook#WebhookAgentMessageMapping changed`
+- `./workflow#BackendConfig changed`
+- `./workflow#RedisBackendConfig changed`
+- `./workflow#WorkflowBackend changed`
+- `.#APIContext changed`
+- `src/config/schemas/config.schema#getVeryfrontConfigSchema changed`
+- `src/data/schemas/data.schema#getDataContextSchema changed`
+
+#### ChatContextProvider is a typed component
+
+`ChatContextProvider` from `veryfront/chat` is now a component that takes
+`value` (a `ChatContextValue`) and `children`. Before, it was typed `any`. It
+also hides an outer `Chat.Root`'s transcript row context, so messages under a
+nested provider read the nearest chat. Pass a complete `ChatContextValue`;
+other props are no longer accepted.
+
+Affected exports
+
+- `./chat#ChatContextProvider changed`
+
+#### Environment response types require deployment and domain fields
+
+If you construct environment responses in tests or adapters, add
+`active_deployment`, `hostname` and `domain_metadata`. For an environment
+with no active deployment, hostname or domains, use `null`, `null` and `[]`,
+respectively. Existing code that only reads responses needs no changes.
+
+Affected exports
+
+- `src/api/contract/api.generated#components changed`
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
+These declarations share the Environment type graph with contract changes already
+on main. This update adds no request or response behavior outside Environment.
+
+#### The REST SDK drops the names the API removed
+
+The Veryfront API no longer accepts or returns its old second names, so
+`veryfront/api` no longer describes them. Each value keeps one name.
+
+| Operation                                                          | Removed                                          | Use                                                   |
+| ------------------------------------------------------------------ | ------------------------------------------------ | ----------------------------------------------------- |
+| `listMarketplaceAgents`                                            | operation                                        | `listAgentTemplates` with `kind: "installable_agent"` |
+| `listAccountAgentLabels`                                           | operation                                        | `listAgentLabels`                                     |
+| `listAgentCards`                                                   | operation                                        | `listAgents`                                          |
+| `listAgentToolReferences`                                          | operation                                        | `listAssignableTools`                                 |
+| `listConnectedAgents`                                              | operation                                        | `listAgentRuntimes`                                   |
+| `createEnvironmentServer`                                          | operation                                        | `createServer` with `environment_id`                  |
+| `createProject`                                                    | `templateSlug`, `templateProjectId`, `accountId` | `template_slug`, `template_project_id`, `account_id`  |
+| label lists, `listProjectTraces`                                   | `labels`, `traces` in the response               | `data`                                                |
+| agent, member and inbox searches                                   | `q`                                              | `search`                                              |
+| `searchBranchFiles`, `searchFileText`                              | `max_results`, `maxResults`                      | `limit`                                               |
+| `createUpload`                                                     | `file_path`, `size`                              | `path`, `size_bytes`                                  |
+| `createUploadFolder`, `moveUpload`                                 | `path`, `new_path`                               | `folder_path`, `destination_path`                     |
+| upload download URLs                                               | `ttl`                                            | `ttl_seconds`                                         |
+| conversations                                                      | `project_id`, `type` in requests                 | `project_reference`                                   |
+| schedules                                                          | `health.maxStalenessSeconds`                     | `health.max_staleness_seconds`                        |
+| `listPublicModelCatalog`, `listPublicMcpTools`, `getPublicMcpTool` | camelCase response names                         | the same names in snake_case                          |
+| agents                                                             | `visibility`                                     | no replacement                                        |
+| `commit`                                                           | `file_ids`                                       | `file_references`                                     |
+| `writeFile`                                                        | `file_id` in the response                        | `id`                                                  |
+| `installAgentForProjects`                                          | `selected_project_ids`                           | `selected_project_references`                         |
+| `listSharedAccountAgents`                                          | `sort`                                           | `sort_by` with `sort_order`                           |
+| `listEvals`                                                        | `errors` in the response                         | `diagnostics`                                         |
+| project `config`                                                   | camelCase names such as `disableMetaRobots`      | the same names in snake_case                          |
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#components changed`
+- `src/api/contract/api.generated#operations changed`
+
+#### API key creation can return metadata without a secret
+
+`createApiKey` now describes both the HTTP 201 first issuance and the HTTP 200
+idempotent replay. Narrow the result with `"key" in result` before reading the
+secret. A replay returns metadata only. Pass
+`headers: { "idempotency-key": "<REQUEST_ID>" }` to identify a creation request.
+A 409 can mean different input reused the same request ID or the first request
+is still in progress. `getApiKeySelf` returns the calling key's metadata.
+
+Affected exports
+
+- `./api/identity-access#createIdentityAccessApi changed`
+- `src/api/contract/api.generated#operations changed`
+
+#### Shared servers with worker isolation need the project process
+
+A server in proxy mode that does not run project code itself and has a
+`WORKER_ISOLATION_*` surface on now needs `WORKER_ISOLATION_PROCESS=1`, and does
+not start without it. Set it on the Deno or compiled server, or turn worker
+isolation off. Dedicated servers and servers without worker isolation are not
+affected.
+
+#### Source schedule response fixtures require cron
+
+When constructing a typed `listSourceSchedules` response, set `cron` to the same
+expression as `schedule`. The optional `materialized_schedule_id` is the stored
+schedule ID or null if no schedule exists. Older responses can omit this field
+and `health.max_staleness_seconds`.
+
+`createSchedule` returns the schedule for both HTTP 200 (reused) and HTTP 201
+(created).
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
+#### Worker claim and lease renewal timestamps
+
+The run returned by `claimAgentWorkerRun`, `claimExactAgentWorkerRun`,
+`renewAgentWorkerRunLease` and `renewExactAgentWorkerRunLease` now includes the
+stored timestamps returned by the API. When constructing typed response fixtures,
+include `created_at`, `claimed_at`, `last_heartbeat_at` and `finished_at` on each
+run. `created_at` is a string; the other three fields accept a string or null.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
+### Added
+
+#### Look up stored release assets
+
+`VeryfrontApiClient` has a `lookupReleaseAssets()` method that returns which
+content hashes the project's latest published release already uses. Release
+builds use it to upload only changed files. Existing code needs no changes.
+
+Affected exports
+
+- `src/platform/adapters/veryfront-api-client/client#VeryfrontApiClient changed`
+- `src/platform/adapters/veryfront-api-client/operations#VeryfrontAPIOperations changed`
+
+#### Search integration connections
+
+Run `veryfront integration connections github --search "Platform team"` to find
+matching connections. You can combine the search with `--status` and `--scope`.
+
+Affected exports
+
+- `./integrations#IntegrationClient changed` accepts an optional `search` string
+  on `listConnections`. Existing calls need no changes.
+
+#### Filter integration connections by status
+
+Use `veryfront integration connections github --status expired,disconnected` to
+list connections in those states. The client also accepts an optional `status`
+string on `listConnections`. Existing calls need no changes.
+
+Affected exports
+
+- `./integrations#IntegrationClient changed`: `listConnections` accepts an optional
+  status filter. Existing parameters and return types are unchanged.
+
+#### Filter the integration catalog by category
+
+Run `veryfront integration list --category communication` or call
+`client.listIntegrations({ category: "communication" })` to list integrations
+in one category. You can combine the category with a name search.
+
+Affected exports
+
+- `./integrations#IntegrationClient changed` accepts an optional `category`
+  field on `listIntegrations`. Existing calls need no changes.
+
+#### Worker execution fences and rate limit responses
+
+Worker lease renewals and session updates accept an optional `execution_id`.
+Worker claims, renewals and keep-alive declare typed `429` problem responses.
+Existing requests remain valid and require no migration.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+
+#### One address for each page in root middleware
+
+Set `middleware.normalizeUrl` to `true` in `veryfront.config.ts` to give root
+middleware the normal form of an address. `/docs/guide/`, `/docs//guide` and
+`/docs/%67uide` are then all `/docs/guide` in `c.request.url`, and the requested
+address is in `c.get("originalUrl")`. The setting is off by default, and
+middleware then gets the address as before. Don't turn it on if your middleware
+adds a slash to addresses: the redirect would repeat without end. The middleware
+guide lists what else to check.
+
+Affected exports
+
+- `src/config/schemas/config.schema#getVeryfrontConfigSchema changed`: the
+  project config accepts one more optional field. Existing config needs no change.
+
+#### Schedule health and next-run fields in REST responses
+
+Schedule list, get, update and create responses expose `health_status`,
+`next_run_at`, `cron`, `runtime_target` and `concurrency`. Read the evaluated
+health separately from the configured `health.max_staleness_seconds` budget.
+Existing flat schedule, runtime target and concurrency fields remain available.
+When constructing typed schedule response fixtures, include the new fields.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+
+#### Module load guard for the compiled server
+
+`VERYFRONT_MODULE_LOAD_GUARD` reports (`report`) or refuses (`block`) modules
+that are not part of the compiled server. It is off by default and applies only
+to a server that does not run project code itself.
+
+#### Worker request snapshot aliases
+
+Numeric and exact worker claims and lease renewals now type the optional
+snake_case fields in `request_snapshot`. Existing code can keep using camelCase.
+When reading older leases, use `snapshot.agent_source ?? snapshot.agentSource`.
+Keys inside messages, tools and context keep their original spelling.
+Read approval rules from `snapshot.agent_config?.toolApproval`. The older
+`agentConfig` type does not declare this field.
+
+Four clients reference the shared operations type. The guidance above for
+removed REST names and API key replay still applies. No additional migration
+is needed.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+
+#### Schedule activation reports whether a schedule already existed
 
 Each result from `activateSourceSchedules` can now include `created`. It is
 `true` if the source list showed no stored schedule and `false` if it showed
@@ -16,6 +486,204 @@ one. Older APIs may omit that information, in which case the result omits
 Affected exports
 
 - `./runs#ActivatedSourceSchedule changed`
+
+#### Conditional branch source checks
+
+Branch agent startup revalidates unchanged source snapshots instead of listing
+all files at every setup boundary. Each credential still obtains its own listing,
+and source changes still trigger the existing consistency checks.
+
+`ListFilesOptions.sourceRevision` is optional. Existing callers need no changes.
+
+Affected exports
+
+- `src/platform/adapters/veryfront-api-client/operations#ListFilesOptions changed`
+
+### Changed
+
+#### Chat matches Veryfront Studio
+
+`<Chat>` now looks like the chat in Veryfront Studio: smaller headers and
+actions, a tan bubble around your own messages, the time on hover, a white
+source preview, and the + button opening a menu with "Attach files". An agent
+without a picture shows its dot face instead of an initial.
+
+Affected exports
+
+- `./chat#MessageProps changed`, `./chat#Message changed` and
+  `src/react/components/chat/chat/composition/message#MessageComponent changed`
+  accept an optional `status` node, shown under the reply's header while it
+  streams. Existing calls need no changes.
+- `./chat#MessageTokensProps changed` and `./chat#TokenRowProps changed` moved
+  to their own module unchanged. Existing imports need no changes.
+
+#### Standalone production servers use their startup settings
+
+When you run `veryfront serve` in standalone mode, HTTP requests and WebSocket
+upgrades stay in production mode. The server ignores the `x-environment` header
+and query parameter. It also ignores routing headers such as `x-project-id`,
+`x-branch-id`, `x-environment-id`, `x-release-id` and `x-content-source-id`,
+even when you set `VERYFRONT_TRUST_FORWARDED_HEADERS=1`.
+The Veryfront proxy still selects the environment for hosted requests.
+
+Run `veryfront serve` from the directory of the project you want to serve.
+For local Preview with live reload, run `veryfront dev` separately. If you call
+`startProductionServer` for production, set `projectDir` and
+`defaultEnvironment: "production"` at startup. Set `defaultProjectId`,
+`defaultProjectSlug` and `defaultReleaseId` if you need explicit identifiers.
+
+#### Child runs and release manifests no longer need a setting
+
+Remove `VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT`, `VERYFRONT_ENABLE_DURABLE_TASK`
+and `VERYFRONT_RELEASE_ASSET_MANIFEST` from your environment. They have no
+effect any more.
+
+- `invoke_agent` records a child run through the API when the parent run has a
+  conversation. Without a conversation it runs the child locally, as before. If
+  you run your own agent service and send it conversation runs, child runs are
+  now stored through the API. A child that the API refuses fails, it does not
+  run locally.
+- A server uses a release's asset manifest whenever there is one. If you had
+  `VERYFRONT_RELEASE_ASSET_MANIFEST` off, a production page can now wait up to
+  10 seconds for the manifest when your API is slow or unreachable. The server
+  then renders without it and asks again after a short time.
+- A page of a release without a manifest now loads its modules with
+  `vf_release` and `vf_runtime` in the URL. This includes a standalone
+  production server. Pages without a release keep their normal module URLs.
+- `VERYFRONT_ENABLE_DURABLE_TASK` never changed any behaviour.
+
+If you call `createDefaultHostedInvokeAgentTool` yourself, remove
+`enableDurableInvokeAgent` from its config.
+
+#### Runs responses expose runtime timing and approval authority
+
+The shared Runs contract now follows the maintained API source. Runs expose
+runtime completion time, runtime instance details, redaction metadata, and the
+server's input-request approval authority. Include the public `run_id` in typed
+Run fixtures. Handle string arrays alongside scalar input response values and
+choice-field defaults for multiple selections. History can contain type-only
+redacted events and events with omitted payload fields. Existing native SDK
+methods and canonical-v1 parsers continue to work. Use `RunsContractOperations`
+for the complete API declaration.
+
+Affected exports
+
+- `./runs#VeryfrontRunsClient changed`
+- `src/runs/contract/runs-api.generated#components changed`
+- `src/runs/contract/runs-api.generated#operations changed`
+- `src/runs/target/client#RunsOperationId changed`
+- `src/runs/target/client#RunsOutput changed`
+
+#### Fewer exports are covered by the stability promise
+
+Your imports keep working. These entry points now list the exports that follow
+semantic versioning. Every other name on them can change or move in a minor
+release:
+
+- `veryfront/errors`, `veryfront/security`, `veryfront/tool`, `veryfront/skill`
+- `veryfront/workflow`, `veryfront/eval`, `veryfront/provider`
+- `veryfront/knowledge`, `veryfront/testing`
+
+A few names on `veryfront/integrations`, `veryfront/mcp`, `veryfront/oauth`,
+`veryfront/sandbox`, `veryfront/schedule`, `veryfront/task` and
+`veryfront/webhook` are no longer stable either. They serve hosts and Veryfront's
+own tools.
+
+The API reference marks the status of each name. If you import a name that is not
+stable, pin the framework version or move to a stable one.
+
+Affected exports
+
+- `./errors no-longer-stable`
+- `./eval no-longer-stable`
+- `./integrations#EnvVarSchema no-longer-stable`
+- `./integrations#IntegrationConfigSchema no-longer-stable`
+- `./integrations#IntegrationEndpointHistoricalSummarySchema no-longer-stable`
+- `./integrations#IntegrationNameSchema no-longer-stable`
+- `./integrations#IntegrationPromptSchema no-longer-stable`
+- `./integrations#IntegrationToolSchema no-longer-stable`
+- `./integrations#MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH no-longer-stable`
+- `./integrations#OAuthConfigSchema no-longer-stable`
+- `./integrations#OAuthFieldSchema no-longer-stable`
+- `./integrations#RemoteIntegrationToolDiscoveryResult no-longer-stable`
+- `./integrations#createIntegrationErrorContext no-longer-stable`
+- `./integrations#getRemoteIntegrationToolDefinitions no-longer-stable`
+- `./integrations#getRemoteIntegrationToolDiscovery no-longer-stable`
+- `./integrations#isIntegrationErrorContext no-longer-stable`
+- `./integrations#isRemoteIntegrationTool no-longer-stable`
+- `./integrations#parseIntegrationToolIdentity no-longer-stable`
+- `./integrations#readIntegrationErrorContext no-longer-stable`
+- `./integrations#readIntegrationThrowableContext no-longer-stable`
+- `./integrations#runRemoteIntegrationTool no-longer-stable`
+- `./knowledge no-longer-stable`
+- `./mcp#MCPStats no-longer-stable`
+- `./mcp#SessionManager no-longer-stable`
+- `./mcp#Task no-longer-stable`
+- `./mcp#TaskStore no-longer-stable`
+- `./mcp#ToolListEntry no-longer-stable`
+- `./mcp#clearMCPRegistry no-longer-stable`
+- `./mcp#formatSSEEvent no-longer-stable`
+- `./mcp#formatSSEPrimingEvent no-longer-stable`
+- `./mcp#formatSSERetry no-longer-stable`
+- `./mcp#getMCPRegistry no-longer-stable`
+- `./mcp#getMCPStats no-longer-stable`
+- `./oauth#AuthorizationUrlOptionsSchema no-longer-stable`
+- `./oauth#OAuthProviderConfigSchema no-longer-stable`
+- `./oauth#OAuthServiceConfigSchema no-longer-stable`
+- `./oauth#OAuthStateSchema no-longer-stable`
+- `./oauth#OAuthTokensSchema no-longer-stable`
+- `./oauth#TokenExchangeOptionsSchema no-longer-stable`
+- `./oauth#TokenExchangeResultSchema no-longer-stable`
+- `./oauth#getAuthorizationUrlOptionsSchema no-longer-stable`
+- `./oauth#getOAuthProviderConfigSchema no-longer-stable`
+- `./oauth#getOAuthServiceConfigSchema no-longer-stable`
+- `./oauth#getOAuthStateSchema no-longer-stable`
+- `./oauth#getOAuthTokensSchema no-longer-stable`
+- `./oauth#getTokenExchangeOptionsSchema no-longer-stable`
+- `./oauth#getTokenExchangeResultSchema no-longer-stable`
+- `./provider no-longer-stable`
+- `./sandbox#normalizeBashToolSet no-longer-stable`
+- `./sandbox#renameSandboxFileTools no-longer-stable`
+- `./sandbox#resolveDefaultSandboxRuntimeEndpoint no-longer-stable`
+- `./sandbox#unwrapSandboxWorkingDirectoryCommand no-longer-stable`
+- `./schedule#ScheduleDiscoveryOptions no-longer-stable`
+- `./schedule#ScheduleDiscoveryResult no-longer-stable`
+- `./schedule#discoverSchedules no-longer-stable`
+- `./schedule#legacyScheduleTargetDiagnostic no-longer-stable`
+- `./security no-longer-stable`
+- `./skill no-longer-stable`
+- `./task#ProjectTaskRuntimeDiscovery no-longer-stable`
+- `./task#ProjectTaskRuntimeOptions no-longer-stable`
+- `./task#RunTaskOptions no-longer-stable`
+- `./task#RunnableTask no-longer-stable`
+- `./task#TaskRunResult no-longer-stable`
+- `./task#discoverProjectTaskRuntime no-longer-stable`
+- `./task#findProjectRuntimeTask no-longer-stable`
+- `./task#formatProjectRuntimeDiscoveryErrors no-longer-stable`
+- `./task#listProjectRuntimeTasks no-longer-stable`
+- `./task#runTask no-longer-stable`
+- `./testing no-longer-stable`
+- `./tool no-longer-stable`
+- `./webhook#PreparedWebhookInvocation no-longer-stable`
+- `./webhook#WebhookDiscoveryOptions no-longer-stable`
+- `./webhook#WebhookDiscoveryResult no-longer-stable`
+- `./webhook#discoverWebhooks no-longer-stable`
+- `./webhook#prepareWebhookInvocation no-longer-stable`
+- `./workflow no-longer-stable`
+
+### Fixed
+
+#### Use 0.1.1297 instead of 0.1.1296
+
+Version 0.1.1296 is incomplete: its `@veryfront/ext-*` packages are on npm, but
+the matching `veryfront` package is not. If you installed an extension package
+at 0.1.1296, install `veryfront` and the extension at 0.1.1297.
+
+#### Integration flag guidance
+
+When you use an integration flag on an unsupported subcommand, the error now names
+the subcommands that accept it. For example, `integration tools github --status
+connected` points you to `connections`.
 
 ## 0.1.1295 - 2026-12-27
 
@@ -179,6 +847,20 @@ Affected exports
 - `src/api/contract/api.generated#operations changed`
 
 ### Changed
+
+#### a runner process is checked against its memory budget every 50 ms
+
+With workers in runner processes (`WORKER_ISOLATION_PROCESS`), the pool now
+compares each runner with `WORKER_MEMORY_BUDGET_BYTES` every 50 ms instead of
+every 250 ms. On Linux it reads the runner's resident memory from the system
+instead of waiting for the runner's report, which comes once a second. A runner
+that allocates quickly is stopped closer to its budget. A runner that is over
+the budget only for a moment, which could go unnoticed before, is now stopped
+too. The budget itself, its default and the error a request gets are unchanged.
+
+Where the memory cannot be read directly, the runner's reports stay the
+measure, and a runner that stops reporting is still replaced. Set
+`WORKER_RUNNER_MEMORY_SAMPLE_INTERVAL_MS` to use another interval.
 
 #### Worker claim and lease results include an outcome
 

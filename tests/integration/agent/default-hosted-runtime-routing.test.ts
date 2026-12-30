@@ -3,6 +3,7 @@ import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/test
 import { clearModelProviders, type ModelRuntime, registerModelProvider } from "#veryfront/provider";
 import {
   __resetVeryfrontCloudCatalogForTests,
+  __setVeryfrontCloudCatalogForScopeForTests,
   __setVeryfrontCloudCatalogForTests,
 } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import {
@@ -11,7 +12,10 @@ import {
   type VeryfrontCloudContext,
 } from "#veryfront/provider/veryfront-cloud/context.ts";
 import { resolveRuntimeModel } from "#veryfront/agent/runtime/model-resolution.ts";
-import { resolveAgentModelTransport } from "#veryfront/agent/runtime/model-transport.ts";
+import {
+  resolveAgentModelTransport,
+  revokeModelRuntimeResolver,
+} from "#veryfront/agent/runtime/model-transport.ts";
 import {
   createDefaultHostedChatRuntime,
   createPreparedHostedRuntimeAgent,
@@ -21,7 +25,10 @@ import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { sealIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
 import { parseHostedChatRequestFromRequest } from "#veryfront/agent/hosted/chat-request-parser.ts";
 import { prepareHostedChatRuntimeCreationOptions } from "#veryfront/agent/hosted/chat-preparation.ts";
-import { createHostedInferenceModelResolver } from "#veryfront/agent/hosted/inference-credential.ts";
+import {
+  createHostedInferenceModelResolver,
+  registerHostedInferenceCredential,
+} from "#veryfront/agent/hosted/inference-credential.ts";
 
 const policy = { schemaVersion: 1, mode: "allowlist", integrations: {} } as const;
 const cloud = {
@@ -331,3 +338,95 @@ Deno.test("sealed managed ingress preserves private inference authority and cano
     __resetVeryfrontCloudCatalogForTests();
   }
 });
+
+for (const scenario of ["managed", "direct", "revoked", "cancelled"]) {
+  Deno.test(`hosted assembly preloads only an active managed route's private catalog (${scenario})`, async () => {
+    const canonical = "openai/gpt-fixture";
+    const catalog = {
+      models: [{
+        id: "gpt-fixture",
+        modelId: canonical,
+        provider: "openai",
+        surface: "openai",
+        operations: ["chat-completions"],
+      }],
+      defaultModelId: canonical,
+    };
+    const request = { projectSlug: cloud.projectSlug } as Parameters<
+      typeof registerHostedInferenceCredential
+    >[0];
+    const inference = "synthetic-inference-token";
+    registerHostedInferenceCredential(request, inference);
+    const apiBaseUrl = "https://inference.fixture.invalid";
+    const resolver = createHostedInferenceModelResolver(request, { apiBaseUrl })!;
+    if (scenario === "revoked") revokeModelRuntimeResolver(resolver);
+    if (scenario === "direct") {
+      registerModelProvider("application", () => model("application/model"));
+    }
+    const response = Promise.withResolvers<Response>();
+    const calls: Array<{ url: string; privateScope: boolean; project: string | null }> = [];
+    const expected = [{
+      url: apiBaseUrl + "/ai/models",
+      privateScope: true,
+      project: cloud.projectSlug,
+    }];
+    __resetVeryfrontCloudCatalogForTests();
+    __setVeryfrontCloudCatalogForScopeForTests(cloud, catalog);
+    try {
+      await withMockFetch((url, init) => {
+        const headers = new Headers(init?.headers);
+        calls.push({
+          url: String(url),
+          privateScope: headers.get("authorization") === `Bearer ${inference}`,
+          project: headers.get("x-veryfront-project-slug"),
+        });
+        if (String(url) !== apiBaseUrl + "/ai/models") {
+          return Promise.resolve(new Response(null, { status: 404 }));
+        }
+        return response.promise;
+      }, async () => {
+        const runtime = await createDefaultHostedChatRuntime({
+          sourceIntegrationPolicy: policy,
+          ...(scenario === "cancelled"
+            ? { projectDefinitionBootstrapSignal: AbortSignal.abort() }
+            : {}),
+          options: {
+            projectId: "project-fixture",
+            projectSlug: cloud.projectSlug,
+            runId: "run-fixture",
+            instructions: "Source-only route fixture",
+            model: scenario === "direct" ? "application/model" : canonical,
+            authToken: cloud.apiToken,
+            allowedTools: [],
+          },
+          config: {
+            apiUrl: cloud.apiBaseUrl,
+            apiMcpUrl: cloud.apiBaseUrl + "/mcp",
+            mcpServers: [],
+          },
+          approvalFetch: () => Promise.resolve(Response.json({ data: [] })),
+          buildLocalTools: () => ({}),
+          preloadLatestConversationUserText: false,
+        }, { resolveModelRuntime: resolver });
+        try {
+          if (scenario !== "managed") {
+            assertEquals(calls, []);
+            return;
+          }
+          assertEquals(calls, expected);
+          const model = resolver("veryfront-cloud/" + canonical)!;
+          const prepared = model.prepare!();
+          response.resolve(Response.json(catalog));
+          await prepared;
+          assertEquals(calls, expected);
+        } finally {
+          response.resolve(Response.json(catalog));
+          await runtime.cleanup?.();
+        }
+      });
+    } finally {
+      clearModelProviders();
+      __resetVeryfrontCloudCatalogForTests();
+    }
+  });
+}

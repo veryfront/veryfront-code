@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import type {
   ApprovalDecision,
@@ -17,6 +18,13 @@ import {
   type WorkflowBackend,
 } from "../backends/types.ts";
 import type { WorkflowExecutor } from "../executor/workflow-executor.ts";
+import {
+  callProjectFunction,
+  isInterruptedProjectCall,
+  PendingProjectCall,
+  startProjectCall,
+} from "../executor/project-callback.ts";
+import { remoteSchemaDocuments } from "#veryfront/schemas/schema-identity.ts";
 import { CONTROL_PLANE_DECISION } from "../dsl/validation.ts";
 import { ApprovalDecisionSchema } from "../schemas/workflow.schema.ts";
 import { unrefTimer } from "#veryfront/compat/process.ts";
@@ -106,8 +114,9 @@ export function publishedApprovalResponseSchema(
   schema: Schema<unknown>,
   onTooLarge?: (bytes: number) => void,
 ): JsonSchema | undefined {
-  if (isOptionalSchema(schema)) return undefined;
-  const jsonSchema = schemaToInputJsonSchema(schema);
+  const remote = remoteSchemaDocuments(schema);
+  if (remote ? remote.optional : isOptionalSchema(schema)) return undefined;
+  const jsonSchema = remote ? remote.inputDocument : schemaToInputJsonSchema(schema);
   if (!jsonSchema) return undefined;
   const bytes = new TextEncoder().encode(privateJsonStringify(jsonSchema)).length;
   if (bytes <= MAX_APPROVAL_RESPONSE_SCHEMA_BYTES) return jsonSchema;
@@ -540,7 +549,7 @@ export class ApprovalManager {
     const workerId = run.workerId;
     const timeoutMs = waitConfig.timeout ? parseDuration(waitConfig.timeout) : undefined;
     const payload = typeof waitConfig.payload === "function"
-      ? await waitConfig.payload(context)
+      ? await callProjectFunction(waitConfig.payload, waitConfig, [context])
       : waitConfig.payload;
 
     const nodeStartedAt = run.nodeStates[nodeId]?.startedAt;
@@ -769,26 +778,32 @@ export class ApprovalManager {
     return await this.config.internalResponseSchemaResolver?.({ run, approval });
   }
 
+  /** Resolves with whether the approval's schema was checked in another process. */
   private async validateDecisionData(
     runId: string,
     approval: PersistedPendingApproval,
     decision: ApprovalDecision,
-  ): Promise<void> {
+  ): Promise<boolean> {
     // A denial answers nothing (veryfront-issue-inbox#5586): only an approval must carry the answer.
-    if (!decision.approved) return;
+    if (!decision.approved) return false;
     const schema = await this.resolveResponseSchema(runId, approval);
-    if (!schema) return;
+    if (!schema) return false;
 
     let issues: readonly ValidationIssue[] = [];
     let message: string;
     try {
-      const result = schema.safeParse(decision.data);
-      if (result.success) return;
+      const call = startProjectCall(schema.safeParse, schema, [decision.data]);
+      const remote = call instanceof PendingProjectCall;
+      const result = remote ? await call.answer : call;
+      if (result.success) return remote;
       issues = result.issues;
       message = result.error instanceof Error
         ? result.error.message
         : formatSchemaValidationErrors(toSchemaValidationErrors(issues));
     } catch (error) {
+      // Without an answer from the schema nothing is known about the decision: keep the approval
+      // open so the same decision can be sent again.
+      if (isInterruptedProjectCall(error)) throw error;
       message = error instanceof Error ? error.message : String(error);
     }
     let published: JsonSchema | undefined;
@@ -1060,14 +1075,16 @@ export class ApprovalManager {
       clearTimeout(this.decisionClaimRecoveryTimer);
     }
     this.decisionClaimRecoveryAt = dueAt;
-    this.decisionClaimRecoveryTimer = setTimeout(() => {
-      this.decisionClaimRecoveryTimer = undefined;
-      this.decisionClaimRecoveryAt = undefined;
-      if (this.destroyed || this.shuttingDown) return;
-      void this.checkApprovalDecisionClaims().catch((error) => {
-        logger.error("Approval decision claim recovery failed", error);
-      });
-    }, Math.max(1, dueAt - Date.now()));
+    this.decisionClaimRecoveryTimer = runOutsideRequests(() =>
+      setTimeout(() => {
+        this.decisionClaimRecoveryTimer = undefined;
+        this.decisionClaimRecoveryAt = undefined;
+        if (this.destroyed || this.shuttingDown) return;
+        void this.checkApprovalDecisionClaims().catch((error) => {
+          logger.error("Approval decision claim recovery failed", error);
+        });
+      }, Math.max(1, dueAt - Date.now()))
+    );
     unrefTimer(this.decisionClaimRecoveryTimer);
   }
 
@@ -1112,7 +1129,9 @@ export class ApprovalManager {
     }
     this.assertDecisionCanApply(approval, decision, targets);
 
-    await this.validateDecisionData(runId, approval, decision);
+    const waitedForSchema = await this.validateDecisionData(runId, approval, decision);
+    // The approval can expire while another process checks the answer.
+    if (waitedForSchema) this.assertDecisionCanApply(approval, decision, targets);
 
     // Replacement-map backends cannot preserve two dependency-free approval
     // outcomes that race from the same run snapshot. Fence before either
@@ -1359,17 +1378,21 @@ export class ApprovalManager {
   }
 
   private startExpirationChecker(): void {
-    this.expirationTimer = setInterval(() => {
-      void this.runMaintenance();
-    }, this.config.expirationCheckInterval);
+    this.expirationTimer = runOutsideRequests(() =>
+      setInterval(() => {
+        void this.runMaintenance();
+      }, this.config.expirationCheckInterval)
+    );
   }
 
   private startDecisionClaimChecker(): void {
-    this.decisionClaimCheckTimer = setInterval(() => {
-      void this.checkApprovalDecisionClaims().catch((error) => {
-        logger.error("Approval decision claim recovery failed", error);
-      });
-    }, this.config.decisionClaimCheckInterval);
+    this.decisionClaimCheckTimer = runOutsideRequests(() =>
+      setInterval(() => {
+        void this.checkApprovalDecisionClaims().catch((error) => {
+          logger.error("Approval decision claim recovery failed", error);
+        });
+      }, this.config.decisionClaimCheckInterval)
+    );
     unrefTimer(this.decisionClaimCheckTimer);
   }
 

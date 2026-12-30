@@ -10,6 +10,7 @@ import {
   launchChromium,
   navigateBrowserPage,
 } from "../_helpers/playwright.ts";
+import { installBrowserReactModules } from "../_helpers/browser-react.ts";
 import { withoutHostBinaryInfraEnv, withProxyModeControlPlaneKey } from "../_helpers/proxy-mode.ts";
 import { computeSourceHash, E2E_BINARY_DIR } from "../e2e/setup/binary.ts";
 
@@ -56,8 +57,8 @@ let binaryTestCacheRoot: string | undefined;
 
 /**
  * Select the 1-based shard this test file runs. Call it before importing
- * compiled-binary-e2e.suite.ts, whose `it` then registers only every
- * COMPILED_BINARY_E2E_SHARD_COUNT-th test, starting at this shard.
+ * compiled-binary-e2e.suite.ts, which then registers the tests and
+ * groups assigned to this shard.
  */
 export function selectCompiledBinaryE2EShard(shard: number): void {
   if (!Number.isInteger(shard) || shard < 1 || shard > COMPILED_BINARY_E2E_SHARD_COUNT) {
@@ -68,20 +69,23 @@ export function selectCompiledBinaryE2EShard(shard: number): void {
 }
 
 /**
- * Wrap `it` so a shard file registers its round-robin share of the tests, in
- * declaration order, and every test lands in exactly one shard. With no shard
- * selected, as when the test file runs directly, every test is registered.
+ * Assign tests round-robin, or register all tests for an unsharded run.
+ * A group runs on its first test's shard. Count each member so the allocation
+ * of subsequent tests stays the same as if they were registered individually.
  */
 export function shardCompiledBinaryE2ETests<Args extends unknown[]>(
   register: (...args: Args) => void,
-): (...args: Args) => void {
+  shard = selectedShard,
+) {
   let declared = 0;
-  return (...args: Args) => {
-    const index = declared++;
-    if (selectedShard === undefined || index % COMPILED_BINARY_E2E_SHARD_COUNT === selectedShard) {
-      register(...args);
+  function group(...cases: Args[]) {
+    const owner = declared % COMPILED_BINARY_E2E_SHARD_COUNT;
+    declared += cases.length;
+    if (shard === undefined || shard === owner) {
+      for (const args of cases) register(...args);
     }
-  };
+  }
+  return Object.assign((...args: Args) => group(args), { group });
 }
 
 export function stripReactSSRMarkers(html: string): string {
@@ -126,8 +130,8 @@ export interface TestServer {
 type BrowserDiagnostics = ReturnType<typeof captureBrowserDiagnostics>;
 
 export interface BrowserPageSession {
-  page: import("npm:playwright").Page;
-  response: import("npm:playwright").Response | null;
+  page: import("npm:playwright@1.61.1").Page;
+  response: import("npm:playwright@1.61.1").Response | null;
   diagnostics: BrowserDiagnostics;
 }
 
@@ -589,7 +593,7 @@ export function assertHtmlDoesNotInclude(html: string, snippets: string[], messa
 }
 
 export async function withBrowserPageAgainstServer(
-  server: TestServer,
+  server: Pick<TestServer, "port" | "logs">,
   run: (session: BrowserPageSession) => Promise<void>,
 ): Promise<void> {
   const browser = await launchChromium();
@@ -598,7 +602,16 @@ export async function withBrowserPageAgainstServer(
   try {
     const browserContext = await browser.newContext();
     const page = await browserContext.newPage();
+    await installBrowserReactModules(page);
     const diagnostics = captureBrowserDiagnostics(page);
+    const pending = new Set<import("npm:playwright@1.61.1").Request>();
+    const failed: { url: string; error?: string }[] = [];
+    page.on("request", (request) => pending.add(request));
+    page.on("requestfinished", (request) => pending.delete(request));
+    page.on("requestfailed", (request) => {
+      pending.delete(request);
+      failed.push({ url: request.url(), error: request.failure()?.errorText });
+    });
 
     try {
       const response = await navigateBrowserPage(
@@ -608,7 +621,24 @@ export async function withBrowserPageAgainstServer(
         server.logs,
       );
       assertEquals(response?.status(), 200, "Should return 200");
-      await run({ page, response, diagnostics });
+      try {
+        await run({ page, response, diagnostics });
+      } catch (cause) {
+        throw new Error(
+          `${String(cause)}\nBrowser diagnostics:\n${
+            JSON.stringify(
+              {
+                ...diagnostics,
+                failed,
+                pending: [...pending].map((request) => request.url()),
+              },
+              null,
+              2,
+            )
+          }`,
+          { cause },
+        );
+      }
     } finally {
       await browserContext.close();
     }
@@ -639,7 +669,7 @@ export function assertNoServerLogErrors(
 }
 
 export async function assertCounterHydration(
-  page: import("npm:playwright").Page,
+  page: import("npm:playwright@1.61.1").Page,
   options: {
     expectedStrategy?: string;
     expectedPagePath?: string;

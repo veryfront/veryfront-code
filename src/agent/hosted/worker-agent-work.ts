@@ -1,35 +1,36 @@
 /**
- * Agent handler of a project worker: describes the agents and tools a project
+ * Agent handler of a project worker: describes the agents, tools and prompts a project
  * module exports, and runs their code when the server's agent loop asks.
  *
  * @module agent/hosted/worker-agent-work
  */
 
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { INVALID_ARGUMENT, NOT_SUPPORTED } from "#veryfront/errors";
 import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-schema-validator.ts";
 import { CANONICAL_INVOKE_AGENT_TOOL_ID } from "#veryfront/agent/runtime/agent-delegation.ts";
 import { AGENT_DELEGATE_TOOL_PREFIX } from "#veryfront/agent/runtime/agent-delegation-names.ts";
 import { getAgentExecutionConfig } from "#veryfront/agent/runtime/execution-config.ts";
-import {
-  enableHostKnowledgeSearch,
-  type ProjectKnowledgeLookupOutput,
-} from "#veryfront/knowledge/index.ts";
-import { enableHostSandboxApi, type HostSandboxResponse } from "#veryfront/sandbox/config.ts";
+import { refuseHostModelsForAgents } from "#veryfront/agent/runtime/host-model-resolver.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
 import { callWorkerHost, holdWorkerRequest } from "#veryfront/security/sandbox/worker-host-call.ts";
+import type { Prompt } from "#veryfront/prompt";
+import { getPromptMCPConfigSchema } from "#veryfront/prompt/schemas/prompt.schema.ts";
+import { resolveJsonSchemaDocument } from "#veryfront/schemas/schema-identity.ts";
+import { compileJsonSchemaValidator } from "#veryfront/schemas/json-schema.ts";
+import {
+  isCallableContractSchema,
+  snapshotJsonSchemaObject,
+} from "#veryfront/schemas/schema-input.ts";
 import { leaveSkillSelectorsUnresolved } from "#veryfront/skill/registry.ts";
 import { isPerCallToolApprovalPolicy } from "#veryfront/tool/approval.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
-import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { callAgentHostService, MAX_ORDINARY_HOST_CALLS } from "./worker-agent-host-service.ts";
 import {
-  AGENT_KNOWLEDGE_SEARCH_SERVICE,
-  AGENT_SANDBOX_CANCEL_SERVICE,
-  AGENT_SANDBOX_REQUEST_SERVICE,
   AGENT_TOOL_DATA_EVENT_SERVICE,
   AGENT_TOOL_PLATFORM_CALL_SERVICE,
   getWorkerAgentWorkInputSchema,
@@ -37,6 +38,7 @@ import {
   type WorkerAgentToolDescription,
   type WorkerAgentWorkInput,
 } from "./worker-agent-work-protocol.ts";
+import { enableWorkerProjectApis } from "./worker-project-apis.ts";
 
 type ToolCall = Extract<WorkerAgentWorkInput, { op: "call-tool" }>;
 type ModuleItem = WorkerAgentModuleDescription["items"][number];
@@ -45,29 +47,10 @@ type ModuleItem = WorkerAgentModuleDescription["items"][number];
 // handler first, so the validator is there for them.
 ensureBuiltinSchemaValidator();
 leaveSkillSelectorsUnresolved();
-enableHostKnowledgeSearch((search) =>
-  callAgentHostService(AGENT_KNOWLEDGE_SEARCH_SERVICE, search) as Promise<
-    ProjectKnowledgeLookupOutput
-  >
+enableWorkerProjectApis();
+refuseHostModelsForAgents(
+  "A tool in a project worker cannot call an agent directly. Let the agent that uses the tool delegate to it",
 );
-enableHostSandboxApi(async (request, signal) => {
-  const id = crypto.randomUUID();
-  const inToolCall = AsyncLocalStorage.snapshot();
-  const cancel = () => {
-    inToolCall(() => callAgentHostService(AGENT_SANDBOX_CANCEL_SERVICE, { id }, { urgent: true }))
-      // A tool call that has ended already cancelled its requests.
-      .catch(() => {});
-  };
-  signal?.addEventListener("abort", cancel, { once: true });
-  try {
-    return await callAgentHostService(AGENT_SANDBOX_REQUEST_SERVICE, {
-      id,
-      request,
-    }) as HostSandboxResponse;
-  } finally {
-    signal?.removeEventListener("abort", cancel);
-  }
-});
 
 // Captured before project code runs, which shares these globals.
 const { entries: objectEntries, getPrototypeOf, hasOwn } = Object;
@@ -78,7 +61,7 @@ const NativePromise = Promise;
 
 const MAX_JSON_DEPTH = 64;
 /** Described on their own, so they never count as settings that cannot leave the process. */
-const SEPARATE_AGENT_SETTINGS: ReadonlySet<string> = new Set(["system", "tools"]);
+const SEPARATE_AGENT_SETTINGS: ReadonlySet<string> = new Set(["system", "tools", "outputSchema"]);
 
 /** Tools the framework builds into an agent, by the name it gives them. */
 const SKILL_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -102,6 +85,10 @@ function isTool(value: unknown): value is Tool {
 
 function isAgent(value: unknown): value is Agent {
   return isRecord(value) && typeof value.generate === "function" && isRecord(value.config);
+}
+
+function isPrompt(value: unknown): value is Prompt {
+  return isRecord(value) && typeof value.getContent === "function";
 }
 
 /** Thrown for a value that has no JSON form, such as a function or a class instance. */
@@ -153,12 +140,12 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
   if (tool.delegatedIntegrationTools && tool.delegatedIntegrationTools.length > 0) {
     unsupported.push("delegatedIntegrationTools");
   }
-  if (tool.actsForPerson && tool.actsForPerson.length > 0) unsupported.push("actsForPerson");
   // The answer travels as JSON, which leaves out what is undefined.
   return {
     id: hasOwnId ? tool.id : undefined,
     description: tool.description ?? "",
     parameters: describeRecord("parameters", definition.parameters) ?? {},
+    parsesInput: isCallableContractSchema(tool.inputSchema),
     outputSchema: describeRecord("outputSchema", definition.outputSchema),
     discovery: describeRecord("discovery", definition.discovery),
     display: describeRecord("display", definition.display),
@@ -166,6 +153,7 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     sensitiveArguments: tool.sensitiveArguments && [...tool.sensitiveArguments],
     env: tool.env?.map(({ name, required, secret }) => ({ name, required, secret })),
     delegatedPlatformTools: tool.delegatedPlatformTools && [...tool.delegatedPlatformTools],
+    actsForPerson: tool.actsForPerson && [...tool.actsForPerson],
     approval,
     unsupported,
   };
@@ -190,6 +178,35 @@ function describeSettings(settings: ReturnType<typeof getAgentExecutionConfig>) 
   return { config, unsupported };
 }
 
+/** The schema as a listing shows it. Null when it is declared and has no JSON Schema form. */
+function describeOutputSchema(schema: unknown): Record<string, JsonValue> | boolean | null {
+  if (typeof schema === "boolean") return schema;
+  try {
+    const document = resolveJsonSchemaDocument(schema);
+    return document ? toJson(document) as Record<string, JsonValue> : null;
+  } catch {
+    // Not every schema of a project can be converted. The listing then leaves it out.
+    return null;
+  }
+}
+
+function describePrompt(prompt: Prompt, exportNames: string[]): ModuleItem {
+  const { id, description, suggestion } = prompt;
+  const mcp = getPromptMCPConfigSchema().safeParse(prompt.mcp);
+  const hasOwnId = typeof id === "string" && id !== prompt.__veryfrontGeneratedId;
+  return {
+    kind: "prompt",
+    exportNames,
+    // Any export with a `getContent` function counts as a prompt, so nothing else is certain.
+    prompt: {
+      id: hasOwnId && id ? id : undefined,
+      description: typeof description === "string" ? description : "",
+      suggestion: typeof suggestion === "string" ? suggestion : undefined,
+      mcp: mcp.success ? mcp.data : undefined,
+    },
+  };
+}
+
 function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
   const settings = getAgentExecutionConfig(agent.config);
   const { config, unsupported } = describeSettings(settings);
@@ -198,6 +215,9 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
   const systemFunction = typeof settings.system === "function";
   const system = systemFunction ? undefined : describeValue("system", settings.system, unsupported);
   if (system !== undefined) config.system = system;
+
+  const { outputSchema } = settings;
+  const declaresOutput = outputSchema !== undefined && outputSchema !== null;
 
   if (typeof settings.tools === "boolean") {
     config.tools = settings.tools;
@@ -216,7 +236,15 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
     }
     config.tools = selected;
   }
-  return { kind: "agent", exportNames, config, systemFunction, inlineTools, unsupported };
+  return {
+    kind: "agent",
+    exportNames,
+    config,
+    systemFunction,
+    inlineTools,
+    outputSchema: declaresOutput ? describeOutputSchema(outputSchema) : undefined,
+    unsupported,
+  };
 }
 
 /** Describe what a module exports, once per object however many names it has. */
@@ -224,18 +252,17 @@ function describeModule(exports: ModuleExports): WorkerAgentModuleDescription {
   const items: ModuleItem[] = [];
   const values: unknown[] = [];
   for (const [name, value] of objectEntries(exports)) {
-    if (!isTool(value) && !isAgent(value)) continue;
+    if (!isTool(value) && !isAgent(value) && !isPrompt(value)) continue;
     const known = values.indexOf(value);
     if (known !== -1) {
       items[known]!.exportNames.push(name);
       continue;
     }
     values.push(value);
-    items.push(
-      isAgent(value)
-        ? describeAgent(value, [name])
-        : { kind: "tool", exportNames: [name], tool: describeTool(value) },
-    );
+    if (isAgent(value)) items.push(describeAgent(value, [name]));
+    else if (isTool(value)) {
+      items.push({ kind: "tool", exportNames: [name], tool: describeTool(value) });
+    } else items.push(describePrompt(value, [name]));
   }
   return { items };
 }
@@ -246,7 +273,10 @@ function readExport(module: ModuleExports, name: string): unknown {
   return hasOwn(module, name) ? module[name] : undefined;
 }
 
-function findTool(module: ModuleExports, call: ToolCall): Tool {
+function findTool(
+  module: ModuleExports,
+  call: Pick<ToolCall, "exportName" | "inlineName">,
+): Tool {
   let value = readExport(module, call.exportName);
   if (call.inlineName !== undefined) {
     const tools = isAgent(value) ? value.config.tools : undefined;
@@ -266,7 +296,7 @@ function createToolContext(call: ToolCall, signal: AbortSignal): ToolExecutionCo
   return {
     ...context,
     ...skill,
-    abortSignal: signal,
+    ...signalFields(signal),
     // The server asked before it sent the call. The answer holds for this call once.
     requestToolApproval: () => {
       if (!approved) {
@@ -311,6 +341,12 @@ export const runWorkerAgentWork: ProjectWorkHandler = async ({ module, input, si
         throw INVALID_ARGUMENT.create({ detail: "The agent has no system prompt function" });
       }
       return { system: await agent.config.system() };
+    }
+    case "check-tool-input": {
+      const schema = snapshotJsonSchemaObject(findTool(module, work).inputSchema);
+      if (!schema) throw INVALID_ARGUMENT.create({ detail: "Invalid tool input schema" });
+      const { success } = await compileJsonSchemaValidator(schema)(work.input);
+      return { valid: success };
     }
     case "call-tool": {
       const tool = findTool(module, work);

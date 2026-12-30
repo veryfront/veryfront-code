@@ -20,6 +20,33 @@ function isNativeRangeError(value: unknown): boolean {
     readNativeErrorNameWithoutHooks(value) === "RangeError";
 }
 
+/** The source is too large or is not UTF-8, so the module server never serves it. */
+export class UnservableModuleSourceError extends Error {
+  override readonly name = "UnservableModuleSourceError";
+}
+
+/** Read a module source, and report one that can never be served as its own error. */
+export async function readServableModuleSource(
+  readWithinLimit: ExactModuleSourceReader | undefined,
+  path: string,
+): Promise<string> {
+  if (typeof readWithinLimit !== "function") {
+    throw new TypeError("Module source requires an exact bounded byte reader");
+  }
+  let isRead = false;
+  try {
+    return await readBoundedModuleSource(async (file, byteLimit) => {
+      const bytes = await readWithinLimit(file, byteLimit);
+      isRead = true;
+      return bytes;
+    }, path);
+  } catch (cause) {
+    // After a successful read, only the size and the encoding are checked.
+    if (!isRead && !isNativeRangeError(cause)) throw cause;
+    throw new UnservableModuleSourceError("Module source can't be served", { cause });
+  }
+}
+
 /**
  * Read one module source through an exact byte-boundary and decode it as strict
  * UTF-8. Callers must provide the secured exact reader;

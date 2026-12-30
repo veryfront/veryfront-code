@@ -5,6 +5,14 @@ import type { ClientModuleStrategy } from "./client-module-strategy.ts";
 
 export const CLIENT_PAGE_ISLAND_ID = "veryfront-page-island";
 
+// This temporary tag carries the split through SSR until we know whether
+// the result is a document or a fragment. Keep authored markup distinct.
+let localIslandTag: string | undefined;
+export function getLocalIslandTag(): string {
+  localIslandTag ??= "vf-local-island-" + crypto.randomUUID();
+  return localIslandTag;
+}
+
 export interface ClientPageIslandLayout {
   kind: "mdx" | "tsx";
   path: string;
@@ -13,6 +21,8 @@ export interface ClientPageIslandLayout {
 export interface ClientPageIslandPlan {
   serverLayouts: ClientPageIslandLayout[];
   clientLayouts: ClientPageIslandLayout[];
+  /** A click on a link to the page loads its document. */
+  loadsDocument: boolean;
 }
 
 export interface ClientPageIslandPlanOptions {
@@ -23,6 +33,8 @@ export interface ClientPageIslandPlanOptions {
   layouts: readonly ClientPageIslandLayout[];
   fs: FileSystemAdapter | null | undefined;
   strategy: ClientModuleStrategy;
+  /** Whether a layout or App component is around the page. Without it, the page counts as wrapped. */
+  isWrapped?: () => Promise<boolean>;
 }
 
 const SCRIPT_EXTENSION_PATTERN = /\.(?:tsx?|jsx?)$/i;
@@ -178,7 +190,26 @@ function isPathInside(path: string, directory: string): boolean {
     !isAbsolute(relativePath);
 }
 
-function isAppRouterPath(pagePath: string, projectDir: string, appDir: string): boolean {
+/** Whether a page file is in the app folder of the project. */
+export function isAppRouterPath(pagePath: string, projectDir: string, appDir: string): boolean {
+  const projectRoot = normalize(projectDir);
+  const pageFile = normalize(isAbsolute(pagePath) ? pagePath : join(projectRoot, pagePath));
+  const appRoot = normalize(isAbsolute(appDir) ? appDir : join(projectRoot, appDir));
+  // A path in the project is complete, also if the project's own folder is named `app`.
+  return isPathInside(pageFile, projectRoot)
+    ? isPathInside(pageFile, appRoot)
+    : startsAsAppRouterPage(pagePath, projectDir, appDir);
+}
+
+/**
+ * Whether the document of a page starts as one of the App Router. In a project folder
+ * named `app`, documents of the Pages Router do too.
+ */
+export function startsAsAppRouterPage(
+  pagePath: string,
+  projectDir: string,
+  appDir: string,
+): boolean {
   const projectRoot = normalize(projectDir);
   const appRoot = normalize(isAbsolute(appDir) ? appDir : join(projectRoot, appDir));
   const pageFile = normalize(isAbsolute(pagePath) ? pagePath : join(projectRoot, pagePath));
@@ -190,7 +221,7 @@ function isAppRouterPath(pagePath: string, projectDir: string, appDir: string): 
   return isPathInside(projectRelativePage, appRoot);
 }
 
-async function isClientLayout(
+export async function isClientLayout(
   layout: ClientPageIslandLayout,
   fs: FileSystemAdapter,
 ): Promise<boolean> {
@@ -211,6 +242,29 @@ function projectRelativePath(path: string, projectDir: string): string {
     : normalized;
 }
 
+/** An error fallback replaces the failed page. Only its client module can
+ * run in the browser, and the original exception stays on the server. */
+export async function clientErrorBoundaryProps(
+  path: string,
+  projectDir: string,
+  fs: FileSystemAdapter,
+  signal?: AbortSignal,
+) {
+  if (!isPathInside(path, projectDir)) return;
+  try {
+    if (!hasUseClientDirective(await fs.readFile(path, { signal }), path)) return;
+  } catch {
+    // When the directive cannot be established, retain the server fallback.
+    return;
+  }
+  const modulePath = projectRelativePath(path, projectDir).replace(SCRIPT_EXTENSION_PATTERN, ".js");
+  return {
+    "data-client-ref": `/_vf_modules/${modulePath}#default`,
+    "data-rsc-error": "true",
+    style: { display: "contents" },
+  };
+}
+
 /**
  * Split App Router layouts around the single legal server-to-client boundary.
  * Read failures remain on the server side so an uncertain layout is never
@@ -224,10 +278,12 @@ export async function planClientPageIsland(
     strategy !== "rsc-module" ||
     !fs ||
     !hasUseClientDirective(pageSource, pagePath) ||
-    !isAppRouterPath(pagePath, projectDir, appDir)
+    !startsAsAppRouterPage(pagePath, projectDir, appDir)
   ) {
     return null;
   }
+  const isPagesRouterPage = !isAppRouterPath(pagePath, projectDir, appDir);
+  if (isPagesRouterPage && await options.isWrapped?.() === false) return null;
 
   const serverLayouts: ClientPageIslandLayout[] = [];
   const clientLayouts: ClientPageIslandLayout[] = [];
@@ -255,5 +311,9 @@ export async function planClientPageIsland(
     serverLayouts.push(layout);
   }
 
-  return { serverLayouts, clientLayouts };
+  return {
+    serverLayouts,
+    clientLayouts,
+    loadsDocument: isPagesRouterPage || serverLayouts.length > 0,
+  };
 }

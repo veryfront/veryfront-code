@@ -1,3 +1,5 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 import { prepareDuringRemoteMcpRequest } from "#veryfront/tool/remote-mcp-dispatch.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import type {
@@ -277,16 +279,26 @@ export function resolveVeryfrontApiToolAccessProfileToolName(
     : TOOL_ACCESS_PROFILE_TOOL_NAME;
 }
 
+function accessProfileExecutionContext(
+  context: ToolExecutionContext | undefined,
+): ToolExecutionContext | undefined {
+  if (!context?.requestToolApproval) return context;
+  // Discovery is a framework read, not a call that borrowed a tool's approval.
+  const { requestToolApproval: _approval, ...frameworkContext } = context;
+  return inheritTerminalRunControl(context, frameworkContext);
+}
+
 export async function fetchVeryfrontApiToolAccessProfile(input: {
   source: RemoteToolSource;
   projectId: string;
   context?: ToolExecutionContext;
   toolName?: string;
 }): Promise<VeryfrontApiToolAccessProfile | null> {
+  const executeContext = accessProfileExecutionContext(input.context);
   const rawProfile = await input.source.executeTool(
     input.toolName ?? CANONICAL_TOOL_ACCESS_PROFILE_TOOL_NAME,
     { project_reference: input.projectId },
-    input.context,
+    executeContext,
   );
   return parseVeryfrontApiToolAccessProfile(rawProfile);
 }
@@ -375,7 +387,7 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
     input: ProfileRequest,
     scope: VeryfrontApiToolAccessProfileScope,
   ): NonNullable<typeof inFlight> {
-    const entry: NonNullable<typeof inFlight> = { scope, signal: input.context?.abortSignal };
+    const entry: NonNullable<typeof inFlight> = { scope, signal: readSignal(input.context) };
     inFlight = entry;
     entry.promise = (async () => {
       try {
@@ -404,7 +416,7 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
     input: ProfileRequest,
     scope: VeryfrontApiToolAccessProfileScope,
   ): Promise<VeryfrontApiToolAccessProfile | null> {
-    const signal = input.context?.abortSignal;
+    const signal = readSignal(input.context);
     for (let attempt = 0; attempt < 2; attempt++) {
       const entry = inFlight && isSameVeryfrontApiToolAccessProfileScope(inFlight.scope, scope)
         ? inFlight
@@ -428,6 +440,8 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
     if (!input.projectId) {
       return () => true;
     }
+    // Preparation and transport must share the same context for the dispatch observer.
+    const request = { ...input, context: accessProfileExecutionContext(input.context) };
 
     const scope: VeryfrontApiToolAccessProfileScope = {
       projectId: input.projectId,
@@ -437,10 +451,10 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
       runId: input.context?.runId,
     };
     let profile: VeryfrontApiToolAccessProfile | null;
-    if (prepareCatalog && input.context && !cached && !inFlight) {
+    if (prepareCatalog && request.context && !cached && !inFlight) {
       profile = await prepareDuringRemoteMcpRequest(
-        input.context,
-        () => loadProfile(input, scope),
+        request.context,
+        () => loadProfile(request, scope),
         prepareCatalog,
       );
     } else {
@@ -449,7 +463,7 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
       profile = cached && isSameVeryfrontApiToolAccessProfileScope(cached.scope, scope) &&
           isVeryfrontApiToolAccessProfileFresh(cached.profile, input.nowMs)
         ? cached.profile
-        : await loadProfile(input, scope);
+        : await loadProfile(request, scope);
     }
 
     const fresh = profile && isVeryfrontApiToolAccessProfileFresh(profile, input.nowMs)

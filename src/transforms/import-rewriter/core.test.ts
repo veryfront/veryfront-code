@@ -268,6 +268,13 @@ describe("package resolution core", () => {
     assertEquals(pickPackageExportEntry({ browser: "./browser.js" }), null);
   });
 
+  it("preserves literal dollar sequences in wildcard package exports", () => {
+    assertEquals(
+      resolvePackageExportPath({ "./*": "./dist/*.js" }, "./$$/$&"),
+      "./dist/$$/$&.js",
+    );
+  });
+
   it("uses the longest matching glob export pattern", () => {
     const exportsMap = {
       "./*": "./root/*.js",
@@ -552,6 +559,28 @@ describe("route import Adapter", () => {
       rewriteDenoNodeBuiltinsForRoute(await rewriteCompiledVeryfrontImportsForRoute(code)),
       `const source = 'import x from "veryfront/react/head"; import("node:path");';`,
     );
+  });
+
+  it("prepares exact npm entrypoints without collecting imports inside strings", async () => {
+    const packages = new Set<string>();
+    const code = [
+      'import client from "pkg/client";',
+      'export { default as mapped } from "npm:@scope/mapped@2/client";',
+      'const lazy = import("npm:lazy@3/subpath");',
+      `const text = 'import("npm:unselected@1")';`,
+    ].join("\n");
+    await rewriteDenoNpmDependencyImportsForRoute(
+      code,
+      "/srv/app",
+      { readTextFile: () => Promise.reject(new Error("not installed")) },
+      new Map([["pkg", "1"]]),
+      packages,
+    );
+    assertEquals([...packages].sort(), [
+      "npm:@scope/mapped@2/client",
+      "npm:lazy@3/subpath",
+      "npm:pkg@1/client",
+    ]);
   });
 
   it("preserves Deno npm installed-version fallback to the declared range", async () => {

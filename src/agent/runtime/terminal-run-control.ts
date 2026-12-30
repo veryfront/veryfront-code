@@ -1,4 +1,8 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
+import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
+import { getCurrentToolCallInvocation } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import { createToolDispatchAttempt } from "#veryfront/tool/dispatch-attempt.ts";
 import type { AgentResponse } from "#veryfront/agent/types.ts";
 import { hasToolExecutionErrorMarker } from "#veryfront/tool/result.ts";
 import { filterPrivateArray, mapPrivateArray } from "#veryfront/security/private-array.ts";
@@ -10,6 +14,8 @@ import type { ToolDefinition, ToolExecutionContext } from "#veryfront/tool/types
 // `execute`) cannot read, copy or strip them. Host code that copies a context
 // carries them over with `inheritTerminalRunControl`.
 const controls = new WeakMap<object, TerminalRunControl>();
+// Host context copies keep the writer's async identity even without an occurrence scope.
+const currentWriter = createPrivateAsyncLocalStorage<object>();
 const credentialOwners = new WeakMap<object, TerminalRunControl | null>();
 const terminalErrors = new WeakSet<object>();
 const dispatches = new WeakMap<object, AdmittedDispatch>();
@@ -176,6 +182,14 @@ class TerminalRunControl {
   constructor(private readonly validateOutput?: (output: unknown) => Promise<unknown>) {}
   readonly controller = new AbortController();
   pending?: Promise<void>;
+  private writer?: { context: ToolExecutionContext; invocation: string | undefined; token: object };
+
+  isWriter(context: ToolExecutionContext | undefined): boolean {
+    const writer = this.writer;
+    if (!writer || !context || writer.context.toolCallId !== context.toolCallId) return false;
+    const invocation = getCurrentToolCallInvocation(context.toolCallId);
+    return currentWriter.getStore() === writer.token && invocation === writer.invocation;
+  }
 
   async ready(): Promise<void> {
     if (this.pending) {
@@ -194,7 +208,7 @@ class TerminalRunControl {
       return this.dispatch(execute, context);
     }
     this.controller.signal.throwIfAborted();
-    context?.abortSignal?.throwIfAborted();
+    readSignal(context)?.throwIfAborted();
     return execute();
   }
 
@@ -291,16 +305,23 @@ class TerminalRunControl {
     this.pending = new Promise<void>((resolve) => {
       release = resolve;
     });
+    const token = {};
+    this.writer = { context, invocation: getCurrentToolCallInvocation(context.toolCallId), token };
+    const write = () => currentWriter.run(token, execute);
     try {
       await dispatch.prepare();
       let result: unknown;
+      const attempt = createToolDispatchAttempt(context);
       try {
-        result = await execute();
-      } catch {
+        result = await attempt.run(write);
+        if (attempt.didNotStart(result)) return result;
+      } catch (error) {
+        if (attempt.didNotStart(error)) throw error;
         // The first write may have committed before its reply was lost. The
         // same authenticated call reconciles through the idempotent API kernel.
         try {
-          result = await execute();
+          const reconciliation = createToolDispatchAttempt(context);
+          result = await reconciliation.run(write);
         } catch {
           const error = terminalOutcome(
             dispatch,
@@ -361,6 +382,7 @@ class TerminalRunControl {
     } finally {
       release();
       this.pending = undefined;
+      this.writer = undefined;
     }
   }
 }
@@ -415,10 +437,15 @@ export function createTerminalRunControl(
   };
 }
 
+/** @internal Whether this call owns the pending terminal write, rather than only sharing its name. */
+export function isTerminalRunWriter(context: ToolExecutionContext | undefined): boolean {
+  return controlOf(context)?.isWriter(context) ?? false;
+}
+
 /** Pause dispatch while an authenticated terminal write is being reconciled. */
 export async function awaitTerminalRunControl(context?: ToolExecutionContext): Promise<void> {
   await controlOf(context)?.ready();
-  context?.abortSignal?.throwIfAborted();
+  readSignal(context)?.throwIfAborted();
 }
 
 /** Check the gate immediately before dispatch, after asynchronous policy/source resolution. */
@@ -428,7 +455,7 @@ export async function dispatchWithTerminalRunControl(
 ): Promise<unknown> {
   const control = controlOf(context);
   if (control) return control.dispatch(execute, context);
-  context?.abortSignal?.throwIfAborted();
+  readSignal(context)?.throwIfAborted();
   return execute();
 }
 
@@ -517,17 +544,18 @@ export async function executeTerminalRunTool(
   if (!control || !context) throw new Error("finalize requires an active runtime execution");
   const bareName = name.replace(/^veryfront__/, "");
   const action = bareName === "finalize_run" ? "finalize" : bareName;
-  // The contract takes the outcome in `input`; the flat top-level fields are the
-  // deprecated shape. Either is accepted, and the contract shape is always sent.
+  // Accept both caller shapes while older clients still wrap the outcome in input.
   const envelope = Object.hasOwn(input, "input");
   if (envelope) validateTerminalEnvelope(action, input);
-  const request = (envelope ? input.input : input) as Record<string, unknown>;
-  if (envelope || action !== "finalize") validateIdempotencyKey(action, input.idempotency_key);
+  validateIdempotencyKey(action, input.idempotency_key);
+  // The key travels beside the outcome, never inside it, in either shape.
+  const { idempotency_key: _key, ...flat } = input;
+  const request = (envelope ? input.input : flat) as Record<string, unknown>;
+  // The caller sees the validated outcome in the arguments it passed.
+  const callerOutcome = (envelope ? request : input) as Record<string, unknown>;
   if (action === "succeed_run" || action === "fail_run") {
     const field = action === "succeed_run" ? "output" : "error";
-    if (
-      Object.keys(request).some((key) => key !== field && (envelope || key !== "idempotency_key"))
-    ) {
+    if (Object.keys(request).some((key) => key !== field)) {
       throw new Error(`${action} accepts only ${field}, without a run ID or status`);
     }
     const terminalInput: Record<string, unknown> = {
@@ -536,11 +564,21 @@ export async function executeTerminalRunTool(
     };
     return control.fail(terminalInput, context, () => {
       // Output schema validation and JSON snapshotting happen before transport.
-      request[field] = terminalInput[field];
+      callerOutcome[field] = terminalInput[field];
       return execute(terminalArguments(input, { [field]: terminalInput[field] }));
     });
   }
-  return control.fail(request, context, () => execute(terminalArguments(input, request)));
+  return control.fail(request, context, () => {
+    // Only the old finalize alias needs the envelope. Send just the validated outcome
+    // fields so caller properties cannot become top-level run selectors.
+    const outcome = request.status === "completed"
+      ? { status: request.status, output: request.output }
+      : { status: request.status, error: request.error };
+    Object.assign(callerOutcome, outcome);
+    return execute(
+      terminalArguments(input, bareName === "finalize" ? { input: outcome } : outcome),
+    );
+  });
 }
 
 function validateTerminalEnvelope(action: string, input: Record<string, unknown>): void {
@@ -562,14 +600,14 @@ function validateIdempotencyKey(action: string, key: unknown): void {
   }
 }
 
-/** The contract arguments: the validated outcome in `input`, beside an optional idempotency key. */
+/** Keep the optional idempotency key beside the outcome fields. */
 function terminalArguments(
   args: Record<string, unknown>,
   request: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
     ...(args.idempotency_key === undefined ? {} : { idempotency_key: args.idempotency_key }),
-    input: { ...request },
+    ...request,
   };
 }
 

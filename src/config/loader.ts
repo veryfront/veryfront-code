@@ -1,3 +1,4 @@
+import { recordDefaultImports } from "./import-map-provenance.ts";
 import type { VeryfrontConfig } from "./schemas/index.ts";
 import { validateVeryfrontConfig } from "./schemas/index.ts";
 import {
@@ -628,7 +629,9 @@ export type { VeryfrontConfig } from "./schemas/index.ts";
  * @see plans/architecture-audit/007.3-default-config-shared-reference.md
  */
 function getDefaultImportMapForConfig(): { imports: ReturnType<typeof getReactImportMap> } {
-  return { imports: getReactImportMap(REACT_DEFAULT_VERSION) };
+  const imports = getReactImportMap(REACT_DEFAULT_VERSION);
+  recordDefaultImports(imports, imports);
+  return { imports };
 }
 
 function requireProxyApiBaseUrl(value: string | undefined): string {
@@ -2052,6 +2055,13 @@ export function mergeConfigs(userConfig: Partial<VeryfrontConfig>): VeryfrontCon
     };
   }
 
+  if (merged.resolve?.importMap?.imports) {
+    recordDefaultImports(
+      merged.resolve.importMap.imports,
+      defaultMap?.imports ?? {},
+      userMap?.imports,
+    );
+  }
   return merged;
 }
 
@@ -7054,6 +7064,8 @@ export async function bundleProjectConfigSourceForImport(
   if (entryLoader === "ts" || entryLoader === "tsx") {
     await rejectComputedConfigDynamicImports(source);
   }
+  // The project, and the packages of its workspace as their imports are resolved.
+  const readableFolders = [configDir];
   const result = await bundle({
     bundle: true,
     write: false,
@@ -7062,6 +7074,7 @@ export async function bundleProjectConfigSourceForImport(
     conditions: CONFIG_NODE_BUNDLE_CONDITIONS,
     mainFields: ["main"],
     target: "es2022",
+    readableFolders,
     plugins: [{
       name: "veryfront-project-config-externals",
       setup(build) {
@@ -7320,6 +7333,7 @@ export async function bundleProjectConfigSourceForImport(
             : null;
           if (linkedRoot !== null) {
             mapSet(linkedWorkspaceRoots, linkedRoot, true);
+            readableFolders[readableFolders.length] = linkedRoot;
             if (await useNativeCommonJsRequire(resolvedPath)) {
               return bindExternalCommonJsRequire(args.path, args.importer);
             }

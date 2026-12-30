@@ -162,13 +162,110 @@ veryfront schedule activate daily-support-triage
 
 Use `veryfront schedule activate --all` to activate every schedule in the
 pushed source. A schedule activated before keeps its current status, so a
-paused schedule stays paused until you resume it in Studio.
+paused schedule stays paused until you resume it.
 
 For active schedules, the CLI tells you whether the schedule is now active
 or was already active. With `--json`, each entry in `data.schedules` includes
 `created: true` if the source list showed no stored schedule and `created: false`
 if it showed an existing one. If the API omits this information, the CLI
 reports the status and omits `created`.
+
+## Inspect a stored schedule
+
+Use the stored schedule UUID to read any schedule in your project. For a
+schedule activated on the main branch, you can also use its source ID.
+The CLI treats a UUID as a stored schedule ID.
+
+```sh
+veryfront schedule get daily-support-triage
+veryfront schedule get daily-support-triage --json
+```
+
+The command shows the cron expression, timezone, runtime target, concurrency
+policy, health, status, and next run time in UTC. The next run reads as `none`
+when the API reports no next fire, including for a paused schedule.
+
+Both `get` and `update` show `Timezone warning:` below the timezone when Veryfront
+reports a warning. They show `Paused:` with the reason when Veryfront provides one.
+If the last failure occurred after the last successful run or no run has succeeded,
+`Last failure:` shows the failure time and the error code in parentheses when available.
+
+With `--json`, `data` contains the complete schedule returned by the API.
+If the schedule is missing, the command exits with an error.
+
+## Update a stored schedule
+
+Use `veryfront schedule update <id>` with a stored schedule UUID or main-branch
+source ID to change its `--name`, `--cron`, or `--timezone`. Supply at least one
+flag. The CLI sends only the supplied fields and prints the updated schedule;
+`--json` returns the API response in the schedule envelope.
+
+```sh
+veryfront schedule update daily-support-triage --cron "0 8 * * *" --timezone UTC
+veryfront schedule update <SCHEDULE_ID> --name "Morning triage" --json
+```
+
+## Pause or resume a stored schedule
+
+Use the same source ID you used to activate the schedule. Pausing stops
+future timer runs. Resume the schedule to make it active again.
+
+```sh
+veryfront schedule pause daily-support-triage
+veryfront schedule resume daily-support-triage --json
+```
+
+Both commands update the stored schedule on the main branch. The CLI
+prints the resulting status. With `--json`, read `data.status` for `paused`
+or `active`. If the schedule is missing or being deleted, the command exits
+with an error.
+
+## Read recent schedule runs
+
+Pass the source ID of a stored main-branch schedule to read one page of its
+recent agent, task, and workflow runs:
+
+```sh
+veryfront schedule runs triage-new-cases
+veryfront schedule runs triage-new-cases --status failed,cancelled
+veryfront schedule runs triage-new-cases --limit 5
+veryfront schedule runs triage-new-cases --json
+```
+
+Each line shows the start time, status, and run ID. A run without a start time
+shows `not started`. An empty page prints that no recent runs were found.
+An unknown source ID exits with a readable error.
+
+Use `--status` to match any of `pending`, `running`, `waiting`, `completed`,
+`failed`, or `cancelled`. Repeat the flag or separate values with commas.
+Use `--limit <n>` to request 1 to 100 runs per page (default 20).
+
+When another page is available, run the command on the last line to read it.
+The command includes the next cursor and keeps your `--status` and `--limit` values.
+If you specified a project directory, the command includes it with `--dir`.
+
+With `--json`, `data` contains the project runs page unchanged, including
+`data` and `page_info.next`. Pass `page_info.next` with `--cursor <value>`
+and keep the same filters to read the next page.
+
+## Delete a stored schedule
+
+Pass the source ID and confirm the prompt to remove the stored schedule
+on the main branch. The source file stays in your project.
+
+```sh
+veryfront schedule delete daily-support-triage
+```
+
+For scripts or JSON output, confirm with `--yes`:
+
+```sh
+veryfront schedule delete daily-support-triage --yes --json
+```
+
+The API accepts the request and finishes cleanup in the background.
+The CLI reports `deleting` in `data.status`. If the schedule is missing or
+already being deleted, the command exits with an error.
 
 ## Run a pushed schedule on demand
 

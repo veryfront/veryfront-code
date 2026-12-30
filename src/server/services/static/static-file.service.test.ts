@@ -277,37 +277,38 @@ describe("server/services/static/static-file.service", () => {
   });
 
   describe("manifest resolution", () => {
-    it("resolves file from manifest when manifest exists", async () => {
+    it("indexes splitter paths under the service worker's chunk directory", async () => {
       const manifest = {
         chunks: {
           chunks: {
-            main: { file: "app.js" },
+            main: { file: "app.js", css: "./app.css", imports: ["chunks/import.js"] },
           },
-          shared: [],
+          shared: ["chunks/shared.js"],
         },
-        routes: [],
+        routes: [{ chunks: ["chunks/route.js", "/assets/absolute.js"] }],
       };
-      const manifestJson = JSON.stringify(manifest);
-      const fileData = new TextEncoder().encode("app code");
-
-      const files = new Map<string, Uint8Array>([
-        ["/project/dist/_veryfront/manifest.json", new TextEncoder().encode(manifestJson)],
-        ["/project/dist/_veryfront/app.js", fileData],
+      const urls = [
+        "/_veryfront/chunks/app.js",
+        "/_veryfront/chunks/app.css",
+        "/_veryfront/chunks/chunks/import.js",
+        "/_veryfront/chunks/chunks/shared.js",
+        "/_veryfront/chunks/chunks/route.js",
+        "/assets/absolute.js",
+      ];
+      const encoder = new TextEncoder();
+      const files = new Map([
+        ["/project/dist/_veryfront/manifest.json", encoder.encode(JSON.stringify(manifest))],
       ]);
-      const repo = createMockFsRepo(files);
+      for (const url of urls) files.set(`/project/dist${url}`, encoder.encode(url));
 
-      __injectDepsForTests({
-        manifestCache: new Map(),
-        manifestLoading: new Map(),
-      });
-
-      const service = new StaticFileService(repo);
+      __injectDepsForTests({ manifestCache: new Map(), manifestLoading: new Map() });
+      const service = new StaticFileService(createMockFsRepo(files));
       const options = makeOptions();
-
-      const result = await service.resolveFile("/_veryfront/app.js", options);
-      if (result) {
-        assertEquals(result.source, "manifest");
-        assertEquals(result.data, fileData);
+      for (const url of urls) {
+        const result = await service.resolveFile(url, options);
+        assertExists(result, url);
+        assertEquals(result.source, "manifest", url);
+        assertEquals(result.data, encoder.encode(url), url);
       }
     });
 
@@ -323,8 +324,8 @@ describe("server/services/static/static-file.service", () => {
       const manifestPath = "/project/dist/_veryfront/manifest.json";
       const files = new Map<string, Uint8Array>([
         [manifestPath, buildManifest("old.js")],
-        ["/project/dist/_veryfront/old.js", fileData],
-        ["/project/dist/_veryfront/new.js", fileData],
+        ["/project/dist/_veryfront/chunks/old.js", fileData],
+        ["/project/dist/_veryfront/chunks/new.js", fileData],
       ]);
       let manifestMtime = 1_000;
       const repo = {
@@ -356,21 +357,21 @@ describe("server/services/static/static-file.service", () => {
       const service = new StaticFileService(repo);
       const options = makeOptions();
 
-      const first = await service.resolveFile("/_veryfront/old.js", options);
+      const first = await service.resolveFile("/_veryfront/chunks/old.js", options);
       assertExists(first, "the initial manifest entry resolves");
       assertEquals(first.source, "manifest");
 
       files.set(manifestPath, buildManifest("new.js"));
       manifestMtime = 2_000;
 
-      const updated = await service.resolveFile("/_veryfront/new.js", options);
+      const updated = await service.resolveFile("/_veryfront/chunks/new.js", options);
       assertExists(updated, "a rebuilt manifest.json must invalidate the stale manifest index");
       assertEquals(
         updated.source,
         "manifest",
         "the new chunk must be served from the reloaded manifest index",
       );
-      const stale = await service.resolveFile("/_veryfront/old.js", options);
+      const stale = await service.resolveFile("/_veryfront/chunks/old.js", options);
       assertExists(stale, "the old chunk still exists on disk");
       assertEquals(
         stale.source,
@@ -402,6 +403,66 @@ describe("server/services/static/static-file.service", () => {
   });
 
   describe("resolveFile", () => {
+    for (
+      const mode of [
+        { name: "preview", isPreviewMode: true, isLocalProject: false },
+        { name: "release", isPreviewMode: false, isLocalProject: false },
+        { name: "local", isPreviewMode: false, isLocalProject: true },
+      ]
+    ) {
+      for (
+        const source of mode.isLocalProject
+          ? ["public"] as const
+          : ["public", "dist", "manifest"] as const
+      ) {
+        it(`applies static address policy for ${mode.name} ${source}`, async () => {
+          const paths = [
+            "/.notes",
+            "/sub/.draft",
+            "/.cache/config",
+            "/.x.json",
+            "/%2enotes",
+            "/sub%2f%2edraft",
+            "/%252enotes",
+            "/.well-known/.draft",
+            "/.veryfront/other.txt",
+            "/.veryfront/optimized-images/.draft/photo.webp",
+          ];
+          for (const path of paths) {
+            StaticFileService.clearCache();
+            const root = source === "public" ? "/project/public" : "/project/dist";
+            const files = new Map([[root + path, new TextEncoder().encode("fixture")]]);
+            if (source === "manifest") {
+              files.set(
+                "/project/dist/_veryfront/manifest.json",
+                new TextEncoder().encode(
+                  JSON.stringify({ routes: [{ chunks: [path] }] }),
+                ),
+              );
+            }
+            const service = new StaticFileService(createMockFsRepo(files));
+            assertEquals(await service.resolveFile(path, makeOptions(mode)), null, path);
+          }
+        });
+      }
+    }
+
+    it("keeps public metadata and generated image addresses available", async () => {
+      for (
+        const path of [
+          "/.well-known/security.txt",
+          "/.veryfront/optimized-images/photo-320w.webp",
+          "/images/photo.v2.webp",
+        ]
+      ) {
+        const data = new TextEncoder().encode("fixture");
+        const service = new StaticFileService(
+          createMockFsRepo(new Map([["/project/public" + path, data]])),
+        );
+        assertEquals((await service.resolveFile(path, makeOptions()))?.data, data, path);
+      }
+    });
+
     it("serves public files locally without validating an unused embedded output", async () => {
       const data = new TextEncoder().encode("public");
       const service = new StaticFileService(
@@ -818,6 +879,25 @@ describe("server/services/static/static-file.service", () => {
 
       const result = await service.resolveFile("/index.html", options);
       assertEquals(result, null);
+    });
+
+    it("does not find a file at an address that ends with a slash", async () => {
+      __injectDepsForTests({ manifestCache: new Map(), manifestLoading: new Map() });
+      const data = new TextEncoder().encode("text");
+      const service = new StaticFileService(createMockFsRepo(
+        new Map([
+          ["/project/dist/_veryfront/pages/guide.js", data],
+          ["/project/public/note.txt", data],
+          ["/project/dist/docs/index.html", data],
+        ]),
+      ));
+
+      for (const path of ["/_veryfront/pages/guide.js", "/note.txt", "/docs", "/docs/"]) {
+        assertEquals((await service.resolveFile(path, makeOptions()))?.data, data, path);
+      }
+      for (const path of ["/_veryfront/pages/guide.js/", "/note.txt/"]) {
+        assertEquals(await service.resolveFile(path, makeOptions()), null, path);
+      }
     });
 
     it("should normalize / to /index.html", async () => {

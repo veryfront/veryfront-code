@@ -48,6 +48,25 @@ export default function Home() {
 
 Run `veryfront dev` and open [http://localhost:3000](http://localhost:3000). The page should render `Welcome`.
 
+## Route groups
+
+For App Router pages, wrap a folder name in parentheses to share a layout without adding a URL segment. API route handlers do not support route groups.
+
+```text
+app/
+  (team)/
+    layout.tsx
+    plan/page.tsx           # /plan
+    [id]/page.tsx           # /7 sets params.id to "7"
+    (reports)/notes/page.tsx # /notes
+```
+
+All three pages use the team layout. The literal page at `/plan` takes priority over `[id]`.
+The address `/(team)/plan` returns 404. Static builds write the plan page to `plan/index.html`.
+
+Give each page a distinct address. For example, `app/(sales)/plan/page.tsx` conflicts with
+`app/(team)/plan/page.tsx` because both define `/plan`. Static builds check literal page conflicts before filtering which pages to generate. Runtime conflict discovery uses bounded directory traversal. If that limit is reached, a directly resolved page remains available.
+
 ## Layouts
 
 Layouts wrap pages and persist across navigation. Create `layout.tsx` at any level:
@@ -178,7 +197,15 @@ We build tools for developers.
 <TeamGrid members={team} />
 ```
 
-MDX pages support frontmatter:
+In published projects, you can import project components by alias or relative
+path, with or without the file extension. For example, in `pages/doc.mdx`, both
+`@/lib/counter` and `../lib/counter.tsx` resolve to `lib/counter.tsx`. Publish a
+new release to rebuild the browser code for an existing site. In local
+development (`veryfront dev`), use the alias form (`@/lib/counter`).
+
+For [data fetching](./data-fetching.md), export `getServerData` or
+`getStaticData` from a TSX page. MDX pages do not receive props from their
+own data functions. Use frontmatter for values stored with the page:
 
 ```mdx
 ---
@@ -197,7 +224,7 @@ import { usePageContext } from "veryfront/context";
 
 function PageTitle() {
   const { frontmatter } = usePageContext();
-  return <h1>{frontmatter.title}</h1>;
+  return <h1>{String(frontmatter.title ?? "")}</h1>;
 }
 ```
 
@@ -248,7 +275,36 @@ client-side navigation. A page without `getServerData` sees an empty object.
 
 ## Client components
 
-By default, components render on the server. Add `'use client'` to make a component interactive:
+Pages and components render on the server first, then run in the browser too, so
+their code is sent to the browser. Read private values in `getServerData` or an
+API route instead. Anything a page file exports can reach the browser, so keep
+secrets in files that only the server loads.
+
+Code at the top level of a page file runs in the browser too, also when only a
+data function uses its result. To keep setup on the server, call it inside the
+data function:
+
+```tsx
+import { getEnv } from "veryfront";
+
+export async function getServerData() {
+  const region = getEnv("STORE_REGION");
+  return { props: { region } };
+}
+```
+
+When you run `veryfront dev` with an App Router layout that returns `<html>`,
+the browser loads synchronous layouts with the client page so they can share
+React context. Use an async layout for server-only imports. The server renders
+that layout and its ancestors. Put any context provider the page needs in a
+client layout below the async layout. File edits reload authored documents to
+refresh server-rendered layouts and data.
+
+With [React Server Components](./configuration.md#experimental-features) turned
+on, App Router components stay on the server unless their file starts with
+`"use client"` or a client component imports them. Everything a client component
+imports is sent to the browser too. Add `"use client"` to components that use
+state, effects or event handlers:
 
 ```tsx
 "use client";
@@ -260,6 +316,20 @@ export default function Counter() {
   return <button onClick={() => setCount(count + 1)}>Count: {count}</button>;
 }
 ```
+
+With server components turned off, published sites and hosted Previews warn when an
+App Router page without `"use client"` calls a React state or effect hook or passes
+an event handler to an HTML element. Read the warning in your project's logs in
+Studio. Add `"use client"` to the page. To use smaller client components instead,
+enable `experimental.rsc`. Veryfront reports this warning once per file and release.
+For Previews without a release, it checks again when the page source changes.
+This check reads only the page itself, so no warning does not prove that imported
+components are interactive.
+Client files, including `.client.tsx` files, and `veryfront dev` do not trigger it.
+
+A context provider in a layout that stays on the server doesn't reach client components in the browser.
+Put it in a client component that wraps the components that need it. The server log warns
+about most layouts that wrap `children` in such a provider.
 
 ## Navigation
 
@@ -321,6 +391,16 @@ depends on the query is never shown stale. If a page's query is purely
 client-side state (tabs, filters), opt into the soft fast path, updating the
 URL and re-rendering without a refetch, with the router's `shouldRevalidate`
 option.
+
+## Static file addresses
+
+Static files use public addresses in local development, hosted Previews and released
+sites. Names beginning with a dot are reserved, including encoded spellings.
+The public `.well-known` directory and generated `/.veryfront/optimized-images/`
+addresses remain available. Nested names in those addresses follow the same rule.
+
+Authored API routes can use dot-prefixed names. They are handled by API routing,
+independently of static file lookup.
 
 ## Verify it worked
 

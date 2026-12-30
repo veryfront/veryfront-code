@@ -5,7 +5,7 @@ import { parse } from "#std/yaml/parse";
 const WORKFLOW_PR_GUARD =
   "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository";
 const CREATE_APP_TOKEN_ACTION =
-  "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc";
+  "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e";
 const TRUSTED_AGGREGATE_JOBS = new Set([
   "tests",
   "quality-gate-merge",
@@ -144,7 +144,6 @@ describe("repository hardening", () => {
         "External fork pull requests",
         "GitHub App release credentials",
         "VERYFRONT_RELEASE_APP_CLIENT_ID",
-        "VERYFRONT_DOCS_APP_CLIENT_ID",
         "HOMEBREW_TAP_APP_CLIENT_ID",
         "GH_PAT_VERYFRONT",
         "GH_PAT_HOMEBREW_TAP",
@@ -272,9 +271,7 @@ describe("repository hardening", () => {
   });
 
   it("uses scoped GitHub App tokens instead of release PATs", async () => {
-    const releaseWorkflow = await readText(".github/workflows/cicd.yml");
-    const docsWorkflow = await readText(".github/workflows/sync-docs.yml");
-    const workflows = `${releaseWorkflow}\n${docsWorkflow}`;
+    const workflows = await readText(".github/workflows/cicd.yml");
 
     assertEquals(workflows.includes("GH_PAT_"), false);
     assertEquals(workflows.includes("HOMEBREW_TAP_PAT"), false);
@@ -284,20 +281,16 @@ describe("repository hardening", () => {
         CREATE_APP_TOKEN_ACTION,
         "client-id: ${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}",
         "private-key: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}",
-        "client-id: ${{ vars.VERYFRONT_DOCS_APP_CLIENT_ID }}",
-        "private-key: ${{ secrets.VERYFRONT_DOCS_APP_PRIVATE_KEY }}",
         "client-id: ${{ vars.HOMEBREW_TAP_APP_CLIENT_ID }}",
         "private-key: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}",
         "repositories: |",
         "veryfront-server",
         "veryfront-job-runner",
         "veryfront-sandbox",
-        "veryfront-docs",
         "homebrew-tap",
         "permission-contents: write",
         "permission-pull-requests: write",
         "steps.release-app-token.outputs.token",
-        "steps.docs-app-token.outputs.token",
         "steps.homebrew-app-token.outputs.token",
       ]
     ) {

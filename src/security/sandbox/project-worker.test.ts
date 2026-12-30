@@ -1,3 +1,4 @@
+import { findSSRControlOutcome } from "#veryfront/rendering/ssr-outcome.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assert,
@@ -7,10 +8,16 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { makeTempDir, withEnv } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { ProjectWorker } from "./project-worker.ts";
-import type { Logger } from "#veryfront/utils/logger/logger.ts";
+import {
+  __registerLogRecordEmitter,
+  __resetLoggerConfigForTests,
+  __resetLogRecordEmitterForTests,
+  type LogEntry,
+  type Logger,
+} from "#veryfront/utils/logger/logger.ts";
 import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { buildWorkerPermissions } from "./worker-permissions.ts";
 import type { WorkerPermissions } from "./worker-permissions.ts";
@@ -22,7 +29,7 @@ import {
 } from "./worker-types.ts";
 import { WORKER_INTERNAL_EGRESS_OVERRIDE_ENV } from "./worker-egress-guard.ts";
 import type { WorkerEgressBroker } from "./worker-egress-guard.ts";
-import { computeHash } from "#veryfront/utils";
+import { computeHash, serverLogger } from "#veryfront/utils";
 import { SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
 import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
 import { fromFileUrl, join, toFileUrl } from "#veryfront/compat/path";
@@ -680,6 +687,54 @@ testSuite("ProjectWorker - error handling", () => {
     }
   });
 
+  it("logs its end under the project that created it", async () => {
+    const entries: LogEntry[] = [];
+    const inRequestOf = <T>(project: string, run: () => T): T =>
+      runWithRequestContext({
+        logger: serverLogger.child({ project_id: project }),
+        requestId: `request-${project}`,
+        projectId: project,
+      }, run);
+    await withEnv({ LOG_LEVEL: "DEBUG" }, async () => {
+      __resetLoggerConfigForTests();
+      __registerLogRecordEmitter((entry) => entries.push(entry));
+      try {
+        const worker = inRequestOf("alpha", () => createTestWorker("test-log-context"));
+        inRequestOf("alpha", () => worker.start());
+        const parts = worker as unknown as { worker: Worker; egressBroker: unknown };
+        const stop = parts.worker.terminate.bind(parts.worker);
+        parts.worker.terminate = () => {
+          stop();
+          throw new Error("terminate");
+        };
+        parts.egressBroker = {
+          close: () => {
+            throw new Error("close");
+          },
+          closed: Promise.reject(new Error("closed")),
+        };
+        await inRequestOf("beta", () => {
+          worker.terminate();
+          return worker.shutdown();
+        });
+      } finally {
+        __resetLogRecordEmitterForTests();
+      }
+    });
+    __resetLoggerConfigForTests();
+
+    assertEquals(
+      entries.filter((entry) => /terminate|broker/.test(entry.message))
+        .map((entry) => [entry.message, entry.project_id]),
+      [
+        ["Worker terminate failed", "alpha"],
+        ["Worker egress broker close failed", "alpha"],
+        ["Worker terminated", "alpha"],
+        ["Worker egress broker shutdown failed", "alpha"],
+      ],
+    );
+  });
+
   it("rejects malformed request ids before worker protocol admission", async () => {
     const worker = createTestWorker("test-invalid-request-id");
     worker.start();
@@ -950,7 +1005,8 @@ testSuite("ProjectWorker - route console forwarding", () => {
     assertEquals(records.length, 0);
     for (let i = 0; i < 100; i++) internals.handleMessage({ ...message, level: "debug" });
     internals.handleMessage({ ...message, level: "error", message: "IMPORTANT" });
-    assertEquals(records, ["IMPORTANT"]);
+    // Output at a level that the host does not log can use half of the budget.
+    assertEquals(records, [...Array(50).fill("valid"), "IMPORTANT"]);
     for (let i = 0; i < 110; i++) internals.handleMessage(message);
     assertEquals(records.length, 101);
     assertEquals(
@@ -1333,7 +1389,7 @@ testSuite("ProjectWorker - real worker request isolation", () => {
     }
   });
 
-  it("passes immutable request env without granting process-global env access", async () => {
+  it("passes immutable request env and keeps env writes out of the server", async () => {
     const projectDir = await Deno.makeTempDir();
     const modulePath = await Deno.makeTempFile({ dir: projectDir, suffix: ".mjs" });
     const projectKey = "VERYFRONT_TEST_TENANT_SECRET";
@@ -1407,7 +1463,8 @@ testSuite("ProjectWorker - real worker request isolation", () => {
           value: "tenant-a",
           frozen: true,
           mutationDenied: true,
-          processEnvDenied: true,
+          // The write changes only what this request reads.
+          processEnvDenied: false,
         },
       );
       assertEquals(Deno.env.get(WORKER_INTERNAL_EGRESS_OVERRIDE_ENV), "0");
@@ -1860,7 +1917,7 @@ testSuite("ProjectWorker - real worker request isolation", () => {
     }
   });
 
-  it("denies all Deno env access while exposing only request env in context", async () => {
+  it("exposes only request env through Deno env and context", async () => {
     const projectDir = await Deno.makeTempDir();
     const modulePath = await Deno.makeTempFile({ dir: projectDir, suffix: ".mjs" });
     const hostKey = "VERYFRONT_TEST_HOST_ONLY_SECRET";
@@ -1946,11 +2003,11 @@ testSuite("ProjectWorker - real worker request isolation", () => {
 
       const body = JSON.parse(new TextDecoder().decode(response.response.body ?? new Uint8Array()));
       assertEquals(body.hostValue, null);
-      assertEquals(body.hostDenied, true);
+      assertEquals(body.hostDenied, false);
       assertEquals(body.objectHostValue, null);
-      assertEquals(body.objectDenied, true);
-      assertEquals(body.projectValue, null);
-      assertEquals(body.projectDenied, true);
+      assertEquals(body.objectDenied, false);
+      assertEquals(body.projectValue, "project-secret");
+      assertEquals(body.projectDenied, false);
       assertEquals(body.contextProjectValue, "project-secret");
     } finally {
       worker.terminate();
@@ -3615,6 +3672,76 @@ testSuite("ProjectWorker - executeStream", () => {
       assertEquals(idleNotifications, 1);
       worker.terminate();
       assertEquals(idleNotifications, 1);
+    } finally {
+      worker.terminate();
+    }
+  });
+
+  for (const delivery of ["string", "stream"] as const) {
+    for (
+      const controlResult of [
+        { redirect: { destination: "/new", permanent: false }, headers: { "x-route": "moved" } },
+        { notFound: true },
+      ]
+    ) {
+      it(`preserves SSR controls through the token-bound ${delivery} transport`, async () => {
+        const worker = createSSRScriptedWorker(
+          `ssr-control-${delivery}`,
+          `
+          if (message.type === "render-ssr") {
+            send(open, "ssr-wire-error", 0, {
+              error: { name: "Error", message: "control" },
+              controlResult: ${JSON.stringify(controlResult)},
+            });
+          }
+        `,
+        );
+        worker.start();
+        try {
+          await assertWorkerReady(worker);
+          const request = makeScriptedSSRRequest("control");
+          const result = delivery === "stream"
+            ? new Response(worker.executeStream(request)).arrayBuffer()
+            : worker.execute({ ...request, delivery: "string" });
+          const failure = await result.then(() => undefined, (error: unknown) => error);
+          assertEquals(
+            findSSRControlOutcome(failure),
+            controlResult.redirect
+              ? {
+                kind: "redirect",
+                location: "/new",
+                permanent: false,
+                headers: { "x-route": "moved" },
+              }
+              : { kind: "not-found" },
+          );
+          assertEquals(worker.hasPendingRequests, false);
+        } finally {
+          worker.terminate();
+        }
+      });
+    }
+  }
+
+  it("rejects malformed control results on the SSR wire", async () => {
+    const worker = createSSRScriptedWorker(
+      "ssr-invalid-control",
+      `
+      if (message.type === "render-ssr") {
+        send(open, "ssr-wire-error", 0, {
+          error: { name: "Error", message: "control" },
+          controlResult: { redirect: { destination: 42 } },
+        });
+      }
+    `,
+    );
+    worker.start();
+    try {
+      await assertWorkerReady(worker);
+      await assertRejects(() =>
+        worker.execute({ ...makeScriptedSSRRequest("invalid-control"), delivery: "string" })
+      );
+      assertEquals(worker.status, "crashed");
     } finally {
       worker.terminate();
     }

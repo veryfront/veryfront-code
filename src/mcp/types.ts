@@ -20,6 +20,8 @@ export interface MCPTool<TInput = any, TOutput = any> {
 
 /**
  * Wire format for a single tool in a tools/list response.
+ *
+ * @beta
  */
 export interface ToolListEntry {
   name: string;

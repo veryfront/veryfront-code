@@ -4,6 +4,7 @@
  *
  * @module agent/runtime/account-rules-policy
  */
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { pushPrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
@@ -53,6 +54,25 @@ function otherSpelling(name: string): string {
   return privateTextStartsWith(name, PLATFORM_TOOL_PREFIX)
     ? privateTextSlice(name, PLATFORM_TOOL_PREFIX.length)
     : PLATFORM_TOOL_PREFIX + name;
+}
+
+/**
+ * Every name a platform tool known by `names` goes by: it is the same tool with and without its prefix. A name that
+ * `isOtherTool` claims means that tool instead.
+ */
+export function platformToolSpellings(
+  names: readonly (string | undefined)[],
+  isOtherTool: (name: string) => boolean,
+): string[] {
+  const spellings: string[] = [];
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index];
+    if (name === undefined) continue;
+    if (!isOtherTool(name)) pushPrivateArray(spellings, name);
+    const other = otherSpelling(name);
+    if (!isOtherTool(other)) pushPrivateArray(spellings, other);
+  }
+  return spellings;
 }
 
 /**
@@ -118,9 +138,9 @@ export function uncoveredByWrapperApproval(
  * it: the approval, if any, was given for that other call.
  */
 export async function accountRulesAllowFallback(
-  context: { requestToolApproval?: unknown; abortSignal?: AbortSignal } | undefined,
+  context: { requestToolApproval?: unknown; signal?: AbortSignal } | undefined,
   toolName: string,
 ): Promise<boolean> {
-  const rules = await readAccountApprovalRules(context?.requestToolApproval, context?.abortSignal);
+  const rules = await readAccountApprovalRules(context?.requestToolApproval, readSignal(context));
   return accountRulesPolicy(rules, [toolName], undefined, true) === undefined;
 }

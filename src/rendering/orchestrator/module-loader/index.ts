@@ -1,3 +1,8 @@
+import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
+import {
+  serverClientBoundaryCacheScope,
+  usesServerClientBoundaries,
+} from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import {
@@ -351,14 +356,22 @@ async function transformModuleWithDepsUnmemoized(
   unresolvedSpecifiers: Set<string> = new Set(),
 ): Promise<string> {
   const captured = config.reactPeers ? undefined : captureSSRReactRuntimeIdentity();
+  const capturedScope = captured ? await captured.scope : undefined;
+  const capturedRuntimeScope = capturedScope === undefined
+    ? config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers!)
+    : [config.runtimeScope, capturedScope].filter((value) => value !== undefined).join("\0");
+  const experimentalDecorators = config.experimentalDecorators ??
+    await projectUsesExperimentalDecorators(config.projectDir, config.adapter);
   config = {
     ...config,
+    experimentalDecorators,
     reactPeers: config.reactPeers ?? captured!.peers,
-    runtimeScope: captured
-      ? (config.runtimeScope === undefined
-        ? await captured.scope
-        : `${config.runtimeScope}\0${await captured.scope}`)
-      : config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
+    runtimeScope: serverClientBoundaryCacheScope(
+      config.experimentalDecorators === undefined && experimentalDecorators
+        ? `${capturedRuntimeScope}\0experimental-decorators`
+        : capturedRuntimeScope,
+      usesServerClientBoundaries(config.dependencyPinningSource),
+    ),
   };
   const ownsCycleManifest = cycleManifest === undefined;
   let sourceGraph = cycleManifest ? sourceGraphByCycleManifest.get(cycleManifest) : undefined;
@@ -728,6 +741,8 @@ export interface ModuleLoaderConfig {
   reactVersion?: string;
   /** React peer identity captured for one recursive transformation graph. */
   runtimeScope?: string;
+  /** Project decorator semantics captured once for this recursive graph. */
+  experimentalDecorators?: boolean;
   reactPeers?: LocalReactPeerSnapshot;
   /** Absolute request origin used to identify same-origin module URLs. */
   moduleServerOrigin?: string;
@@ -898,14 +913,22 @@ export async function loadModule(
     return module;
   }
   const captured = config.reactPeers ? undefined : captureSSRReactRuntimeIdentity();
+  const capturedScope = captured ? await captured.scope : undefined;
+  const capturedRuntimeScope = capturedScope === undefined
+    ? config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers!)
+    : [config.runtimeScope, capturedScope].filter((value) => value !== undefined).join("\0");
+  const experimentalDecorators = config.experimentalDecorators ??
+    await projectUsesExperimentalDecorators(config.projectDir, config.adapter);
   config = {
     ...config,
+    experimentalDecorators,
     reactPeers: config.reactPeers ?? captured!.peers,
-    runtimeScope: captured
-      ? (config.runtimeScope === undefined
-        ? await captured.scope
-        : `${config.runtimeScope}\0${await captured.scope}`)
-      : config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
+    runtimeScope: serverClientBoundaryCacheScope(
+      config.experimentalDecorators === undefined && experimentalDecorators
+        ? `${capturedRuntimeScope}\0experimental-decorators`
+        : capturedRuntimeScope,
+      usesServerClientBoundaries(config.dependencyPinningSource),
+    ),
   };
   const tmpDir = await getModuleCacheDir(config);
   const localAdapter = await getLocalAdapter();

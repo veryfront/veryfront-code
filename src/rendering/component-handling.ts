@@ -1,3 +1,4 @@
+import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 /****
@@ -6,6 +7,11 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { computeHash, rendererLogger as logger } from "#veryfront/utils";
 import { createError, getErrorMessage, RENDER_ERROR, toError } from "#veryfront/errors";
+import {
+  isProjectComponentDiagnostic,
+  markProjectComponentDiagnostic,
+} from "#veryfront/errors/tenant-classification.ts";
+import { isProjectSourceDiagnostic } from "#veryfront/transforms/shared/source-diagnostics.ts";
 import type * as BundledReact from "react";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { EntityInfo, PageBundle } from "#veryfront/types";
@@ -76,6 +82,7 @@ async function buildComponentHydrationCacheHash(
   moduleServerUrl?: string,
   reactVersion?: string,
   serverExternalPackages?: readonly string[],
+  experimentalDecorators = false,
 ): Promise<string> {
   const sourceHash = await computeHash(source);
   const effectiveReactVersion = reactVersion ?? DEFAULT_REACT_VERSION;
@@ -95,6 +102,7 @@ async function buildComponentHydrationCacheHash(
   const cacheIdentity = JSON.stringify([
     ...packageScopedIdentity,
     dev ? "compile-dev" : "compile-production",
+    ...(experimentalDecorators ? ["experimental-decorators"] : []),
   ]);
   return (await computeHash(cacheIdentity)).slice(0, 16);
 }
@@ -127,7 +135,7 @@ export async function prepareComponentPageBundle(
   pageInfo: EntityInfo,
   projectDir: string,
   adapter: RuntimeAdapter,
-  options: Omit<ComponentPageOptions, "props" | "cachedClientModule">,
+  options: Omit<ComponentPageOptions, "props" | "loadedPage" | "cachedClientModule">,
 ): Promise<PageBundle> {
   const fileContent = await awaitAbortable(
     adapter.fs.readFile(pageInfo.entity.path),
@@ -158,6 +166,97 @@ export async function prepareComponentPageBundle(
   return createComponentPageBundle(pageInfo, clientModuleCode);
 }
 
+/** A compiled and imported page module. It holds nothing that depends on the page's props. */
+export interface LoadedComponentPage {
+  PageComponent: BundledReact.ComponentType<Record<string, unknown>>;
+  clientModuleCode: string | undefined;
+}
+
+/** Compile and import a TSX/JSX page. The page's props are not needed for this. */
+export async function loadComponentPage(
+  pageInfo: EntityInfo,
+  projectDir: string,
+  adapter: RuntimeAdapter,
+  options?: Omit<ComponentPageOptions, "props" | "loadedPage">,
+): Promise<LoadedComponentPage> {
+  // Node positions are injected by the SSR module loader (for all files
+  // including this entry point) when dev || environment === "preview", so
+  // injecting here too would double-inject and shift positions.
+  const fileContent = await awaitAbortable(
+    adapter.fs.readFile(pageInfo.entity.path),
+    options?.signal,
+  );
+  const dependencyPinningCacheKey = options?.dependencyPinningCacheKey ??
+    await awaitAbortable(getDependencyPinningCacheKey(projectDir), options?.signal);
+  const dev = options?.mode === "development";
+
+  const clientModuleCode = options?.cachedClientModule ??
+    (await awaitAbortable(
+      bundleComponentForClient(
+        fileContent,
+        pageInfo.entity.path,
+        projectDir,
+        adapter,
+        options?.moduleServerUrl,
+        options?.projectId,
+        options?.reactVersion,
+        undefined,
+        options?.moduleServerOrigin,
+        dependencyPinningCacheKey,
+        options?.dependencyPinningDependencies,
+        options?.dependencyPinningSource,
+        options?.serverExternalPackages,
+        dev,
+        options?.dependencyPinningConfiguredVersions,
+      ),
+      options?.signal,
+    ));
+
+  const { loadComponentFromSource } = await import("#veryfront/modules/react-loader/index.ts");
+  const PageComponent = await loadComponentFromSource(
+    fileContent,
+    pageInfo.entity.path,
+    projectDir,
+    adapter,
+    {
+      projectId: options?.projectId ?? projectDir,
+      dev,
+      moduleServerUrl: options?.moduleServerUrl,
+      moduleServerOrigin: options?.moduleServerOrigin,
+      ssr: true,
+      contentSourceId: options?.contentSourceId,
+      reactVersion: options?.reactVersion,
+      reactPeers: options?.reactPeers,
+      serverExternalPackages: options?.serverExternalPackages,
+      dependencyPinningCacheKey,
+      dependencyPinningDependencies: options?.dependencyPinningDependencies,
+      dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
+      dependencyPinningSource: options?.dependencyPinningSource,
+      mode: options?.environment,
+      signal: options?.signal,
+    },
+  ).catch((error: unknown) => {
+    if (
+      error instanceof Error &&
+      isProjectSourceDiagnostic(error)
+    ) {
+      markProjectComponentDiagnostic(error);
+    }
+    throw error;
+  });
+
+  if (!PageComponent) {
+    throw toError(
+      createError({
+        type: "render",
+        message: `Component does not export a default: ${pageInfo.entity.path}`,
+      }),
+    );
+  }
+
+  return { PageComponent, clientModuleCode };
+}
+
 /**
  * Load and render a TSX/JSX component page
  */
@@ -169,6 +268,8 @@ export async function handleComponentPage(
   adapter: RuntimeAdapter,
   options?: {
     props?: Record<string, unknown>;
+    /** The page as `loadComponentPage` returned it for these same options. */
+    loadedPage?: LoadedComponentPage;
     cachedClientModule?: string;
     moduleServerUrl?: string;
     /** Absolute request origin used to identify same-origin module URLs. */
@@ -210,72 +311,8 @@ export async function handleComponentPage(
   try {
     logger.debug(`Loading TSX/JSX file: ${pageInfo.entity.path}`);
 
-    // Node positions are injected by the SSR module loader (for all files
-    // including this entry point) when dev || environment === "preview", so
-    // injecting here too would double-inject and shift positions.
-    const fileContent = await awaitAbortable(
-      adapter.fs.readFile(pageInfo.entity.path),
-      options?.signal,
-    );
-    const dependencyPinningCacheKey = options?.dependencyPinningCacheKey ??
-      await awaitAbortable(getDependencyPinningCacheKey(projectDir), options?.signal);
-    const dev = options?.mode === "development";
-
-    const clientModuleCode = options?.cachedClientModule ??
-      (await awaitAbortable(
-        bundleComponentForClient(
-          fileContent,
-          pageInfo.entity.path,
-          projectDir,
-          adapter,
-          options?.moduleServerUrl,
-          options?.projectId,
-          options?.reactVersion,
-          undefined,
-          options?.moduleServerOrigin,
-          dependencyPinningCacheKey,
-          options?.dependencyPinningDependencies,
-          options?.dependencyPinningSource,
-          options?.serverExternalPackages,
-          dev,
-          options?.dependencyPinningConfiguredVersions,
-        ),
-        options?.signal,
-      ));
-
-    const { loadComponentFromSource } = await import("#veryfront/modules/react-loader/index.ts");
-    const PageComponent = await loadComponentFromSource(
-      fileContent,
-      pageInfo.entity.path,
-      projectDir,
-      adapter,
-      {
-        projectId: options?.projectId ?? projectDir,
-        dev,
-        moduleServerUrl: options?.moduleServerUrl,
-        moduleServerOrigin: options?.moduleServerOrigin,
-        ssr: true,
-        contentSourceId: options?.contentSourceId,
-        reactVersion: options?.reactVersion,
-        reactPeers: options?.reactPeers,
-        serverExternalPackages: options?.serverExternalPackages,
-        dependencyPinningCacheKey,
-        dependencyPinningDependencies: options?.dependencyPinningDependencies,
-        dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
-        dependencyPinningSource: options?.dependencyPinningSource,
-        mode: options?.environment,
-        signal: options?.signal,
-      },
-    );
-
-    if (!PageComponent) {
-      throw toError(
-        createError({
-          type: "render",
-          message: `Component does not export a default: ${pageInfo.entity.path}`,
-        }),
-      );
-    }
+    const { PageComponent, clientModuleCode } = options?.loadedPage ??
+      await loadComponentPage(pageInfo, projectDir, adapter, options);
 
     const React = await awaitAbortable(
       getProjectReact(options?.reactVersion, adapter, options?.reactPeers),
@@ -294,10 +331,13 @@ export async function handleComponentPage(
     // A cancelled render fails with its abort reason, not a render error.
     throwIfAborted(options?.signal);
     logger.error(`Failed to import TSX/JSX file: ${pageInfo.entity.path}`, error);
-    throw RENDER_ERROR.create({
+    const renderError = RENDER_ERROR.create({
       detail: `Failed to load TSX/JSX component: ${(error as Error).message}`,
       context: { slug, error },
     });
+    throw isProjectComponentDiagnostic(error)
+      ? markProjectComponentDiagnostic(renderError)
+      : renderError;
   }
 }
 
@@ -330,6 +370,7 @@ export async function bundleComponentForClient(
       moduleServerUrl,
       reactVersion,
       serverExternalPackages,
+      await projectUsesExperimentalDecorators(projectDir, adapter),
     );
     const cacheKey = buildComponentCacheKey(
       projectId ?? projectDir,
@@ -382,11 +423,14 @@ export async function bundleComponentForClient(
       filePath,
       error: errorMessage,
     });
-    throw toError(
+    const renderError = toError(
       createError({
         type: "render",
         message: `Component transformation failed for ${filePath}: ${errorMessage}`,
       }),
     );
+    throw isProjectSourceDiagnostic(error)
+      ? markProjectComponentDiagnostic(renderError)
+      : renderError;
   }
 }

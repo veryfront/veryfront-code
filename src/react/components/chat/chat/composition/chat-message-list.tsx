@@ -21,7 +21,7 @@ import { PendingMessage } from "./pending-message.tsx";
 import { getWorkingStatus, WorkingStatus } from "../components/working-status.tsx";
 import { Message } from "./message.tsx";
 import { ErrorBanner } from "./error-banner.tsx";
-import { useChatContextOptional } from "../contexts/chat-context.tsx";
+import { useChatRowContext } from "../contexts/chat-context.tsx";
 
 /** Props accepted by chat message list. */
 export interface ChatMessageListProps {
@@ -110,8 +110,12 @@ function ChatMessageListContent({
     error,
     onRetry,
   } = useChatMessageList();
-  const chat = useChatContextOptional();
+  const chat = useChatRowContext();
   const working = isLoading ? getWorkingStatus(messages, chat?.streamingMessageId) : null;
+  // The status sits inside its turn's message, under the header; a custom
+  // `renderMessage`, or a turn whose message hasn't arrived, keeps it at the foot.
+  const statusInRow = Boolean(working?.messageId && !renderMessage && !children);
+  const workingStatus = working ? <WorkingStatus key={working.key} phase={working.phase} /> : null;
 
   const setContentRef = React.useCallback((node: HTMLDivElement | null) => {
     contentRef.current = node;
@@ -122,7 +126,7 @@ function ChatMessageListContent({
   return (
     <div
       ref={setContentRef}
-      className={cn("max-w-[850px] mx-auto px-9 py-6 space-y-5", className)}
+      className={cn("max-w-[850px] mx-auto px-9 pt-6 pb-12 md:pt-12 md:pb-16 space-y-5", className)}
       {...props}
     >
       {children ?? (
@@ -135,7 +139,7 @@ function ChatMessageListContent({
               ? Boolean(isLoading && msg === lastMessage && msg.role === "assistant")
               : undefined;
             return (
-              <Message
+              <MessageRow
                 key={msg.id}
                 message={msg}
                 isStreaming={isStreaming}
@@ -144,12 +148,15 @@ function ChatMessageListContent({
                 getBranches={getBranches}
                 switchBranch={switchBranch}
                 onFeedback={onFeedback}
+                status={statusInRow && msg.id === working?.messageId ? workingStatus : undefined}
               />
             );
           })}
 
           {isLoading && lastMessage?.role !== "assistant" && <PendingMessage />}
-          {working && <WorkingStatus key={working.key} phase={working.phase} />}
+          {working && !statusInRow && (
+            <WorkingStatus key={working.key} phase={working.phase} className="-mt-3" />
+          )}
           {error && <ErrorBanner layout="inline" error={error} onRetry={onRetry} />}
         </>
       )}
@@ -157,6 +164,14 @@ function ChatMessageListContent({
   );
 }
 ChatMessageListContent.displayName = "ChatMessageList.Content";
+
+/**
+ * One transcript row. Memoized: while the last message streams, the list
+ * re-renders on every token, and a finished row's props are unchanged, so it
+ * skips. Rows read the chat through the row context, which also holds still
+ * between turns.
+ */
+const MessageRow = React.memo(Message);
 
 /** Render chat message list. */
 function ChatMessageListBase(

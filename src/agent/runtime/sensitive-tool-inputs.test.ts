@@ -94,6 +94,126 @@ function clientInputText(body: string): string {
   return text;
 }
 
+describe("proxy sensitive inputs", () => {
+  it("treats sensitive names as literal own properties", () => {
+    const inputs = createSensitiveToolInputs(() => ["input"], () => ["__proto__", "a.b"]);
+    const input = JSON.parse('{"__proto__":"private-value","a.b":"other-value","path":"docs/a"}');
+    const envelope = { name: "read", input };
+    const shown = inputs.maskCall(CALL_ID, "veryfront__tool_call", envelope);
+    assertEquals(shown, {
+      name: "read",
+      input: JSON.parse(
+        `{"__proto__":"${MASKED_ARGUMENT}","a.b":"${MASKED_ARGUMENT}","path":"docs/a"}`,
+      ),
+    });
+    assertEquals(inputs.exactInput(CALL_ID, "veryfront__tool_call", shown), envelope);
+  });
+  it("fails closed for unknown targets, unreadable inputs and copied placeholders", async () => {
+    const inputs = createSensitiveToolInputs(() => ["input"], (name) => {
+      if (name === "throws") throw new Error("catalog unavailable");
+      return name === "pay" ? ["iban"] : undefined;
+    });
+    for (const name of ["unknown", "throws"]) {
+      assertEquals(inputs.maskCall(name, "veryfront__tool_call", { name, input: ARGS }), {
+        name,
+        input: MASKED_ARGUMENT,
+      });
+    }
+    assertEquals(inputs.maskCall("bad", "veryfront__tool_call", { name: "pay", input: IBAN }), {
+      name: "pay",
+      input: MASKED_ARGUMENT,
+    });
+    await assertRejects(
+      async () =>
+        inputs.exactInput("copied", "veryfront__tool_call", {
+          name: "pay",
+          input: { amount: 10, iban: MASKED_ARGUMENT },
+        }),
+      Error,
+      "Ask for the value again",
+    );
+    await assertRejects(
+      async () =>
+        inputs.exactInput("copied-whole", "veryfront__tool_call", {
+          name: "pay",
+          input: MASKED_ARGUMENT,
+        }),
+      Error,
+      "Ask for the value again",
+    );
+    const direct = { input: ARGS };
+    assertEquals(inputs.maskCall("ordinary", "ordinary_tool", direct), { input: MASKED_ARGUMENT });
+  });
+  it("buffers proxy streams and masks only target fields in deltas and metadata", async () => {
+    const inputs = createSensitiveToolInputs(
+      (name) => name === "veryfront__tool_call" ? ["input"] : [],
+      (name) => name === "pay" ? ["iban"] : undefined,
+    );
+    const envelope = { name: "pay", input: ARGS };
+    const source = inputs.maskStream(
+      {
+        open: () => ({
+          fullStream: (async function* () {
+            yield { type: "tool-input-start", id: CALL_ID, toolName: "veryfront__tool_call" };
+            yield { type: "tool-input-delta", id: CALL_ID, delta: JSON.stringify(envelope) };
+            yield { type: "tool-input-end", id: CALL_ID };
+          })(),
+        }),
+      } as unknown as Parameters<typeof inputs.maskStream>[0],
+    );
+    let shown = "";
+    for await (const part of source.open(new AbortController().signal).fullStream) {
+      if (
+        typeof part === "object" && part !== null && "type" in part &&
+        part.type === "tool-input-delta" && "delta" in part && typeof part.delta === "string"
+      ) {
+        shown += part.delta;
+      }
+    }
+    assertEquals(JSON.parse(shown), { name: "pay", input: MASKED_ARGS });
+    assertEquals(inputs.exactInput(CALL_ID, "veryfront__tool_call", JSON.parse(shown)), envelope);
+    const result = inputs.maskResult(
+      {
+        text: "",
+        providerMetadata: {
+          history: { name: "veryfront__tool_call", arguments: JSON.stringify(envelope) },
+        },
+      },
+    );
+    assertEquals(JSON.stringify(result).includes(IBAN), false);
+    assertStringIncludes(JSON.stringify(result), "amount");
+  });
+  it("keeps public target fields while masking sensitive siblings and error text", () => {
+    const inputs = createSensitiveToolInputs(
+      (name) => name === "veryfront__tool_call" ? ["input"] : [],
+      (name) => {
+        if (name === "pay") return ["iban"];
+        return name === "read" ? [] : undefined;
+      },
+    );
+    const envelope = { name: "pay", input: ARGS };
+    const shown = inputs.maskCall(CALL_ID, "veryfront__tool_call", envelope);
+    assertEquals(shown, { name: "pay", input: MASKED_ARGS });
+    assertEquals(inputs.exactInput(CALL_ID, "veryfront__tool_call", shown), envelope);
+    const error = inputs.scrubError(CALL_ID, new Error(`amount 10 iban ${IBAN}`)) as Error;
+    assertEquals(error.message, `amount 10 iban ${MASKED_ARGUMENT}`);
+    assertEquals(
+      inputs.maskCall("public", "veryfront__tool_call", {
+        name: "read",
+        input: { path: "docs/alpha.md" },
+      }),
+      { name: "read", input: { path: "docs/alpha.md" } },
+    );
+    assertEquals(
+      inputs.maskCall("unknown", "veryfront__tool_call", {
+        name: "unknown",
+        input: ARGS,
+      }),
+      { name: "unknown", input: MASKED_ARGUMENT },
+    );
+  });
+});
+
 describe("sensitive tool inputs", () => {
   it("runs a streamed call on its exact arguments and shows the mask everywhere else", async () => {
     const text = JSON.stringify(ARGS);

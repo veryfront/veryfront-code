@@ -26,6 +26,7 @@ function createPipeline(
       persistResult: async () => {},
     } as any,
     pageRenderer: {
+      preloadComponentPage: async () => {},
       preparePageBundles: (
         _pageInfo: unknown,
         _slug: string,
@@ -34,6 +35,7 @@ function createPipeline(
       ) => preparePageBundles(options),
     } as any,
     layoutOrchestrator: {
+      preloadFrameworkProviders: async () => {},
       collectLayouts: async () => ({ layoutBundle: undefined, nestedLayouts: [] }),
     } as any,
     ssrOrchestrator: {
@@ -90,6 +92,10 @@ describe("RenderPipeline page data cancellation", () => {
       else await time.tickAsync(CSS_SSR_TIMEOUT_MS);
       // The waiter must settle while the producer is still blocked.
       assertStrictEquals(await outcome, cause === "abort" ? reason : "no css");
+      if (cause === "deadline") {
+        // The page didn't finish, so its data without styles is for this address only.
+        assertEquals((await result).ignoresLeftOutParams, undefined);
+      }
       pending.resolve(".shared{}");
       assertEquals(await pending.promise, ".shared{}");
     });

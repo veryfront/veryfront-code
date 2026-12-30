@@ -422,8 +422,10 @@ function extractToEntryField(
   coerce: (value: unknown) => LogEntry[keyof LogEntry],
 ): void {
   if (!(key in context)) return;
-  entry[key] = coerce(context[key]) as never;
+  const value = context[key];
   delete context[key];
+  if (value == null) return;
+  entry[key] = coerce(value) as never;
 }
 
 function extractAliasToEntryField(
@@ -434,8 +436,10 @@ function extractAliasToEntryField(
   coerce: (value: unknown) => LogEntry[keyof LogEntry],
 ): void {
   if (entry[targetKey] !== undefined || !(sourceKey in context)) return;
-  entry[targetKey] = coerce(context[sourceKey]) as never;
+  const value = context[sourceKey];
   delete context[sourceKey];
+  if (value == null) return;
+  entry[targetKey] = coerce(value) as never;
 }
 
 function sanitizeStringFieldValue(value: unknown): string {
@@ -927,12 +931,40 @@ function invokeLoggerMethod(
   }
 }
 
+const METHOD_LOG_LEVEL: Readonly<Record<ContextAwareLogMethod, LogLevel>> = {
+  debug: LogLevel.DEBUG,
+  info: LogLevel.INFO,
+  warn: LogLevel.WARN,
+  error: LogLevel.ERROR,
+};
+
+/**
+ * True when the call can be dropped before any logger is constructed: the
+ * level is disabled and every logger that would receive it is a ConsoleLogger,
+ * whose dispatch returns at the same level check before emitting anything.
+ * Custom request loggers are still invoked so their behavior is unchanged,
+ * and so are request loggers the brand check cannot classify.
+ */
+function isDisabledForConsoleLoggers(base: Logger, method: ContextAwareLogMethod): boolean {
+  if (!(base instanceof ConsoleLogger)) return false;
+  if (isLogLevelEnabled(METHOD_LOG_LEVEL[method])) return false;
+  try {
+    const requestLogger = withRequestLogger(base);
+    return requestLogger === base || requestLogger instanceof ConsoleLogger;
+  } catch {
+    // A request logger that cannot be classified (a revoked proxy, a throwing
+    // prototype trap) keeps the guarded dispatch path.
+    return false;
+  }
+}
+
 function invokeContextAwareLog(
   base: Logger,
   method: ContextAwareLogMethod,
   message: string,
   args: unknown[],
 ): void {
+  if (isDisabledForConsoleLoggers(base, method)) return;
   invokeSelectedLoggerMethod(selectContextLogger(base), method, message, args);
 }
 
@@ -955,6 +987,7 @@ function invokeContextAwareComponentLog(
   message: string,
   args: unknown[],
 ): void {
+  if (isDisabledForConsoleLoggers(base, method)) return;
   invokeSelectedLoggerMethod(
     selectComponentLoggers(base, componentName),
     method,

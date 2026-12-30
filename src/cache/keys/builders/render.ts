@@ -10,7 +10,7 @@
 import { VERSION } from "#veryfront/utils/version.ts";
 import { CacheKeyPrefix } from "../prefixes.ts";
 import type { QueryParamCacheOptions } from "../prefixes.ts";
-import { sanitizeQueryParamsForCacheKey } from "../utils.ts";
+import { boundCacheKeyPart, encodeCacheKeyPart, sanitizeQueryParamsForCacheKey } from "../utils.ts";
 import { CACHE_INVARIANT_VIOLATION } from "#veryfront/errors";
 import { encodeCacheSourceIdentity } from "../source-identity.ts";
 import { buildDependencyPinningCacheVariant } from "../dependency-pinning.ts";
@@ -36,11 +36,19 @@ export function buildRenderCachePrefix(
    * manifest-rewritten HTML is cached separately from JIT HTML.
    */
   manifestVersion?: number,
+  /**
+   * Whether the server merges documents that layouts render
+   * (`VERYFRONT_LAYOUT_DOCUMENTS`). The setting changes the HTML of a render,
+   * so servers with different settings must not share cached renders. Off
+   * adds nothing, so existing keys stay the same.
+   */
+  layoutDocuments = false,
 ): string {
   const base = `${projectId}:${environment}:${releaseKey}:${VERSION}:${
     RENDER_COMPILE_MODE_SEGMENTS[compileMode]
   }`;
-  return manifestVersion === undefined ? base : `${base}:m${manifestVersion}`;
+  const withManifest = manifestVersion === undefined ? base : `${base}:m${manifestVersion}`;
+  return layoutDocuments ? `${withManifest}:ld` : withManifest;
 }
 
 /**
@@ -158,6 +166,15 @@ export function buildProxyManagerCacheKey(
 }
 
 /**
+ * Name a page in a cache key. The home page is `index`, so a page called `index` is `/index`.
+ * Other characters than letters, digits and `./-` are encoded, so no two pages share a name.
+ */
+export function getPageCacheName(slug: string): string {
+  if (slug === "index") return "/index";
+  return boundCacheKeyPart(encodeCacheKeyPart(slug, /[^a-zA-Z0-9./-]/gu)) || "index";
+}
+
+/**
  * Build a query-aware key that preserves query semantics for multi-tenant
  * caching. The result can contain internal `*HH` byte escapes; ApiCacheBackend
  * maps completed concrete keys to the API cache schema at its boundary.
@@ -172,7 +189,7 @@ export function buildQueryAwareCacheKey(
   url?: URL,
   options?: QueryParamCacheOptions,
 ): string {
-  const normalizedSlug = slug || "index";
+  const normalizedSlug = getPageCacheName(slug);
   if (!url) return normalizedSlug;
 
   const queryPart = sanitizeQueryParamsForCacheKey(url, options);

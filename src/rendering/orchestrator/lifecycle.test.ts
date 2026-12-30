@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { VERSION } from "#veryfront/utils/version.ts";
 import { RendererLifecycle, type RendererServices } from "./lifecycle.ts";
 import { ConfigurationManager } from "./config.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -97,7 +98,7 @@ describe("rendering/orchestrator/lifecycle", () => {
       try {
         assertEquals(
           (services.cacheCoordinator as unknown as { cachePrefix: string }).cachePrefix,
-          "test-project:main:",
+          `test-project:main:${VERSION}:`,
           "render cache entries must be tenant-isolated by projectId and contentSourceId",
         );
         assertEquals(

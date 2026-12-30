@@ -16,6 +16,7 @@ import {
   tryResolve as tryResolveContract,
   unregister as unregisterContract,
 } from "#veryfront/extensions/contracts.ts";
+import { isProjectSourceDiagnostic } from "../../shared/source-diagnostics.ts";
 import { compilePlugin } from "./compile.ts";
 import { TransformStage } from "../types.ts";
 import type { TransformContext } from "../types.ts";
@@ -173,6 +174,28 @@ describe("transforms/pipeline/stages/compile", () => {
 
       assertInstanceOf(error, VeryfrontError);
       assertEquals(error.slug, "compilation-error");
+      assertEquals(isProjectSourceDiagnostic(error), true);
+      assertEquals(
+        (error.context as { tenantBuildFailure?: unknown } | undefined)?.tenantBuildFailure,
+        true,
+      );
+    });
+
+    it("does not mark a compiler diagnostic on source outside the project", async () => {
+      const error = await assertRejects(
+        async () =>
+          await compilePlugin.transform(createContext("export const value = ;", "/framework/x.ts")),
+        VeryfrontError,
+      );
+      assertEquals(isProjectSourceDiagnostic(error), false);
+    });
+
+    it("marks a file whose check did not finish as a tenant build failure", async () => {
+      const failure = new Error("The file takes too long to compile.");
+      failure.name = "SourceCheckError";
+
+      const error = await transformWithBundlerFailure(failure);
+      assertEquals(isProjectSourceDiagnostic(error), false);
       assertEquals(
         (error.context as { tenantBuildFailure?: unknown } | undefined)?.tenantBuildFailure,
         true,

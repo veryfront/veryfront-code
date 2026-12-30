@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import {
   renamedPlatformToolNameCounterpart,
   reservedRenamedPlatformToolNames,
@@ -143,7 +144,6 @@ export type DefaultHostedInvokeAgentConfig = {
   apiMcpUrl: string;
   studioMcpUrl?: string | null;
   mcpServers?: readonly AgentServiceMcpServerConfig[];
-  enableDurableInvokeAgent?: boolean;
 };
 
 /** Resolved project-agent settings applied to a fixed hosted child run. */
@@ -267,7 +267,7 @@ export type DefaultHostedInvokeAgentToolOptions<TContext extends DefaultHostedIn
     ) => Promise<DefaultHostedChildAgentExecutionConfig | undefined>;
     resolveProjectReference?: HostedProjectReferenceResolver;
     refreshProjectSkillIds?: DefaultHostedInvokeAgentProjectRefresh<TContext>;
-    /** Require durable child lifecycle even when legacy generic delegation is disabled. */
+    /** Require a durable child run: without a parent run to record under, fail instead of running locally. */
     requireDurableInvokeAgent?: boolean;
     defaultModel?: string;
     defaultMaxSteps?: number;
@@ -885,9 +885,8 @@ function getToolCallId(executionContext?: ToolExecutionContext): string {
 }
 
 function getAbortSignal(executionContext?: ToolExecutionContext): AbortSignal | undefined {
-  return executionContext?.abortSignal instanceof AbortSignal
-    ? executionContext.abortSignal
-    : undefined;
+  const signal = readSignal(executionContext);
+  return signal instanceof AbortSignal ? signal : undefined;
 }
 
 function applyChildAgentExecutionConfig(
@@ -1089,7 +1088,11 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
 
     durableInvokeRecorder.annotate();
 
-    if (!config.enableDurableInvokeAgent && !options.requireDurableInvokeAgent) {
+    // A child run is recorded under a conversation, so without one it runs locally.
+    // The other ids don't decide: `parentRunId` can come from an AG-UI client, and
+    // `parentMessageId` falls back to the latest user message. A conversation without
+    // them fails below.
+    if (!options.context.conversationId && !options.requireDurableInvokeAgent) {
       const resolutionFailure = await resolveChildExecution();
       if (resolutionFailure) return buildHostedDurableChildInvokeFailureResult(resolutionFailure);
       return executeHostedLocalChildInvoke({
@@ -1135,8 +1138,7 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
         onRequestedProjectId: (projectId, projectSlug) =>
           applyRequestedProjectId(options, projectId, projectSlug),
         publishParentRunEvents: options.context.publishParentRunEvents,
-        contextUnavailableMessage:
-          "invoke_agent requires durable conversation context when durable child runs are enabled.",
+        contextUnavailableMessage: "invoke_agent requires durable conversation context.",
         setupFailedCode: DURABLE_INVOKE_SETUP_FAILED,
         executionFailedCode: "INVOKE_AGENT_FAILED",
         prepareAdmittedExecution: async () => (await resolveChildExecution()) ?? { forkInput },

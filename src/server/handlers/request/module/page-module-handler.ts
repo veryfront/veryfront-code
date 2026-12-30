@@ -1,6 +1,12 @@
 import type { HandlerContext, HandlerResult } from "../../types.ts";
+import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
+import {
+  getBrowserPageCode,
+  hasBrowserPageCode,
+  isServerRenderedPage,
+} from "../../../shared/page-module-source.ts";
 import { getRendererForProject } from "../../../shared/renderer-factory.ts";
 import { shouldUseNoCacheHeadersFromHandler } from "../../../context/enriched-context.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -32,11 +38,30 @@ export function handlePageModule(
     "module.page.handle",
     async () => {
       try {
-        const slugPath = pathname
+        const name = pathname
           .replace("/_veryfront/pages/", "")
-          .replace(/\.js$/, "")
-          .replace(/\/$/, "");
-        const slug = slugPath || "index";
+          .replace(/\.js$/, "");
+        const slug = name.replace(/\/$/, "") || "index";
+
+        // Only the page's own address names it here.
+        if (!isPageAddress(name)) {
+          return respond(
+            ResponseBuilder.error(404, "Module not found", req, {
+              securityConfig: ctx.securityConfig,
+              corsConfig: ctx.securityConfig?.cors,
+            }),
+          );
+        }
+
+        // Mirrors the SSR handler, which does not render the same slug.
+        if (shouldHideRoute(ctx, slug)) {
+          return respond(
+            ResponseBuilder.error(404, "Module not found", req, {
+              securityConfig: ctx.securityConfig,
+              corsConfig: ctx.securityConfig?.cors,
+            }),
+          );
+        }
 
         const requestUrl = new URL(req.url);
         const dependencyPinningSource = createHandlerDependencyPinningSource(ctx);
@@ -51,6 +76,18 @@ export function handlePageModule(
         }
         const dependencySnapshot = resolution.snapshot;
 
+        if (
+          await isServerRenderedPage(slug, ctx, req.signal) ||
+          (ctx.isLocalProject !== true && !await hasBrowserPageCode(slug, ctx, req.signal))
+        ) {
+          return respond(
+            ResponseBuilder.error(404, "Module not found", req, {
+              securityConfig: ctx.securityConfig,
+              corsConfig: ctx.securityConfig?.cors,
+            }),
+          );
+        }
+
         const applicationUrl = stripSnapshotQuery(requestUrl);
         const renderer = await getRendererForProject(ctx);
         const { pageModule } = await renderer.renderPage(slug, {
@@ -63,7 +100,7 @@ export function handlePageModule(
           dependencyPinningSource,
         });
 
-        const code = pageModule?.code;
+        const code = pageModule && await getBrowserPageCode(pageModule);
         if (!code) {
           return respond(
             ResponseBuilder.error(404, "Module not found", req, {

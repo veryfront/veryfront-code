@@ -1,9 +1,11 @@
+import { generateIntegrationSnapshot } from "./generate-integrations-graphql-schema.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   extractFences,
   extractGraphqlHeredocs,
   extractNodeFirstCall,
+  findExampleErrors,
   findPublicImports,
   findSecretLiterals,
   findUnknownIntegrationSubcommands,
@@ -78,6 +80,11 @@ describe("guide snippet checks", () => {
       { lang: "bash", code: "echo 1", line: 2 },
       { lang: "ts", code: "const a = 1;", line: 6 },
     ]);
+  });
+
+  it("extracts a fence indented inside a list item, without its indent", () => {
+    const fences = extractFences("- item:\n\n  ```ts\n  if (a) {\n    b();\n  }\n  ```\n");
+    assertEquals(fences, [{ lang: "ts", code: "if (a) {\n  b();\n}", line: 3 }]);
   });
 
   it("flags unquoted placeholders but accepts quoted ones and heredoc bodies", () => {
@@ -220,7 +227,8 @@ describe("guide snippet checks", () => {
     ].join("\n");
 
     assertEquals(extractNodeFirstCall(guide), {
-      script: 'import { createIntegrationClient } from "veryfront/integrations";',
+      script:
+        'import { createIntegrationClient } from "veryfront/integrations";',
       setup:
         "mkdir first-call && cd first-call\nnpm init -y\nnpm pkg set type=module\nnpm install veryfront",
       fileName: "first-call.ts",
@@ -258,11 +266,162 @@ describe("guide snippet checks", () => {
   });
 
   it("knows which Node versions run .ts files without flags", () => {
-    for (const version of ["v22.18.0", "v22.23.2", "v23.6.0", "v24.0.0", "v25.9.0"]) {
+    for (
+      const version of ["v22.18.0", "v22.23.2", "v23.6.0", "v24.0.0", "v25.9.0"]
+    ) {
       assertEquals(nodeStripsTypes(version), true, version);
     }
-    for (const version of ["v20.19.0", "v22.3.0", "v22.17.1", "v23.5.0", "not a version"]) {
+    for (
+      const version of [
+        "v20.19.0",
+        "v22.3.0",
+        "v22.17.1",
+        "v23.5.0",
+        "not a version",
+      ]
+    ) {
       assertEquals(nodeStripsTypes(version), false, version);
     }
+  });
+});
+
+const COMMIT = "d".repeat(40);
+
+Deno.test("SDL refresh retains the type subset and excludes the legacy mutation", () => {
+  const previous = {
+    String: { kind: "SCALAR" },
+    JSON: { kind: "SCALAR" },
+    Input: { kind: "INPUT_OBJECT", inputFields: { removed: "String" } },
+    Page: { kind: "OBJECT", fields: { next: { type: "String", args: {} } } },
+    Query: {
+      kind: "OBJECT",
+      fields: { tools: { type: "Page", args: { order: "String" } } },
+    },
+    Mutation: {
+      kind: "OBJECT",
+      fields: {
+        runIntegrationTool: { type: "JSON", args: {} },
+        executeIntegrationTool: { type: "JSON", args: {} },
+      },
+    },
+  };
+  const snapshot = generateIntegrationSnapshot(
+    `
+    scalar JSON
+    input Input { args: JSON toolName: String! }
+    """Description with { braces } and # text."""
+    type Page { "A cursor" endCursor: String nodes: [String!]! }
+    type Query {
+      unrelated(limit: Int = 20): Other
+      tools(input: Input!, cursor: String): Page!
+    }
+    type Mutation { runIntegrationTool(input: Input!): JSON executeIntegrationTool: JSON }
+    type Other { field: String }
+  `,
+    previous,
+    COMMIT,
+  );
+  assertEquals(Object.keys(snapshot), [
+    "_source",
+    "Input",
+    "JSON",
+    "Mutation",
+    "Page",
+    "Query",
+    "String",
+  ]);
+  assertEquals(snapshot.Input, {
+    kind: "INPUT_OBJECT",
+    inputFields: { args: "JSON", toolName: "String!" },
+  });
+  assertEquals(snapshot.Page, {
+    kind: "OBJECT",
+    fields: {
+      endCursor: { type: "String", args: {} },
+      nodes: { type: "[String!]!", args: {} },
+    },
+  });
+  assertEquals(snapshot.Query, {
+    kind: "OBJECT",
+    fields: {
+      tools: { type: "Page!", args: { cursor: "String", input: "Input!" } },
+    },
+  });
+  assertEquals(snapshot.Mutation, {
+    kind: "OBJECT",
+    fields: {
+      runIntegrationTool: { type: "JSON", args: { input: "Input!" } },
+    },
+  });
+});
+
+Deno.test("SDL refresh fails for missing types, unsupported declarations and missing provenance", () => {
+  assertThrows(() =>
+    generateIntegrationSnapshot("", { Missing: { kind: "OBJECT" } }, COMMIT)
+  );
+  assertThrows(() =>
+    generateIntegrationSnapshot("input Input { limit: Int = 20 }", {
+      Input: { kind: "INPUT_OBJECT" },
+    }, COMMIT)
+  );
+  assertThrows(() => generateIntegrationSnapshot("", {}, ""));
+});
+
+Deno.test("SDL refresh rejects unsupported selected root declarations", () => {
+  const previous = {
+    Query: { kind: "OBJECT", fields: { tools: { type: "String", args: {} } } },
+  };
+  for (
+    const sdl of [
+      "type Query { tools: [[String!]!]! }",
+      "type Query implements Node { tools: String }",
+    ]
+  ) {
+    assertThrows(() => generateIntegrationSnapshot(sdl, previous, COMMIT));
+  }
+});
+
+describe("SDL description parsing", () => {
+  it("keeps escaped description delimiters and comments out of fields", () => {
+    const sdl = [
+      '"""Block description with # and {',
+      String.raw`Escaped \""" delimiter and }`,
+      '"""',
+      "type Page {",
+      String.raw`  "Quoted \" description with # and {"`,
+      "  value: String # type Ignored { field: String }",
+      "}",
+    ].join("\n");
+    const snapshot = generateIntegrationSnapshot(sdl, {
+      Page: { kind: "OBJECT", fields: {} },
+    }, COMMIT);
+    assertEquals(snapshot.Page, {
+      kind: "OBJECT",
+      fields: { value: { type: "String", args: {} } },
+    });
+  });
+});
+
+describe("findExampleErrors", () => {
+  const missingName = "TS2304 [ERROR]: Cannot find name 'agent'.\n    at guide.md:1";
+  const wrongField =
+    "TS2339 [ERROR]: Property 'content' does not exist on type 'Message'.\n    at guide.md:2";
+
+  it("reports a wrong field and ignores a name the excerpt leaves out", () => {
+    assertEquals(
+      findExampleErrors(
+        `Check guide.ts\n${missingName}\n\n${wrongField}\n\nFound 2 errors.\n\nerror: Type checking failed.`,
+      ),
+      [wrongField],
+    );
+  });
+
+  it("reports nothing when every error comes from the excerpt", () => {
+    assertEquals(findExampleErrors(missingName), []);
+  });
+
+  it("reports the whole output when the check stopped before types", () => {
+    const output = "error: SyntaxError: Expected ';'\n    at guide.md:3";
+    assertEquals(findExampleErrors(output), [output]);
   });
 });

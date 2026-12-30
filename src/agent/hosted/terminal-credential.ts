@@ -42,6 +42,8 @@ import {
   isRunEventWriterTool,
 } from "#veryfront/tool/platform-tool-policy.ts";
 import { createSharedPlatformMCPConfig } from "#veryfront/tool/remote-mcp.ts";
+import { snapshotToolApprovalArguments } from "#veryfront/tool/approval.ts";
+import { registerRemoteCallPreparation } from "#veryfront/tool/prepared-remote-call.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { INGRESS_RUN_EVENT_TOKEN_HEADER } from "#veryfront/security/http/ingress-credentials.ts";
 import { createVeryfrontCloudInferenceModelResolver } from "./inference-credential.ts";
@@ -240,6 +242,65 @@ export function hostedTerminalRunFinalizer(
   };
 }
 
+/** Build the ordinary discovery transport and the protocol state shared by its variants. */
+export function createHostedApiDiscovery(
+  config: RemoteMCPToolSourceConfig,
+  server: AgentServiceMcpServerConfig,
+  fallback: (
+    config: RemoteMCPToolSourceConfig,
+    server?: AgentServiceMcpServerConfig,
+  ) => RemoteToolSource,
+  getAuthToken?: () => string | undefined,
+) {
+  const liveHeaders: NonNullable<RemoteMCPToolSourceConfig["headers"]> = async (context) => {
+    const original = typeof config.headers === "function"
+      ? await config.headers(context)
+      : config.headers;
+    const headers = new NativeHeaders(original);
+    // Run event authority comes only from the private run credential, never configured headers.
+    apply(headersDelete, headers, [INGRESS_RUN_EVENT_TOKEN_HEADER]);
+    if (getAuthToken) {
+      const token = getAuthToken();
+      if (!token) throw new Error("Hosted MCP credential authority is unavailable");
+      apply(headersSet, headers, ["Authorization", `Bearer ${token}`]);
+    }
+    return headers;
+  };
+  // Only the ordinary source runs discovery; the credential-specialized
+  // sources reuse the protocol and header annotations it records.
+  const shared = createSharedPlatformMCPConfig(config);
+  const ordinary = fallback({ ...shared, headers: liveHeaders }, server);
+  return { shared, liveHeaders, ordinary };
+}
+
+function isInputObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Match the API selector before looking inside input, which can be arbitrary business JSON. */
+function directChildArguments(args: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (Object.hasOwn(args, "source")) return undefined;
+  if (Object.hasOwn(args, "target")) return Object.hasOwn(args, "node_id") ? undefined : args;
+
+  const { input, project_reference, ...transport } = args;
+  if (!isInputObject(input) || !Object.hasOwn(input, "target") || Object.hasOwn(input, "node_id")) {
+    return undefined;
+  }
+  // Project-scoped tools can add the active project before preparation. Never override it.
+  const { project_id = project_reference, ...request } = input;
+  if (project_reference !== undefined && project_reference !== project_id) return undefined;
+  // Do not turn malformed envelopes into valid requests by moving or overwriting fields.
+  if (
+    Object.keys(transport).some((key) => key !== "idempotency_key") ||
+    Object.hasOwn(input, "idempotency_key") || Object.hasOwn(input, "project_reference")
+  ) return undefined;
+  return {
+    ...request,
+    ...(project_id === undefined ? {} : { project_reference: project_id }),
+    ...transport,
+  };
+}
+
 /** The credential only reaches the bound platform endpoint through the trusted deployment transport. */
 export function hostedTerminalToolSourceFactory(
   request: HostedPlatformDependencyOwner | undefined,
@@ -249,6 +310,10 @@ export function hostedTerminalToolSourceFactory(
     server?: AgentServiceMcpServerConfig,
   ) => RemoteToolSource,
   getAuthToken?: () => string | undefined,
+  takeDiscovery?: (
+    config: RemoteMCPToolSourceConfig,
+    server: AgentServiceMcpServerConfig,
+  ) => ReturnType<typeof createHostedApiDiscovery> | undefined,
 ): (config: RemoteMCPToolSourceConfig, server?: AgentServiceMcpServerConfig) => RemoteToolSource {
   const authority = request ? credentials.get(request) : undefined;
   if (!authority) return fallback;
@@ -256,24 +321,8 @@ export function hostedTerminalToolSourceFactory(
   const parentEventWriter = getActiveHostedRunEventWriterCapability();
   return (config, server) => {
     if (server?.kind !== "veryfront-api") return fallback(config, server);
-    const liveHeaders: NonNullable<RemoteMCPToolSourceConfig["headers"]> = async (context) => {
-      const original = typeof config.headers === "function"
-        ? await config.headers(context)
-        : config.headers;
-      const headers = new NativeHeaders(original);
-      // Run event authority comes only from the private run credential, never configured headers.
-      apply(headersDelete, headers, [INGRESS_RUN_EVENT_TOKEN_HEADER]);
-      if (getAuthToken) {
-        const token = getAuthToken();
-        if (!token) throw new Error("Hosted MCP credential authority is unavailable");
-        apply(headersSet, headers, ["Authorization", `Bearer ${token}`]);
-      }
-      return headers;
-    };
-    // Only the ordinary source runs discovery; the credential-specialized
-    // sources reuse the protocol and header annotations it records.
-    const shared = createSharedPlatformMCPConfig(config);
-    const ordinary = fallback({ ...shared, headers: liveHeaders }, server);
+    const { shared, liveHeaders, ordinary } = takeDiscovery?.(config, server) ??
+      createHostedApiDiscovery(config, server, fallback, getAuthToken);
     // Project calls by the verified current run, reads included, carry its exact-run
     // event authority so that project mutations are accepted. Run event log tools
     // stay runtime-only.
@@ -322,45 +371,64 @@ export function hostedTerminalToolSourceFactory(
         return headers;
       },
     }, server);
-    return {
+    /** The child-run call completed with the run and the call that start it, or undefined for any other call. */
+    const childRunCall = (
+      name: string,
+      args: Record<string, unknown>,
+      context: ToolExecutionContext | undefined,
+    ) => {
+      const toolCallId = terminalToolCallIdHeaderValue(context);
+      if (
+        (name !== "create_run" && name !== "veryfront__create_run") ||
+        context?.runId !== authority.runId || !hasCurrentTerminalRunCredentialAuthority(context) ||
+        !toolCallId || !isInputObject(args)
+      ) return undefined;
+      const request = directChildArguments(args);
+      if (!request) return undefined;
+      return {
+        toolCallId,
+        args: {
+          ...request,
+          ...(request.parent_run_id === undefined
+            ? { parent_run_id: terminalRoute(authority.token, authority.runId).id }
+            : {}),
+          ...(request.tool_call_id === undefined ? { tool_call_id: toolCallId } : {}),
+        },
+      };
+    };
+    const source: RemoteToolSource = {
       id: ordinary.id,
       dispose: (context) => disposeRemoteToolSources([ordinary, mutation, terminal], context),
       listTools: async (context) => currentRunToolDefinitions(await ordinary.listTools(context)),
       executeTool: async (name, args, context) => {
         if (isTerminalRunToolName(name)) return terminal.executeTool(name, args, context);
-        if (
-          (name === "create_run" || name === "veryfront__create_run") &&
-          context?.runId === authority.runId && hasCurrentTerminalRunCredentialAuthority(context) &&
-          terminalToolCallIdHeaderValue(context) &&
-          typeof args === "object" && args !== null && !Array.isArray(args) && "input" in args &&
-          typeof args.input === "object" && args.input !== null && !Array.isArray(args.input) &&
-          "target" in args.input
-        ) {
+        const child = childRunCall(name, args, context);
+        if (child) {
           // Runtime-owned invocation identity reaches ordinary admission; the API
           // still verifies the authenticated parent and its recorded tool start.
           await waitForHostedParentToolStart(
             parentEventWriter,
             authority.runId,
-            terminalToolCallIdHeaderValue(context)!,
+            child.toolCallId,
           );
-          const parentRunId = terminalRoute(authority.token, authority.runId).id;
-          const input = args.input as Record<string, unknown>;
-          return ordinary.executeTool(name, {
-            ...args,
-            input: {
-              ...input,
-              ...(input.parent_run_id === undefined ? { parent_run_id: parentRunId } : {}),
-              ...(input.tool_call_id === undefined
-                ? { tool_call_id: terminalToolCallIdHeaderValue(context) }
-                : {}),
-            },
-          }, context);
+          return ordinary.executeTool(name, child.args, context);
         }
         return isCanonicalFileMutationTool(name) || isCurrentRunProjectCall(name, context)
           ? mutation.executeTool(name, args, context)
           : ordinary.executeTool(name, args, context);
       },
     };
+    return registerRemoteCallPreparation(source, (name, args, context) => {
+      const child = childRunCall(name, args, context);
+      if (!child) return Promise.resolve(undefined);
+      const input = snapshotToolApprovalArguments(name, child.args);
+      return Promise.resolve({
+        toolName: name,
+        input,
+        // The completed input names both already, so sending it adds nothing.
+        execute: (current) => source.executeTool(name, input, current),
+      });
+    });
   };
 }
 

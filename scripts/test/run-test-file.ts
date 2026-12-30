@@ -3,6 +3,7 @@ import {
   DENO_TEST_ENV,
   hasDenoPermissionFlag,
   LOOPBACK_TEST_PERMISSIONS,
+  partitionDenoSuiteFiles,
   PROVIDER_EGRESS_DENY_NET,
   UNIT_DENO_TEST_ENV,
 } from "./suites.ts";
@@ -276,19 +277,25 @@ export function buildTestFileCommandArgGroups(
   }
   const hasScriptsTargets = targets.some(isScriptsPath);
   const hasSourceTargets = targets.some((target) => !isScriptsPath(target));
-  if (!hasScriptsTargets || !hasSourceTargets) {
-    return [buildTestFileCommandArgsForRawArgs(rawArgs, fileSystem)];
-  }
-  return [
-    buildTestFileCommandArgsForRawArgs(
-      filterRawArgsByTargetKind(rawArgs, (target) => !isScriptsPath(target)),
-      fileSystem,
-    ),
-    buildTestFileCommandArgsForRawArgs(
-      filterRawArgsByTargetKind(rawArgs, isScriptsPath),
-      fileSystem,
-    ),
+  const configGroups = !hasScriptsTargets || !hasSourceTargets ? [rawArgs] : [
+    filterRawArgsByTargetKind(rawArgs, (target) => !isScriptsPath(target)),
+    filterRawArgsByTargetKind(rawArgs, isScriptsPath),
   ];
+  return configGroups.flatMap((group) => {
+    const files = [
+      ...new Set(getPositionalTestTargets(group).map(normalizeTestTarget)),
+    ];
+    return partitionDenoSuiteFiles(files, null).map((batch) => {
+      const selected = new Set(batch);
+      return buildTestFileCommandArgsForRawArgs(
+        filterRawArgsByTargetKind(
+          group,
+          (target) => selected.has(normalizeTestTarget(target)),
+        ),
+        fileSystem,
+      );
+    });
+  });
 }
 
 export function buildTestFileCommandArgs(

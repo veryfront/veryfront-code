@@ -11,7 +11,7 @@ const token = Deno.env.get("VERYFRONT_API_KEY");
 if (!token) throw new Error("Set VERYFRONT_API_KEY");
 const apiUrl = Deno.env.get("VERYFRONT_API_URL");
 if (!apiUrl) throw new Error("Set VERYFRONT_API_URL to your API origin");
-const transport = createRunsApiTransport({ baseUrl: apiUrl, getToken: () => token });
+const transport = createRunsApiTransport({ apiUrl, authToken: () => token });
 const sdk = createRunsSdk({ transport });
 const runs = await sdk.listProjectRuns({
   path: { project_reference: "<PROJECT_ID>" },
@@ -20,8 +20,8 @@ const runs = await sdk.listProjectRuns({
 
 Replace the former `baseUrl`, `transport: fetch` and `credential` SDK options with
 one canonical transport object. For execution-token requests, use a transport
-whose `getToken` supplies that execution token. For project API keys, set
-`authMode: "api-key"` and return the API key from `getToken`. The host then sends only `X-API-Key`, not
+whose `authToken` supplies that execution token. For project API keys, set
+`authMode: "api-key"` and return the API key as `authToken`. The host then sends only `X-API-Key`, not
 a bearer header. Use `"none"` for public anonymous operations. Direct transport
 configuration accepts the same `authMode` values. Credential selection stays in
 the host transport rather than the SDK.
@@ -33,6 +33,14 @@ attempt deadline. `maxResponseBytes` can set a per-call success-body limit. SSE
 uses the same request path and response hook, then yields bounded frames rather
 than buffering the entire event stream. The host's transport owns tracing,
 metrics, retry decisions, redirect protection and outbound origin authorization.
+
+`validateRunsResponse(name, body)` checks a response body against the pinned contract
+component, for example `"Run"`, `"InputRequest"` or `"RunStreamFrame"`. It returns
+`{ ok: true, value }` typed as that component, or `{ ok: false, issues }` with a JSON
+Pointer per violation. The SDK does not call it for you, so existing calls behave as before.
+Input request and list validation supplies the contract's default `required: false` on omitted form field flags.
+Use `ListRunEventsResponse` for native history and `TargetRunEventsResponse` for the target history page envelope. Use the existing event parsers to validate the payloads of alternate event representations.
+An input request's `can_respond` is the server's answer to whether the caller may respond.
 
 `sdk.readRunArtifact({ path: { run_id, artifact_id } })` downloads a file a run
 produced, using an `artifact_id` from `run.artifacts`, and resolves with a `Blob`. Its

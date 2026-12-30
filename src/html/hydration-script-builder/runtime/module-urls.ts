@@ -125,11 +125,6 @@ export function buildPinnedRscModuleUrl(
  *
  * So `index` is not merely unnecessary here, it would be wrong for App Router:
  * that slug resolves `app/index/page`, which is not the root route.
- *
- * TODO(convergence): routing/client/page-loader.ts builds the same endpoint but
- * maps `/` to `index`. Converge onto the empty slug used here rather than the
- * other way round — and check whether page-loader's mapping already breaks root
- * SPA navigation on App Router projects.
  */
 export function buildPageDataEndpoint(path: string, origin: string): string {
   const targetUrl = new URL(path, origin);
@@ -140,6 +135,22 @@ export function buildPageDataEndpoint(path: string, origin: string): string {
   );
   endpointUrl.search = targetUrl.search;
   return endpointUrl.pathname + endpointUrl.search;
+}
+
+/** The same page's address with a slash added or removed, if a redirect leads just there. */
+export function getSlashRedirect(
+  path: string,
+  destination: unknown,
+  origin: string,
+): string | undefined {
+  const page = new URL(path, origin);
+  if (typeof destination !== "string" || !URL.canParse(destination, page)) return undefined;
+  if (page.pathname === "/" || page.pathname.startsWith("//")) return undefined;
+  const target = new URL(destination, page).href;
+  const { pathname } = page;
+  page.pathname = pathname.endsWith("/") ? pathname.slice(0, -1) : `${pathname}/`;
+  page.hash = "";
+  return target === page.href ? page.pathname + page.search : undefined;
 }
 
 /** Cache identity for page data, so a snapshot change cannot serve stale data. */

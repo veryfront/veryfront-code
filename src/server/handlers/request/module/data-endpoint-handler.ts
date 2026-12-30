@@ -15,9 +15,8 @@ import {
 } from "#veryfront/server/handlers/utils/dependency-snapshot-protocol.ts";
 import { createApplicationRequestHeaders } from "#veryfront/security/http/application-request.ts";
 import { resolveSSRControlOutcome } from "#veryfront/rendering/ssr-outcome.ts";
-import { shouldHideRouteInProduction } from "../route-visibility-policy.ts";
-
-const DATA_ENDPOINT_PREFIX = "/_veryfront/data/";
+import { readDataPage } from "../requested-page.ts";
+import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 
 export function handleDataEndpoint(
   req: Request,
@@ -31,15 +30,12 @@ export function handleDataEndpoint(
     "module.data.handle",
     async () => {
       try {
-        // Anchored at the prefix rather than replacing its first occurrence,
-        // so a slug that repeats the namespace keeps its own path.
-        const rawSlug = pathname.slice(DATA_ENDPOINT_PREFIX.length).replace(/\.json$/, "");
-        const encSlug = rawSlug === "index" ? "" : rawSlug;
+        const encSlug = readDataPage(pathname) ?? "";
 
         // Mirrors the dot-segment rejection the SSR handler applies before
         // rendering the same slug; this endpoint reaches renderPage too.
-        if (shouldHideRouteInProduction(ctx, encSlug)) {
-          serverLogger.warn("[data-endpoint] Dot path blocked in production", { pathname });
+        if (!isPageAddress(encSlug) || shouldHideRoute(ctx, encSlug)) {
+          serverLogger.debug("[data-endpoint] Not a visible page address", { pathname });
           const builder = createResponseBuilder(ctx)
             .withCORS(req, ctx.securityConfig?.cors)
             .withSecurity(ctx.securityConfig ?? undefined, req);

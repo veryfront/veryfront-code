@@ -1,16 +1,14 @@
 import { setRunHoldProvider } from "#veryfront/agent/runtime/run-hold.ts";
+import { getVerifiedRecoveryExecutionAdmission as getVerifiedControlPlaneRecoveryAdmission } from "./recovery-execution-admission.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { startManagedRecoveryLifetime } from "./managed-recovery-lifetime.ts";
 import type { createManagedRecoveryWriter } from "./managed-recovery-writer.ts";
 import { getBootManagedRecoveryFactory } from "./managed-recovery-runtime-bootstrap.ts";
 import { AGENT_ERROR } from "#veryfront/errors";
-import {
-  getVerifiedControlPlaneRecoveryAdmission,
-  type VerifiedControlPlaneRequestClaims,
-} from "./control-plane-auth.ts";
+import { type VerifiedControlPlaneRequestClaims } from "./control-plane-auth.ts";
 import { RecoverySessionOwner } from "./recovery-session-owner.ts";
 import type { RecoveryAdmission } from "./recovery-admission-schema.ts";
-import type { RecoverySnapshot } from "./recovery-snapshot.ts";
+import type { ExecutionRecoverySnapshot as RecoverySnapshot } from "./recovery-snapshot.ts";
 
 export type ManagedRecoveryOwnerFactory = (input: {
   claims: VerifiedControlPlaneRequestClaims;

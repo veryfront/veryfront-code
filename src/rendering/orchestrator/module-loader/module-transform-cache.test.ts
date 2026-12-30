@@ -6,6 +6,7 @@ import {
   assertStrictEquals,
 } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { hashCodeHex } from "#veryfront/utils/hash-utils.ts";
 import { makeTempDir, remove, writeTextFile } from "#veryfront/testing/deno-compat.ts";
@@ -60,6 +61,44 @@ function createDeps(
 describe("module-loader/module-transform-cache", () => {
   afterAll(async () => {
     await esbuild.stop();
+  });
+
+  it("invalidates undecorated importers when the project decorator setting changes", async () => {
+    const adapter = createMockAdapter();
+    const cache = new Map<string, string>();
+    let computes = 0;
+    const input = {
+      fileContent: 'export { default } from "./decorated.tsx";',
+      filePath: "/decor-cache/app/page.tsx",
+      projectDir: "/decor-cache",
+      effectiveProjectId: "decor-cache",
+      mode: "production" as const,
+      adapter,
+      deps: createDeps({
+        getOrComputeTransform: async (key, compute) => {
+          const cached = cache.get(key);
+          if (cached) return { code: cached, cacheHit: true };
+          const code = await compute();
+          cache.set(key, code);
+          return { code, cacheHit: false };
+        },
+        transformToESM: () => Promise.resolve(`export const generation = ${++computes};`),
+      }),
+    };
+    await adapter.fs.writeFile(
+      "/decor-cache/tsconfig.json",
+      JSON.stringify({ compilerOptions: { experimentalDecorators: false } }),
+    );
+    const disabled = await transformModuleCodeWithCache(input);
+    assertEquals((await transformModuleCodeWithCache(input)).code, disabled.code);
+    await adapter.fs.writeFile(
+      "/decor-cache/tsconfig.json",
+      JSON.stringify({ compilerOptions: { experimentalDecorators: true } }),
+    );
+    const enabled = await transformModuleCodeWithCache(input);
+    assertEquals(enabled.cacheKey === disabled.cacheKey, false);
+    assertEquals(enabled.code === disabled.code, false);
+    assertEquals(computes, 2);
   });
 
   it("invalidates the outer transform cache when peer runtime scope changes at fixed versions", async () => {
@@ -282,6 +321,42 @@ describe("module-loader/module-transform-cache", () => {
 
     assertEquals(cacheKeys.length, 2);
     assertEquals(cacheKeys[1], cacheKeys[0]);
+  });
+
+  it("isolates outer transform cache keys by client boundary source scope", async () => {
+    const cacheKeys: string[] = [];
+    const deps = createDeps({
+      getOrComputeTransform: async (key, compute) => {
+        cacheKeys.push(key);
+        return { code: await compute(), cacheHit: false };
+      },
+      transformToESM: (code) => Promise.resolve(code),
+    });
+    const baseInput = {
+      fileContent: "export const page = 1;",
+      filePath: "/project/app/page.tsx",
+      projectDir: "/project",
+      effectiveProjectId: "project-1",
+      mode: "production" as const,
+      reactVersion: "19.0.0",
+      runtimeScope: "runtime",
+      adapter: {} as RuntimeAdapter,
+      deps,
+    };
+    const source = (contentSourceId: string) => ({
+      projectDir: "/project",
+      projectId: "project-1",
+      serverClientBoundaries: true,
+      contentSourceId,
+    });
+
+    await transformModuleCodeWithCache({ ...baseInput, dependencyPinningSource: source("a") });
+    await transformModuleCodeWithCache({ ...baseInput, dependencyPinningSource: source("a") });
+    await transformModuleCodeWithCache({ ...baseInput, dependencyPinningSource: source("b") });
+
+    assertEquals(cacheKeys.length, 3);
+    assertEquals(cacheKeys[1], cacheKeys[0]);
+    assertEquals(cacheKeys[2] === cacheKeys[0], false);
   });
 
   it("re-transforms cached code when HTTP bundle validation fails", async () => {
@@ -555,6 +630,7 @@ describe("module-loader/module-transform-cache", () => {
           assertEquals(filePath, "/project/app/page.tsx");
           assertEquals(projectDir, "/project");
           assertEquals(options.projectId, "project-2");
+          assertExists(options.importMapAdapter, "retry must retain the project adapter");
           assertEquals(options.dev, true);
           assertEquals(options.ssr, true);
           assertEquals(options.reactVersion, "19.1.1");

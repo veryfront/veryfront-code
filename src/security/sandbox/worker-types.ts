@@ -118,6 +118,11 @@ export interface SerializedDataResult {
 export interface PreparedWorkerModule {
   source: string;
   sha256: string;
+  /**
+   * Set by the build when the module may run only in a process of its project.
+   * The pool removes it once it has such a process; a worker refuses it.
+   */
+  runsIn?: "project-process";
 }
 
 export type WorkerRequest =
@@ -175,6 +180,8 @@ export interface ExecutePagesRouteRequest {
 }
 
 export interface InspectApiRouteMethodsRequest {
+  /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
+  consoleLevelMask?: number;
   type: "inspect-api-route-methods";
   id: string;
   module: PreparedWorkerModule;
@@ -209,6 +216,8 @@ export type DataFunctionSelection =
 export type DataFunctionKind = "server" | "static" | "none";
 
 export interface FetchDataRequest {
+  /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
+  consoleLevelMask?: number;
   type: "fetch-data";
   id: string;
   /**
@@ -234,7 +243,7 @@ export interface FetchDataRequest {
 }
 
 /** Handlers a {@link RunWorkRequest} can name. */
-export const PROJECT_WORK_KINDS = ["agent"] as const;
+export const PROJECT_WORK_KINDS = ["agent", "task", "eval", "middleware", "workflow"] as const;
 
 /** What a {@link RunWorkRequest} runs. The worker has one handler per kind. */
 export type ProjectWorkKind = (typeof PROJECT_WORK_KINDS)[number];
@@ -331,6 +340,7 @@ export interface IsolatedPageRenderContext {
   pageContext: Record<string, unknown>;
   /** Response CSP nonce for React-owned inline scripts. */
   nonce?: string;
+  clientBoundaries?: boolean;
 }
 
 /**
@@ -420,6 +430,8 @@ export interface WorkerSSRWireError {
   token: string;
   sequence: number;
   error: SerializedError;
+  /** Branded render control, reduced to data before structured cloning. */
+  controlResult?: SerializedDataResult;
 }
 
 export type WorkerResponse =
@@ -611,7 +623,7 @@ export interface WorkerErrorResponse {
   type: "error";
   id: string;
   error: SerializedError;
-  /** The module of a work request failed to load, and this worker keeps that failure. */
+  /** A prepared module failed to load. Retire this worker once its other calls finish. */
   moduleFailed?: boolean;
 }
 

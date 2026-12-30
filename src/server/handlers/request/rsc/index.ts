@@ -13,6 +13,8 @@ import type {
 } from "../../types.ts";
 import { isRSCEnabled } from "#veryfront/utils";
 import { handleRSCEndpoint } from "../../../services/rsc/endpoints/index.ts";
+import { readRscPage } from "../requested-page.ts";
+import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { applySecurityHeadersWithNonce } from "../api/security-headers.ts";
 import { applyCORSHeaders } from "#veryfront/security";
 import { HTTP_NOT_FOUND, PRIORITY_MEDIUM } from "#veryfront/utils/constants/index.ts";
@@ -34,7 +36,7 @@ export class RSCHandler extends BaseHandler {
   };
 
   handle(req: Request, ctx: HandlerContext): Promise<HandlerResult> {
-    const { pathname } = new URL(req.url);
+    const { pathname, searchParams } = new URL(req.url);
 
     if (!pathname.startsWith("/_veryfront/rsc/")) {
       return Promise.resolve(this.continue());
@@ -55,6 +57,13 @@ export class RSCHandler extends BaseHandler {
           !isClientModuleEndpoint &&
           !isDeprecatedEndpoint
         ) {
+          return this.respond(new Response("Not Found", { status: HTTP_NOT_FOUND }));
+        }
+
+        // Only the page's own address names it here, and the SSR handler's
+        // visibility rule applies.
+        const page = readRscPage(endpoint, searchParams) ?? "";
+        if (!isPageAddress(page) || shouldHideRoute(ctx, page)) {
           return this.respond(new Response("Not Found", { status: HTTP_NOT_FOUND }));
         }
 

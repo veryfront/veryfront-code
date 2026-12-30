@@ -5,6 +5,7 @@
  * the run approves that exact call. The host supplies the approval channel through the tool
  * execution context; without one the tool refuses to run.
  */
+import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { INVALID_ARGUMENT, PERMISSION_DENIED } from "#veryfront/errors";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
@@ -17,6 +18,7 @@ import {
   summaryShowsSensitiveArgument,
 } from "./sensitive-arguments.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import { isPlatformApproval } from "./platform-approvals.ts";
 import { recordApprovedToolCall } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
@@ -116,8 +118,8 @@ export interface ToolApprovalContext {
   agentId?: string;
   /** The environment the run reads content from, when the runtime knows it. */
   environmentName?: string | null;
-  /** Aborted when the run is cancelled. */
-  abortSignal?: AbortSignal;
+  /** Aborts when the run is cancelled. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -732,7 +734,7 @@ function approvalFunctionContext(
     ...(context?.userId === undefined ? {} : { userId: context.userId }),
     ...(context?.agentId === undefined ? {} : { agentId: context.agentId }),
     ...(context?.environmentName === undefined ? {} : { environmentName: context.environmentName }),
-    ...(context?.abortSignal === undefined ? {} : { abortSignal: context.abortSignal }),
+    ...signalFields(readSignal(context)),
   };
 }
 
@@ -796,7 +798,7 @@ export async function resolveToolApproval(
  * before running, so a run cancelled while (or just after) the approval was pending never runs it.
  */
 export function throwIfRunCancelled(context: ToolExecutionContext | undefined): void {
-  const signal = context?.abortSignal;
+  const signal = readSignal(context);
   if (signal && apply(signalAborted, signal, [])) throw apply(signalReason, signal, []);
 }
 
@@ -967,10 +969,10 @@ export async function requireToolApproval(
       ...approvalTitles(origin, input),
       ...(publishDataEvent ? { publishDataEvent } : {}),
     },
-    context?.abortSignal,
+    readSignal(context),
   );
   if (decision.approved === true && decision.outcome === "approved") {
-    if (context) recordApprovedToolCall(context);
+    if (context && isPlatformApproval(decision)) recordApprovedToolCall(context);
     return undefined;
   }
   // A decision that contradicts itself (approved, but not "approved") fails closed as a denial, and

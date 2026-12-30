@@ -144,6 +144,8 @@ export async function dispatchIntegrationApiRequest(input: {
   token: string;
   serializedBody?: string | undefined;
   registeredToolCall?: { tool_call_id: string; occurrence_id: string };
+  /** The approved call of the tool this request is made inside. */
+  enclosingToolCall?: { tool_name: string; tool_call_id: string; occurrence_id: string };
   projectSlug?: string | undefined;
   expectedProjectId?: string | undefined;
   signal: AbortSignal;
@@ -184,6 +186,13 @@ export async function dispatchIntegrationApiRequest(input: {
           ? {
             "X-Veryfront-Registered-Tool-Call": encodeURIComponent(
               JSON.stringify(input.registeredToolCall),
+            ),
+          }
+          : {}),
+        ...(input.enclosingToolCall
+          ? {
+            "X-Veryfront-Enclosing-Tool-Call": encodeURIComponent(
+              JSON.stringify(input.enclosingToolCall),
             ),
           }
           : {}),

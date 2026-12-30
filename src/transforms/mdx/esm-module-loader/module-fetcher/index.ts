@@ -1,4 +1,7 @@
-import { getModuleFetcherReactRuntimeIdentity } from "./react-runtime-identity.ts";
+import {
+  getModuleFetcherReactRuntimeIdentity,
+  getModuleFetcherRuntimeScope,
+} from "./react-runtime-identity.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 /****
  * Module Fetcher
@@ -504,7 +507,7 @@ async function doFetchAndCacheModule(
     : undefined;
 
   const pathCache = await getModulePathCache(esmCacheDir);
-  const runtimeScope = await identity.scope;
+  const runtimeScope = await getModuleFetcherRuntimeScope(context);
   const versionedKey = getVersionedPathCacheKey(
     normalizedPath,
     effectiveReactVersion,

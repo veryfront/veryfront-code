@@ -1,3 +1,4 @@
+import { join } from "#std/path";
 import {
   assert,
   assertEquals,
@@ -118,6 +119,198 @@ describe("coverage shard collection", () => {
         "deno coverage",
       );
       assertEquals(runs, 2);
+    });
+  });
+});
+
+describe("coverage shard stall diagnostics", () => {
+  for (
+    const phase of [
+      "framework preload",
+      "module evaluation",
+      "test execution",
+      "blocked worker",
+    ] as const
+  ) {
+    it(`fails once with a composer diagnostic during ${phase}`, async () => {
+      await withTempDir(async (fixture) => {
+        const stalled = join(fixture, "chat-composer.shared-context.test.tsx");
+        const preload = join(fixture, "framework.ts");
+        const hang = `async function stalledComposer() {
+          await new Promise<void>(() => setInterval(() => {}, 1_000));
+        }`;
+        const blocked = phase === "blocked worker";
+        await Deno.writeTextFile(
+          preload,
+          phase === "framework preload" ? `${hang}\nawait stalledComposer();` : "",
+        );
+        const sources = {
+          "framework preload": 'Deno.test("composer", () => {});',
+          "module evaluation": `${hang}\nawait stalledComposer();`,
+          "test execution": `${hang}\nDeno.test("composer", stalledComposer);`,
+          "blocked worker": `Deno.test("blocked", () => {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+          });`,
+        };
+        await Deno.writeTextFile(stalled, sources[phase]);
+
+        let output = "";
+        let runs = 0;
+        await assertRejects(
+          () =>
+            runShardBatches(
+              join(fixture, "coverage"),
+              [[stalled]],
+              async (args, env, signal) => {
+                runs++;
+                // Replace the framework dependency graph, preserving CI preload order.
+                assert(signal);
+                const result = await new Deno.Command(Deno.execPath(), {
+                  args: [
+                    "test",
+                    "--no-config",
+                    ...args.slice(1).map((arg) =>
+                      arg === "--preload=src/testing/preload.ts" ? `--preload=${preload}` : arg
+                    ),
+                  ],
+                  env,
+                  signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+                }).output();
+                output += new TextDecoder().decode(result.stdout) +
+                  new TextDecoder().decode(result.stderr);
+                signal.throwIfAborted();
+                if (!result.success) throw new Error("coverage child failed");
+              },
+              undefined,
+              {
+                intervalMs: blocked ? 25 : 2_000,
+                timeoutMs: 500,
+                warn: (line) => output += line,
+              },
+            ),
+          Error,
+          blocked ? "Coverage file timed out" : "coverage child failed",
+        );
+        assertEquals(runs, 1);
+        assertStringIncludes(output, "Coverage file timed out");
+        assertStringIncludes(output, "chat-composer.shared-context.test.tsx");
+        if (blocked) {
+          assertStringIncludes(output, "Last worker checkpoint");
+        } else {
+          assertStringIncludes(output, "at stalledComposer");
+          assertStringIncludes(
+            output,
+            phase === "framework preload"
+              ? "framework.ts:2:"
+              : "chat-composer.shared-context.test.tsx:2:",
+          );
+        }
+      });
+    });
+  }
+
+  it("names a stuck file after partial results while excluding files that finished", async () => {
+    await withTempDir(async (fixture) => {
+      const passed = join(fixture, "a-passed.test.ts");
+      const empty = join(fixture, "b-empty.test.ts");
+      const stalled = join(fixture, "z-stalled.test.ts");
+      const ready = join(fixture, "stalled.ready");
+      await Deno.writeTextFile(passed, 'Deno.test("passes", () => {});');
+      await Deno.writeTextFile(empty, "export {};");
+      await Deno.writeTextFile(
+        stalled,
+        `
+        Deno.test("passes first", () => {});
+        Deno.test("stalls", async () => {
+          Deno.writeTextFileSync(new URL("./stalled.ready", import.meta.url), "");
+          await new Promise<void>(() => setInterval(() => {}, 1_000));
+        });
+      `,
+      );
+      let child: Deno.ChildProcess | undefined;
+      let diagnostic: string | undefined;
+      let lastDiagnostic: string | undefined;
+      let childStderr = "";
+      let progressDir: string | undefined;
+      let runs = 0;
+      await assertRejects(
+        () =>
+          runShardBatches(
+            join(fixture, "coverage"),
+            [[passed, empty, stalled]],
+            async (args, env) => {
+              runs++;
+              progressDir = env?.VERYFRONT_COVERAGE_PROGRESS_DIR;
+              assert(progressDir, "Expected a per-batch progress directory");
+              const preload = args.find((arg) =>
+                arg === "--preload=scripts/test/coverage-progress-preload.ts"
+              );
+              assert(preload, "Expected the coverage progress preload");
+              child = new Deno.Command(Deno.execPath(), {
+                args: [
+                  "test",
+                  "--no-config",
+                  "--no-check",
+                  "--parallel",
+                  `--allow-write=${fixture},${progressDir}`,
+                  "--allow-env=VERYFRONT_COVERAGE_PROGRESS_DIR",
+                  preload,
+                  passed,
+                  empty,
+                  stalled,
+                ],
+                env,
+                stdout: "piped",
+                stderr: "piped",
+              }).spawn();
+              const deadline = setTimeout(() => child?.kill("SIGTERM"), 10_000);
+              try {
+                const result = await child.output();
+                childStderr = new TextDecoder().decode(result.stderr);
+                assertEquals(result.success, false);
+                assertStringIncludes(
+                  new TextDecoder().decode(result.stdout),
+                  "passes first",
+                );
+                throw new Error("fixture terminated");
+              } finally {
+                clearTimeout(deadline);
+                child = undefined;
+              }
+            },
+            () =>
+              Promise.reject(
+                new Error("Must not report coverage after a failed child"),
+              ),
+            {
+              intervalMs: 25,
+              warn: (message: string) => {
+                lastDiagnostic = message;
+                if (
+                  !child || diagnostic || !message.includes(stalled) ||
+                  message.includes(passed) || message.includes(empty)
+                ) return;
+                try {
+                  Deno.statSync(ready);
+                } catch (error) {
+                  if (error instanceof Deno.errors.NotFound) return;
+                  throw error;
+                }
+                diagnostic = message;
+                child.kill("SIGTERM");
+              },
+            },
+          ),
+        Error,
+        "fixture terminated",
+      );
+      assert(
+        diagnostic,
+        `Expected just the stalled file before child exit. Last diagnostic: ${lastDiagnostic}; stderr: ${childStderr}`,
+      );
+      assertEquals(runs, 1);
+      assert(progressDir);
+      await assertRejects(() => Deno.stat(progressDir!), Deno.errors.NotFound);
     });
   });
 });

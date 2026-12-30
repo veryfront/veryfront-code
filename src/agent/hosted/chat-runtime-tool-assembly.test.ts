@@ -2180,6 +2180,58 @@ Deno.test("prepareHostedChatRuntimeToolAssembly removes skill infrastructure for
   assertEquals(taskContext.availableToolNames, []);
 });
 
+for (const projectId of ["project-1", ""]) {
+  Deno.test(
+    `prepareHostedChatRuntimeToolAssembly keeps remote tools for a run without skills (${
+      projectId ? "with" : "without"
+    } a project)`,
+    async () => {
+      const toolAssembly = await prepareConfigDerivedHostedChatRuntimeToolAssembly({
+        sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+        taskContext: {
+          authToken: "token",
+          projectId,
+          model: "anthropic/claude-sonnet-4-6",
+          availableSkillIds: [],
+          clientProfile: {
+            id: "veryfront-studio",
+            type: "web",
+            trusted: true,
+            capabilities: ["ui_panels"],
+          },
+        },
+        instructions: "Base instructions",
+        localTools: markTrustedHostToolSet({
+          load_skill: localTool("Load skill"),
+          sleep: localTool("Sleep"),
+        }),
+        apiUrl: "https://api.example.com",
+        apiMcpUrl: "https://api.example.com/mcp",
+        studioMcpUrl: "https://studio.example.com/mcp",
+        mcpServers: [{ kind: "veryfront-api" }, { kind: "veryfront-studio" }],
+        projectScopedRemoteToolOptions: { projectNavigationToolNames: ["studio_open_project"] },
+        createRemoteToolSource: (config) => {
+          const source = remoteSourceFromConfig(config);
+          return {
+            ...source,
+            listTools: async () => [
+              ...await source.listTools(),
+              remoteTool("load_skill", "Load a skill"),
+            ],
+          };
+        },
+        preloadLatestConversationUserText: false,
+      });
+
+      assertEquals(toolAssembly.localToolNames, ["veryfront__sleep"]);
+      assertEquals(toolAssembly.remoteToolNames, [
+        "veryfront__create_file",
+        "veryfront__studio_open_project",
+      ]);
+    },
+  );
+}
+
 Deno.test("prepareHostedChatRuntimeToolAssembly builds provider-compatible runtime inventory", async () => {
   const taskContext: HostedChatRuntimeToolAssemblyContext = {
     authToken: "token",
@@ -3495,35 +3547,48 @@ it("hosted eager selection prioritizes authorized optional schemas after mandato
 });
 
 it("hosted optional bootstrap exposes only authorized schemas without requiring absent write tools", async () => {
-  for (const denied of [false, true]) {
-    const assembly = await prepareHostedChatRuntimeToolAssembly({
-      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
-      taskContext: { authToken: "token", model: "mistral/mistral-small-2503" },
-      instructions: "Base",
-      localTools: {
-        read_project: localTool("Read project"),
-        other_tool: localTool("Deferred tool"),
-        form_input: localTool("Collect input"),
-        create_file: localTool("Write file"),
-      },
-      apiUrl: "https://api.example.com",
-      apiMcpUrl: "https://api.example.com/mcp",
-      mcpServers: [],
-      toolLoading: "deferred",
-      bootstrapTools: ["read_project"],
-      ...{ optionalBootstrapTools: ["form_input", "create_file", "missing_tool", "form_input"] },
-      ...(denied ? { deniedToolNames: ["create_file"] } : {}),
-      preloadLatestConversationUserText: false,
-    });
-    assertEquals(
-      assembly.modelVisibleToolNames,
-      denied
-        ? ["form_input", "read_project", "veryfront__tool_search"]
-        : ["create_file", "form_input", "read_project", "veryfront__tool_search"],
-    );
-    assertEquals(assembly.availableToolNames.includes("create_file"), !denied);
-    assertEquals("create_file" in assembly.runtimeTools, !denied);
-    assertEquals(assembly.availableToolNames.includes("missing_tool"), false);
+  for (const toolLoading of ["deferred", "proxy"] as const) {
+    for (const denied of [false, true]) {
+      const assembly = await prepareHostedChatRuntimeToolAssembly({
+        sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+        taskContext: { authToken: "token", model: "mistral/mistral-small-2503" },
+        instructions: "Base",
+        localTools: {
+          read_project: localTool("Read project"),
+          other_tool: localTool("Deferred tool"),
+          form_input: localTool("Collect input"),
+          create_file: localTool("Write file"),
+        },
+        apiUrl: "https://api.example.com",
+        apiMcpUrl: "https://api.example.com/mcp",
+        mcpServers: [],
+        toolLoading,
+        bootstrapTools: ["read_project"],
+        optionalBootstrapTools: ["form_input", "create_file", "missing_tool", "form_input"],
+        ...(denied ? { deniedToolNames: ["create_file"] } : {}),
+        preloadLatestConversationUserText: false,
+      });
+      assertEquals(
+        assembly.modelVisibleToolNames,
+        denied
+          ? [
+            "form_input",
+            "read_project",
+            ...(toolLoading === "proxy" ? ["veryfront__tool_call"] : []),
+            "veryfront__tool_search",
+          ]
+          : [
+            "create_file",
+            "form_input",
+            "read_project",
+            ...(toolLoading === "proxy" ? ["veryfront__tool_call"] : []),
+            "veryfront__tool_search",
+          ],
+      );
+      assertEquals(assembly.availableToolNames.includes("create_file"), !denied);
+      assertEquals("create_file" in assembly.runtimeTools, !denied);
+      assertEquals(assembly.availableToolNames.includes("missing_tool"), false);
+    }
   }
 });
 
@@ -3772,4 +3837,46 @@ it("scope hints leave explicit deferred maps and discovery capacity intact", asy
   assertEquals(explicit.modelVisibleToolNames, ["common", "veryfront__tool_search"]);
   const capped = await scopedChatTools("project-1", undefined, 125);
   assertEquals(capped.modelVisibleToolNames, ["common", "veryfront__tool_search"]);
+});
+
+it("a broad proxy default preserves explicit selection, authored loading and denials", async () => {
+  const invoke = "veryfront__invoke_agent";
+  const controls = ["veryfront__tool_call", "veryfront__tool_search"];
+  const hostToolPolicy = { allow: [invoke], broadToolLoading: "proxy" as const };
+  const prepare = (options: {
+    allowedToolNames?: string[];
+    deniedToolNames?: string[];
+    toolLoading?: "deferred" | "proxy" | "eager";
+  }) =>
+    prepareHostedChatRuntimeToolAssembly({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      taskContext: { authToken: "token", model: "openai/gpt-4.1" },
+      instructions: "Base",
+      localTools: markTrustedHostToolSet({ [invoke]: localTool("Delegate") }),
+      hostToolPolicy,
+      apiUrl: "https://api.example.com",
+      apiMcpUrl: "https://api.example.com/mcp",
+      mcpServers: [],
+      preloadLatestConversationUserText: false,
+      ...options,
+    });
+  const selected = await prepare({ allowedToolNames: [invoke] });
+  assertEquals(selected.toolLoadingMode, "eager");
+  assertEquals(selected.modelVisibleToolNames, [invoke]);
+  assertEquals((await prepare({ allowedToolNames: [] })).modelVisibleToolNames, []);
+  assertEquals((await prepare({ toolLoading: "eager" })).modelVisibleToolNames, [invoke]);
+  assertEquals((await prepare({ toolLoading: "deferred" })).modelVisibleToolNames, [
+    "veryfront__tool_search",
+  ]);
+  assertEquals(
+    (await prepare({ allowedToolNames: [invoke], toolLoading: "proxy" })).modelVisibleToolNames,
+    controls,
+  );
+  for (const denied of controls) {
+    assertEquals((await prepare({ deniedToolNames: [denied] })).modelVisibleToolNames, [invoke]);
+  }
+  const broad = await prepare({});
+  assertEquals(broad.toolLoadingMode, "proxy");
+  assertEquals(broad.modelVisibleToolNames, controls);
+  assertEquals(broad.availableToolNames, [invoke]);
 });

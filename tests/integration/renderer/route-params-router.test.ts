@@ -1,0 +1,35 @@
+import { assertEquals } from "#veryfront/testing/assert";
+import { mkdir, remove, writeTextFile } from "#veryfront/compat/fs.ts";
+import { join } from "#veryfront/compat/path";
+import { describe, it } from "#veryfront/testing/bdd";
+import { createRenderer } from "../../../src/rendering/index.ts";
+import { withTestContext } from "../../_helpers/context.ts";
+
+describe(
+  "route parameters with a pages folder inside the app folder",
+  () => {
+    it("follow the router that the project sets", async () => {
+      await withTestContext("route-params-router", async ({ projectDir }) => {
+        await remove(join(projectDir, "app"), { recursive: true });
+        const folder = join(projectDir, "src", "pages", "[id]");
+        await mkdir(folder, { recursive: true });
+        await writeTextFile(
+          join(projectDir, "veryfront.config.js"),
+          `export default { router: "pages", directories: { app: "src", pages: "src/pages" } };`,
+        );
+        await writeTextFile(
+          join(folder, "page.tsx"),
+          "export default function Page({ params }) { return <p>{params.id}</p>; }",
+        );
+
+        const url = new URL("http://localhost/7/page");
+        const renderer = await createRenderer({ projectDir, mode: "development" });
+        const { params } = await renderer.resolvePageData("7/page", {
+          url,
+          request: new Request(url),
+        });
+        assertEquals(params, { id: "7" });
+      });
+    });
+  },
+);

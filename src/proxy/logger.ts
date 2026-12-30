@@ -52,6 +52,11 @@ function getProxyRequestContext(): ProxyRequestContext | undefined {
   return requestContextStore.getStore();
 }
 
+/** The proxy's request ID for the request being handled, if any. */
+export function getProxyRequestId(): string | undefined {
+  return getProxyRequestContext()?.requestId;
+}
+
 export type LogLevel = LogLevelName;
 
 const LOG_LEVEL_ORDER: Record<LogLevel, number> = {

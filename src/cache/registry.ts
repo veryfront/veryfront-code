@@ -3,7 +3,11 @@ import {
   isVersionedFileOperationSource,
 } from "./keys/file-operation-source.ts";
 import { rendererLogger } from "#veryfront/utils";
-import { getRedisClient, isRedisConfigured } from "#veryfront/utils/redis-client.ts";
+import {
+  getHostRedisClientOptions,
+  getRedisClient,
+  isRedisConfigured,
+} from "#veryfront/utils/redis-client.ts";
 import { type Span, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 
@@ -237,7 +241,7 @@ class CacheRegistry {
       SpanNames.CACHE_REGISTRY_SCAN_REDIS,
       async (span?: Span) => {
         try {
-          const client = await getRedisClient();
+          const client = await getRedisClient(getHostRedisClientOptions());
           const keys: string[] = [];
           let cursor = 0;
 
@@ -316,7 +320,7 @@ class CacheRegistry {
       SpanNames.CACHE_REGISTRY_DELETE_REDIS_KEYS,
       async (span?: Span) => {
         try {
-          const client = await getRedisClient();
+          const client = await getRedisClient(getHostRedisClientOptions());
           const redisKeys = await this.getRedisKeysForProject(projectId);
 
           let deleted = 0;
@@ -396,7 +400,7 @@ class CacheRegistry {
       SpanNames.CACHE_REGISTRY_DELETE_REDIS_KEYS,
       async (span?: Span) => {
         try {
-          const client = await getRedisClient();
+          const client = await getRedisClient(getHostRedisClientOptions());
           const redisKeys = await this.getRedisKeysForProject(projectId);
 
           let deleted = 0;

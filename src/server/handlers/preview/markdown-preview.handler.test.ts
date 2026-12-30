@@ -106,42 +106,116 @@ it("MarkdownPreviewHandler admits the resolver result before reading", async () 
   assertEquals(reads, 0);
 });
 
-it("MarkdownPreviewHandler fails closed before shared source reads", async () => {
-  let reads = 0;
-  const ctx = {
-    projectDir: "/project",
-    isLocalProject: false,
-    requestContext: { mode: "preview" },
-    adapter: {
-      fs: {
-        isMultiProjectMode: () => true,
-        readFile: () => {
-          reads++;
-          throw new Error("shared markdown preview read project source");
-        },
-      },
-    },
-    securityConfig: null,
-  } as unknown as HandlerContext;
+it("MarkdownPreviewHandler does not read a hidden file the resolver returns", async () => {
+  const adapter = createMockAdapter();
+  adapter.fs.files.set("/project/docs/.notes.md", "# Hidden");
+  adapter.fs.files.set("/project/docs/notes.md", "# Shown");
+  adapter.fs.files.set("/project/pages/docs/notes.md", "# Page");
+  const request = async (resolved: string) => {
+    adapter.fs.resolveFile = (path) => Promise.resolve(path === "docs/notes.md" ? resolved : null);
+    const result = await new MarkdownPreviewHandler().handle(
+      new Request("https://tenant.example/docs/notes.md"),
+      makeCtx({ adapter, isLocalProject: true, securityConfig: null }),
+    );
+    return await result.response?.text() ?? "";
+  };
+  assertStringIncludes(await request("docs/notes.md"), "Shown</h1>");
+  adapter.fs.files.set("/project/docs/notes.mdx", "# Component");
+  assertEquals((await request("docs/notes.mdx")).includes("Component"), false);
+  // A page has an address of its own.
+  assertEquals((await request("pages/docs/notes.md")).includes("Page"), false);
+  assertEquals((await request("docs/.notes.md")).includes("Hidden"), false);
+});
+
+it("MarkdownPreviewHandler leaves files of the page directories to page rendering", async () => {
+  const adapter = createMockAdapter();
+  for (const file of ["content/notes.md", "docs/notes.md"]) {
+    adapter.fs.files.set(`/project/${file}`, "# Notes");
+  }
+  const request = (pathname: string, directories: Record<string, string>) =>
+    new MarkdownPreviewHandler().handle(
+      new Request(`https://tenant.example${pathname}`),
+      makeCtx({ adapter, isLocalProject: true, securityConfig: null, config: { directories } }),
+    );
+  for (const pages of ["content", "./content/"]) {
+    assertEquals((await request("/content/notes.md", { pages })).continue, true, pages);
+    assertEquals((await request("/docs/notes.md", { pages })).response?.status, 200, pages);
+  }
+  assertEquals((await request("/docs/notes.md", { pages: "." })).response?.status, 200);
+});
+
+it("MarkdownPreviewHandler does not hand a hidden file to page rendering", async () => {
+  const adapter = createMockAdapter();
+  const files = ["pages/.notes.md", ".veryfront/notes.md", "pages/docs/shown.md"];
+  for (const file of files) adapter.fs.files.set(`/project/${file}`, "# Notes");
+  adapter.fs.resolveFile = (path) => {
+    const relative = path.replace("/project/", "");
+    return Promise.resolve(files.includes(relative) ? relative : null);
+  };
+  const request = (pathname: string) =>
+    new MarkdownPreviewHandler().handle(
+      new Request(`https://tenant.example${pathname}`),
+      makeCtx({
+        adapter,
+        isLocalProject: true,
+        securityConfig: null,
+        config: { router: "pages" },
+      }),
+    );
+  for (const pathname of ["/docs/shown.md", "/.veryfront/chat", "/items/.notes"]) {
+    assertEquals((await request(pathname)).continue, true, pathname);
+  }
+  for (
+    const pathname of [
+      "/.notes.md",
+      "/.veryfront/notes.md",
+      "/docs/pages/.notes.md",
+      "/docs/app/.notes.md",
+      "//.notes.md",
+      "/.notes.md/",
+    ]
+  ) {
+    assertEquals((await request(pathname)).response?.status, 404, pathname);
+  }
+});
+
+it("MarkdownPreviewHandler renders sanitized HTML without the host-execution grant", async () => {
+  const adapter = createMockAdapter();
+  adapter.fs.files.set(
+    "/project/README.md",
+    [
+      "---",
+      'title: "</title><script>titleScript()</script>"',
+      'description: "\\"><script>descriptionScript()</script>"',
+      "---",
+      "# Readme",
+      "<script>bodyScript()</script>",
+      '<img src="x" onerror="imageScript()">',
+      "",
+      "[link](javascript:linkScript())",
+    ].join("\n"),
+  );
+  Object.assign(adapter.fs, {
+    isMultiProjectMode: () => true,
+    runWithContext: (_slug: string, _token: string, fn: () => Promise<unknown>) => fn(),
+  });
 
   const result = await new MarkdownPreviewHandler().handle(
     new Request("https://tenant.example/README.md"),
-    ctx,
+    makeCtx({ adapter, isLocalProject: false, securityConfig: null }),
   );
 
-  assertEquals(result.response?.status, 503);
-  assertEquals(result.response?.headers.get("content-type"), "application/problem+json");
-  assertEquals(reads, 0);
+  assertEquals(result.response?.status, 200);
+  const html = await result.response!.text();
+  assertStringIncludes(html, "Readme</h1>");
+  assertStringIncludes(html, "<a>link</a>");
+  for (const unsafe of ["<script>", "bodyScript", "onerror", "linkScript"]) {
+    assertEquals(html.includes(unsafe), false, unsafe);
+  }
 });
 
 describe("MarkdownPreviewHandler host-execution capability", () => {
   it("renders once the host grants execution", async () => {
-    // The granted counterpart of the shared-runtime denial above. #3364
-    // collapsed the execution surfaces onto requiresIsolatedProjectRuntime so
-    // they could not drift apart, but markdown preview kept a bare
-    // isSharedProjectRuntime check and denied unconditionally. Without this
-    // case, an unconditional denial here is indistinguishable from a correct
-    // fail-closed guard.
     let reads = 0;
     const ctx = {
       projectDir: "/remote/project",

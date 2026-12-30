@@ -5,6 +5,7 @@
  * @module cli/shared/config
  */
 
+import { deriveApiBaseUrl } from "../../src/config/api-base-url.ts";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { basename, join } from "veryfront/internal/platform/path";
@@ -611,7 +612,7 @@ function simulateApiUrl(
   const base = simulatedValue(sources, removals, "VERYFRONT_API_BASE_URL");
   // The same derivation getEnvironmentConfig applies: empty means unset.
   const apiUrl = url?.value || undefined;
-  const apiBaseUrl = base?.value || apiUrl?.replace("/graphql", "/api") || DEFAULT_API_URL;
+  const apiBaseUrl = base?.value ? base.value : deriveApiBaseUrl(apiUrl) ?? DEFAULT_API_URL;
   const simulatedEnv: EnvironmentConfig = { ...env, apiUrl, apiBaseUrl };
   const simulatedConfig = configFile === null || !removals.config
     ? configFile
@@ -1434,7 +1435,7 @@ export interface ApiClient {
   ): Promise<T>;
   post<T>(path: string, body?: unknown, options?: ApiReadOptions): Promise<T>;
   put<T>(path: string, body?: unknown, options?: ApiReadOptions): Promise<T>;
-  patch<T>(path: string, body?: unknown): Promise<T>;
+  patch<T>(path: string, body?: unknown, options?: ApiReadOptions): Promise<T>;
   delete<T>(path: string): Promise<T>;
 }
 
@@ -1459,18 +1460,23 @@ export function formatApiError(data: ApiError, fallback: string): string {
     : message;
 }
 
+/** Add management-token guidance when a project file supplied the credential. */
+export function addApiTokenSourceHint(
+  message: string,
+  status: number,
+  source: ApiTokenSource | undefined,
+): string {
+  if (source !== "env-file") return message;
+  if (status !== 401 && status !== 403 && status !== 404) return message;
+
+  return `${message}. ${veryfrontApiCredentialEnvName()} was loaded from a project .env file. For management commands, run 'veryfront login' and remove or rename the project runtime token, or pass a management token explicitly in the shell.`;
+}
+
 export function createApiClient(
   config: ResolvedConfig,
   transport: typeof fetch = fetch,
 ): ApiClient {
   const { apiUrl, apiToken } = config;
-
-  function addTokenSourceHint(message: string, status: number): string {
-    if (config.apiTokenSource !== "env-file") return message;
-    if (status !== 401 && status !== 403 && status !== 404) return message;
-
-    return `${message}. ${veryfrontApiCredentialEnvName()} was loaded from a project .env file. For management commands, run 'veryfront login' and remove or rename the project runtime token, or pass a management token explicitly in the shell.`;
-  }
 
   async function requestOnce<T>(
     method: string,
@@ -1509,7 +1515,7 @@ export function createApiClient(
         // Keep default error message if JSON parsing fails
       }
 
-      errorMessage = addTokenSourceHint(errorMessage, status);
+      errorMessage = addApiTokenSourceHint(errorMessage, status, config.apiTokenSource);
       const err = new Error(errorMessage) as Error & { status: number };
       err.status = status;
       throw err;
@@ -1621,8 +1627,8 @@ export function createApiClient(
     put<T>(path: string, body?: unknown, options?: ApiReadOptions): Promise<T> {
       return request<T>("PUT", path, body, undefined, options);
     },
-    patch<T>(path: string, body?: unknown): Promise<T> {
-      return request<T>("PATCH", path, body);
+    patch<T>(path: string, body?: unknown, options?: ApiReadOptions): Promise<T> {
+      return request<T>("PATCH", path, body, undefined, options);
     },
     delete<T>(path: string): Promise<T> {
       return request<T>("DELETE", path);

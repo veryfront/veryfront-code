@@ -79,6 +79,19 @@ describe("mcp/tools/skill-tools", () => {
       assertEquals(result.content?.includes("`get_connection_status`"), false);
     });
 
+    it("documents kind filtering for unconnected catalog tools", async () => {
+      const result = await vfGetSkillReference.execute({
+        skill: "veryfront",
+        reference: "references/INTEGRATIONS.md",
+      });
+      const content = result.content?.replace(/\s+/g, " ") ?? "";
+
+      assertEquals(content.includes("does not narrow `catalog_tools`"), false);
+      assertEquals(content.includes("`--kind` filters `catalog_tools`"), true);
+      assertEquals(content.includes("excludes catalog tools with no classification"), true);
+      assertEquals(content.includes("Omit `--kind` to show every catalog tool"), true);
+    });
+
     it("returns an error for a path outside the skill's references", async () => {
       const result = await vfGetSkillReference.execute({
         skill: "veryfront",

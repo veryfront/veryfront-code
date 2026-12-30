@@ -273,7 +273,7 @@ export function createIdentityAccessApi(config: ApiConfig) {
         {
           "route": "/api-keys",
           "method": "POST",
-          "parameters": [],
+          "parameters": [{ "name": "idempotency-key", "in": "header", "required": false }],
           "bodyRequired": false,
           "media": ["application/json"],
           "raw": false,
@@ -927,6 +927,23 @@ export function createIdentityAccessApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    getApiKeySelf: (
+      ...args: ApiArgs<"getApiKeySelf">
+    ): Promise<ApiResult<"getApiKeySelf", false>> =>
+      callOperation<"getApiKeySelf", false>(
+        config,
+        {
+          "route": "/api-keys/self",
+          "method": "GET",
+          "parameters": [],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     getCurrentUser: (
       ...args: ApiArgs<"getCurrentUser">
     ): Promise<ApiResult<"getCurrentUser", false>> =>
@@ -1099,6 +1116,9 @@ export function createIdentityAccessApi(config: ApiConfig) {
           "method": "GET",
           "parameters": [
             { "name": "account_id", "in": "path", "required": true },
+            { "name": "search", "in": "query", "required": false },
+            { "name": "permission", "in": "query", "required": false },
+            { "name": "expires", "in": "query", "required": false },
             { "name": "key_type", "in": "query", "required": false },
             { "name": "status", "in": "query", "required": false },
             { "name": "sort_by", "in": "query", "required": false },
@@ -1343,6 +1363,9 @@ export function createIdentityAccessApi(config: ApiConfig) {
           "method": "GET",
           "parameters": [
             { "name": "project_reference", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
+            { "name": "permission", "in": "query", "required": false },
+            { "name": "expires", "in": "query", "required": false },
             { "name": "key_type", "in": "query", "required": false },
             { "name": "status", "in": "query", "required": false },
             { "name": "sort_by", "in": "query", "required": false },
@@ -1372,7 +1395,7 @@ export function createIdentityAccessApi(config: ApiConfig) {
             { "name": "can_respond", "in": "query", "required": false },
             { "name": "read", "in": "query", "required": false },
             { "name": "archived", "in": "query", "required": false },
-            { "name": "q", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
             { "name": "decision", "in": "query", "required": false },
             { "name": "cursor", "in": "query", "required": false },
             { "name": "limit", "in": "query", "required": false },
@@ -1461,7 +1484,7 @@ export function createIdentityAccessApi(config: ApiConfig) {
             { "name": "project_reference", "in": "path", "required": true },
             { "name": "cursor", "in": "query", "required": false },
             { "name": "limit", "in": "query", "required": false },
-            { "name": "q", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
           ],
           "bodyRequired": false,
           "media": [],

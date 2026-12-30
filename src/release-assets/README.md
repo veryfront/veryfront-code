@@ -53,6 +53,12 @@ content identities and are each acknowledged independently. Public URLs use:
 
 `releaseAssetUrl()` rejects malformed hashes and unsupported extensions.
 
+A browser module can import a project JSON file with
+`import data from "./data.json" with { type: "json" };`. The manifest keeps
+the `.json` source path. The release builder emits a JavaScript module with
+a default export and removes the JSON attribute from imports of that asset.
+A file imported only by server code stays out of the browser manifest.
+
 ### Build acknowledgement
 
 `runReleaseAssetBuild()` fails closed when:
@@ -69,10 +75,15 @@ coverage before its first upload, then accepts only a `ready` acknowledgement
 for the exact manifest version. This prevents an incomplete build from leaving
 unreferenced immutable assets or silently delegating selected entries to JIT.
 
+Before uploading, the executor asks the optional `lookupReleaseAssets()` client
+method which hashes the project's latest published release already includes, and
+uploads only the others. The lookup only saves uploads: if it fails, every asset
+is uploaded, and if the API refuses the manifest with a 400 after a skip, the skipped
+assets are uploaded and the same manifest is put once more.
+
 ### JIT fallback is not an authorization fallback
 
-When manifest consumption is disabled, unavailable, timed out, not ready, or
-invalid, readers return `null`. Callers then use the existing release-scoped JIT
+When a manifest is unavailable, timed out, not ready, or invalid, readers return `null`. Callers then use the existing release-scoped JIT
 module path. This availability fallback does not bypass authentication,
 project scoping, or release scoping.
 
@@ -84,12 +95,11 @@ the existing release-scoped JIT path.
 
 ## Feature flags
 
-All three flags are host deployment settings and default to off. Each is on
-only when set to exactly `1`.
+Both flags are host deployment settings and default to off. Each is on only
+when set to exactly `1`.
 
 | Constant                                             | Environment variable                                  | Effect                                                                             |
 | ---------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `RELEASE_ASSET_MANIFEST_ENV_FLAG`                    | `VERYFRONT_RELEASE_ASSET_MANIFEST`                    | Enables manifest reads for production HTML, hydration, and cache versioning.       |
 | `RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG`       | `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP`       | Enables immutable dependency consumption and requests local dependency generation. |
 | `RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG` | `VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING` | Makes hosted release asset builds use immutable dependency mode.                   |
 
@@ -114,14 +124,26 @@ Hosted release builds run through `runHostedReleaseAssetBuild()` in
 `VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING`. This gate is independent
 of `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP` and of dependency pinning.
 
-- **Gate off (default):** source mode. No vendor is resolved or passed, and the
+Two optional settings limit the gate to some projects while it is ramped:
+
+- `VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT`: share of
+  projects, chosen by a stable hash of the project ID. Unset covers every
+  project; a malformed value covers none.
+- `VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS`: comma-separated
+  project IDs that are covered at any percentage.
+
+Neither has an effect while the gate is off.
+
+- **Gate off (default), or project not covered:** source mode. No vendor is resolved or passed, and the
   build output is the same as a direct source-mode `runReleaseAssetBuild()`.
-- **Gate on:** immutable mode. The vendor is the implementation registered
+- **Gate on and project covered:** immutable mode. The vendor is the implementation registered
   under the `ReleaseAssetHttpDependencyVendor` extension contract
   (`RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT`). If none is registered, the build
   fails with the typed `release-dependency-vendor-missing` error before it
-  begins: nothing is uploaded and no manifest is written. A vendor failure
-  during the build fails the whole build, so a partial dependency graph is
+  begins: nothing is uploaded and no manifest is written. If the immutable
+  build fails before it publishes anything, for example because a library
+  cannot be vendored, the same build runs again in source mode. A manifest is
+  either fully immutable or fully source, so a partial dependency graph is
   never published.
 
 The hosted server registers the `hosted-release-dependency-vendor` built-in
@@ -131,11 +153,40 @@ omit it. Its provider, `vendorHostedHttpImports` in
 Only HTTPS requests to `esm.sh` on the default port without credentials are
 allowed, including redirects and nested imports. Bare React imports resolve
 to the release's React URLs. Each call shares the builder's byte, module,
-depth and time limits across its roots. A denied request, incomplete graph,
-unsupported reference or limit violation stops publication.
+depth and time limits across its roots, and downloads up to 16 modules at a
+time. The trailing source map comment that `esm.sh` adds is dropped. A denied
+request, incomplete graph, unsupported reference or limit violation stops the
+immutable build. Known unsupported cases are import cycles and dynamic imports
+of a computed path.
+
+### Cycles and unsupported dependency graphs
+
+Static JavaScript import cycles are bundled with the registered bundler into
+shared ESM chunks before content addressing. The bundler reads only the fetched,
+validated graph, with no network or filesystem resolution. Each strongly connected
+component is bundled with every member as an entry. Imports leaving a component
+retain their canonical assets, so shared state and module identities are stable
+across separate vendor calls and different root sets. Root URLs retain their
+manifest keys; generated chunks use their immutable asset URLs. Sorted input
+identities make output independent of discovery order. Acyclic graphs retain
+their existing output.
+
+The original host, module, depth and input byte limits still apply. The deadline
+also covers bundling, with cancellation passed to the bundler. Emitted assets
+and their aggregate size must satisfy the byte limits. If bundling still emits
+a cyclic chunk graph, publication fails with `graph_cycle`.
+
+| Unsupported graph                                          | Reason                                                                                      | Examples from the package survey                                           |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Computed dynamic imports                                   | `non_literal_dynamic_import`: the closure cannot be enumerated without running library code | `react-router-dom`, `mapbox-gl`, `pdfjs-dist`, `react-pdf`, `react-player` |
+| More than 1,024 fetched modules                            | `graph_module_limit`: the bounded module budget is unchanged                                | `antd`, `react-syntax-highlighter`                                         |
+| Worker, module-relative file or auxiliary asset references | `unsupported_asset_reference`: those assets are outside the JavaScript/CSS module contract  | `@react-pdf/renderer`, `monaco-editor`                                     |
+| Cycles involving CSS                                       | `unsupported_asset_reference`: cycle bundling accepts JavaScript only                       | CSS import cycles                                                          |
+
+These are graph restrictions, not a package denylist. Package versions and
+entry points can change which restriction applies.
 
 Before turning the gate on, deploy the provider to hosted builders and set
-`VERYFRONT_RELEASE_ASSET_MANIFEST=1` and
 `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP=1` on serving renderers so
 they read the immutable dependency entries.
 
@@ -149,12 +200,26 @@ Metrics, labelled with `dependency_mode`, `outcome` and, on failure,
 
 | Instrument                                  | Records                                    |
 | ------------------------------------------- | ------------------------------------------ |
-| `<prefix>.release_asset.builds`             | One count per hosted build                 |
+| `<prefix>.release_asset.builds`             | One count per build attempt                |
 | `<prefix>.release_asset.build.duration`     | Build duration in milliseconds             |
 | `<prefix>.release_asset.build.dependencies` | Dependency entries in a published manifest |
 
+A release that fell back to source mode counts twice: an `immutable` `fallback`
+and then the `source` outcome. `failure` always means that the release build failed. The build server also logs the reason.
+
 The staging and production ramp is tracked separately in
 veryfront/veryfront-issue-inbox#5798.
+
+## JSON module rollout
+
+Manifest v2 readers accept `.json` source keys for JavaScript assets. This
+reader support does not cause builders to publish additional files.
+
+Deploy reader support to all serving runtimes before enabling builders to
+emit JSON module entries. The API manifest schema already accepts these keys.
+After a JSON-bearing release exists, keep reader support when rolling back:
+reverting only builder emission is safe, but an older reader rejects the
+entire manifest. Existing releases without JSON entries remain compatible.
 
 ## Manifest limits
 

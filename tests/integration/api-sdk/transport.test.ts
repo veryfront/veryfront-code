@@ -16,8 +16,8 @@ describe("canonical SDK configuration", () => {
       );
     }, async () => {
       const config = createApiConfig({
-        baseUrl: "https://api.veryfront.org",
-        getToken: () => "example",
+        apiUrl: "https://api.veryfront.org",
+        authToken: () => "example",
       });
       assertEquals(await config.transport.request("/projects/example"), { id: "example" });
       const response = await config.responseTransport!.request("/projects/example");
@@ -31,8 +31,8 @@ describe("canonical SDK configuration", () => {
       return Promise.reject(new Error("network refusal"));
     }, async () => {
       const config = createApiConfig({
-        baseUrl: "https://api.veryfront.org",
-        getToken: () => "example",
+        apiUrl: "https://api.veryfront.org",
+        authToken: () => "example",
       });
       await assertRejects(() =>
         config.transport.request("/projects", { method: "POST", body: "{}" })
@@ -56,7 +56,7 @@ it("selects upload metadata or bytes without permitting redirects", async () => 
     );
   }, async () => {
     const api = createProjectsApi(
-      createApiConfig({ baseUrl: "https://api.veryfront.org", getToken: () => "example" }),
+      createApiConfig({ apiUrl: "https://api.veryfront.org", authToken: () => "example" }),
     );
     const input = { path: { project_reference: "example", upload_reference: "upload" } };
     assertEquals(await (await api.getUpload(input)).json(), { id: "example" });
@@ -124,7 +124,7 @@ describe("generated API failures", () => {
           ),
         async () => {
           const agents = createAgentsApi(
-            createApiConfig({ baseUrl: "https://api.example.com", getToken: () => "token" }),
+            createApiConfig({ apiUrl: "https://api.example.com", authToken: () => "token" }),
           );
           // An existence check: the caller handles the 404 itself.
           const error = await assertRejects(() =>
@@ -155,7 +155,7 @@ describe("generated API failures", () => {
         () => Promise.resolve(Response.json(problem, { status })),
         async () => {
           const projects = createProjectsApi(
-            createApiConfig({ baseUrl: "https://api.example.com", getToken: () => "token" }),
+            createApiConfig({ apiUrl: "https://api.example.com", authToken: () => "token" }),
           );
           const path = { project_reference: "example" };
           const json = await assertRejects(() => projects.getProject({ path }));
@@ -166,6 +166,36 @@ describe("generated API failures", () => {
             assertEquals(readVeryfrontApiProblem(error)?.slug, problem.slug);
             assertEquals(readVeryfrontApiProblem(error)?.status, status);
           }
+        },
+      );
+    }
+  });
+});
+
+describe("schedule response decoding", () => {
+  it("decodes both reused 200 and created 201 schedule responses", async () => {
+    const { createExecutionApi } = await import("../../../src/api/execution.generated.ts");
+    const id = "22222222-2222-4222-8222-222222222222";
+    const schedule = { id, status: "paused" };
+    for (const status of [200, 201]) {
+      await withMockFetch(
+        () => Promise.resolve(Response.json({ schedule }, { status })),
+        async () => {
+          const api = createExecutionApi(createApiConfig({
+            apiUrl: "https://api.veryfront.org",
+            authToken: () => "",
+            authMode: "none",
+          }));
+          const result = await api.createSchedule({
+            path: { project_reference: "example" },
+            body: {
+              definition_source: "source",
+              source_trigger_id: "daily",
+              source_hash: "example",
+            },
+          });
+          assertEquals(result.schedule.id, id);
+          assertEquals(result.schedule.status, "paused");
         },
       );
     }

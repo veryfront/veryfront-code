@@ -1,13 +1,19 @@
 import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts";
+import { normalizeMiddlewareExport } from "#veryfront/middleware/module-export.ts";
 import type { MiddlewareHandler } from "#veryfront/middleware/core/types.ts";
 import { COMPILATION_ERROR } from "#veryfront/errors";
+import {
+  isApiImportRejection,
+  markApiImportRejection,
+} from "#veryfront/errors/api-import-rejection.ts";
 import { isVirtualFilesystem } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
-import { dirname, join, normalize } from "#veryfront/compat/path/index.ts";
+import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
+import { dirname, join, normalize, resolve } from "#veryfront/compat/path/index.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
-import type { BundlerPlugin } from "veryfront/extensions/bundler";
+import type { BundlerMessage, BundlerPlugin } from "veryfront/extensions/bundler";
 import { cors } from "#veryfront/security";
 import { getBaseLogger, type RequestContext, runWithRequestContextAsync } from "#veryfront/utils";
 import { getEsbuildLoader, getExtension, isWithinDirectory } from "#veryfront/utils/path-utils.ts";
@@ -41,22 +47,22 @@ const logger = baseLogger.component("middleware");
 function createRequestLoggerMiddleware(): MiddlewareFunction {
   return async (c, next) => {
     const start = performance.now();
-    const { pathname } = new URL(c.req.url);
-    const method = c.req.method;
-    const incomingId = c.req.headers.get("x-request-id") ?? "";
+    const { pathname } = new URL(c.request.url);
+    const method = c.request.method;
+    const incomingId = c.request.headers.get("x-request-id") ?? "";
     const requestId = generateRequestId(incomingId);
 
-    const host = c.req.headers.get("host") ?? "";
+    const host = c.request.headers.get("host") ?? "";
     const domain = host.replace(/:\d+$/, "");
-    const projectSlug = c.req.headers.get("x-project-slug") ?? undefined;
-    const projectId = c.req.headers.get("x-project-id") ?? undefined;
-    const releaseId = c.req.headers.get("x-release-id") ?? undefined;
-    const branchId = c.req.headers.get("x-branch-id") ?? undefined;
-    const branchName = c.req.headers.get("x-branch-name") ?? undefined;
+    const projectSlug = c.request.headers.get("x-project-slug") ?? undefined;
+    const projectId = c.request.headers.get("x-project-id") ?? undefined;
+    const releaseId = c.request.headers.get("x-release-id") ?? undefined;
+    const branchId = c.request.headers.get("x-branch-id") ?? undefined;
+    const branchName = c.request.headers.get("x-branch-name") ?? undefined;
 
     const reqLogger = logger.child({
       requestId,
-      request_url: c.req.url,
+      request_url: c.request.url,
       domain,
       project_slug: projectSlug,
       project_id: projectId,
@@ -114,22 +120,62 @@ function createRequestLoggerMiddleware(): MiddlewareFunction {
   };
 }
 
+/**
+ * Whether a project without the host-execution capability may have this
+ * middleware file. `exists()` may answer `false` for a path it could not look
+ * up, so only a not-found answer counts as absent.
+ */
+async function mayHaveMiddleware(path: string, adapter: RuntimeAdapter): Promise<boolean> {
+  try {
+    await adapter.fs.stat(path);
+    return true;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    logger.warn("Project middleware could not be looked up", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return true;
+  }
+}
+
+const MIDDLEWARE_FILES = ["middleware.ts", "middleware.js", "middleware.mjs"];
+
+/**
+ * The project's root middleware file, without reading it. A failed lookup
+ * throws: a server that cannot tell must not answer as if there were none.
+ */
+export async function findMiddlewareFile(
+  projectDir: string,
+  adapter: RuntimeAdapter,
+): Promise<string | undefined> {
+  for (const middlewareFile of MIDDLEWARE_FILES) {
+    try {
+      await adapter.fs.stat(join(projectDir, middlewareFile));
+      return middlewareFile;
+    } catch (error) {
+      if (!isNotFoundError(error)) throw error;
+    }
+  }
+  return undefined;
+}
+
 export async function loadMiddlewareFile(
   projectDir: string,
   adapter: RuntimeAdapter,
   options: MiddlewareLoadOptions = {},
 ): Promise<MiddlewareFunction[]> {
-  const middlewareFiles = ["middleware.ts", "middleware.js", "middleware.mjs"];
+  const allowHostExecution = isExplicitHostProjectCodeExecutionAllowed(options);
 
-  for (const middlewareFile of middlewareFiles) {
+  for (const middlewareFile of MIDDLEWARE_FILES) {
     const middlewarePath = join(projectDir, middlewareFile);
-    if (!(await adapter.fs.exists(middlewarePath))) continue;
     // Shared runtimes may inspect project-scoped metadata to determine that no
     // middleware exists, but they must never read or evaluate a discovered
     // middleware module in the host process.
-    if (!isExplicitHostProjectCodeExecutionAllowed(options)) {
+    if (!allowHostExecution) {
+      if (!(await mayHaveMiddleware(middlewarePath, adapter))) continue;
       throw new ProjectMiddlewareHostExecutionDeniedError();
     }
+    if (!(await adapter.fs.exists(middlewarePath))) continue;
 
     try {
       logger.debug(`Loading ${middlewareFile}`);
@@ -195,8 +241,12 @@ const HAS_EXTENSION_RE = /\.(?:tsx?|jsx?|mjs|cjs|mts|cts|mdx?|css|json)$/;
 const SOURCE_SPECIFIER_EXTENSION_RE = /\.(?:tsx?|jsx?|mjs)$/;
 
 async function isVirtualFile(path: string, adapter: RuntimeAdapter): Promise<boolean> {
-  if (!(await adapter.fs.exists(path))) return false;
-  return (await adapter.fs.stat(path)).isFile;
+  try {
+    return (await adapter.fs.stat(path)).isFile;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    throw error;
+  }
 }
 
 async function resolveVirtualModulePath(
@@ -241,6 +291,10 @@ function getVirtualModuleLoader(path: string): "tsx" | "jsx" | "ts" | "js" | "js
   return VIRTUAL_MODULE_LOADERS[getExtension(path).toLowerCase()] ?? getEsbuildLoader(path);
 }
 
+function rejectMiddlewareImport(text: string) {
+  return { errors: [{ text, detail: markApiImportRejection(new Error(text)) }] };
+}
+
 /**
  * Resolve project-local middleware imports through the runtime adapter.
  *
@@ -274,9 +328,9 @@ function createVirtualProjectMiddlewarePlugin(
           if (candidate === undefined) return { path: args.path, external: true };
 
           if (!isWithinDirectory(projectDir, candidate)) {
-            return {
-              errors: [{ text: `Middleware import "${reported}" is outside the project root` }],
-            };
+            return rejectMiddlewareImport(
+              `Middleware import "${reported}" is outside the project root`,
+            );
           }
 
           const resolved = await resolveVirtualModulePath(candidate, adapter);
@@ -288,9 +342,7 @@ function createVirtualProjectMiddlewarePlugin(
             };
           }
 
-          return {
-            errors: [{ text: `Could not resolve middleware import "${reported}"` }],
-          };
+          return rejectMiddlewareImport(`Could not resolve middleware import "${reported}"`);
         }),
       );
 
@@ -309,6 +361,27 @@ function createVirtualProjectMiddlewarePlugin(
       );
     },
   };
+}
+
+/** A plugin can fail at a valid import. Only its explicit refusals are project faults. */
+function classifyMiddlewareBuildError(
+  error: Error,
+  errors: readonly BundlerMessage[],
+  middlewarePath: string,
+): Error {
+  const projectOnly = errors.length > 0 && errors.every((message) => {
+    if (typeof message?.text !== "string") return false;
+    if (isApiImportRejection(message.detail)) return true;
+    // esbuild resolves glob imports itself, without calling the project resolver.
+    const file = message.location?.file;
+    if (message.pluginName || typeof file !== "string" || !file) return false;
+    if (!message.text.startsWith("Could not resolve ")) return false;
+    const prefix = `${VIRTUAL_PROJECT_NAMESPACE}:`;
+    return file.startsWith(prefix)
+      ? isWithinDirectory(dirname(middlewarePath), file.slice(prefix.length))
+      : resolve(file) === resolve(middlewarePath);
+  });
+  return projectOnly ? markApiImportRejection(error) : error;
 }
 
 async function transpileMiddlewareSource(
@@ -336,11 +409,19 @@ async function transpileMiddlewareSource(
       resolveDir: dirname(middlewarePath),
       sourcefile: middlewarePath,
     },
+  }).catch((error: unknown) => {
+    if (error instanceof Error && "errors" in error && Array.isArray(error.errors)) {
+      throw classifyMiddlewareBuildError(error, error.errors, middlewarePath);
+    }
+    throw error;
   });
 
   const firstError = result.errors?.[0]?.text;
   if (firstError) {
-    throw COMPILATION_ERROR.create({ detail: `Failed to transpile middleware: ${firstError}` });
+    const error = COMPILATION_ERROR.create({
+      detail: `Failed to transpile middleware: ${firstError}`,
+    });
+    throw classifyMiddlewareBuildError(error, result.errors, middlewarePath);
   }
 
   return result.outputFiles?.[0]?.text ?? "export default []";
@@ -401,102 +482,6 @@ async function loadMiddlewareFromRealFS(
   }
 }
 
-/** Describe the shape of the default export that was rejected. */
-function describeDefaultExport(exported: unknown): string {
-  if (Array.isArray(exported)) {
-    if (exported.length === 0) return `Found an empty default export array.`;
-    const badIndex = exported.findIndex((value) => typeof value !== "function");
-    if (badIndex >= 0) {
-      return `Found a default export array with a non-function at index ${badIndex} ` +
-        `(${typeof exported[badIndex]}).`;
-    }
-  }
-
-  if (exported && typeof exported === "object") {
-    const keys = Object.keys(exported as Record<string, unknown>);
-    return keys.length > 0
-      ? `Found a default export of type object with keys: ${keys.join(", ")}.`
-      : `Found a default export of type object with no keys.`;
-  }
-
-  return `Found a default export of type ${typeof exported}.`;
-}
-
-/**
- * Explain what a root middleware file must export. When the module looks like it
- * was written for Next.js, say so, because that is overwhelmingly why this
- * fails. A bad root middleware takes down every route, so the message has
- * to be enough to fix the file without reading the source.
- */
-function invalidMiddlewareExport(
-  middlewareModule: unknown,
-  sourceFile: string,
-  exported: unknown,
-): TypeError {
-  const named = middlewareModule && typeof middlewareModule === "object"
-    ? Object.keys(middlewareModule as Record<string, unknown>)
-    : [];
-
-  const looksLikeNext = named.includes("middleware") &&
-    typeof (middlewareModule as { middleware?: unknown }).middleware === "function";
-
-  const hasDefault = middlewareModule && typeof middlewareModule === "object" &&
-    "default" in middlewareModule;
-
-  const detail = looksLikeNext
-    ? `Found a named "middleware" export, which is the Next.js convention. ` +
-      `Veryfront expects a default export, and its middleware receives ` +
-      `(c, next), where c is a context carrying c.req, not the Request itself.`
-    : hasDefault
-    ? describeDefaultExport(exported)
-    : named.length > 0
-    ? `Found export(s): ${named.join(", ")}.`
-    : `The module has no usable export.`;
-
-  return new TypeError(
-    `Invalid middleware export in ${sourceFile}. ${detail}\n` +
-      `Expected a default export that is a middleware function, or a non-empty ` +
-      `array of them:\n\n` +
-      `  export default async function middleware(c, next) {\n` +
-      `    const response = await next();\n` +
-      `    return response;\n` +
-      `  }\n\n` +
-      `See docs/guides/middleware.md.`,
-  );
-}
-
-function normalizeMiddlewareExport(
-  middlewareModule: unknown,
-  strict = false,
-  sourceFile = "middleware.ts",
-): MiddlewareFunction[] {
-  const exported = middlewareModule && typeof middlewareModule === "object" &&
-      "default" in middlewareModule
-    ? (middlewareModule as { default?: unknown }).default
-    : middlewareModule;
-
-  if (Array.isArray(exported)) {
-    if (
-      strict && (exported.length === 0 || exported.some((value) => typeof value !== "function"))
-    ) {
-      throw invalidMiddlewareExport(middlewareModule, sourceFile, exported);
-    }
-    return exported.filter((middleware): middleware is MiddlewareFunction =>
-      typeof middleware === "function"
-    );
-  }
-
-  if (typeof exported === "function") {
-    return [exported as MiddlewareFunction];
-  }
-
-  if (strict) {
-    throw invalidMiddlewareExport(middlewareModule, sourceFile, exported);
-  }
-
-  return [];
-}
-
 export async function setupMiddleware(
   pipeline: MiddlewarePipeline,
   config: VeryfrontConfig,
@@ -509,7 +494,7 @@ export async function setupMiddleware(
     pipeline.use(cors(corsConfig === true ? {} : corsConfig));
   }
 
-  pipeline.use((c) => requestHandler(c.req));
+  pipeline.use((c) => requestHandler(c.request));
 }
 
 async function enrichSpanWithRequestInfo(

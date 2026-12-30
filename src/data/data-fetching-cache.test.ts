@@ -211,6 +211,14 @@ describe("CacheManager", () => {
   });
 
   describe("createCacheKey", () => {
+    it("separates static data by public origin", () => {
+      const cache = new CacheManager();
+      const key = (origin: string) =>
+        withProductionContext(() => cache.createCacheKey(createContext(origin + "/about")));
+      assertNotEquals(key("https://site.example.test"), key("https://custom.example.test"));
+      assertNotEquals(key("https://site.example.test"), key("http://site.example.test"));
+    });
+
     it("should return null when no context is set", () => {
       const cache = new CacheManager();
       const key = cache.createCacheKey(

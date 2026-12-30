@@ -12,9 +12,9 @@ import { type NormalizedProjectKnowledgeScopeSelector } from "#veryfront/knowled
 import { detectPlatform } from "#veryfront/platform/core-platform.ts";
 import { agentLogger } from "#veryfront/utils";
 import { ensureError } from "#veryfront/errors";
+import { createFailedModuleError } from "./failed-module.ts";
 import { isExplicitHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
 import { assertProjectModulesRunHere } from "./host-evaluation.ts";
-import { registerSkill, skillRegistry } from "#veryfront/skill/registry.ts";
 import {
   type DiscoveryConfig,
   type DiscoveryHandler,
@@ -26,7 +26,6 @@ import { importAgentModule, importModule } from "./transpiler.ts";
 import { findTypeScriptFiles } from "./file-discovery.ts";
 import {
   agentHandler,
-  discoverSkills,
   evalHandler,
   promptHandler,
   resourceHandler,
@@ -41,7 +40,8 @@ import {
   discoverRuntimeAgentMarkdownEntrypoint,
 } from "./handlers/runtime-agent-markdown-handler.ts";
 import { beginAgentInventory, finishAgentInventory, recordAgentSource } from "./agent-sources.ts";
-import { filenameToId } from "./discovery-utils.ts";
+import { filenameToId, resolveDiscoveryDir } from "./discovery-utils.ts";
+import { replaceProjectSkills } from "./declarative-discovery.ts";
 
 const logger = agentLogger.component("discovery");
 
@@ -138,11 +138,6 @@ function compareDiscoveryFiles(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
-function resolveDiscoveryDir(baseDir: string, dir: string): string {
-  if (baseDir === "") return dir;
-  return `${baseDir}/${dir}`;
-}
-
 function collectNamedDiscoveryCandidates<T, Candidate, Prepared>(
   module: unknown,
   handler: DiscoveryHandler<T, Candidate, Prepared>,
@@ -181,6 +176,19 @@ function getCandidateId<T, Candidate, Prepared>(
   return candidate.exportName;
 }
 
+/** What {@link DiscoveryConfig.loadAgentModule} loads. */
+const AGENT_MODULE_TYPES = ["agent", "tool", "prompt"];
+
+async function loadItemModule(
+  file: string,
+  typeName: string,
+  context: FileDiscoveryContext,
+): Promise<unknown> {
+  if (context.loadModule) return await context.loadModule(file);
+  if (AGENT_MODULE_TYPES.includes(typeName)) return await importAgentModule(file, context);
+  return await importModule(file, context);
+}
+
 /**
  * Discover items of a specific type in a directory
  */
@@ -204,12 +212,10 @@ async function discoverItems<T, Candidate, Prepared>(
   for (const file of files) {
     let module: unknown;
     try {
-      module = handler.typeName === "agent" || handler.typeName === "tool"
-        ? await importAgentModule(file, context)
-        : await importModule(file, context);
+      module = await loadItemModule(file, handler.typeName, context);
     } catch (error) {
       if (error instanceof DiscoveryUnavailableError) throw error;
-      result.errors.push({ file, error: ensureError(error) });
+      result.errors.push(createFailedModuleError(file, ensureError(error), handler.typeName));
 
       if (verbose) {
         logger.error(`Error loading ${file}:`, error);
@@ -320,6 +326,44 @@ async function discoverConfiguredItems<T, Candidate, Prepared>(
   }
 }
 
+function createEmptyDiscoveryResult(): DiscoveryResult {
+  return {
+    tools: new Map(),
+    agents: new Map(),
+    skills: new Map(),
+    resources: new Map(),
+    prompts: new Map(),
+    workflows: new Map(),
+    tasks: new Map(),
+    schedules: new Map(),
+    webhooks: new Map(),
+    evals: new Map(),
+    errors: [],
+  };
+}
+
+/**
+ * Discover one kind of item from modules that `loadModule` evaluates
+ * elsewhere. Files are visited and items are named as in {@link discoverAll}.
+ */
+export async function discoverItemsWith<T, Candidate, Prepared>(
+  handler: DiscoveryHandler<T, Candidate, Prepared>,
+  { baseDir, dirs, fsAdapter, loadModule }:
+    & Required<Pick<FileDiscoveryContext, "baseDir" | "fsAdapter" | "loadModule">>
+    & { dirs: string[] },
+): Promise<DiscoveryResult["errors"]> {
+  const result = createEmptyDiscoveryResult();
+  const context: FileDiscoveryContext = {
+    platform: detectPlatform(),
+    baseDir,
+    fsAdapter,
+    loadModule,
+    onReadError: (file, error) => result.errors.push({ file, error: ensureError(error) }),
+  };
+  await discoverConfiguredItems(dirs, dirs, baseDir, result, context, handler);
+  return result.errors;
+}
+
 /**
  * Discover all items in configured directories
  */
@@ -343,23 +387,15 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     cacheNamespace: config.cacheNamespace,
     baseDir,
     ...(hostExecutionAllowed ? { allowHostProjectCodeExecution: true } : {}),
-    ...(config.loadAgentModule ? { loadAgentModule: config.loadAgentModule } : {}),
+    // Whoever loads modules elsewhere must learn that some were not found because
+    // the source could not be read.
+    ...(config.loadAgentModule
+      ? { loadAgentModule: config.loadAgentModule, abortOnReadError: true }
+      : {}),
     assertCurrent: config.assertCurrent,
   };
 
-  const result: DiscoveryResult = {
-    tools: new Map(),
-    agents: new Map(),
-    skills: new Map(),
-    resources: new Map(),
-    prompts: new Map(),
-    workflows: new Map(),
-    tasks: new Map(),
-    schedules: new Map(),
-    webhooks: new Map(),
-    evals: new Map(),
-    errors: [],
-  };
+  const result = createEmptyDiscoveryResult();
 
   // Discover tools
   await discoverConfiguredItems(
@@ -372,32 +408,10 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     config.verbose,
   );
 
-  // Clear stale skills before any skill registration so deleted/renamed
-  // skills are removed. Global skills are discovered BEFORE agents so that
-  // directory-agent colocated skills (registered during agent discovery)
-  // survive the clear and owned-short-name shadow diagnostics can see the
-  // global ids they shadow.
-  skillRegistry.clear();
-
-  // Discover skills (parallel path — markdown-based, not TypeScript import)
-  for (const dir of config.skillDirs ?? ["skills"]) {
-    const skillResult = await discoverSkills(
-      resolveDiscoveryDir(baseDir, dir),
-      context,
-      config.verbose,
-    );
-    for (const [id, skill] of skillResult.skills) {
-      if (result.skills.has(id)) {
-        logger.warn(`Duplicate skill "${id}" across discovery roots; keeping first registration`);
-        continue;
-      }
-      registerSkill(id, skill);
-      result.skills.set(id, skill);
-    }
-    result.errors.push(
-      ...skillResult.errors.map((e) => ({ file: e.file, error: e.error })),
-    );
-  }
+  // Global skills are discovered BEFORE agents so that directory-agent
+  // colocated skills (registered during agent discovery) survive the clear and
+  // owned-short-name shadow diagnostics can see the global ids they shadow.
+  await replaceProjectSkills(config, result, context);
 
   // Discover agents. Keep this phase separate from unrelated global primitive diagnostics.
   const agentErrorStart = result.errors.length;

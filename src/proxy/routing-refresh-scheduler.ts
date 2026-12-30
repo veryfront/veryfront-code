@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { unrefTimer } from "#veryfront/platform/compat/process.ts";
 
 /**
@@ -36,12 +37,14 @@ export class RoutingRefreshScheduler {
   schedule(key: string, delayMs: number, refresh: Refresh): void {
     this.cancel(key);
     if (this.closed || this.maxConcurrent <= 0) return;
-    const timer = setTimeout(() => {
-      this.timers.delete(key);
-      if (this.closed || this.pending.size >= this.maxPending) return;
-      this.pending.set(key, refresh);
-      this.drain();
-    }, delayMs);
+    const timer = runOutsideRequests(() =>
+      setTimeout(() => {
+        this.timers.delete(key);
+        if (this.closed || this.pending.size >= this.maxPending) return;
+        this.pending.set(key, refresh);
+        this.drain();
+      }, delayMs)
+    );
     this.timers.set(key, timer);
     unrefTimer(timer);
   }

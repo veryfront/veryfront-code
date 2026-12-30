@@ -8,6 +8,17 @@ import {
   assertStrictEquals,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { FakeTime } from "#std/testing/time";
+import {
+  createAgUiEncoderState,
+  mapRuntimeStreamEventToAgUiEvents,
+} from "#veryfront/agent/ag-ui/encoder.ts";
+import {
+  captureOperatorFailureCodes,
+  type OperatorFailureCapture,
+} from "#veryfront/observability/operator-failure-code.test-helpers.ts";
+import { RuntimeEmptyResponseError } from "./empty-response-recovery.ts";
+import { UnknownConfiguredToolsError } from "./tool-helpers.ts";
 import {
   _resetShimForTests,
   type AttributeValue,
@@ -1179,6 +1190,8 @@ describe("chat-stream-handler", () => {
 
       const processing = processStream(result, state, controller, encoder, "t", {
         localToolInputIdleTimeoutMs: 10,
+        // The timer is driven manually below; keep its deadline clock manual too.
+        streamLifecyclePolicy: { clock: new ManualMonotonicClock() },
         setTimeoutFn: ((callback: () => void, timeoutMs?: number) => {
           const id = ++nextTimerId;
           pendingTimers.set(id, { callback, timeoutMs: timeoutMs ?? 0 });
@@ -1504,6 +1517,9 @@ describe("chat-stream-handler", () => {
         await processStream(result, state, controller, encoder, "t", {
           streamIdleTimeoutMs: 10,
           requireProviderFinish: false,
+          // Scheduling between reasoning-start and the signature must not
+          // consume the first-progress budget. The pending read still times out.
+          streamLifecyclePolicy: { clock: new ManualMonotonicClock() },
         });
         assertEquals(state.finishReason, kind === "tool" ? "tool-calls" : "stop");
       });
@@ -1717,6 +1733,198 @@ describe("chat-stream-handler", () => {
       assertEquals(error.name, "RuntimeProviderStreamFailure");
       assertEquals(reads, 0);
       assertEquals(state.finishReason, null);
+      // The log names the deadline instead of redacting the cause's message.
+      assertEquals(summarizeErrorCausesForLog(error), [
+        { name: "Error", message: "Provider stream exceeded required finish deadline" },
+      ]);
+    });
+
+    it("keeps a required-finish stream that streams past the attempt budget", async () => {
+      // A long healthy call: every part arrives well inside the budget, but the
+      // whole call takes twice as long as it. The gateway completes it, so the
+      // run must not fail with "Provider stream exceeded required finish deadline".
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      let now = 0;
+      const result = {
+        fullStream: {
+          async *[Symbol.asyncIterator]() {
+            for (let index = 0; index < 5; index++) {
+              now += 400;
+              yield { type: "text-delta", text: `chunk ${index} ` };
+            }
+            now += 400;
+            yield {
+              type: "finish",
+              finishReason: "stop",
+              totalUsage: { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
+            };
+          },
+        },
+        textStream: emptyAsyncIterable(),
+      };
+      await processStream(result, state, controller, encoder, "t", {
+        streamRequiresFinish: true,
+        streamLifecyclePolicy: {
+          attemptTimeoutMs: 1_000,
+          clock: {
+            nowMs: () => now,
+            waitUntil: () => new Promise<"deadline">(() => {}),
+          },
+        },
+      });
+      assertEquals(now, 2_400);
+      assertEquals(state.finishReason, "stop");
+      assertEquals(state.usage?.totalTokens, 8);
+    });
+
+    it("still fails a required-finish stream that goes quiet after progress", async () => {
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      const pending = Promise.withResolvers<IteratorResult<unknown>>();
+      let now = 0;
+      let reads = 0;
+      const delays: number[] = [];
+      let fireDeadline: (() => void) | undefined;
+      const processing = processStream(
+        {
+          fullStream: {
+            [Symbol.asyncIterator]() {
+              return {
+                next: () => {
+                  reads++;
+                  if (reads === 1) {
+                    now = 400;
+                    return Promise.resolve({
+                      done: false,
+                      value: { type: "text-delta", text: "partial " },
+                    });
+                  }
+                  if (reads === 2) {
+                    // The local status wrapper emits these on a timer while the
+                    // provider is silent; they are not provider activity.
+                    now = 1_300;
+                    return Promise.resolve({
+                      done: false,
+                      value: {
+                        type: "data-tool-call-status",
+                        data: {
+                          toolCallId: "call-1",
+                          toolCallName: "lookup",
+                          status: "pending_input",
+                        },
+                      },
+                    });
+                  }
+                  // One pending read, then the end, so a regression fails
+                  // instead of reading the cleanup's finish part forever.
+                  if (reads === 3) return pending.promise;
+                  return Promise.resolve({ done: true, value: undefined });
+                },
+                return: () => Promise.resolve({ done: true, value: undefined }),
+              };
+            },
+          },
+          textStream: emptyAsyncIterable(),
+        },
+        state,
+        controller,
+        encoder,
+        "t",
+        {
+          streamRequiresFinish: true,
+          streamLifecyclePolicy: {
+            attemptTimeoutMs: 1_000,
+            clock: {
+              nowMs: () => now,
+              waitUntil: () => new Promise<"deadline">(() => {}),
+            },
+          },
+          setTimeoutFn: ((callback: () => void, delay: number) => {
+            delays.push(delay);
+            fireDeadline = callback;
+            return delays.length;
+          }) as typeof setTimeout,
+          clearTimeoutFn: (() => {}) as typeof clearTimeout,
+        },
+      );
+      processing.catch(() => {});
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        // The read after the provider's last part gets the whole budget, not what
+        // was left of a budget that started with the stream. The synthetic status
+        // part does not restart it.
+        assertEquals(delays, [1_000, 1_000, 100]);
+        fireDeadline!();
+        const error = await assertRejects(() => processing) as Error;
+        assertEquals(error.name, "RuntimeProviderStreamFailure");
+        assertEquals(state.finishReason, null);
+      } finally {
+        pending.resolve({ done: false, value: { type: "finish", finishReason: "stop" } });
+        await processing.catch(() => {});
+      }
+    });
+
+    it("fails a wrapped required-finish source that goes silent during tool input", async () => {
+      // Production sources are wrapped by the tool-input status timer, which emits
+      // a status part every 5 s while the provider sends nothing. Those parts must
+      // not keep the call open past the budget.
+      const time = new FakeTime(0);
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      const silent = Promise.withResolvers<IteratorResult<unknown>>();
+      let reads = 0;
+      let settled = false;
+      try {
+        const source = createRuntimeStreamSource(() => ({
+          fullStream: {
+            [Symbol.asyncIterator]() {
+              return {
+                next: () => {
+                  reads++;
+                  if (reads === 1) {
+                    return Promise.resolve({
+                      done: false,
+                      value: { type: "tool-input-start", id: "tc-1", toolName: "list_files" },
+                    });
+                  }
+                  if (reads === 2) return silent.promise;
+                  return Promise.resolve({ done: true, value: undefined });
+                },
+                return: () => {
+                  silent.resolve({ done: true, value: undefined });
+                  return Promise.resolve({ done: true, value: undefined });
+                },
+              };
+            },
+          },
+          textStream: emptyAsyncIterable(),
+        }), ["veryfront__list_files"]);
+        const processing = processStream(source, state, controller, encoder, "t", {
+          availableToolNames: ["veryfront__list_files"],
+          streamRequiresFinish: true,
+          streamLifecyclePolicy: {
+            attemptTimeoutMs: 14_000,
+            clock: {
+              nowMs: () => Date.now(),
+              waitUntil: () => new Promise<"deadline">(() => {}),
+            },
+          },
+        });
+        processing.then(() => settled = true, () => settled = true);
+        for (let elapsed = 0; elapsed < 20_000 && !settled; elapsed += 1_000) {
+          await time.tickAsync(1_000);
+        }
+        assert(settled, "the stalled call must end within its budget");
+        const error = await assertRejects(() => processing) as Error;
+        assertEquals(error.name, "RuntimeProviderStreamFailure");
+        assertEquals(summarizeErrorCausesForLog(error), [
+          { name: "Error", message: "Provider stream exceeded required finish deadline" },
+        ]);
+      } finally {
+        silent.resolve({ done: true, value: undefined });
+        time.restore();
+      }
     });
 
     it("accepts a required provider stream finish and preserves its usage", async () => {
@@ -5865,5 +6073,136 @@ describe("stream first-token timing", () => {
 
     assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
     assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+});
+
+describe("operator codes for run failures without a public code", () => {
+  let capture: OperatorFailureCapture | undefined;
+  afterEach(() => capture?.restore());
+
+  function callerRunErrors(event: Record<string, unknown>) {
+    return mapRuntimeStreamEventToAgUiEvents(createAgUiEncoderState(), event as never)
+      .filter(({ event: type }) => type === "RunError")
+      .map(({ payload }) => {
+        // Timing stamps vary per call; the caller-visible error is everything else.
+        const { elapsedMs: _elapsedMs, emittedAt: _emittedAt, timestamp: _timestamp, ...error } =
+          payload as Record<string, unknown>;
+        return error;
+      });
+  }
+
+  it("gives an unrecognized provider failure a code that callers never see", () => {
+    capture = captureOperatorFailureCodes();
+    const privateDetail = "upstream said PRIVATE_DETAIL_TOKEN";
+    const event = resolveRuntimeExecutionErrorEvent(
+      createRuntimeProviderStreamFailure(new Error(privateDetail)),
+    );
+
+    assertEquals(event, { type: "error", error: "Provider stream failed" });
+    assertEquals(callerRunErrors(event), [{ message: "Provider stream failed" }]);
+    assertEquals(capture.codes(), ["PROVIDER_FAILURE_UNCLASSIFIED"]);
+    assertEquals(JSON.stringify(capture.logs).includes("PROVIDER_FAILURE_UNCLASSIFIED"), true);
+    assertEquals(JSON.stringify(capture).includes("PRIVATE_DETAIL_TOKEN"), false);
+  });
+
+  it("gives the fallback a code chosen from the error class, not its text", () => {
+    capture = captureOperatorFailureCodes();
+    const event = resolveRuntimeExecutionErrorEvent(new Error("NOT_A_CODE_FROM_TEXT"));
+
+    assertEquals(event, { type: "error", error: "NOT_A_CODE_FROM_TEXT" });
+    assertEquals(callerRunErrors(event), [{ message: "NOT_A_CODE_FROM_TEXT" }]);
+    assertEquals(capture.codes(), ["RUNTIME_FAILURE_UNCLASSIFIED"]);
+  });
+
+  it("gives an unconfigured tool failure its own code", () => {
+    capture = captureOperatorFailureCodes();
+    const error = new UnknownConfiguredToolsError("Unknown tools: private_tool");
+
+    const expected = { type: "error", error: "An agent tool is not configured correctly." };
+    assertEquals(resolveRuntimeExecutionErrorEvent(error), expected);
+    assertEquals(resolveRuntimeStreamErrorEvent(error), expected);
+    assertEquals(callerRunErrors(expected), [{ message: expected.error }]);
+    assertEquals(capture.codes(), ["AGENT_TOOLS_NOT_CONFIGURED", "AGENT_TOOLS_NOT_CONFIGURED"]);
+    assertEquals(JSON.stringify(capture).includes("private_tool"), false);
+  });
+
+  it("labels an unrecognized provider error part as a provider failure", async () => {
+    capture = captureOperatorFailureCodes();
+    const { events, controller, encoder } = createSSECollector();
+    const result = createMockResult([
+      { type: "error", error: new Error("Provider timeout") },
+      { type: "finish", finishReason: "error", totalUsage: null },
+    ]);
+
+    await processStream(result, createStreamState(), controller, encoder, "t");
+
+    assertEquals(events, [{ type: "error", error: "Provider timeout" }]);
+    assertEquals(capture.codes(), ["PROVIDER_FAILURE_UNCLASSIFIED"]);
+  });
+
+  it("records nothing for a failure that already carries a public code", () => {
+    capture = captureOperatorFailureCodes();
+    const event = resolveRuntimeExecutionErrorEvent(new RuntimeEmptyResponseError());
+
+    assertEquals(typeof event.code, "string");
+    assertEquals(capture.codes(), []);
+  });
+
+  function lifecycleFailure(
+    code: string,
+    extra: { providerCode?: string } = {},
+  ): StreamLifecycleFailure {
+    return new StreamLifecycleFailure({
+      code: code as never,
+      phase: "streaming",
+      source: "provider",
+      retryable: false,
+      publicMessage: "The model stream ended unexpectedly",
+      ...extra,
+    });
+  }
+
+  it("gives a lifecycle failure without a public code its lifecycle code", () => {
+    for (
+      const code of [
+        "TOOL_INPUT_TIMEOUT",
+        "TOOL_INPUT_INCOMPLETE",
+        "STREAM_ATTEMPT_TIMEOUT",
+        "PROTOCOL_VIOLATION",
+        "PROVIDER_STREAM_ERROR",
+        "PROVIDER_TERMINAL_ERROR",
+      ]
+    ) {
+      capture = captureOperatorFailureCodes();
+      const error = lifecycleFailure(code);
+
+      const event = resolveRuntimeExecutionErrorEvent(error);
+      const relayed = resolveRelayableExecutionFailure(error);
+
+      assertEquals(event, { type: "error", error: "The model stream ended unexpectedly" });
+      assertEquals(relayed, { message: "The model stream ended unexpectedly" });
+      assertEquals(callerRunErrors(event), [{ message: "The model stream ended unexpectedly" }]);
+      // The stream path resolves both the SSE event and the relay failure; it records once.
+      assertEquals(capture.codes(), [code]);
+      capture.restore();
+    }
+  });
+
+  it("records nothing for a lifecycle failure that already carries a public code", () => {
+    capture = captureOperatorFailureCodes();
+    resolveRuntimeExecutionErrorEvent(lifecycleFailure("FIRST_PROGRESS_TIMEOUT"));
+    resolveRuntimeExecutionErrorEvent(
+      lifecycleFailure("PROVIDER_TERMINAL_ERROR", { providerCode: "PROVIDER_RATE_LIMITED" }),
+    );
+
+    assertEquals(capture.codes(), []);
+  });
+
+  it("does not record a lifecycle code outside the platform set", () => {
+    capture = captureOperatorFailureCodes();
+    const event = resolveRuntimeStreamErrorEvent(lifecycleFailure("INJECTED_CODE"));
+
+    assertEquals(event, { type: "error", error: "The model stream ended unexpectedly" });
+    assertEquals(capture.codes(), ["RUNTIME_FAILURE_UNCLASSIFIED"]);
   });
 });

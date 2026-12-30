@@ -1,3 +1,4 @@
+import { readAgentAvatarUrl } from "#veryfront/agent/runtime-agent-config.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { isResponseLike } from "../service/response-like.ts";
@@ -21,7 +22,7 @@ import {
   createStreamTransformState,
   finalizeRunEvents,
   formatAgUiEvent,
-  mapRuntimeEventToAgUi,
+  mapRuntimeEventToClient,
 } from "#veryfront/internal-agents/ag-ui-sse.ts";
 import { streamDataStreamEvents } from "../streaming/data-stream.ts";
 
@@ -206,7 +207,7 @@ async function createAgUiRuntimeStreamResponse(
         for await (
           const event of streamDataStreamEvents(upstreamBody) as AsyncIterable<AgUiRuntimePart>
         ) {
-          for (const mapped of mapRuntimeEventToAgUi(state, event)) {
+          for (const mapped of mapRuntimeEventToClient(state, event)) {
             prepareToolResultIfNeeded(mapped.event, mapped.payload);
             if (!enqueueEvent(controller, mapped.event, mapped.payload)) {
               return;
@@ -263,7 +264,7 @@ async function createAgUiRuntimeDirectStreamResponse(
   return await createAgUiRuntimeStreamResponse({
     agentId: agent.id,
     agentName: agent.config.name ?? agent.id,
-    agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
+    agentAvatarUrl: readAgentAvatarUrl(agent.config),
     request,
     upstreamBody: upstream.body,
     upstreamStatus: upstream.status,
@@ -330,7 +331,7 @@ async function createAgUiRuntimeInjectedToolsStreamResponse(
   return await createAgUiRuntimeStreamResponse({
     agentId: agent.id,
     agentName: agent.config.name ?? agent.id,
-    agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
+    agentAvatarUrl: readAgentAvatarUrl(agent.config),
     request,
     upstreamBody,
     upstreamStatus: 200,

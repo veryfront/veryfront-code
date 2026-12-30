@@ -3044,3 +3044,129 @@ it("fits the list query guidance and search contract within the startup budget",
   assert(JSON.stringify(search).length <= 1800);
   assert(search.description.includes("list only"));
 });
+
+it("resolves compact platform queries like their full forms in previews and loads", () => {
+  const discovery = platform("projects", "Files");
+  const authorized = [
+    ...["veryfront__Read", "veryfront__read", "local"].map((name) => ({
+      ...definition(name, "Document"),
+      discovery,
+    })),
+    { ...definition("veryfront__Read_other", "Other"), discovery: platform("agents", "Files") },
+    { ...definition("outlook__read", "Mail"), discovery },
+    Object.assign(hiddenDefinition("veryfront__Read_hidden", "Hidden"), { discovery }),
+  ];
+  for (
+    const [query, full, expected] of [
+      ["@projects/files", "veryfront__projects__files__", [
+        "local",
+        "veryfront__Read",
+        "veryfront__read",
+      ]],
+      [
+        "projects/files#Read..Read",
+        "veryfront__projects__files__#veryfront__Read..veryfront__Read",
+        ["veryfront__Read"],
+      ],
+      [
+        "@projects/files#Read..Read",
+        "veryfront__projects__files__#veryfront__Read..veryfront__Read",
+        ["veryfront__Read"],
+      ],
+      [
+        "@projects/files#Read..read",
+        "veryfront__projects__files__#veryfront__Read..veryfront__read",
+        ["veryfront__Read", "veryfront__read"],
+      ],
+    ] satisfies [string, string, string[]][]
+  ) {
+    const preview = searchToolExposureMetadata({ query, authorized });
+    assertEquals(preview.matches.map((m) => m.name), expected);
+    assertEquals(preview, searchToolExposureMetadata({ query: full, authorized }));
+    const state = createToolExposureState();
+    const result = searchToolExposure({ query, authorized, state });
+    assertEquals(
+      result,
+      searchToolExposure({ query: full, authorized, state: createToolExposureState() }),
+    );
+    assertEquals([...state.loadedToolNames], expected);
+  }
+  assertEquals(
+    searchToolExposureMetadata({ query: "@projects/fiels", authorized }).suggestedGroup,
+    "veryfront__projects__files__",
+  );
+});
+
+it("loads all eight eval tools on the first agents/evals search without the map marker", () => {
+  const discovery = platform("agents", "Evals");
+  const names = [
+    "create_eval",
+    "create_eval_run",
+    "get_eval",
+    "get_eval_run",
+    "get_eval_run_report",
+    "get_eval_source",
+    "list_evals",
+    "update_eval",
+  ].map((id) => "veryfront__" + id);
+  const authorized = [
+    ...names.map((name) => ({ ...definition(name, "Eval"), discovery })),
+    { ...definition("outlook__get_eval", "Mail"), discovery },
+    Object.assign(hiddenDefinition("veryfront__delete_eval", "Hidden"), { discovery }),
+  ];
+  const query = "agents/evals";
+  const preview = searchToolExposureMetadata({ query, authorized });
+  assertEquals(preview.matches.map((m) => m.name), names);
+  assertEquals(preview.remaining, 0);
+  const state = createToolExposureState();
+  const result = searchToolExposure({ query, authorized, state });
+  assertEquals(result.loadedCount, 8);
+  assertEquals(result.remaining, 0);
+  assertEquals([...state.loadedToolNames], names);
+});
+
+it("preserves literal names and ordinary text searches for slash paths", () => {
+  const groupTool = {
+    ...definition("veryfront__list_evals", "List evals"),
+    discovery: platform("agents", "Evals"),
+  };
+  const authorized = [
+    groupTool,
+    definition("agents/evals", "Local"),
+    definition("read_docs", "Read docs/agents"),
+  ];
+  for (
+    const [query, expected] of [["agents/evals", "agents/evals"], [
+      "docs/agents",
+      "read_docs",
+    ]] as const
+  ) {
+    const state = createToolExposureState();
+    const result = searchToolExposure({ query, authorized, state });
+    assertEquals([...state.loadedToolNames], [expected]);
+    assertEquals(result.remaining, undefined);
+    const preview = searchToolExposureMetadata({ query, authorized });
+    assertEquals(preview.matches.map((m) => m.name), [expected]);
+    assertEquals(preview.remaining, undefined);
+  }
+});
+
+it("phrase previews count distinct omitted names across the visible and deferred catalogs", () => {
+  const readers = Array.from(
+    { length: 12 },
+    (_, i) => definition(`reader_${i}`, "Inspect mailbox quota"),
+  );
+  const query = "mailbox quota";
+  const result = searchToolExposureMetadata({
+    query,
+    available: [readers[0]!],
+    authorized: [...readers, readers[11]!, definition("other", "Export documents")],
+  });
+  assertEquals(result.resultCount, 10);
+  assertEquals(new Set(result.matches.map((match) => match.name)).size, 10);
+  assertEquals(result.remaining, 2);
+  assertEquals(result.loadedCount, 0);
+  const exactFit = searchToolExposureMetadata({ query, authorized: readers.slice(0, 10) });
+  assertEquals(exactFit.resultCount, 10);
+  assertEquals(exactFit.remaining, undefined);
+});

@@ -21,9 +21,13 @@ import { deleteEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/proces
 import { handlePageModule } from "./page-module-handler.ts";
 
 function makeCtx(projectDir: string): HandlerContext {
+  const adapter = createMockAdapter();
+  for (const page of ["docs", "index"]) {
+    adapter.fs.files.set(`${projectDir}/pages/${page}.tsx`, "export default () => null;");
+  }
   return {
     projectDir,
-    adapter: createMockAdapter(),
+    adapter,
     securityConfig: null,
   };
 }
@@ -87,6 +91,50 @@ describe("server/handlers/request/module/page-module-handler", () => {
     clearReactVersionCache();
     await destroyRendererAdapter();
     setRendererInitializer(undefined);
+  });
+
+  it("follows the names of page files in a relative project directory", async () => {
+    setRendererInitializer(createInitializer(() =>
+      Promise.resolve({
+        html: "",
+        pageModule: { type: "component", code: "export default () => null;", slug: "docs" },
+      } as unknown as Awaited<ReturnType<Renderer["renderPage"]>>)
+    ));
+    const source = "export default () => null;";
+    for (const projectDir of ["site", "pages", "/app"]) {
+      // Some adapters report the path of a file from inside the project directory.
+      for (const isProjectRelative of [false, true]) {
+        const ctx = makeCtx(projectDir);
+        const { fs } = ctx.adapter as ReturnType<typeof createMockAdapter>;
+        const root = isProjectRelative ? "" : `${projectDir}/`;
+        fs.files.set(`${root}app/mail.tsx`, source);
+        fs.files.set(`${root}app/open.tsx`, `"use client"; ${source}`);
+        if (isProjectRelative) {
+          Object.assign(fs, {
+            resolveFile: (base: string) => {
+              const path = `${base.slice(projectDir.length + 1)}.tsx`;
+              return Promise.resolve(fs.files.has(path) ? path : null);
+            },
+          });
+        }
+        for (
+          const [router, page, status] of [
+            ["pages", "docs", 200],
+            ["app", "open", 200],
+            ["app", "mail", 404],
+          ] as const
+        ) {
+          ctx.config = { router };
+          const url = `http://localhost/_veryfront/pages/${page}.js`;
+          const response = await callPageModule(new Request(url), ctx);
+          await response.body?.cancel();
+          assertEquals(
+            [projectDir, isProjectRelative, page, response.status],
+            [projectDir, isProjectRelative, page, status],
+          );
+        }
+      }
+    }
   });
 
   it("renders a remembered requested snapshot after the project advances", async () => {
@@ -286,6 +334,28 @@ describe("server/handlers/request/module/page-module-handler", () => {
       restoreEnv(DEPENDENCY_PINNING_ENV_FLAG, originalFlag);
       clearReactVersionCache();
     }
+  });
+
+  it("answers 404 for a dot-segment slug outside local development", async () => {
+    const rendered: string[] = [];
+    setRendererInitializer(createInitializer((slug) => {
+      rendered.push(slug);
+      return Promise.reject(new Error("rendered"));
+    }));
+    const request = () => new Request("http://localhost/_veryfront/pages/.veryfront/notes.js");
+    for (const resolvedEnvironment of ["production", "preview"] as const) {
+      const response = await callPageModule(request(), {
+        ...makeCtx("/project"),
+        resolvedEnvironment,
+      });
+      await response.body?.cancel();
+      assertEquals(response.status, 404, resolvedEnvironment);
+    }
+    assertEquals(rendered, []);
+
+    const local = await callPageModule(request(), { ...makeCtx("/project"), isLocalProject: true });
+    await local.body?.cancel();
+    assertEquals(rendered, [".veryfront/notes"]);
   });
 
   it("hides internal render error details from the client", async () => {

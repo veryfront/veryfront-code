@@ -6,6 +6,7 @@ import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { register, unregister } from "#veryfront/extensions/contracts.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
+import { resolveDependencyPinningCohort } from "#veryfront/transforms/esm/dependency-pinning-cohort.ts";
 import type { recordReleaseAssetBuild } from "#veryfront/observability/metrics/index.ts";
 import type {
   ReleaseAssetBuildClient,
@@ -18,6 +19,8 @@ import {
   RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG,
   RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT,
   RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG,
+  RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS_ENV,
+  RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT_ENV,
 } from "./constants.ts";
 import {
   type HostedReleaseAssetBuildInput,
@@ -97,20 +100,76 @@ describe("release-assets/hosted-dependency-vendoring", () => {
   describe("gate", () => {
     it("is off unless the hosted gate is exactly 1", () => {
       const flag = RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG;
-      assertEquals(isHostedDependencyVendoringEnabled(envReader({})), false);
-      assertEquals(isHostedDependencyVendoringEnabled(envReader({ [flag]: "true" })), false);
-      assertEquals(isHostedDependencyVendoringEnabled(envReader({ [flag]: "0" })), false);
-      assertEquals(isHostedDependencyVendoringEnabled(envReader({ [flag]: "1" })), true);
+      assertEquals(isHostedDependencyVendoringEnabled("proj-uuid", envReader({})), false);
+      assertEquals(
+        isHostedDependencyVendoringEnabled("proj-uuid", envReader({ [flag]: "true" })),
+        false,
+      );
+      assertEquals(
+        isHostedDependencyVendoringEnabled("proj-uuid", envReader({ [flag]: "0" })),
+        false,
+      );
+      assertEquals(
+        isHostedDependencyVendoringEnabled("proj-uuid", envReader({ [flag]: "1" })),
+        true,
+      );
     });
 
     it("ignores the consumer import-map flag and dependency pinning", () => {
       assertEquals(
-        isHostedDependencyVendoringEnabled(envReader({
-          [RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG]: "1",
-          [DEPENDENCY_PINNING_ENV_FLAG]: "1",
-        })),
+        isHostedDependencyVendoringEnabled(
+          "proj-uuid",
+          envReader({
+            [RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG]: "1",
+            [DEPENDENCY_PINNING_ENV_FLAG]: "1",
+          }),
+        ),
         false,
       );
+    });
+  });
+
+  describe("rollout percentage", () => {
+    const projects = Array.from({ length: 1_000 }, (_, index) => `project-${index}`);
+    const covered = (percent?: string, extra: Record<string, string> = {}) => {
+      const readEnv = envReader({
+        [RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG]: "1",
+        ...(percent === undefined
+          ? {}
+          : { [RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT_ENV]: percent }),
+        ...extra,
+      });
+      return projects.filter((id) => isHostedDependencyVendoringEnabled(id, readEnv));
+    };
+
+    it("covers every project when unset or 100, and none at 0 or when malformed", () => {
+      assertEquals(covered().length, 1_000);
+      assertEquals(covered("100").length, 1_000);
+      for (const percent of ["0", "", "ten", "101", "-5"]) {
+        assertEquals(covered(percent), [], `percent "${percent}"`);
+      }
+    });
+
+    it("picks a stable share of projects, and keeps them when it grows", () => {
+      const ten = covered("10");
+      const fifty = new Set(covered("50"));
+      assert(ten.length > 70 && ten.length < 130, `10% picked ${ten.length}`);
+      assert(fifty.size > 440 && fifty.size < 560, `50% picked ${fifty.size}`);
+      assertEquals(covered("10"), ten);
+      assertEquals(ten.every((id) => fifty.has(id)), true);
+    });
+
+    it("picks other projects than dependency pinning does at the same percentage", () => {
+      const pinned = projects.filter((id) =>
+        resolveDependencyPinningCohort(id, { rolloutBasisPoints: 1_000, projectAllowlist: [] })
+      );
+      assert(covered("10").filter((id) => pinned.includes(id)).length < 40);
+    });
+
+    it("adds listed projects at any percentage, but not while the flag is off", () => {
+      const list = { [RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS_ENV]: "project-7" };
+      assertEquals(covered("0", list), ["project-7"]);
+      assertEquals(isHostedDependencyVendoringEnabled("project-7", envReader(list)), false);
     });
   });
 
@@ -291,6 +350,118 @@ describe("release-assets/hosted-dependency-vendoring", () => {
         durationMs: 0,
         failureCode: "release-asset-build-failed",
       }]);
+    });
+
+    it("gate on: builds in source mode when the immutable build publishes nothing", async () => {
+      const calls: string[] = [];
+      const metrics: MetricInput[] = [];
+      const seen: ReleaseAssetBuildInput[] = [];
+      const result = await runHostedReleaseAssetBuild(hostedInput(makeClient(calls)), TEMP_DIR, {
+        enabled: true,
+        resolveVendor: () => fakeVendor,
+        now: () => 0,
+        run: async (input) => {
+          seen.push(input);
+          await input.client.beginReleaseAssetManifestBuild("v");
+          if (input.dependencyMode === "source") {
+            await input.client.putReleaseAssetManifest("v", { dependencies: {} });
+            return READY;
+          }
+          await input.client.reportReleaseAssetManifestState("v", "failed", "graph_cycle");
+          return { ...READY, success: false, state: "failed", error: "graph_cycle" };
+        },
+        record: (metric) => metrics.push(metric),
+      });
+
+      assertEquals(result, READY);
+      assertEquals(seen.map((input) => input.dependencyMode), ["immutable", "source"]);
+      assertEquals(Object.hasOwn(seen[1]!, "vendorHttpImports"), false);
+      // One build for the API: begun once, and never reported as failed.
+      assertEquals(calls, ["begin", "put"]);
+      assertEquals(metrics, [{
+        dependencyMode: "immutable",
+        outcome: "fallback",
+        durationMs: 0,
+      }, {
+        dependencyMode: "source",
+        outcome: "success",
+        durationMs: 0,
+        dependencyCount: 0,
+      }]);
+    });
+
+    it("gate on: a stored-asset lookup reaches the client and still allows a source build", async () => {
+      const calls: string[] = [];
+      const client: ReleaseAssetBuildClient = {
+        ...makeClient(calls),
+        lookupReleaseAssets: (version, hashes) => {
+          calls.push(`lookup ${version} ${hashes.join()}`);
+          return Promise.resolve(["a"]);
+        },
+      };
+      const modes: string[] = [];
+      const result = await runHostedReleaseAssetBuild(hostedInput(client), TEMP_DIR, {
+        enabled: true,
+        resolveVendor: () => fakeVendor,
+        run: async (input) => {
+          modes.push(input.dependencyMode);
+          await input.client.beginReleaseAssetManifestBuild("v");
+          assertEquals(await input.client.lookupReleaseAssets?.("v", ["a", "b"]), ["a"]);
+          return input.dependencyMode === "source"
+            ? READY
+            : { ...READY, success: false, state: "failed", error: "graph_cycle" };
+        },
+        record: () => {},
+      });
+
+      assertEquals(result, READY);
+      assertEquals(modes, ["immutable", "source"]);
+      assertEquals(calls, ["begin", "lookup v a,b", "lookup v a,b"]);
+    });
+
+    it("gate on: reports the failure when the source build fails too", async () => {
+      const calls: string[] = [];
+      const result = await runHostedReleaseAssetBuild(hostedInput(makeClient(calls)), TEMP_DIR, {
+        enabled: true,
+        resolveVendor: () => fakeVendor,
+        run: async (input) => {
+          await input.client.beginReleaseAssetManifestBuild("v");
+          await input.client.reportReleaseAssetManifestState("v", "failed", "broken page");
+          return {
+            ...READY,
+            success: false,
+            state: "failed",
+            error: `${input.dependencyMode}: broken page`,
+          };
+        },
+        record: () => {},
+      });
+
+      assertEquals(result.error, "source: broken page");
+      assertEquals(calls, ["begin", "report"]);
+    });
+
+    it("gate on: does not build again once publication has started", async () => {
+      const calls: string[] = [];
+      const outcomes: string[] = [];
+      let runs = 0;
+      const result = await runHostedReleaseAssetBuild(hostedInput(makeClient(calls)), TEMP_DIR, {
+        enabled: true,
+        resolveVendor: () => fakeVendor,
+        run: async (input) => {
+          runs++;
+          await input.client.beginReleaseAssetManifestBuild("v");
+          await input.client.uploadReleaseAsset("v", "h", "text/javascript", new Uint8Array());
+          await input.client.reportReleaseAssetManifestState("v", "failed", "upload rejected");
+          return { ...READY, success: false, state: "failed", error: "upload rejected" };
+        },
+        record: (metric) => outcomes.push(metric.outcome),
+      });
+
+      assertEquals(result.success, false);
+      assertEquals(runs, 1);
+      assertEquals(outcomes, ["failure"]);
+      assertEquals(calls, ["begin", "upload", "report"]);
     });
 
     it("records and rethrows an untyped error from the build", async () => {

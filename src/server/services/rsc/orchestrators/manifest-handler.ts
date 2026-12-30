@@ -206,11 +206,10 @@ export class ManifestHandler {
         throw new Error(`Client component ${id} has an invalid project-relative module path`);
       }
 
-      const exportName = meta.exports.includes(id)
-        ? id
-        : meta.exports.includes("default")
-        ? "default"
-        : meta.exports[0] ?? "default";
+      let exportName = meta.exportName ?? id;
+      if (!meta.exports.includes(exportName)) {
+        exportName = meta.exports.includes("default") ? "default" : meta.exports[0] ?? "default";
+      }
       const graphRel = rel ?? meta.path;
       contentVersions.push(`${id}:${meta.contentHash ?? ""}`);
 

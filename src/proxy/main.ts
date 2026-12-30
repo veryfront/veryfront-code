@@ -14,6 +14,7 @@ import {
  * - VERYFRONT_PROXY_API_CLIENT_ID: OAuth client ID
  * - VERYFRONT_PROXY_API_CLIENT_SECRET: OAuth client secret
  * - VERYFRONT_PROXY_API_BASE_URL: Veryfront API base URL
+ * - VERYFRONT_FRAMEWORK_POOLS: Host-provided JSON pairs of profile digest and renderer origin
  * - VERYFRONT_SERVER_URL: URL of the production server service
  * - VERYFRONT_PROXY_URL: Optional proxy bind URL (e.g. http://0.0.0.0:8080)
  * - LOCAL_PROJECTS: JSON map of slug → filesystem path (for dev)
@@ -21,6 +22,9 @@ import {
  * - VERYFRONT_PROXY_EXPECTED_REPLICAS: Minimum proxy replicas required to acknowledge routing changes
  * - VERYFRONT_PROXY_ROUTING_INVALIDATION_SECRET: HMAC secret for Redis routing events and acknowledgements
  * - VERYFRONT_PROXY_DENY_LEGACY_MANAGED_AGENT_ROUTES: Exact boolean cutover switch (default false)
+ * - VERYFRONT_REQUIRE_DEDICATED_ROUTING: "assigned" serves a project that has a dedicated server
+ *   from that server or answers 503; "true" also looks up the assignment on every request.
+ *   By default the shared server answers when a dedicated server cannot be used
  * - VERYFRONT_API_INTERNAL_URL: API URL for internal endpoints (falls back to VERYFRONT_PROXY_API_BASE_URL)
  * - VERYFRONT_API_INTERNAL_USER: Basic auth user for internal API
  * - VERYFRONT_API_INTERNAL_PASS: Basic auth pass for internal API
@@ -46,6 +50,7 @@ import {
   describeUpstreamErrorCause,
   getReplayableRequestBodies,
   getUpstreamRetryCount,
+  isEveryAttemptUnconnected,
   isRefusedRunDispatch,
   shouldRetryUpstreamRequest,
   waitForUpstreamRetryDelay,
@@ -82,11 +87,12 @@ import {
 } from "./shutdown-lifecycle.ts";
 import { proxyLogger, runWithProxyRequestContext } from "./logger.ts";
 import { getProxyFailureLogLevel } from "./log-noise.ts";
+import { createFrameworkPools, FrameworkPoolUnavailable } from "./framework-pools.ts";
 import { createRendererRouterFromEnvironment } from "./renderer-router.ts";
 import { DedicatedServerLookupUnavailable, ServerResolver } from "./server-resolver.ts";
 import {
   hasDedicatedAssignmentContext,
-  parseRequiredDedicatedRouting,
+  parseDedicatedRoutingMode,
   retryDedicatedTarget,
   websocketRendererOrigin,
 } from "./dedicated-routing-policy.ts";
@@ -104,9 +110,11 @@ import { handleReleaseAssetRequest, isReleaseAssetPath } from "./asset-handler.t
 import { type ProxyRequestLifecycle, runProxyRequestLifecycle } from "./request-lifecycle.ts";
 import {
   createClientClosedRequestResponse,
+  createDedicatedRuntimeUnavailableResponse,
   createUpstreamFailureResponse,
   createUpstreamNotStartedResponse,
   createUpstreamTimeoutResponse,
+  DEDICATED_RUNTIME_UNAVAILABLE_STATUS,
   UPSTREAM_FAILURE_STATUS,
   UPSTREAM_NOT_STARTED_STATUS,
   UPSTREAM_TIMEOUT_STATUS,
@@ -203,20 +211,30 @@ const rendererRouter = createRendererRouterFromEnvironment(PRODUCTION_SERVER_URL
 const apiInternalUrl = getEnv("VERYFRONT_API_INTERNAL_URL") || config.apiBaseUrl;
 const apiInternalUser = getEnv("VERYFRONT_API_INTERNAL_USER") || "";
 const apiInternalPass = getEnv("VERYFRONT_API_INTERNAL_PASS") || "";
-const requireDedicatedRouting = parseRequiredDedicatedRouting(
+const dedicatedRoutingMode = parseDedicatedRoutingMode(
   getHostEnvExcludingEnvFile("VERYFRONT_REQUIRE_DEDICATED_ROUTING"),
 );
+const requireDedicatedRouting = dedicatedRoutingMode !== "off";
 const serverResolver = new ServerResolver(
   apiInternalUrl,
   apiInternalUser,
   apiInternalPass,
   undefined,
-  { requireAssignment: requireDedicatedRouting },
+  {
+    requireAssignment: requireDedicatedRouting,
+    cacheAssignments: dedicatedRoutingMode === "assigned",
+  },
 );
 const proxyHttpIsolation = await startProxyHttpIsolation({
-  requireDedicatedRouting,
+  requireDedicatedRouting: dedicatedRoutingMode === "strict",
   localProjects: config.localProjects ?? {},
 });
+
+const frameworkPools = createFrameworkPools(
+  getHostEnvExcludingEnvFile("VERYFRONT_FRAMEWORK_POOLS"),
+  dedicatedRoutingMode,
+  !!proxyHttpIsolation,
+);
 
 const { hostname: HOST, port: PORT } = resolveProxyBinding();
 const WS_CONNECT_TIMEOUT_MS = 30_000;
@@ -298,6 +316,7 @@ const routingInvalidationLogger = {
     proxyLogger.error(msg, extra ?? {}, error),
 };
 const proxyHandler = createProxyHandler({
+  requireProfileRouting: frameworkPools.enabled,
   config,
   cache,
   logger: routingInvalidationLogger,
@@ -367,8 +386,13 @@ async function handleWebSocketUpgrade(req: Request, url: URL): Promise<HttpHandl
   const projectSlug = context.projectSlug;
 
   let dedicatedWebSocketUrl: string | null = null;
-  if (requireDedicatedRouting) {
-    try {
+  let poolOrigin: string | undefined;
+  try {
+    poolOrigin = await frameworkPools.resolve(
+      context,
+      (id) => serverResolver.resolveFrameworkAssignment(id),
+    );
+    if (!poolOrigin && requireDedicatedRouting) {
       if (
         !hasDedicatedAssignmentContext(
           context.projectSlug,
@@ -379,12 +403,15 @@ async function handleWebSocketUpgrade(req: Request, url: URL): Promise<HttpHandl
         throw new DedicatedServerLookupUnavailable();
       }
       dedicatedWebSocketUrl = await serverResolver.resolve(context.environmentId);
-    } catch {
-      // Refuse before the WebSocket upgrade; never bridge an unknown assignment
-      // to the shared renderer or reveal the private control-plane error.
-      proxyLogger.warn("503 WebSocket dedicated assignment unavailable");
-      return jsonErrorResponse(503, { error: "Dedicated Runtime Unavailable" });
     }
+  } catch (error) {
+    if (error instanceof FrameworkPoolUnavailable) {
+      return jsonErrorResponse(503, { error: error.message });
+    }
+    // Refuse before the WebSocket upgrade; never bridge an unknown assignment
+    // to the shared renderer or reveal the private control-plane error.
+    proxyLogger.warn("503 WebSocket dedicated assignment unavailable");
+    return createDedicatedRuntimeUnavailableResponse();
   }
 
   const { url: targetUrl, headers: bridgeHeaders } = buildRendererBridgeRequest(
@@ -392,7 +419,7 @@ async function handleWebSocketUpgrade(req: Request, url: URL): Promise<HttpHandl
     url,
     context,
     websocketRendererOrigin(
-      PRODUCTION_SERVER_URL,
+      poolOrigin ?? PRODUCTION_SERVER_URL,
       dedicatedWebSocketUrl,
       requireDedicatedRouting,
     ),
@@ -547,7 +574,8 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
       const upstreamResponse = (response: Response) =>
         ctx.isLocalProject || !projectHost(ctx.host) ? response : filterProjectCookies(response);
 
-      return runWithProxyRequestContext(
+      // Awaited so the catch below answers a failure inside the request context.
+      return await runWithProxyRequestContext(
         {
           requestId,
           projectSlug: ctx.projectSlug,
@@ -587,6 +615,11 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
           ) {
             throw new DedicatedServerLookupUnavailable();
           }
+          // Resolve once, before any body is consumed. Retries stay on this profile.
+          const poolOrigin = await frameworkPools.resolve(
+            ctx,
+            (id) => serverResolver.resolveFrameworkAssignment(id),
+          );
           let pinnedDedicatedUrl: string | null = null;
           if (proxyHttpIsolation) {
             const route = await proxyHttpIsolation.route(
@@ -613,9 +646,10 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
           let lastError: Error | null = null;
           // Every attempt's failure, so a not-started answer proves no attempt was delivered.
           const attemptErrors: unknown[] = [];
-          // Strict mode pins the first assigned endpoint for this request. A
+          let usedSharedServer = false;
+          // Required dedicated routing pins the first assigned endpoint for this request. A
           // connection failure may retry that same endpoint, never shared code.
-          let skipDedicated = false;
+          let skipDedicated = poolOrigin !== undefined;
 
           for (let attempt = 0; attempt <= maxRetries; attempt++) {
             req.signal.throwIfAborted();
@@ -625,7 +659,8 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
                 "proxy.resolve_server",
                 () => serverResolver.resolve(ctx.environmentId),
               ));
-            const baseUrl = dedicatedServerUrl ??
+            if (!dedicatedServerUrl) usedSharedServer = true;
+            const baseUrl = poolOrigin ?? dedicatedServerUrl ??
               rendererRouter?.resolve(ctx.projectSlug) ??
               PRODUCTION_SERVER_URL;
             // Collapse leading slashes to prevent protocol-relative URL interpretation (e.g. "//cms/..." → hostname "cms")
@@ -771,6 +806,8 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
 
           // All retries exhausted or non-retryable error
           const ms = Math.round(performance.now() - startTime);
+          const dedicatedServerRefused = dedicatedRoutingMode === "assigned" &&
+            !usedSharedServer && isEveryAttemptUnconnected(attemptErrors);
           if (isRefusedRunDispatch(req, url.pathname, attemptErrors)) {
             // The runtime refused every connection (for example while its pod is
             // being replaced), so neither the run nor its resumed stream started:
@@ -785,7 +822,15 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
               },
             );
             lifecycle.end(UPSTREAM_NOT_STARTED_STATUS, lastError as Error);
-            return withProxyTiming(createUpstreamNotStartedResponse());
+            return withProxyTiming(createUpstreamNotStartedResponse(dedicatedServerRefused));
+          }
+          if (dedicatedServerRefused) {
+            proxyLogger.warn(
+              `${DEDICATED_RUNTIME_UNAVAILABLE_STATUS} ${req.method} ${url.pathname} (no connection to the dedicated server)`,
+              { ms, ...describeUpstreamErrorCause(lastError) },
+            );
+            lifecycle.end(DEDICATED_RUNTIME_UNAVAILABLE_STATUS, lastError as Error);
+            return withProxyTiming(createDedicatedRuntimeUnavailableResponse());
           }
           const logLevel = getProxyFailureLogLevel(
             UPSTREAM_FAILURE_STATUS,
@@ -804,12 +849,14 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
     } catch (error) {
       if (req.signal.aborted) throw error;
       const ms = Math.round(performance.now() - startTime);
+      if (error instanceof FrameworkPoolUnavailable) {
+        lifecycle.end(503, error);
+        return withProxyTiming(jsonErrorResponse(503, { error: error.message }));
+      }
       if (error instanceof DedicatedServerLookupUnavailable) {
         proxyLogger.warn(`503 ${req.method} ${url.pathname}`, { ms });
         lifecycle.end(503, error);
-        return withProxyTiming(jsonErrorResponse(503, {
-          error: "Dedicated Runtime Unavailable",
-        }));
+        return withProxyTiming(createDedicatedRuntimeUnavailableResponse());
       }
       captureApplicationError(error, {
         boundary: "proxy.request",

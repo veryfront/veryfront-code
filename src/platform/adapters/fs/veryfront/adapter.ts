@@ -20,7 +20,7 @@ import {
   startSharedInitialization,
 } from "../../shared-initialization.ts";
 import { createHash, type Hash } from "node:crypto";
-import { createError, toError } from "#veryfront/errors";
+import { createError, NETWORK_ERROR, toError } from "#veryfront/errors";
 import type {
   CacheStats,
   ContentSource,
@@ -78,7 +78,7 @@ import {
 import { createNotFoundLikeError, isNotFoundLikeError } from "./read-operations-helpers.ts";
 import { DEFAULT_VERYFRONT_API_SUCCESS_BODY_BYTES } from "../../veryfront-api-transport.ts";
 import { requireBoundedFileReadLimit } from "../../bounded-file-read.ts";
-import { getCurrentRequestContext } from "./request-context.ts";
+import { getCurrentRequestContext, hasSingleUseCredential } from "./request-context.ts";
 import { formatSourceSnapshotHeaderValue } from "./source-snapshot-header.ts";
 import {
   scopeFileListCacheKeyToRequestAuthority,
@@ -114,6 +114,7 @@ function sourceObservationDescriptor(value: unknown) {
 const SourceObservationBufferCompare = Buffer.compare;
 const SourceObservationBufferFrom = Buffer.from;
 const ArrayPrototypeSome = Array.prototype.some;
+const ArrayPrototypeFilter = Array.prototype.filter;
 const IntrinsicReflectApply = Reflect.apply;
 const IntrinsicPerformance = performance;
 const PerformanceNow = IntrinsicPerformance.now;
@@ -909,6 +910,12 @@ interface VerifiedListingRead {
   listing: SourceListingStart;
 }
 
+function includesPath(paths: readonly string[], path: string): boolean {
+  return IntrinsicReflectApply(ArrayPrototypeSome, paths, [
+    (candidate: string) => candidate === path,
+  ]) === true;
+}
+
 function toSnapshotProjectPath(file: SourceSnapshotFile): string | undefined {
   const path = getOwnSourceSnapshotValue(file, "path");
   return typeof path === "string" ? normalizeSourceSnapshotRetainPath(path) : undefined;
@@ -1131,6 +1138,12 @@ export class VeryfrontFSAdapter implements FSAdapter {
   /** Last successful source check and generation of the materialized snapshot. */
   private sourceSnapshotCheckedAt = 0;
   #sourceSnapshotVersion = nextSourceSnapshotGeneration();
+  /**
+   * The config files in the last complete list of a release. A release's files
+   * never change, so this holds after the list itself has expired.
+   */
+  #releaseConfig?: { releaseId: string; configPaths: readonly string[] };
+  #sourceRevision?: { cacheKey: string; version: number; dataGeneration: number; etag: string };
   #sourceSnapshotIdentity: string | undefined;
   #sourceSnapshotFiles: SourceSnapshotFile[] | undefined;
   private hasAppliedSourceSnapshot = false;
@@ -1162,6 +1175,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
   /** Read sequence of the newest listing applied to the snapshot. */
   #appliedListingReadSequence = 0;
   #appliedListingRecoveryScope: string | undefined;
+  /** Credential-scoped listing key that only this adapter can ever read. */
+  #singleUseFileListKey: string | undefined;
   /**
    * Forced published-listing reads that may become their credential's
    * listing, keyed by the ticket handed to the reader. Each is used once.
@@ -1244,16 +1259,36 @@ export class VeryfrontFSAdapter implements FSAdapter {
     return `${this.apiBaseUrl}|${this.#getSourceSnapshotIdentity(context)}`;
   }
 
-  #fetchSourceListing(
+  async #fetchSourceListing(
     context: ResolvedContentContext,
     signal?: AbortSignal,
+    revalidateKey?: string,
   ): ReturnType<typeof fetchSourceListingForContext> {
-    return fetchSourceListingForContext(
+    const revision = this.#sourceRevision;
+    // A reserved-data poke can replace files without advancing the snapshot
+    // version. Never pair that patched array with the old branch validator.
+    const previous = revision && revision.cacheKey === revalidateKey &&
+        revision.version === this.#sourceSnapshotVersion &&
+        revision.dataGeneration === this.#reservedDataGeneration && this.#sourceSnapshotFiles
+      ? { etag: revision.etag, files: this.#sourceSnapshotFiles }
+      : undefined;
+    const listing = await fetchSourceListingForContext(
       this.client,
       context,
       this.#getSourceContentKey(context),
       signal,
+      previous,
     );
+    if (context.sourceType !== "branch" && context.releaseId) {
+      const configPaths = IntrinsicReflectApply(ArrayPrototypeFilter, VERYFRONT_CONFIG_FILES, [
+        (configPath: string) =>
+          IntrinsicReflectApply(ArrayPrototypeSome, listing.files, [
+            (file: SourceSnapshotFile) => toSnapshotProjectPath(file) === configPath,
+          ]),
+      ]) as string[];
+      this.#releaseConfig = { releaseId: context.releaseId, configPaths };
+    }
+    return listing;
   }
 
   /**
@@ -1262,12 +1297,23 @@ export class VeryfrontFSAdapter implements FSAdapter {
    * another adapter can assemble it just as cheaply, and uploading a complete
    * project on every fresh credential costs more than it saves. The retained
    * listing answers this adapter's reads instead.
+   *
+   * A published listing read with a single-use credential stays in memory too:
+   * the key names that credential, so no other request could read the copy.
+   * The key is remembered because later phases of the run may refresh the
+   * listing from a context that does not carry the marker.
    */
   async #storeFileList(
     cacheKey: string,
     listing: { files: Array<{ path: string; content?: string }>; contentReused: boolean },
   ): Promise<void> {
-    if (listing.contentReused && this.cache.isDistributed()) return;
+    if (
+      hasSingleUseCredential() && this.getEffectiveContentContext()?.sourceType !== "branch"
+    ) {
+      this.#singleUseFileListKey = cacheKey;
+    }
+    const memoryOnly = listing.contentReused || this.#singleUseFileListKey === cacheKey;
+    if (memoryOnly && this.cache.isDistributed()) return;
     await this.cache.setAsync(cacheKey, listing.files);
   }
 
@@ -1357,7 +1403,16 @@ export class VeryfrontFSAdapter implements FSAdapter {
     cacheKey: string,
     files: Array<{ path: string; content?: string }>,
     listing: SourceListingStart,
+    etag?: string,
   ): void {
+    this.#sourceRevision = etag
+      ? {
+        cacheKey,
+        version: this.#sourceSnapshotVersion,
+        dataGeneration: listing.dataGeneration,
+        etag,
+      }
+      : undefined;
     const retainedAt = currentTime();
     const startedAt = listing.startedAt;
     this.retainedFileList = {
@@ -1791,7 +1846,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
         this.#noteListingApplied(initializationListing);
         // Retain after the generation bump so the first read can reuse the
         // initialized snapshot even when the configured cache keeps nothing.
-        this.retainFileList(cacheKey, files, initializationListing);
+        this.retainFileList(cacheKey, files, initializationListing, fetchedListing.etag);
         return true;
       });
 
@@ -2013,6 +2068,41 @@ export class VeryfrontFSAdapter implements FSAdapter {
     }
 
     await joinSharedInitialization(flight, signal);
+  }
+
+  /**
+   * The release's file list decides whether a config file is missing. A failed
+   * read alone would replace the project's own config with the defaults.
+   */
+  async #readPublishedConfig<T>(path: string, read: () => Promise<T>): Promise<T> {
+    const releaseId = this.getEffectiveContentContext()?.releaseId;
+    const configPath = this.normalizer.normalize(path);
+    // Only a read may load the first list, so ask again after each one.
+    const isAbsent = () =>
+      this.#releaseConfig !== undefined && this.#releaseConfig.releaseId === releaseId &&
+      !includesPath(this.#releaseConfig.configPaths, configPath);
+    try {
+      return await read();
+    } catch (error) {
+      if (
+        !releaseId || !isNotFoundLikeError(error) ||
+        !includesPath(VERYFRONT_CONFIG_FILES, configPath) || isAbsent()
+      ) {
+        throw error;
+      }
+      try {
+        return await read();
+      } catch (retryError) {
+        if (!isNotFoundLikeError(retryError) || isAbsent()) throw retryError;
+      }
+      logger.error("Published config could not be read", {
+        projectSlug: this.projectSlug,
+        releaseId,
+        configPath,
+      });
+      // Without the 404 as its cause: callers take that for a missing config.
+      throw NETWORK_ERROR.create({ detail: `Could not read ${configPath}` });
+    }
   }
 
   #isConfigAbsentFromCurrentListing(path: string, recoveryScope: string): boolean {
@@ -2254,7 +2344,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
             this.statOps.clearIndex();
             this.dirOps.clearTree();
           }
-          this.retainFileList(effectiveCacheKey, files, warmupListing);
+          this.retainFileList(effectiveCacheKey, files, warmupListing, fetchedListing.etag);
           return true;
         });
 
@@ -2917,7 +3007,11 @@ export class VeryfrontFSAdapter implements FSAdapter {
     // The stat index this listing can vouch for: the refreshing request's
     // credential scope and the index generation as the fetch starts.
     const indexAuthority = this.statOps.captureIndexAuthority();
-    const fetchedListing = await this.#fetchSourceListing(effectiveRefreshContext, signal);
+    const fetchedListing = await this.#fetchSourceListing(
+      effectiveRefreshContext,
+      signal,
+      cacheKey,
+    );
     throwIfAborted(signal);
     let files = fetchedListing.files;
     const result = await this.#runSourceSnapshotMutation(async () => {
@@ -2934,7 +3028,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
       // newer than this listing.
       files = this.#overlayReservedDataPatches(files, refreshListing);
       const listing = { ...fetchedListing, files };
-      const sourceChanged = !sourceSnapshotsEqual(this.#sourceSnapshotFiles, files);
+      const sourceChanged = this.#sourceSnapshotFiles !== files &&
+        !sourceSnapshotsEqual(this.#sourceSnapshotFiles, files);
       if (sourceChanged) {
         this.fileListWarmupFlight = null;
         this.fileListWarmupPromise = null;
@@ -2999,7 +3094,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       for (const key of this.branchMissRecoveryFailures.keys()) {
         if (key.startsWith(recoveryKeyPrefix)) this.branchMissRecoveryFailures.delete(key);
       }
-      this.retainFileList(cacheKey, files, refreshListing);
+      this.retainFileList(cacheKey, files, refreshListing, fetchedListing.etag);
 
       return { applied: true, sourceChanged };
     });
@@ -3250,7 +3345,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     await this.#ensureInitialized(options.signal);
     return this.#withBranchSnapshotRecovery(
       path,
-      () => this.readOps.readTextFile(path, options),
+      () => this.#readPublishedConfig(path, () => this.readOps.readTextFile(path, options)),
       { signal: options.signal },
     );
   }
@@ -3273,7 +3368,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     await this.#ensureInitialized(options.signal);
     return this.#withBranchSnapshotRecovery(
       path,
-      () => this.readOps.readTextFile(path, options),
+      () => this.#readPublishedConfig(path, () => this.readOps.readTextFile(path, options)),
       { signal: options.signal },
     );
   }
@@ -3383,9 +3478,12 @@ export class VeryfrontFSAdapter implements FSAdapter {
    * list and must not pay for the fetch, but a caller that has no other way to
    * obtain it -- CSP derivation on a release-backed context, where nothing else
    * populates the cache -- would otherwise read empty on every request forever.
+   * @param options.omitStaleContent leave out the content of files that are
+   * being invalidated. The cached list can still hold the source from before
+   * an edit until the invalidation finishes.
    */
   async getAllSourceFiles(
-    options: { waitForWarmup?: boolean } = {},
+    options: { waitForWarmup?: boolean; omitStaleContent?: boolean } = {},
   ): Promise<Array<{ path: string; content?: string }>> {
     if (!this.contentContext) {
       logger.debug("getAllSourceFiles called without contentContext", {
@@ -3430,7 +3528,14 @@ export class VeryfrontFSAdapter implements FSAdapter {
       sourceFilesWithContent: fileSummary.sourceFilesWithContent,
     });
 
-    return files;
+    if (!options.omitStaleContent) return files;
+    const isSourceStale = this.#isPersistentCacheInvalidated(
+      buildFileCacheKeyPrefix(contentContext),
+    );
+    const stalePaths = new Set(this.#getInvalidatedPaths(contentContext));
+    return files.map((file) =>
+      isSourceStale || stalePaths.has(file.path) ? { path: file.path } : file
+    );
   }
 
   getEntityIdForPath(path: string): string | undefined {
@@ -3560,7 +3665,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     this.manifestFetcherCleanup = null;
 
     // Register a per-releaseId manifest fetcher so production HTML can
-    // consult ready manifests when the feature flag is on. Using the per-
+    // consult ready manifests. Using the per-
     // releaseId registry ensures the correct project-scoped token is always
     // used, even under multi-tenant / proxy-manager operation.
     if (nextReleaseId) {

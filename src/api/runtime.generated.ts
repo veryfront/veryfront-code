@@ -95,28 +95,6 @@ export function createRuntimeApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    /** @deprecated Legacy name, kept until its callers have moved. Use Create server (`createServer`) instead. */
-    createEnvironmentServer: (
-      ...args: ApiArgs<"createEnvironmentServer">
-    ): Promise<ApiResult<"createEnvironmentServer", false>> =>
-      callOperation<"createEnvironmentServer", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/environments/{environment_id}/servers",
-          "method": "POST",
-          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
-            "name": "environment_id",
-            "in": "path",
-            "required": true,
-          }, { "name": "max_purchase_quantity", "in": "query", "required": false }],
-          "bodyRequired": true,
-          "media": ["application/json"],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     createEnvironmentVariable: (
       ...args: ApiArgs<"createEnvironmentVariable">
     ): Promise<ApiResult<"createEnvironmentVariable", false>> =>
@@ -666,6 +644,8 @@ export function createRuntimeApi(config: ApiConfig) {
             { "name": "cursor", "in": "query", "required": false },
             { "name": "limit", "in": "query", "required": false },
             { "name": "name", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
+            { "name": "protected", "in": "query", "required": false },
             { "name": "sort_by", "in": "query", "required": false },
             { "name": "sort_order", "in": "query", "required": false },
           ],
@@ -760,6 +740,27 @@ export function createRuntimeApi(config: ApiConfig) {
             { "name": "sort_order", "in": "query", "required": false },
             { "name": "project_reference", "in": "query", "required": false },
           ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    lookupEnvironmentVariables: (
+      ...args: ApiArgs<"lookupEnvironmentVariables">
+    ): Promise<ApiResult<"lookupEnvironmentVariables", false>> =>
+      callOperation<"lookupEnvironmentVariables", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}/variable-keys",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "keys", "in": "query", "required": true }],
           "bodyRequired": false,
           "media": [],
           "raw": false,

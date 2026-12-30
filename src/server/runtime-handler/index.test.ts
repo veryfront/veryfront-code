@@ -1,3 +1,4 @@
+import { setApplicationErrorReporter } from "#veryfront/observability/application-errors.ts";
 import { createManagedBrokerHandler } from "#veryfront/agent/service/managed-broker-handler.ts";
 import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import {
@@ -13,6 +14,9 @@ import type { RuntimeAdapter, RuntimeId } from "#veryfront/platform/adapters/bas
 import { createMockAdapter as createRouteMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { HandlerContext } from "#veryfront/types";
 import type { VeryfrontConfig } from "#veryfront/config";
+import { __setHostedConfigEvaluatorForTests } from "#veryfront/config/loader.ts";
+import { evaluateDeclarativeConfigWithParser } from "#veryfront/config/declarative-evaluator.ts";
+import { BabelParseOnlyParser } from "@veryfront/ext-parser-babel/parser-only";
 import { SOURCE_SNAPSHOT_FRESHNESS_UNAVAILABLE } from "#veryfront/errors";
 import { DenoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import {
@@ -42,6 +46,14 @@ import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { installCredentialProbes } from "#veryfront/security/http/credential-probes.test-helpers.ts";
 import { createMockOidcProvider } from "#veryfront/security/application-auth/mock-oidc-provider.ts";
 import { createSessionCookie } from "#veryfront/security/application-auth/cookies.ts";
+import { generateCsrfToken } from "#veryfront/security/csrf/helpers.ts";
+import { runWorkerMiddleware } from "#veryfront/middleware/worker-middleware-work.ts";
+import { runMiddlewareInWorker } from "./worker-middleware.ts";
+import { createProxyContextHeaders } from "#veryfront/proxy/handler.ts";
+import { buildRendererBridgeRequest } from "#veryfront/proxy/websocket-bridge.ts";
+import { connectUpstreamWebSocket } from "#veryfront/proxy/websocket-client.ts";
+import { broadcastUpdate } from "../handlers/preview/hmr-message-router.ts";
+import { parseProjectDomain } from "../utils/domain-parser.ts";
 import type { MiddlewareFunction } from "#veryfront/server/dev-server/middleware.ts";
 import {
   ProjectMiddlewareRuntime,
@@ -92,6 +104,7 @@ function createMockAdapter(
     capabilities: {},
     fs: {
       exists: () => Promise.resolve(false),
+      stat: createRouteMockAdapter().fs.stat,
       sourceSnapshotFreshnessOptionsVersion: 1,
       ensureSourceSnapshotFresh: () => Promise.resolve(),
       getSourceSnapshotIdentity: () => "branch:test-project:main",
@@ -387,6 +400,28 @@ describe("server/runtime-handler/index", () => {
     resetMetrics();
     resetOtelInstruments();
     _resetShimForTests();
+  });
+
+  it("retries API discovery after an unavailable startup lookup", async () => {
+    const projectDir = testProjectDir("api-discovery-retry");
+    const adapter = createRouteMockAdapter();
+    const stat = adapter.fs.stat;
+    let attempts = 0;
+    adapter.fs.stat = (path) => {
+      if (path === join(projectDir, "pages/api") && ++attempts === 1) {
+        return Promise.reject(new Error("source unavailable"));
+      }
+      return stat(path);
+    };
+    const handler = createVeryfrontHandler(projectDir, adapter, { projectDir, config: {} });
+    try {
+      await assertRejects(() => handler.ready!, Error, "API route source could not be read");
+      const response = await handler(new Request("http://localhost/healthz"));
+      assertEquals(response.status, 200);
+      assertEquals(attempts, 2);
+    } finally {
+      await handler.close();
+    }
   });
 
   it("mounts the authenticated agent broker before project resolution without an HTTP fallback", async () => {
@@ -863,6 +898,185 @@ describe("server/runtime-handler/index", () => {
     for (const secret of secrets) assertEquals(probes.saw(secret), false, secret);
   });
 
+  for (const mode of ["server", "worker"]) {
+    it(`keeps the public origin for middleware redirects in the ${mode}`, async () => {
+      const projectDir = testProjectDir("public-origin-" + mode);
+      const redirect: MiddlewareFunction = (c) => {
+        const url = new URL(c.request.url);
+        assertEquals(url.pathname + url.search, "/old?tag=a%2Fb&tag=b");
+        assertEquals(c.request.headers.get("x-forwarded-host"), null);
+        return Response.redirect(new URL("/about", url), 302);
+      };
+      const handler = createVeryfrontHandler(projectDir, createRouteMockAdapter(), {
+        projectDir,
+        config: { middleware: { custom: [redirect] } },
+        allowHostProjectCodeExecution: true,
+      });
+      if (mode === "worker") {
+        Object.defineProperty(projectMiddlewareRuntime, "execute", {
+          configurable: true,
+          value: ({ request, next }: Parameters<ProjectMiddlewareRuntime["execute"]>[0]) =>
+            runMiddlewareInWorker({
+              sourceFile: "middleware.ts",
+              request,
+              next,
+              identity: null,
+              run: (input, { signal }) =>
+                runWorkerMiddleware({
+                  module: { default: redirect },
+                  moduleId: "test",
+                  input,
+                  signal: signal ?? request.signal,
+                }),
+            }),
+        });
+      }
+      try {
+        const send = (headers: Headers) =>
+          handler(new Request("http://example.test:8080/old?tag=a%2Fb&tag=b", { headers }));
+        const visitor = new Headers({
+          "x-forwarded-host": "other.example.test",
+          "x-forwarded-proto": "https",
+        });
+        Deno.env.delete("VERYFRONT_TRUST_FORWARDED_HEADERS");
+        const direct = await send(visitor);
+        assertEquals(direct.headers.get("location"), "http://example.test:8080/about");
+        Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+        for (
+          const host of [
+            "site.production.example.test",
+            "custom.example.test:8443",
+            "site.preview.example.test",
+          ]
+        ) {
+          const headers = createProxyContextHeaders(visitor, {
+            host,
+            requestAuthority: host,
+            parsedDomain: parseProjectDomain(host),
+            environment: host.includes(".preview.") ? "preview" : "production",
+            isLocalProject: false,
+            contentSourceId: "fixture",
+          });
+          headers.set("host", "example.test:8080");
+          const response = await send(headers);
+          assertEquals(response.status, 302);
+          assertEquals(response.headers.get("location"), `https://${host}/about`);
+        }
+      } finally {
+        if (mode === "worker") Reflect.deleteProperty(projectMiddlewareRuntime, "execute");
+        await handler.close();
+      }
+    });
+  }
+
+  it("rejects an invalid trusted origin before middleware can redirect", async () => {
+    Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+    const projectDir = testProjectDir("invalid-origin");
+    const redirect: MiddlewareFunction = (c) => Response.redirect(new URL("/about", c.request.url));
+    const handler = createVeryfrontHandler(projectDir, createRouteMockAdapter(), {
+      projectDir,
+      config: { middleware: { custom: [redirect] } },
+      allowHostProjectCodeExecution: true,
+    });
+    try {
+      const response = await handler(
+        new Request("http://example.test/old", {
+          headers: { "x-forwarded-host": "site.example.test", "x-forwarded-proto": "invalid" },
+        }),
+      );
+      assertEquals(response.status, 400);
+      assertEquals(response.headers.get("location"), null);
+    } finally {
+      await handler.close();
+    }
+  });
+
+  for (const router of ["pages", "app"] as const) {
+    it(`passes the public origin and the POST body to ${router} API routes`, async () => {
+      Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+      const projectDir = testProjectDir("public-origin-api-" + router);
+      const adapter = createRouteMockAdapter();
+      const file = router === "pages" ? "pages/api/echo.ts" : "app/api/echo/route.ts";
+      adapter.fs.files.set(
+        `${projectDir}/${file}`,
+        `
+      export async function POST(${router === "pages" ? "{ request }" : "request"}) {
+        return Response.json([request.url, request.headers.get("host"), await request.text()]);
+      }
+    `,
+      );
+      const handler = createVeryfrontHandler(projectDir, adapter, {
+        projectDir,
+        config: { router },
+        allowHostProjectCodeExecution: true,
+      });
+      try {
+        const { token } = generateCsrfToken();
+        const response = await handler(
+          new Request("http://example.test:8080/api/echo?q=one%20two", {
+            method: "POST",
+            headers: {
+              host: "example.test:8080",
+              cookie: `__Host-vf_csrf=${token}`,
+              "x-csrf-token": token,
+              "x-forwarded-host": "site.example.test",
+              "x-forwarded-proto": "https",
+            },
+            body: "payload",
+          }),
+        );
+        assertEquals(response.status, 200);
+        assertEquals(await response.json(), [
+          "https://site.example.test/api/echo?q=one%20two",
+          "site.example.test",
+          "payload",
+        ]);
+      } finally {
+        await handler.close();
+      }
+    });
+  }
+
+  it("passes the public origin to page data and page context", async () => {
+    Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+    const projectDir = testProjectDir("public-origin-page");
+    const adapter = createRouteMockAdapter();
+    adapter.fs.files.set(
+      `${projectDir}/pages/about.tsx`,
+      `
+      export function getServerData({ request, url }) {
+        return { props: { address: new URL(request.url).origin + "|" + url.origin } };
+      }
+      export default function About({ address }) { return <p>{address}</p>; }
+    `,
+    );
+    const handler = createVeryfrontHandler(projectDir, adapter, {
+      projectDir,
+      config: { router: "pages" },
+      allowHostProjectCodeExecution: true,
+    });
+    try {
+      for (
+        const path of ["/about", "/_veryfront/page-data/about.json", "/_veryfront/data/about.json"]
+      ) {
+        const response = await handler(
+          new Request("http://example.test:8080" + path, {
+            headers: { "x-forwarded-host": "site.example.test", "x-forwarded-proto": "https" },
+          }),
+        );
+        const body = await response.text();
+        assertEquals(response.status, 200, path);
+        assertEquals(
+          body.includes("https://site.example.test|https://site.example.test"),
+          true,
+          path,
+        );
+      }
+    } finally {
+      await handler.close();
+    }
+  });
+
   it("runs application auth admission before project middleware and registry", async () => {
     let middlewareCalls = 0;
     const handler = createVeryfrontHandler("/tmp/test-project", createMockAdapter(), {
@@ -1139,6 +1353,13 @@ describe("server/runtime-handler/index", () => {
       allowHostProjectCodeExecution: true,
     });
 
+    // These cases exercise snapshot admission, not evaluator worker startup.
+    // Keep the real parser and config validation, but avoid the worker's wall-clock
+    // budget racing the snapshot guard on a loaded runner. Worker lifecycle and
+    // deadlines are covered in declarative-evaluator-worker-runner.test.ts.
+    __setHostedConfigEvaluatorForTests((payload) =>
+      evaluateDeclarativeConfigWithParser(payload.evaluationOptions, new BabelParseOnlyParser())
+    );
     try {
       const response = await withMockFetch(
         (input) => {
@@ -1173,6 +1394,7 @@ describe("server/runtime-handler/index", () => {
       );
       return { response, sourceVersion, otelRequestCount: otelRequests.count() };
     } finally {
+      __setHostedConfigEvaluatorForTests();
       if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_BASE_URL");
       else Deno.env.set("VERYFRONT_API_BASE_URL", originalApiBaseUrl);
       if (originalTrustedProxy === undefined) {
@@ -1257,6 +1479,7 @@ describe("server/runtime-handler/index", () => {
         method: "GET",
         status: 200,
         calls: 2,
+        stopReason: undefined,
       },
       {
         name: "bounds replay when the document snapshot keeps changing",
@@ -1265,6 +1488,7 @@ describe("server/runtime-handler/index", () => {
         method: "GET",
         status: 503,
         calls: 3,
+        stopReason: "retry-limit-reached",
       },
       {
         name: "does not replay a document after project middleware starts",
@@ -1273,6 +1497,7 @@ describe("server/runtime-handler/index", () => {
         method: "GET",
         status: 503,
         calls: 1,
+        stopReason: "project-middleware-started",
       },
       {
         name: "does not replay a POST after a downstream snapshot change",
@@ -1281,14 +1506,24 @@ describe("server/runtime-handler/index", () => {
         method: "POST",
         status: 503,
         calls: 1,
+        stopReason: "method-not-replayable",
       },
     ]
   ) {
     it(scenario.name, async () => {
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush: () => Promise.resolve(true),
+      });
       const originalHandle = SSRHandler.prototype.handle;
       let renderCalls = 0;
       let middlewareCalls = 0;
       const otelRequests = captureOtelHttpRequestCount();
+      const logs = captureDebugLogs();
       SSRHandler.prototype.handle = () => {
         renderCalls++;
         if (renderCalls <= scenario.failures) {
@@ -1319,13 +1554,33 @@ describe("server/runtime-handler/index", () => {
         );
 
         assertEquals(response.status, scenario.status, await response.clone().text());
+        assertEquals(captures, []);
         assertEquals(renderCalls, scenario.calls);
         assertEquals(middlewareCalls, scenario.middleware ? 1 : 0);
         assertEquals(createSnapshot().requests, 1);
         assertEquals(otelRequests.count(), 1);
-        if (response.ok) assertEquals(await response.text(), "saved project");
-        else assertEquals((await response.json()).status, 503);
+        const terminalLogs = logs.entries.filter((entry) =>
+          entry.message === "Request rejected because source snapshot changed"
+        );
+        assertEquals(terminalLogs.length, scenario.stopReason === undefined ? 0 : 1);
+        assertEquals(
+          logs.entries.some((entry) => entry.message === "Unhandled error in request handler"),
+          false,
+        );
+        if (response.ok) {
+          assertEquals(await response.text(), "saved project");
+          assertEquals(response.headers.get("retry-after"), null);
+        } else {
+          assertEquals((await response.json()).status, 503);
+          assertEquals(terminalLogs[0]?.level, "warn");
+          assertEquals(terminalLogs[0]?.context?.retries, scenario.calls - 1);
+          assertEquals(terminalLogs[0]?.context?.reason, scenario.stopReason);
+          assertEquals(terminalLogs[0]?.context?.projectMiddlewareStarted, scenario.middleware);
+          assertEquals(response.headers.get("retry-after"), scenario.method === "GET" ? "1" : null);
+        }
       } finally {
+        setApplicationErrorReporter(undefined);
+        logs.restore();
         SSRHandler.prototype.handle = originalHandle;
       }
     });
@@ -2516,6 +2771,62 @@ describe("server/runtime-handler/index", () => {
       error: "Missing project context",
       detail: "x-project-slug header is required in proxy mode",
     });
+  });
+
+  it("delivers live reload through the preview proxy bridge", async () => {
+    Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+    const transport = new DenoAdapter();
+    const adapter = createRouteMockAdapter();
+    const projectDir = testProjectDir("bridge");
+    adapter.fs.files.set(join(projectDir, "veryfront.config.ts"), "export default {};");
+    const handler = createVeryfrontHandler(projectDir, { ...adapter, server: transport.server }, {
+      projectDir,
+      config: { fs: { veryfront: { proxyMode: true } } } as VeryfrontConfig,
+      defaultEnvironment: "production",
+      allowHostProjectCodeExecution: true,
+    });
+    let port = 0;
+    const server = await transport.serve(handler, {
+      hostname: "127.0.0.1",
+      port: 0,
+      onListen: (address) => {
+        port = address.port;
+      },
+    });
+    try {
+      const host = "demo.example.test";
+      const url = new URL(`https://${host}/_ws?x-environment=production`);
+      const bridge = buildRendererBridgeRequest(new Request(url), url, {
+        host,
+        parsedDomain: parseProjectDomain(host),
+        projectSlug: "demo",
+        projectId: "demo-id",
+        token: "test-token",
+        contentSourceId: "demo-source",
+        environment: "preview",
+        isLocalProject: false,
+      }, `http://127.0.0.1:${port}`);
+      const socket = connectUpstreamWebSocket(bridge.url, bridge.headers);
+      const frames = Promise.withResolvers<string[]>();
+      const types: string[] = [];
+      const timer = setTimeout(() => frames.reject(new Error("Missing reload frame")), 5000);
+      try {
+        socket.onerror = () => frames.reject(new Error("Bridge connection failed"));
+        socket.onmessage = ({ data }) => {
+          types.push(JSON.parse(String(data)).type);
+          if (types.length === 1) broadcastUpdate(["page.md"], { projectSlug: "demo" });
+          else frames.resolve(types);
+        };
+        assertEquals(await frames.promise, ["connected", "reload"]);
+      } finally {
+        clearTimeout(timer);
+        socket.close();
+      }
+    } finally {
+      HMRHandler.shutdown();
+      await server.stop();
+      await handler.close();
+    }
   });
 
   it("keeps the native HMR upgrade request connected", async () => {

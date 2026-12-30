@@ -22,7 +22,8 @@ export function ssrOwnsDocumentPathname(pathname: string): boolean {
   if (!isDocumentPathnameCandidate(pathname)) return false;
 
   // Extension paths fall through SSR to their own handlers; .veryfront paths
-  // are virtual documents that SSR does render.
+  // are virtual documents that SSR owns. Like every dot-named page, SSR
+  // renders them only in local development (see `shouldHideRoute`).
   const hasFileExtension = /\.[a-zA-Z0-9]+$/.test(pathname) &&
     !pathname.includes("/.veryfront/") &&
     !pathname.startsWith("/.veryfront");
@@ -32,6 +33,7 @@ export function ssrOwnsDocumentPathname(pathname: string): boolean {
 /** True when the preview Markdown handler renders the pathname as an HTML document. */
 export function markdownPreviewOwnsDocumentPathname(pathname: string): boolean {
   return pathname.endsWith(".md") &&
+    !pathname.includes("//") &&
     !pathname.includes("/pages/") &&
     !pathname.includes("/app/") &&
     !pathname.startsWith("/_");

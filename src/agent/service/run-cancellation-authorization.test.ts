@@ -6,6 +6,13 @@ import { createHostedAgentServiceRouteSet } from "./routes.ts";
 import { createDetachedRunTracker } from "./detached-run-tracker.ts";
 import type { AgUiResumeValue } from "../ag-ui/tool-shared.ts";
 import type { TokenPayload } from "#veryfront/extensions/auth/index.ts";
+import {
+  boundBearer,
+  genericBearer,
+  RUN_BINDING,
+  RUN_CONTROL_BINDING,
+  withBindingAudience,
+} from "./token-binding.test-helpers.ts";
 import apiRunCancellationContract from "../../../tests/fixtures/contracts/api-run-cancellation-jwt-payload.json" with {
   type: "json",
 };
@@ -17,23 +24,26 @@ import apiRunCancellationContract from "../../../tests/fixtures/contracts/api-ru
 const CONTRACT_EXPIRY_SECONDS = 4_000_000_000;
 const runId = apiRunCancellationContract.projectScoped.payload.runId;
 const serverId = apiRunCancellationContract.projectScoped.payload.serviceAccountId;
-const projectClaims = {
+// The API stamps every run cancellation bearer, whatever its `tokenUse`, with
+// the run control audience, and signs it with the run control `typ`.
+const CONTROL_TOKEN = boundBearer(RUN_CONTROL_BINDING);
+const projectClaims = withBindingAudience({
   ...apiRunCancellationContract.projectScoped.payload,
   exp: CONTRACT_EXPIRY_SECONDS,
-};
+}, RUN_CONTROL_BINDING);
 // The retired projectless bearer: a plain user session with no `tokenUse`. The
 // producer can still mint it, but it is no longer cancellation authority.
-const sessionClaims = {
+const sessionClaims = withBindingAudience({
   ...apiRunCancellationContract.projectless.payload,
   exp: CONTRACT_EXPIRY_SECONDS,
-};
+}, RUN_CONTROL_BINDING);
 // The narrow projectless bearer (veryfront-issue-inbox#4914), the only
 // projectless cancellation authority: the same run and requester as the
 // session shape, and nothing a session carries.
-const cancellationOnlyClaims = {
+const cancellationOnlyClaims = withBindingAudience({
   ...apiRunCancellationContract.projectlessCancellationOnly.payload,
   exp: CONTRACT_EXPIRY_SECONDS,
-};
+}, RUN_CONTROL_BINDING);
 
 async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -69,8 +79,7 @@ function cancelRouteSet(
 ) {
   return createHostedAgentServiceRouteSet({
     tracker,
-    authenticateRequest: () =>
-      Promise.resolve({ userId: callerUserId, authToken: "signed-cancellation-token" }),
+    authenticateRequest: () => Promise.resolve({ userId: callerUserId, authToken: CONTROL_TOKEN }),
     verifyProjectAccess: () => Promise.resolve({ success: true }),
     verifyRunCancellationToken: (input) => authForClaims(claims).verifyRunCancellationToken(input),
     prepareExecution: () => Promise.reject(new Error("Unexpected preparation")),
@@ -133,7 +142,7 @@ describe("hosted cancellation token authorization", () => {
     );
     assertEquals(
       await authForClaims(projectClaims).verifyRunCancellationToken({
-        token: "signed-token",
+        token: CONTROL_TOKEN,
         runId,
       }),
       true,
@@ -152,9 +161,9 @@ describe("hosted cancellation token authorization", () => {
   });
   it("accepts the projectless cancellation-only bearer for its own run only", async () => {
     const auth = authForClaims(cancellationOnlyClaims);
-    assertEquals(await auth.verifyRunCancellationToken({ token: "signed-token", runId }), true);
+    assertEquals(await auth.verifyRunCancellationToken({ token: CONTROL_TOKEN, runId }), true);
     assertEquals(
-      await auth.verifyRunCancellationToken({ token: "signed-token", runId: "run_other" }),
+      await auth.verifyRunCancellationToken({ token: CONTROL_TOKEN, runId: "run_other" }),
       false,
     );
   });
@@ -185,7 +194,7 @@ describe("hosted cancellation token authorization", () => {
   ) {
     it(`rejects a projectless cancellation-only bearer with ${name}`, async () => {
       assertEquals(
-        await authForClaims(claims).verifyRunCancellationToken({ token: "signed-token", runId }),
+        await authForClaims(claims).verifyRunCancellationToken({ token: CONTROL_TOKEN, runId }),
         false,
       );
     });
@@ -198,7 +207,7 @@ describe("hosted cancellation token authorization", () => {
       Object.setPrototypeOf(inheritedClaims, { [key]: value });
       assertEquals(
         await authForClaims(inheritedClaims).verifyRunCancellationToken({
-          token: "signed-token",
+          token: CONTROL_TOKEN,
           runId,
         }),
         false,
@@ -213,7 +222,7 @@ describe("hosted cancellation token authorization", () => {
       });
       assertEquals(
         await authForClaims(accessorClaims).verifyRunCancellationToken({
-          token: "signed-token",
+          token: CONTROL_TOKEN,
           runId,
         }),
         false,
@@ -240,7 +249,7 @@ describe("hosted cancellation token authorization", () => {
     ) {
       assertEquals(
         await authForClaims({ ...sessionClaims, scope }).verifyRunCancellationToken({
-          token: "signed-token",
+          token: CONTROL_TOKEN,
           runId,
         }),
         false,
@@ -265,12 +274,12 @@ describe("hosted cancellation token authorization", () => {
       const auth = authForClaims(foreignClaims);
       // The credential is genuine authority over user B's own run.
       assertEquals(
-        await auth.verifyRunCancellationToken({ token: "signed-token", runId: foreignRunId }),
+        await auth.verifyRunCancellationToken({ token: CONTROL_TOKEN, runId: foreignRunId }),
         true,
       );
       // The same credential is not authority over user A's run.
       assertEquals(
-        await auth.verifyRunCancellationToken({ token: "signed-token", runId }),
+        await auth.verifyRunCancellationToken({ token: CONTROL_TOKEN, runId }),
         false,
       );
     });
@@ -285,7 +294,7 @@ describe("hosted cancellation token authorization", () => {
         return () => {};
       },
     });
-    const input = { token: "signed-token", runId };
+    const input = { token: CONTROL_TOKEN, runId };
     Object.setPrototypeOf(input, inherited);
     const auth = createHostedServiceAuth({
       getConfig: () => ({
@@ -317,12 +326,12 @@ describe("hosted cancellation token authorization", () => {
         getConfig: () => config,
         authProvider: { verifyWithPublicKey: () => Promise.resolve(asClaims(projectClaims)) },
       });
-      assertEquals(await auth.verifyRunCancellationToken({ token: "signed-token", runId }), false);
+      assertEquals(await auth.verifyRunCancellationToken({ token: CONTROL_TOKEN, runId }), false);
     });
   }
   for (const key of ["token", "runId"]) {
     it(`requires an own ${key} in the cancellation request`, async () => {
-      const input = { token: "signed-token", runId };
+      const input = { token: CONTROL_TOKEN, runId };
       const value = input[key as keyof typeof input];
       Reflect.deleteProperty(input, key);
       Object.setPrototypeOf(input, { [key]: value });
@@ -344,7 +353,7 @@ describe("hosted cancellation token authorization", () => {
     ) {
       assertEquals(
         await authForClaims({ ...projectClaims, scope }).verifyRunCancellationToken({
-          token: "signed-token",
+          token: CONTROL_TOKEN,
           runId,
         }),
         expected,
@@ -361,7 +370,7 @@ describe("hosted cancellation token authorization", () => {
       delete claims[key];
       Object.setPrototypeOf(claims, { [key]: inherited });
       assertEquals(
-        await authForClaims(claims).verifyRunCancellationToken({ token: "signed-token", runId }),
+        await authForClaims(claims).verifyRunCancellationToken({ token: CONTROL_TOKEN, runId }),
         false,
       );
     });
@@ -371,7 +380,7 @@ describe("hosted cancellation token authorization", () => {
     delete claims.runId;
     Object.setPrototypeOf(claims, { runId });
     assertEquals(
-      await authForClaims(claims).verifyRunCancellationToken({ token: "signed-user-token", runId }),
+      await authForClaims(claims).verifyRunCancellationToken({ token: CONTROL_TOKEN, runId }),
       false,
     );
   });
@@ -399,7 +408,7 @@ describe("hosted cancellation token authorization", () => {
         },
       });
       assertEquals(
-        await authForClaims(claims).verifyRunCancellationToken({ token: "signed-token", runId }),
+        await authForClaims(claims).verifyRunCancellationToken({ token: CONTROL_TOKEN, runId }),
         false,
       );
       assertEquals(reads, 0);
@@ -414,7 +423,7 @@ describe("hosted cancellation token authorization", () => {
       serviceAccountId: "foreign-account",
     });
     assertEquals(
-      await authForClaims(claims).verifyRunCancellationToken({ token: "signed-token", runId }),
+      await authForClaims(claims).verifyRunCancellationToken({ token: CONTROL_TOKEN, runId }),
       true,
     );
   });
@@ -427,7 +436,7 @@ describe("hosted cancellation token authorization", () => {
     };
     assertEquals(
       await authForClaims({ ...projectClaims, scope }).verifyRunCancellationToken({
-        token: "signed-token",
+        token: CONTROL_TOKEN,
         runId,
       }),
       false,
@@ -451,7 +460,7 @@ describe("hosted cancellation token authorization", () => {
     });
     assertEquals(
       await authForClaims({ ...projectClaims, scope }).verifyRunCancellationToken({
-        token: "signed-token",
+        token: CONTROL_TOKEN,
         runId,
       }),
       true,
@@ -478,7 +487,7 @@ describe("hosted cancellation token authorization", () => {
       }
       assertEquals(
         await authForClaims({ ...projectClaims, scope }).verifyRunCancellationToken({
-          token: "signed-token",
+          token: CONTROL_TOKEN,
           runId,
         }),
         false,
@@ -496,7 +505,7 @@ describe("hosted cancellation token authorization", () => {
         }),
         authProvider: {
           verifyWithPublicKey: (token, key, options) => {
-            assertEquals(token, "signed-cancellation-token");
+            assertEquals(token, CONTROL_TOKEN);
             assertEquals(key, "test-public-key");
             assertEquals(options?.algorithms, ["RS256"]);
             return Promise.resolve(asClaims(claims));
@@ -504,7 +513,7 @@ describe("hosted cancellation token authorization", () => {
         },
       });
       assertEquals(
-        await auth.verifyRunCancellationToken({ token: "signed-cancellation-token", runId }),
+        await auth.verifyRunCancellationToken({ token: CONTROL_TOKEN, runId }),
         true,
       );
     });
@@ -549,7 +558,27 @@ describe("hosted cancellation token authorization", () => {
         }),
         authProvider: { verifyWithPublicKey: () => Promise.resolve(asClaims(claims)) },
       });
-      assertEquals(await auth.verifyRunCancellationToken({ token: "signed-token", runId }), false);
+      assertEquals(await auth.verifyRunCancellationToken({ token: CONTROL_TOKEN, runId }), false);
+    });
+  }
+  for (const claims of [projectClaims, cancellationOnlyClaims] as CancellationClaims[]) {
+    it(`refuses ${claims === projectClaims ? "project" : "projectless cancellation-only"} authority without the run control binding`, async () => {
+      const { aud: _aud, ...unbound } = claims;
+      for (
+        const [token, tokenClaims] of [
+          // A legacy bearer signed before the API stamped the binding.
+          [genericBearer(), unbound],
+          [boundBearer(RUN_CONTROL_BINDING), unbound],
+          [genericBearer(), claims],
+          // A run credential is not cancellation authority.
+          [boundBearer(RUN_BINDING), withBindingAudience(claims, RUN_BINDING)],
+        ] as const
+      ) {
+        assertEquals(
+          await authForClaims(tokenClaims).verifyRunCancellationToken({ token, runId }),
+          false,
+        );
+      }
     });
   }
   it("never accepts development decode fallback or a failed signature", async () => {
@@ -601,10 +630,26 @@ describe("hosted cancellation route authorization", () => {
     // authenticates, so a wrapping authenticator that forwards that request
     // still admits it, and one that builds its own request does not.
     const auth = authForClaims(cancellationOnlyClaims);
-    const refused = await auth.verifyJwt("signed-cancellation-token");
+    const refused = await auth.verifyJwt(CONTROL_TOKEN);
     assertEquals(refused.success, false);
-    assertEquals((await authForClaims(sessionClaims).verifyJwt("session-token")).success, true);
-    assertEquals((await authForClaims(projectClaims).verifyJwt("project-token")).success, true);
+    // A plain login session carries no audience and no purpose type, and the
+    // project service account's run credential carries the run binding.
+    const loginSession = { ...apiRunCancellationContract.projectless.payload };
+    assertEquals(
+      (await authForClaims({ ...loginSession, exp: CONTRACT_EXPIRY_SECONDS }).verifyJwt(
+        genericBearer("session"),
+      )).success,
+      true,
+    );
+    assertEquals(
+      (await authForClaims(withBindingAudience(projectClaims, RUN_BINDING)).verifyJwt(
+        boundBearer(RUN_BINDING, "project"),
+      )).success,
+      true,
+    );
+    // The run control binding is cancellation authority only: the same
+    // project bearer stamped for cancellation identifies nobody elsewhere.
+    assertEquals((await authForClaims(projectClaims).verifyJwt(CONTROL_TOKEN)).success, false);
 
     const cancelWith = async (rebuildRequest: boolean) => {
       const tracker = createDetachedRunTracker<AgUiResumeValue>();
@@ -625,7 +670,7 @@ describe("hosted cancellation route authorization", () => {
         const response = await routes.handleDurableChatRunCancelRequest({
           request: new Request(`https://agent.example.test/api/runs/${runId}`, {
             method: "DELETE",
-            headers: { cookie: "authToken=signed-cancellation-token" },
+            headers: { cookie: `authToken=${CONTROL_TOKEN}` },
           }),
           runId,
         });

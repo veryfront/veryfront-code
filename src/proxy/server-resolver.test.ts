@@ -1,6 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert";
-import { ServerResolver } from "./server-resolver.ts";
+import { DedicatedServerLookupUnavailable, ServerResolver } from "./server-resolver.ts";
 
 // Minimal HTTP server for testing — bind to 127.0.0.1 to avoid IPv6 flakiness
 function createMockApi(
@@ -950,6 +950,59 @@ Deno.test("ServerResolver", async (t) => {
 
 Deno.test("strict dedicated assignment resolution", async (t) => {
   const strict = { requireAssignment: true };
+  await t.step(
+    "framework routing requires a fresh assignment with its own server identity",
+    async () => {
+      let calls = 0;
+      const hostname = "veryfront-server-2847395106.veryfront-server-2847395106.svc.cluster.local";
+      const fetchImpl = () =>
+        Promise.resolve(Response.json(
+          ++calls === 1
+            ? {
+              assignment: "running",
+              server: { id: "srv", short_id: "2847395106", hostname, status: "running" },
+            }
+            : { assignment: "unavailable", server: null },
+        ));
+      for (const options of [{}, { ...strict, cacheAssignments: true }]) {
+        const resolver = new ServerResolver("https://api.example.test", "", "", 0, {
+          ...options,
+          fetchImpl,
+        });
+        try {
+          await assertRejects(
+            () => resolver.resolveFrameworkAssignment("env"),
+            DedicatedServerLookupUnavailable,
+          );
+        } finally {
+          resolver.close();
+        }
+      }
+      assertEquals(calls, 0);
+      const resolver = new ServerResolver("https://api.example.test", "", "", 0, {
+        ...strict,
+        fetchImpl,
+      });
+      try {
+        const targetUrl = `http://${hostname}`;
+        assertEquals(
+          await Promise.all([
+            resolver.resolve("env"),
+            resolver.resolveFrameworkAssignment("env"),
+          ]),
+          [targetUrl, { shortId: "2847395106", targetUrl }],
+        );
+        assertEquals(calls, 1);
+        await assertRejects(
+          () => resolver.resolveFrameworkAssignment("env"),
+          DedicatedServerLookupUnavailable,
+        );
+        assertEquals(calls, 2);
+      } finally {
+        resolver.close();
+      }
+    },
+  );
   await t.step("strict assignment option must be boolean", () => {
     assertThrows(
       () =>
@@ -1145,6 +1198,257 @@ Deno.test("strict dedicated assignment resolution", async (t) => {
     } finally {
       resolver.close();
       await api.close();
+    }
+  });
+});
+
+Deno.test("cached dedicated assignment resolution", async (t) => {
+  const HOUR = 60 * 60 * 1_000;
+  const DEDICATED = "http://veryfront-server-1.owned.svc.cluster.local";
+  const running = {
+    assignment: "running",
+    server: {
+      id: "srv-1",
+      short_id: "1",
+      hostname: "veryfront-server-1.owned.svc.cluster.local",
+      status: "running",
+    },
+  };
+  const none = { assignment: "none", server: null };
+  const unavailable = { assignment: "unavailable", server: null };
+
+  /** A resolver whose control plane gives `answer()`, on a clock the test moves. */
+  function createCached(options: { maxInflight?: number } = {}) {
+    const state = { now: 0, calls: 0, answer: (): Response | Promise<Response> => fail() };
+    const resolver = new ServerResolver("https://api.example.com", "", "", 30_000, {
+      requireAssignment: true,
+      cacheAssignments: true,
+      now: () => state.now,
+      fetchImpl: async () => {
+        state.calls++;
+        return await state.answer();
+      },
+      ...options,
+    });
+    return { state, resolver };
+  }
+  const fail = (): Response => new Response("down", { status: 500 });
+  const refuses = (resolver: ServerResolver, id = "env") =>
+    assertRejects(() => resolver.resolve(id), DedicatedServerLookupUnavailable);
+
+  await t.step("needs required assignments", () => {
+    for (const cacheAssignments of [true, "yes" as never]) {
+      assertThrows(
+        () => new ServerResolver("https://api.example.com", "", "", 0, { cacheAssignments }),
+        TypeError,
+      );
+    }
+  });
+
+  await t.step("caches running and unassigned answers", async () => {
+    for (const [answer, target] of [[running, DEDICATED], [none, null]] as const) {
+      const { state, resolver } = createCached();
+      try {
+        state.answer = () => Response.json(answer);
+        assertEquals(await resolver.resolve("env"), target);
+        state.now = 29_999;
+        assertEquals(await resolver.resolve("env"), target);
+        assertEquals(state.calls, 1);
+        state.now = 30_000;
+        assertEquals(await resolver.resolve("env"), target);
+        assertEquals(state.calls, 2);
+      } finally {
+        resolver.close();
+      }
+    }
+  });
+
+  await t.step("refuses an unavailable server and looks again after a second", async () => {
+    const { state, resolver } = createCached();
+    try {
+      state.answer = () => Response.json(unavailable);
+      await refuses(resolver);
+      await refuses(resolver);
+      assertEquals(state.calls, 1);
+      state.now = 1_000;
+      state.answer = () => Response.json(running);
+      assertEquals(await resolver.resolve("env"), DEDICATED);
+    } finally {
+      resolver.close();
+    }
+  });
+
+  await t.step("uses the last confirmed answer while lookups fail", async () => {
+    for (
+      const [answer, target, limit] of [
+        [running, DEDICATED, HOUR],
+        [none, null, 5 * 60_000],
+      ] as const
+    ) {
+      const { state, resolver } = createCached();
+      try {
+        state.answer = () => Response.json(answer);
+        await resolver.resolve("env");
+        state.now = 30_000;
+        state.answer = fail;
+        assertEquals(await resolver.resolve("env"), target);
+        assertEquals(await resolver.resolve("env"), target);
+        assertEquals(state.calls, 2, "a failed lookup is not repeated at once");
+        state.now = limit - 1;
+        assertEquals(await resolver.resolve("env"), target);
+        state.now = limit;
+        await refuses(resolver);
+      } finally {
+        resolver.close();
+      }
+    }
+  });
+
+  await t.step("an answer cut off by the connection keeps the last confirmed server", async () => {
+    const { state, resolver } = createCached();
+    try {
+      state.answer = () => Response.json(running);
+      await resolver.resolve("env");
+      state.now = 30_000;
+      state.answer = () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("{"));
+            },
+            pull(controller) {
+              controller.error(new TypeError("connection closed"));
+            },
+          }),
+          { headers: { "content-type": "application/json" } },
+        );
+      assertEquals(await resolver.resolve("env"), DEDICATED);
+      assertEquals(state.calls, 2);
+    } finally {
+      resolver.close();
+    }
+  });
+
+  await t.step("refuses when lookups fail and nothing was confirmed", async () => {
+    const { state, resolver } = createCached();
+    try {
+      await refuses(resolver);
+      await refuses(resolver);
+      assertEquals(state.calls, 1, "a failed lookup is not repeated at once");
+      state.now = 1_000;
+      state.answer = () => Promise.reject(new TypeError("connection refused"));
+      await refuses(resolver);
+      assertEquals(state.calls, 2);
+    } finally {
+      resolver.close();
+    }
+  });
+
+  await t.step("an unavailable or unknown answer replaces the last confirmed one", async () => {
+    for (
+      const answer of [
+        () => new Response("{", { headers: { "content-type": "application/json" } }),
+        () => new Response("<html>", { headers: { "content-type": "text/html" } }),
+        unavailable,
+        { assignment: "starting", server: null },
+        { server: null },
+        { ...running, server: { ...running.server, status: "provisioning" } },
+        { ...running, server: { status: "running" } },
+        { assignment: "none", server: running.server },
+      ]
+    ) {
+      const { state, resolver } = createCached();
+      try {
+        state.answer = () => Response.json(none);
+        assertEquals(await resolver.resolve("env"), null);
+        state.now = 30_000;
+        state.answer = typeof answer === "function" ? answer : () => Response.json(answer);
+        await refuses(resolver);
+        state.now = 40_000;
+        state.answer = fail;
+        await refuses(resolver);
+      } finally {
+        resolver.close();
+      }
+    }
+  });
+
+  await t.step("after an invalidation a failed lookup reuses only a server", async () => {
+    for (const [answer, target] of [[running, DEDICATED], [none, null]] as const) {
+      const { state, resolver } = createCached();
+      try {
+        state.answer = () => Response.json(answer);
+        assertEquals(await resolver.resolve("env"), target);
+        resolver.invalidate("env");
+        state.answer = fail;
+        if (target) assertEquals(await resolver.resolve("env"), target);
+        else await refuses(resolver);
+        assertEquals(state.calls, 2);
+        resolver.invalidate("env");
+        state.answer = () => Response.json(running);
+        assertEquals(await resolver.resolve("env"), DEDICATED);
+        assertEquals(state.calls, 3);
+      } finally {
+        resolver.close();
+      }
+    }
+  });
+
+  await t.step("invalidation fences the answer of a lookup in flight", async () => {
+    const { state, resolver } = createCached();
+    const gate = Promise.withResolvers<Response>();
+    try {
+      state.answer = () => gate.promise;
+      const early = resolver.resolve("env");
+      await Promise.resolve();
+      resolver.invalidate("env");
+      state.answer = () => Response.json(running);
+      assertEquals(await resolver.resolve("env"), DEDICATED);
+      gate.resolve(Response.json(none));
+      assertEquals(await early, DEDICATED, "the old answer is not served");
+      assertEquals(await resolver.resolve("env"), DEDICATED);
+      assertEquals(state.calls, 2);
+    } finally {
+      gate.resolve(Response.json(none));
+      resolver.close();
+    }
+  });
+
+  await t.step("looking again after an invalidation does not take a second slot", async () => {
+    const { state, resolver } = createCached({ maxInflight: 1 });
+    const gate = Promise.withResolvers<Response>();
+    try {
+      state.answer = () => gate.promise;
+      const early = resolver.resolve("env");
+      await Promise.resolve();
+      resolver.invalidate("env");
+      state.answer = () => Response.json(running);
+      gate.resolve(Response.json(none));
+      assertEquals(await early, DEDICATED);
+      assertEquals(state.calls, 2);
+    } finally {
+      gate.resolve(Response.json(none));
+      resolver.close();
+    }
+  });
+
+  await t.step("lookup capacity uses the last confirmed answer or refuses", async () => {
+    const { state, resolver } = createCached({ maxInflight: 1 });
+    const gate = Promise.withResolvers<Response>();
+    try {
+      state.answer = () => Response.json(running);
+      await resolver.resolve("env");
+      state.now = 30_000;
+      state.answer = () => gate.promise;
+      const busy = resolver.resolve("env-busy");
+      await Promise.resolve();
+      assertEquals(await resolver.resolve("env"), DEDICATED);
+      await refuses(resolver, "env-unknown");
+      gate.resolve(Response.json(none));
+      assertEquals(await busy, null);
+    } finally {
+      gate.resolve(Response.json(none));
+      resolver.close();
     }
   });
 });

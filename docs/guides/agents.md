@@ -63,8 +63,8 @@ Use the account publication API to publish or withdraw an agent. A published
 agent follows the deployed production release. Deploying a release never
 publishes an agent or withdraws its publication. Sharing sets who can use it.
 
-`visibility` is deprecated and ignored. Existing definitions with `"account"` or
-`"project"` still load.
+Existing definitions with a `visibility` field still load. The field is ignored
+and is no longer in the types, so remove it.
 
 Set `listed: false` for a sub-agent. You can call it as a delegate. You cannot
 publish or share it. `GET /api/agents` and the chat agent picker leave it out.
@@ -213,6 +213,23 @@ map. Authorization stays limited to the selected tools; lookup cannot enable a
 denied tool. Set `toolLoading: "eager"` to load schemas upfront. Omission preserves
 the existing defaults above.
 
+Set `toolLoading: "proxy"` to keep discovered function schemas on the server.
+The model receives startup tools, `veryfront__tool_search`, and
+`veryfront__tool_call`. Search returns compact signatures. Call a discovered tool
+with `{ name, input }` through `veryfront__tool_call`; discovery does not append
+its schema to later model requests. The target still requires current authorization,
+full input validation and its existing approval rules. Undiscovered tools cannot be
+called. Discovery receipts persist across conversation runs. Provider-native tools remain direct calls because the server cannot execute them.
+Proxy calls retain public arguments in conversation history and hide only the
+target's declared sensitive arguments. Local tool parsers apply defaults and
+transforms once, when the target executes.
+Framework form, skill-loader and agent-delegation controls also retain their direct call identity, including tools created by `agentAsTool` and lazy agent delegates.
+These direct schemas can still change after discovery. This mode requires at least two provider tool slots.
+Proxy discovery offers signatures instead of a full-schema inspection step. A tool
+with a dynamic or oversized contract can still execute valid input, but its compact
+signature may be unavailable. Full target validation still applies. Choose
+`deferred` or `eager` when the model needs complete schema guidance for such tools.
+
 With `tools: true`, standalone agents receive the group map for deferred tools
 when `veryfront__tool_search` is available. The map updates after each search.
 
@@ -229,7 +246,20 @@ helps you find the right resource. Copy the listed prefix exactly as `query` to
 `veryfront__tool_search` to load up to ten authorized group members. A `remaining`
 count reports members still deferred; repeat the group query on the next model
 step to load the next batch. Tools without resource metadata keep their namespace
-group. Group discovery never changes tool authorization.
+group. The platform registers `gmail__upload_attachment` and
+`outlook__upload_attachment` even without a connection. If one of these helpers
+has no other authorized tool for its app, either callable or deferred, the map
+omits that group. A callable provider sibling keeps the helper discoverable. You can still
+look up the helper by name and check the connection with
+`veryfront__search_integrations` when available. Group discovery never changes
+tool authorization.
+
+With more than 20 platform resources, the map uses short queries. For example,
+`@identity-access/users (2, Project members)` lists two tools. Pass
+`@identity-access/users` as `query`. The full `veryfront__identity-access__users__`
+query still works, even if the map changes between turns. If you omit the
+leading `@`, search accepts the path when it matches an authorized platform
+group or range. An exact tool name takes precedence over a bare path.
 
 For a listing, look for a `list only` name beside the group. For example,
 pass `veryfront__list_evals` as `query` to load just the listing tool. The
@@ -246,7 +276,9 @@ exact tool names stay literal.
 For platform resources with ten or more deferred tools, look for a range
 after the resource prefix, such as
 `veryfront__projects__files__#veryfront__get_file..veryfront__list_files`.
-Copy the entire query to load up to nine deferred tools in that resource.
+The short form is `@projects/files#get_file..list_files`. Ranges with a local
+tool at either end keep the full form. Copy the entire query to load up to
+nine deferred tools in that resource.
 The endpoints are inclusive and case-sensitive. If the inventory omits a
 range, use the whole resource prefix. The model's schema limit still applies.
 
@@ -341,7 +373,12 @@ Keep tools you need in both chats in the agent's `optionalEagerTools`.
 The service checks both lists at startup. Use only `account` and `project`
 as keys. Hosted child runs do not inherit the parent chat's selection.
 
-The runtime selects the list for deferred chats with `tools: true`
+Set `hostToolPolicy.broadToolLoading` to `"proxy"` to keep deferred schemas
+on the server for broad chats. The default is `"deferred"`. An agent's
+explicit `toolLoading` takes precedence. A request with an explicit tool
+list still loads its tools eagerly unless the agent sets a loading mode.
+
+The runtime selects the list for deferred and proxy chats with `tools: true`
 and no explicit tool list. It adds authorized tools after the shared startup
 tools and knowledge search, subject to the model's tool limit. A missing list
 adds no tools. The selection preserves the service and run permissions.
@@ -410,9 +447,11 @@ the next model step.
 
 Search ranks an exact tool name first, then an exact action after a namespace.
 For example, `get run` ranks `veryfront__get_run` ahead of
-`veryfront__get_run_event`. A phrase query returns
-up to five matches. A group query returns up to ten. The `search`, `query`
-and `names` modes include a compact signature when the runtime can summarize
+`veryfront__get_run_event`. Use `search` to preview up to ten matches without
+loading tools. If more names match, `remaining` counts the additional distinct
+names. Narrow the phrase or browse `inventory` to find other tools.
+Use `query` to load up to five phrase matches or ten group members.
+The `search`, `query` and `names` modes include a compact signature when the runtime can summarize
 the inputs. For example, `(user_id: string, project_reference?: string)`
 means you must supply `user_id` and can omit `project_reference`. Use the loaded
 tool definition on the next step for the full input constraints.
@@ -657,10 +696,10 @@ serialized history does not grant skill activation. Later steps fail before infe
 if that original authenticated result becomes missing, ambiguous or changed. In Markdown agent definitions,
 use `eager-skills`.
 
-`bootstrapSkill`, `bootstrapTools` and `optionalBootstrapTools` are legacy names
-for `eagerSkills`, `eagerTools` and `optionalEagerTools`. They still work. Use the
-`eager` names in new agents. The agent fails to load when a field and its legacy
-name hold different values.
+`bootstrapSkill`, `bootstrapTools` and `optionalBootstrapTools` are the earlier
+names for `eagerSkills`, `eagerTools` and `optionalEagerTools`. They are no longer
+in the types, but agents that still use them keep loading. The agent fails to load
+when a field and its earlier name hold different values.
 
 ```ts
 import { agent } from "veryfront/agent";
@@ -847,6 +886,9 @@ Pass `outputSchema` to `generate()` or `stream()` to constrain a single request
 instead; a per-call schema replaces the configured one. `generate()` returns
 `data` typed from the per-call schema when you pass one. A raw JSON Schema
 object is accepted in both places and is sent to the provider unchanged.
+The registered validator must compile it. A missing or failing compiler rejects
+the request before the model is called, with `OUTPUT_VALIDATION_FAILED` and
+`detail.reason: "schema_uncompilable"`.
 
 A requested schema is never dropped silently. A model runtime that does not
 support structured output rejects the request, and output that does not parse or

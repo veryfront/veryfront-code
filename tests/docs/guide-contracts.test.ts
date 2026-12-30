@@ -1151,6 +1151,8 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "tool",
       "inputSchema",
       "toolRegistry",
+      "The agent runtime waits for approval",
+      "the API independently checks",
       'approvers: [role("admin")], summary: "Transfer {amount} EUR"',
       'tools: ["transfer_*", "payments__*"], approvers: [role("admin")]',
       'destructive: true, approvers: [role("admin"), role("owner")]',
@@ -1178,6 +1180,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   "guides/approvals-self-hosted.md": {
     references: [],
     snippets: [
+      "The agent runtime enforces approval in your process",
       "createWorkflowApprovalGate",
       "requestToolApproval",
       "resolveApprovers",
@@ -1267,6 +1270,22 @@ describe("Connect-runtime worker admission", () => {
 });
 
 describe("integration credentials guide GraphQL reference", () => {
+  for (
+    const [label, document, error] of [
+      ["removed order argument", 'query { integrationTools(order: "asc") { total } }', "order"],
+      ["removed next cursor", "query { integrationTools { pageInfo { next } } }", "next"],
+    ]
+  ) {
+    it(`rejects the ${label} against the API snapshot`, async () => {
+      const snapshot = JSON.parse(
+        await Deno.readTextFile(
+          new URL("../../scripts/docs/fixtures/integrations-graphql-schema.json", import.meta.url),
+        ),
+      ) as GraphqlSchemaSnapshot;
+      assertStringIncludes(validateGraphqlOperation(document!, snapshot).join("\n"), error!);
+    });
+  }
+
   it("names a tool schema operation that the GraphQL schema snapshot serves", async () => {
     const root = new URL("../../", import.meta.url);
     const snapshot = JSON.parse(
@@ -1286,7 +1305,7 @@ describe("integration credentials guide GraphQL reference", () => {
   ${field}(projectReference: $projectReference, integration: $integration) {
     tools { name description ${property} }
     total
-    pageInfo { next }
+    pageInfo { endCursor }
   }
 }`;
     assertEquals(validateGraphqlOperation(query, snapshot), []);

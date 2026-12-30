@@ -12,7 +12,11 @@ import { afterEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { HandlerContext } from "#veryfront/types";
 import { __injectDepsForTests, APIRouteHandler } from "#veryfront/routing/api/handler.ts";
-import { __snapshotAgentHandoffForTests } from "#veryfront/routing/api/route-executor.ts";
+import {
+  __snapshotAgentHandoffForTests,
+  executeAppRoute,
+  executePagesRoute,
+} from "#veryfront/routing/api/route-executor.ts";
 import type { WorkerAgentHandoffResponse } from "#veryfront/security/sandbox/worker-types.ts";
 import {
   __resetPoolForTests,
@@ -38,6 +42,7 @@ import { fromFileUrl } from "#veryfront/compat/path";
 import { exists } from "#veryfront/platform/compat/fs.ts";
 import { recordRequestPeerFromTransport } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import { installDevApprovalGate } from "#veryfront/tool/approval-dev-gate.ts";
+import { __registerLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
   // Project workers are Deno Workers.
@@ -223,8 +228,11 @@ async function enableApiIsolation(): Promise<void> {
 }
 
 async function disableApiIsolation(): Promise<void> {
+  __registerLogRecordEmitter(null);
   deleteEnv("WORKER_ISOLATION_ENABLED");
   deleteEnv("WORKER_ISOLATION_API");
+  deleteEnv("WORKER_ISOLATION_PROCESS");
+  deleteEnv("WORKER_ISOLATION_PROCESS_LAUNCHER");
   await __resetPoolForTests();
 }
 
@@ -347,6 +355,82 @@ describe("agent-backed API routes in project workers", () => {
     assertStringIncludes(host.body ?? "", "hello from project a");
     assertEquals(worker, host);
   });
+
+  for (const routeFile of ["app/api/ag-ui/route.ts", "pages/api/ag-ui.ts"]) {
+    it(`does not run a handed-back agent where the server may not run project code: ${routeFile}`, async () => {
+      const fake = createFakeAgent("assistant", "must not run");
+      registerIn("project-a", fake.agent);
+      await enableApiIsolation();
+      setEnv("WORKER_ISOLATION_PROCESS", "1");
+      setEnv("WORKER_ISOLATION_PROCESS_LAUNCHER", "/usr/bin/env");
+      const { handler, ctx } = await createRouteHandler({
+        projectId: "project-a",
+        projectDir: PROJECT_DIR,
+        routeFile,
+        workerSource: appRouteSource(`createAgUiHandler("assistant")`),
+        hostModule: {},
+      });
+
+      const response = await handleIn("project-a", handler, {
+        ...ctx,
+        config: {},
+        isLocalProject: false,
+        prepareHostedConfigContext: () => Promise.reject(new Error("not used")),
+      }, agUiRequest());
+
+      assertEquals(response?.status, 503);
+      assertEquals(response?.headers.get("cache-control"), "no-store");
+      assertStringIncludes(await response?.text() ?? "", "project-execution-unavailable");
+      assertEquals(fake.contexts, []);
+    });
+  }
+
+  for (const allowed of [true, false]) {
+    it(`${allowed ? "runs" : "refuses"} a handed-back agent of a route executed directly`, async () => {
+      registerIn("project-a", createFakeAgent("assistant", "hello from project a").agent);
+      await enableApiIsolation();
+      const preparedModule = await prepareSource(appRouteSource(`createAgUiHandler("assistant")`));
+      const match = {
+        route: { pattern: "/api/ag-ui", page: "app/api/ag-ui/route.ts" },
+        params: {},
+      } as unknown as Parameters<typeof executeAppRoute>[2];
+      const options = {
+        modulePath: `${PROJECT_DIR}/app/api/ag-ui/route.ts`,
+        projectDir: PROJECT_DIR,
+        preparedModule,
+        executionScopeId: `direct-${allowed}`,
+        allowHostProjectCodeExecution: allowed,
+      };
+      const entries: LogEntry[] = [];
+      __registerLogRecordEmitter((entry) => entries.push(entry));
+      const adapter = createMockAdapter();
+      const path = "/api/ag-ui";
+      for (
+        const execute of [
+          () => executeAppRoute({}, agUiRequest(), match, path, adapter, options),
+          () => executePagesRoute({}, agUiRequest(), match, path, adapter, undefined, options),
+        ]
+      ) {
+        const response = await runWithCacheKeyContext(
+          projectScope("project-a"),
+          () =>
+            runWithExactSourceIntegrationPolicy(
+              normalizeSourceIntegrationPolicy({ allow: {} }),
+              execute,
+            ),
+        );
+        assertEquals(response.status, allowed ? 200 : 503);
+        assertEquals(
+          entries.filter((entry) => entry.message === "API route answered with a server error"),
+          [],
+        );
+        assertStringIncludes(
+          await response.text(),
+          allowed ? "hello from project a" : "project-execution-unavailable",
+        );
+      }
+    });
+  }
 
   it("streams a project agent from an isolated Pages Router route as on the host", async () => {
     registerIn("project-a", createFakeAgent("assistant", "hello from pages").agent);

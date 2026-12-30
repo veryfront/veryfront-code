@@ -8,13 +8,21 @@
  * @module security/sandbox/project-worker
  */
 
-import { getRequestContext, getRequestLogger } from "#veryfront/utils/logger/request-context.ts";
+import {
+  captureRequestContext,
+  getRequestContext,
+  getRequestLogger,
+} from "#veryfront/utils/logger/request-context.ts";
+import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
+import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
 import {
+  getLoggedLevel,
   getWorkerConsoleLevelMask,
   isWorkerConsoleLevelEnabled,
   WORKER_CONSOLE_LIMIT_MESSAGE,
   WORKER_CONSOLE_MESSAGE_LIMIT,
+  WORKER_CONSOLE_UNLOGGED_LIMIT,
   WorkerConsoleBudget,
 } from "./worker-console.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -65,6 +73,7 @@ import {
 } from "./worker-types.ts";
 
 const consoleBudget = new WorkerConsoleBudget();
+const MAX_RECENT_CONSOLES = 1_000;
 const logger = serverLogger.component("project-worker");
 const textEncoder = new TextEncoder();
 const NativeMessageChannel = MessageChannel;
@@ -401,6 +410,12 @@ function isCancellableRequest(request: WorkerRequest): boolean {
     request.type === "run-work";
 }
 
+/** Whether the project's console output belongs in the request's own log. */
+function hasRequestConsole(request: WorkerRequest): boolean {
+  return isCancellableRequest(request) || request.type === "fetch-data" ||
+    request.type === "inspect-api-route-methods";
+}
+
 function createStreamBreachError(kind: RouteStreamBreach): Error {
   return TIMEOUT_ERROR.create({
     detail: kind === "cancel"
@@ -618,9 +633,16 @@ export class ProjectWorker {
   readonly projectId: string;
 
   private worker: Worker | ProjectRunnerProcess | null = null;
+  /** Runs work in the context of the request that created the worker. */
+  private readonly runInContext = captureRequestContext();
   private controlPort: MessagePort | null = null;
   private workerGeneration: string | null = null;
   private readonly pending = new PendingRequests();
+  /** Logs of the last requests, whose project code can print after its result. */
+  private readonly recentConsoles = new Map<
+    string,
+    Pick<PendingRequest, "consoleLogger" | "consoleProject">
+  >();
   /** Cancelled work whose project code still runs, by request id. */
   private readonly lingeringWork = new Map<string, () => void>();
   private streamHandlers = new Map<string, StreamHandler>();
@@ -844,7 +866,7 @@ export class ProjectWorker {
       startedWorker.onerror = (event: Event) => {
         apply(eventPreventDefault, event, []);
         if (this.worker !== startedWorker) return;
-        logger.error("Worker error");
+        this.runInContext(() => logger.error("Worker error"));
         this.failWorker("crashed", "Worker crashed");
       };
     } catch (error) {
@@ -929,7 +951,7 @@ export class ProjectWorker {
             timer,
             expectedTypes: expectedResponseTypes(request),
             consoleProject: getRequestContext()?.projectId ?? this.projectId,
-            consoleLogger: isCancellableRequest(request)
+            consoleLogger: hasRequestConsole(request)
               ? getRequestLogger()?.child({
                 ...(traceparent
                   ? { trace_id: traceparent.split("-")[1], span_id: traceparent.split("-")[2] }
@@ -947,10 +969,11 @@ export class ProjectWorker {
             entry.isWork = request.type === "run-work";
           }
           this.pending.set(requestId, entry);
+          if (entry.consoleLogger) this.rememberConsole(requestId, entry);
           try {
             if (ssr) this.postSSRExecutionOpen(requestId, ssr);
             this.postToWorker(
-              isCancellableRequest(request)
+              hasRequestConsole(request)
                 ? {
                   ...request,
                   consoleLevelMask: entry.consoleLogger ? getWorkerConsoleLevelMask() : 0,
@@ -1241,7 +1264,7 @@ export class ProjectWorker {
    */
   terminate(): void {
     void this.shutdown();
-    logger.debug("Worker terminated");
+    this.runInContext(() => logger.debug("Worker terminated"));
   }
 
   /**
@@ -1373,7 +1396,7 @@ export class ProjectWorker {
       try {
         worker.terminate();
       } catch (error) {
-        logger.debug("Worker terminate failed", { error });
+        this.runInContext(() => logger.debug("Worker terminate failed", { error }));
       }
     }
 
@@ -1382,7 +1405,7 @@ export class ProjectWorker {
       try {
         egressBroker.close();
       } catch (error) {
-        logger.debug("Worker egress broker close failed", { error });
+        this.runInContext(() => logger.debug("Worker egress broker close failed", { error }));
       }
     }
     if (hadActiveWork) this.notifyIdleListeners();
@@ -1397,7 +1420,7 @@ export class ProjectWorker {
     void egressBroker.closed.then(
       () => runnerClosed,
       (error) => {
-        logger.debug("Worker egress broker shutdown failed", { error });
+        this.runInContext(() => logger.debug("Worker egress broker shutdown failed", { error }));
         return runnerClosed;
       },
     ).then(() => completion.resolve());
@@ -1418,6 +1441,16 @@ export class ProjectWorker {
     if (this.workerScriptUrl) return this.workerScriptUrl;
     // The binary build explicitly includes this module in its VFS.
     return import.meta.resolve("./worker-script.ts");
+  }
+
+  private rememberConsole(
+    id: string,
+    { consoleLogger, consoleProject }: PendingRequest,
+  ): void {
+    if (this.recentConsoles.size >= MAX_RECENT_CONSOLES) {
+      this.recentConsoles.delete(this.recentConsoles.keys().next().value!);
+    }
+    this.recentConsoles.set(id, { consoleLogger, consoleProject });
   }
 
   private handleMessage(data: unknown): void {
@@ -1469,19 +1502,26 @@ export class ProjectWorker {
         message.length > WORKER_CONSOLE_MESSAGE_LIMIT ||
         (level !== "debug" && level !== "info" && level !== "warn" && level !== "error")
       ) return;
-      const pending = this.pending.get(id);
+      const pending = this.pending.get(id) ?? this.recentConsoles.get(id);
       const requestLogger = pending?.consoleLogger;
-      if (!requestLogger || !isWorkerConsoleLevelEnabled(level)) return;
+      if (!requestLogger || getWorkerConsoleLevelMask() === 0) return;
       const project = pending?.consoleProject ?? this.projectId;
       const limited = readOwnDataProperty(data, "limited");
       if (limited !== undefined && limited !== true) return;
       if (limited && (level !== "warn" || message !== WORKER_CONSOLE_LIMIT_MESSAGE)) return;
-      const accepted = consoleBudget.take(project);
+      const isLogged = isWorkerConsoleLevelEnabled(level);
+      // Other workers of the project share this budget.
+      const accepted = consoleBudget.take(
+        project,
+        undefined,
+        isLogged ? undefined : WORKER_CONSOLE_UNLOGGED_LIMIT,
+      );
+      if (!accepted && !isLogged) return;
       if (limited || !accepted) {
         if (consoleBudget.warnOnce(project)) requestLogger.warn(WORKER_CONSOLE_LIMIT_MESSAGE);
         return;
       }
-      requestLogger[level](message);
+      requestLogger[getLoggedLevel(level)](message);
       return;
     }
 
@@ -1506,9 +1546,11 @@ export class ProjectWorker {
         this.failWorker("crashed", "Worker sent a response stream message for no open request");
         return;
       }
-      logger.warn("Received response for unknown request", {
-        responseType: type,
-      });
+      this.runInContext(() =>
+        logger.warn("Received response for unknown request", {
+          responseType: type,
+        })
+      );
       return;
     }
     if (pending.ssr) {
@@ -1592,7 +1634,7 @@ export class ProjectWorker {
         reply(true, value);
       } catch {
         pending.activeHostCalls--;
-        logger.warn("Host service call failed", { service });
+        this.runInContext(() => logger.warn("Host service call failed", { service }));
         reply(false);
       }
     })();
@@ -1723,7 +1765,23 @@ export class ProjectWorker {
         this.failWorker("crashed", "Worker returned an invalid isolated SSR error");
         return;
       }
-      const error = deserializeWorkerError(serialized);
+      const controlResult = readOwnDataProperty(message, "controlResult");
+      let error = deserializeWorkerError(serialized);
+      if (controlResult !== undefined) {
+        try {
+          const control = validateDataResult(controlResult, "getServerData");
+          if (!control.redirect && control.notFound !== true) {
+            throw new TypeError("Expected an SSR control result");
+          }
+          const outcome = control.redirect
+            ? redirect(control.redirect.destination, control.redirect.permanent, control)
+            : notFound(control);
+          error = new Error("Isolated SSR control result", { cause: outcome });
+        } catch {
+          this.failWorker("crashed", "Worker returned an invalid isolated SSR control result");
+          return;
+        }
+      }
       state.terminal = true;
       if (state.delivery === "stream") {
         const handler = this.streamHandlers.get(id);
@@ -1736,11 +1794,14 @@ export class ProjectWorker {
         clearTimeout(pending.timer);
         this.pending.delete(id);
         this.updateIdleStatus();
-        pending.resolve({
-          type: "error",
-          id,
-          error: serialized,
-        });
+        if (controlResult !== undefined) pending.reject(error);
+        else {
+          pending.resolve({
+            type: "error",
+            id,
+            error: serialized,
+          });
+        }
       }
     }
   }

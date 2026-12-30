@@ -14,10 +14,11 @@ pushes. It also requires two further checks:
 
 - `qlty check` runs the linters pinned in [.qlty/qlty.toml](../.qlty/qlty.toml)
   on pull requests and merge queue runs. It fails only on issues in lines the
-  change adds or edits, compared with the pull request base or the queue's base
-  commit, so findings already on `main` never block a merge. The job is
-  read-only and needs no secrets. Manually dispatched runs have no base commit,
-  so the gate ignores its skipped result there.
+  change adds or edits, compared with the `main` commit the pull request was
+  merged into for the run or the queue's base commit, so findings already on
+  `main` never block a merge. The job is read-only and needs no secrets.
+  Manually dispatched runs have no base commit, so the gate ignores its skipped
+  result there.
 - `merged coverage gate` requires the merged coverage report: the unit coverage
   shards, native executor coverage, integration client coverage and the
   current-source coverage producers, merged into one LCOV file after each

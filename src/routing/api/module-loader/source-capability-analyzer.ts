@@ -100,8 +100,21 @@ export interface SourceLocation {
   readonly expression: string;
 }
 
+export interface ComputedImportSite {
+  readonly start: number;
+  readonly line: number;
+  readonly column: number;
+}
+
 export interface SourceCapabilityAnalysis {
+  /** Computed import() calls, separate from dynamic require and import-equals. */
+  readonly computedImports?: readonly ComputedImportSite[];
   readonly hasDynamicCodeGeneration: boolean;
+  /**
+   * The only reasons for `hasDynamicCodeGeneration` are reads such as
+   * `texts[key]`: a variable key on a value that is not a runtime global.
+   */
+  readonly onlyReadsVariableKeys: boolean;
   /**
    * Where the first read with a key this analysis cannot resolve sits, when
    * that read is one reason for `hasDynamicCodeGeneration`. It is the case
@@ -4694,6 +4707,8 @@ function isReflectGetGlobalArgument(
 
 interface MutableSourceCapabilityAnalysis {
   hasDynamicCodeGeneration: boolean;
+  computedImports?: ComputedImportSite[];
+  readsVariableKey: boolean;
   unresolvedComputedRead?: ASTNode;
   workers: WorkerUrlClassification[];
   moduleSpecifiers: string[];
@@ -4760,6 +4775,11 @@ function applyModuleSpecifierCapability(
   if (importSpecifier !== undefined) {
     analysis.hasDynamicImport = true;
     recordModuleSpecifier(analysis, importSpecifier);
+    if (importSpecifier === null && typeof node.start === "number") {
+      const { line, column } = sourcePosition(node);
+      analysis.computedImports ??= [];
+      analysis.computedImports.push({ start: node.start, line, column });
+    }
   }
 }
 
@@ -4822,6 +4842,19 @@ function memberMayReadConstructor(
       node.computed === true && property === null && !computedKeyCannotSpellConstructor);
 }
 
+/** Whether `node` names a runtime global, such as `Deno` or `globalThis.Deno`. */
+function isRuntimeGlobal(
+  node: ASTNode,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+): boolean {
+  const value = unwrapExpression(node);
+  if (value.type === "Identifier" && typeof value.name === "string") {
+    return resolveBinding(scope, value.name) === null;
+  }
+  return isMemberExpressionWithObject(value) && isGlobalObject(value.object, scope, nodeScopes);
+}
+
 function applyMemberCapability(
   node: ASTNode,
   scope: Scope,
@@ -4846,8 +4879,12 @@ function applyMemberCapability(
   const objectConstructorIsInert = objectIsProvablyPlain ||
     object !== undefined && hasIntrinsicNonCallablePrototype(object, scope, nodeScopes);
   if (mayReadConstructor && !objectConstructorIsInert) {
-    analysis.hasDynamicCodeGeneration = true;
     if (property === null) analysis.unresolvedComputedRead ??= node;
+    if (property === null && object !== undefined && !isRuntimeGlobal(object, scope, nodeScopes)) {
+      analysis.readsVariableKey = true;
+    } else {
+      analysis.hasDynamicCodeGeneration = true;
+    }
   }
   if (
     property === "extensions" && object !== undefined &&
@@ -6056,11 +6093,17 @@ function describeOperand(node: unknown): string {
   return "…";
 }
 
-function sourceLocation(node: ASTNode): SourceLocation {
+function sourcePosition(node: ASTNode): Pick<SourceLocation, "line" | "column"> {
   const loc = node.loc as { start?: { line?: number; column?: number } } | undefined;
   return {
     line: loc?.start?.line ?? 1,
     column: (loc?.start?.column ?? 0) + 1,
+  };
+}
+
+function sourceLocation(node: ASTNode): SourceLocation {
+  return {
+    ...sourcePosition(node),
     expression: `${describeOperand(node.object)}[${describeOperand(node.property)}]`,
   };
 }
@@ -6088,6 +6131,7 @@ export async function analyzeSourceCapabilities(
 
   const analysis: MutableSourceCapabilityAnalysis = {
     hasDynamicCodeGeneration: false,
+    readsVariableKey: false,
     workers: [],
     moduleSpecifiers: [],
     hasUnconstrainedDynamicImport: false,
@@ -6131,10 +6175,12 @@ export async function analyzeSourceCapabilities(
   visit(program);
   const read = analysis.unresolvedComputedRead;
   return {
-    hasDynamicCodeGeneration: analysis.hasDynamicCodeGeneration,
+    hasDynamicCodeGeneration: analysis.hasDynamicCodeGeneration || analysis.readsVariableKey,
+    onlyReadsVariableKeys: analysis.readsVariableKey && !analysis.hasDynamicCodeGeneration,
     ...(read ? { unresolvedComputedRead: sourceLocation(read) } : {}),
     workers: analysis.workers,
     moduleSpecifiers: analysis.moduleSpecifiers,
+    ...(analysis.computedImports ? { computedImports: analysis.computedImports } : {}),
     hasUnconstrainedDynamicImport: analysis.hasUnconstrainedDynamicImport,
     hasDynamicImport: analysis.hasDynamicImport,
     usesImportMeta: analysis.usesImportMeta,

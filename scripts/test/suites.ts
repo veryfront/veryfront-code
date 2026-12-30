@@ -181,6 +181,7 @@ export function buildTestProcessEnv(
 export const UNIT_CWD_FILES: readonly string[] = Object.freeze([
   "cli/auth/login.test.ts",
   "cli/commands/build/embedded-preset-flags.test.ts",
+  "cli/commands/schedule/handler.test.ts",
   "cli/commands/skills/validate.test.ts",
   "src/platform/compat/process.test.ts",
   "src/testing/cwd.test.ts",
@@ -196,6 +197,14 @@ export const UNIT_CWD_EXCLUSION_FILES: readonly string[] = Object.freeze([
 export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
   "extensions/ext-bundler-esbuild/src/esbuild-bundler.test.ts",
   "src/agent/child-run/result-summary.test.ts",
+  // The pool charges process RSS growth from other test files to busy workers.
+  "src/data/server-data-fetcher.test.ts",
+  "src/routing/api/handler.test.ts",
+  "src/routing/api/module-loader/loader.test.ts",
+  "src/routing/api/route-executor.test.ts",
+  "src/security/sandbox/route-request-stream.test.ts",
+  "src/security/sandbox/worker-pool.test.ts",
+  "src/server/handlers/request/api/pages-api-handler.test.ts",
   // Native watcher delivery is measured against a fixed deadline. Keep file-writing peers out.
   "src/platform/adapters/runtime/deno/filesystem-adapter.test.ts",
   "src/platform/compat/process/command.test.ts",
@@ -218,6 +227,9 @@ export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
  * that file fails.
  */
 const PROCESS_ISOLATED_TEST_FILES = new Set([
+  // Reads the source tree twice; CLI startup fixtures create and remove source
+  // copies there. Finish their batches before this audit walks and reads paths.
+  "tests/integration/ci/process-isolated-cwd.test.ts",
   ...UNIT_CWD_FILES,
   ...UNIT_SERIAL_FILES,
   "cli/commands/demo/demo.test.ts",
@@ -244,13 +256,33 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   // The worker pool charges process RSS growth to active requests, including allocations by peers.
   // These drive the real pool and hold a worker busy for seconds, so a peer's allocation in
   // that window is attributed to the worker and breaches its 512 MiB budget.
+  "tests/integration/rendering/isolated-error-pages.test.ts",
+  "tests/integration/data/isolated-data-environment.test.ts",
+  "tests/integration/rendering/isolated-app-router.test.ts",
+  "tests/integration/rendering/isolated-client-pages.test.ts",
+  "tests/integration/rendering/isolated-content-pages.test.ts",
+  "tests/integration/rendering/isolated-page-framework-imports.test.ts",
+  "tests/integration/rendering/isolated-page-packages.test.ts",
   "tests/integration/rendering/isolated-page-render.test.ts",
   "tests/integration/rendering/pipeline-worker-isolation.test.ts",
   "tests/integration/security/isolated-admitted-agent-api-route.test.ts",
   "tests/integration/security/isolated-agent-api-route.test.ts",
+  "tests/integration/security/isolated-agent-lists.test.ts",
   "tests/integration/security/isolated-agent-tools.test.ts",
+  "tests/integration/security/isolated-inline-agent-api-route.test.ts",
+  "tests/integration/security/isolated-rag-store-api-route.test.ts",
+  "tests/integration/security/isolated-route-agent-handoff.test.ts",
   "tests/integration/security/isolated-streaming-api-route.test.ts",
+  "tests/integration/security/project-worker-environment.test.ts",
+  "tests/integration/security/isolated-eval-runs.test.ts",
+  "tests/integration/security/isolated-task-runs.test.ts",
+  "tests/integration/security/isolated-workflow-runs.test.ts",
   "tests/integration/security/project-work.test.ts",
+  "tests/integration/security/sandbox/source-runner-npm.test.ts",
+  // Both rebuild dist/framework-src by removing it first. Source runners
+  // audit that tree before starting a worker and reject a disappearing path.
+  "tests/integration/transforms/framework-capture-binary.test.ts",
+  "tests/integration/vfs-proxy-mode-e2e.test.ts",
   "tests/integration/semantic-unit-boundary/cli/scaffold/missing-parent-race.test.ts",
   "tests/integration/semantic-unit-boundary/cli/shared/project-api-url.test.ts",
 ]);

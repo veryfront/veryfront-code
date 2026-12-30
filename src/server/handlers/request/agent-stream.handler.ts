@@ -1,6 +1,19 @@
+import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { runWithVerifiedHostedKnowledge } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
 import { runWithVerifiedIntegrationHelper } from "#veryfront/integrations/verified-integration-helper-context.ts";
-import { INITIALIZATION_ERROR } from "#veryfront/errors";
+import { RecoveryOwnerAcquisitionConflictError } from "#veryfront/internal-agents/recovery-session-owner.ts";
+import { getVerifiedRecoveryExecutionAdmission as getVerifiedControlPlaneRecoveryAdmission } from "#veryfront/internal-agents/recovery-execution-admission.ts";
+import { prepareBootNativeRecoveryAdmission } from "#veryfront/internal-agents/managed-recovery-runtime-bootstrap.ts";
+import { createNativeExecutionSourceReader } from "#veryfront/internal-agents/native-execution-source-http.ts";
+import { createNativeSnapshotFileSystem } from "#veryfront/internal-agents/native-snapshot-filesystem.ts";
+import { evaluateHostedConfigSource } from "#veryfront/config/loader.ts";
+import { VERYFRONT_CONFIG_FILES } from "#veryfront/config/config-files.ts";
+import {
+  parseDetachedExecution,
+  readAcceptedDetachedExecution,
+  startDetachedProjectAgent,
+} from "#veryfront/internal-agents/detached-execution.ts";
+import type { ProjectEventPersistence } from "#veryfront/agent/hosted/event-persistence-contract.ts";
 import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
@@ -52,6 +65,7 @@ import {
 import { createHostOwnedAgentManualPause } from "#veryfront/agent/hosted/manual-pause-credential.ts";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import {
+  runWithCacheKeyContext,
   runWithRegistryScopeNamespace,
   tryGetRegistryScopeId,
 } from "#veryfront/cache/cache-key-builder.ts";
@@ -117,8 +131,10 @@ import {
   RUNTIME_OWNER_INVOKE_URL_HEADER,
 } from "#veryfront/internal-agents/runtime-owner.ts";
 import {
+  consumeControlPlaneExecuteIngress,
   ControlPlaneRequestError,
-  getVerifiedControlPlaneRecoveryAdmission,
+  getControlPlaneExecuteIngressKind,
+  getVerifiedNativeExecutionSource,
   verifyControlPlaneRequest,
 } from "#veryfront/internal-agents/control-plane-auth.ts";
 import {
@@ -149,6 +165,7 @@ import {
   AUTHENTICATION_REQUIRED,
   CONFIG_INVALID,
   errorToResponse,
+  INITIALIZATION_ERROR,
   INVALID_ARGUMENT,
   isVeryfrontError,
   PERMISSION_DENIED,
@@ -333,6 +350,7 @@ function describeErrorCause(cause: unknown): string | undefined {
   if (cause instanceof Error) return cause.message;
   return typeof cause === "string" ? cause : String(cause);
 }
+const RUN_EXECUTE_PATH_REGEX = /^\/api\/control-plane\/runs\/([^/]+)\/execute$/;
 const RUN_STREAM_PATH_REGEX = /^\/api\/control-plane\/runs\/([^/]+)\/stream$/;
 const STUDIO_RUNTIME_REMOTE_TOOL_NAMES = new Set<string>(
   [
@@ -926,15 +944,15 @@ export async function withVeryfrontPlatformRemoteTools(input: {
     input.captureProgrammaticPlatformSource?.(markTrustedPlatformSource({
       id: source.id,
       listTools: async (context) => {
-        context?.abortSignal?.throwIfAborted();
+        readSignal(context)?.throwIfAborted();
         const tools = await source.listTools({
           projectId,
           runId,
           authToken,
           agentId,
-          abortSignal: context?.abortSignal,
+          ...signalFields(readSignal(context)),
         });
-        context?.abortSignal?.throwIfAborted();
+        readSignal(context)?.throwIfAborted();
         return tools;
       },
       executeTool: async (name, args, context) => {
@@ -1256,7 +1274,10 @@ function knownAgentStreamFailureResponse(
     return builder.json({ error: "Invalid internal agent stream request" }, 400);
   }
 
-  if (error instanceof AgentRunAlreadyExistsError) {
+  if (
+    error instanceof AgentRunAlreadyExistsError ||
+    error instanceof RecoveryOwnerAcquisitionConflictError
+  ) {
     return builder.json({ error: error.message }, 409);
   }
 
@@ -1692,7 +1713,7 @@ function parseAgentStreamPayload(
 }
 
 function getPathRunId(pathname: string): string | null {
-  const match = RUN_STREAM_PATH_REGEX.exec(pathname);
+  const match = RUN_STREAM_PATH_REGEX.exec(pathname) ?? RUN_EXECUTE_PATH_REGEX.exec(pathname);
   return match?.[1] ? decodeURIComponent(match[1]) : null;
 }
 
@@ -1822,6 +1843,7 @@ export class AgentStreamHandler extends BaseHandler {
     priority: PRIORITY_MEDIUM_API as HandlerPriority,
     patterns: [
       { pattern: RUN_STREAM_PATH_REGEX, method: "POST" },
+      { pattern: RUN_EXECUTE_PATH_REGEX, method: "POST" },
     ],
   };
 
@@ -1893,10 +1915,20 @@ export class AgentStreamHandler extends BaseHandler {
     try {
       const pathRunId = getPathRunId(new URL(req.url).pathname);
       const ingressCredentials = readInvocationIngressCredentials(req);
-      const rawBody = await readInternalAgentRequestBody(
-        req,
+      const detached = RUN_EXECUTE_PATH_REGEX.test(new URL(req.url).pathname);
+      if (detached && getControlPlaneExecuteIngressKind(req) === "project") return this.continue();
+      const ingress = detached && pathRunId
+        ? consumeControlPlaneExecuteIngress(req, ctx, pathRunId)
+        : undefined;
+      const rawBody = ingress?.rawBody ?? await readInternalAgentRequestBody(
+        detached ? req.clone() : req,
         INTERNAL_AGENT_STREAM_MAX_BODY_BYTES,
       );
+      const rawPayload: unknown = JsonParse(rawBody);
+      if (
+        detached && typeof rawPayload === "object" && rawPayload !== null &&
+        Object.hasOwn(rawPayload, "kind")
+      ) return this.continue();
       const payload = parseAgentStreamPayload(
         IntrinsicReflectApply(JsonParse, JSON, [rawBody]),
         ingressCredentials,
@@ -1904,17 +1936,32 @@ export class AgentStreamHandler extends BaseHandler {
       if (!pathRunId || pathRunId !== payload.runId) {
         return this.respond(builder.json({ error: "CONTROL_PLANE_RUN_ID_MISMATCH" }, 400));
       }
-      const verifiedClaims = await verifyControlPlaneRequest(req, ctx, rawBody, {
+      const verifiedClaims = ingress?.claims ?? await verifyControlPlaneRequest(req, ctx, rawBody, {
         expectedSubject: payload.runId,
         expectedSurface: "studio",
       });
-      assertManagedRecoveryExecutionBinding(payload, verifiedClaims);
       bindManagedRecoveryCredentials(verifiedClaims, {
         authToken: payload.credentials?.authToken,
         sourceAuthToken: payload.credentials?.sourceAuthToken,
         terminalToken: readIngressCredential(req, INGRESS_RUN_TERMINAL_TOKEN_HEADER),
         writerToken: readIngressCredential(req, INGRESS_RUN_EVENT_TOKEN_HEADER),
       });
+      const nativeRecovery = await prepareBootNativeRecoveryAdmission(verifiedClaims);
+      const detachedExecution = detached
+        ? await parseDetachedExecution({
+          rawBody,
+          runId: payload.runId,
+          projectId: ctx.projectId ?? "",
+          claims: verifiedClaims,
+        })
+        : undefined;
+      if (detached && (payload.sourceProject || payload.managedRecoveryAdmission)) {
+        throw new ControlPlaneRequestError(
+          400,
+          "Detached execution requires a normal project agent",
+        );
+      }
+      assertManagedRecoveryExecutionBinding(payload, verifiedClaims);
       // Capture host process identity before entering project-controlled environment scopes.
       const runtimeIdentity = getServiceRuntimeIdentity();
       const runtimeNameHeader = EncodeURIComponent(runtimeIdentity.name);
@@ -1938,31 +1985,58 @@ export class AgentStreamHandler extends BaseHandler {
         publicRunId: payload.runId,
         verify: this.deps.verifyRunTerminalToken,
       });
-      const projectEventPersistence = platformDependencies !== undefined
-        ? getProjectEventPersistenceSchema().optional().parse(
-          IntrinsicReflectApply(JsonParse, JSON, [rawBody]).projectEventPersistence,
-        )
-        : undefined;
-      const projectEventWriter = projectEventPersistence
+      const nativeAuthority = detachedExecution
         ? (() => {
-          if (payload.managedRecoveryAdmission || !runEventAppendToken) {
-            throw new Error("Invalid project event writer admission");
+          const authToken = payload.credentials?.authToken;
+          const projectId = ctx.projectId;
+          if (!currentRunId || !projectId || !runEventAppendToken || !terminalToken || !authToken) {
+            throw new ControlPlaneRequestError(401, "Detached execution authority is unavailable");
           }
-          const projectId = executionProject?.projectId ?? ctx.projectId;
-          if (!projectId) throw new Error("Project writer requires an exact project");
-          return createProjectEventWriter({
-            apiUrl: resolveVeryfrontApiBaseUrlFromHostEnv(),
-            runId: payload.runId,
-            canonicalRunId: projectEventPersistence.canonicalRunId,
-            projectId,
-            threadId: payload.threadId,
-            token: runEventAppendToken,
-            latestEventId: projectEventPersistence.latestEventId,
-            latestExternalEventSequence: projectEventPersistence.latestExternalEventSequence,
-          });
+          return { canonicalRunId: currentRunId, projectId, terminalToken, authToken };
         })()
         : undefined;
+      let projectEventPersistence: ProjectEventPersistence | undefined;
+      if (detachedExecution && currentRunId) {
+        projectEventPersistence = {
+          mode: "runtime-owned-v1" as const,
+          canonicalRunId: currentRunId,
+          latestEventId: 0,
+          latestExternalEventSequence: 0,
+        };
+      } else if (platformDependencies !== undefined) {
+        projectEventPersistence = getProjectEventPersistenceSchema().optional().parse(
+          IntrinsicReflectApply(JsonParse, JSON, [rawBody]).projectEventPersistence,
+        );
+      }
+      const createEventWriter = (
+        cursor: { latestEventId: number; latestExternalEventSequence: number },
+      ) => {
+        if (!projectEventPersistence || payload.managedRecoveryAdmission || !runEventAppendToken) {
+          throw new Error("Invalid project event writer admission");
+        }
+        const projectId = executionProject?.projectId ?? ctx.projectId;
+        if (!projectId) throw new Error("Project writer requires an exact project");
+        return createProjectEventWriter({
+          apiUrl: resolveVeryfrontApiBaseUrlFromHostEnv(),
+          runId: payload.runId,
+          canonicalRunId: projectEventPersistence.canonicalRunId,
+          projectId,
+          threadId: payload.threadId,
+          token: runEventAppendToken,
+          latestEventId: cursor.latestEventId,
+          latestExternalEventSequence: cursor.latestExternalEventSequence,
+        });
+      };
+      const projectEventWriter = projectEventPersistence && !detachedExecution
+        ? createEventWriter(projectEventPersistence)
+        : undefined;
       assertNamedSourceCredential(payload, apiAuthToken);
+      // Exact retries still need verified ingress and terminal authority. Return
+      // the original acceptance before repeating admission or loading source.
+      if (detachedExecution) {
+        const accepted = await readAcceptedDetachedExecution(detachedExecution);
+        if (accepted) return this.respond(applyBuilderHeaders(accepted, builder.headers));
+      }
       // Protocol version 2: consume the single-use dispatch admission while the
       // event cursor still equals the API's acknowledged position, before any
       // discovery, tool or model call.
@@ -2047,12 +2121,18 @@ export class AgentStreamHandler extends BaseHandler {
       // invocation credential, whose scope profile authorizes the platform
       // tool callbacks (files:write among them) that the stream credential
       // deliberately lacks.
-      const { projectRuntimeToken, requestScopedContext } = buildIngressSourceContext(
+      const ingressSourceContext = buildIngressSourceContext(
         payload,
         ctx,
         apiAuthToken,
         sourceAuthToken,
       );
+      // A detached installed host has no browser proxy credential. Its original
+      // signed invocation and terminal binding already establish this run's
+      // project credential; preserve that identity in authored tool context.
+      const projectRuntimeToken = nativeAuthority?.authToken ??
+        ingressSourceContext.projectRuntimeToken;
+      const requestScopedContext = ingressSourceContext.requestScopedContext;
       logger.info("Accepted internal agent stream request", {
         runId: payload.runId,
         threadId: payload.threadId,
@@ -2093,6 +2173,38 @@ export class AgentStreamHandler extends BaseHandler {
         reservedRecovery?.signal.throwIfAborted();
       };
       await assertRecoveryActive();
+      const nativeSourceSeal = verifiedClaims && detachedExecution
+        ? getVerifiedNativeExecutionSource(verifiedClaims)
+        : undefined;
+      const snapshotRead = nativeSourceSeal && verifiedClaims && nativeAuthority
+        ? createNativeExecutionSourceReader(resolveVeryfrontApiBaseUrlFromHostEnv())({
+          claims: verifiedClaims,
+          authToken: nativeAuthority.authToken,
+          terminalToken: nativeAuthority.terminalToken,
+          assertCurrent: assertRecoveryActive,
+        })
+        : undefined;
+      const nativeSnapshot = snapshotRead &&
+        await (deadlineGuard?.race(snapshotRead) ?? snapshotRead);
+      const nativeSourceNamespace = nativeSnapshot && detachedExecution
+        ? `native-source:${nativeSnapshot.source.projectId}:${nativeSnapshot.source.executionSnapshotId}:${nativeSnapshot.source.manifestHash}:${detachedExecution.receipt.dispatchAttemptId}`
+        : undefined;
+      // This adapter is execution-source-only. Runtime tool targets below continue
+      // to derive from the original signed payload, never from this read-only FS.
+      const executionSourceContext: HandlerContext = nativeSnapshot
+        ? {
+          ...requestScopedContext,
+          adapter: {
+            ...requestScopedContext.adapter,
+            fs: createNativeSnapshotFileSystem(nativeSnapshot, requestScopedContext.projectDir),
+          },
+        }
+        : requestScopedContext;
+      const runWithoutSourceCredential = <T>(context: HandlerContext, fn: () => Promise<T>) =>
+        withoutVerifiedCacheApiCredential(() => inSourceContext(context, fn))();
+      const inSourceContext = <T>(context: HandlerContext, fn: () => Promise<T>) =>
+        nativeSnapshot ? fn() : this.withAgentSourceContext(context, payload.agentSource, fn);
+
       if (reservedRecovery) await assertManagedRecoveryRequestBinding(payload, reservedRecovery);
       await assertRecoveryActive();
 
@@ -2139,6 +2251,7 @@ export class AgentStreamHandler extends BaseHandler {
         }
       };
 
+      let detachedInvocationCleanup = () => {};
       const createDiscoveredAgentExecution = (
         projectScopedContext: HandlerContext,
         envVarsForAgent: Record<string, string>,
@@ -2350,10 +2463,31 @@ export class AgentStreamHandler extends BaseHandler {
               runtimeBaseAgent.config.knowledge,
             )
             : executeStream();
-        const started = await runWithVerifiedIntegrationHelper(
-          verifiedClaims,
-          executeWithKnowledge,
-        );
+        const startStream = () =>
+          runWithVerifiedIntegrationHelper(verifiedClaims, executeWithKnowledge);
+        if (detachedExecution && nativeAuthority) {
+          const response = await startDetachedProjectAgent({
+            execution: detachedExecution,
+            runtimeInput,
+            apiUrl: veryfrontApiUrl,
+            ...nativeAuthority,
+            createResponse: async (cursor) => {
+              if (!nativeRecovery) bindProjectEventWriter(runtimeInput, createEventWriter(cursor));
+              const started = await startStream();
+              deadlineGuard?.repeatCancellation();
+              return started;
+            },
+            cleanup: async () => {
+              deadlineGuard?.stop();
+              detachedInvocationCleanup();
+              await platformSources.dispose();
+            },
+          });
+          deadlineGuard?.detachRequest();
+          platformSourcesReleaseDeferred = true;
+          return this.respond(applyBuilderHeaders(response, builder.headers));
+        }
+        const started = await startStream();
         let response = started;
         try {
           // A deadline cancellation that landed before the run was registered
@@ -2401,13 +2535,12 @@ export class AgentStreamHandler extends BaseHandler {
 
       let sharedRegistryScope: string | null = null;
       const runWithAgentSourceContext = () =>
-        this.withAgentSourceContext(
-          requestScopedContext,
-          payload.agentSource,
+        inSourceContext(
+          executionSourceContext,
           () =>
             runWithVerifiedCacheApiCredential(verifiedClaims, async () => {
               await assertRecoveryActive();
-              if (payload.sourceProject || payload.agentEntrypoint) {
+              if (nativeSnapshot || payload.sourceProject || payload.agentEntrypoint) {
                 sharedRegistryScope = tryGetRegistryScopeId();
               }
               // Resolved before the config load because hosted evaluation binds
@@ -2433,7 +2566,7 @@ export class AgentStreamHandler extends BaseHandler {
                 preparationSignal,
               );
               await assertRecoveryActive();
-              const guardedSourceConfig = payload.agentSource.type === "branch"
+              const guardedSourceConfig = !nativeSnapshot && payload.agentSource.type === "branch"
                 ? await resolveGuardedAgentSourceConfig(
                   requestScopedContext,
                   payload.agentSource,
@@ -2441,27 +2574,42 @@ export class AgentStreamHandler extends BaseHandler {
                 )
                 : undefined;
               await assertRecoveryActive();
-              const sourceConfig = guardedSourceConfig?.config ?? await resolveAgentSourceConfig(
-                requestScopedContext,
-                payload.agentSource,
-                envVarsForAgent,
-                assertRecoveryActive,
-              );
+              const nativeConfigFile = nativeSnapshot
+                ? findNativeConfigFile(nativeSnapshot.paths)
+                : undefined;
+              const sourceConfig = nativeSnapshot && nativeSourceNamespace
+                ? await evaluateHostedConfigSource({
+                  cacheKey: nativeSourceNamespace,
+                  source: nativeConfigFile
+                    ? { fileName: nativeConfigFile, source: nativeSnapshot.read(nativeConfigFile) }
+                    : null,
+                  environmentName: buildAgentSourceEnvironmentName(payload.agentSource),
+                  environment: envVarsForAgent,
+                  signal: req.signal,
+                })
+                : guardedSourceConfig?.config ?? await resolveAgentSourceConfig(
+                  requestScopedContext,
+                  payload.agentSource,
+                  envVarsForAgent,
+                  assertRecoveryActive,
+                );
               await assertRecoveryActive();
               const configSourceObservation =
-                payload.agentSource.type === "branch" && !payload.sourceProject &&
+                !nativeSnapshot && payload.agentSource.type === "branch" &&
+                  !payload.sourceProject &&
                   !payload.managedRecoveryAdmission && currentRunId &&
                   requestScopedContext.projectId && requestScopedContext.branchId
                   ? await observeCachedSource(requestScopedContext.adapter.fs)
                   : undefined;
               const sourceFingerprintOptions = getAgentSourceFingerprintOptions(sourceConfig);
-              const requestSourceFingerprint = payload.agentSource.type === "branch"
-                ? await requireAgentSourceSnapshotFingerprint(
-                  requestScopedContext,
-                  "agent-source-runtime-start",
-                  sourceFingerprintOptions,
-                )
-                : undefined;
+              const requestSourceFingerprint =
+                !nativeSnapshot && payload.agentSource.type === "branch"
+                  ? await requireAgentSourceSnapshotFingerprint(
+                    requestScopedContext,
+                    "agent-source-runtime-start",
+                    sourceFingerprintOptions,
+                  )
+                  : undefined;
               if (guardedSourceConfig !== undefined) {
                 const currentConfigFingerprint = await requireAgentSourceSnapshotFingerprint(
                   requestScopedContext,
@@ -2471,7 +2619,7 @@ export class AgentStreamHandler extends BaseHandler {
                 assertGuardedConfigFingerprint(currentConfigFingerprint, guardedSourceConfig);
               }
               const sourceScopedContext: HandlerContext = {
-                ...requestScopedContext,
+                ...executionSourceContext,
                 config: sourceConfig,
               };
               // Source selection and config loading are framework-owned and may
@@ -2491,7 +2639,7 @@ export class AgentStreamHandler extends BaseHandler {
               };
               const executeInAgentSourceContext = async () => {
                 await assertRecoveryActive();
-                if (payload.sourceProject || payload.agentEntrypoint) {
+                if (nativeSnapshot || payload.sourceProject || payload.agentEntrypoint) {
                   sharedRegistryScope = tryGetRegistryScopeId();
                 }
                 const sourceIntegrationPolicy = (
@@ -2521,13 +2669,10 @@ export class AgentStreamHandler extends BaseHandler {
                   ),
                 );
               };
-              return await withoutVerifiedCacheApiCredential(() =>
-                this.withAgentSourceContext(
-                  projectScopedContext,
-                  payload.agentSource,
-                  executeInAgentSourceContext,
-                )
-              )();
+              return await runWithoutSourceCredential(
+                projectScopedContext,
+                executeInAgentSourceContext,
+              );
             }),
         );
       const runWithInvocationCleanup = async () => {
@@ -2539,8 +2684,10 @@ export class AgentStreamHandler extends BaseHandler {
           clearTranspileCacheForNamespace(retired);
           clearRegistryScope(retired);
         };
+        if (detachedExecution) detachedInvocationCleanup = cleanup;
         try {
           const result = await runWithAgentSourceContext();
+          if (detachedExecution && result.response?.status === 202) return result;
           if (!result.response) {
             cleanup();
             return result;
@@ -2551,6 +2698,15 @@ export class AgentStreamHandler extends BaseHandler {
           throw error;
         }
       };
+      if (nativeSourceNamespace && nativeSnapshot) {
+        // Explicit source cache identity is needed even when no mutable filesystem
+        // context exists. This is a cache version, never a release or write target.
+        return await raceDeadline(runWithCacheKeyContext({
+          projectId: nativeSnapshot.source.projectId,
+          mode: "preview",
+          versionId: nativeSourceNamespace,
+        }, () => runWithRegistryScopeNamespace(nativeSourceNamespace, runWithInvocationCleanup)));
+      }
       if (!payload.sourceProject || !executionProject) {
         return await raceDeadline(
           payload.agentEntrypoint
@@ -2667,4 +2823,8 @@ export class AgentStreamHandler extends BaseHandler {
     }
     return this.respond(builder.json({ error: "Internal agent stream failed" }, 500));
   }
+}
+
+function findNativeConfigFile(paths: readonly string[]) {
+  return VERYFRONT_CONFIG_FILES.find((name) => paths.includes(name));
 }

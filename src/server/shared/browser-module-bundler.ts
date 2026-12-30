@@ -1,12 +1,25 @@
+import {
+  BrowserModuleEncodingError,
+  createBrowserImportPatternResolver,
+} from "./browser-import-patterns.ts";
+import { preserveBrowserComputedImports } from "./browser-module-computed-imports.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { isVirtualFilesystem } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { basename, relative } from "#veryfront/compat/path/index.ts";
 import type { OnLoadArgs, OnResolveArgs, Plugin, PluginBuild } from "veryfront/extensions/bundler";
 import { buildImportMapJson } from "#veryfront/html";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { getDirectory, getEsbuildLoader, isWithinDirectory } from "#veryfront/utils/path-utils.ts";
 import {
+  getDirectory,
+  getEsbuildLoader,
+  isWithinDirectory,
+  joinPath,
+  normalizePath,
+} from "#veryfront/utils/path-utils.ts";
+import {
+  BROWSER_COMPUTED_IMPORT_PREFIX,
   createBareExternalPlugin,
   createHttpExternalPlugin,
   createRelativeFsPlugin,
@@ -14,8 +27,9 @@ import {
 import {
   describeBrowserModuleBoundaryViolation,
   inspectBrowserModuleBoundary,
+  stripServerFunctions,
 } from "./browser-module-boundary.ts";
-import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import { computeHash, computeHashBytes } from "#veryfront/utils/hash-utils.ts";
 import type {
   DependencyPinningSource,
   DependencyPinningSourceInput,
@@ -120,14 +134,20 @@ export class BrowserModuleDependencySnapshotError extends Error {
   }
 }
 
-function createIgnoreCSSImportsPlugin(): Plugin {
+function createIgnoreCSSImportsPlugin(
+  resolveComputedImport: (specifier: string) => string | undefined,
+): Plugin {
   return {
     name: "veryfront-ignore-css-imports",
     setup(build: PluginBuild) {
-      build.onResolve({ filter: /\.css(?:\?.*)?$/ }, (args: OnResolveArgs) => ({
-        path: args.path,
-        namespace: "veryfront-empty-css",
-      }));
+      build.onResolve(
+        { filter: /(?:\.css(?:\?.*)?$|^veryfront-computed:)/ },
+        (args: OnResolveArgs) => {
+          const path = resolveComputedImport(args.path) ?? args.path;
+          if (!/\.css(?:\?.*)?$/.test(path)) return undefined;
+          return { path, namespace: "veryfront-empty-css" };
+        },
+      );
       build.onLoad({ filter: /.*/, namespace: "veryfront-empty-css" }, (_args: OnLoadArgs) => ({
         contents: "",
         loader: "js",
@@ -174,14 +194,32 @@ export function getSafeBrowserModuleIdentity(absPath: string, projectDir: string
 
 type ResolutionProbeState = "file" | "directory" | "other" | "missing";
 
+export interface BrowserModuleBundleDependency {
+  path: string;
+  contentHash: string;
+  byteLength: number;
+  /** The file was read as bytes, so its hash is the one of its bytes. */
+  bytes?: true;
+}
+
+interface AssetPattern {
+  exact?: boolean;
+  filePath: string;
+  parts: string[];
+  matches: string[];
+}
+
 export interface BrowserModuleBundle {
   source: string;
   contentHash: string;
+  /** Pattern results also depend on directory membership, so rebuild instead of reusing. */
+  computedPatterns?: boolean;
+  assetPatterns?: readonly AssetPattern[];
   importMapHash: string;
   dependencyPinningCacheKey?: string;
   dependencyPinningDependencies?: Readonly<Record<string, string>>;
   dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
-  dependencies: ReadonlyArray<{ path: string; contentHash: string; byteLength: number }>;
+  dependencies: ReadonlyArray<BrowserModuleBundleDependency>;
   resolutionProbes: ReadonlyArray<{ path: string; state: ResolutionProbeState }>;
 }
 
@@ -207,16 +245,18 @@ export interface BrowserModuleBundleValidationOptions extends
 interface TrackingAdapterResult {
   adapter: RuntimeAdapter;
   contents: Map<string, string>;
+  fileBytes: Map<string, Uint8Array>;
   probes: Map<string, ResolutionProbeState>;
   readSource(path: string): Promise<string>;
+  readBytes(path: string): Promise<Uint8Array>;
   readMetadataSource(path: string): Promise<string>;
   admitSource(path: string, content: string): void;
   chargeText(content: string): number;
   getFailure(): BrowserModuleBundleError | undefined;
 }
 
-interface AdmittedText {
-  content: string;
+interface AdmittedFile {
+  bytes: Uint8Array;
   byteLength: number;
 }
 
@@ -239,7 +279,9 @@ function decodeBrowserModuleSource(bytes: Uint8Array): string {
   try {
     return apply(decodeUtf8, strictUtf8Decoder, [bytes]) as string;
   } catch (cause) {
-    throw new TypeError("Browser module source must contain valid UTF-8", { cause });
+    throw new BrowserModuleEncodingError("Browser module source must contain valid UTF-8", {
+      cause,
+    });
   }
 }
 
@@ -252,7 +294,7 @@ function decodeBrowserModuleSource(bytes: Uint8Array): string {
 function createBrowserModuleSourceReader(
   adapter: RuntimeAdapter,
   projectDir: string,
-): (path: string, maximumBytes: number) => Promise<AdmittedText> {
+): (path: string, maximumBytes: number) => Promise<AdmittedFile> {
   const snapshot = captureSnapshotReadCapability(
     adapter.fs,
     "Browser module filesystem",
@@ -261,10 +303,10 @@ function createBrowserModuleSourceReader(
     true,
   );
   if (snapshot) {
-    return async (path: string, maximumBytes: number): Promise<AdmittedText> => {
+    return async (path: string, maximumBytes: number): Promise<AdmittedFile> => {
       const bytes = await snapshot.read(path, projectDir, maximumBytes);
       return {
-        content: decodeBrowserModuleSource(bytes),
+        bytes,
         byteLength: getFixedUint8ArrayByteLength(bytes, "Browser module source"),
       };
     };
@@ -282,7 +324,7 @@ function createBrowserModuleSourceReader(
         "Link-free browser module filesystem requires an exact bounded reader",
       );
     }
-    return async (path: string, maximumBytes: number): Promise<AdmittedText> => {
+    return async (path: string, maximumBytes: number): Promise<AdmittedFile> => {
       const bytes = bounded.readFileBytesWithinLimit
         ? await bounded.readFileBytesWithinLimit(path, maximumBytes)
         : bounded.wholeFileReader && bounded.wholeFileReader.maximumBytes <= maximumBytes
@@ -295,7 +337,7 @@ function createBrowserModuleSourceReader(
           throw new TypeError("Browser module source requires an exact bounded reader");
         })();
       return {
-        content: decodeBrowserModuleSource(bytes),
+        bytes,
         byteLength: getFixedUint8ArrayByteLength(bytes, "Browser module source"),
       };
     };
@@ -346,11 +388,13 @@ function createTrackingAdapter(
   signal: AbortSignal,
 ): TrackingAdapterResult {
   const contents = new Map<string, string>();
+  const fileBytes = new Map<string, Uint8Array>();
   const probes = new Map<string, ResolutionProbeState>();
   const dependencyPaths = new Set<string>();
   const probePaths = new Set<string>();
   const sourceReads = new Map<string, Promise<string>>();
   const metadataReads = new Map<string, Promise<string>>();
+  const byteReads = new Map<string, Promise<Uint8Array>>();
   const statReads = new Map<string, Promise<Awaited<ReturnType<typeof adapter.fs.stat>>>>();
   const readBoundedSource = createBrowserModuleSourceReader(adapter, projectDir);
   let sourceReadTail = Promise.resolve();
@@ -383,21 +427,22 @@ function createTrackingAdapter(
     contents.set(path, content);
     sourceReads.set(path, Promise.resolve(content));
   };
-  const readAccountedSource = (
+  const readAccounted = <T>(
+    reads: Map<string, Promise<T>>,
     path: string,
-    kind: "module" | "metadata",
-  ): Promise<string> => {
-    const reads = kind === "module" ? sourceReads : metadataReads;
+    decode: (bytes: Uint8Array) => T,
+    contentsByPath?: Map<string, T>,
+  ): Promise<T> => {
     const existing = reads.get(path);
     if (existing) return existing;
-    if (kind === "module") reserveDependency(path);
+    if (contentsByPath) reserveDependency(path);
     const reading = sourceReadTail.then(async () => {
       throwIfAborted(signal);
       const remaining = limits.maxAggregateInputBytes - aggregateInputBytes;
       if (remaining <= 0) {
         fail("Browser module bundle input exceeds the aggregate byte limit");
       }
-      let admitted: AdmittedText;
+      let admitted: AdmittedFile;
       try {
         admitted = await readBoundedSource(path, remaining);
       } catch (error) {
@@ -406,10 +451,13 @@ function createTrackingAdapter(
         }
         throw error;
       }
-      throwIfAborted(signal);
+      // Every successful read consumes the budget, even when decoding rejects
+      // a candidate that discovery can ignore as a non-script.
       aggregateInputBytes += admitted.byteLength;
-      if (kind === "module") contents.set(path, admitted.content);
-      return admitted.content;
+      const content = decode(admitted.bytes);
+      throwIfAborted(signal);
+      contentsByPath?.set(path, content);
+      return content;
     });
     sourceReadTail = reading.then(
       () => undefined,
@@ -418,9 +466,12 @@ function createTrackingAdapter(
     reads.set(path, reading);
     return reading;
   };
-  const readSource = (path: string): Promise<string> => readAccountedSource(path, "module");
+  const readSource = (path: string): Promise<string> =>
+    readAccounted(sourceReads, path, decodeBrowserModuleSource, contents);
   const readMetadataSource = (path: string): Promise<string> =>
-    readAccountedSource(path, "metadata");
+    readAccounted(metadataReads, path, decodeBrowserModuleSource);
+  const readBytes = (path: string): Promise<Uint8Array> =>
+    readAccounted(byteReads, path, (bytes) => bytes, fileBytes);
   const trackedFs = new Proxy(adapter.fs, {
     get(target, property, receiver) {
       if (property === "readFile") {
@@ -473,8 +524,10 @@ function createTrackingAdapter(
   return {
     adapter: trackedAdapter,
     contents,
+    fileBytes,
     probes,
     readSource,
+    readBytes,
     readMetadataSource,
     admitSource,
     chargeText,
@@ -769,6 +822,68 @@ export function bundleBrowserModule(
   return bundleBrowserModuleWithMetadata(absPath, options).then((bundle) => bundle.source);
 }
 
+function createComputedImportTransformer(
+  options: BrowserModuleBundlerOptions,
+  tracked: TrackingAdapterResult,
+  limits: BrowserModuleBundleLimits,
+  signal: AbortSignal,
+) {
+  let patterns = false;
+  const assetPatterns: AssetPattern[] = [];
+  const computedTargets = new Map<string, string>();
+  let probes = 0;
+  const chargeProbe = () => {
+    throwIfAborted(signal);
+    if (++probes > limits.maxResolutionProbes) {
+      throw new BrowserModuleBundleError(
+        "limit",
+        "Browser import pattern exceeds the resolution probe limit",
+      );
+    }
+  };
+  const transform = (source: string, path: string) =>
+    preserveBrowserComputedImports(
+      source,
+      path,
+      options.projectDir,
+      options.dependencyPinningCacheKey,
+      async (parts, exact) => {
+        const targets = await createBrowserImportPatternResolver(
+          path,
+          options.projectDir,
+          tracked.adapter,
+          // Discovery reads remain bounded and charged, but only esbuild loads
+          // become dependencies. Rejected candidates must not enter the manifest.
+          tracked.readMetadataSource,
+          chargeProbe,
+          options.config,
+          true,
+        )(parts, exact);
+        if (exact || (parts.at(-1) === "" && parts.at(-2)?.endsWith("/"))) {
+          const matches = targets.map((target) => target.path);
+          assetPatterns.push({ filePath: path, parts, matches, exact });
+        } else patterns = true;
+        return targets.map((target) => {
+          const address = BROWSER_COMPUTED_IMPORT_PREFIX + computedTargets.size;
+          computedTargets.set(address, normalizePath(joinPath(getDirectory(path), target.path)));
+          return { ...target, path: address };
+        });
+      },
+      () => {
+        patterns = true;
+      },
+    );
+  return {
+    transform,
+    assetPatterns,
+    hasPatterns: () => patterns,
+    markDeferred: () => {
+      patterns = true;
+    },
+    resolveComputedImport: (specifier: string) => computedTargets.get(specifier),
+  };
+}
+
 export function bundleBrowserModuleWithMetadata(
   absPath: string,
   options: BrowserModuleBundlerOptions,
@@ -891,6 +1006,13 @@ export function bundleBrowserModuleWithMetadata(
         if (options.importMapJson !== undefined) tracked.chargeText(importMapJson);
         const importMap = JSON.parse(importMapJson) as { imports?: Record<string, string> };
 
+        const computedImports = createComputedImportTransformer(
+          effectiveOptions,
+          tracked,
+          limits,
+          signal,
+        );
+
         let outputFiles;
         try {
           ({ outputFiles } = await build({
@@ -902,17 +1024,26 @@ export function bundleBrowserModuleWithMetadata(
             jsx: "automatic",
             jsxImportSource: "react",
             external: ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"],
+            hasLocalFiles: !isVirtualFilesystem(options.adapter.fs),
             stdin: {
-              contents: src,
+              contents: await computedImports.transform(
+                await stripServerFunctions(src, absPath),
+                absPath,
+              ),
               loader: getEsbuildLoader(absPath),
-              resolveDir: getDirectory(absPath),
+              // No physical resolveDir: native pattern expansion precedes plugin resolution.
               sourcefile: getSafeBrowserModuleIdentity(absPath, options.projectDir),
             },
             plugins: [
-              createIgnoreCSSImportsPlugin(),
+              createIgnoreCSSImportsPlugin(computedImports.resolveComputedImport),
               createRelativeFsPlugin(options.projectDir, tracked.adapter, {
                 enforceBrowserBoundaries: true,
                 readBrowserModule: tracked.readSource,
+                readBrowserMetadata: tracked.readMetadataSource,
+                onDeferredBrowserModule: computedImports.markDeferred,
+                transformBrowserModule: computedImports.transform,
+                readBrowserFile: tracked.readBytes,
+                resolveComputedImport: computedImports.resolveComputedImport,
                 serverExternalPackages: options.config?.build?.serverExternalPackages,
               }),
               createBareExternalPlugin({
@@ -957,17 +1088,21 @@ export function bundleBrowserModuleWithMetadata(
         }
         const source = output.text;
         const dependencies = Object.freeze(
-          await Promise.all(
-            [...tracked.contents.entries()]
-              .sort(([left], [right]) => left.localeCompare(right))
-              .map(async ([path, content]) =>
-                Object.freeze({
-                  path,
-                  contentHash: await computeHash(content),
-                  byteLength: utf8ByteLength(content),
-                })
-              ),
-          ),
+          (await Promise.all<BrowserModuleBundleDependency>([
+            ...[...tracked.contents].map(async ([path, content]) => ({
+              path,
+              contentHash: await computeHash(content),
+              byteLength: utf8ByteLength(content),
+            })),
+            ...[...tracked.fileBytes].map(async ([path, bytes]) => ({
+              path,
+              contentHash: await computeHashBytes(bytes as Uint8Array<ArrayBuffer>),
+              byteLength: bytes.byteLength,
+              bytes: true as const,
+            })),
+          ]))
+            .sort((left, right) => left.path.localeCompare(right.path))
+            .map((dependency) => Object.freeze(dependency)),
         );
         const resolutionProbes = Object.freeze(
           [...tracked.probes.entries()]
@@ -983,6 +1118,8 @@ export function bundleBrowserModuleWithMetadata(
         return Object.freeze({
           source,
           contentHash,
+          computedPatterns: computedImports.hasPatterns(),
+          assetPatterns: computedImports.assetPatterns,
           importMapHash,
           dependencyPinningCacheKey,
           dependencyPinningDependencies,
@@ -1002,6 +1139,7 @@ export async function validateBrowserModuleBundle(
   bundle: BrowserModuleBundle,
   options: BrowserModuleBundleValidationOptions,
 ): Promise<boolean> {
+  if (bundle.computedPatterns) return false;
   const limits = resolveLimits(options.limits);
   if (
     bundle.dependencies.length > limits.maxDependencies ||
@@ -1020,6 +1158,24 @@ export async function validateBrowserModuleBundle(
   try {
     throwIfAborted(signal);
     tracked = createTrackingAdapter(options.adapter, options.projectDir, limits, signal);
+    let probes = 0;
+    for (const { filePath, parts, matches, exact = true } of bundle.assetPatterns ?? []) {
+      const current = await createBrowserImportPatternResolver(
+        filePath,
+        options.projectDir,
+        tracked.adapter,
+        tracked.readMetadataSource,
+        () => {
+          throwIfAborted(signal);
+          if (++probes > limits.maxResolutionProbes) throw new RangeError("Asset probe limit");
+        },
+        options.importMap?.config,
+        true,
+      )(parts, exact);
+      if (current.length !== matches.length || current.some(({ path }, i) => path !== matches[i])) {
+        return false;
+      }
+    }
     if (options.importMap) {
       const importMapJson = await buildTrackedImportMapJson(
         { adapter: options.adapter, projectDir: options.projectDir, ...options.importMap },
@@ -1036,9 +1192,12 @@ export async function validateBrowserModuleBundle(
     if (!isWithinDirectory(options.projectDir, dependency.path)) return false;
 
     try {
-      if (await computeHash(await tracked.readSource(dependency.path)) !== dependency.contentHash) {
-        return false;
-      }
+      const contentHash = dependency.bytes
+        ? await computeHashBytes(
+          await tracked.readBytes(dependency.path) as Uint8Array<ArrayBuffer>,
+        )
+        : await computeHash(await tracked.readSource(dependency.path));
+      if (contentHash !== dependency.contentHash) return false;
     } catch {
       throwIfAborted(signal);
       return false;

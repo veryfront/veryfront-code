@@ -102,7 +102,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const conversation = await Conversation.create(
     { projectReference: projectId, title: "Runtime connection demo" },
-    { transport: createConversationsApiTransport({ baseUrl: apiUrl, getToken: () => token }) },
+    { transport: createConversationsApiTransport({ apiUrl, authToken: token }) },
   );
   const prompt = "Say hello to the teammate inspecting this run.";
   await conversation.createMessage({ parts: [{ type: "text", text: prompt }] });
@@ -136,7 +136,7 @@ export async function POST(request: Request): Promise<Response> {
     // This bounded, one-step demonstration finishes before the 60-second lease.
     const result = await assistant.generate({
       input: prompt,
-      abortSignal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(20_000),
     });
     output = result.text;
     const messageId = run.message_id;
@@ -277,6 +277,10 @@ claim and returns `null`, even if the response contains a run. A claim reporting
 `idle` returns `null`. Responses without `outcome` keep the existing run-or-null
 behavior for older API builds.
 
+Claim and renewal results retain `canonical_run_id` (a UUID or `null`) and
+`effective_deadline_at` (the effective run-tree deadline) when the API returns
+them. Both fields are optional for older API builds.
+
 To find out why renewal stopped, call `renewRunLeaseWithOutcome` in place of
 `renewRunLease`. It returns `{ outcome, run }`.
 
@@ -292,7 +296,10 @@ ownership. Pass an abort signal to your agent.
 
 For event IDs past `Number.MAX_SAFE_INTEGER`, use `claimExactRun` and
 `renewExactRunLease`. Both return a run with `latest_event_id` as decimal
-text or `null`. They do not return an outcome.
+text or `null`. To also get the renewal outcome, call
+`renewExactRunLeaseWithOutcome` in place of `renewExactRunLease`. It returns
+`{ outcome, run }` with the same outcomes listed above and keeps exact event
+IDs even on a terminal run.
 
 Never reuse a claim after lease loss or use the project token to replace a
 missing event or terminal credential. Do not retry user execution after an
@@ -304,3 +311,22 @@ permission, and the worker stops claiming runs.
 Each worker is one of the project's agent runtimes. Studio lists them on the
 project's Runtimes tab, and the `list_agent_runtimes` MCP tool lists them one
 page at a time.
+
+### Handle a refused session update
+
+`updateRunSession` and its deprecated alias `recordSession` throw
+`ExternalAgentWorkerRunLeaseLostError` when the API answers HTTP 400 with
+`code: RUN_LEASE_LOST`. Import the error from `veryfront/agent/service` and use
+`instanceof ExternalAgentWorkerRunLeaseLostError` or check its stable `code`
+property to stop session updates after a lost lease. The success value remains
+the worker session.
+
+For other worker-management HTTP errors, including refused claims and lease
+renewals, the worker client throws a `NETWORK_ERROR` (the `completeRun` terminal
+path uses its own error contract). Read `context.httpStatus` for the
+numeric HTTP status and `context.code` for the API's problem code when it
+supplies a string. For example, use `context.httpStatus` to distinguish a
+disabled worker (400) from a rate limit (429) without parsing `detail`.
+
+For a rate limit (429) with a valid whole-second `Retry-After` header, read
+`context.retryAfterSeconds` for the non-negative delay before your next request.

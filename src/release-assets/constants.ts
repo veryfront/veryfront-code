@@ -71,8 +71,8 @@ export const RELEASE_MODULE_RUNTIME_VERSION_PARAM = "vf_runtime" as const;
 /** Bounded upload concurrency when posting assets during a build. */
 export const RELEASE_ASSET_UPLOAD_CONCURRENCY = 8;
 
-/** Env flag that enables HTML manifest consumption in production (default OFF). */
-export const RELEASE_ASSET_MANIFEST_ENV_FLAG = "VERYFRONT_RELEASE_ASSET_MANIFEST";
+/** Most content hashes one stored-asset lookup may carry. The API refuses more. */
+export const RELEASE_ASSET_LOOKUP_BATCH_SIZE = 1_000;
 
 /** Env flag that enables manifest dependency import-map rewrites (default OFF). */
 export const RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG =
@@ -85,6 +85,17 @@ export const RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG =
  */
 export const RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG =
   "VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING";
+
+/**
+ * Percentage of projects the hosted vendoring flag applies to. Unset means all
+ * projects; a malformed value means none.
+ */
+export const RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT_ENV =
+  "VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT";
+
+/** Comma-separated project IDs the hosted vendoring flag applies to at any percentage. */
+export const RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS_ENV =
+  "VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS";
 
 /** Extension contract that supplies the hosted HTTP dependency vendor. */
 export const RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT = "ReleaseAssetHttpDependencyVendor";

@@ -100,6 +100,41 @@ const events = await runs.events(accepted.run.run_id);
 
 These import paths group focused functionality under this module. Each is a separate barrel; import only what you need.
 
+### `veryfront/runs/contract`
+
+**Beta:** this import path can change in a minor release.
+
+Browser-safe validation and types for the pinned Runs API contract. Use this entry to check response bodies without loading the SDK transport or runtime.
+
+```ts
+import { RUNS_OPERATIONS, validateRunsResponse } from "veryfront/runs/contract";
+```
+
+#### Components
+
+| Name              | Description                                                                                                                                                           | Source                                                                                        |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `RUNS_OPERATIONS` | Method and path for each Runs target operation, keyed by the contract's operation ID. `client.test.ts` checks every entry against the pinned `paths` at compile time. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/operations.ts) |
+
+#### Functions
+
+| Name                   | Description                                                                  | Source                                                                                      |
+| ---------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `validateRunsResponse` | Check a Runs API response body against the pinned contract component `name`. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/validate.ts) |
+
+#### Types
+
+| Name                     | Description                                                                                  | Source                                                                                        |
+| ------------------------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `RunsContractComponents` | Schemas of the pinned Runs contract, for example `RunsContractComponents["schemas"]["Run"]`. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/contract/index.ts)    |
+| `RunsContractOperations` | Operations of the pinned Runs contract, keyed by operation ID.                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/contract/index.ts)    |
+| `RunsContractPaths`      | Paths of the pinned Runs contract, keyed by URL template.                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/contract/index.ts)    |
+| `RunsOperationRoute`     | HTTP route of one Runs operation.                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/operations.ts) |
+| `RunsResponseIssue`      | One place where a payload breaks the contract.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/validate.ts)   |
+| `RunsResponseOf`         | The contract type of a validated response.                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/validate.ts)   |
+| `RunsResponseSchemaName` | Contract components that `validateRunsResponse` checks.                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/validate.ts)   |
+| `RunsResponseValidation` | A payload that satisfies the contract, or every issue that keeps it from doing so.           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/validate.ts)   |
+
 ### `veryfront/runs/target`
 
 **Beta:** this import path can change in a minor release.
@@ -135,6 +170,7 @@ import {
 | `parseRunReadPageV1`            | Validate a canonical history page without dropping legacy members.                                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/events/canonical-v1/index.ts) |
 | `parseStreamMemberV1`           | Validate a durable or transient canonical stream member.                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/events/canonical-v1/index.ts) |
 | `runsProblemOf`                 | The problem body of an error thrown by the SDK, or `undefined` for any other error.                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/client.ts)        |
+| `validateRunsResponse`          | Check a Runs API response body against the pinned contract component `name`.                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/validate.ts)      |
 
 #### Classes
 
@@ -175,6 +211,10 @@ import {
 | `RunsOutput`                   | Success body of one operation: the JSON body of each success response, `undefined` for a 204 response. A DELETE may answer 200 with `RunsDeleteAcknowledgement` or an empty 204. Distributes over a union of operations, so each member keeps its own success body. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/client.ts)                        |
 | `RunsPaginatedOperationId`     | Operations whose responses page with `page_info.next` and a `cursor` query parameter.                                                                                                                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/client.ts)                        |
 | `RunsProblem`                  | RFC 9457 Runs error body. Optional `cause` identifies `schedule_concurrency_forbidden` (overlapping fires forbidden) or `schedule_fire_in_progress` (the same fire is being processed).                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/client.ts)                        |
+| `RunsResponseIssue`            | One place where a payload breaks the contract.                                                                                                                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/validate.ts)                      |
+| `RunsResponseOf`               | The contract type of a validated response.                                                                                                                                                                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/validate.ts)                      |
+| `RunsResponseSchemaName`       | Contract components that `validateRunsResponse` checks.                                                                                                                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/validate.ts)                      |
+| `RunsResponseValidation`       | A payload that satisfies the contract, or every issue that keeps it from doing so.                                                                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/validate.ts)                      |
 | `RunsResult`                   | What an SDK method returns: the parsed body, or the frames of an event stream.                                                                                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/client.ts)                        |
 | `RunsSdk`                      | Typed client for every Runs target operation.                                                                                                                                                                                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/client.ts)                        |
 | `RunsSdkConfig`                | Configuration for `createRunsSdk`.                                                                                                                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/client.ts)                        |

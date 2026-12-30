@@ -17,6 +17,10 @@ import {
 
 const DateParse = Date.parse;
 const NumberIsFinite = Number.isFinite;
+const NativeNumber = Number;
+const NumberIsSafeInteger = Number.isSafeInteger;
+const regExpExec = RegExp.prototype.exec;
+const RETRY_AFTER_SECONDS = /^\d+$/;
 
 /** Public API contract for external agent worker. */
 export interface ExternalAgentWorker {
@@ -26,6 +30,8 @@ export interface ExternalAgentWorker {
   worker_key: string;
   display_name?: string | null;
   status?: string;
+  /** Connection state derived from registration and the latest heartbeat. Older APIs omit it. */
+  connection_status?: "online" | "offline" | "disabled";
   metadata?: unknown | null;
   last_heartbeat_at?: string | null;
   created_at?: string;
@@ -65,6 +71,10 @@ export interface ExternalAgentWorkerSession {
 /** Public API contract for external agent worker run. */
 export interface ExternalAgentWorkerRun {
   run_id: string;
+  /** Canonical run identifier, or null when no canonical run exists. Older APIs omit it. */
+  canonical_run_id?: string | null;
+  /** Execution fence returned by the claim. Older APIs omit it. */
+  execution_id?: string;
   conversation_id: string;
   message_id: string;
   project_id: string | null;
@@ -80,8 +90,15 @@ export interface ExternalAgentWorkerRun {
   runtime_target_branch_id?: string | null;
   latest_event_id: number;
   latest_external_event_sequence: number;
+  created_at?: string;
+  started_at?: string | null;
+  claimed_at?: string | null;
+  last_heartbeat_at?: string | null;
+  finished_at?: string | null;
   lease_owner: string | null;
   lease_expires_at: string | null;
+  /** Effective run-tree deadline, when configured. Older APIs omit it. */
+  effective_deadline_at?: string;
   worker_session: ExternalAgentWorkerSession | null;
 }
 
@@ -93,6 +110,7 @@ function externalAgentWorker(v: SchemaValidator): Schema<ExternalAgentWorker> {
     worker_key: v.string(),
     display_name: v.string().nullable().optional(),
     status: v.string().optional(),
+    connection_status: v.enum(["online", "offline", "disabled"]).optional(),
     metadata: v.unknown().nullable().optional(),
     last_heartbeat_at: v.string().nullable().optional(),
     created_at: v.string().optional(),
@@ -198,6 +216,8 @@ export const ExternalAgentWorkerSessionSchema = lazySchema(
 function externalAgentWorkerRun(v: SchemaValidator): Schema<ExternalAgentWorkerRun> {
   return v.object({
     run_id: v.string(),
+    canonical_run_id: v.string().uuid().nullable().optional(),
+    execution_id: v.string().optional(),
     conversation_id: v.string().uuid(),
     message_id: v.string().uuid(),
     project_id: v.string().uuid().nullable(),
@@ -213,8 +233,14 @@ function externalAgentWorkerRun(v: SchemaValidator): Schema<ExternalAgentWorkerR
     runtime_target_branch_id: v.string().uuid().nullable().optional(),
     latest_event_id: v.number(),
     latest_external_event_sequence: v.number(),
+    created_at: v.string().optional(),
+    started_at: v.string().nullable().optional(),
+    claimed_at: v.string().nullable().optional(),
+    last_heartbeat_at: v.string().nullable().optional(),
+    finished_at: v.string().nullable().optional(),
     lease_owner: v.string().nullable(),
     lease_expires_at: v.string().nullable(),
+    effective_deadline_at: v.string().optional(),
     worker_session: externalAgentWorkerSession(v).nullable().default(null),
   });
 }
@@ -293,8 +319,25 @@ const apply = Reflect.apply;
 const responseJson = Response.prototype.json;
 const responseText = Response.prototype.text;
 const responseOk = Object.getOwnPropertyDescriptor(Response.prototype, "ok")!.get!;
+const responseHeaders = Object.getOwnPropertyDescriptor(Response.prototype, "headers")!.get!;
+const headersGet = Headers.prototype.get;
 const responseStatus = Object.getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
 const stringIncludes = String.prototype.includes;
+const parseJson = JSON.parse;
+const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+
+function readProblemCode(body: string): string | undefined {
+  try {
+    const problem: unknown = parseJson(body);
+    if (problem === null || typeof problem !== "object") return undefined;
+    const code: unknown = getOwnPropertyDescriptor(problem, "code")?.value;
+    return typeof code === "string" ? code : undefined;
+  } catch {
+    // Older API responses can contain plain text instead of problem details.
+    return undefined;
+  }
+}
+
 function errorMessageIncludes(error: unknown, expected: string): boolean {
   if (error === null || typeof error !== "object") return false;
   const message = (error as { message?: unknown }).message;
@@ -425,12 +468,16 @@ export interface ClaimExternalAgentWorkerRunInput {
 /** Input payload for renew external agent worker run lease. */
 export type RenewExternalAgentWorkerRunLeaseInput = ClaimExternalAgentWorkerRunInput & {
   runId: string;
+  /** Bind writes to this claim when retaining a run across a later reclaim. */
+  executionId?: string;
 };
 
 /** Input payload for update external agent worker run session. */
 export interface UpdateExternalAgentWorkerRunSessionInput {
   workerId: string;
   runId: string;
+  /** Bind writes to this claim when retaining a run across a later reclaim. */
+  executionId?: string;
   sessionKey: string;
   status?: "active" | "completed" | "failed" | "cancelled";
   metadata?: Record<string, unknown>;
@@ -522,6 +569,14 @@ export interface ExternalAgentWorkerClient {
   renewExactRunLease(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
     ExternalAgentWorkerExactRun | null
   >;
+  /**
+   * Renew the lease with exact event IDs and report the API outcome. Stop on
+   * `lease_lost` or `run_terminal`. Only `run_terminal` preserves the returned run
+   * for inspection after the claim ends. Older API responses leave `outcome` undefined.
+   */
+  renewExactRunLeaseWithOutcome(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
+    WorkerLeaseResult<ExternalAgentWorkerExactRun>
+  >;
   /** @deprecated Use {@link ExternalAgentWorkerClient.renewRunLease}. */
   renewLease(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
     ExternalAgentWorkerRun | null
@@ -530,6 +585,10 @@ export interface ExternalAgentWorkerClient {
    * Update the worker session for a claimed run. Calls the Veryfront API operation
    * `updateAgentWorkerRunSession`
    * (`PUT /agent-workers/workers/{worker_id}/runs/{run_id}/session`).
+   * Throws {@link ExternalAgentWorkerRunLeaseLostError} (code `RUN_LEASE_LOST`)
+   * when the API reports a lost lease with HTTP 400. Stop updating the session
+   * on that outcome, as with `renewRunLeaseWithOutcome`'s `lease_lost` outcome.
+   * Older API errors without this code retain the `NETWORK_ERROR` behavior.
    */
   updateRunSession(input: UpdateExternalAgentWorkerRunSessionInput): Promise<
     ExternalAgentWorkerSession
@@ -549,6 +608,16 @@ export interface ExternalAgentWorkerClient {
   completeRun(input: CompleteExternalAgentWorkerRunInput): Promise<void>;
 }
 
+/** A session update was refused because the worker no longer holds the run lease. */
+export class ExternalAgentWorkerRunLeaseLostError extends Error {
+  readonly code = "RUN_LEASE_LOST" as const;
+
+  constructor() {
+    super("The worker no longer holds the run lease.");
+    this.name = "ExternalAgentWorkerRunLeaseLostError";
+  }
+}
+
 class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
   readonly #apiUrl: string;
   readonly #authToken: string;
@@ -558,6 +627,8 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     string,
     { workerId: string; run: ExternalAgentWorkerClaimedRun }
   >();
+  // Retain fences after losing credentials: a late write must never become a legacy write.
+  readonly #executionIds = new NativeMap<string, string>();
   readonly #workerTokensByWorkerId = new NativeMap<string, string>();
   readonly #ownershipProbe?: AgentWorkerRuntimeOwnershipProbe;
 
@@ -574,7 +645,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     path: string,
     schema: Schema<T>,
     init: RequestInit = {},
-    options: { workerId?: string } = {},
+    options: { workerId?: string; sessionUpdate?: boolean } = {},
   ): Promise<T> {
     const token = options.workerId
       ? (apply(mapGet, this.#workerTokensByWorkerId, [options.workerId]) as string | undefined) ??
@@ -590,9 +661,25 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     });
 
     if (!apply(responseOk, response, [])) {
+      const httpStatus = apply(responseStatus, response, []) as number;
       const body = await (apply(responseText, response, []) as Promise<string>).catch(() => "");
+      const code = readProblemCode(body);
+      if (options.sessionUpdate && httpStatus === 400 && code === "RUN_LEASE_LOST") {
+        throw new ExternalAgentWorkerRunLeaseLostError();
+      }
+      const context: { httpStatus: number; code?: string; retryAfterSeconds?: number } =
+        code === undefined ? { httpStatus } : { httpStatus, code };
+      if (httpStatus === 429) {
+        const headers = apply(responseHeaders, response, []) as Headers;
+        const retryAfter = apply(headersGet, headers, ["Retry-After"]) as string | null;
+        if (retryAfter !== null && apply(regExpExec, RETRY_AFTER_SECONDS, [retryAfter]) !== null) {
+          const seconds = NativeNumber(retryAfter);
+          if (NumberIsSafeInteger(seconds)) context.retryAfterSeconds = seconds;
+        }
+      }
       throw NETWORK_ERROR.create({
-        detail: body || `Veryfront API returned HTTP ${apply(responseStatus, response, [])}`,
+        detail: body || `Veryfront API returned HTTP ${httpStatus}`,
+        context,
       });
     }
 
@@ -737,6 +824,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       workerId: string;
       runId: string;
       leaseDurationSeconds: number;
+      executionId?: string;
     },
   ): Promise<R | null> {
     const response = await this.#request(
@@ -746,10 +834,16 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       routes.leaseSchema,
       {
         method: "POST",
-        body: JSON.stringify({ lease_duration_seconds: input.leaseDurationSeconds }),
+        body: JSON.stringify({
+          lease_duration_seconds: input.leaseDurationSeconds,
+          execution_id: input.executionId,
+        }),
       },
       { workerId: input.workerId },
     );
+    if (response.run) {
+      response.run = this.#withExecutionId(response.run, input.executionId);
+    }
     if (
       response.outcome !== "lease_lost" && response.outcome !== "run_terminal" &&
       response.run && response.credentials
@@ -801,6 +895,9 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       { workerId: input.workerId },
     );
     if (response.outcome === "idle") return null;
+    if (response.run?.execution_id !== undefined) {
+      apply(mapSet, this.#executionIds, [response.run.run_id, response.run.execution_id]);
+    }
     if (response.run && response.credentials) {
       const responseCredentials = response.credentials;
       const probeRun = this.#probeRun(response.run, responseCredentials);
@@ -823,6 +920,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
           workerId: input.workerId,
           runId,
           leaseDurationSeconds: input.leaseDurationSeconds,
+          executionId: response.run.execution_id,
         }).catch(() => null);
         if (recovered) return recovered;
         apply(mapDelete, this.#runCredentials, [runId]);
@@ -866,6 +964,12 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     return this.#renewLease(EXACT_ROUTES, input);
   }
 
+  renewExactRunLeaseWithOutcome(
+    input: RenewExternalAgentWorkerRunLeaseInput,
+  ): Promise<WorkerLeaseResult<ExternalAgentWorkerExactRun>> {
+    return this.#renewLeaseWithOutcome(EXACT_ROUTES, input);
+  }
+
   async #renewLease<R extends ExternalAgentWorkerClaimedRun>(
     routes: WorkerRouteFamily<R>,
     input: RenewExternalAgentWorkerRunLeaseInput,
@@ -878,6 +982,14 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     routes: WorkerRouteFamily<R>,
     input: RenewExternalAgentWorkerRunLeaseInput,
   ): Promise<WorkerLeaseResult<R>> {
+    const knownExecutionId = this.#executionIdFor(input.runId);
+    if (
+      input.executionId !== undefined && knownExecutionId !== undefined &&
+      input.executionId !== knownExecutionId
+    ) {
+      return { outcome: "lease_lost", run: null };
+    }
+    const executionId = input.executionId ?? knownExecutionId;
     const previousCredentials = apply(mapGet, this.#runCredentials, [input.runId]) as
       | RunCredentials
       | undefined;
@@ -888,12 +1000,22 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       routes.leaseSchema,
       {
         method: "POST",
-        body: JSON.stringify({ lease_duration_seconds: input.leaseDurationSeconds }),
+        body: JSON.stringify({
+          lease_duration_seconds: input.leaseDurationSeconds,
+          execution_id: executionId,
+        }),
       },
       { workerId: input.workerId },
     );
+    // A newer claim may have arrived while this renewal was in flight.
+    if (this.#executionIdFor(input.runId) !== knownExecutionId) {
+      return { outcome: "lease_lost", run: null };
+    }
     const { outcome } = response;
     const stopped = outcome === "lease_lost" || outcome === "run_terminal";
+    if (!stopped && response.run) {
+      response.run = this.#withExecutionId(response.run, executionId);
+    }
     if (!stopped && response.run && response.credentials) {
       const responseCredentials = response.credentials;
       const probeRun = this.#probeRun(response.run, responseCredentials);
@@ -919,6 +1041,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
           workerId: input.workerId,
           runId,
           leaseDurationSeconds: input.leaseDurationSeconds,
+          executionId: response.run.execution_id,
         }).catch(() => null);
         if (recovered) return { outcome, run: recovered };
         apply(mapDelete, this.#runCredentials, [runId]);
@@ -960,6 +1083,13 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
   async updateRunSession(
     input: UpdateExternalAgentWorkerRunSessionInput,
   ): Promise<ExternalAgentWorkerSession> {
+    const knownExecutionId = this.#executionIdFor(input.runId);
+    if (
+      input.executionId !== undefined && knownExecutionId !== undefined &&
+      input.executionId !== knownExecutionId
+    ) {
+      throw new ExternalAgentWorkerRunLeaseLostError();
+    }
     const response = await this.#request(
       `/agent-workers/workers/${encodeURIComponent(input.workerId)}/runs/${
         encodeURIComponent(input.runId)
@@ -972,14 +1102,26 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       {
         method: "PUT",
         body: JSON.stringify({
+          execution_id: input.executionId ?? knownExecutionId,
           session_key: input.sessionKey,
           status: input.status,
           metadata: input.metadata,
         }),
       },
-      { workerId: input.workerId },
+      { workerId: input.workerId, sessionUpdate: true },
     );
     return response.session;
+  }
+
+  #executionIdFor(runId: string): string | undefined {
+    return apply(mapGet, this.#executionIds, [runId]) as string | undefined;
+  }
+
+  #withExecutionId<R extends ExternalAgentWorkerClaimedRun>(run: R, fallback?: string): R {
+    const executionId = run.execution_id ?? fallback;
+    if (executionId === undefined) return run;
+    apply(mapSet, this.#executionIds, [run.run_id, executionId]);
+    return { ...run, execution_id: executionId };
   }
 
   #credentialsFor(runId: string): RunCredentials {

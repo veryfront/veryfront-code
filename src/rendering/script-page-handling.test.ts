@@ -8,6 +8,11 @@ import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { getProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-scripts.ts";
 import { FakeTime } from "#std/testing/time";
 import { PageRenderer } from "./page-renderer.ts";
+import { createComponentLoader } from "#veryfront/html/hydration-script-builder/runtime/component-loader.ts";
+import type {
+  PageDataPayload,
+  RuntimeWindow,
+} from "#veryfront/html/hydration-script-builder/runtime/env.ts";
 import { handleScriptPage } from "./script-page-handling.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import type { RuntimeModuleReference } from "#veryfront/platform/adapters/base.ts";
@@ -91,6 +96,7 @@ describe("prepared script pages", () => {
         mode: "production",
         config: {},
         projectDir: "/project",
+        projectId: undefined,
         adapter,
       },
     );
@@ -99,6 +105,71 @@ describe("prepared script pages", () => {
     const imports = extractInlineJson(rendered.html, "importmap").imports as Record<string, string>;
     assertStringIncludes(imports.react ?? "", "react@19.2.0");
   });
+});
+
+describe("script-page app hydration paths", () => {
+  for (const dependencyPinningCacheKey of [undefined, "off", "on:app-path-test"]) {
+    for (const app of [undefined, "components/custom.tsx"]) {
+      it(`uses a project-relative app path with snapshot ${dependencyPinningCacheKey} and app ${app}`, async () => {
+        const projectDir = "/project";
+        const relativeAppPath = app ?? "components/app.tsx";
+        const adapter = createMissingFileAdapter();
+        adapter.fs.exists = (path: string) =>
+          Promise.resolve(path === `${projectDir}/${relativeAppPath}`);
+        Object.defineProperty(adapter, "moduleLoader", {
+          value: {
+            importModule: async (reference: RuntimeModuleReference) =>
+              reference.kind === "package"
+                ? { default: { version: "19.2.0" } }
+                : { default: () => "<main>Script page</main>" },
+          },
+        });
+        const rendered = await handleScriptPage(
+          { entity: { path: `${projectDir}/pages/index.js`, frontmatter: {} } } as never,
+          "",
+          {
+            mode: "production",
+            config: { app },
+            projectDir,
+            adapter,
+            dependencyPinningCacheKey,
+          },
+        );
+        const data = extractInlineJson(rendered.html, "veryfront-hydration-data");
+        assertEquals(data.appPath, relativeAppPath);
+        assertEquals(JSON.stringify(data).includes(projectDir), false);
+        const importedUrls: string[] = [];
+        const App = () => "App";
+        const loader = createComponentLoader({
+          window: {} as RuntimeWindow,
+          moduleServerUrl: "/_vf_modules",
+          logging: {
+            DEBUG: false,
+            log: () => {},
+            logError: () => {},
+            logBackgroundFetchFailure: () => {},
+            perfStart: () => {},
+            perfEnd: () => 0,
+          },
+          snapshotModules: {
+            importSnapshotBoundModule: (url) => {
+              importedUrls.push(url);
+              return Promise.resolve({ default: App });
+            },
+            recoverFromSnapshotBoundModuleFailure: () => Promise.resolve(false),
+          },
+        });
+        assertEquals(
+          await loader.loadComponent(data.appPath as string, data as PageDataPayload),
+          App,
+        );
+        const prefix = dependencyPinningCacheKey?.startsWith("on:")
+          ? `/_vf_modules/_pins/${encodeURIComponent(dependencyPinningCacheKey)}`
+          : "/_vf_modules";
+        assertEquals(importedUrls, [`${prefix}/${relativeAppPath.replace(/\.tsx$/, ".js")}`]);
+      });
+    }
+  }
 });
 
 const PIN_KEY_A = "on:z7bg3qnfgtcb";
@@ -164,6 +235,7 @@ async function renderScriptPage(
     params?: Record<string, string | string[]>;
     frontmatter?: Record<string, unknown>;
     adapter?: RuntimeAdapter;
+    config?: VeryfrontConfig;
   } = {},
 ): Promise<Awaited<ReturnType<typeof handleScriptPage>>> {
   const projectDir = await makeTempDir({ prefix: "vf-script-page-render-" });
@@ -182,8 +254,9 @@ async function renderScriptPage(
       "script-page",
       {
         mode: "production",
-        config: {} as never,
+        config: options.config ?? {} as never,
         projectDir,
+        projectId: undefined,
         adapter: options.adapter ?? createScriptAdapter(),
         params: options.params,
         url: options.url,
@@ -207,6 +280,7 @@ async function scriptPageLoadFailure(pagePath: string, projectDir: string): Prom
           mode: "production",
           config: {} as never,
           projectDir,
+          projectId: undefined,
           adapter: createMissingFileAdapter(),
         },
       ),
@@ -489,6 +563,23 @@ describe("script-page-handling helpers", () => {
         ],
         "app component discovery must probe every supported extension, including .mdx and .md",
       );
+    });
+
+    it("follows the app setting", async () => {
+      for (
+        const [app, expected] of [[false, []], ["components/shell.tsx", ["shell.tsx"]], [
+          "../components/outside.tsx",
+          [],
+        ]] as const
+      ) {
+        const probed: string[] = [];
+        await renderScriptPage(`export default "<main>App setting</main>";`, {
+          adapter: createProbeAdapter(probed),
+          config: { app } as VeryfrontConfig,
+        });
+        const components = probed.filter((path) => path.includes("/components/"));
+        assertEquals(components.map((path) => path.split("/").at(-1)), [...expected]);
+      }
     });
   });
 
@@ -786,6 +877,7 @@ export const generateMetadata = () => {
             mode: "production",
             config: {} as never,
             projectDir,
+            projectId: undefined,
             adapter,
             nonce: "nonce-123",
           },

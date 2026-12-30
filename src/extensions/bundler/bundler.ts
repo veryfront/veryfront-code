@@ -67,7 +67,7 @@ export interface BundleOptions {
   target?: string | string[];
   /** Enable minification. */
   minify?: boolean;
-  /** Enable source maps. */
+  /** Enable source maps. A map inside a file is used when it has all its sources. */
   sourcemap?: boolean | "inline" | "external" | "linked" | "both";
   /** Enable code splitting. */
   splitting?: boolean;
@@ -86,6 +86,19 @@ export interface BundleOptions {
   mainFields?: string[];
   /** Packages/paths to exclude from the bundle. */
   external?: string[];
+  /**
+   * Folders, or single files, that the bundler itself may read files from. Files that a plugin
+   * loads do not need one. Without any, plugins and {@link BundleOptions.stdin} provide every
+   * file. Name the folder of the project, not one that several projects share: the root of the
+   * file system and the folder for temporary files are never read from.
+   */
+  readableFolders?: readonly string[];
+  /**
+   * Whether the files that plugins load, and the source in the options, are on this computer. If
+   * not, their imports that are only known when they run, such as `./lib/${name}.js`, find no
+   * files. The default is whether the build names {@link BundleOptions.readableFolders}.
+   */
+  hasLocalFiles?: boolean;
   /** Bundle an in-memory source string instead of reading from disk. */
   stdin?: StdinOptions;
   /** Compile-time constant replacements, e.g. `{ "process.env.NODE_ENV": '"production"' }`. */
@@ -233,6 +246,8 @@ export interface OnLoadArgs {
   path: string;
   namespace: string;
   suffix?: string;
+  /** Attributes of the import that loads the module. */
+  with?: Record<string, string>;
   pluginData?: unknown;
 }
 

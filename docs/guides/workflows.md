@@ -529,7 +529,8 @@ waits, so a canceled run no longer reports itself as parked.
 
 The built-in `MemoryBackend` and `RedisBackend` implement durable event waits.
 Use `hasEventWaitSupport(backend)` to check a custom backend before relying on
-`waitForEvent` or `delay`.
+`waitForEvent` or `delay`. The interface for custom backends is not stable yet: it
+can change in a minor release.
 
 `publishEvent` is run-scoped. There is no broadcast by workflow id.
 
@@ -549,7 +550,7 @@ export default workflow({
     step("start-children", { tool: "start-release-checks" }),
     dependsOn(
       waitForRuns("release-checks", {
-        runIds: (ctx) => ctx["start-children"].runIds,
+        runIds: (ctx) => (ctx["start-children"] as { runIds: string[] }).runIds,
       }),
       "start-children",
     ),

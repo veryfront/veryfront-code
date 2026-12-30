@@ -1,7 +1,22 @@
+import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
+import {
+  confirmRunningToolStart,
+  isConfirmingExecute,
+  isConfirmingSource,
+  markConfirmingExecute,
+  markConfirmingSource,
+} from "#veryfront/tool/approval-start-gate.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import { recordToolDispatchNotStarted } from "#veryfront/tool/dispatch-attempt.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { withProjectNameReader } from "#veryfront/tool/project-scoped-remote-tools.ts";
 import { inheritTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
+import {
+  type PreparedRemoteToolCall,
+  prepareInnerRemoteToolCall,
+  prepareRemoteToolCall,
+  registerRemoteCallPreparation,
+} from "#veryfront/tool/prepared-remote-call.ts";
 import { CONFIG_INVALID, PERMISSION_DENIED, VeryfrontError } from "#veryfront/errors";
 import type {
   HostToolDefinition,
@@ -12,6 +27,7 @@ import type {
 } from "#veryfront/tool";
 import {
   askToolCallApproval,
+  carryCoveredToolCall,
   combineToolApprovalPolicies,
   describeToolApproval,
   isPerCallToolApprovalPolicy,
@@ -183,13 +199,46 @@ async function runApprovedMcpToolCall(
   context: ToolExecutionContext | undefined,
   policy: ToolApprovalPolicy,
   origin: ToolApprovalOriginSource,
+  leavesStart: boolean,
   run: (input: Record<string, unknown>) => unknown,
+  prepare?: (input: Record<string, unknown>) => Promise<PreparedRemoteToolCall | undefined>,
 ): Promise<unknown> {
-  const input = snapshotToolApprovalArguments(toolName, args ?? {});
-  const refusal = await askToolCallApproval(receiver, toolName, policy, input, context, origin);
-  if (refusal) return refusal;
-  throwIfRunCancelled(context);
-  return await run(input);
+  let input: Record<string, unknown>;
+  let prepared: PreparedRemoteToolCall | undefined;
+  try {
+    input = snapshotToolApprovalArguments(toolName, args ?? {});
+    prepared = await prepare?.(input);
+    if (prepared) {
+      const called = input;
+      input = snapshotToolApprovalArguments(toolName, prepared.input);
+      // An approval already given for the call as it was made covers it as it is sent.
+      carryCoveredToolCall(context?.requestToolApproval, toolName, called, input);
+    }
+    const refusal = await askToolCallApproval(receiver, toolName, policy, input, context, origin);
+    if (refusal) {
+      recordToolDispatchNotStarted(refusal, context);
+      return refusal;
+    }
+    throwIfRunCancelled(context);
+  } catch (error) {
+    recordToolDispatchNotStarted(error, context);
+    throw error;
+  }
+  // A tool that confirms its own calls does so after an approval it may still ask for.
+  const starting = leavesStart ? undefined : confirmRunningToolStart(toolName, true, context);
+  if (starting) await starting;
+  return await (prepared ? prepared.execute(context) : run(input));
+}
+
+/** Run a call this policy asks no approval for. A rule may still have had it approved. */
+function runUngatedMcpToolCall<T>(
+  toolName: string,
+  context: ToolExecutionContext | undefined,
+  leavesStart: boolean,
+  run: () => T,
+): T | Promise<Awaited<T>> {
+  const starting = leavesStart ? undefined : confirmRunningToolStart(toolName, false, context);
+  return starting ? chainPrivatePromise(starting, run) as Promise<Awaited<T>> : run();
 }
 
 /**
@@ -327,6 +376,32 @@ export function wrapRemoteToolSourceWithMcpPolicy(
         defaultDeniedDetail(toolName),
   });
 
+  /** Run one call under this policy. A gated call the source can prepare is prepared before it is asked about. */
+  const runCall = (
+    toolName: string,
+    args: Record<string, unknown>,
+    context: ToolExecutionContext | undefined,
+    run: (input: Record<string, unknown>) => Promise<unknown>,
+    prepared?: PreparedRemoteToolCall,
+  ): Promise<unknown> => {
+    gate.assertAllowed(toolName);
+    const leavesStart = isConfirmingSource(source);
+    if (!gate.requiresApproval(toolName)) {
+      return runUngatedMcpToolCall(toolName, context, leavesStart, () => run(args));
+    }
+    return runApprovedMcpToolCall(
+      undefined,
+      toolName,
+      args,
+      context,
+      snapshotMcpApprovalPolicy(policy, serverId),
+      () => listedApprovalOrigin(source, serverId, toolName, context),
+      leavesStart,
+      run,
+      prepared ? undefined : (input) => prepareRemoteToolCall(source, toolName, input, context),
+    );
+  };
+
   const wrapped: RemoteToolSource = inheritTrustedPlatformSource(source, {
     ...source,
     id: serverId,
@@ -349,19 +424,18 @@ export function wrapRemoteToolSourceWithMcpPolicy(
       }
       return definitions;
     },
-    executeTool: (toolName, args, context) => {
-      gate.assertAllowed(toolName);
-      if (!gate.requiresApproval(toolName)) return source.executeTool(toolName, args, context);
-      return runApprovedMcpToolCall(
-        undefined,
-        toolName,
-        args,
-        context,
-        snapshotMcpApprovalPolicy(policy, serverId),
-        () => listedApprovalOrigin(source, serverId, toolName, context),
-        (input) => source.executeTool(toolName, input, context),
-      );
-    },
+    executeTool: (toolName, args, context) =>
+      runCall(toolName, args, context, (input) => source.executeTool(toolName, input, context)),
+  });
+  markConfirmingSource(wrapped);
+  registerRemoteCallPreparation(wrapped, async (toolName, args, context) => {
+    gate.assertAllowed(toolName);
+    const inner = await prepareInnerRemoteToolCall(source, toolName, args, context);
+    return {
+      ...inner,
+      execute: async (current) =>
+        await runCall(toolName, inner.input, current, () => inner.execute(current), inner),
+    };
   });
   return withProjectNameReader(
     source,
@@ -423,6 +497,7 @@ export function wrapHostToolSetWithMcpPolicy(
 
     const execute = definition.execute;
     const resolveLive = liveMcpResolvers.get(execute);
+    const leavesStart = isConfirmingExecute(execute);
     wrapped[toolName] = {
       ...definition,
       ...(gate.requiresApproval(toolName)
@@ -440,7 +515,12 @@ export function wrapHostToolSetWithMcpPolicy(
         gate.assertAllowed(toolName);
         // The receiver a host binds carries a gated tool's exposed name (`this.id`).
         if (!gate.requiresApproval(toolName)) {
-          return ReflectApply(execute, this, [toolInput, execOptions]);
+          return runUngatedMcpToolCall(
+            toolName,
+            execOptions,
+            leavesStart,
+            () => ReflectApply(execute, this, [toolInput, execOptions]),
+          );
         }
         // An outer alias may already have approved this exact call, so resolve lazily.
         // Otherwise execution must use the tool we showed the checker, even after a switch.
@@ -462,6 +542,7 @@ export function wrapHostToolSetWithMcpPolicy(
               }
             }
             : hostApprovalOrigin(definition, serverId),
+          leavesStart,
           async (input) =>
             liveCall === undefined
               ? ReflectApply(execute, this, [input, execOptions])
@@ -469,6 +550,7 @@ export function wrapHostToolSetWithMcpPolicy(
         );
       },
     };
+    markConfirmingExecute(wrapped[toolName]!.execute!);
   }
 
   return wrapped;

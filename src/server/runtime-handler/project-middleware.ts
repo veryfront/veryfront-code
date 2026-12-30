@@ -6,10 +6,12 @@ import {
   isSignedChannelDispatch,
   isSignedControlPlaneDispatch,
 } from "#veryfront/channels/control-plane.ts";
-import { MiddlewareContext } from "#veryfront/middleware/core/context.ts";
+import { validateVeryfrontConfig } from "#veryfront/config/schemas/index.ts";
+import { MiddlewareContext, ORIGINAL_URL_KEY } from "#veryfront/middleware/core/context.ts";
 import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env";
 import {
+  findMiddlewareFile,
   loadMiddlewareFile,
   type MiddlewareFunction,
   ProjectMiddlewareHostExecutionDeniedError,
@@ -18,16 +20,55 @@ import {
   createErrorResponseFromDefinition,
   PROJECT_EXECUTION_UNAVAILABLE,
 } from "#veryfront/errors";
+import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import type { HandlerContext } from "#veryfront/types";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { serverLogger } from "#veryfront/utils";
 import { isWebSocketPath } from "#veryfront/server/runtime-handler/request-utils.ts";
 import { isHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
+import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
 import { createApplicationRequest } from "#veryfront/security/http/application-request.ts";
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "../handlers/request/source-snapshot-freshness.ts";
 
+import type { RunProjectWork } from "../handlers/request/api/project-work-runner.ts";
+import {
+  getIndexHomeUrl,
+  getRequestedPageUrl,
+  isPageDataRequest,
+  isRscRequest,
+} from "../handlers/request/requested-page.ts";
+import {
+  hasPage,
+  hasPageComponent,
+  isHomeComponentIndex,
+  isHomePageIndex,
+  opensAsDocument,
+} from "../handlers/request/home-page-index.ts";
+import { getStaticPageAddress } from "../handlers/request/static.handler.ts";
+import {
+  addsSlash,
+  getPageAddress,
+  leadsToRequest,
+  refusePageData,
+  sendToPageAddress,
+  toPageDataAnswer,
+} from "./middleware-address.ts";
+import { isAtPageAddress } from "./page-data-request.ts";
+import { ProjectMiddlewareUnavailableError, runMiddlewareInWorker } from "./worker-middleware.ts";
+
 const DEFAULT_MAX_ENTRIES = 100;
+const MAX_WARNING_PROJECTS = 1_000;
+const MAX_WARNINGS_PER_PROJECT = 50;
+const MAX_WARNING_PATH_LENGTH = 200;
 const logger = serverLogger.component("project-middleware");
+
+/** Config passed in code was not validated yet, and an invalid value must not mean "off". */
+function isUrlNormalizationEnabled(config: HandlerContext["config"]): boolean {
+  const value: unknown = config?.middleware?.normalizeUrl;
+  if (value === undefined || typeof value === "boolean") return value === true;
+  return validateVeryfrontConfig({ middleware: { normalizeUrl: value } }).middleware
+    ?.normalizeUrl === true;
+}
 
 type MiddlewareLoader = (
   projectDir: string,
@@ -35,9 +76,34 @@ type MiddlewareLoader = (
   allowHostProjectCodeExecution: boolean,
 ) => Promise<MiddlewareFunction[]>;
 
+type WorkerMiddlewarePreparer = (
+  ctx: HandlerContext,
+  sourceFile: string,
+) => Promise<RunProjectWork>;
+
+/** Prepare the file for the project worker, without evaluating it here. */
+const prepareWorkerMiddleware: WorkerMiddlewarePreparer = async (ctx, sourceFile) => {
+  const [{ getProjectWorkerScope }, { isProjectWorkOverload }, { prepareProjectWork }] =
+    await Promise.all([
+      import("../handlers/request/api/project-discovery.ts"),
+      import("../handlers/request/api/project-worker-discovery.ts"),
+      import("../handlers/request/api/project-work-runner.ts"),
+    ]);
+  try {
+    return await prepareProjectWork(ctx, {
+      kind: "middleware",
+      scopeId: getProjectWorkerScope(ctx, "middleware"),
+      file: sourceFile,
+    });
+  } catch (error) {
+    throw isProjectWorkOverload(error) ? new ProjectMiddlewareUnavailableError(error) : error;
+  }
+};
+
 interface ProjectMiddlewareRuntimeOptions {
   maxEntries?: number;
   loadMiddleware?: MiddlewareLoader;
+  prepareWorkerMiddleware?: WorkerMiddlewarePreparer;
   registryName?: string;
 }
 
@@ -64,6 +130,21 @@ function resolvedEnvironment(ctx: HandlerContext): "production" | "preview" {
 
 function resolvedBranch(ctx: HandlerContext): string | null {
   return ctx.requestContext?.branch ?? ctx.parsedDomain?.branch ?? null;
+}
+
+function createUnavailableResponse(request: Request, pathname: string, detail: string): Response {
+  const unavailable = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, {
+    detail,
+    instance: pathname,
+  });
+  unavailable.headers.set("cache-control", "no-store");
+  if (request.method !== "HEAD") return unavailable;
+
+  return new Response(null, {
+    status: unavailable.status,
+    statusText: unavailable.statusText,
+    headers: unavailable.headers,
+  });
 }
 
 /** Run one request phase inside the filesystem's authenticated tenant context. */
@@ -95,15 +176,103 @@ export async function runInProjectFilesystemContext<T>(
   );
 }
 
+type NextStep = () => Promise<Response | undefined>;
+/** Run the project's middleware for an address. Undefined stands for the requested one. */
+type AskMiddleware = (
+  url: string | undefined,
+  openPage: NextStep,
+) => Promise<Response | undefined>;
+
+/** The normal address for middleware, and what opens if middleware lets the visitor through. */
+async function readNormalAddress(
+  ctx: HandlerContext,
+  request: Request,
+  openPage: NextStep,
+): Promise<{ url: string; open: NextStep }> {
+  const url = new URL(request.url);
+  const unchanged = getPageAddress(url.href);
+  // Some servers pass on a method as the visitor wrote it, such as `get`.
+  if (!["GET", "HEAD"].includes(request.method.toUpperCase())) {
+    return { url: unchanged, open: openPage };
+  }
+  try {
+    const address = await getStaticPageAddress(ctx, url.pathname);
+    if (address === undefined) return { url: unchanged, open: openPage };
+    if (address === null) {
+      const headers = { "cache-control": "no-store" };
+      const notFound = () => Promise.resolve(new Response("Not Found", { status: 404, headers }));
+      return { url: unchanged, open: notFound };
+    }
+    url.pathname = address;
+    return { url: getPageAddress(url.href), open: openPage };
+  } catch (error) {
+    // Middleware can still answer, but the file must not open without its own address.
+    return {
+      url: unchanged,
+      open: () => {
+        throw error;
+      },
+    };
+  }
+}
+
+/** Asks middleware about the address of a page. */
+async function askForPage(
+  ask: AskMiddleware,
+  isNormalized: boolean,
+  address: string,
+  openPage: NextStep,
+): Promise<{ answer: Response | undefined; isFromPage: boolean }> {
+  let hasContinued = false;
+  let pageStatus: number | undefined;
+  const answer = await ask(isNormalized ? getPageAddress(address) : address, async () => {
+    hasContinued = true;
+    const response = await openPage();
+    pageStatus = response?.status;
+    return response;
+  });
+  // Middleware can also refuse after the page was opened.
+  const isRefused = answer !== undefined && answer.status >= 300 && answer.status !== 304 &&
+    answer.status !== pageStatus;
+  return { answer, isFromPage: hasContinued && !isRefused };
+}
+
+/** Asks middleware whether a page opens, without opening it. */
+async function checkPage(
+  ask: AskMiddleware,
+  isNormalized: boolean,
+  address: string,
+): Promise<{ answer: Response | undefined; isOpen: boolean }> {
+  const headers = { "content-type": "text/html; charset=utf-8" };
+  const { answer, isFromPage } = await askForPage(
+    ask,
+    isNormalized,
+    address,
+    () => Promise.resolve(new Response("", { headers })),
+  );
+  return { answer, isOpen: isFromPage };
+}
+
 /** Request-scoped root middleware loader for every project runtime. */
 export class ProjectMiddlewareRuntime {
   readonly #cache: LRUCache<string, Promise<readonly MiddlewareFunction[]>>;
+  /** Middleware file of a release, or undefined for none. */
+  readonly #workerFiles: LRUCache<string, { sourceFile: string | undefined }>;
+  /** Paths of each project that were already logged by `#warnAboutRedirect`. */
+  readonly #redirectWarnings = new LRUCache<string, Set<string>>({
+    maxEntries: MAX_WARNING_PROJECTS,
+  });
   readonly #loadMiddleware: MiddlewareLoader;
+  readonly #prepareWorkerMiddleware: WorkerMiddlewarePreparer;
 
   constructor(options: ProjectMiddlewareRuntimeOptions = {}) {
     this.#cache = new LRUCache({
       maxEntries: options.maxEntries ?? DEFAULT_MAX_ENTRIES,
     });
+    this.#workerFiles = new LRUCache({
+      maxEntries: options.maxEntries ?? DEFAULT_MAX_ENTRIES,
+    });
+    this.#prepareWorkerMiddleware = options.prepareWorkerMiddleware ?? prepareWorkerMiddleware;
     this.#loadMiddleware = options.loadMiddleware ??
       ((projectDir, adapter, allowHostProjectCodeExecution) =>
         loadMiddlewareFile(projectDir, adapter, {
@@ -113,6 +282,7 @@ export class ProjectMiddlewareRuntime {
 
     if (options.registryName) {
       registerLRUCache(options.registryName, this.#cache);
+      registerLRUCache(`${options.registryName}-files`, this.#workerFiles);
     }
   }
 
@@ -124,9 +294,11 @@ export class ProjectMiddlewareRuntime {
     const expectedProject = cacheSegment(projectIdentity);
     let deleted = 0;
 
-    for (const key of [...this.#cache.keys()]) {
-      if (key.split(":", 1)[0] !== expectedProject) continue;
-      if (this.#cache.delete(key)) deleted++;
+    for (const cache of [this.#cache, this.#workerFiles]) {
+      for (const key of Array.from(cache.keys())) {
+        if (key.split(":", 1)[0] !== expectedProject) continue;
+        if (cache.delete(key)) deleted++;
+      }
     }
 
     return deleted;
@@ -134,6 +306,102 @@ export class ProjectMiddlewareRuntime {
 
   clear(): void {
     this.#cache.clear();
+    this.#workerFiles.clear();
+  }
+
+  /** Middleware is asked about the page whose data is requested, as for the page itself. */
+  async #askForPageData(
+    ctx: HandlerContext,
+    request: Request,
+    pageUrl: string,
+    next: NextStep,
+    ask: AskMiddleware,
+  ): Promise<Response | undefined> {
+    // The browser loads the document anyway, and middleware should only run for that.
+    const name = new URL(pageUrl).pathname.slice(1);
+    if (isPageDataRequest(request.url) && await opensAsDocument(ctx, name, request)) {
+      return refusePageData(request.method);
+    }
+    const isNormalized = isUrlNormalizationEnabled(ctx.config);
+    const homeUrl = getIndexHomeUrl(request.url);
+    const namesHome = isRscRequest(request.url) ? isHomeComponentIndex : isHomePageIndex;
+    if (homeUrl !== undefined && await namesHome(ctx, request.signal)) {
+      // The page itself redirects to the home page.
+      if (isPageDataRequest(request.url)) return refusePageData(request.method);
+      const { isOpen } = await checkPage(ask, isNormalized, homeUrl);
+      if (!isOpen) return refusePageData(request.method);
+    }
+    const { answer, isFromPage } = await askForPage(ask, isNormalized, pageUrl, next);
+    return toPageDataAnswer(answer, isFromPage, request, pageUrl);
+  }
+
+  #hasPage(ctx: HandlerContext, request: Request, pageUrl: string): Promise<boolean> {
+    const findPage = isRscRequest(request.url) ? hasPageComponent : hasPage;
+    return findPage(ctx, new URL(pageUrl).pathname.slice(1), request.signal);
+  }
+
+  /** Middleware runs for the requested address, or for the page whose data is requested. */
+  async #askMiddleware(
+    ctx: HandlerContext,
+    request: Request,
+    next: NextStep,
+    ask: AskMiddleware,
+  ): Promise<Response | undefined> {
+    const pageUrl = getRequestedPageUrl(request.url);
+    const isPageData = isPageDataRequest(request.url);
+    if (!isPageData && pageUrl === undefined) {
+      return await this.#askForAddress(ctx, request, next, ask);
+    }
+    if (isPageData && !isAtPageAddress(request)) return sendToPageAddress(request.method);
+    // The visitor hasn't opened the page yet, and middleware may do more than answer.
+    if (request.headers.get("x-veryfront-prefetch") === "1") return refusePageData(request.method);
+    if (pageUrl !== undefined && await this.#hasPage(ctx, request, pageUrl)) {
+      return await this.#askForPageData(ctx, request, pageUrl, next, ask);
+    }
+    // Without a page there is no data, and the browser loads the address instead.
+    if (isPageData) return refusePageData(request.method);
+    const openPage = async () => {
+      const response = await next();
+      return response === undefined || response.status >= 400
+        ? response
+        : refusePageData(request.method);
+    };
+    return await this.#askForAddress(ctx, request, openPage, ask);
+  }
+
+  /** Middleware runs for the requested address, or for the page's own if the project says so. */
+  async #askForAddress(
+    ctx: HandlerContext,
+    request: Request,
+    openPage: NextStep,
+    ask: AskMiddleware,
+  ): Promise<Response | undefined> {
+    const isNormalized = isUrlNormalizationEnabled(ctx.config);
+    if (!isNormalized) return await ask(undefined, openPage);
+    let pageLocation: string | null | undefined;
+    const { url, open } = await readNormalAddress(ctx, request, openPage);
+    const isIndexFile = url !== getPageAddress(request.url);
+    const answer = await ask(url, async () => {
+      const response = await open();
+      pageLocation = response?.headers.get("location");
+      return response;
+    });
+    const isFromPage = Boolean(pageLocation) && answer?.headers.get("location") === pageLocation;
+    if (!isFromPage && addsSlash(answer, request.url)) {
+      this.#warnAboutRedirect(
+        ctx,
+        new URL(getPageAddress(request.url)).pathname,
+        "Middleware adds a slash that middleware.normalizeUrl leaves out, so the redirect repeats",
+      );
+    } else if (!isFromPage && isIndexFile && leadsToRequest(answer, request.url)) {
+      this.#warnAboutRedirect(
+        ctx,
+        new URL(request.url).pathname,
+        "Middleware redirects to a file that has its folder's address with " +
+          "middleware.normalizeUrl, so the redirect repeats",
+      );
+    }
+    return answer;
   }
 
   async execute(input: ProjectMiddlewareRuntimeContext): Promise<Response | undefined> {
@@ -226,10 +494,51 @@ export class ProjectMiddlewareRuntime {
       return next();
     }
 
+    const requestedUrl = isAtPageAddress(request)
+      ? getRequestedPageUrl(request.url) ?? request.url
+      : request.url;
     const environment = resolvedEnvironment(ctx);
     const branch = resolvedBranch(ctx);
     const allowHostProjectCodeExecution = isHostProjectCodeExecutionAllowed(ctx);
+    const executeWorkerMiddleware = async (): Promise<Response | undefined> => {
+      try {
+        const sourceFile = await this.#findWorkerFile(ctx, environment, branch, isSharedProxy);
+        if (sourceFile === undefined) return await next();
+        const run = await this.#prepareWorkerMiddleware(ctx, sourceFile);
+        onMiddlewareStart?.();
+        return await this.#askMiddleware(
+          ctx,
+          request,
+          next,
+          (url, openPage) =>
+            runMiddlewareInWorker({
+              run,
+              sourceFile,
+              request,
+              url,
+              requestedUrl,
+              denyHeaders: ctx.applicationIdentityHeaderNames,
+              identity: ctx.applicationIdentity ?? null,
+              next: openPage,
+            }),
+        );
+      } catch (error) {
+        if (!(error instanceof ProjectMiddlewareUnavailableError)) throw error;
+        // Middleware may decide who can see a page, so no answer never means "continue".
+        logger.warn("Project middleware gave no answer", {
+          projectSlug: ctx.projectSlug,
+          projectId: ctx.projectId,
+          releaseId: ctx.releaseId,
+          error: error.cause instanceof Error ? error.cause.message : String(error.cause),
+        });
+        return createUnavailableResponse(request, pathname, "Project middleware gave no answer");
+      }
+    };
     const executeMiddleware = async (): Promise<Response | undefined> => {
+      if (
+        !allowHostProjectCodeExecution && resolveProjectExecution(ctx, "middleware") === "runner"
+      ) return await executeWorkerMiddleware();
+
       let middleware: readonly MiddlewareFunction[];
       try {
         middleware = await this.#getMiddleware(
@@ -242,22 +551,11 @@ export class ProjectMiddlewareRuntime {
       } catch (error) {
         if (!(error instanceof ProjectMiddlewareHostExecutionDeniedError)) throw error;
 
-        const unavailable = createErrorResponseFromDefinition(
-          PROJECT_EXECUTION_UNAVAILABLE,
-          {
-            detail:
-              "Shared runtimes require a dedicated isolated project runtime for project middleware",
-            instance: pathname,
-          },
+        return createUnavailableResponse(
+          request,
+          pathname,
+          "Shared runtimes require a dedicated isolated project runtime for project middleware",
         );
-        unavailable.headers.set("cache-control", "no-store");
-        if (request.method !== "HEAD") return unavailable;
-
-        return new Response(null, {
-          status: unavailable.status,
-          statusText: unavailable.statusText,
-          headers: unavailable.headers,
-        });
       }
       if (middleware.length === 0) return next();
       onMiddlewareStart?.();
@@ -266,15 +564,19 @@ export class ProjectMiddlewareRuntime {
       for (const handler of middleware) pipeline.use(handler);
 
       const composed = pipeline.compose();
-      const middlewareContext = new MiddlewareContext(
-        createApplicationRequest(request, {
-          denyHeaders: ctx.applicationIdentityHeaderNames,
-        }),
-        getProjectEnvSnapshot() ?? {},
-        undefined,
-        ctx.applicationIdentity ?? null,
-      );
-      return await composed(middlewareContext, next);
+      return await this.#askMiddleware(ctx, request, next, async (url, openPage) => {
+        const middlewareContext = new MiddlewareContext(
+          createApplicationRequest(request, {
+            denyHeaders: ctx.applicationIdentityHeaderNames,
+            url: url === request.url ? undefined : url,
+          }),
+          getProjectEnvSnapshot() ?? {},
+          undefined,
+          ctx.applicationIdentity ?? null,
+        );
+        if (url !== undefined) middlewareContext.set(ORIGINAL_URL_KEY, requestedUrl);
+        return await composed(middlewareContext, openPage);
+      });
     };
     const executeWithPreparedSnapshot = () =>
       runWithRetainedPreviewDocumentSourceSnapshot(ctx, executeMiddleware, {
@@ -282,6 +584,50 @@ export class ProjectMiddlewareRuntime {
       });
 
     return await runInFilesystemContext(executeWithPreparedSnapshot);
+  }
+
+  /** Once for each project and path. The query can hold personal data, so it stays out. */
+  #warnAboutRedirect(ctx: HandlerContext, fullPath: string, message: string): void {
+    const path = fullPath.slice(0, MAX_WARNING_PATH_LENGTH);
+    const project = ctx.projectId ?? ctx.projectSlug ?? ctx.projectDir;
+    const paths = this.#redirectWarnings.get(project) ?? new Set();
+    if (paths.has(path) || paths.size >= MAX_WARNINGS_PER_PROJECT) return;
+    this.#redirectWarnings.set(project, paths.add(path));
+    logger.warn(
+      message,
+      {
+        projectSlug: ctx.projectSlug,
+        projectId: ctx.projectId,
+        releaseId: ctx.releaseId,
+        path,
+      },
+    );
+  }
+
+  async #findWorkerFile(
+    ctx: HandlerContext,
+    environment: "production" | "preview",
+    branch: string | null,
+    isSharedProxy: boolean,
+  ): Promise<string | undefined> {
+    // A config that is only data cannot hold middleware functions. Never drop one silently.
+    if (ctx.config?.middleware?.custom?.length) {
+      throw new ProjectMiddlewareUnavailableError(
+        new TypeError("Middleware in the project config cannot run in the project worker"),
+      );
+    }
+    const key = this.#buildCacheKey(ctx, environment, branch, isSharedProxy, false);
+    const known = key ? this.#workerFiles.get(key) : undefined;
+    if (known) return known.sourceFile;
+    let sourceFile: string | undefined;
+    try {
+      sourceFile = await findMiddlewareFile(ctx.projectDir, ctx.adapter);
+    } catch (error) {
+      if (isSourceSnapshotChangedError(error)) throw error;
+      throw new ProjectMiddlewareUnavailableError(error);
+    }
+    if (key) this.#workerFiles.set(key, { sourceFile });
+    return sourceFile;
   }
 
   async #getMiddleware(

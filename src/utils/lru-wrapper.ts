@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { LRUCacheAdapter } from "./cache/stores/memory/lru-cache-adapter.ts";
 import type { LRUCacheOptions } from "./cache/stores/memory/types.ts";
 import { DEFAULT_LRU_MAX_ENTRIES } from "#veryfront/utils";
@@ -12,6 +13,7 @@ interface LRUOptions<K, V> {
   /** Byte cap for stored values. Defaults to the adapter's 50 MiB limit. */
   maxSizeBytes?: number;
   ttlMs?: number;
+  /** Set to zero for owner-scoped caches that expire on access without a timer. */
   cleanupIntervalMs?: number;
   /** Called whenever an entry leaves the cache, including delete/clear/expiry. */
   onEvict?: LRUCacheOptions["onEvict"];
@@ -40,7 +42,7 @@ export class LRUCache<K, V> {
     this.ttlMs = options.ttlMs;
     this.cleanupIntervalMs = options.cleanupIntervalMs ?? DEFAULT_CLEANUP_INTERVAL_MS;
 
-    if (this.ttlMs && this.ttlMs > 0) {
+    if (this.ttlMs && this.ttlMs > 0 && this.cleanupIntervalMs > 0) {
       this.startPeriodicCleanup();
     }
   }
@@ -49,9 +51,11 @@ export class LRUCache<K, V> {
     if (shouldDisableInterval()) return;
     this.stopCleanupTimer();
 
-    this.cleanupTimer = setInterval(() => {
-      this.adapter.cleanupExpired();
-    }, this.cleanupIntervalMs);
+    this.cleanupTimer = runOutsideRequests(() =>
+      setInterval(() => {
+        this.adapter.cleanupExpired();
+      }, this.cleanupIntervalMs)
+    );
 
     // Unref the timer so it doesn't prevent process exit or cause test leaks
     unrefTimer(this.cleanupTimer);

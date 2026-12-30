@@ -1,4 +1,9 @@
 import {
+  IMPORT_SPECIFIER_LIMIT,
+  MDX_DOCUMENT_LIMIT,
+  MDX_SOURCE_LIMIT,
+} from "#veryfront/errors/error-registry/module.ts";
+import {
   captureLocalReactPeers,
   type LocalReactPeerSnapshot,
 } from "#veryfront/platform/compat/react-paths.ts";
@@ -15,6 +20,7 @@ import { serverLogger, VERSION } from "#veryfront/utils";
 import { HTTP_NOT_FOUND, HTTP_OK, HTTP_SERVER_ERROR } from "#veryfront/utils";
 import { getContentTypeForPath } from "#veryfront/server/handlers/utils/content-types.ts";
 import { createSecureFs } from "#veryfront/security";
+import { isExplicitlyLocalProject } from "#veryfront/security/project-locality.ts";
 import { DEPENDENCY_SNAPSHOT_STORE_UNAVAILABLE, getErrorMessage } from "#veryfront/errors";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
@@ -68,6 +74,7 @@ import {
   rememberReleaseModuleResponse,
 } from "./module-response-cache.ts";
 import { findFirstExistingFile } from "./fs-probe.ts";
+import { getSourceExtensions, listModuleSourceCandidates } from "./module-source-candidates.ts";
 import {
   moduleBadRequest,
   moduleMethodNotAllowed,
@@ -110,13 +117,21 @@ import {
 } from "#veryfront/server/shared/browser-module-bundler.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import {
+  admitBrowserModulePath,
   classifyBrowserModuleAbsoluteSourcePath,
-  isProtectedBrowserModulePath,
 } from "./browser-module-admission.ts";
+import { getBrowserModules, isRouteModule } from "./project-browser-modules.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { isCanonicalDependencyPinningCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 
 const logger = serverLogger.component("module-server");
+
+/** Say how a page can load a file whose folder it only passes around in code. */
+function getAddressHint(file: string): string {
+  const folder = file.includes("/") ? file.slice(0, file.lastIndexOf("/") + 1) : "";
+  return `If a page loads this file, write ${folder ? "its folder" : "its name"} in the address: ` +
+    `/_vf_modules/${folder || file.replace(/\.\w+$/, ".js")}`;
+}
 const PROJECT_FALLBACK_EMBEDDED_POLYFILLS = new Set(["deno"]);
 
 /**
@@ -251,6 +266,8 @@ function validateBundledClientDependencies(
     projectDir: string;
     config?: VeryfrontConfig;
     admissionManifest?: ReleaseAssetManifest | null;
+    /** The only files that the bundle may contain. */
+    bundleable?: ReadonlySet<string> | null;
   },
 ): { valid: true } | { valid: false; path: string | null; reason: string } {
   for (const dependency of bundle.dependencies) {
@@ -275,6 +292,9 @@ function validateBundledClientDependencies(
       !Object.hasOwn(options.admissionManifest.modules, path)
     ) {
       return { valid: false, path, reason: "absent-from-release-manifest" };
+    }
+    if (options.bundleable && !options.bundleable.has(path)) {
+      return { valid: false, path, reason: "server-file" };
     }
   }
 
@@ -337,6 +357,8 @@ interface SourceLookupContext {
    * cannot silently change provenance to tenant code.
    */
   allowReservedProjectFallback?: boolean;
+  /** Framework addresses may also be answered from the project's `src/` folder. */
+  isLocalProject?: boolean;
 }
 
 export interface ModuleServerOptions {
@@ -571,6 +593,9 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         if (!hash) {
           return moduleNotFound(method, "Missing snippet hash");
         }
+        const snippetProjectId = projectUUID ??
+          (isExplicitlyLocalProject(options) ? projectDir : undefined);
+        if (!snippetProjectId) return moduleNotFound(method, "Snippet not found");
         const dependencyState = await resolveDependencyState();
         if (!dependencyState) return unknownDependencySnapshot(method);
         const {
@@ -581,12 +606,26 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
           reactPeers,
         } = dependencyState;
 
-        const { getCompiledSnippetAsync } = await import(
+        const { getCompiledSnippetEntryAsync, snippetScope } = await import(
           "#veryfront/rendering/snippet-renderer.ts"
         );
-        const snippetCode = await getCompiledSnippetAsync(hash);
+        const snippetSource = typeof dependencySource === "string" ? undefined : dependencySource;
+        const snippet = await getCompiledSnippetEntryAsync(
+          hash,
+          snippetProjectId,
+          snippetScope({
+            isLocalProject: isExplicitlyLocalProject(options),
+            environment: options.mode === "production" || options.mode === "preview"
+              ? options.mode
+              : undefined,
+            contentSourceId: snippetSource?.contentSourceId ?? options.contentSourceId,
+            releaseId: snippetSource?.releaseId ?? options.releaseId,
+            branch: snippetSource?.branch ?? options.branch,
+          }),
+        );
+        const snippetCode = snippet?.code;
 
-        if (!snippetCode) {
+        if (!snippet || !snippetCode) {
           logger.warn("Snippet not found in cache", { hash });
           return moduleNotFound(method, "Snippet not found");
         }
@@ -598,7 +637,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         if (!isSSR) {
           const boundaryReason = await inspectBrowserSourceBoundary(
             snippetCode,
-            `_snippets/${hash}.tsx`,
+            `${snippet.filePath}.tsx`,
           );
           if (boundaryReason) {
             logger.warn("Rejected server-only snippet from browser module endpoint", {
@@ -619,18 +658,14 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         try {
           const transformedCode = await transformModuleToServable({
             source: snippetCode,
-            sourceFile: `_snippets/${hash}.tsx`,
+            sourceFile: `${snippet.filePath}.tsx`,
             projectDir,
             adapter,
             transformOpts: {
               projectId: effectiveProjectId,
               dev,
               ssr: isSSR,
-              moduleServerUrl: !isSSR &&
-                  dependencyPinningCacheKey.startsWith("on:") &&
-                  !pathPin.found
-                ? "/_vf_modules"
-                : undefined,
+              moduleServerUrl: "/_vf_modules",
               moduleServerOrigin: url.origin,
               reactVersion,
               reactPeers,
@@ -651,7 +686,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
               resolveCacheBuster: createSSRTargetCacheBusterResolver({
                 secureFs,
                 projectDir,
-                currentModulePath: `_snippets/${hash}.js`,
+                currentModulePath: `${snippet.filePath}.tsx`,
                 projectId: effectiveProjectId,
                 projectSlug: snippetProjectSlug,
                 branch: snippetBranch,
@@ -680,7 +715,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         } catch (error) {
           const errorMsg = getErrorMessage(error);
           logger.error("Snippet transform error", { hash, error: errorMsg });
-          const clientError = getClientModuleError(dev, errorMsg);
+          const clientError = getClientModuleError(dev, error, errorMsg);
           return createModuleResponse(
             method,
             `// Transform Error\nthrow new Error(${JSON.stringify(clientError)});`,
@@ -696,18 +731,18 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
       if (kind.kind === "cross-project-versioned" || kind.kind === "cross-project-latest") {
         const crossProjectSlug = kind.slug;
         const crossVersion = kind.kind === "cross-project-versioned" ? kind.version : "latest";
-        const crossPath = kind.path;
 
-        if (!crossProjectSlug || !crossPath) {
+        if (!crossProjectSlug || !kind.path) {
           return moduleNotFound(method, "Invalid cross-project import path");
         }
 
         // The remote project's configuration is unavailable here, so enforce
         // the framework-owned default private roots before any registry fetch.
-        if (isProtectedBrowserModulePath(crossPath)) {
+        const crossPath = admitBrowserModulePath(kind.path);
+        if (crossPath === null) {
           logger.warn("Rejected protected cross-project browser module path", {
             project: crossProjectSlug,
-            path: crossPath,
+            path: kind.path,
           });
           return moduleRejected(method);
         }
@@ -753,9 +788,11 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             }
           }
           const crossProjectModuleServerUrl = `/_vf_modules/_cross/${projectRef}/@`;
-          const browserCrossProjectModuleServerUrl = dependencyPinningCacheKey.startsWith("on:")
-            ? pathPin.found ? undefined : `/_vf_modules/_cross/${projectRef}/@`
-            : `http://${url.host}`;
+          let moduleServerUrl: string | undefined = crossProjectModuleServerUrl;
+          if (!isSSR) {
+            if (!dependencyPinningCacheKey.startsWith("on:")) moduleServerUrl = url.origin;
+            else if (pathPin.found) moduleServerUrl = undefined;
+          }
 
           const code = await transformModuleToServable({
             source,
@@ -766,9 +803,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
               projectId: effectiveProjectId,
               dev,
               ssr: isSSR,
-              moduleServerUrl: isSSR
-                ? crossProjectModuleServerUrl
-                : browserCrossProjectModuleServerUrl,
+              moduleServerUrl,
               moduleServerOrigin: url.origin,
               reactVersion,
               reactPeers,
@@ -810,7 +845,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         } catch (error) {
           const errorMsg = getErrorMessage(error);
           logger.error("Cross-project error", { projectRef, error: errorMsg });
-          const clientError = getClientModuleError(dev, errorMsg);
+          const clientError = getClientModuleError(dev, error, errorMsg);
           return createModuleResponse(
             method,
             `// Transform Error\nthrow new Error(${JSON.stringify(clientError)});`,
@@ -825,13 +860,20 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
 
       // dev-module path (kind.kind === "dev-module")
 
-      let modulePath = url.pathname.replace(DEV_MODULE_PREFIX, "");
-      modulePath = modulePath.replace(/^\/+/, "");
-      if (modulePath.startsWith("_vf_modules/")) {
-        modulePath = modulePath.slice("_vf_modules/".length);
+      let requestedPath = url.pathname.replace(DEV_MODULE_PREFIX, "");
+      requestedPath = requestedPath.replace(/^\/+/, "");
+      if (requestedPath.startsWith("_vf_modules/")) {
+        requestedPath = requestedPath.slice("_vf_modules/".length);
       }
-      if (modulePath.startsWith("@/")) modulePath = modulePath.slice(2);
+      if (requestedPath.startsWith("@/")) requestedPath = requestedPath.slice(2);
 
+      const modulePath = admitBrowserModulePath(requestedPath, options.config);
+      if (modulePath === null) {
+        logger.warn("Rejected protected project path from browser module endpoint", {
+          modulePath: requestedPath,
+        });
+        return moduleRejected(method);
+      }
       const filePathWithoutExt = modulePath.replace(/\.(?:mjs|js)$/i, "");
 
       let projectSlug = options.projectSlug ?? url.searchParams.get("project");
@@ -843,13 +885,6 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
       }
 
       const isSSR = isSSRModuleRequest(req, url, options);
-      if (isProtectedBrowserModulePath(modulePath, options.config)) {
-        logger.warn("Rejected protected project path from browser module endpoint", {
-          modulePath,
-        });
-        return moduleRejected(method);
-      }
-
       const requiresProductionManifestAdmission = !isSSR &&
         options.mode === "production" &&
         options.isLocalProject !== true &&
@@ -951,7 +986,8 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         return null;
       };
 
-      if (!requiresProductionManifestAdmission && dependencyState) {
+      // Other projects first check that a page still loads the file.
+      if (options.isLocalProject === true && dependencyState) {
         const cachedResponse = await readCachedReleaseModule(dependencyState);
         if (cachedResponse) return cachedResponse;
       }
@@ -972,6 +1008,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
                 reactVersion: dependencyState?.reactVersion ??
                   explicitReactVersion ?? REACT_DEFAULT_VERSION,
                 allowReservedProjectFallback: !requiresProductionManifestAdmission,
+                isLocalProject: options.isLocalProject,
               },
               modulePath,
             ),
@@ -1036,13 +1073,49 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
               exactSourceKey,
               releaseId: options.releaseId,
               manifestVersion: admissionManifest.manifestVersion,
+              ...(exactSourceKey ? { hint: getAddressHint(exactSourceKey) } : {}),
             });
             return moduleRejected(method);
           }
           productionAdmissionManifest = admissionManifest;
         }
 
-        if (requiresProductionManifestAdmission && dependencyState) {
+        let bundleable: ReadonlySet<string> | null = null;
+        // `veryfront dev` serves the developer's own folder, so it answers for every file.
+        if (!isSSR && !isFrameworkFile && options.isLocalProject !== true && exactSourceKey) {
+          const browserModules = await profilePhase(
+            "module.browser_modules",
+            () =>
+              getBrowserModules({
+                adapter,
+                projectDir,
+                projectId: effectiveProjectId,
+                // A standalone server reads files that can change, whatever its release ID.
+                releaseId: requiresProductionManifestAdmission ? options.releaseId : null,
+                branch,
+                config,
+                isStandalone: options.isProxyMode === false,
+              }, exactSourceKey),
+          );
+          if (
+            !browserModules?.paths.has(exactSourceKey) &&
+            !(productionAdmissionManifest &&
+              isRouteModule(productionAdmissionManifest, exactSourceKey))
+          ) {
+            if (!browserModules?.complete || browserModules.provisional) {
+              return moduleServiceUnavailable(method, "Browser module list unavailable");
+            }
+            logger.warn("Rejected a file that no page loads", {
+              modulePath,
+              exactSourceKey,
+              hint: getAddressHint(exactSourceKey),
+            });
+            return moduleRejected(method);
+          }
+          if (browserModules?.loose.has(exactSourceKey)) bundleable = browserModules.bundleable;
+        }
+
+        if (options.isLocalProject !== true && dependencyState) {
           const cachedResponse = await readCachedReleaseModule(dependencyState);
           if (cachedResponse) return cachedResponse;
         }
@@ -1121,6 +1194,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
                 projectDir,
                 config: options.config,
                 admissionManifest: productionAdmissionManifest,
+                bundleable,
               },
             );
             if (!dependencyAdmission.valid) {
@@ -1336,7 +1410,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
           : HTTP_SERVER_ERROR;
         const errorBody = createModuleErrorBody(
           modulePath,
-          getClientModuleError(dev, errorMsg),
+          getClientModuleError(dev, error, errorMsg),
         );
 
         return createModuleResponse(method, errorBody, status, headers);
@@ -1402,6 +1476,8 @@ function createSSRTargetCacheBusterResolver(options: {
             branch: options.branch,
             releaseId: options.releaseId,
             reactVersion: options.reactVersion,
+            // Only local projects are served as SSR modules.
+            isLocalProject: true,
           },
           targetPath,
         );
@@ -1471,39 +1547,12 @@ async function findSourceFile(
 ): Promise<FindSourceFileResult | null> {
   const { reactVersion } = context;
   const allowReservedProjectFallback = context.allowReservedProjectFallback !== false;
-  // Extensions including .src for compiled binary embedded sources
-  const extensions = [
-    ".json",
-    ".tsx.src",
-    ".ts.src",
-    ".jsx.src",
-    ".js.src",
-    ".mdx.src",
-    ".md.src", // Embedded sources
-    ".tsx",
-    ".ts",
-    ".jsx",
-    ".js",
-    ".mjs", // Already-compiled ESM (e.g. Panda's generated styled-system/*.mjs)
-    ".mdx",
-    ".md", // Regular sources
-  ];
+  const extensions = getSourceExtensions();
 
   logger.debug("findSourceFile called", { projectDir, basePath });
 
-  const knownExtMatch = basePath.match(/\.(json|tsx|ts|jsx|js|mjs|mdx|md)(\.src)?$/);
-  const requestedExtMatch = requestedModulePath.match(
-    /\.(json|tsx|ts|jsx|js|mjs|mdx|md)(\.src)?$/,
-  );
-  const hasKnownExt = knownExtMatch !== null;
-  const requestedExt = requestedExtMatch?.[1] ?? knownExtMatch?.[1] ?? null;
-  const rawBasePathWithoutExt = hasKnownExt
-    ? basePath.replace(/\.(json|tsx|ts|jsx|js|mjs|mdx|md)(\.src)?$/, "")
-    : basePath;
-  let basePathWithoutExt = rawBasePathWithoutExt.replace(/^\/+/, "");
-  if (basePathWithoutExt.startsWith("_vf_modules/")) {
-    basePathWithoutExt = basePathWithoutExt.slice("_vf_modules/".length);
-  }
+  const candidates = listModuleSourceCandidates(basePath, requestedModulePath);
+  const basePathWithoutExt = candidates.stem;
 
   const isFrameworkPath = basePathWithoutExt.startsWith("_veryfront/");
   const isFrameworkPackageAssetPath = basePathWithoutExt.startsWith("react/") ||
@@ -1522,8 +1571,8 @@ async function findSourceFile(
     // probe different files, so they must not share a miss entry: without
     // this, one `app/page.js` request caches a miss that makes the later
     // `app/page.json` request return null before its own file is ever stat'd.
-    basePathExtension: knownExtMatch?.[0] ?? null,
-    requestedExtension: requestedExt,
+    basePathExtension: candidates.basePathExtension,
+    requestedExtension: candidates.requestedExtension,
     reactVersion,
   });
 
@@ -1577,7 +1626,7 @@ async function findSourceFile(
     const frameworkResult = await resolveFrameworkSourcePath(
       basePathWithoutExt.slice("_veryfront/".length),
       {
-        extraLookupDirs: allowReservedProjectFallback ? [join(projectDir, "src")] : [],
+        extraLookupDirs: context.isLocalProject === true ? [join(projectDir, "src")] : [],
         extensions,
       },
     );
@@ -1604,8 +1653,8 @@ async function findSourceFile(
     isReservedFrameworkModulePath(basePathWithoutExt)
   ) return null;
 
-  if (hasKnownExt) {
-    const fullPath = join(projectDir, basePath);
+  if (candidates.exactPath !== null) {
+    const fullPath = join(projectDir, candidates.exactPath);
     try {
       const stat = await secureFs.stat(fullPath);
       if (stat?.isFile) {
@@ -1620,68 +1669,12 @@ async function findSourceFile(
     }
   }
 
-  const fallbackExtensions = requestedExt !== null && requestedExt !== "json"
-    ? extensions.filter((ext) => ext !== ".json")
-    : extensions;
-  const projectLookupExtensions = requestedExt === "mjs"
-    ? [".mjs", ...fallbackExtensions.filter((ext) => ext !== ".mjs")]
-    : fallbackExtensions;
-
   // Project file lookups (using secureFs which may go through FSAdapter in proxy mode)
-  const projectFilePath = await findFirstExistingFile(
-    secureFs,
-    projectLookupExtensions.map((ext) => join(projectDir, basePathWithoutExt + ext)),
-  );
-  if (projectFilePath) {
-    logger.debug("Found file", { basePath, resolvedPath: projectFilePath });
-    return { path: projectFilePath, isFrameworkFile: false };
-  }
-
-  const prefixesToStrip = ["components/", "pages/", "lib/", "app/", "src/"];
-  for (const prefix of prefixesToStrip) {
-    if (!basePathWithoutExt.startsWith(prefix)) continue;
-
-    const strippedPath = basePathWithoutExt.slice(prefix.length);
-    const strippedFilePath = await findFirstExistingFile(
-      secureFs,
-      projectLookupExtensions.map((ext) => join(projectDir, strippedPath + ext)),
-    );
-    if (strippedFilePath) {
-      logger.debug("Found file after stripping prefix", {
-        originalPath: basePathWithoutExt,
-        strippedPath,
-        resolvedPath: strippedFilePath,
-      });
-      return { path: strippedFilePath, isFrameworkFile: false };
-    }
-  }
-
-  const indexFilePath = await findFirstExistingFile(
-    secureFs,
-    projectLookupExtensions.map((ext) => join(projectDir, basePathWithoutExt, `index${ext}`)),
-  );
-  if (indexFilePath) {
-    logger.debug("Found index file", {
-      basePath: basePathWithoutExt,
-      resolvedPath: indexFilePath,
-    });
-    return { path: indexFilePath, isFrameworkFile: false };
-  }
-
-  // Try looking in common project directories
-  const commonDirs = ["components", "app", "pages", "lib", "src"];
-  for (const dir of commonDirs) {
-    const commonDirFilePath = await findFirstExistingFile(
-      secureFs,
-      projectLookupExtensions.map((ext) => join(projectDir, dir, basePathWithoutExt + ext)),
-    );
-    if (commonDirFilePath) {
-      logger.debug("Found file in common directory", {
-        basePath,
-        resolvedPath: commonDirFilePath,
-      });
-      return { path: commonDirFilePath, isFrameworkFile: false };
-    }
+  for (const group of candidates.groups) {
+    const path = await findFirstExistingFile(secureFs, group.map((file) => join(projectDir, file)));
+    if (!path) continue;
+    logger.debug("Found file", { basePath, resolvedPath: path });
+    return { path, isFrameworkFile: false };
   }
 
   const projectFallbackEmbeddedContent = EMBEDDED_POLYFILLS[basePathWithoutExt];
@@ -1797,8 +1790,22 @@ export function getDevModuleContentType(modulePath: string): string {
 
 const PRODUCTION_MODULE_ERROR = "Module transformation failed";
 
-function getClientModuleError(dev: boolean, errorMessage: string): string {
-  return dev ? errorMessage : PRODUCTION_MODULE_ERROR;
+function getClientModuleError(dev: boolean, error: unknown, errorMessage: string): string {
+  const slug = snapshotVeryfrontError(error)?.slug;
+  // Only fixed framework diagnostics are public. Error detail, title, context
+  // and message can contain project or adapter data and stay redacted.
+  switch (slug) {
+    case MDX_SOURCE_LIMIT.slug:
+    case MDX_DOCUMENT_LIMIT.slug: {
+      const limit = slug === MDX_SOURCE_LIMIT.slug ? MDX_SOURCE_LIMIT : MDX_DOCUMENT_LIMIT;
+      if (dev && errorMessage !== limit.title) return errorMessage;
+      return `${limit.title}. ${limit.suggestion}.`;
+    }
+    case IMPORT_SPECIFIER_LIMIT.slug:
+      return dev ? errorMessage : IMPORT_SPECIFIER_LIMIT.title;
+    default:
+      return dev ? errorMessage : PRODUCTION_MODULE_ERROR;
+  }
 }
 
 /**

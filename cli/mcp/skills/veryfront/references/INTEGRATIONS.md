@@ -14,6 +14,20 @@ Full guide: https://veryfront.com/docs/code/guides/integrations
 Never ask for, print, or store provider passwords, OAuth tokens, API keys, or
 the Veryfront token in prompts, tool arguments, files, or logs.
 
+## Find an integration
+
+Search the catalog before choosing `<NAME>`:
+
+```bash
+veryfront integration list --search "<TEXT>" --json
+```
+
+Use a provider name or short keyword for `<TEXT>`. Take `<NAME>` from a
+matching catalog row. To narrow the catalog by category, use
+`veryfront integration list --category "<CATEGORY>" --json`. Take `<CATEGORY>`
+from the `category` field in `integration list --json` rows. Category values
+use lowercase letters, digits, and hyphens.
+
 ## Procedure
 
 Always pass the project explicitly. Never let Veryfront or yourself pick a
@@ -28,8 +42,8 @@ from that tool's input schema, for example `{"q":"in:inbox","maxResults":1}` for
 `gmail__list_emails`:
 
 ```bash
-veryfront integration tools "<NAME>" --project "<PROJECT_SLUG>" --json
-veryfront integration connections "<NAME>" --project "<PROJECT_SLUG>" --json
+veryfront integration tools "<NAME>" --project "<PROJECT_SLUG>" --kind read --json
+veryfront integration connections "<NAME>" --project "<PROJECT_SLUG>" --status connected --json
 veryfront integration status "<NAME>" --project "<PROJECT_SLUG>" \
   --tool "<TOOL>" --connection "<CONNECTION_ID>" \
   --expected-generation "<CONNECTION_GENERATION_ID>" --json
@@ -38,12 +52,44 @@ veryfront integration call "<TOOL>" --project "<PROJECT_SLUG>" \
   --args '<ARGS_JSON>' --json
 ```
 
-1. Discover the tool and its input schema with `integration tools`.
-2. Read `integration connections`. Use a row with `status: "connected"`. If
-   several rows qualify, ask the person which account to use.
+Use inline `--args` for small arguments. For large or nested arguments, save the
+JSON object in a UTF-8 file named `args.json` to avoid shell quoting:
+
+```bash
+veryfront integration call "<TOOL>" --project "<PROJECT_SLUG>" \
+  --connection "<CONNECTION_ID>" --expected-generation "<CONNECTION_GENERATION_ID>" \
+  --args-file args.json --json
+```
+
+To read the JSON object from standard input, use `--args-file -`:
+
+```bash
+cat args.json | veryfront integration call "<TOOL>" --project "<PROJECT_SLUG>" \
+  --connection "<CONNECTION_ID>" --expected-generation "<CONNECTION_GENERATION_ID>" \
+  --args-file - --json
+```
+
+`--args` and `--args-file` are mutually exclusive. Use only one per call.
+
+1. Discover read tools and their input schemas with `integration tools --kind read --json`.
+   The filter uses catalog classification and excludes unclassified tools. For a
+   requested write, use `--kind write`; omit `--kind` to inspect all tools.
+   When `connected` is `false`, inspect `catalog_tools` and `next_step`.
+   `--kind` filters `catalog_tools` and excludes catalog tools with no classification.
+   Omit `--kind` to show every catalog tool. An empty `tools` list does not prove
+   that no tools exist.
+2. Read `integration connections --status connected --json`. If several rows
+   qualify, ask the person which account to use. If no row qualifies, run
+   `integration connections --json` without `--status`, with the same name
+   and project. For an `expired` or `disconnected` row, ask the person to
+   reconnect the same account in the same scope. Connect a new account only
+   when no row exists.
 3. Check readiness with `integration status --tool`. Continue only when
    `selection.state` is `selected` and `local_eligibility.state` is `eligible`.
 4. Call once with `--connection` and `--expected-generation` from that row.
+   Pass small arguments with `--args '<ARGS_JSON>'`, or use `--args-file args.json`
+   for a file and `--args-file -` for standard input. Never combine `--args` and
+   `--args-file`.
 
 When no connection exists, ask the person to run
 `veryfront integration connect "<NAME>" --project "<PROJECT_SLUG>"` (add
@@ -77,6 +123,25 @@ Other surfaces call the same tools:
   `_meta.expected_connection_generation_id`. The unscoped `/mcp`
   endpoint cannot call integration tools.
 - TypeScript: `createIntegrationClient` from `veryfront/integrations`.
+
+## Disconnect a connection
+
+Run disconnect only when the person asks to remove a connection. Read the
+connection ID and scope (`user` or `project`) from the intended row in
+`integration connections --json`, then pass both explicitly:
+
+```bash
+veryfront integration connections "<NAME>" --project "<PROJECT_SLUG>" --json
+veryfront integration disconnect "<NAME>" --project "<PROJECT_SLUG>" \
+  --connection "<CONNECTION_ID>" --scope "<SCOPE>"
+```
+
+Disconnect requires an explicit `--connection` and removes that connection in the
+selected scope. The result line prints the integration, connection ID, scope,
+and deletion outcome. `Provider revocation unconfirmed. Check access in your
+provider account.` means the provider has not confirmed revocation. Check access
+in your provider account before treating it as revoked. Use `--json` for the
+result envelope, including `providerRevoked`.
 
 ## Recovery
 

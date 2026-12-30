@@ -12,7 +12,9 @@ import {
 import { DENO_ONLY_TESTS } from "../../tests/deno-only-tests.mjs";
 import { discoverTests } from "./test-layout.ts";
 import {
+  isProcessIsolatedTestFile,
   LEAF_TEST_SUITES,
+  partitionDenoSuiteFiles,
   UNIT_CWD_EXCLUSION_FILES,
   UNIT_CWD_FILES,
   UNIT_SERIAL_FILES,
@@ -93,6 +95,7 @@ const E2E_RSC_BROWSER_FILES = [
 // parallel against one compiled binary.
 const E2E_BINARY_FILES = [
   "tests/integration/compiled-binary-e2e.memory-recycle.test.ts",
+  "tests/integration/compiled-binary-e2e.module-load-guard.test.ts",
   "tests/integration/compiled-binary-e2e.shard-1.test.ts",
   "tests/integration/compiled-binary-e2e.shard-2.test.ts",
   "tests/integration/compiled-binary-e2e.shard-3.test.ts",
@@ -110,6 +113,7 @@ const RUN_STREAM_PREVIEW_CONTEXT =
   "tests/integration/semantic-unit-boundary/internal-agents/run-stream-preview-context.test.ts";
 const RUNTIME_PATTERNS = {
   node: [
+    "tests/integration/server/installed-http-application-*.test.ts",
     "src/**/*.test.ts",
     "tests/integration/runtime/compat/react-paths.test.ts",
     "tests/integration/runtime/compat/renderer-peer-cache.test.ts",
@@ -141,6 +145,7 @@ const RUNTIME_PATTERNS = {
     "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-env-file-startup.test.ts",
     "tests/integration/agent/service-header-boundary.test.ts",
     "tests/integration/agent/service-request-defaults.test.ts",
+    "tests/integration/agent/project-run-broker-ingress.test.ts",
     "tests/integration/agent/service-native-invocation.test.ts",
     "tests/integration/agent/invocation-ingress-credentials.test.ts",
     "tests/integration/agent/run-cancellation-authorization.test.ts",
@@ -187,6 +192,7 @@ const RUNTIME_PATTERNS = {
     "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-env-file-startup.test.ts",
     "tests/integration/agent/service-header-boundary.test.ts",
     "tests/integration/agent/service-request-defaults.test.ts",
+    "tests/integration/agent/project-run-broker-ingress.test.ts",
     "tests/integration/agent/service-native-invocation.test.ts",
     "tests/integration/agent/invocation-ingress-credentials.test.ts",
     "tests/integration/agent/run-cancellation-authorization.test.ts",
@@ -367,26 +373,59 @@ export function medianDuration(
     : (values[middle - 1]! + values[middle]!) / 2;
 }
 
+/** Estimate sequential batch time, retaining each parallel batch's critical path. */
+export function estimateIntegrationProfileSeconds(
+  files: readonly string[],
+  durations: Readonly<Record<string, number>>,
+  maxFilesPerProcess: number,
+): number {
+  return partitionDenoSuiteFiles(sortedUnique(files), maxFilesPerProcess)
+    .filter((batch) => batch.length > 0)
+    .reduce((sum, batch) => {
+      const times = batch.map((file) => durations[file] ?? 1);
+      const work = times.reduce((a, b) => a + b, 0);
+      const serial = batch.length === 1 && isProcessIsolatedTestFile(batch[0]!);
+      // Successful CI batch measurements separate test work from module loading.
+      // Long-running parallel work achieves about three test seconds per wall
+      // second; each module adds one test-second and each process one second.
+      return sum + 1 +
+        (serial
+          ? work
+          : Math.max(Math.max(...times), (work + batch.length) / 3));
+    }, 0);
+}
+
 /**
- * Allocate both integration profiles together, preserving their execution flags.
- * Estimates are the longest reported test group per file in merge-queue run
- * 37187330681 (2026-10-04), rounded to seconds; sub-second/new files use one.
+ * Allocate both integration profiles using their actual batch boundaries.
+ * Measurements: successful CI run 52443965754 (2026-12-29). Refresh with
+ * scripts/test/integration-durations.ts and all three successful shard logs.
  */
 export async function planIntegrationShard(
   shard: SuiteShard,
 ): Promise<SuiteFilePlan[]> {
+  assertValidShard(shard);
   const plans = await Promise.all(
     (["integration:legacy-tests-root", "integration:cli"] as const).map((
       suite,
     ) => planSuiteFiles({ suite })),
   );
-  const selected = new Set(
-    selectDurationShard(
-      plans.flatMap((plan) => plan.files),
-      shard,
-      integrationDurations,
-    ),
-  );
+  const durations: Readonly<Record<string, number>> = integrationDurations;
+  const files = sortedUnique(plans.flatMap((plan) => plan.files));
+  files.sort((a, b) => (durations[b] ?? 1) - (durations[a] ?? 1));
+  const profileFiles = plans.map((plan) => new Set(plan.files));
+  const shards = Array.from({ length: shard.total }, () => [] as string[]);
+  const cost = (paths: string[]) =>
+    plans.reduce((sum, plan, index) =>
+      sum + estimateIntegrationProfileSeconds(
+        paths.filter((path) => profileFiles[index]!.has(path)),
+        durations,
+        plan.suite === "integration:cli" ? 25 : 50,
+      ), 0);
+  for (const file of files) {
+    const costs = shards.map((paths) => cost([...paths, file]));
+    shards[costs.indexOf(Math.min(...costs))]!.push(file);
+  }
+  const selected = new Set(shards[shard.index - 1]!);
   return plans.map((plan) => ({
     ...plan,
     files: plan.files.filter((path) => selected.has(path)),

@@ -7,6 +7,7 @@
  * @module server/handlers/request/ssr/ssr-handler
  */
 
+import { isHomePageIndex } from "../home-page-index.ts";
 import { BaseHandler } from "../../response/base.ts";
 import type {
   HandlerContext,
@@ -49,7 +50,7 @@ import {
   snapshotStoreFailureResponse,
   stripSnapshotHeader,
 } from "#veryfront/server/handlers/utils/dependency-snapshot-protocol.ts";
-import { isProductionMode, shouldHideRouteInProduction } from "../route-visibility-policy.ts";
+import { isProductionMode, shouldHideRoute } from "../route-visibility-policy.ts";
 import {
   createErrorResponseFromDefinition,
   PROJECT_EXECUTION_UNAVAILABLE,
@@ -136,14 +137,21 @@ export class SSRHandler extends BaseHandler {
     const slug = pathname === "/" ? "" : pathname.replace(/^\//, "").replace(/\/$/, "");
     const requestId = `${slug || "index"}-${Date.now()}`;
 
-    if (shouldHideRouteInProduction(ctx, slug)) {
-      this.logDebug("Dot path blocked in production", { slug }, ctx);
+    if (shouldHideRoute(ctx, slug)) {
+      this.logDebug("Dot path hidden", { slug }, ctx);
       return Promise.resolve(this.continue());
     }
 
+    // Another spelling of an address names no page. The proper address is asked
+    // for again, so everything that checks a request sees it.
+    const ownPathname = pathname.replace(/\/{2,}/g, "/");
+    if (ownPathname !== pathname) {
+      return Promise.resolve(this.redirectToAddress(req, ctx, ownPathname + url.search));
+    }
+
     // With WORKER_ISOLATION_SSR the page itself renders in the project worker
-    // (see rendering/orchestrator/isolated-page-render.ts); only host-realm
-    // fallbacks are refused, below.
+    // (see rendering/orchestrator/isolated-page-render.ts), and so do custom
+    // not-found and error pages.
     if (requiresIsolatedProjectRuntime(ctx)) {
       return Promise.resolve(this.projectExecutionUnavailable(
         req,
@@ -171,6 +179,27 @@ export class SSRHandler extends BaseHandler {
       );
       if (unavailable) return this.respond(unavailable);
       throw error;
+    });
+  }
+
+  private redirectToAddress(req: Request, ctx: HandlerContext, location: string): HandlerResult {
+    if (req.method !== "GET" && req.method !== "HEAD") return this.continue();
+    return this.respond(
+      this.createResponseBuilder(ctx)
+        .withSecurity(ctx.securityConfig ?? undefined, req)
+        .withCache("no-cache")
+        .withHeaders({ location })
+        .withStatus(308)
+        .build(),
+    );
+  }
+
+  private pageResolver(ctx: HandlerContext): PageResolver {
+    return new PageResolver({
+      projectDir: ctx.projectDir,
+      projectId: ctx.projectId,
+      config: ctx.config ?? {},
+      adapter: ctx.adapter,
     });
   }
 
@@ -297,13 +326,7 @@ export class SSRHandler extends BaseHandler {
             () => ensurePreviewDocumentSourceSnapshot(ctx),
           );
           if (reclassified) return reclassified;
-          const resolver = new PageResolver({
-            projectDir: ctx.projectDir,
-            projectId: ctx.projectId,
-            config: ctx.config ?? {},
-            adapter: ctx.adapter,
-          });
-          if (!await resolver.pageExists(slug, { signal: req.signal })) {
+          if (!await this.pageResolver(ctx).pageExists(slug, { signal: req.signal })) {
             endRequest(requestId);
             return this.continue();
           }
@@ -336,6 +359,11 @@ export class SSRHandler extends BaseHandler {
           () => ensurePreviewDocumentSourceSnapshot(ctx),
         );
         if (reclassified) return reclassified;
+
+        if (slug === "index" && await isHomePageIndex(ctx, req.signal)) {
+          endRequest(requestId);
+          return this.redirectToAddress(req, ctx, `/${url.search}`);
+        }
 
         const postRefreshMemoryStatus = this.ssrService.checkMemoryPressure();
         if (postRefreshMemoryStatus.shouldReject) {
@@ -584,9 +612,10 @@ export class SSRHandler extends BaseHandler {
     const failure = rendered.failure;
     // A page isolated rendering cannot serve yet: say which feature, never
     // fall back to a host-rendered error page.
-    const unavailable = failure && "error" in failure
-      ? projectExecutionUnavailableDetail(failure.error)
-      : undefined;
+    const unavailable =
+      failure && failure.kind !== "app-router-error-boundary" && "error" in failure
+        ? projectExecutionUnavailableDetail(failure.error)
+        : undefined;
     if (unavailable !== undefined) {
       return this.projectExecutionUnavailable(req, ctx, new URL(req.url).pathname, unavailable);
     }
@@ -610,6 +639,8 @@ export class SSRHandler extends BaseHandler {
         // and only a runtime failure raises one.
         const overlayWins = failure.kind === "runtime" && isSSRBuildFailure(failure.error);
         if (overlayWins) return;
+        // The error page would wait for the same worker pool that is out of room.
+        if (failure.kind === "overloaded" && isHostPageRenderingRefused()) return;
         return (await this.tryCustomErrorFallback(
           applicationRequest,
           ctx,
@@ -658,29 +689,25 @@ export class SSRHandler extends BaseHandler {
       dependencySnapshot.cacheKey,
     );
 
-    // Custom 404 and error pages render project code on the host; under
-    // isolated rendering the framework's own 404 is served instead.
-    if (!isHostPageRenderingRefused()) {
-      const notFoundResponse = await tryNotFoundFallback(
-        req,
-        slug,
-        ctx,
-        builder,
-        dependencySnapshot,
-      );
-      if (notFoundResponse) {
-        appendDataResponseMetadata(notFoundResponse.headers, result);
-        return this.respond(notFoundResponse);
-      }
+    const notFoundResponse = await tryNotFoundFallback(
+      req,
+      slug,
+      ctx,
+      builder,
+      dependencySnapshot,
+    );
+    if (notFoundResponse) {
+      appendDataResponseMetadata(notFoundResponse.headers, result);
+      return this.respond(notFoundResponse);
+    }
 
-      const customResponse = await tryErrorPageFallback(req, ctx, builder, {
-        statusCode: 404,
-        pathname: slug || "/",
-      }, dependencySnapshot);
-      if (customResponse) {
-        appendDataResponseMetadata(customResponse.headers, result);
-        return this.respond(customResponse);
-      }
+    const customResponse = await tryErrorPageFallback(req, ctx, builder, {
+      statusCode: 404,
+      pathname: slug || "/",
+    }, dependencySnapshot);
+    if (customResponse) {
+      appendDataResponseMetadata(customResponse.headers, result);
+      return this.respond(customResponse);
     }
 
     const fallbackResult: SSRRenderResult = {
@@ -708,8 +735,6 @@ export class SSRHandler extends BaseHandler {
     nonce: string,
     dependencySnapshot: DependencyPinningSnapshot,
   ): Promise<HandlerResult | null> {
-    // The project's error page would render on the host.
-    if (isHostPageRenderingRefused()) return null;
     const builder = this.createSnapshotResponseBuilder(
       ctx,
       nonce,

@@ -1,5 +1,7 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { withSpan, withSpanSync } from "#veryfront/observability/tracing/otlp-setup.ts";
 import {
+  enclosingToolCall,
   readRegisteredMcpServer,
   registeredToolCall,
 } from "#veryfront/tool/registered-mcp-server.ts";
@@ -268,60 +270,26 @@ function isUtf8LengthWithin(value: string, maxBytes: number): boolean {
   return value.length <= maxBytes && utf8ByteLength(value, maxBytes) <= maxBytes;
 }
 
-function isJsonStructureWithin(
-  value: unknown,
-  maxDepth: number,
-  maxNodes: number,
-): boolean {
-  const stack: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }];
-  let nodes = 0;
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current) break;
-    if (current.depth > maxDepth || ++nodes > maxNodes) return false;
-
-    if (Array.isArray(current.value)) {
-      for (const child of current.value) {
-        stack.push({ value: child, depth: current.depth + 1 });
-      }
-      continue;
-    }
-    if (isRecord(current.value)) {
-      for (const child of Object.values(current.value)) {
-        stack.push({ value: child, depth: current.depth + 1 });
-      }
-    }
-  }
-  return true;
-}
-
-// A catalog carries one schema per tool, so each extra pass over a schema is
-// paid for every tool in it. The snapshot walk already measures the serialized
-// size, so the byte ceiling reads that instead of reserializing the copy, and
-// the cheap checks run before the structural walk.
+// The defensive snapshot already visits every node and tracks its depth.
+// Apply the MCP ceilings there for both input and output schemas.
 function snapshotToolSchema(schema: unknown): Record<string, unknown> | undefined {
-  const snapshot = snapshotBoundedJsonValueWithByteLength(schema);
-  if (
-    !snapshot.success ||
-    !isRecord(snapshot.value) ||
-    snapshot.serializedBytes > MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES ||
-    !isJsonStructureWithin(
-      snapshot.value,
-      MAX_REMOTE_MCP_TOOL_SCHEMA_DEPTH,
-      MAX_REMOTE_MCP_TOOL_SCHEMA_NODES,
-    )
-  ) {
-    return undefined;
-  }
-  return snapshot.value;
+  const snapshot = snapshotBoundedJsonValueWithByteLength(
+    schema,
+    MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
+    MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
+    { maxDepth: MAX_REMOTE_MCP_TOOL_SCHEMA_DEPTH, maxNodes: MAX_REMOTE_MCP_TOOL_SCHEMA_NODES },
+  );
+  return snapshot.success && isRecord(snapshot.value) ? snapshot.value : undefined;
 }
 
-function normalizeParameters(schema: unknown, toolName: string): JsonSchema {
+// A tool cannot be called without its input schema, so one that cannot be kept costs that tool, not the catalog.
+function normalizeParameters(schema: unknown, toolName: string): JsonSchema | undefined {
   const snapshot = snapshotToolSchema(schema);
   if (!snapshot) {
-    throw protocolError(
-      `Remote MCP tools/list returned a malformed input schema for tool "${toolName}"`,
-    );
+    agentLogger.warn("Omitting a remote MCP tool whose input schema is malformed or too large", {
+      toolName,
+    });
+    return undefined;
   }
 
   if (Object.keys(snapshot).length === 0) {
@@ -342,7 +310,7 @@ function normalizeOutputSchema(schema: unknown, toolName: string): JsonSchema | 
   return snapshot;
 }
 
-/** Returns `undefined` for a tool left out of the catalog because its annotations are malformed. */
+/** Returns `undefined` for a tool left out of the catalog because of its input schema or annotations. */
 function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition | undefined {
   if (!isRecord(entry)) {
     throw protocolError(
@@ -361,6 +329,8 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
     );
   }
 
+  const parameters = normalizeParameters(entry.inputSchema, entry.name);
+  if (!parameters) return undefined;
   const outputSchema = entry.outputSchema === undefined
     ? undefined
     : normalizeOutputSchema(entry.outputSchema, entry.name);
@@ -369,7 +339,7 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
     ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
     name: entry.name,
     description: entry.description,
-    parameters: normalizeParameters(entry.inputSchema, entry.name),
+    parameters,
     ...(outputSchema === undefined ? {} : { outputSchema }),
   };
 
@@ -1582,17 +1552,24 @@ export function shareRemoteMCPProtocolState<T extends RemoteMCPToolSourceConfig>
   return { ...config, [SHARED_MCP_PROTOCOL_STATE]: token };
 }
 
-/** Ask the platform to bound each schema before one oversized input can hide every run tool. */
-export function createSharedPlatformMCPConfig(
+/** Ask the platform to bound each schema, so a tool with an oversized one stays listed. */
+export function withPlatformToolSchemaLimit(
   config: RemoteMCPToolSourceConfig,
 ): RemoteMCPToolSourceConfig {
-  return shareRemoteMCPProtocolState({
+  return {
     ...config,
     listMeta: {
       ...config.listMeta,
       "veryfront/max-tool-schema-bytes": MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
     },
-  });
+  };
+}
+
+/** Bound platform schemas and share protocol state across credential variants of one source. */
+export function createSharedPlatformMCPConfig(
+  config: RemoteMCPToolSourceConfig,
+): RemoteMCPToolSourceConfig {
+  return shareRemoteMCPProtocolState(withPlatformToolSchemaLimit(config));
 }
 
 /** Return an opaque identity shared by credential variants, without exposing protocol or header state. */
@@ -1878,7 +1855,7 @@ function createRemoteMCPToolSourceWithFetch(
           ...(Object.keys(params).length > 0 ? { params } : {}),
         },
         requestFetch: getRequestFetch(endpoint),
-        signal: context?.abortSignal,
+        signal: readSignal(context),
         maxBytes: MAX_REMOTE_MCP_TOOL_LIST_RESPONSE_BYTES,
         operation: cursor === undefined ? "discovery" : "discovery-page",
         runId: context?.runId,
@@ -1913,11 +1890,17 @@ function createRemoteMCPToolSourceWithFetch(
     const admissionFetch = platformAdmission
       ? getHostedToolCallAdmissionRequestFetch(endpoint)
       : undefined;
-    const approvedCall =
-      platformAdmission && (admissionFetch || endpointBindsToolAuthorization(endpoint))
-        ? registeredToolCall(toolName)
-        : undefined;
-    const meta = approvedCall ? { ...runMeta, registered_tool_call: approvedCall } : runMeta;
+    const namesCalls = platformAdmission &&
+      (admissionFetch !== undefined || endpointBindsToolAuthorization(endpoint));
+    const approvedCall = namesCalls ? registeredToolCall(toolName) : undefined;
+    const enclosingCall = namesCalls ? enclosingToolCall(toolName) : undefined;
+    const meta = approvedCall || enclosingCall
+      ? {
+        ...runMeta,
+        ...(approvedCall ? { registered_tool_call: approvedCall } : {}),
+        ...(enclosingCall ? { enclosing_tool_call: enclosingCall } : {}),
+      }
+      : runMeta;
     const requestId = `${id}:tools:call:${toolName}`;
 
     try {
@@ -1940,7 +1923,7 @@ function createRemoteMCPToolSourceWithFetch(
         requestFetch: ready && transport === guardedOutboundFetch
           ? (url, init) => guardedOutboundFetchWithUploadObserver(url, init, ready)
           : transport,
-        signal: context?.abortSignal,
+        signal: readSignal(context),
         maxBytes: MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
         operation: "execution",
         runId: context?.runId,

@@ -13,6 +13,8 @@ export interface CommandOption {
   flag: string;
   description: string;
   default?: string;
+  /** Restrict completion candidates to these subcommands. */
+  subcommands?: readonly string[];
 }
 
 export interface CommandHelp {
@@ -20,6 +22,10 @@ export interface CommandHelp {
   category: CommandCategory;
   description: string;
   usage: string;
+  /** Literal choices for completion immediately after the command name. */
+  subcommands?: readonly string[];
+  /** Literal choices immediately after a given subcommand. */
+  nestedSubcommands?: Readonly<Record<string, readonly string[]>>;
   options?: CommandOption[];
   examples?: string[];
   notes?: string[];

@@ -132,6 +132,12 @@ The core metrics manager requires a metrics API installed by an observability
 extension. Without one, recorders update their in-process runtime state and
 external instruments remain disabled.
 
+When the OpenTelemetry extension supplies a metrics API, server startup enables
+the three [release asset build metrics](../release-assets/README.md). This limits
+automatic export to dependency mode, outcome and the documented failure codes.
+The server does not automatically enable instruments that accept project, URL
+or run attributes. An explicit host metrics configuration takes precedence.
+
 ### Functions
 
 All duration arguments are milliseconds. Attributes are

@@ -3042,3 +3042,123 @@ Deno.test("prepared source refuses an older executor without source-policy suppo
     await f.peerCleanup;
   }
 });
+
+// Last in this file: once a run confirmed starts, the process refuses approved calls that cannot.
+describe("confirmed starts of approved calls in broker runs", () => {
+  /** Runs the agent, which calls one project tool, and returns what the platform and the tool saw. */
+  async function run(
+    asks: { approval?: true; agentApproval?: true },
+    answerStart?: (body: { attempt_id: string }) => Response,
+    observeModel?: (prompt: string) => void,
+  ): Promise<string[]> {
+    const events: string[] = [];
+    const f = trustedFixture(
+      undefined,
+      false,
+      () => {
+        events.push("ran");
+        return Promise.resolve({ ok: true });
+      },
+      undefined,
+      undefined,
+      asks,
+    );
+    const ids: string[] = [];
+    registerHostedToolApprovalCapability(f.input, {
+      runId: "run-1",
+      approvalRunId: canonicalTestRunId,
+      apiUrl: "https://approval.example.test",
+      authToken: "synthetic-private-approval-token",
+      confirmStarts: answerStart !== undefined,
+      fetch: ((url, init) => {
+        if (String(url).endsWith("/approval-requirements")) {
+          return Promise.resolve(Response.json({ data: [] }));
+        }
+        const body = JSON.parse(String(init?.body));
+        if (String(url).endsWith("/approved-calls/start")) {
+          assertEquals(
+            new URL(String(url)).pathname,
+            `/runs/${canonicalTestRunId}/approved-calls/start`,
+          );
+          assertEquals(
+            new Headers(init?.headers).get("authorization"),
+            "Bearer synthetic-private-approval-token",
+          );
+          const named = body.input_request_ids.map((id: string) => ids.indexOf(id) + 1);
+          events.push(`start of ${named.join(" and ")}`);
+          return Promise.resolve(answerStart!(body));
+        }
+        ids.push(crypto.randomUUID());
+        events.push(`approval ${ids.length}`);
+        return Promise.resolve(Response.json({
+          ...body,
+          input_request_id: ids[ids.length - 1],
+          status: "submitted",
+          response: { values: { decision: "approve" }, actor: { type: "human", id: "checker" } },
+        }, { status: 201 }));
+      }) as typeof fetch,
+    });
+    await drainTrustedFixture(f);
+    observeModel?.(JSON.stringify(f.model.calls.at(-1)?.prompt));
+    return events;
+  }
+  const confirmed = ({ attempt_id }: { attempt_id: string }) => Response.json({ attempt_id });
+  const alreadyStarted = () => Response.json({ code: "approval_already_started" }, { status: 409 });
+  const routes = [
+    ["the tool's own approval", { approval: true }],
+    ["an agent rule", { agentApproval: true }],
+  ] as const;
+
+  for (const [name, asks] of routes) {
+    it(`asks for no confirmation while the setting is off (${name})`, async () => {
+      assertEquals(await run(asks), ["approval 1", "ran"]);
+    });
+  }
+
+  describe("with the setting on", () => {
+    for (const [name, asks] of routes) {
+      it(`runs a project tool only once its start is confirmed (${name})`, async () => {
+        assertEquals(await run(asks, confirmed), ["approval 1", "start of 1", "ran"]);
+      });
+      it(`does not run a project tool that another attempt started (${name})`, async () => {
+        assertEquals(await run(asks, alreadyStarted), ["approval 1", "start of 1"]);
+      });
+    }
+    for (const [name, asks] of routes) {
+      it(`tells the model a refused approved call may already have run (${name})`, async () => {
+        let prompt = "";
+        assertEquals(await run(asks, alreadyStarted, (value) => prompt = value), [
+          "approval 1",
+          "start of 1",
+        ]);
+        assert(
+          prompt.includes("call was not started, because its start was not confirmed."),
+          prompt,
+        );
+        assert(prompt.includes("It may already have run."), prompt);
+        assert(!prompt.includes("approval_already_started"), prompt);
+        assert(!prompt.includes("synthetic-private-approval-token"), prompt);
+      });
+    }
+    // The tool asks once the call reached its executor, and may decide per call not to ask at all.
+    it("confirms the approval of an agent rule before the tool asks for its own", async () => {
+      const both = { approval: true, agentApproval: true } as const;
+      assertEquals(await run(both, confirmed), [
+        "approval 1",
+        "start of 1",
+        "approval 2",
+        "start of 2",
+        "ran",
+      ]);
+      assertEquals(await run(both, alreadyStarted), ["approval 1", "start of 1"]);
+    });
+    it("does not run a project tool on a platform that cannot confirm starts", async () => {
+      const unsupported = () =>
+        Response.json({ detail: "Route not found: POST /start" }, { status: 404 });
+      assertEquals(await run({ approval: true }, unsupported), ["approval 1", "start of 1"]);
+    });
+    it("asks for no confirmation of a call without an approval", async () => {
+      assertEquals(await run({}, confirmed), ["ran"]);
+    });
+  });
+});

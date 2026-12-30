@@ -1,3 +1,4 @@
+import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
 import { BaseHandler } from "../../response/base.ts";
 import type {
   HandlerContext,
@@ -10,15 +11,20 @@ import {
   ensurePreviewSourceSnapshotFresh,
   preparePreviewDocumentSourceSnapshot,
 } from "../source-snapshot-freshness.ts";
+import { markdownPreviewOwnsDocumentPathname } from "../ssr/document-ownership.ts";
 import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { ensureProjectDiscovery } from "./project-discovery.ts";
+import { prepareAgentHandoff } from "./project-agents.ts";
+import { ensureProjectDiscovery, ensureProjectSkills } from "./project-discovery.ts";
 import { PageResolver } from "#veryfront/rendering/page-resolution/page-resolver.ts";
 import {
   createErrorResponseFromDefinition,
   PROJECT_EXECUTION_UNAVAILABLE,
 } from "#veryfront/errors";
-import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import {
+  type ProjectExecution,
+  resolveProjectExecution,
+} from "#veryfront/security/project-execution.ts";
 import { isPreflightRequest } from "#veryfront/security/http/cors/preflight.ts";
 import { getApplicationPreflightHeaders } from "#veryfront/security/http/application-request.ts";
 import { DEFAULT_CORS_METHODS, handleCORSPreflight } from "#veryfront/security";
@@ -61,21 +67,22 @@ export class ApiHandlerWrapper extends BaseHandler {
     this.adapter = adapter;
   }
 
-  async initialize(): Promise<void> {
-    this.initPromise ??= (async () => {
-      await getApiHandler({
-        projectDir: this.projectDir,
-        adapter: this.adapter,
-      } as HandlerContext);
-    })();
-
-    await this.initPromise;
+  initialize(): Promise<void> {
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = getApiHandler({
+      projectDir: this.projectDir,
+      adapter: this.adapter,
+    } as HandlerContext).then(() => {}, (error) => {
+      if (error instanceof DiscoveryUnavailableError) this.initPromise = null;
+      throw error;
+    });
+    return this.initPromise;
   }
 
   async prepareFrameworkOwnedPreflight(req: Request, ctx: HandlerContext): Promise<boolean> {
     if (req.method.toUpperCase() !== "OPTIONS") return false;
     const isBrowserPreflight = isPreflightRequest(req);
-    if (requiresIsolatedProjectRuntime(ctx)) {
+    if (resolveProjectExecution(ctx, "api-route") === "refuse") {
       if (isBrowserPreflight) ctx.frameworkOwnedPreflight = true;
       return isBrowserPreflight;
     }
@@ -136,7 +143,7 @@ export class ApiHandlerWrapper extends BaseHandler {
       typeof fsWrapper.isMultiProjectMode === "function" &&
       fsWrapper.isMultiProjectMode();
 
-    const mustDenyProjectExecution = requiresIsolatedProjectRuntime(ctx);
+    const execution = resolveProjectExecution(ctx, "api-route");
 
     if (!isMultiProject) {
       // Request-global token and branch mutators cannot keep classification
@@ -150,7 +157,7 @@ export class ApiHandlerWrapper extends BaseHandler {
           "Contextual project filesystem access requires atomic request-scoped execution",
         );
       }
-      return this.handleWithContext(req, ctx, pathname, mustDenyProjectExecution);
+      return this.handleWithContext(req, ctx, pathname, execution);
     }
 
     const isProduction = ctx.requestContext?.mode === "production";
@@ -171,7 +178,7 @@ export class ApiHandlerWrapper extends BaseHandler {
       ctx.proxyToken ?? "",
       // Multi-project mode implies a shared runtime, but not that execution is
       // denied: a host-owned entrypoint can still have granted the capability.
-      () => this.handleWithContext(req, ctx, pathname, mustDenyProjectExecution),
+      () => this.handleWithContext(req, ctx, pathname, execution),
       ctx.projectId,
       {
         productionMode: isProduction,
@@ -187,14 +194,14 @@ export class ApiHandlerWrapper extends BaseHandler {
     req: Request,
     ctx: HandlerContext,
     pathname: string,
-    mustDenyProjectExecution: boolean,
+    execution: ProjectExecution,
   ): Promise<HandlerResult> {
     return withSpan(
       "api.handleWithContext",
       async () => {
         if (req.signal.aborted) throw req.signal.reason;
 
-        if (mustDenyProjectExecution) {
+        if (execution === "refuse") {
           return await this.handleDeniedProjectExecution(req, ctx, pathname);
         }
 
@@ -212,19 +219,49 @@ export class ApiHandlerWrapper extends BaseHandler {
           req,
           ctx,
           pathname,
-          mustDenyProjectExecution,
+          execution,
           canResolveAsPage,
         );
 
         try {
-          return await this.handleDiscoveredApiRequest(
+          const result = await this.handleDiscoveredApiRequest(
             req,
             ctx,
             pathname,
             canResolveAsPage,
+            execution,
           );
+          return result.continue && execution === "runner" &&
+              !this.isMarkdownPreview(req, ctx, pathname)
+            ? this.runnerServesApiRoutesOnly(req, ctx, pathname)
+            : result;
         } catch (error) {
           if (req.signal.aborted) throw error;
+          if (error instanceof DiscoveryUnavailableError) {
+            const response = this.createResponseBuilder(ctx)
+              .withCORS(req, ctx.securityConfig?.cors)
+              .withSecurity(ctx.securityConfig ?? undefined, req)
+              .withCache("no-store")
+              .withHeaders({ "retry-after": "1" })
+              .build(
+                req.method === "HEAD" ? null : "API route source is temporarily unavailable",
+                503,
+              );
+            return this.respond(response);
+          }
+          if (execution === "runner") {
+            this.logWarn("API route could not be prepared for the runner", {
+              pathname,
+              projectSlug: ctx.projectSlug,
+              error: this.getErrorMessage(error),
+            });
+            return this.projectExecutionUnavailable(
+              req,
+              ctx,
+              pathname,
+              "The API route could not be prepared for the runner",
+            );
+          }
           this.logDebug(
             "[API-Wrapper] API handler error - falling through to next handler",
             {
@@ -252,11 +289,20 @@ export class ApiHandlerWrapper extends BaseHandler {
       (req.method === "GET" || req.method === "HEAD");
   }
 
+  /**
+   * The preview handler renders a Markdown file without running project code.
+   * An address with no such file goes on to page rendering, which refuses it.
+   */
+  private isMarkdownPreview(req: Request, ctx: HandlerContext, pathname: string): boolean {
+    return req.method === "GET" && ctx.requestContext?.mode === "preview" &&
+      markdownPreviewOwnsDocumentPathname(pathname);
+  }
+
   private async prepareApiSourceSnapshot(
     req: Request,
     ctx: HandlerContext,
     pathname: string,
-    mustDenyProjectExecution: boolean,
+    execution: ProjectExecution,
     canResolveAsPage: boolean,
   ): Promise<void> {
     if (!canResolveAsPage) {
@@ -266,7 +312,7 @@ export class ApiHandlerWrapper extends BaseHandler {
 
     await preparePreviewDocumentSourceSnapshot(
       ctx,
-      () => this.handleWithContext(req, ctx, pathname, mustDenyProjectExecution),
+      () => this.handleWithContext(req, ctx, pathname, execution),
     );
   }
 
@@ -275,12 +321,13 @@ export class ApiHandlerWrapper extends BaseHandler {
     ctx: HandlerContext,
     pathname: string,
     canResolveAsPage: boolean,
+    execution: ProjectExecution,
   ): Promise<HandlerResult> {
     if (canResolveAsPage && await this.isPageRequest(pathname, ctx, req.signal)) {
       return this.continue();
     }
 
-    const apiRes = await this.executeApiRoute(req, ctx);
+    const apiRes = await this.executeApiRoute(req, ctx, execution);
     if (!apiRes) {
       this.logDebug(
         "[API-Wrapper] API handler returned null, continuing to next handler",
@@ -302,18 +349,20 @@ export class ApiHandlerWrapper extends BaseHandler {
   private async executeApiRoute(
     req: Request,
     ctx: HandlerContext,
+    execution: ProjectExecution,
   ): Promise<Response | null> {
+    // Lazy per-project discovery on first access. Must run within
+    // runWithContext so VFS and registry scope are correct. A route that runs
+    // in the runner gets only what the project declares in markdown.
+    const discover = async () => {
+      await (execution === "runner" ? ensureProjectSkills(ctx) : ensureProjectDiscovery(ctx));
+    };
     // OPTIONS is authenticated by APIRouteHandler before discovery. The
     // callback runs after a matched route's auth decision but before the
     // route module is loaded or executed.
     const isOptionsRequest = req.method.toUpperCase() === "OPTIONS";
     const admitInference = createHostApplicationInferenceAdmission(req, ctx);
-    if (!isOptionsRequest) {
-      // Lazy per-project primitive discovery (agents, tools) on first
-      // access. Must run within runWithContext so VFS and registry scope
-      // are correct.
-      await ensureProjectDiscovery(ctx);
-    }
+    if (!isOptionsRequest) await discover();
 
     const executeRoute = () =>
       withApiHandler(
@@ -322,13 +371,11 @@ export class ApiHandlerWrapper extends BaseHandler {
           api.handle(
             req,
             ctx,
-            isOptionsRequest
-              ? {
-                beforeOptionsDispatch: async () => {
-                  await ensureProjectDiscovery(ctx);
-                },
-              }
-              : undefined,
+            {
+              ...(isOptionsRequest ? { beforeOptionsDispatch: discover } : {}),
+              // Only a route that hands its request to an agent needs the agents.
+              prepareAgentHandoff: (handoff) => prepareAgentHandoff(ctx, handoff),
+            },
           ),
         { sourceSnapshotReady: true },
       );
@@ -368,6 +415,23 @@ export class ApiHandlerWrapper extends BaseHandler {
   ): HandlerResult | null {
     if (req.method.toUpperCase() !== "OPTIONS" || !ctx.frameworkPreflightResponse) return null;
     return this.respond(this.finalizePreflightResponse(req, ctx, ctx.frameworkPreflightResponse));
+  }
+
+  /**
+   * Later handlers load project code in the server, so a request the runner
+   * did not answer stops here.
+   */
+  private runnerServesApiRoutesOnly(
+    req: Request,
+    ctx: HandlerContext,
+    pathname: string,
+  ): HandlerResult {
+    return this.projectExecutionUnavailable(
+      req,
+      ctx,
+      pathname,
+      "This runtime runs only a project's API routes",
+    );
   }
 
   private projectExecutionUnavailable(

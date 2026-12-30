@@ -159,6 +159,26 @@ describe("rendering/rsc/dependency-snapshot-recovery", () => {
     assertEquals(reloads, 1);
   });
 
+  it("recovers an unknown snapshot from a pinned project module URL", async () => {
+    const moduleUrl = "/_vf_modules/_pins/on%3Asnapshot-a/components/Counter.js";
+    let reloads = 0;
+    assertEquals(
+      await recoverFromSnapshotBoundModuleFailure(
+        moduleUrl,
+        (input, init) => {
+          assertEquals(input, moduleUrl);
+          assertEquals(init?.cache, "no-store");
+          return Promise.resolve(new Response("Unknown dependency snapshot", { status: 409 }));
+        },
+        () => {
+          reloads++;
+        },
+      ),
+      true,
+    );
+    assertEquals(reloads, 1);
+  });
+
   it("does not probe unpinned modules or reload for unrelated module failures", async () => {
     let fetches = 0;
     let reloads = 0;

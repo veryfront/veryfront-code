@@ -36,7 +36,9 @@ function groupEntries(pending: string): string {
     const match = /^(\w+): (.+)/.exec(entry);
     if (!match || !categories.includes(match[1]!)) {
       throw new Error(
-        "Expected an Unreleased entry like '### Fixed: Summary'.",
+        `Expected an Unreleased entry like '### Fixed: Summary', got '### ${
+          entry.split("\n")[0]
+        }'. Use one of: ${categories.join(", ")}.`,
       );
     }
     const category = match[1]!;
@@ -61,7 +63,7 @@ const approvalsPath = "scripts/api/approved-breaks.json";
 interface Approval {
   reason: string;
   migration: string;
-  /** Nobody has to change anything, so the changelog need not mention it. */
+  /** Application code does not change, so the check does not require a note. */
   compatible?: boolean;
   breaks: string[];
 }
@@ -108,10 +110,7 @@ function checkApprovals(entries: string, previous?: string) {
   }
 }
 
-function prepare(source: string, version: string, date: string) {
-  if (!/^\d+\.\d+\.\d+$/.test(version)) {
-    throw new Error("Expected a stable version in deno.json.");
-  }
+function splitChangelog(source: string) {
   const [intro, pending, ...history] = splitHeadings(source, "## ");
   if (
     !pending?.startsWith("Unreleased\n") ||
@@ -119,6 +118,15 @@ function prepare(source: string, version: string, date: string) {
   ) {
     throw new Error("Expected exactly one Unreleased section at the top.");
   }
+  const entries = pending.slice("Unreleased\n".length).trim();
+  return { intro, entries, history };
+}
+
+function prepare(source: string, version: string, date: string) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) {
+    throw new Error("Expected a stable version in deno.json.");
+  }
+  const { intro, entries, history } = splitChangelog(source);
   if (
     history.some((s) =>
       !/^\d+\.\d+\.\d+ - \d{4}-\d{2}-\d{2}$/m.test(s.split("\n")[0]!)
@@ -129,7 +137,6 @@ function prepare(source: string, version: string, date: string) {
   if (history.some((s) => s.startsWith(version + " "))) {
     throw new Error("Already released " + version);
   }
-  const entries = pending.slice("Unreleased\n".length).trim();
   checkApprovals(entries, history[0]?.split(" ")[0]);
   const notes = [`## ${version} - ${date}`, groupEntries(entries)].join("\n\n")
     .trimEnd();
@@ -195,7 +202,11 @@ if (import.meta.main) {
       );
     }
     console.log(expected.notes);
+  } else if (mode === "lint") {
+    // Runs on every pull request, so a bad entry fails there and not in the
+    // next stable release.
+    groupEntries(splitChangelog(source).entries);
   } else {
-    throw new Error("Expected prepare or check");
+    throw new Error("Expected prepare, check or lint");
   }
 }
