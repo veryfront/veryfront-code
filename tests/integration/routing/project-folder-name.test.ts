@@ -96,10 +96,13 @@ describe("a project folder with the name of the app folder", () => {
     });
   }
 
-  // The page starts alone, inside what the server sent around it.
+  // What is around the page runs in the browser with it, unless the browser cannot load it.
   const layout = (name: string) =>
     `export default function Layout({ children }) { return <div>${name}{children}</div>; }`;
-  const wrappers: Record<string, { files: Record<string, string>; open?: string }> = {
+  // A file with this import stays on the server, and a published site's release leaves it out.
+  const serverLayout = (name: string) => 'import "server-only";\n' + layout(name);
+  type Wrapper = { files: Record<string, string>; open?: string; app?: string | false };
+  const wrappers: Record<string, Wrapper> = {
     "a layout": { files: { "pages/layout.tsx": layout("Outer") } },
     "a layout for the browser": { files: { "pages/layout.tsx": CLIENT + layout("Outer") } },
     "an MDX layout": { files: { "pages/layout.mdx": "<div>Outer {props.children}</div>" } },
@@ -108,28 +111,141 @@ describe("a project folder with the name of the app folder", () => {
       open: `${CLIENT}export const layout = "layouts/Named.tsx";\n${page("open")}`,
     },
     "an App component": { files: { "components/app.tsx": layout("Outer") } },
+    "a configured App component": {
+      app: "ui/Shell.tsx",
+      files: { "ui/Shell.tsx": layout("Outer"), "components/app.tsx": serverLayout("Unused") },
+    },
   };
+  const unloadable: Record<string, Wrapper> = {
+    "a layout that the browser cannot load": {
+      files: { "pages/layout.tsx": serverLayout("Outer") },
+    },
+    "a configured App component that the browser cannot load": {
+      app: "ui/Shell.tsx",
+      files: { "ui/Shell.tsx": serverLayout("Outer") },
+    },
+    "an App component that the browser cannot load": {
+      files: { "components/app.tsx": serverLayout("Outer") },
+    },
+  };
+  /** The release of a published site lists the files of its pages, but not those of the server. */
+  const release = (source: string, files: Record<string, string>) => {
+    const projectId = "folder-name-wrapped";
+    const modules = Object.fromEntries(
+      Object.entries(files)
+        .filter(([path, code]) => /\.(?:tsx?|mdx)$/.test(path) && !code.includes("server-only"))
+        .map(([path]) => [path, {
+          contentHash: "a".repeat(64),
+          size: 1,
+          contentType: "text/javascript" as const,
+        }]),
+    );
+    return {
+      projectId,
+      releaseId: source,
+      manifest: {
+        schemaVersion: 2 as const,
+        projectId,
+        releaseId: source,
+        releaseVersion: 1,
+        manifestVersion: 1,
+        builderVersion: "0.1.1298",
+        sourceContentHash: "b".repeat(64),
+        createdAt: "2026-12-30T00:00:00.000Z",
+        assetBasePath: "/_vf/assets" as const,
+        dependencyMode: "source" as const,
+        modules,
+        css: [],
+        routes: {},
+        dependencies: {},
+      },
+    };
+  };
+  const storedSite = (
+    kind: string,
+    environment: "production" | "preview",
+    { files, open, app }: Wrapper,
+  ) => {
+    const source = `${kind}-${environment}`;
+    const all = {
+      "pages/index.tsx": page("home", CLIENT),
+      "pages/guide/open.tsx": open ?? page("open", CLIENT),
+      ...files,
+    };
+    return {
+      name: "folder-name-wrapped",
+      project: "app",
+      source,
+      router: "pages" as const,
+      app,
+      environment,
+      rsc: false,
+      files: all,
+      ...(environment === "production" ? { release: release(source, all) } : {}),
+    };
+  };
+  it("preserves a configured App omitted from an older release", async () => {
+    const site = storedSite("older", "production", {
+      app: "ui/Shell.tsx",
+      files: { "ui/Shell.tsx": layout("Outer") },
+    });
+    const manifest = site.release!.manifest;
+    manifest.builderVersion = "0.1.1253";
+    delete manifest.modules["ui/Shell.tsx"];
+    await withStoredSite(site, async (request) => {
+      const html = await (await request("/guide/open")).text();
+      assertMatch(html, /Outer[^]*id="veryfront-page-island"[^]*Page open/);
+      const data = await (await request("/_veryfront/page-data/guide/open.json")).json();
+      assertEquals(data.appPath, undefined);
+      assertEquals(data.requiresFullDocumentNavigation, true);
+    });
+  });
+
   for (const environment of ["production", "preview"] as const) {
-    for (const [kind, { files, open }] of Object.entries(wrappers)) {
-      it(`keeps ${kind} around a page of the Pages Router, ${environment}`, async () => {
-        await withStoredSite({
-          name: "folder-name-wrapped",
-          project: "app",
-          source: `${kind}-${environment}`,
-          router: "pages",
-          environment,
-          rsc: false,
-          files: {
-            "pages/index.tsx": page("home", CLIENT),
-            "pages/guide/open.tsx": open ?? page("open", CLIENT),
-            ...files,
-          },
-        }, async (request) => {
+    for (const [kind, wrapper] of Object.entries(wrappers)) {
+      it(`runs ${kind} in the browser with a page of the Pages Router, ${environment}`, async () => {
+        await withStoredSite(storedSite(kind, environment, wrapper), async (request) => {
+          const html = await (await request("/guide/open")).text();
+          assertMatch(html, /Outer[^]*Page/);
+          assertEquals(html.includes('id="veryfront-page-island"'), false);
+
+          const data = await (await request("/_veryfront/page-data/guide/open.json")).json();
+          assertEquals([
+            data.isolatedClientPage ?? false,
+            data.requiresFullDocumentNavigation ?? false,
+          ], [false, false]);
+          if (wrapper.app || wrapper.files["components/app.tsx"]) {
+            assertEquals(data.appPath, wrapper.app ?? "components/app.tsx");
+          } else {
+            assertEquals(data.layouts.length > 0, true);
+          }
+        });
+      });
+    }
+
+    it(`ignores the default App component when disabled, ${environment}`, async () => {
+      const site = storedSite("disabled", environment, {
+        app: false,
+        files: { "components/app.tsx": serverLayout("Unused") },
+      });
+      await withStoredSite(site, async (request) => {
+        const html = await (await request("/guide/open")).text();
+        assertMatch(html, /Page open/);
+        assertEquals(html.includes('id="veryfront-page-island"'), false);
+        const data = await (await request("/_veryfront/page-data/guide/open.json")).json();
+        assertEquals(data.appPath, undefined);
+      });
+    });
+
+    for (const [kind, wrapper] of Object.entries(unloadable)) {
+      it(`keeps ${kind} as the server sent it, ${environment}`, async () => {
+        await withStoredSite(storedSite(kind, environment, wrapper), async (request) => {
           const html = await (await request("/guide/open")).text();
           assertMatch(html, /id="veryfront-page-island"/);
           assertMatch(html, /Outer[^]*Page/);
 
           const data = await (await request("/_veryfront/page-data/guide/open.json")).json();
+          assertEquals(data.appPath, undefined);
           assertEquals([data.isolatedClientPage, data.requiresFullDocumentNavigation], [
             true,
             true,

@@ -32,6 +32,12 @@ report-uri /_vf/csp-report
 
 Alongside it: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Strict-Transport-Security`, `Cross-Origin-Opener-Policy` / `Cross-Origin-Resource-Policy` set to `same-origin`, and `Reporting-Endpoints: veryfront-csp="/_vf/csp-report"`, which defines the group the two reporting directives name.
 
+The default production `Strict-Transport-Security` value is
+`max-age=31536000; includeSubDomains`. After receiving this header over HTTPS,
+browsers require HTTPS for the host and all its subdomains for one year.
+Before serving your site on a parent domain, check that each subdomain
+supports HTTPS.
+
 Development serves no CSP at all, so HMR and dev tooling are never blocked and a local allowance can never widen your production policy.
 
 Three directives are worth understanding:

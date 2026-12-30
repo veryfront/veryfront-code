@@ -1,3 +1,4 @@
+import { runWithWorkerProjectCredential } from "#veryfront/agent/hosted/worker-agent-project-services.ts";
 import { createRecoveryStreamBarrier } from "#veryfront/runtime/recovery-stream-barrier.ts";
 import { decodeNativeText } from "./native-recovery-text.ts";
 import { captureHostedKnowledgeRevocation } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
@@ -1885,9 +1886,6 @@ export async function createRuntimeAgentStreamResponse(
       ...(deps.runIdBindsToolAuthorization === true && deps.projectAgentSandbox?.projectId
         ? { runIdBindsToolAuthorization: true }
         : {}),
-      ...(deps.projectAgentSandbox?.authToken
-        ? { authToken: deps.projectAgentSandbox.authToken }
-        : {}),
       ...(requestToolApproval ? { requestToolApproval } : {}),
       ...(deps.projectAgentSandbox === undefined
         ? {}
@@ -2094,30 +2092,34 @@ export async function createRuntimeAgentStreamResponse(
                     modelCallContextRelay.sink,
                     () => {
                       runtimeInvocationStarted = true;
-                      return withDelegatedChildRuns(() =>
-                        runtimeDispatch.kind === "override"
-                          ? runtimeDispatch.runtime.stream(
-                            runtimeMessages,
-                            runtimeContext,
-                            {
-                              ...runtimeStreamCallbacks,
-                              onStreamCompletion: (completion) => {
-                                producerCompletion = completion;
-                              },
-                            },
-                            undefined,
-                            maxOutputTokens,
-                            abortSignal,
-                          )
-                          : streamWithAgentRuntimeDispatch(
-                            runtimeDispatch.runtime,
-                            runtimeMessages,
-                            runtimeContext,
-                            runtimeStreamCallbacks,
-                            undefined,
-                            maxOutputTokens,
-                            abortSignal,
-                          )
+                      return runWithWorkerProjectCredential(
+                        deps.projectAgentSandbox?.authToken,
+                        () =>
+                          withDelegatedChildRuns(() =>
+                            runtimeDispatch.kind === "override"
+                              ? runtimeDispatch.runtime.stream(
+                                runtimeMessages,
+                                runtimeContext,
+                                {
+                                  ...runtimeStreamCallbacks,
+                                  onStreamCompletion: (completion) => {
+                                    producerCompletion = completion;
+                                  },
+                                },
+                                undefined,
+                                maxOutputTokens,
+                                abortSignal,
+                              )
+                              : streamWithAgentRuntimeDispatch(
+                                runtimeDispatch.runtime,
+                                runtimeMessages,
+                                runtimeContext,
+                                runtimeStreamCallbacks,
+                                undefined,
+                                maxOutputTokens,
+                                abortSignal,
+                              )
+                          ),
                       );
                     },
                   ),

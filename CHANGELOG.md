@@ -6,6 +6,18 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Skill scripts take arguments, not environment variables
+
+`veryfront__execute_skill_script` no longer has an `env` input. This affects only
+skills whose instructions tell the agent to set a variable for a script. Pass the
+value in `args` and read it as an argument in the script. A custom
+`SkillScriptExecutor` no longer gets `env` from this tool.
+
+A server in proxy mode, or one that is pinned to a single project, no longer runs
+skill scripts itself. Without a sandbox credential, the tool now returns an error.
+Set `SANDBOX_AUTH_TOKEN` or `VERYFRONT_API_TOKEN` there. `veryfront dev`,
+`veryfront start` and a self-hosted `veryfront serve` run scripts as before.
+
 ## 0.1.1298 - 2026-12-30
 
 ### Breaking

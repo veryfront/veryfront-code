@@ -4,6 +4,7 @@
  */
 
 import type {
+  BuildVersionSnapshot,
   ClientRouter,
   HydrationRuntimeEnv,
   PageDataPayload,
@@ -101,12 +102,6 @@ interface PageDataFetchOptions {
   trackPending?: boolean;
 }
 
-interface BuildVersionLike {
-  framework?: string;
-  serverStart?: number;
-  projectUpdated?: string;
-}
-
 export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   const { env, logging, routeTiming, componentLoader, snapshotModules } = deps;
   const { window, document, React, RouterProvider, PageContextProvider } = env;
@@ -180,9 +175,9 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   // ============================================
   // Version tracking for cache invalidation
   // ============================================
-  let clientBuildVersion: BuildVersionLike | null = null;
+  let clientBuildVersion: BuildVersionSnapshot | null = null;
 
-  function checkVersionMismatch(newVersion: BuildVersionLike): boolean {
+  function checkVersionMismatch(newVersion: BuildVersionSnapshot): boolean {
     if (!clientBuildVersion) {
       clientBuildVersion = newVersion;
       log("Build version initialized:", newVersion);

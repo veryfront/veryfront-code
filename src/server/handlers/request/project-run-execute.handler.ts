@@ -198,6 +198,8 @@ import { computeHash, computeHash as computeObservationHash } from "#veryfront/u
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { type DiscoveredWorkflow, findWorkflowById } from "#veryfront/workflow/discovery";
 import { createWorkflowClient, hasEventWaitSupport, RedisBackend } from "#veryfront/workflow";
+import { ControlPlaneWorkflowBackend } from "#veryfront/workflow/backends/control-plane/index.ts";
+import { createWorkflowProgressStore } from "./project-run/workflow-progress-store.ts";
 import {
   CONTROL_PLANE_DECISION,
   CONTROL_PLANE_OWNED_START,
@@ -326,6 +328,9 @@ const ResponsePrototypeJson = Response.prototype.json;
 
 const DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS = 100;
 const DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS = 15 * 60 * 1_000;
+// The API's request ceiling starts before runtime dispatch. Return a durable
+// continuation with five minutes left for setup, transport and client cleanup.
+const DEFAULT_WORKFLOW_RESUME_TIMEOUT_MS = 10 * 60 * 1_000;
 /** How long a durable run may read `waiting` on no record before a backend without event waits is blamed. */
 const WORKFLOW_UNPERSISTED_WAIT_GRACE_MS = 5_000;
 /**
@@ -472,6 +477,11 @@ interface WorkflowClientView {
   readonly statePersistence?: "durable" | "ephemeral";
   /** False when the durable backend cannot save event and delay waits. */
   readonly persistsEventWaits?: boolean;
+  /**
+   * No other dispatch can observe this run, so the one that executes it waits until it settles or
+   * stops between two steps. The control plane ends the request, or the workflow its own timeout.
+   */
+  readonly staysAttached?: boolean;
   register(workflow: unknown): void;
   start(
     workflowId: string,
@@ -569,7 +579,7 @@ export interface ProjectRunExecuteHandlerDeps {
   ): Promise<DiscoveredEval>;
   createWorkflowClient(
     config: WorkflowClientConfig | undefined,
-    options: { projectId: string } & ProjectWorkflowRedisTargetScope,
+    options: RuntimeWorkflowClientOptions,
   ): WorkflowClientView | Promise<WorkflowClientView>;
   runEval(definition: EvalDefinition, options: RunEvalOptions): Promise<EvalReport>;
   createEvalAgentAdapter(config: AgentServiceEvalAdapterConfig): EvalAgentAdapter;
@@ -833,6 +843,19 @@ function parseSchemaSnapshotProtocol(value: unknown): 1 {
   return 1;
 }
 
+/** A run with a captured configuration keeps its progress with its project. */
+function parseWorkflowProgressStore(
+  value: unknown,
+  kind: ProjectRunExecuteRequest["kind"],
+  runtimeConfiguration: RuntimeConfigurationReference | undefined,
+): { workflow_progress_store?: "api" } {
+  if (value === undefined) return {};
+  if (value !== "api" || kind !== "workflow" || runtimeConfiguration !== undefined) {
+    throw new ControlPlaneRequestError(400, "Unsupported workflow progress store");
+  }
+  return { workflow_progress_store: value };
+}
+
 function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecuteRequest {
   if (!isRecord(value)) throw INPUT_VALIDATION_FAILED.create({ detail: "Expected object" });
 
@@ -913,6 +936,7 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
     ...(value.schema_snapshot_protocol === undefined
       ? {}
       : { schema_snapshot_protocol: parseSchemaSnapshotProtocol(value.schema_snapshot_protocol) }),
+    ...parseWorkflowProgressStore(value.workflow_progress_store, kind, runtimeConfiguration),
     ...(canonicalRunId === undefined ? {} : { canonicalRunId }),
     ...(executionAttemptId === undefined ? {} : { executionAttemptId }),
     kind,
@@ -1155,6 +1179,12 @@ function encodeWorkflowRedisScope(value: string): string {
   return encoded;
 }
 
+type RuntimeWorkflowClientOptions = {
+  projectId: string;
+  /** Set when the control plane keeps this run's progress. */
+  openProgressBackend?: () => Promise<ControlPlaneWorkflowBackend>;
+} & ProjectWorkflowRedisTargetScope;
+
 export interface ProjectWorkflowRedisTargetScope {
   canonicalRunId?: string;
   runtimeConfiguration?: RuntimeConfigurationReference;
@@ -1272,11 +1302,54 @@ export function projectWorkflowRedisUrl(
   return getProjectEnv("REDIS_URL")?.trim() || undefined;
 }
 
-async function createRuntimeWorkflowClient(
+/** The backend of a run whose progress the control plane keeps. */
+function createProgressBackendOpener(input: {
+  request: ProjectRunExecuteRequest;
+  apiUrl: string;
+  authToken: string;
+  eventToken: string | undefined;
+  deps: Pick<ProjectRunExecuteHandlerDeps, "sleep">;
+}): () => Promise<ControlPlaneWorkflowBackend> {
+  const { request, authToken, eventToken, deps } = input;
+  return async () => {
+    const { canonicalRunId } = request;
+    if (!eventToken || !canonicalRunId) {
+      throw INPUT_VALIDATION_FAILED.create({
+        detail:
+          "Workflow progress in the control plane requires a run identity and its event token",
+      });
+    }
+    const apiUrl = requireHostPrivateApiHttps(input.apiUrl);
+    return await ControlPlaneWorkflowBackend.open({
+      runId: request.runId,
+      token: authToken,
+      store: createWorkflowProgressStore({
+        apiUrl,
+        runId: canonicalRunId,
+        eventToken,
+        fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
+        sleep: deps.sleep,
+      }),
+    });
+  };
+}
+
+/** Exported for tests that run a workflow through its real store. */
+export async function createRuntimeWorkflowClient(
   config: WorkflowClientConfig | undefined,
-  options: { projectId: string } & ProjectWorkflowRedisTargetScope,
+  options: RuntimeWorkflowClientOptions,
 ): Promise<WorkflowClientView> {
   const clientConfig = withRuntimeStepRegistries(config);
+  // The control plane chose where this run keeps its progress. Never fall back to another store:
+  // a run that is already there would start from nothing.
+  if (options.openProgressBackend) {
+    const backend = await options.openProgressBackend();
+    return Object.assign(createWorkflowClient({ ...clientConfig, backend, debug: config?.debug }), {
+      statePersistence: "durable" as const,
+      persistsEventWaits: hasEventWaitSupport(backend),
+      staysAttached: true,
+    });
+  }
   const redisUrl = projectWorkflowRedisUrl(options.projectId, options);
   if (!redisUrl) {
     return Object.assign(createWorkflowClient(clientConfig), {
@@ -1440,7 +1513,9 @@ async function waitForWorkflowResult(
   pollingStopped?: AbortSignal,
   cancelRun?: () => Promise<void>,
 ): Promise<WorkflowRunView> {
-  const deadline = deps.now() + DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS;
+  const deadline = client.staysAttached
+    ? Number.POSITIVE_INFINITY
+    : deps.now() + DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS;
   const polling: WorkflowWaitPollingState = {
     deadline,
     result: undefined,
@@ -2110,6 +2185,22 @@ function isRecoverableManualPauseBoundary(
       ]) === true;
 }
 
+/**
+ * Whether a run whose progress the control plane keeps was left in the middle of a step. No other
+ * execution can still be working on it: this one owns the run now. Only a manual pause may leave it
+ * `running`, between two steps.
+ */
+async function wasLeftRunning(
+  client: WorkflowClientView,
+  runId: string,
+  resume: WorkflowResumeSignal,
+): Promise<boolean> {
+  const run = await client.getRun(runId);
+  if (run?.status !== "running" && run?.status !== "pending") return false;
+  return resume.type !== "manual" ||
+    !isRecoverableManualPauseBoundary(run, await readPendingWaits(client, runId, run));
+}
+
 async function resumeManuallyPausedRun(
   client: WorkflowClientView,
   runId: string,
@@ -2248,6 +2339,7 @@ async function executeWorkflowRun(
   captureSchemas?: HostSchemaCapture,
   ownerStopSignal?: AbortSignal,
   retainCancellationClient = false,
+  openProgressBackend?: () => Promise<ControlPlaneWorkflowBackend>,
 ): Promise<ProjectRunExecuteResponse> {
   let executionEntered = false;
   try {
@@ -2312,6 +2404,7 @@ async function executeWorkflowRun(
         onExecutionOwned,
         ownerStopSignal,
         retainCancellationClient,
+        openProgressBackend,
       );
     } catch (error) {
       // A failure after discovery still ran against the declared schemas; keep their identity.
@@ -2350,20 +2443,37 @@ async function runDiscoveredWorkflow(
   onExecutionOwned?: () => void,
   ownerStopSignal?: AbortSignal,
   retainCancellationClient = false,
+  openProgressBackend?: () => Promise<ControlPlaneWorkflowBackend>,
 ): Promise<ProjectRunExecuteResponse> {
   // Only a durable run can pause: an ephemeral one has nothing to resume from.
   let pauseChecksEnabled = false;
   let lastPauseCheckAt: number | undefined;
-  const shouldPause = async (runId: string): Promise<boolean> => {
-    if (!acknowledgePause || !pauseChecksEnabled || runId !== request.runId) return false;
-    if (isAbortSignalAborted(signal)) return false;
+  // An attached run cannot be handed over in the middle of a step, so it stops between two steps
+  // while the control plane still waits for this request, and continues in the next dispatch.
+  const continueInNextDispatchAfter = startedAt +
+    (deps.workflowResumeTimeoutMs ?? DEFAULT_WORKFLOW_RESUME_TIMEOUT_MS);
+  let continuesInNextDispatch = false;
+  const pauseRequested = async (
+    acknowledge: NonNullable<typeof acknowledgePause>,
+    runId: string,
+  ): Promise<boolean> => {
     const now = deps.now();
     if (
       lastPauseCheckAt !== undefined && now - lastPauseCheckAt < WORKFLOW_PAUSE_CHECK_INTERVAL_MS
     ) return false;
-    const answer = await awaitRunPauseDecision(acknowledgePause, signal, deps, runId);
+    const answer = await awaitRunPauseDecision(acknowledge, signal, deps, runId);
     lastPauseCheckAt = deps.now();
     return answer;
+  };
+  const shouldPause = async (runId: string): Promise<boolean> => {
+    // Continuing from a boundary needs the same capability, so without it the run never stops at one.
+    if (!acknowledgePause || !pauseChecksEnabled || runId !== request.runId) return false;
+    if (isAbortSignalAborted(signal)) return false;
+    // A person's pause comes first: only a manual resume may continue that one.
+    if (await pauseRequested(acknowledgePause, runId)) return true;
+    continuesInNextDispatch = openProgressBackend !== undefined &&
+      deps.now() >= continueInNextDispatchAfter;
+    return continuesInNextDispatch;
   };
   let client: WorkflowClientView;
   try {
@@ -2380,6 +2490,7 @@ async function runDiscoveredWorkflow(
       }),
       {
         projectId: request.projectId,
+        ...(openProgressBackend ? { openProgressBackend } : {}),
         ...(request.runtimeConfiguration
           ? {
             runtimeConfiguration: request.runtimeConfiguration,
@@ -2428,6 +2539,14 @@ async function runDiscoveredWorkflow(
 
     let run: WorkflowRunView;
     if (request.resume) {
+      if (openProgressBackend && await wasLeftRunning(client, request.runId, request.resume)) {
+        return {
+          success: false,
+          error: "The workflow stopped before it saved a pause, so it cannot be continued",
+          logs: null,
+          duration_ms: Math.max(0, deps.now() - startedAt),
+        };
+      }
       const resumeRequest = new TaskAbortController();
       const pollingStopped = new TaskAbortController();
       let cancellation: Promise<void> | undefined;
@@ -2490,11 +2609,14 @@ async function runDiscoveredWorkflow(
       const resumed = await Promise.race([
         operation,
         new Promise<{ timedOut: true }>((resolve) => {
+          // Another dispatch would take the run away from this execution, so it stays attached
+          // until the workflow settles or the control plane ends the request.
+          if (client.staysAttached) return;
           timer = setTimeout(() => {
             signal.removeEventListener("abort", forwardCancellation);
             ReflectApply(TaskAbort, pollingStopped, []);
             resolve({ timedOut: true });
-          }, deps.workflowResumeTimeoutMs ?? DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS);
+          }, deps.workflowResumeTimeoutMs ?? DEFAULT_WORKFLOW_RESUME_TIMEOUT_MS);
         }),
       ]).finally(() => {
         clearTimeout(timer);
@@ -2639,6 +2761,17 @@ async function runDiscoveredWorkflow(
       // plane keeps the canonical run `waiting` (#2085) and knows when to
       // dispatch it again (#2110). The pause payload is never sent as output.
       const parked = await readPendingWaits(client, request.runId, run);
+      if (continuesInNextDispatch && isManualPause(run, parked)) {
+        // Due at once. The next dispatch finds the run between two steps and continues it.
+        return {
+          success: true,
+          status: "waiting",
+          waiting_reason: "event",
+          waiting: { wait_id: WAIT_ID_PREFIX, resume_at: new Date(deps.now()).toISOString() },
+          logs: null,
+          duration_ms: durationMs,
+        };
+      }
       if (isManualPause(run, parked)) {
         // The control plane already recorded this pause through the pause
         // acknowledgement; this response converges a lost acknowledgement.
@@ -5599,6 +5732,9 @@ async function executeProjectRun(
   const hostApiUrl = resolveHostOwnedSourceApiBaseUrl();
   const eventToken = retainedEventToken;
   const authToken = getRuntimeApiToken(req, ctx);
+  const openProgressBackend = request.workflow_progress_store === "api"
+    ? createProgressBackendOpener({ request, apiUrl: hostApiUrl, authToken, eventToken, deps })
+    : undefined;
   let runAgentNode: ReturnType<typeof createWorkflowAgentNodeRunner> | undefined;
   let workflowStarted = false;
   const execute = () => {
@@ -5631,6 +5767,7 @@ async function executeProjectRun(
       captureSchemas,
       ownerStopSignal,
       retainCancellationClient,
+      openProgressBackend,
     );
   };
   try {

@@ -22,17 +22,18 @@ export const PAGE_CONTAINER = "root";
 /** A page that runs in the browser only, with all of its layouts, has its own container. */
 export const CLIENT_PAGE_CONTAINER = "veryfront-page-island";
 
-interface Build {
+export interface BuildVersionSnapshot {
   framework?: string;
   serverStart?: number;
   projectUpdated?: string;
+  projectRevision?: string;
 }
 
 export interface DocumentState {
   /** Containers that React runs in. */
   containers?: string[];
   /** The build that the document's earlier page data came from. */
-  build?: Build;
+  build?: BuildVersionSnapshot;
 }
 
 export function readDocumentState(value: string | null): DocumentState {
@@ -49,9 +50,16 @@ export function readDocumentState(value: string | null): DocumentState {
 }
 
 /** What differs between two builds, so that a page of one can't be shown in the other. */
-export function findBuildChange(known: Build, current: Build): keyof Build | undefined {
+export function findBuildChange(
+  known: BuildVersionSnapshot,
+  current: BuildVersionSnapshot,
+): keyof BuildVersionSnapshot | undefined {
   if (current.serverStart !== known.serverStart) return "serverStart";
   if (current.framework !== known.framework) return "framework";
+  // Replicas can cache project metadata at different times for the same content.
+  if (current.projectRevision || known.projectRevision) {
+    return current.projectRevision === known.projectRevision ? undefined : "projectRevision";
+  }
   if (!current.projectUpdated || !known.projectUpdated) return undefined;
   return current.projectUpdated === known.projectUpdated ? undefined : "projectUpdated";
 }

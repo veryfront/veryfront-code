@@ -40,7 +40,9 @@ import {
   findBuildChange,
   PAGE_CONTAINER,
 } from "#veryfront/routing/page-data-address.ts";
-import { createBuildVersion } from "#veryfront/utils/version.ts";
+import { hasImmutableReleaseHydrationRuntime } from "#veryfront/html/hydration-script-builder/prod-runtime-selection.ts";
+import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import { type BuildVersion, createBuildVersion } from "#veryfront/utils/version.ts";
 import { profilePhase, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { FILE_NOT_FOUND, RENDER_ERROR, VeryfrontError } from "#veryfront/errors";
@@ -66,7 +68,6 @@ import {
   serializeLayoutProps,
   serializeLayouts,
 } from "./pipeline-helpers.ts";
-import { join } from "#veryfront/compat/path";
 import type { EntityInfo, LayoutItem, MdxBundle, PageBundle } from "#veryfront/types";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -84,6 +85,7 @@ import {
   isSSRIsolationEnabled,
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
+import { environmentCacheSuffix } from "../environment-cache-suffix.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
@@ -106,7 +108,7 @@ import {
 } from "#veryfront/data/response-metadata.ts";
 import { clearSSRModuleCacheForProject } from "#veryfront/modules/react-loader/index.ts";
 import { setupSSRGlobals } from "../ssr-globals.ts";
-import { LAYOUT_EXTENSIONS } from "../layouts/types.ts";
+import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
 import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
 import {
   type ProgressTimeoutControl,
@@ -121,7 +123,6 @@ import {
   getCSSByHashAsync,
   regenerateCSSByHash,
 } from "#veryfront/html/styles-builder/tailwind-compiler.ts";
-import { getReadyManifestForRender } from "#veryfront/release-assets/manifest-cache.ts";
 import { createEsmCache, createModuleCache, loadModule } from "./module-loader/index.ts";
 import { isBuildFailure, isTenantBuildFailure } from "./module-loader/build-failure.ts";
 import type { ModuleLoaderConfig } from "./module-loader/index.ts";
@@ -152,6 +153,14 @@ import {
   startsAsAppRouterPage,
 } from "#veryfront/rendering/rsc/page-island.ts";
 import { mayHaveWrapper } from "../layouts/utils/discovery.ts";
+import {
+  getBrowserModules,
+  isRouteModule,
+} from "#veryfront/modules/server/project-browser-modules.ts";
+import {
+  getReadyManifestForBrowserModuleAdmission,
+  getReadyManifestForRender,
+} from "#veryfront/release-assets/manifest-cache.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
 
 // Extracted modules
@@ -528,6 +537,7 @@ export class RenderPipeline {
         pageInfo.entity.path,
         this.config.projectDir,
         this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
+        pageInfo.resolvedRouter,
       ) && !hasUseClientDirective(pageInfo.entity.content ?? "", pageInfo.entity.path);
     const fs = this.config.adapter.fs;
     if (!serverPage || !fs) return false;
@@ -565,6 +575,7 @@ export class RenderPipeline {
       .filter((layout) => Boolean(layout.path));
 
     return planClientPageIsland({
+      resolvedRouter: pageInfo.resolvedRouter,
       pageSource: pageInfo.entity.content ?? "",
       pagePath: pageInfo.entity.path,
       projectDir: this.config.projectDir,
@@ -578,7 +589,48 @@ export class RenderPipeline {
       isWrapped: async () =>
         nestedLayouts.length > 0 || Boolean(this.config.config?.app) ||
         await mayHaveWrapper(pageInfo.entity.path, this.config.projectDir, this.config.adapter),
+      appComponent: () => this.resolveAppPath(),
+      loadableInBrowser: (paths) => this.findBrowserFiles(paths, options),
     });
+  }
+
+  /**
+   * The files among `paths` that the browser can load, as the module server decides it: a
+   * published site loads the files that its release lists, a preview those that pages use.
+   * When the list cannot be read, none of them is loadable, so the page keeps what the server
+   * sent.
+   */
+  private async findBrowserFiles(
+    paths: readonly string[],
+    options?: RenderOptions,
+  ): Promise<ReadonlySet<string>> {
+    if (this.config.isLocalProject) return new Set(paths);
+    const { adapter, projectDir } = this.config;
+    const projectId = options?.projectId ?? this.config.projectId;
+    if (!projectId) return new Set();
+    const isPublished = options?.environment !== "preview";
+    const releaseId = options?.releaseId ??
+      (options?.contentSourceId?.startsWith("release-")
+        ? options.contentSourceId.slice("release-".length)
+        : undefined);
+    if (isPublished && !releaseId) return new Set();
+    const [modules, manifest] = await Promise.all([
+      getBrowserModules({
+        adapter,
+        projectDir,
+        projectId,
+        releaseId: isPublished ? releaseId : null,
+        config: this.config.config,
+      }).catch(() => null),
+      isPublished ? getReadyManifestForBrowserModuleAdmission(releaseId) : Promise.resolve(null),
+    ]);
+    if (!modules?.complete || modules.provisional) return new Set();
+    if (isPublished && !manifest) return new Set();
+    return new Set(paths.filter((path) => {
+      const file = extractRelativePathShared(path, projectDir);
+      return (!manifest || Object.hasOwn(manifest.modules, file)) &&
+        (modules.paths.has(file) || (manifest !== null && isRouteModule(manifest, file)));
+    }));
   }
 
   /** Warn, without waiting, about page and layout code that has no effect. */
@@ -846,7 +898,11 @@ export class RenderPipeline {
     pagePath: string,
     nestedLayouts: LayoutItem[],
     options?: RenderOptions,
+    resolvedRouter?: RouterDirectories["router"],
   ): Promise<DataResolutionResult> {
+    const directories = resolvedRouter
+      ? { ...this.config.directories, router: resolvedRouter }
+      : this.config.directories;
     let params: Record<string, string | string[]> = options?.params ? { ...options.params } : {};
     const pageProps: Record<string, unknown> = {};
     const layoutProps = new Map<string, Record<string, unknown>>();
@@ -864,7 +920,7 @@ export class RenderPipeline {
       const extracted = extractRouteParamsShared(
         pagePath,
         slug,
-        this.config.directories,
+        directories,
         this.config.projectDir,
       );
       if (extracted.matched) {
@@ -888,7 +944,7 @@ export class RenderPipeline {
     const isComponentPage = ["tsx", "jsx", "ts", "js"].includes(fileExtension);
     const routerPath = extractRouterBasePath(
       pagePath,
-      this.config.directories,
+      directories,
       this.config.projectDir,
     );
 
@@ -1425,6 +1481,7 @@ export class RenderPipeline {
                     pageInfo.entity.path,
                     layoutResult.nestedLayouts,
                     options,
+                    pageInfo.resolvedRouter,
                   );
                   resolvedParams = dataResolution.params;
                   dataFetchingProps = Object.keys(dataResolution.pageProps).length > 0
@@ -1774,7 +1831,12 @@ export class RenderPipeline {
     // Mirror the fallback in resolveModuleLoaderConfig so stale-cache recovery
     // classifies and purges the same namespace the module loader compiled into.
     const contentSourceId = options?.contentSourceId ?? this.config.contentSourceId;
-    const cacheKey = this.buildCacheKey(slug, options, dependencyPinningCacheKey);
+    const cacheKey = this.buildCacheKey(
+      slug,
+      options,
+      dependencyPinningCacheKey,
+      await environmentCacheSuffix(),
+    );
 
     let cacheResult: Awaited<ReturnType<typeof this.config.cacheCoordinator.checkCache>> | null =
       null;
@@ -1875,8 +1937,7 @@ export class RenderPipeline {
   ): Promise<boolean> {
     if (isLayoutDocumentsEnabled()) return true;
     const { build, containers } = documentState;
-    const currentBuild = createBuildVersion(this.resolveProjectUpdatedAt());
-    if (build && findBuildChange(build, currentBuild)) return true;
+    if (build && findBuildChange(build, await this.resolvePageBuild(options))) return true;
     const signal = options?.abortSignal;
     const { projectDir } = this.config;
     const pageInfo = await this.config.pageResolver.resolvePage(slug, { signal });
@@ -1978,6 +2039,7 @@ export class RenderPipeline {
           pageInfo.entity.path,
           layoutResult.nestedLayouts,
           options,
+          pageInfo.resolvedRouter,
         ),
     );
 
@@ -2020,7 +2082,7 @@ export class RenderPipeline {
 
     const providers: string[] = [];
 
-    const projectUpdatedAt = this.resolveProjectUpdatedAt();
+    const buildVersion = await this.resolvePageBuild(options);
 
     const appPath = pageIslandPlan ? undefined : await awaitAbortable(
       profilePhase("page_data.resolve_app_path", () => this.resolveAppPath()),
@@ -2033,6 +2095,7 @@ export class RenderPipeline {
         const resolved = isolatedRender
           ? (await awaitAbortable(
             findAppRouterComponents({
+              resolvedRouter: pageInfo.resolvedRouter,
               pagePath: pageInfo.entity.path,
               projectDir: this.config.projectDir,
               adapter: this.config.adapter,
@@ -2056,7 +2119,7 @@ export class RenderPipeline {
 
     const { css, cssAction, cssError, ignoresLeftOutParams } = await profilePhase(
       "page_data.resolve_css",
-      () => this.resolvePageDataCss(slug, options, projectUpdatedAt, dataResolution),
+      () => this.resolvePageDataCss(slug, options, buildVersion.projectUpdated, dataResolution),
     );
 
     const requiresFullDocumentNavigation = requiresDocument(pageIslandPlan, clientBoundaries) ||
@@ -2088,7 +2151,7 @@ export class RenderPipeline {
       props: pageProps,
       params,
       layoutProps,
-      buildVersion: createBuildVersion(projectUpdatedAt),
+      buildVersion,
       ...(dependencySnapshot.cacheKey === "off"
         ? {}
         : { dependencyPinningCacheKey: dependencySnapshot.cacheKey }),
@@ -2163,26 +2226,53 @@ export class RenderPipeline {
   }
 
   private async resolveAppPath(): Promise<string | undefined> {
-    for (const ext of LAYOUT_EXTENSIONS) {
-      const candidatePath = join(this.config.projectDir, `components/app.${ext}`);
-      if (await this.config.adapter.fs.exists(candidatePath)) {
-        return extractRelativePathShared(candidatePath, this.config.projectDir);
-      }
-    }
-
-    return undefined;
+    const { projectDir, adapter, config } = this.config;
+    const path = await resolveAppComponentPath(projectDir, adapter, config);
+    return path ? extractRelativePathShared(path, projectDir) : undefined;
   }
 
-  private resolveProjectUpdatedAt(): string | undefined {
+  /** Use the same build before middleware and in the page data the browser receives. */
+  private async resolvePageBuild(options?: RenderOptions): Promise<BuildVersion> {
+    const { isLocalProject } = this.config;
+    const projectUpdated = await awaitAbortable(
+      this.resolveProjectUpdatedAt(),
+      options?.abortSignal,
+    );
+    const projectRevision = isLocalProject ? undefined : await awaitAbortable(
+      this.resolveProjectRevision(options),
+      options?.abortSignal,
+    );
+    return createBuildVersion(projectUpdated, { isLocalProject, projectRevision });
+  }
+
+  private async resolveProjectRevision(options?: RenderOptions): Promise<string | undefined> {
+    if (
+      options?.environment === "production" &&
+      hasImmutableReleaseHydrationRuntime(options.releaseId)
+    ) {
+      return `release:${options.releaseId}`;
+    }
+    try {
+      const fingerprint = await this.config.adapter.fs.getSourceSnapshotFingerprint?.();
+      // Keep the source snapshot itself out of page data.
+      return fingerprint ? await computeHash(`page-build:${fingerprint}`) : undefined;
+    } catch {
+      // An unavailable snapshot leaves the project timestamp as the fallback.
+      return undefined;
+    }
+  }
+
+  private async resolveProjectUpdatedAt(): Promise<string | undefined> {
     const fs = this.config.adapter?.fs;
     if (!fs || !isExtendedFSAdapter(fs) || !fs.isVeryfrontAdapter()) {
       return undefined;
     }
 
+    type Project = { updated_at?: string } | undefined;
     const wrappedAdapter = fs.getUnderlyingAdapter() as {
-      getProjectData?: () => { updated_at?: string } | undefined;
+      getProjectData?: () => Project | Promise<Project>;
     };
-    return wrappedAdapter.getProjectData?.()?.updated_at;
+    return (await wrappedAdapter.getProjectData?.())?.updated_at;
   }
 
   private async resolvePageDataCss(
@@ -2399,6 +2489,7 @@ export class RenderPipeline {
     slug: string,
     options: RenderOptions | undefined,
     dependencyPinningCacheKey: string,
+    environmentSuffix = "",
   ): string | null {
     const url = options?.url ?? (options?.request ? new URL(options.request.url) : undefined);
     const composition: RenderCacheKeyComposition = {
@@ -2410,7 +2501,7 @@ export class RenderPipeline {
     const environment = options?.environment === "preview" ? "preview" : "production";
     if (urlHasUnkeyedQueryParams(url, this.config.queryParamOptions)) return null;
     if (options?.cacheKey) {
-      const cacheKey = `${options.cacheKey}:environment-${environment}`;
+      const cacheKey = `${options.cacheKey}:environment-${environment}${environmentSuffix}`;
       return buildDependencyPinnedRenderCacheKey(
         cacheKey,
         dependencyPinningCacheKey,
@@ -2429,7 +2520,7 @@ export class RenderPipeline {
 
     const baseKey = `${
       buildQueryAwareCacheKey(slug, url, this.config.queryParamOptions)
-    }:environment-${environment}`;
+    }:environment-${environment}${environmentSuffix}`;
     return buildDependencyPinnedRenderCacheKey(
       baseKey,
       dependencyPinningCacheKey,

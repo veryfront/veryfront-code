@@ -162,6 +162,11 @@ describe("server/services/rsc/orchestrators/component-resolver", () => {
   });
 
   describe("extractParams", () => {
+    it("keeps pages as an address segment when the app root is the project", () => {
+      const page = "/project/pages/[id]/page.tsx";
+      assertEquals(extractParams("/pages/7", page, ".", "/project"), { id: "7" });
+    });
+
     it("extracts empty optional catch-all params at the root and literal index at /index", () => {
       const page = "/project/app/(home)/[[...rest]]/page.tsx";
       assertEquals(extractParams("/", page), { rest: [] });
