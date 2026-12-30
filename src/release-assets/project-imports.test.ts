@@ -1,6 +1,10 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { resolveKnownModulePath, resolveProjectImportAlias } from "./project-imports.ts";
+import {
+  resolveKnownModulePath,
+  resolveKnownServerModulePath,
+  resolveProjectImportAlias,
+} from "./project-imports.ts";
 
 describe("resolveProjectImportAlias", () => {
   it("lists the aliases once for many package imports", () => {
@@ -26,10 +30,54 @@ describe("source-qualified release imports", () => {
   it("resolves the named source before a sibling", () => {
     const paths = new Set(["lib/counter.ts", "lib/counter.tsx"]);
     assertEquals(resolveKnownModulePath("/_vf_modules/lib/counter.ts.js", paths), "lib/counter.ts");
-    assertEquals(resolveKnownModulePath("lib/counter.tsx.js", paths), "lib/counter.tsx");
+    assertEquals(
+      resolveKnownModulePath("/_vf_modules/lib/counter.tsx.js", paths),
+      "lib/counter.tsx",
+    );
   });
 
   it("rejects a missing named source even when a sibling exists", () => {
-    assertEquals(resolveKnownModulePath("lib/counter.ts.js", new Set(["lib/counter.tsx"])), null);
+    assertEquals(
+      resolveKnownModulePath("/_vf_modules/lib/counter.ts.js", new Set(["lib/counter.tsx"])),
+      null,
+    );
   });
+});
+
+describe("authored release filenames", () => {
+  for (const resolve of [resolveKnownModulePath, resolveKnownServerModulePath]) {
+    for (const ending of ["ts", "tsx", "js", "jsx", "mjs", "mdx"]) {
+      const authored = `lib/helper.${ending}.js`;
+      const sibling = `lib/helper.${ending}`;
+      for (const paths of [new Set([authored]), new Set([authored, sibling])]) {
+        it(`preserves ${authored} with ${paths.size} source candidates via ${resolve.name}`, () => {
+          assertEquals(resolve(authored, paths), authored);
+          assertEquals(resolve(`/lib/./helper.${ending}.js?version=1`, paths), authored);
+          assertEquals(
+            resolveProjectImportAlias(
+              "helper",
+              new Map([["helper", `@/${authored}`]]),
+              paths,
+              resolve,
+            ),
+            { matched: true, path: authored },
+          );
+          assertEquals(resolve(`/_vf_modules/${authored}.js`, paths), authored);
+          assertEquals(resolve(`_vf_modules/${authored}.js`, paths), authored);
+          assertEquals(
+            resolveProjectImportAlias(
+              "helper",
+              new Map([["helper", `/_vf_modules/${authored}.js`]]),
+              paths,
+              resolve,
+            ),
+            { matched: true, path: authored },
+          );
+        });
+      }
+      it(`rejects a missing transport target instead of ${authored} via ${resolve.name}`, () => {
+        assertEquals(resolve(`/_vf_modules/${authored}`, new Set([authored])), null);
+      });
+    }
+  }
 });
