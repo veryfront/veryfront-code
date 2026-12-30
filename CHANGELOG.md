@@ -18,6 +18,15 @@ skill scripts itself. Without a sandbox credential, the tool now returns an erro
 Set `SANDBOX_AUTH_TOKEN` or `VERYFRONT_API_TOKEN` there. `veryfront dev`,
 `veryfront start` and a self-hosted `veryfront serve` run scripts as before.
 
+### Added: Optional configuration from the RAG guide
+
+You can keep your existing configuration. See the [RAG guide](docs/guides/build-a-rag-app.md)
+for the optional settings.
+
+Affected exports
+
+- `./embedding#UploadHandlerConfig changed`
+
 ### Breaking: Set the request size for large API uploads
 
 Self-hosted API routes that run in the server process and workflow HTTP
@@ -33,6 +42,11 @@ the required export. Factory options alone do not change the route limit.
 
 In-process routes now buffer the full body before invoking the handler.
 Request-body streams become available after the upload finishes.
+
+Affected exports
+
+- `.#APIRoute changed`
+- `./workflow#WorkflowHandlerOptions changed`
 
 ## 0.1.1298 - 2026-12-30
 

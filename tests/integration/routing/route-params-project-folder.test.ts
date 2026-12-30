@@ -88,6 +88,54 @@ export default function Page({ params, data }) {
     });
   });
 
+  for (const environment of ["production", "preview"] as const) {
+    for (const router of ["app", "pages"] as const) {
+      const root = `src/${router}`;
+      const file = router === "app" ? "[id]/page.tsx" : "[id].tsx";
+      const roots = [root, `./${root}`, `${root}/`];
+      if (router === "pages") roots.push(".");
+      for (const [index, directory] of roots.entries()) {
+        it(`read id below ${directory} in ${router}, ${environment}`, async () => {
+          await withStoredSite({
+            name: `route-params-root-${index}`,
+            router,
+            environment,
+            directories: { [router]: directory },
+            files: { [directory === "." ? file : `${root}/${file}`]: PAGE },
+          }, async (request) => {
+            const html = (await (await request("/7")).text())
+              .replaceAll("<!-- -->", "").replaceAll("&quot;", '"');
+            assertEquals(/<p[^>]*>(.*?)\|<\/p>/.exec(html)?.[1], '{"id":"7"}|{"id":"7"}');
+            const data = await (await request("/_veryfront/page-data/7.json")).json();
+            assertEquals([data.params, data.props.data], [{ id: "7" }, '{"id":"7"}']);
+          });
+        });
+      }
+    }
+  }
+
+  for (const address of ["/7/page", "/pages/7"]) {
+    it(`match the resolved route for overlapping folders at ${address}`, async () => {
+      await withStoredSite({
+        name: "route-params-auto",
+        environment: "preview",
+        directories: { app: "src", pages: "src/pages" },
+        files: {
+          "src/layout.tsx": LAYOUT.replace("<body>", '<body data-root="app">'),
+          "src/pages/[id]/page.tsx": PAGE,
+        },
+      }, async (request) => {
+        const response = await request(address);
+        assertEquals(response.status, 200);
+        const html = (await response.text()).replaceAll("<!-- -->", "").replaceAll("&quot;", '"');
+        assertEquals(html.includes('data-root="app"'), address === "/pages/7");
+        const data = await (await request(`/_veryfront/page-data${address}.json`)).json();
+        assertEquals([data.params, data.props.data], [{ id: "7" }, '{"id":"7"}']);
+        assertEquals(/<p[^>]*>(.*?)\|<\/p>/.exec(html)?.[1], '{"id":"7"}|{"id":"7"}');
+      });
+    });
+  }
+
   // Projects on a shared server are stored below `/app`.
   for (const project of ["app", "pages", "site"]) {
     for (const router of ["pages", "app"] as const) {

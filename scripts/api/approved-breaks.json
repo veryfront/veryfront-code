@@ -649,5 +649,28 @@
     "digests": {
       "./chat#UseChatScrollResult changed": "06511ab86ed3"
     }
+  },
+  {
+    "reason": "UploadHandlerConfig gains optional settings from the published guide.",
+    "migration": "No change required. Existing configurations remain valid.",
+    "compatible": true,
+    "breaks": [
+      "./embedding#UploadHandlerConfig changed"
+    ],
+    "digests": {
+      "./embedding#UploadHandlerConfig changed": "05e08c696e13"
+    }
+  },
+  {
+    "reason": "APIRoute and WorkflowHandlerOptions gain an optional maxBodySize setting for the new request size default.",
+    "migration": "Set maxBodySize in bytes for requests over 1 MiB. For a workflow mounted on an API route, set it on both the route and the workflow handler.",
+    "breaks": [
+      "./workflow#WorkflowHandlerOptions changed",
+      ".#APIRoute changed"
+    ],
+    "digests": {
+      "./workflow#WorkflowHandlerOptions changed": "813aa5018933",
+      ".#APIRoute changed": "37752262e080"
+    }
   }
 ]
