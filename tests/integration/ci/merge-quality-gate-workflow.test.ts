@@ -283,7 +283,18 @@ describe("merge quality gate workflow", () => {
     assertEquals(install.run, "scripts/ci/install-qlty.sh");
     const installer = await readRepoFile("scripts/ci/install-qlty.sh");
     assert(/^QLTY_VERSION=\d+\.\d+\.\d+$/m.test(installer), "qlty version must be pinned");
-    assert(/^QLTY_SHA256=[0-9a-f]{64}$/m.test(installer), "qlty archive digest must be pinned");
+    for (
+      const asset of [
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+      ]
+    ) {
+      assert(
+        new RegExp(`^ +asset=qlty-${asset}\\n +QLTY_SHA256=[0-9a-f]{64}$`, "m").test(installer),
+        `qlty archive digest must be pinned for ${asset}`,
+      );
+    }
     assertStringIncludes(installer, "sha256sum --check --strict -");
     assertEquals(
       asRecord(check.env, "qlty check env").UPSTREAM,
@@ -358,6 +369,72 @@ describe("merge quality gate workflow", () => {
         new RegExp(`\\[\\[plugin\\]\\]\\nname = "${plugin}"\\nversion = "[^"]+"`).test(config),
         `${plugin} must be enabled with a pinned version`,
       );
+    }
+  });
+
+  it("runs the local qlty task on committed changes and propagates findings", async () => {
+    const { tasks } = JSON.parse(await readRepoFile("deno.json"));
+    assertEquals(tasks["lint:qlty"], "bash scripts/ci/install-qlty.sh --check");
+    const installer = await readRepoFile("scripts/ci/install-qlty.sh");
+    const version = /^QLTY_VERSION=(.+)$/m.exec(installer)?.[1];
+    assert(version);
+    const dir = await makeTempDir();
+    try {
+      const run = (script: string) =>
+        new Deno.Command("bash", {
+          args: ["-ec", script],
+          cwd: dir,
+          env: { XDG_CACHE_HOME: dir, GITHUB_PATH: "", RUNNER_TEMP: "" },
+        }).output();
+      const setup = await run(`
+        git init -q
+        git -c user.name=ci -c user.email=ci@example.com commit -qm base --allow-empty
+        git update-ref refs/remotes/origin/main HEAD
+        git -c user.name=ci -c user.email=ci@example.com commit -qm change --allow-empty
+        git rev-parse HEAD^
+      `);
+      const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
+      assert(setup.success, decode(setup.stderr));
+      const base = decode(setup.stdout);
+      await Deno.mkdir(`${dir}/scripts/ci`, { recursive: true });
+      await Deno.writeTextFile(`${dir}/scripts/ci/install-qlty.sh`, installer);
+      await Deno.writeTextFile(`${dir}/.git/info/exclude`, "*\n");
+      const check = () =>
+        run(`
+        uname() { echo "Darwin arm64"; }
+        curl() { echo "$@" >&2; exit 22; }
+        export -f uname curl
+        ${tasks["lint:qlty"]}
+      `);
+      const missing = await check();
+      assert(!missing.success);
+      assertStringIncludes(decode(missing.stderr), "scripts/ci/install-qlty.sh --local");
+      assertStringIncludes(decode(missing.stderr), `v${version}/qlty-aarch64-apple-darwin.tar.xz`);
+
+      const bin = `${dir}/veryfront/qlty/${version}/qlty-aarch64-apple-darwin`;
+      await Deno.mkdir(bin, { recursive: true });
+      await Deno.writeTextFile(
+        `${bin}/qlty`,
+        `#!/bin/sh
+if [ "$1" = --version ]; then echo "qlty ${version} macos-arm64"; exit 0; fi
+echo "$@"
+exit 7
+`,
+        { mode: 0o755 },
+      );
+      const result = await check();
+      assertEquals(result.code, 7, decode(result.stderr));
+      assertEquals(
+        decode(result.stdout),
+        `check --upstream ${base} --no-progress --no-upgrade-check`,
+      );
+
+      await run("git add -f scripts/ci/install-qlty.sh");
+      const dirty = await check();
+      assertEquals(dirty.code, 1);
+      assertStringIncludes(decode(dirty.stderr), "Commit your changes");
+    } finally {
+      await Deno.remove(dir, { recursive: true });
     }
   });
 

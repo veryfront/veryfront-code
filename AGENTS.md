@@ -258,6 +258,10 @@ Build and release loop:
 4. Run a dry build when build output changes: `vf_build({ dryRun: true })`.
 5. Run the production build when release behavior changes: `vf_build()`.
 
+Before requesting review, commit your changes and run `git fetch origin main` followed by
+`deno task lint:qlty` from a clean working tree. This runs the separate CI check for changed
+lines. Fix any findings and rerun it after committing the fixes.
+
 ### Pull request merge queue policy
 
 Treat a completed review as an attestation for the exact pull request head SHA. The merge queue
