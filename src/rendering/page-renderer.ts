@@ -355,7 +355,7 @@ export class PageRenderer {
             const extracted = extractRouteParams(
               pageInfo.entity.path,
               slug,
-              this.config.directories,
+              { ...this.config.directories, router: this.config.router },
               this.projectDir,
             );
             params = extracted.matched ? extracted.params : undefined;

@@ -72,6 +72,22 @@ export default function Page({ params, data }) {
     });
   });
 
+  it("follow the router setting for a pages folder inside the app folder", async () => {
+    await withStoredSite({
+      name: "route-params-nested",
+      router: "pages",
+      environment: "production",
+      directories: { app: "src", pages: "src/pages" },
+      files: { "src/pages/[id]/page.tsx": PAGE, "src/pages/page/[id].tsx": PAGE },
+    }, async (request) => {
+      for (const address of ["/7/page", "/page/7"]) {
+        const html = (await (await request(address)).text())
+          .replaceAll("<!-- -->", "").replaceAll("&quot;", '"');
+        assertEquals(/<p[^>]*>(.*?)\|<\/p>/.exec(html)?.[1], '{"id":"7"}|{"id":"7"}', address);
+      }
+    });
+  });
+
   // Projects on a shared server are stored below `/app`.
   for (const project of ["app", "pages", "site"]) {
     for (const router of ["pages", "app"] as const) {

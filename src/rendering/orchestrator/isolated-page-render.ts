@@ -115,7 +115,7 @@ function pageProps(input: IsolatedPageRenderInput): Record<string, unknown> {
     const extracted = extractRouteParams(
       input.pageInfo.entity.path,
       input.slug,
-      input.config?.directories,
+      { ...input.config?.directories, router: input.config?.router },
       input.projectDir,
     );
     params = extracted.matched ? extracted.params : undefined;

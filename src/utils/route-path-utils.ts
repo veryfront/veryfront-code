@@ -134,6 +134,8 @@ interface RouterBasePath {
 export interface RouterDirectories {
   app?: string;
   pages?: string;
+  /** The router that the project sets. It decides for a file that is in both folders. */
+  router?: "app" | "pages";
 }
 
 /** The router folder that a file of the project is in, by its place in the project. */
@@ -151,7 +153,7 @@ function findRouterBasePath(
     ? path.slice(project.length)
     : path.replace(/^\/+/, "");
 
-  const findBelow = (type: "app" | "pages"): RouterBasePath | undefined => {
+  const findBelow = (type: "app" | "pages") => {
     const root = (directories[type] ?? type).replaceAll("\\", "/")
       .replace(/^\/+|(?<!\/)\/+$/g, "");
     return root && projectPath.startsWith(`${root}/`)
@@ -161,10 +163,10 @@ function findRouterBasePath(
   const app = findBelow("app");
   const pages = findBelow("pages");
   if (!app || !pages) return app ?? pages;
+  if (directories.router) return directories.router === "pages" ? pages : app;
   // With a pages folder inside the app folder, only page and route files are the App Router's.
-  const isPagesFile = pages.relativePath.length < app.relativePath.length &&
-    !/(?:^|\/)(?:page|route)\.[^/]+$/.test(projectPath);
-  return isPagesFile ? pages : app;
+  const pagesIsInApp = pages.relativePath.length < app.relativePath.length;
+  return pagesIsInApp && !/(?:^|\/)(?:page|route)\.[^/]+$/.test(projectPath) ? pages : app;
 }
 
 function extractPathBelowRoot(pageEntityId: string, root: string): string | null {
