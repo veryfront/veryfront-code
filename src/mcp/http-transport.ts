@@ -102,10 +102,14 @@ export function createMCPHTTPHandler(
 
     if (request.method === "DELETE") {
       const sessionId = request.headers.get("MCP-Session-Id");
-      if (sessionId) {
-        if (sessionManager.isValid(sessionId, caller)) sessionManager.terminate(sessionId);
-        // Capabilities go with the session: drop them once it has ended or expired.
-        if (!sessionManager.has(sessionId)) sessionCapabilities.delete(sessionId);
+      // A live session is ended only by its own caller; an ended or expired
+      // one is cleaned up for anyone, as before.
+      if (
+        sessionId &&
+        (sessionManager.isValid(sessionId, caller) || !sessionManager.has(sessionId))
+      ) {
+        sessionManager.terminate(sessionId);
+        sessionCapabilities.delete(sessionId);
       }
       return new Response(null, { status: 200, headers: getCORSHeaders(requestOrigin) });
     }

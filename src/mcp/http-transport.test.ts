@@ -64,7 +64,7 @@ describe("mcp/http-transport", () => {
     assertEquals(handledRequests, 1);
   });
 
-  it("drops session capabilities on DELETE once the session has ended", async () => {
+  it("cleans up an ended session on DELETE", async () => {
     let clock = 1_000;
     const sessionManager = new SessionManager({ ttlMs: 5_000, now: () => clock });
     const sessionCapabilities = new Map<string, Record<string, unknown>>();
@@ -101,5 +101,6 @@ describe("mcp/http-transport", () => {
     clock += 6_000;
     await remove(sessionId, "a");
     assertEquals(sessionCapabilities.has(sessionId), false);
+    assertEquals(sessionManager.requiresSessionHeader(), false);
   });
 });
