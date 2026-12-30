@@ -662,6 +662,16 @@
     }
   },
   {
+    "reason": "Agent.respond takes optional route options. The one-argument form remains available, but how routes supply context changes.",
+    "migration": "Pass route context with agent.respond(request, { context }). Keep system instructions on the agent.",
+    "breaks": [
+      "./agent#Agent changed"
+    ],
+    "digests": {
+      "./agent#Agent changed": "6848efd6a0f5"
+    }
+  },
+  {
     "reason": "APIRoute and WorkflowHandlerOptions gain an optional maxBodySize setting for the new request size default.",
     "migration": "Set maxBodySize in bytes for requests over 1 MiB. For a workflow mounted on an API route, set it on both the route and the workflow handler.",
     "breaks": [

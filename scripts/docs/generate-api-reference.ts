@@ -1735,7 +1735,7 @@ const METHOD_DESCRIPTIONS: Record<
     },
     respond: {
       desc:
-        "Handle an incoming HTTP request and return a streaming `Response`. Reads messages from the request body.",
+        "Stream a `Response` from HTTP messages. Pass optional route context with `agent.respond(request, { context })`.",
     },
     getMemory: {
       desc: "Get the agent's memory instance.",

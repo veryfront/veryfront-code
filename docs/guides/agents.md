@@ -785,6 +785,12 @@ quick-start route. Use [Chat UI](./chat-ui.md) to pair that route with
 If a route returns `Agent not found`, ensure the agent file is in `agents/` and
 its `id` matches the value passed to `createAgUiHandler()`.
 
+For a route that handles the HTTP response directly, use `agent.respond(request)`.
+Pass context verified by the route with `agent.respond(request, { context })`.
+Keep system instructions on the agent. Send only user, assistant, and tool
+messages over HTTP. If you configure a nonempty `allowedModels` list, use a
+listed model for each override or omit the override to use the default.
+
 ## Non-streaming response
 
 Use `generate()` for server-side generation, such as in `getServerData`.

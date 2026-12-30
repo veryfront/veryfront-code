@@ -6,6 +6,24 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Update agent route inputs
+
+Pass route context with `agent.respond(request, { context })`. The one-argument
+form still works and ignores the body's `context` field. Keep system instructions
+on the agent. HTTP routes leave system messages out of conversation history.
+Send at least one other message with them. `useChat` keeps system messages in
+local history and leaves them out of the request.
+
+When `allowedModels` is nonempty, use a listed override for `generate()`,
+`stream()`, and HTTP requests. Omit the override to use the configured default.
+
+Knowledge search uses `context.apiUrl` only when `context.authToken` is set too.
+Otherwise it uses `VERYFRONT_API_URL`. Pass both, or neither.
+
+Affected exports
+
+- `./agent#Agent changed`
+
 ### Breaking: Agent memory lasts for one request, tool call or workflow step
 
 If you set `memory` on an agent, send the full conversation with each request to
