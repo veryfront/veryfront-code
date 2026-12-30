@@ -1,4 +1,11 @@
 import nodeDurations from "./node-durations.json" with { type: "json" };
+import coverageDurations from "./coverage-durations.json" with {
+  type: "json",
+};
+import {
+  COVERAGE_SHARD_RESERVED_SECONDS,
+  COVERAGE_SHARD_TOTAL,
+} from "./coverage-shards.ts";
 import integrationDurations from "./integration-durations.json" with {
   type: "json",
 };
@@ -19,6 +26,8 @@ import {
   UNIT_CWD_FILES,
   UNIT_SERIAL_FILES,
 } from "./suites.ts";
+
+export { COVERAGE_SHARD_RESERVED_SECONDS, COVERAGE_SHARD_TOTAL };
 
 export type SuitePlanId =
   | "unit:parallel"
@@ -266,15 +275,29 @@ export async function planSuiteFiles(
 
   if (options.shard) {
     // Node files vary from under a second to about a minute, so ordinal
-    // round-robin left one shard minutes behind the rest (#5642).
-    files = options.suite === "runtime:node"
-      ? selectDurationShard(
+    // round-robin left one shard minutes behind the rest (#5642). Coverage
+    // files range from milliseconds to over two minutes in the same way.
+    if (options.suite === "runtime:node") {
+      files = selectDurationShard(
         files,
         options.shard,
         nodeDurations,
         medianDuration(nodeDurations),
-      )
-      : selectOrdinalShard(files, options.shard);
+      );
+    } else if (
+      options.suite === "coverage:unit" &&
+      options.shard.total === COVERAGE_SHARD_TOTAL
+    ) {
+      files = selectDurationShard(
+        files,
+        options.shard,
+        coverageDurations,
+        medianDuration(coverageDurations),
+        COVERAGE_SHARD_RESERVED_SECONDS,
+      );
+    } else {
+      files = selectOrdinalShard(files, options.shard);
+    }
   }
 
   const filteredNodeEmpty = options.suite === "runtime:node" &&
@@ -325,19 +348,26 @@ export function selectDurationShard(
   shard: SuiteShard,
   durations: Readonly<Record<string, number>>,
   fallback = 1,
+  reserved: readonly number[] = [],
 ): string[] {
   assertValidShard(shard);
-  return planDurationShards(files, shard.total, durations, fallback)[
+  return planDurationShards(files, shard.total, durations, fallback, reserved)[
     shard.index - 1
   ]!.files;
 }
 
-/** Every shard of a longest-first allocation, with its estimated load. */
+/**
+ * Every shard of a longest-first allocation, with its estimated load.
+ * `reserved[i]` is load shard `i + 1` carries before any file, such as a CI
+ * step only that shard runs. A shard the allocation leaves empty takes the
+ * lightest file of the most loaded shard, so every shard has a file to run.
+ */
 export function planDurationShards(
   files: readonly string[],
   total: number,
   durations: Readonly<Record<string, number>>,
   fallback = 1,
+  reserved: readonly number[] = [],
 ): { files: string[]; load: number }[] {
   assertValidShard({ index: 1, total });
   const ordered = sortedUnique(files);
@@ -345,7 +375,7 @@ export function planDurationShards(
   ordered.sort((a, b) => weight(b) - weight(a));
   const shards = Array.from(
     { length: total },
-    () => ({ files: [] as string[], load: 0 }),
+    (_, index) => ({ files: [] as string[], load: reserved[index] ?? 0 }),
   );
   for (const path of ordered) {
     const target = shards.reduce(
@@ -354,6 +384,21 @@ export function planDurationShards(
     );
     target.files.push(path);
     target.load += weight(path);
+  }
+  for (const empty of shards.filter((entry) => entry.files.length === 0)) {
+    const donor = shards
+      .filter((entry) => entry.files.length > 1)
+      .reduce<{ files: string[]; load: number } | undefined>(
+        (best, candidate) =>
+          !best || candidate.load > best.load ? candidate : best,
+        undefined,
+      );
+    if (!donor) break;
+    // Files were pushed longest first, so the last one is the lightest.
+    const path = donor.files.pop()!;
+    donor.load -= weight(path);
+    empty.files.push(path);
+    empty.load += weight(path);
   }
   return shards.map((entry) => ({
     files: sortedUnique(entry.files),
