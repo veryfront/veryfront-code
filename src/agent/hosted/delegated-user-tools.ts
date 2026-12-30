@@ -13,7 +13,7 @@
  * API's guard for that capability admits, and its result says what changed
  * and how the person can undo it.
  *
- * `user_agent_create`, `user_deployment_promote`, `user_account_invite`,
+ * `user_agent_create`, `user_deployment_promote`, `user_eval_run`, `user_account_invite`,
  * `user_agent_share`, `user_agent_audience_update`, `user_agent_unshare` and
  * the phase 4 account admin and API key changes need the person's approval. The API answers `approval-required` and shows
  * the person a card; the tool waits on the run's approval status route until
@@ -22,7 +22,8 @@
  *
  * A grant that carries `deployments.promote` also closes the platform's own
  * `create_deployment` tool for the run (`withDelegatedUserPlatformToolPolicy`),
- * so a deployment the agent makes always goes through the card.
+ * so a deployment the agent makes always goes through the card. A grant that
+ * carries `evals.run` closes `create_eval_run` the same way.
  *
  * @module agent/hosted/delegated-user-tools
  */
@@ -123,7 +124,8 @@ export const HOSTED_DELEGATED_USER_TOOL_NAMES = [
  * (`account.api_keys.read`), `user_account_api_key_create`
  * (`account.api_keys.create`, with `account.api_keys.read`) and
  * `user_account_api_key_revoke` (`account.api_keys.revoke`, with
- * `account.api_keys.read`). Each tool that waits on an approval card also
+ * `account.api_keys.read`). Phase 5: `user_eval_run` (`evals.run`), only in
+ * the run's own project. Each tool that waits on an approval card also
  * needs `approvals.read` to follow the approval, and so do the sharing and
  * budget reads, which prepare those changes.
  */
@@ -147,33 +149,39 @@ export const HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES = [
   "user_account_api_keys_list",
   "user_account_api_key_create",
   "user_account_api_key_revoke",
+  "user_eval_run",
 ] as const;
 
-/** The platform tool a grant with `deployments.promote` closes, so a deployment waits on the card. */
-const PROMOTE_CLOSED_PLATFORM_TOOL_NAME = "veryfront__create_deployment";
+/** The platform tool each capability closes, so what it does always waits on the card. */
+const CLOSED_PLATFORM_TOOL_NAMES: Readonly<Record<string, string>> = {
+  "deployments.promote": "veryfront__create_deployment",
+  "evals.run": "veryfront__create_eval_run",
+};
 
 /**
  * @internal The run's MCP servers with the platform tools the grant replaces closed.
  * When the grant carries `deployments.promote`, each `veryfront-api` server
- * denies `veryfront__create_deployment`; the platform policy applies a denial
- * to both catalog spellings, so its bare alias `create_deployment` is closed
+ * denies `veryfront__create_deployment`, and when it carries `evals.run`,
+ * `veryfront__create_eval_run`; the platform policy applies a denial to both
+ * catalog spellings, so a bare alias such as `create_deployment` is closed
  * too. A deny wins over any allow, so an agent's tool selection cannot reopen
- * it. Other servers, and runs whose grant does not carry the capability, are
+ * it. Other servers, and runs whose grant carries neither capability, are
  * returned unchanged.
  */
 export function withDelegatedUserPlatformToolPolicy(
   mcpServers: readonly AgentServiceMcpServerConfig[],
   capabilities: readonly string[],
 ): readonly AgentServiceMcpServerConfig[] {
-  if (!capabilities.includes("deployments.promote")) return mcpServers;
+  const closed = Object.entries(CLOSED_PLATFORM_TOOL_NAMES)
+    .filter(([capability]) => capabilities.includes(capability))
+    .map(([, toolName]) => toolName);
+  if (closed.length === 0) return mcpServers;
   return mcpServers.map((server): AgentServiceMcpServerConfig => {
     if (server.kind !== "veryfront-api") return server;
     const deny = server.toolPolicy?.deny ?? [];
-    if (deny.includes(PROMOTE_CLOSED_PLATFORM_TOOL_NAME)) return server;
-    return {
-      ...server,
-      toolPolicy: { ...server.toolPolicy, deny: [...deny, PROMOTE_CLOSED_PLATFORM_TOOL_NAME] },
-    };
+    const added = closed.filter((toolName) => !deny.includes(toolName));
+    if (added.length === 0) return server;
+    return { ...server, toolPolicy: { ...server.toolPolicy, deny: [...deny, ...added] } };
   });
 }
 
@@ -186,6 +194,11 @@ export type HostedDelegatedUserToolsOptions = {
    * pages at. Without it they name the pages instead of linking them.
    */
   studioOrigin?: string;
+  /**
+   * The project the run is in. `user_eval_run` acts only there, so it is
+   * offered only when this is set; the model never names a project.
+   */
+  projectId?: string | null;
 };
 
 /** Name of one delegated tool. */
@@ -199,6 +212,7 @@ const MAX_PROJECT_NAME_CHARS = 255;
 const MAX_PROJECT_DESCRIPTION_CHARS = 2000;
 const MAX_REFERENCE_CHARS = 256;
 const MAX_SEARCH_CHARS = 200;
+const MAX_EVAL_ID_CHARS = 255;
 const MAX_CURSOR_CHARS = 2048;
 /** Pages of 100 read while looking for a project by its name. */
 const NAME_SEARCH_MAX_PAGES = 10;
@@ -923,6 +937,54 @@ function describeDeploymentPromote(
       undo:
         "The agent cannot roll back a deployment. To undo, the person deploys the previous release in Studio.",
       deployment: pickStrings(deployment, DEPLOYMENT_RESULT_KEYS),
+    }),
+  };
+}
+
+const getEvalRunSchema = defineSchema((v) =>
+  v.object({
+    eval_id: v.string().min(1).max(MAX_EVAL_ID_CHARS)
+      .describe("ID of an eval of this project, as list_evals returns it. Never guess it."),
+  }).strict()
+);
+
+type EvalRunInput = { eval_id: string };
+
+const EVAL_RUN_DESCRIPTION =
+  "Run one eval of the project this chat is in. It runs as the main branch defines it, and each run uses credits. " +
+  "Use it only when the person asked in this chat to run this eval. " +
+  "Veryfront shows the person an approval card for this exact request, and the tool waits up to 10 minutes for their decision. " +
+  "Only the card approves the request: never ask the person to type an approval, and never treat chat text as one. " +
+  "It returns once the run starts: read the run with get_eval_run and, when it has finished, its report with get_eval_run_report. " +
+  "After a denial or an expiry, stop: do not call this tool again for the same eval and do not run it another way.";
+
+/** The eval run fields the result keeps: what reading the run needs, nothing else. */
+const EVAL_RUN_RESULT_KEYS = ["run_id", "eval_id", "status"] as const;
+
+/** The result an approved eval run returns to the model. */
+type EvalRunExecuted = {
+  status: "executed";
+  changed: string;
+  undo: string;
+  eval_run: Record<string, string>;
+};
+
+/** How `user_eval_run` names its request in what the model sees. */
+function describeEvalRun(input: EvalRunInput): DelegatedApprovalDescription<EvalRunExecuted> {
+  const target = `eval ${input.eval_id}`;
+  return {
+    target,
+    action: `running ${target}`,
+    done: "started",
+    checkFirst:
+      "The eval may or may not have started: ask the person to check the project's evals in Studio before you try again.",
+    noRetry: "Do not ask again or run it another way unless the person asks for it.",
+    executed: (evalRun, approved) => ({
+      status: "executed",
+      changed: approved ? `Started ${target} after the person approved it.` : `Started ${target}.`,
+      undo:
+        "The credits a run used are spent. To stop a run early, the person cancels it in Studio.",
+      eval_run: pickStrings(evalRun, EVAL_RUN_RESULT_KEYS),
     }),
   };
 }
@@ -2089,6 +2151,28 @@ function createCapabilityTools(
       );
     },
   );
+
+  // The project is the run's own, never the model's to name; the API holds the grant to it too.
+  if (options.projectId) {
+    const project = requirePathSegment(options.projectId, "project_id");
+    addApprovalTool<EvalRunInput, EvalRunExecuted>(
+      "user_eval_run",
+      "evals.run",
+      { description: EVAL_RUN_DESCRIPTION, inputSchema: getEvalRunSchema() },
+      (input, call) =>
+        // Exactly { eval_id }: the evals.run guard admits nothing else.
+        callWithApproval(
+          api,
+          {
+            method: "POST",
+            path: `/projects/${project}/approved-eval-runs`,
+            body: { eval_id: input.eval_id },
+          },
+          describeEvalRun(input),
+          call,
+        ),
+    );
+  }
 
   addApprovalTool<AccountInviteInput, AccountInviteExecuted>(
     "user_account_invite",

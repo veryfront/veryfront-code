@@ -67,6 +67,11 @@ describe("tool actsForPerson", () => {
       `cannot declare "account.api_keys.create": agents cannot act for people with account admin capabilities.`,
     );
     assertThrows(
+      () => personTool("afp-evals", ["evals.run"]),
+      Error,
+      `cannot declare "evals.run": only the Veryfront Agent can run evals for people.`,
+    );
+    assertThrows(
       () => personTool("afp-admin-read", ["account.budgets.read"]),
       Error,
       "account admin capabilities",
@@ -509,6 +514,7 @@ describe("capability lists", () => {
     "account.api_keys.read": "read",
     "account.api_keys.create": "approval",
     "account.api_keys.revoke": "approval",
+    "evals.run": "approval",
   };
 
   it("classify every API capability exactly once, each group holding its own tier", () => {

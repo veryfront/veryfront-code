@@ -318,6 +318,13 @@ describe("hosted runtime with a delegated user grant that carries deployments.pr
     assertEquals(executed.filter((name) => name.endsWith("create_deployment")), []);
   });
 
+  it("offers user_eval_run for the run's own project when the grant carries evals.run", async () => {
+    const { offered } = await offeredTools(["evals.run", "approvals.read"]);
+    assert(offered.includes("veryfront__user_eval_run"), offered.join(","));
+    const { offered: without } = await offeredTools(["deployments.promote", "approvals.read"]);
+    assertEquals(without.includes("veryfront__user_eval_run"), false);
+  });
+
   it("binds the grant before any tool is offered, so the tools follow the bound grant", async () => {
     const { offered, renewals } = await offeredTools(["projects.search", "approvals.read"], [
       "projects.search",

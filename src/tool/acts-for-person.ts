@@ -67,8 +67,9 @@ export const ACTS_FOR_PEOPLE_SENSITIVE_CAPABILITIES = [
 ] as const;
 
 /**
- * Delegated capabilities an agent can never declare. The account admin capabilities, and
- * `input_requests.answer`: answering the person's own cards would let an agent approve its own requests.
+ * Delegated capabilities an agent can never declare. The account admin capabilities,
+ * `input_requests.answer`: answering the person's own cards would let an agent approve its own requests,
+ * and `evals.run`, which only the Veryfront Agent holds.
  */
 export const ACTS_FOR_PEOPLE_FORBIDDEN_CAPABILITIES = [
   "input_requests.answer",
@@ -80,6 +81,7 @@ export const ACTS_FOR_PEOPLE_FORBIDDEN_CAPABILITIES = [
   "account.api_keys.read",
   "account.api_keys.create",
   "account.api_keys.revoke",
+  "evals.run",
 ] as const;
 
 /** A delegated capability an agent may declare in its `read` group. */
@@ -237,6 +239,8 @@ function readCapability(owner: string, field: string, value: unknown): ActsForPe
       owner,
       value === "input_requests.answer"
         ? `"${field}" cannot declare "input_requests.answer": an agent cannot answer the person's own approval cards.`
+        : value === "evals.run"
+        ? `"${field}" cannot declare "evals.run": only the Veryfront Agent can run evals for people.`
         : `"${field}" cannot declare "${value}": agents cannot act for people with account admin capabilities.`,
     );
   }
