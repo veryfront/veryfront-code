@@ -7,6 +7,11 @@ import {
   __injectDepsForTests as injectApiDepsForTests,
   type APIContext,
 } from "#veryfront/routing/api/handler.ts";
+import {
+  buildPageAddressEndpoint,
+  PAGE_ADDRESS,
+  PAGE_DATA_REQUEST_HEADER,
+} from "#veryfront/routing/page-data-address.ts";
 import type { AppRouteContext } from "#veryfront/routing/api/module-loader/types.ts";
 import { resetApiHandler } from "#veryfront/server/handlers/request/api/pages-api-handler.ts";
 import {
@@ -273,6 +278,7 @@ function createRendererInitializer(observations: RendererObservation[]): Rendere
         buildVersion: { framework: "task-11", serverStart: 1 },
       });
     },
+    opensAsDocument: () => Promise.resolve(false),
     getAllPages: () => Promise.resolve(["/dashboard"]),
     clearCache: () => Promise.resolve(),
     destroy: () => Promise.resolve(),
@@ -890,16 +896,17 @@ describe("security/application-auth composed integration", () => {
 
       const rendererPaths = [
         ["/dashboard", "ssr"],
-        ["/_veryfront/data/dashboard.json", "data"],
-        ["/_veryfront/page-data/dashboard.json", "page-data"],
+        ["/dashboard", "page-data"],
         ["/_veryfront/pages/dashboard.js", "page-module"],
       ] as const;
       for (const [pathname, kind] of rendererPaths) {
-        const response = await runtime(
-          new Request(`${APP_ORIGIN}${pathname}`, {
-            headers: requestHeaders(sessionA),
-          }),
-        );
+        const isPageData = kind === "page-data";
+        const url = isPageData
+          ? buildPageAddressEndpoint(pathname, APP_ORIGIN)
+          : `${APP_ORIGIN}${pathname}`;
+        const headers = new Headers(requestHeaders(sessionA));
+        if (isPageData) headers.set(PAGE_DATA_REQUEST_HEADER, PAGE_ADDRESS);
+        const response = await runtime(new Request(url, { headers }));
         assertEquals(response.status, 200, `${pathname} must reach its real registry handler`);
         await response.arrayBuffer();
         const middleware = latestMiddlewareObservation(harness.middleware, pathname);
@@ -910,8 +917,9 @@ describe("security/application-auth composed integration", () => {
         );
         assertEquals(middleware.request.headers.get("cookie"), sessionA);
         assertEquals(middleware.request.headers.get("x-veryfront-identity-subject"), null);
+        const servedPath = isPageData ? "/_veryfront/page-data/dashboard.json" : pathname;
         const renderer = harness.renderer.findLast((entry) =>
-          entry.kind === kind && entry.pathname === pathname
+          entry.kind === kind && entry.pathname === servedPath
         );
         assert(renderer, `${pathname} must reach the ${kind} implementation`);
         if (kind === "page-module") {
@@ -924,6 +932,18 @@ describe("security/application-auth composed integration", () => {
           assertEquals(renderer.rawIdentityHeader, null);
         }
       }
+
+      const rendererCalls = harness.renderer.length;
+      for (const kind of ["data", "page-data"]) {
+        const response = await runtime(
+          new Request(`${APP_ORIGIN}/_veryfront/${kind}/dashboard.json`, {
+            headers: requestHeaders(sessionA),
+          }),
+        );
+        await response.arrayBuffer();
+        assertEquals(response.status, 403, `${kind} is served at the address of the page`);
+      }
+      assertEquals(harness.renderer.length, rendererCalls);
 
       await harness.enableWorkerIsolation();
       const workerA = await runtime(
