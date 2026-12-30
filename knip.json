@@ -14,7 +14,7 @@
     "**/*.{test,spec,bench,check,fixture,worker,stories,playwright,preload,test-preload}.{ts,tsx,js,mjs}",
     "**/scripts/**/*.{ts,tsx,js,mjs}",
     "**/{__fixtures__,fixtures}/**/*.{ts,tsx,js,mjs}",
-    "cli/commands/**/*.{ts,tsx}",
+    "cli/commands/**/{command,command-help,handler,index}.{ts,tsx}",
     "cli/{index,main,proxy-main}.ts",
     "extensions/*/vendor/*.js",
     "extensions/ext-dev-ui-react/src/browser-entry.tsx",

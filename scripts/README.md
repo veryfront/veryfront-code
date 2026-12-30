@@ -59,7 +59,15 @@ unused files, exports, types, or package dependencies. For a machine-readable
 report, run `npm run --silent metrics:dead-code -- --reporter json`.
 
 `scripts/metrics/knip.mjs` extends `knip.json` with exports and local aliases from
-the Deno workspace manifests. Add entry points loaded by name to `knip.json`.
+the Deno workspace manifests. Knip follows imports from the CLI router and
+command entry modules to their helpers. Add entry points loaded by name to
+`knip.json`.
+
+The dependency count covers the root `package.json`, which currently declares
+no dependencies. Run `deno task audit` to check the Deno workspace and
+Storybook for known vulnerabilities. Knip does not count unused Deno import
+map entries or extension dependencies.
+
 Check registries, build inputs, and external consumers before removing a
 finding. Keep public API, SDK, CLI, and template surfaces intact.
 
