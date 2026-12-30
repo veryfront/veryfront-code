@@ -35,7 +35,8 @@
       "endpoint": {
         "method": "GET",
         "url": "https://discord.com/api/v10/users/@me"
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "discord__list_guilds",
@@ -69,7 +70,8 @@
             "default": false
           }
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "discord__list_guild_channels",
@@ -87,7 +89,8 @@
             "required": true
           }
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "discord__get_channel_messages",
@@ -126,7 +129,8 @@
             "description": "Return messages around this message ID"
           }
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "discord__send_message",
@@ -160,7 +164,8 @@
             "default": false
           }
         }
-      }
+      },
+      "kind": "destructive"
     },
     {
       "id": "discord__create_dm",
@@ -177,7 +182,8 @@
             "required": true
           }
         }
-      }
+      },
+      "kind": "destructive"
     },
     {
       "id": "discord__edit_message",
@@ -208,7 +214,8 @@
             "required": true
           }
         }
-      }
+      },
+      "kind": "destructive"
     },
     {
       "id": "discord__search_guild_members",
@@ -238,7 +245,8 @@
             "default": 25
           }
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "discord__add_reaction",
@@ -268,7 +276,8 @@
             "required": true
           }
         }
-      }
+      },
+      "kind": "destructive"
     },
     {
       "id": "discord__create_thread",
@@ -303,6 +312,217 @@
             "description": "Minutes of inactivity before the thread auto-archives: 60, 1440, 4320, or 10080"
           }
         }
+      },
+      "kind": "destructive"
+    },
+    {
+      "id": "discord__get_channel",
+      "name": "Get Channel",
+      "description": "Get channel details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/channels/{channelId}",
+        "params": {
+          "channelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord channel ID the bot can access",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "discord__get_message",
+      "name": "Get Message",
+      "description": "Get one channel message",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/channels/{channelId}/messages/{messageId}",
+        "params": {
+          "channelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord channel ID the bot can access",
+            "required": true
+          },
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord message ID; content requires the Message Content intent",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "discord__get_guild",
+      "name": "Get Guild",
+      "description": "Get guild details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true
+          },
+          "with_counts": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include approximate member and presence counts"
+          }
+        }
+      }
+    },
+    {
+      "id": "discord__list_guild_roles",
+      "name": "List Guild Roles",
+      "description": "List guild roles",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}/roles",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "discord__list_guild_members",
+      "name": "List Guild Members",
+      "description": "List members (Server Members intent required)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}/members",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum members to return (1-1000)"
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return members after this user ID; use the last user ID to page"
+          }
+        }
+      }
+    },
+    {
+      "id": "discord__get_guild_member",
+      "name": "Get Guild Member",
+      "description": "Get guild member details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}/members/{userId}",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true
+          },
+          "userId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord user ID",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "discord__search_guild_messages",
+      "name": "Search Guild Messages",
+      "description": "Search messages in a guild",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://discord.com/api/v10/guilds/{guildId}/messages/search",
+        "params": {
+          "guildId": {
+            "type": "string",
+            "in": "path",
+            "description": "Discord guild (server) ID",
+            "required": true
+          },
+          "content": {
+            "type": "string",
+            "in": "query",
+            "description": "Search text (up to 1024 characters); content access requires the Message Content intent"
+          },
+          "slop": {
+            "type": "number",
+            "in": "query",
+            "description": "Word distance (0-100); 0 matches an exact phrase"
+          },
+          "sort_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by relevance or timestamp"
+          },
+          "sort_order": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort order: asc or desc"
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results to return (1-25)"
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Result offset (0-9975); increase by limit to page"
+          },
+          "min_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Return messages after this message ID"
+          },
+          "max_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Return messages before this message ID"
+          },
+          "pinned": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by whether messages are pinned"
+          },
+          "include_nsfw": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include age-restricted channels the bot can access"
+          }
+        }
       }
     }
   ],
@@ -329,7 +549,11 @@
       "icon": "users"
     }
   ],
-  "suggestedWith": ["github", "linear", "notion"],
+  "suggestedWith": [
+    "github",
+    "linear",
+    "notion"
+  ],
   "SETUP_GUIDE": {
     "title": "Discord setup",
     "steps": [
