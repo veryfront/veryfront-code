@@ -345,6 +345,8 @@ export class ServerDataFetcher {
           }, {
             isNeutralError: () =>
               options?.repeatsFailure === true ||
+              // Says nothing about the project's data.
+              useIsolation && isProjectEnvUnavailable(getTrustedProjectEnvSnapshot()) ||
               context.signal?.aborted === true && !(context.signal.reason instanceof TimeoutError),
           });
 

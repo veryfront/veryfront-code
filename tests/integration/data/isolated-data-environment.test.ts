@@ -260,10 +260,15 @@ describe("the environment of page data in the project's own worker", () => {
 
     it(`does not run without knowing the environment (${place})`, async () => {
       await inProject(flags, async (projectDir) => {
-        const error = await assertRejects(() =>
-          read(projectDir, "later", {}, () => markProjectEnvUnavailable(getProjectEnvSnapshot()!))
-        );
-        assertStringIncludes(String(error), "project environment is unavailable");
+        // More often than failures may repeat before a project's data is refused.
+        for (let count = 0; count < 6; count++) {
+          const error = await assertRejects(() =>
+            read(projectDir, "later", {}, () => markProjectEnvUnavailable(getProjectEnvSnapshot()!))
+          );
+          assertStringIncludes(String(error), "project environment is unavailable");
+        }
+        const seen = await read(projectDir, "later", { GREETING: "a" }) as string[];
+        assertEquals([...new Set(seen)], ["a"]);
       });
     });
 
