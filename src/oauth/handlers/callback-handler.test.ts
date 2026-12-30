@@ -874,11 +874,19 @@ async function expectCallbackLog(
       user_id: "fixture-user",
     });
     const response = await runWithRequestContextAsync(
-      { logger, requestId: "fixture-request" },
+      {
+        logger,
+        requestId: "fixture-request",
+        projectSlug: "fixture-project",
+        projectId: "fixture-project-id",
+        userId: "fixture-user",
+      },
       () => callback(request),
     );
     assertEquals(entries[0]?.request_url, undefined);
     assertEquals(entries[0]?.user_id, undefined);
+    assertEquals(entries[0]?.project_slug, "fixture-project");
+    assertEquals(entries[0]?.project_id, "fixture-project-id");
     assertEquals(
       entries.map(({ level, message, context }) => ({ level, message, context })),
       [{ level, message, context: { serviceId: TEST_CONFIG.serviceId } }],

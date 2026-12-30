@@ -1,4 +1,5 @@
 import { getBaseLogger, logger as baseLogger } from "#veryfront/utils";
+import { getRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
 import {
   type EnvironmentConfig,
@@ -32,6 +33,16 @@ import type { GetUserIdFn } from "./init-handler.ts";
 const logger = baseLogger.component("o-auth");
 // Request loggers can include the callback URL and current user.
 const transactionLogger = getBaseLogger("VERYFRONT").component("o-auth");
+
+/** Take only the project from the request, so an operator can tell whose callback it is. */
+function transactionLogContext(serviceId: string | undefined): Record<string, string> {
+  const { projectSlug, projectId } = getRequestContext() ?? {};
+  return {
+    ...(serviceId === undefined ? {} : { serviceId }),
+    ...(projectSlug === undefined ? {} : { project_slug: projectSlug }),
+    ...(projectId === undefined ? {} : { project_id: projectId }),
+  };
+}
 
 /** Options accepted by oauth callback handler. */
 export interface OAuthCallbackHandlerOptions {
@@ -237,7 +248,7 @@ function createOAuthCallbackRuntime(
   function rejectTransaction(): Promise<Response> {
     transactionLogger.warn(
       "OAuth callback transaction cookie missing or unmatched",
-      defaultErrorServiceId === undefined ? {} : { serviceId: defaultErrorServiceId },
+      transactionLogContext(defaultErrorServiceId),
     );
     return handleError("invalid_state", defaultErrorServiceId);
   }
@@ -333,13 +344,14 @@ function createOAuthCallbackRuntime(
 
     try {
       if (getUserId !== undefined && await getUserId(request) !== storedState.userId) {
-        transactionLogger.warn("OAuth callback current user does not match the initiating user", {
-          serviceId,
-        });
+        transactionLogger.warn(
+          "OAuth callback current user does not match the initiating user",
+          transactionLogContext(serviceId),
+        );
         return handleError("invalid_state", serviceId);
       }
     } catch {
-      transactionLogger.error("OAuth user lookup failed", { serviceId });
+      transactionLogger.error("OAuth user lookup failed", transactionLogContext(serviceId));
       return handleError("callback_error", serviceId);
     }
 
