@@ -62,11 +62,11 @@ test("partial failure never advances the cursor or retries a refusal", async () 
   await assert.rejects(announce(
     { version: rc(2) },
     {
-      async dispatch(repo, payload) {
+      dispatch(repo, payload) {
         calls.push([repo, payload.version]);
         if (repo === "two") throw new Error("refused");
       },
-      async saveReceipt() {
+      saveReceipt() {
         saved = true;
       },
     },
@@ -81,10 +81,10 @@ test("all recipients receive one version before the receipt advances", async () 
   await announce(
     { version: rc(2) },
     {
-      async dispatch(repo, payload) {
+      dispatch(repo, payload) {
         calls.push([repo, payload.version]);
       },
-      async saveReceipt(value) {
+      saveReceipt(value) {
         calls.push(value);
       },
     },
@@ -102,8 +102,8 @@ test("historical manual dispatch records actual version without moving the curso
   await announce(
     { version: rc(0), cursorVersion: rc(1) },
     {
-      async dispatch() {},
-      async saveReceipt(value) {
+      dispatch() {},
+      saveReceipt(value) {
         saved = value;
       },
     },
@@ -149,7 +149,7 @@ function runMain(
     const executable = join(directory, "gh");
     writeFileSync(
       executable,
-      `#!${process.execPath}
+      `#!/usr/bin/env node
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const path = require('node:path');
@@ -183,7 +183,7 @@ if (args[0] === 'release' && args[1] === 'view') {
     chmodSync(executable, 0o755);
     let mode = stableRace || defer ? "publish" : "schedule";
     if (manual) mode = "manual";
-    const result = spawnSync(process.execPath, [
+    const result = spawnSync("node", [
       fileURLToPath(new URL("../../../scripts/ci/release-announcement.mjs", import.meta.url)),
     ], {
       encoding: "utf8",
