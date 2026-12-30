@@ -24,16 +24,39 @@ import type {
   ContentProcessingResult,
   ContentProcessor,
 } from "veryfront/extensions/content";
-import { compileMdx } from "./compiler/mdx-compile.ts";
-import { compileMarkdown } from "./compiler/markdown-compile.ts";
 import { getRehypePlugins, getRemarkPlugins } from "./plugins/plugin-loader.ts";
 
+// Every server start loads this entry, also for projects without Markdown. The
+// compilers and their syntax highlighters load on first compile instead, which
+// keeps about 125 ms of module evaluation out of compiled-binary startup.
+type MdxCompileModule = typeof import("./compiler/mdx-compile.ts");
+type MarkdownCompileModule = typeof import("./compiler/markdown-compile.ts");
+
+let mdxCompileModule: Promise<MdxCompileModule> | undefined;
+let markdownCompileModule: Promise<MarkdownCompileModule> | undefined;
+
+function loadMdxCompile(): Promise<MdxCompileModule> {
+  mdxCompileModule ??= import("./compiler/mdx-compile.ts").catch((error) => {
+    mdxCompileModule = undefined;
+    throw error;
+  });
+  return mdxCompileModule;
+}
+
+function loadMarkdownCompile(): Promise<MarkdownCompileModule> {
+  markdownCompileModule ??= import("./compiler/markdown-compile.ts").catch((error) => {
+    markdownCompileModule = undefined;
+    throw error;
+  });
+  return markdownCompileModule;
+}
+
 class MdxContentProcessor implements ContentProcessor {
-  compileMdx(options: ContentCompileOptions): Promise<ContentProcessingResult> {
-    return compileMdx(options);
+  async compileMdx(options: ContentCompileOptions): Promise<ContentProcessingResult> {
+    return (await loadMdxCompile()).compileMdx(options);
   }
-  compileMarkdown(options: ContentCompileOptions): Promise<ContentProcessingResult> {
-    return compileMarkdown(options);
+  async compileMarkdown(options: ContentCompileOptions): Promise<ContentProcessingResult> {
+    return (await loadMarkdownCompile()).compileMarkdown(options);
   }
   getRemarkPlugins(): ContentPlugin[] {
     return getRemarkPlugins() as ContentPlugin[];
