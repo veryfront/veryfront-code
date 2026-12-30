@@ -73,6 +73,7 @@ const KEPT = [
   "github-prerelease",
   "release",
   "publish-public-release",
+  "prepare-next-rc",
   "registry-validation-rc",
   "npm-registry-validation-rc",
   "quality-gate-registry",
@@ -252,6 +253,7 @@ describe("tested merge-queue run workflow", () => {
   });
 
   it("rejects maintenance RC publication from untrusted refs before recording a release number", async () => {
+    // Match the default Actions Bash shell, which exits on failed commands.
     const tested = job(await readJobs(), "tested-run");
     const validation = String(namedStep(tested, "Validate maintenance release number").run);
     for (
@@ -271,7 +273,7 @@ describe("tested merge-queue run workflow", () => {
       ] as const
     ) {
       const output = await new Deno.Command("bash", {
-        args: ["-c", validation],
+        args: ["-e", "-c", validation],
         env: {
           GITHUB_OUTPUT: "/dev/null",
           GITHUB_REF: githubRef,
@@ -299,6 +301,7 @@ describe("tested merge-queue run workflow", () => {
     ) {
       const output = await new Deno.Command("bash", {
         args: [
+          "-e",
           "-c",
           'gh() { if [ "$FAIL_READ" = true ]; then return 1; fi; echo "$BRANCH_IDENTITY"; }\n' +
           validation,
@@ -328,6 +331,7 @@ describe("tested merge-queue run workflow", () => {
     try {
       const output = await new Deno.Command("bash", {
         args: [
+          "-e",
           "-c",
           'gh() { echo "{\\"sha\\":\\"expected-head\\",\\"protected\\":true}"; }\n' + validation,
         ],

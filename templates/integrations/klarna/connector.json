@@ -182,6 +182,31 @@
           }
         }
       }
+    },
+    {
+      "id": "klarna__get_refund",
+      "name": "Get Refund",
+      "description": "Get refund details for an order",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}/refunds/{refundId}",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Klarna order ID",
+            "required": true
+          },
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Refund ID from the order refunds or the Refund-ID response header",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

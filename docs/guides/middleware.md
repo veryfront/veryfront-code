@@ -69,6 +69,16 @@ performs application authentication.
 
 ### Rate limiting
 
+**By default, all visitors share one quota per limiter instance.** Once they
+reach the limit, every visitor receives HTTP 429 until the window resets.
+For separate quotas, supply a `keyGenerator` that returns a trusted client or
+account identifier.
+
+Only enable `trustProxy` when requests always pass through a trusted proxy
+that sets the client address. The limiter uses the rightmost address in
+`X-Forwarded-For`, then falls back to `X-Real-IP`. Requests with neither
+address share the default quota.
+
 ```ts
 import { rateLimit } from "veryfront/middleware";
 
@@ -78,10 +88,6 @@ const limiter = rateLimit({
   trustProxy: true, // Only behind a trusted reverse proxy
 });
 ```
-
-Forwarded client-address headers are ignored by default. If the app is not
-behind a trusted reverse proxy, use `keyGenerator` with a trusted client or
-account identifier.
 
 ### Logging
 

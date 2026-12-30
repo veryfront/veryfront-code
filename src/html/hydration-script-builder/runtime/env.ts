@@ -8,7 +8,10 @@
  * HMR depend on is written down rather than implied.
  */
 
+import type { BuildVersionSnapshot } from "#veryfront/routing/page-data-address.ts";
 import type { HydrationDataStructure } from "../types.ts";
+
+export type { BuildVersionSnapshot };
 
 /** A page-data payload: the server-written hydration data plus SPA-only fields. */
 export interface PageDataPayload extends Partial<HydrationDataStructure> {
@@ -21,12 +24,6 @@ export interface PageDataPayload extends Partial<HydrationDataStructure> {
   /** Set when a server-owned layout means the route cannot render client-side. */
   requiresFullDocumentNavigation?: boolean;
   dependencyPinningCacheKey?: string;
-}
-
-export interface BuildVersionSnapshot {
-  framework?: string;
-  serverStart?: number;
-  projectUpdated?: string;
 }
 
 export interface RouteTimingEntry {

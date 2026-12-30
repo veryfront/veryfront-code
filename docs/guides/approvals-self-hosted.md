@@ -52,6 +52,7 @@ import { approvals, transferFunds } from "./approvals.ts";
 const treasury = agent({
   id: "treasury",
   model: "anthropic/claude-sonnet-4-6",
+  system: "Pay suppliers with the transfer_funds tool.",
   tools: { transfer_funds: transferFunds },
 });
 

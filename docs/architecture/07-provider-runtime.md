@@ -89,6 +89,13 @@ Hosted model bridges preserve this capability.
 Veryfront Cloud models advertise `runtimeCapabilities.streamRequiresFinish`. The
 runtime waits for a provider finish or error event instead of ending these streams
 at the local idle or tool commit grace deadline. Provider HTTP deadlines and caller
-cancellation still apply. The active lifecycle keeps its existing attempt budget.
+cancellation still apply.
+
+In the active lifecycle, `streamRequiresFinish` makes the attempt budget an
+inactivity limit (300 seconds by default). Each provider part renews the limit.
+Synthetic tool status events never renew it. A stream with continuing provider
+activity has no total lifecycle time cap. Other active streams keep the fixed
+attempt limit.
+
 EOF without a terminal event fails the stream. This capability does not establish
 that gateway billing has settled. Local model idle behavior remains compatible.

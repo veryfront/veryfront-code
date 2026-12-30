@@ -1,3 +1,4 @@
+import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assert,
@@ -2229,6 +2230,59 @@ describe("RenderPipeline behavior", () => {
     assertEquals(pageData.appPath, "components/app.tsx");
   });
 
+  for (const resolvedRouter of ["app", "pages"] as const) {
+    it(`keeps the ${resolvedRouter} match for isolated page-data error boundaries`, async () => {
+      const previous = getHostEnv("WORKER_ISOLATION_SSR");
+      const master = getHostEnv("WORKER_ISOLATION_ENABLED");
+      await __resetPoolForTests();
+      setEnv("WORKER_ISOLATION_ENABLED", "1");
+      setEnv("WORKER_ISOLATION_SSR", "1");
+      try {
+        const pagePath = "/project/src/pages/[id]/page.tsx";
+        const pipeline = createPipeline(pagePath, {
+          config: {
+            experimental: { rsc: true },
+            directories: { app: "src", pages: "src/pages" },
+          } as any,
+        });
+        const internal = pipeline as any;
+        internal.config.pageResolver.resolvePage = async () => ({
+          resolvedRouter,
+          entity: { path: pagePath, content: "export default null;", frontmatter: {} },
+        });
+        internal.config.adapter.fs.readFile = async (path: string) => {
+          if (path === "/project/src/error.tsx") return "export default null;";
+          throw createNotFoundLikeError(path);
+        };
+        internal.resolveDataFetching = async () => ({
+          pageProps: {},
+          params: { id: "7" },
+          layoutProps: new Map(),
+        });
+        internal.extractMdxMetadata = async () => ({ frontmatter: {}, headings: [] });
+        internal.resolvePageDataCss = async () => ({});
+        const result = await pipeline.resolvePageData(
+          resolvedRouter === "app" ? "/pages/7" : "/7/page",
+          { dependencyPinningCacheKey: "off" },
+        );
+        assertEquals(result.errorPath, resolvedRouter === "app" ? "src/error.tsx" : undefined);
+        assertEquals(
+          await internal.usesServerClientBoundaries({
+            resolvedRouter,
+            entity: { path: pagePath, content: "export default null;" },
+          }, []),
+          resolvedRouter === "app",
+        );
+      } finally {
+        await __resetPoolForTests();
+        if (master === undefined) deleteEnv("WORKER_ISOLATION_ENABLED");
+        else setEnv("WORKER_ISOLATION_ENABLED", master);
+        if (previous === undefined) deleteEnv("WORKER_ISOLATION_SSR");
+        else setEnv("WORKER_ISOLATION_SSR", previous);
+      }
+    });
+  }
+
   it("resolvePageData includes the matched app-router error boundary path", async () => {
     const slug = "/blog/hello";
     const projectId = "proj-error-path";
@@ -2307,6 +2361,48 @@ describe("RenderPipeline behavior", () => {
     assertEquals(pageData.releaseId, "rel-1");
   });
 
+  it("compares hosted preview content across replicas with different metadata ages", async () => {
+    const slug = "/replicas";
+    const projectId = "proj-replicas";
+    const pipeline = createPipeline("/project/pages/replicas.tsx", { isLocalProject: false });
+    let updated = "2026-01-02T00:00:00Z";
+    let fingerprint: string | undefined = "a".repeat(64);
+    (pipeline as any).loadModule = async () => ({});
+    (pipeline as any).config.adapter.fs = {
+      exists: async () => false,
+      isMultiProjectMode: () => true,
+      isVeryfrontAdapter: () => true,
+      getUnderlyingAdapter: () => ({
+        getProjectData: async () => ({ updated_at: updated }),
+      }),
+      getSourceSnapshotFingerprint: async () => fingerprint,
+    };
+    const options = { projectId, environment: "preview", releaseId: "last-published" } as const;
+    const readBuild = async () => {
+      cachePageCss(getPageCssCacheKey(projectId, "preview", slug, updated), "/* cached css */");
+      return (await pipeline.resolvePageData(slug, options)).buildVersion;
+    };
+    const build = await readBuild();
+    assertEquals(build.serverStart, 0);
+    assertEquals(build.projectUpdated, updated);
+    assert(build.projectRevision && !build.projectRevision.includes(fingerprint));
+    updated = "2026-01-01T00:00:00Z";
+    assertEquals(await pipeline.opensAsDocument(slug, { build }, options), false);
+    fingerprint = "b".repeat(64);
+    assertEquals(await pipeline.opensAsDocument(slug, { build }, options), true);
+    fingerprint = undefined;
+    const fallback = await readBuild();
+    assertEquals(fallback.projectUpdated, updated);
+    assertEquals(fallback.projectRevision, undefined);
+    assertEquals(await pipeline.opensAsDocument(slug, { build }, options), true);
+    (pipeline as any).config.adapter.fs.getSourceSnapshotFingerprint = async () => {
+      throw new Error("snapshot unavailable");
+    };
+    assertEquals(await readBuild(), fallback);
+    updated = "2026-01-03T00:00:00Z";
+    assertEquals(await pipeline.opensAsDocument(slug, { build: fallback }, options), true);
+  });
+
   it("resolvePageData includes projectUpdated in buildVersion when available", async () => {
     const slug = "/behavior-build-version";
     const projectId = "proj-build-version";
@@ -2336,6 +2432,9 @@ describe("RenderPipeline behavior", () => {
     });
 
     assertEquals(pageData.buildVersion.projectUpdated, projectUpdated);
+    assert(pageData.buildVersion.serverStart > 0);
+    const beforeRestart = { ...pageData.buildVersion, serverStart: 1 };
+    assertEquals(await pipeline.opensAsDocument(slug, { build: beforeRestart }), true);
   });
 
   it("resolvePageData serializes non-empty layouts with project-relative paths", async () => {

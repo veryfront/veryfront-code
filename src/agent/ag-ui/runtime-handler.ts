@@ -1,4 +1,5 @@
 import { readAgentAvatarUrl } from "#veryfront/agent/runtime-agent-config.ts";
+import { streamAgentRequest } from "#veryfront/agent/factory.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { isResponseLike } from "../service/response-like.ts";
@@ -249,10 +250,8 @@ async function createAgUiRuntimeDirectStreamResponse(
     onToolCallSeen?: (toolCallId: string) => Promise<void> | void;
   },
 ): Promise<Response> {
-  await agent.clearMemory();
-
   let completedResponse: AgentResponse | null = null;
-  const result = await agent.stream({
+  const result = await streamAgentRequest(agent, {
     messages: normalizeAgUiRuntimeMessages(request.messages),
     context: buildStreamContext(request, baseContext),
     onFinish: (response) => {

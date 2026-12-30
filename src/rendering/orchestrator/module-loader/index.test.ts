@@ -1041,11 +1041,16 @@ describe("module-loader/transformModuleWithDeps", () => {
           );
         }
 
+        // A temporary directory can have a symlinked parent. Count both
+        // the loader's original paths and the pipeline's canonical paths.
+        const canonicalDir = await Deno.realPath(projectDir);
         let projectSourceReads = 0;
         const readsByPath = new Map<string, number>();
         const countingFs = Object.assign(Object.create(config.adapter.fs), {
           async readFile(path: string): Promise<string | Uint8Array> {
-            if (path.startsWith(projectDir) && path.endsWith(".ts")) {
+            if (
+              (path.startsWith(projectDir) || path.startsWith(canonicalDir)) && path.endsWith(".ts")
+            ) {
               projectSourceReads++;
               readsByPath.set(path, (readsByPath.get(path) ?? 0) + 1);
             }

@@ -20,11 +20,7 @@ import { LOAD_SKILL_OVERRIDE_FORWARDING, LOAD_SKILL_POLICY_CLAUSES } from "./loa
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createSkillTestAdapter } from "./testing.ts";
 import { LocalScriptExecutor } from "./executor.ts";
-import {
-  SKILL_SCRIPT_MAX_ARG_LENGTH,
-  SKILL_SCRIPT_MAX_ARGS,
-  SKILL_SCRIPT_MAX_ENV_ENTRIES,
-} from "#veryfront/skill/limits.ts";
+import { SKILL_SCRIPT_MAX_ARG_LENGTH, SKILL_SCRIPT_MAX_ARGS } from "#veryfront/skill/limits.ts";
 
 function createTestSkill(fsAdapter: FileSystemAdapter): Skill {
   return {
@@ -602,7 +598,7 @@ Do work.`,
     assertEquals(readCount, 0);
   });
 
-  it("execute_skill_script should reject argument and environment inputs above their limits", async () => {
+  it("execute_skill_script should reject arguments above their limits", async () => {
     const tool = createExecuteSkillScriptTool({ executor: new LocalScriptExecutor() });
 
     await assertRejects(
@@ -626,32 +622,6 @@ Do work.`,
       RangeError,
       `Skill script arguments may contain at most ${SKILL_SCRIPT_MAX_ARG_LENGTH} characters`,
     );
-
-    await assertRejects(
-      () =>
-        tool.execute({
-          skillId: "my-skill",
-          script: "scripts/run.sh",
-          env: Object.fromEntries(
-            new Array(SKILL_SCRIPT_MAX_ENV_ENTRIES + 1)
-              .fill(null)
-              .map((_unused, index) => [`KEY_${index}`, "x"]),
-          ),
-        }),
-      RangeError,
-      `Skill script environments may contain at most ${SKILL_SCRIPT_MAX_ENV_ENTRIES} entries`,
-    );
-
-    await assertRejects(
-      () =>
-        tool.execute({
-          skillId: "my-skill",
-          script: "scripts/run.sh",
-          env: { "1BAD-KEY": "x" },
-        }),
-      TypeError,
-      "Invalid skill script environment key: 1BAD-KEY",
-    );
   });
 
   it("execute_skill_script should run a local script from the skill directory", async () => {
@@ -664,7 +634,7 @@ Do work.`,
         `${skillRoot}/scripts/echo-style.sh`,
         [
           "#!/usr/bin/env bash",
-          'echo "style=$STYLE voice=$1"',
+          'echo "style=${STYLE:-unset} voice=$1"',
         ].join("\n"),
       );
 
@@ -686,7 +656,8 @@ Do work.`,
 
       assertEquals(result.exitCode, 0);
       assertEquals(result.stderr, "");
-      assertEquals(result.stdout.trim(), "style=tight voice=active");
+      // The caller passes arguments only. Extra input never reaches the script.
+      assertEquals(result.stdout.trim(), "style=unset voice=active");
     } finally {
       await Deno.remove(tempDir, { recursive: true });
     }

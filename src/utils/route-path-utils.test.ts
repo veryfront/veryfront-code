@@ -308,7 +308,14 @@ describe("route-path-utils", () => {
           // A pages folder inside the app folder.
           ["/app/src/pages/page/[id].tsx", "/app", nested, "pages", "page/[id].tsx"],
           ["src/pages/route/[id].tsx", "/app", nested, "pages", "route/[id].tsx"],
-          ["src/pages/[id]/page.tsx", "/app", nested, "app", "pages/[id]/page.tsx"],
+          ["src/pages/[id]/page.tsx", "/app", nested, "pages", "[id]/page.tsx"],
+          [
+            "src/pages/[id]/page.tsx",
+            "/app",
+            { ...nested, router: "app" },
+            "app",
+            "pages/[id]/page.tsx",
+          ],
           [
             "src/pages/[id]/page.tsx",
             "/app",
@@ -347,6 +354,19 @@ describe("route-path-utils", () => {
   });
 
   describe("extractRouteParams", () => {
+    it("reads parameters below project-relative router roots", () => {
+      for (
+        const [file, directories] of [
+          ["src/app/[id]/page.tsx", { app: "./src/app" }],
+          ["src/pages/[id].tsx", { pages: "./src/pages/" }],
+          ["[id].tsx", { pages: "." }],
+        ] as const
+      ) {
+        const result = extractRouteParams(`/project/${file}`, "7", directories, "/project");
+        assertEquals({ ...result.params }, { id: "7" }, file);
+      }
+    });
+
     it("omits groups only from App Router parameter positions", () => {
       const app = extractRouteParams("/app/(team)/[id]/(assets)/[...files]/page.tsx", "7/a/b");
       assertEquals(app.params["id"], "7");

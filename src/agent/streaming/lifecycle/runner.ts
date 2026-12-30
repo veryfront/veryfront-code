@@ -126,11 +126,22 @@ export function runStreamLifecycle<TProviderPart>(
       );
       cleanup();
     };
-    const attemptDeadline = createAbsoluteDeadline({
-      timer: createClockDeadlineTimer(policy.clock),
-      delayMs: policy.attemptTimeoutMs,
-      onDeadline: settleAttemptTimeout,
-    });
+    const armAttemptDeadline = () =>
+      createAbsoluteDeadline({
+        timer: createClockDeadlineTimer(policy.clock),
+        delayMs: Math.max(0, deadlines.attemptDeadlineMs - policy.clock.nowMs()),
+        onDeadline: settleAttemptTimeout,
+      });
+    let attemptDeadline = armAttemptDeadline();
+    // A read can settle while the consumer holds a status frame. Count it
+    // once at settlement, even if decoding waits until the consumer resumes.
+    const onProviderPart = (part: TProviderPart, settledAtMs: number) => {
+      if (outcome.settled || settledAtMs >= deadlines.attemptDeadlineMs) return;
+      if (input.provider.isProviderActivity?.(part) === false) return;
+      attemptDeadline.dispose();
+      deadlines.renewAttemptDeadline(settledAtMs);
+      attemptDeadline = armAttemptDeadline();
+    };
     try {
       if (activeCancellation.source) return;
       try {
@@ -162,7 +173,11 @@ export function runStreamLifecycle<TProviderPart>(
             );
             return;
           }
-          pendingRead = trackProviderRead(read, policy.clock);
+          pendingRead = trackProviderRead(
+            read,
+            policy.clock,
+            policy.streamRequiresFinish ? onProviderPart : undefined,
+          );
         }
         deadlines.resumeProviderWait(reducer.snapshot);
         const raced = await deadlines.raceProviderRead(

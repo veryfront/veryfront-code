@@ -109,6 +109,7 @@ import { baseUiAdapter } from "./ui-adapters/base-ui.tsx";
 
 <UIAdapterProvider adapter={baseUiAdapter}>
   {/* every Popover / Dialog below now runs on Base UI's mechanics */}
+  <App />
 </UIAdapterProvider>;
 ```
 
@@ -118,6 +119,8 @@ the rest on the builtin:
 ```tsx
 // popover + dialog on Base UI; menu/tooltip/select stay on the builtin
 <UIAdapterProvider adapter={{ popover: baseUiPopover, dialog: baseUiDialog }}>
+  <App />
+</UIAdapterProvider>;
 ```
 
 ### Getting an adapter

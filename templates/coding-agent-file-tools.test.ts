@@ -280,6 +280,34 @@ describe("templates/coding-agent file tools", () => {
       assertEquals(calls, []);
     });
 
+    it("applies the same file selection to each operation", async () => {
+      const { hostedProjectFiles } = await loadProjectFilesModule();
+      const { calls, context } = hostedProject({
+        ".env.local": "sample",
+        ".gitignore": "dist",
+        "app/.env": "sample",
+        "app/page.tsx": PAGE,
+      }, { pageSize: 1 });
+      const files = hostedProjectFiles(context.executePlatformTool!);
+      for (
+        const path of [
+          ".env.local",
+          "app/.env",
+          ".git/config",
+          "app/Node_Modules/pkg/index.js",
+          "app\\.GIT\\config",
+          "app/../.env.test",
+        ]
+      ) {
+        assertEquals(await files.list(path), { notFound: true });
+        assertEquals(await files.read(path), { notFound: true });
+        await assertRejects(() => files.write(path, "changed"), Error, "File not found");
+      }
+      assertEquals(calls, []);
+      assertEquals(await files.list("."), { files: [".gitignore"] });
+      assertEquals(await files.list("app"), { files: ["page.tsx"] });
+    });
+
     it("reads a project file through the platform", async () => {
       const { calls, context } = hostedProject(sampleProject());
       assertEquals(await readFile.execute({ path: "./app/page.tsx" }, context), {

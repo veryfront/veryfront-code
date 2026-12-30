@@ -289,7 +289,7 @@ export class LayoutApplicator {
         }
 
         const pageFilePath = pageInfo.entity.path;
-        const routerMode = resolveRouterModeForPage(
+        const routerMode = pageInfo.resolvedRouter ?? resolveRouterModeForPage(
           this.projectDir,
           pageFilePath,
           this.config,
