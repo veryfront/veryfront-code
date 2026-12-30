@@ -151,7 +151,7 @@ import {
   planClientPageIsland,
   startsAsAppRouterPage,
 } from "#veryfront/rendering/rsc/page-island.ts";
-import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
+import { mayHaveWrapper } from "../layouts/utils/discovery.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
 
 // Extracted modules
@@ -575,20 +575,10 @@ export class RenderPipeline {
         isLocalProject: this.config.isLocalProject,
         environment: options?.environment,
       }),
-      isWrapped: async () => nestedLayouts.length > 0 || await this.hasAppComponent(),
+      isWrapped: async () =>
+        nestedLayouts.length > 0 || Boolean(this.config.config?.app) ||
+        await mayHaveWrapper(pageInfo.entity.path, this.config.projectDir, this.config.adapter),
     });
-  }
-
-  /** Whether the server or a click puts an App component around the page. */
-  private async hasAppComponent(): Promise<boolean> {
-    const { projectDir, adapter, config } = this.config;
-    try {
-      return await resolveAppComponentPath(projectDir, adapter, config) !== null ||
-        await this.resolveAppPath() !== undefined;
-    } catch {
-      // Rendering the page reports the error.
-      return true;
-    }
   }
 
   /** Warn, without waiting, about page and layout code that has no effect. */
