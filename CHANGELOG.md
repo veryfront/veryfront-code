@@ -6,16 +6,19 @@ versions are listed at
 
 ## Unreleased
 
-### Breaking
-
-#### Update agent route inputs
+### Breaking: Update agent route inputs
 
 Pass route context with `agent.respond(request, { context })`. The one-argument
 form still works and ignores the body's `context` field. Keep system instructions
-on the agent. HTTP messages accept the user, assistant, and tool roles.
+on the agent. HTTP messages accept the user, assistant, and tool roles; a request
+with a `system` message gets a 400. `useChat` keeps system messages in its local
+history and leaves them out of the request.
 
 When `allowedModels` is nonempty, use a listed override for `generate()`,
 `stream()`, and HTTP requests. Omit the override to use the configured default.
+
+Knowledge search uses `context.apiUrl` only when `context.authToken` is set too.
+Otherwise it uses `VERYFRONT_API_URL`. Pass both, or neither.
 
 ## 0.1.1298 - 2026-12-30
 
