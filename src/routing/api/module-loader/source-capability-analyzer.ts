@@ -3174,9 +3174,8 @@ function objectPropertyValues(
 /** Whether an identifier names a binding initialized only with object literals. */
 function holdsOnlyObjectLiterals(expression: ASTNode, scope: Scope): boolean {
   if (expression.type !== "Identifier" || typeof expression.name !== "string") return false;
-  const binding = resolveBinding(scope, expression.name);
-  return binding !== null &&
-    binding.initializers.every((value) => value.type === "ObjectExpression");
+  const initializers = resolveBinding(scope, expression.name)?.initializers;
+  return initializers?.every((value) => value.type === "ObjectExpression") ?? false;
 }
 
 /** The values of a property of a member expression, such as `value.key`. */
