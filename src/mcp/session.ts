@@ -56,6 +56,11 @@ export class SessionManager {
     return true;
   }
 
+  /** Whether a session with this id is still held, whoever owns it. */
+  has(id: string): boolean {
+    return this.sessions.has(id);
+  }
+
   terminate(id: string): void {
     this.remove(id);
     if (this.sessions.size === 0) this.sessionHeaderRequired = false;
