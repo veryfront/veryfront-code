@@ -247,12 +247,12 @@ export function findOverriddenLayoutTags(
  * keeps the page's values and one copy of each tag:
  *
  * - While React starts the page, its copy of a tag replaces the server's.
- * - The page's title, or the inner layout's if the page has none, stays before
- *   the titles of the layouts. React would write a layout's title into the
- *   first title it finds, except into one with an itemprop attribute, as on the
- *   titles that `Head` manages. A title that React adds for the page later is
- *   the page's title for as long as it is there. A title that takes its place at
- *   once is the page's too, whatever its text, until an inner layout's arrives.
+ * - The best title is first: one that `Head` manages, then the newest that React
+ *   adds for the page, then the page's from the server, then the innermost
+ *   layout's. A title with the text of a layout's counts as the layout's. If it
+ *   takes the place of React's last title for the page, the server's counts no more.
+ * - The first title of the server has an itemprop attribute, as the titles that
+ *   `Head` manages have. React would write a layout's title into it otherwise.
  * - React's copy of a tag that the page or an inner layout replaced loses its
  *   attributes and has no effect, as long as the page has another such tag.
  *
@@ -267,7 +267,7 @@ export function buildLayoutHeadScript(
 ): string {
   return `<script${buildNonceAttribute(nonce)}>
 (function(){
-  var head=document.head,own=[].slice.call(head.children),titles=[].slice.call(head.querySelectorAll("title"),0,1),started=false,taken=[],layoutTitles=${
+  var head=document.head,own=[].slice.call(head.children),started=false,layoutTitles=${
     jsonForInlineScript(layout.titles)
   },overridden=${jsonForInlineScript(overridden)};
   function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");c.removeAttribute("itemprop");return c}
@@ -284,31 +284,41 @@ export function buildLayoutHeadScript(
   })&&[].some.call(head.children,function(e){
     return e!==node&&kind(e)===kind(node);
   })}
-  function takesPlace(node){
-    if(!titles[0])return false;
-    if(titles[0].parentNode!==head)return true;
-    return taken.indexOf(titles[0])>=0&&layoutTitles.indexOf(node.text)>=layoutTitles.indexOf(titles[0].text);
+  var SERVER=layoutTitles.length,PAGE=SERVER+1,titles=[],server=head.querySelector("title");
+  function track(node,rank){titles=titles.filter(function(t){return t.node!==node}).concat({node:node,rank:rank})}
+  function hasPageTitle(){return titles.some(function(t){return t.rank===PAGE})}
+  function showBestTitle(){
+    var best=titles.reduce(function(a,b){return b.rank>=a.rank?b:a},{rank:-1}).node;
+    var first=head.querySelector("title"),top=head.querySelector("title[${HEAD_REACT_MANAGED_ATTRIBUTE}]")||best;
+    if(top&&top.parentNode===head&&top!==first)head.insertBefore(top,first);
   }
   function added(node){
     if(node.parentNode!==head||!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||!usedByReact(node))return;
     if(isOverridden(node)){[].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});return}
-    var isLayoutTitle=node.tagName==="TITLE"&&layoutTitles.indexOf(node.text)>=0;
+    var place=node.tagName==="TITLE"?layoutTitles.lastIndexOf(node.text):-1,isLayoutTitle=place>=0,replaced=null;
     if(!started||isLayoutTitle)own=own.filter(function(e){
       if(usedByReact(e)||!plain(e).isEqualNode(plain(node)))return true;
       e.remove();
-      titles=titles.map(function(t){return t===e?node:t});
+      titles.forEach(function(t){if(t.node===e)replaced=t});
       return false;
     });
-    if(node.tagName==="TITLE"&&(!isLayoutTitle||takesPlace(node))){titles.unshift(node);if(isLayoutTitle)taken.push(node)}
-    var first=head.querySelector("title[${HEAD_REACT_MANAGED_ATTRIBUTE}]")||titles[0];
-    if(first&&first.parentNode===head&&first!==head.querySelector("title"))head.insertBefore(first,head.querySelector("title"));
+    if(node.tagName==="TITLE")track(node,!isLayoutTitle?PAGE:replaced?replaced.rank:place);
+    return isLayoutTitle;
   }
   function isStart(node){return usedByReact(node)&&!/^(stylesheet|preload|modulepreload|preconnect|dns-prefetch)$/.test(node.rel)}
-  if(titles[0])titles[0].setAttribute("itemprop","");
+  if(server){
+    server.setAttribute("itemprop","");
+    track(server,server.text===layoutTitles[SERVER-1]?SERVER-1:SERVER);
+  }
   new MutationObserver(function(records,observer){
-    var starts=false;
-    records.forEach(function(r){r.addedNodes.forEach(function(node){starts=isStart(node)||starts;added(node)})});
-    titles=titles.filter(function(t){return t.parentNode===head});
+    var starts=false,hadPageTitle=hasPageTitle(),hasNewLayoutTitle=false;
+    records.forEach(function(r){r.addedNodes.forEach(function(node){
+      starts=isStart(node)||starts;
+      hasNewLayoutTitle=added(node)||hasNewLayoutTitle;
+    })});
+    titles=titles.filter(function(t){return t.node.parentNode===head});
+    if(hadPageTitle&&hasNewLayoutTitle&&!hasPageTitle())titles=titles.filter(function(t){return t.rank!==SERVER});
+    showBestTitle();
     started=started||starts;
     observer.takeRecords();
   }).observe(head,{childList:true});

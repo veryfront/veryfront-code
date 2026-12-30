@@ -20,6 +20,51 @@ const TAGS = [
   React.createElement("meta", { key: "meta", name: "a", content: "b" }),
 ];
 
+const title = (key: string, text: string) => React.createElement("title", { key }, text);
+
+interface ShownTitle {
+  key: string;
+  text: string;
+  isPage?: boolean;
+}
+
+/** Repeatable random whole numbers below a limit. */
+function createRandom(seed: number) {
+  let state = seed;
+  return (limit: number) => {
+    state = (state * 48271) % 2147483647;
+    return state % limit;
+  };
+}
+
+/** Titles after a step: some layouts' leave, come or come back, and the page's may change. */
+function changeTitles(
+  before: readonly ShownTitle[],
+  layouts: readonly string[],
+  step: number,
+  next: (limit: number) => number,
+): ShownTitle[] {
+  const isChanged = layouts.map(() => next(2) === 0);
+  const kept = before.filter(({ key, isPage }) =>
+    isPage ? next(2) === 0 : !isChanged[Number.parseInt(key)]
+  );
+  const added = layouts.flatMap((text, index) =>
+    isChanged[index] && next(3) > 0 ? [{ key: `${index}-${step}`, text }] : []
+  );
+  if (next(2) === 0) added.reverse();
+  const page = next(3) === 0 ? [{ key: `page-${step}`, text: `Tab ${step}`, isPage: true }] : [];
+  return next(2) === 0 ? [...kept, ...added, ...page] : [...page, ...added, ...kept];
+}
+
+const newestPageTitle = (titles: readonly ShownTitle[]) =>
+  titles.filter(({ isPage }) => isPage).map(({ text }) => text).sort().at(-1);
+
+/** Whether a layout's title takes the place of the last title that React had for the page. */
+function replacesPageTitle(before: readonly ShownTitle[], after: readonly ShownTitle[]): boolean {
+  return before.some(({ isPage }) => isPage) && !after.some(({ isPage }) => isPage) &&
+    after.some(({ key }) => !before.some((old) => old.key === key));
+}
+
 describe("the head of a layout that also runs in the browser", () => {
   let dom: JSDOM;
   let root: Root;
@@ -35,8 +80,9 @@ describe("the head of a layout that also runs in the browser", () => {
   async function start(
     head: string,
     overridden: readonly OverriddenLayoutTag[] = [],
+    titles: string[] = ["Outer", "Layout"],
   ): Promise<void> {
-    const script = buildLayoutHeadScript({ titles: ["Outer", "Layout"] }, undefined, overridden);
+    const script = buildLayoutHeadScript({ titles }, undefined, overridden);
     dom = new JSDOM(
       `<head>${head}${script}</head><div id="root"></div>`,
       { runScripts: "dangerously" },
@@ -247,6 +293,47 @@ describe("the head of a layout that also runs in the browser", () => {
     show();
     await settle();
     assertEquals(dom.window.document.title, "Layout");
+  });
+
+  const layoutTitles = [
+    ["Outer", "Layout"],
+    ["Outer", "Middle", "Layout"],
+    ["Same", "Same"],
+    ["Same", "Middle", "Same"],
+  ];
+  for (const layouts of layoutTitles) {
+    for (const pageTitle of ["Page", undefined]) {
+      const kind = `${layouts.join(", ")}, ${pageTitle ? "with" : "without"} a page title`;
+      it(`shows the best title for any order of changes: ${kind}`, async () => {
+        const next = createRandom(layouts.length * 2 + (pageTitle ? 1 : 0));
+        for (let run = 0; run < 25; run++) {
+          await stop();
+          const serverTitles = [...(pageTitle ? [pageTitle] : []), ...layouts.toReversed()];
+          await start(serverTitles.map((text) => `<title>${text}</title>`).join(""), [], layouts);
+          let fromServer = pageTitle;
+          let titles: ShownTitle[] = layouts.map((text, index) => ({ key: `${index}`, text }));
+          const steps: string[] = [];
+          for (let step = 0; step < 9; step++) {
+            const before = titles;
+            if (step > 0) titles = changeTitles(before, layouts, step, next);
+            await render([TAGS[1], ...titles.map(({ key, text }) => title(key, text))]);
+            steps.push(titles.map(({ text }) => text).join("+") || "none");
+            if (replacesPageTitle(before, titles)) fromServer = undefined;
+            const expected = newestPageTitle(titles) ?? fromServer ??
+              layouts.findLast((text) => titles.some((shown) => shown.text === text));
+            if (!expected) continue;
+            assertEquals(dom.window.document.title, expected, `${run}: ${steps.join(" > ")}`);
+          }
+        }
+      });
+    }
+  }
+
+  it("keeps a title for the page whose text changes when an outer layout's arrives", async () => {
+    await render([TAGS[1], title("page", "Tab"), title("layout", "Layout")]);
+    await render([TAGS[1], title("page", "Tab 2"), title("layout", "Layout")]);
+    await render([TAGS[1], title("page", "Tab 2"), title("layout", "Layout"), title("o", "Outer")]);
+    assertEquals(dom.window.document.title, "Tab 2");
   });
 
   it("shows the page's title that React adds together with a layout's", async () => {
