@@ -365,8 +365,9 @@ export default function Page() {
       securityConfig: null,
     } as unknown as HandlerContext;
     const request = new Request("http://localhost/_veryfront/page-data/about.json");
-    const read = (env: Record<string, string>) =>
+    const read = (env: Record<string, string>, known = true) =>
       runWithTrustedProjectEnv(env, {}, async () => {
+        if (!known) markProjectEnvUnavailable(getProjectEnvSnapshot()!);
         const { response } = await handlePageDataEndpoint(
           request,
           new URL(request.url).pathname,
@@ -375,12 +376,14 @@ export default function Page() {
           (response) => ({ response, continue: false }),
           String,
         );
-        return (await response!.json()).props;
+        const body = await response!.json();
+        return body.props ?? response!.status;
       });
     try {
       assertEquals(await read({ GREETING: "one" }), { value: "one", count: 1 });
       assertEquals(await read({ GREETING: "two" }), { value: "two", count: 2 });
       assertEquals(await read({ GREETING: "one" }), { value: "one", count: 1 });
+      assertEquals(await read({ GREETING: "one" }, false), 503);
     } finally {
       __clearPageDataEndpointCacheForTests();
       await destroyRendererAdapter();

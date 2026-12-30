@@ -7,7 +7,12 @@
 import { requireKnownProjectEnv } from "#veryfront/data/project-env.ts";
 import { isSSRIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
+import { compareStrings } from "#veryfront/utils/compare.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
+
+// Makes the name useless for guessing a value. Each server process has its own,
+// so processes that share a store don't share isolated pages.
+const PROCESS_SECRET = crypto.randomUUID();
 
 /**
  * Names the environment that a page rendered in the project's worker can read,
@@ -20,6 +25,9 @@ export async function environmentCacheSuffix(): Promise<string> {
   const projectEnv = requireKnownProjectEnv();
   if (projectEnv === undefined) return "";
   const variables = withoutServerOnlyVariables(projectEnv);
-  const entries = Object.keys(variables).sort().map((name) => [name, variables[name]]);
-  return `:env-${(await computeHash(JSON.stringify(entries))).slice(0, 32)}`;
+  const entries = Object.keys(variables).sort(compareStrings).map((
+    name,
+  ) => [name, variables[name]]);
+  const name = await computeHash(JSON.stringify([PROCESS_SECRET, entries]));
+  return `:env-${name.slice(0, 32)}`;
 }
