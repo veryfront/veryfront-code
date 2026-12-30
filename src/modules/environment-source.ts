@@ -12,6 +12,7 @@ import {
   type ProjectEnvSnapshot,
 } from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
+import { arePackagesSeparate, setPackageCopy } from "./package-copies.ts";
 import { rendererLogger } from "#veryfront/utils";
 import { cacheNamespaceSegment } from "#veryfront/utils/hash-utils.ts";
 
@@ -57,7 +58,7 @@ function readVariables(snapshot: ProjectEnvSnapshot | undefined): Variables {
   return isProjectEnvUnavailable(snapshot) ? "unknown" : { ...snapshot };
 }
 
-function getCopy(projectId: string, sourceId: string): number {
+function getCopy(projectId: string, sourceId: string, warnsOfMany = true): number {
   const key = JSON.stringify([projectId, sourceId]);
   let source = sources.get(key);
   if (!source) {
@@ -74,7 +75,7 @@ function getCopy(projectId: string, sourceId: string): number {
   while (copy <= copies.length && !hasSameVariables(copies[copy - 1]!, variables)) copy++;
   if (copy > copies.length) {
     copies[copy - 1] = variables;
-    if (copy >= MANY_COPIES) {
+    if (warnsOfMany && copy >= MANY_COPIES) {
       logger.warn("Project modules are loaded for many environments", {
         projectId,
         copies: copy,
@@ -136,10 +137,20 @@ export function getModuleSourceId<T extends string | undefined>(projectId: strin
   if (sourceId === undefined) return sourceId;
   const copy = getCopy(projectId, sourceId);
   // A source that has such an ending itself always gets a number, so no two share a place.
-  if (copy === 1 && !sourceId.includes(SEPARATOR)) return sourceId;
-  const place = `${sourceId}${SEPARATOR}${copy}`;
-  if (!plainFolders.has(encodeURIComponent(place))) {
+  const numbered = copy > 1 || sourceId.includes(SEPARATOR);
+  const place = numbered ? `${sourceId}${SEPARATOR}${copy}` : sourceId;
+  if (numbered && !plainFolders.has(encodeURIComponent(place))) {
     for (const encode of folderNames) plainFolders.set(encode(place), encode(sourceId));
+  }
+  if (arePackagesSeparate()) {
+    // Releases and branches with the same variables share packages. Preview code stays apart.
+    const kind = getPlainModuleSource(sourceId).startsWith("preview") ? "preview" : "published";
+    const packages = JSON.stringify([
+      projectId,
+      kind,
+      getCopy(projectId, `packages:${kind}`, false),
+    ]);
+    setPackageCopy(projectId, place, packages);
   }
   return place as T;
 }
