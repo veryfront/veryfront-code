@@ -144,6 +144,8 @@ function findRouterBasePath(
 ): RouterBasePath | undefined {
   const path = pageEntityId.replaceAll("\\", "/");
   const project = `${projectDir.replaceAll("\\", "/").replace(/(?<!\/)\/+$/, "")}/`;
+  // A relative folder can't be told apart from a folder in the project.
+  if (!/^(?:[A-Za-z]:)?\//.test(project)) return undefined;
   // Only a complete path has the project folder in front.
   const projectPath = path.startsWith(project)
     ? path.slice(project.length)
@@ -229,7 +231,9 @@ export function extractRouteParams(
     .split("/")
     .filter((segment) => type !== "app" || !isRouteGroup(segment))
     .map(removeFileExtension)
-    .filter((segment) => segment.length > 0 && segment !== "page" && segment !== "route");
+    .filter((segment) => segment.length > 0);
+  // Only the file of an App Router page is not part of the address, not a folder of that name.
+  if (type === "app" && /^(?:page|route)$/.test(pathSegments.at(-1) ?? "")) pathSegments.pop();
 
   const slugSegments = slug.split("/").filter(Boolean);
 

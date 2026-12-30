@@ -302,7 +302,9 @@ describe("route-path-utils", () => {
         ["/srv/app/pages/[id].tsx", "/srv/app", undefined, "pages", "[id].tsx"],
         ["C:\\app\\pages\\[id].tsx", "C:\\app", undefined, "pages", "[id].tsx"],
         ["/pages/[id].tsx", "/", undefined, "pages", "[id].tsx"],
-        // A path below another folder is read as without a project folder.
+        // Below a relative project folder or another folder, the last match counts.
+        ["app/pages/[id]/page.tsx", "app", undefined, "app", "pages/[id]/page.tsx"],
+        ["pages/[id].tsx", ".", undefined, "pages", "[id].tsx"],
         ["/other/app/[id]/page.tsx", "/project", undefined, "app", "[id]/page.tsx"],
         ["/app/components/Button.tsx", "/project", { app: "x", pages: "y" }, null, null],
       ];
@@ -329,6 +331,18 @@ describe("route-path-utils", () => {
       assertEquals(app.params["files"], ["a", "b"]);
       const pages = extractRouteParams("/pages/(team)/[id].tsx", "(team)/7");
       assertEquals(pages.params["id"], "7");
+    });
+
+    it("counts folders named page or route", () => {
+      const cases: [path: string, slug: string][] = [
+        ["/project/app/blog/page/[id]/page.tsx", "blog/page/2"],
+        ["/project/app/route/[id]/route.ts", "route/2"],
+        ["/project/pages/blog/page/[id].tsx", "blog/page/2"],
+        ["/project/pages/page/[id]/index.tsx", "page/2"],
+      ];
+      for (const [path, slug] of cases) {
+        assertEquals({ ...extractRouteParams(path, slug).params }, { id: "2" }, path);
+      }
     });
 
     it("should extract single dynamic param from app router", () => {
