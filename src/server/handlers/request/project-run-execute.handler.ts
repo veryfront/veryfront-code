@@ -478,8 +478,8 @@ interface WorkflowClientView {
   /** False when the durable backend cannot save event and delay waits. */
   readonly persistsEventWaits?: boolean;
   /**
-   * No other dispatch can observe this run, so the one that executes it waits until it settles. The
-   * control plane ends the request, or the workflow its own timeout.
+   * No other dispatch can observe this run, so the one that executes it waits until it settles or
+   * stops between two steps. The control plane ends the request, or the workflow its own timeout.
    */
   readonly staysAttached?: boolean;
   register(workflow: unknown): void;
@@ -2448,9 +2448,13 @@ async function runDiscoveredWorkflow(
   // Only a durable run can pause: an ephemeral one has nothing to resume from.
   let pauseChecksEnabled = false;
   let lastPauseCheckAt: number | undefined;
-  const shouldPause = async (runId: string): Promise<boolean> => {
-    if (!acknowledgePause || !pauseChecksEnabled || runId !== request.runId) return false;
-    if (isAbortSignalAborted(signal)) return false;
+  // An attached run cannot be handed over in the middle of a step, so it stops between two steps
+  // while the control plane still waits for this request, and continues in the next dispatch.
+  const continueInNextDispatchAfter = startedAt +
+    (deps.workflowResumeTimeoutMs ?? DEFAULT_WORKFLOW_RESUME_TIMEOUT_MS);
+  let continuesInNextDispatch = false;
+  const pauseRequested = async (runId: string): Promise<boolean> => {
+    if (!acknowledgePause) return false;
     const now = deps.now();
     if (
       lastPauseCheckAt !== undefined && now - lastPauseCheckAt < WORKFLOW_PAUSE_CHECK_INTERVAL_MS
@@ -2458,6 +2462,15 @@ async function runDiscoveredWorkflow(
     const answer = await awaitRunPauseDecision(acknowledgePause, signal, deps, runId);
     lastPauseCheckAt = deps.now();
     return answer;
+  };
+  const shouldPause = async (runId: string): Promise<boolean> => {
+    if (!pauseChecksEnabled || runId !== request.runId) return false;
+    if (isAbortSignalAborted(signal)) return false;
+    // A person's pause comes first: only a manual resume may continue that one.
+    if (await pauseRequested(runId)) return true;
+    continuesInNextDispatch = openProgressBackend !== undefined &&
+      deps.now() >= continueInNextDispatchAfter;
+    return continuesInNextDispatch;
   };
   let client: WorkflowClientView;
   try {
@@ -2469,7 +2482,7 @@ async function runDiscoveredWorkflow(
           retainExecutionStopEvidence: true,
           onStart: onExecutionOwned,
           stepExecutor: { runAgentNode, ...createWorkflowCodeStepEventHooks(request.runId) },
-          ...(acknowledgePause ? { shouldPause } : {}),
+          ...(acknowledgePause || openProgressBackend ? { shouldPause } : {}),
         },
       }),
       {
@@ -2745,6 +2758,17 @@ async function runDiscoveredWorkflow(
       // plane keeps the canonical run `waiting` (#2085) and knows when to
       // dispatch it again (#2110). The pause payload is never sent as output.
       const parked = await readPendingWaits(client, request.runId, run);
+      if (continuesInNextDispatch && isManualPause(run, parked)) {
+        // Due at once. The next dispatch finds the run between two steps and continues it.
+        return {
+          success: true,
+          status: "waiting",
+          waiting_reason: "event",
+          waiting: { wait_id: WAIT_ID_PREFIX, resume_at: new Date(deps.now()).toISOString() },
+          logs: null,
+          duration_ms: durationMs,
+        };
+      }
       if (isManualPause(run, parked)) {
         // The control plane already recorded this pause through the pause
         // acknowledgement; this response converges a lost acknowledgement.

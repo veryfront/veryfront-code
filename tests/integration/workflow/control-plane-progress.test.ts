@@ -31,10 +31,15 @@ class FakeApi {
   entries = new Map<string, { kind: string; key: string; value: string }>();
   credentials = new Set<string>();
   refuse = false;
+  /** A person asked for a pause. */
+  pauseRequested = false;
 
   answer = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init);
     const { pathname } = new URL(request.url);
+    if (pathname === `/runs/${RUN_ID}/pause-ack`) {
+      return Promise.resolve(Response.json({ stop: this.pauseRequested }));
+    }
     if (!pathname.startsWith(`/runs/${RUN_ID}/workflow-progress`)) {
       return Promise.resolve(Response.json({}));
     }
@@ -130,6 +135,7 @@ async function dispatch(
       "content-type": "application/json",
       "x-veryfront-control-plane-jws": jws,
       authorization: "Bearer synthetic-invocation",
+      "x-veryfront-run-stop-token": "synthetic-stop-token",
       ...(eventToken ? { "x-veryfront-run-event-token": eventToken } : {}),
     },
     body,
@@ -178,16 +184,53 @@ describe("a workflow run whose progress the control plane keeps", () => {
     assertEquals(calls, ["prepare", "finish"]);
   });
 
-  it("has no time limit of its own while the control plane keeps the request open", async () => {
+  it("runs a long workflow over several dispatches, one step boundary at a time", async () => {
     const api = new FakeApi();
     const calls: string[] = [];
-    // An hour passes on this clock with every look at it.
-    let now = 0;
-    const clock = { now: () => (now += 3_600_000) };
-    const slow = () => release(calls, () => delay(50));
-    assertEquals((await dispatch(api, slow(), {}, undefined, clock)).body.status, "waiting");
-    const finished = await dispatch(api, slow(), approve, undefined, clock);
-    assertEquals(finished.body.success, true, JSON.stringify(finished.body));
+    const ids = ["one", "two", "three", "four"];
+    const long = () =>
+      workflow({
+        id: "publish",
+        steps: ids.map((id, index) => {
+          const node = toolStep(id, calls);
+          return index === 0 ? node : dependsOn(node, ids[index - 1]!);
+        }),
+        output: (context) => context.four,
+      }).definition;
+    // Every dispatch is out of time as soon as it starts, and still finishes one step.
+    const deps = { workflowResumeTimeoutMs: 0 };
+    let extra: Record<string, unknown> = {};
+    for (const done of [1, 2, 3]) {
+      const { body } = await dispatch(api, long(), extra, undefined, deps);
+      assertEquals(body.status, "waiting", JSON.stringify(body));
+      assertEquals(body.waiting_reason, "event");
+      assert(Date.parse(body.waiting.resume_at) <= Date.now());
+      assertEquals(calls, ids.slice(0, done));
+      extra = { resume: { type: "deadline", wait_id: body.waiting.wait_id } };
+    }
+    const { body } = await dispatch(api, long(), extra, undefined, deps);
+    assertEquals(body.success, true, JSON.stringify(body));
+    assertEquals(body.status, undefined);
+    assertEquals(body.result, { id: "four" });
+    assertEquals(calls, ids);
+  });
+
+  it("leaves a pause that a person asked for to that person", async () => {
+    const api = new FakeApi();
+    api.pauseRequested = true;
+    const calls: string[] = [];
+    const { body } = await dispatch(api, release(calls), {}, undefined, {
+      workflowResumeTimeoutMs: 0,
+    });
+    assertEquals(body.waiting_reason, "manual_pause");
+    assertEquals(calls, ["prepare"]);
+  });
+
+  it("does not stop a workflow that is within its time", async () => {
+    const calls: string[] = [];
+    const paused = await dispatch(new FakeApi(), release(calls));
+    // The approval, not the clock, is what it waits for.
+    assertEquals(paused.body.waiting_reason, "approval");
   });
 
   it("ends a run that was left in the middle of a step", async () => {
