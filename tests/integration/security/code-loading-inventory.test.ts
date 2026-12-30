@@ -183,6 +183,11 @@ const CODE_LOADERS: Record<string, CodeLoader> = {
     loads: "The Node worker port, in a test worker",
     count: 1,
   },
+  "src/modules/package-copies.ts": {
+    code: "framework",
+    loads: "Nothing: installs a hook that chooses the copy of a package",
+    count: 1,
+  },
   "src/modules/react-loader/ssr-module-loader/loader.ts": {
     code: "project",
     runsIn: "server",
