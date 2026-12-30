@@ -6,6 +6,7 @@
  * an explicit CSSOptimizationEngine owns minification.
  */
 
+import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
 import { tryResolve } from "#veryfront/extensions/contracts.ts";
 import { formatExtensionSetupHint } from "#veryfront/extensions/setup-hint.ts";
 import { getRecommendation } from "#veryfront/extensions/recommendations.ts";
@@ -346,7 +347,15 @@ export async function regenerateCSSByHash(
   // resolveGenerationSession rejects the pair.
   const minify = true;
   const generationSession = acquireCSSGenerationSession(minify);
-  const inFlightKey = `${hashString(generationSession.cacheIdentity)}:${expectedHash}`;
+  // Regeneration uses the project in compilation and publishes through the
+  // current cache request context. Share only requests with both scopes equal.
+  const { projectRef } = resolveCacheRequestAuthority();
+  const inFlightKey = JSON.stringify([
+    projectSlug,
+    projectRef,
+    hashString(generationSession.cacheIdentity),
+    expectedHash,
+  ]);
   const pending = inFlightRegeneration.get(inFlightKey);
   if (pending) return await pending;
 
