@@ -96,7 +96,7 @@ function decodeMetadata(encoded: unknown): unknown {
 /** The metadata in the markup of an entry rendered with {@link ISOLATED_METADATA_KEY}. */
 export function readIsolatedPageMetadata(html: string): Record<string, unknown> {
   try {
-    const encoded = html.match(/^<p>([^<]*)<\/p>$/)![1]!;
+    const encoded = /^<p>([^<]*)<\/p>$/.exec(html)![1]!;
     const metadata = decodeMetadata(JSON.parse(decodeURIComponent(encoded)));
     if (metadata && typeof metadata === "object") return metadata as Record<string, unknown>;
   } catch {
