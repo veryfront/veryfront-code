@@ -19,6 +19,75 @@ function createGetContent(files: Map<string, string>): (p: string) => Promise<st
 
 describe("Dependency tracking cache invalidation", () => {
   describe("computeDepsHash", () => {
+    it("tracks imports through TSX closing tags and invalidates imported components", async () => {
+      const page = "/project/app/page.tsx";
+      const component = "/project/components/card.js";
+      const source = `import { Card } from "../components/card.tsx";
+        export default function Page() { return <main><Card /></main>; }`;
+      const files = new Map<string, string>([
+        [page, source],
+        [component, `export function Card() { return <p>before</p>; }`],
+      ]);
+      const cache = createDependencyHashCache();
+      const getContent = createGetContent(files);
+      const before = await computeDepsHash(page, getContent, "/project", cache);
+
+      expect(cache.graph.getDirectDependencies(page)).toContain(component);
+      files.set(component, `export function Card() { return <p>after</p>; }`);
+      expect(invalidateDependencyHashCache(cache, [component])).toBe(2);
+      const after = await computeDepsHash(page, getContent, "/project", cache);
+      expect(after).not.toBe(before);
+      expect(buildTransformCacheKey(page, "unchanged-page", false, true, { depsHash: after }))
+        .not.toBe(
+          buildTransformCacheKey(page, "unchanged-page", false, true, { depsHash: before }),
+        );
+    });
+
+    it("changes the hash for an unchanged TSX page when a transitive component changes", async () => {
+      const page = "/project/app/page.tsx";
+      const files = new Map<string, string>([
+        [
+          page,
+          `import { Card } from "../components/card.tsx";
+          export default function Page() { return <main><Card /></main>; }`,
+        ],
+        [
+          "/project/components/card.js",
+          `import { label } from "./label.ts";
+          export function Card() { return <p>{label}</p>; }`,
+        ],
+        ["/project/components/label.js", `export const label = "before";`],
+      ]);
+      const before = await computeDepsHash(page, createGetContent(files), "/project");
+      files.set("/project/components/label.js", `export const label = "after";`);
+      const after = await computeDepsHash(page, createGetContent(files), "/project");
+      expect(after).not.toBe(before);
+    });
+
+    it("keeps transitive imports in normalized TypeScript files with angle assertions", async () => {
+      const page = "/project/app/page.tsx";
+      const files = new Map<string, string>([
+        [
+          page,
+          `import { value } from "./value.ts";
+          export default function Page() { return <main>{value}</main>; }`,
+        ],
+        [
+          "/project/app/value.js",
+          `import { label } from "./label.ts";
+          export const value = <string>label;`,
+        ],
+        ["/project/app/label.js", `export const label = "before";`],
+      ]);
+      const cache = createDependencyHashCache();
+      const before = await computeDepsHash(page, createGetContent(files), "/project", cache);
+      expect(cache.graph.getTransitiveDependencies(page)).toContain("/project/app/label.js");
+      files.set("/project/app/label.js", `export const label = "after";`);
+      expect(invalidateDependencyHashCache(cache, ["/project/app/label.js"])).toBe(3);
+      const after = await computeDepsHash(page, createGetContent(files), "/project", cache);
+      expect(after).not.toBe(before);
+    });
+
     it("should produce different hash when dependency content changes", async () => {
       const helperV1 = "export function helper() { return 'v1'; }\n";
       const helperV2 = "export function helper() { return 'v2'; }\n";

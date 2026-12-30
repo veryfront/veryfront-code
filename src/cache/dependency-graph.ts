@@ -5,6 +5,12 @@
 
 import { computeHash, logger as baseLogger } from "#veryfront/utils";
 import { parseAllImports } from "#veryfront/transforms/import-rewriter/parse-cache.ts";
+import { getEsbuild } from "#veryfront/platform/compat/esbuild.ts";
+import {
+  ESBUILD_SUPPORTED_FEATURES,
+  getLoaderFromPath,
+} from "#veryfront/transforms/esm/transform-utils.ts";
+import { isEsbuildSourceDiagnostic } from "#veryfront/transforms/shared/source-diagnostics.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
 const logger = baseLogger.component("dependency-graph");
@@ -351,7 +357,25 @@ async function buildDependencyGraphFresh(
 
   let normalizedDeps: string[];
   try {
-    const allImports = await extractImports(content);
+    // Dependency paths normalize TSX/JSX imports to .js, but readFile can still
+    // return authored JSX. Compile before using the JavaScript-only lexer.
+    const loader = getLoaderFromPath(filePath);
+    const esbuild = getEsbuild();
+    const options = {
+      loader: loader === "js" ? "tsx" as const : loader,
+      format: "esm" as const,
+      target: "esnext",
+      supported: ESBUILD_SUPPORTED_FEATURES,
+      jsx: "automatic" as const,
+      treeShaking: false,
+    };
+    const { code } = await esbuild.transform(content, options).catch((error: unknown) => {
+      // Normalization also erases .ts: an angle assertion is valid TypeScript
+      // but invalid TSX. Only a source diagnostic permits this syntax fallback.
+      if (loader !== "js" || !isEsbuildSourceDiagnostic(error)) throw error;
+      return esbuild.transform(content, { ...options, loader: "ts" });
+    });
+    const allImports = await extractImports(code);
     normalizedDeps = filterLocalImports(allImports).map((spec) =>
       normalizeSpecifierToPath(spec, filePath, projectDir)
     );
