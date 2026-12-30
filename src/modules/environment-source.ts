@@ -58,7 +58,7 @@ function readVariables(snapshot: ProjectEnvSnapshot | undefined): Variables {
   return isProjectEnvUnavailable(snapshot) ? "unknown" : { ...snapshot };
 }
 
-function getCopy(projectId: string, sourceId: string): number {
+function getCopy(projectId: string, sourceId: string, warnsOfMany = true): number {
   const key = JSON.stringify([projectId, sourceId]);
   let source = sources.get(key);
   if (!source) {
@@ -75,7 +75,7 @@ function getCopy(projectId: string, sourceId: string): number {
   while (copy <= copies.length && !hasSameVariables(copies[copy - 1]!, variables)) copy++;
   if (copy > copies.length) {
     copies[copy - 1] = variables;
-    if (copy >= MANY_COPIES) {
+    if (warnsOfMany && copy >= MANY_COPIES) {
       logger.warn("Project modules are loaded for many environments", {
         projectId,
         copies: copy,
@@ -150,7 +150,11 @@ export function getModuleSourceId<T extends string | undefined>(projectId: strin
   if (arePackagesSeparate()) {
     // Releases and branches with the same variables share packages. Preview code stays apart.
     const kind = getPlainModuleSource(sourceId).startsWith("preview") ? "preview" : "published";
-    const packages = JSON.stringify([projectId, kind, getCopy(projectId, `packages:${kind}`)]);
+    const packages = JSON.stringify([
+      projectId,
+      kind,
+      getCopy(projectId, `packages:${kind}`, false),
+    ]);
     setPackageCopy(projectId, place, packages);
   }
   return place as T;

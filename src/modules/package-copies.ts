@@ -6,6 +6,9 @@
  * doesn't exist: its files are read from the shared one. React and the framework stay one
  * instance. A package that can't be matched to a project fails to load.
  *
+ * Packages that the runtime loads itself (`npm:` imports of server packages) stay shared.
+ * The log names each of them once.
+ *
  * Off by default, and only for Deno: set `VERYFRONT_SEPARATE_PAGE_PACKAGES=1`.
  *
  * @module modules/package-copies
@@ -19,6 +22,7 @@ import { IMPORT_RESOLUTION_ERROR } from "#veryfront/errors";
 import { FRAMEWORK_SRC_DIR } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process/env.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { isEsmShUrl } from "#veryfront/transforms/shared/esm-sh-specifier.ts";
 import { extractSourceUrl } from "#veryfront/transforms/esm/source-url-embed.ts";
 import { getHttpBundleCacheDir, getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
 import { rendererLogger } from "#veryfront/utils";
@@ -49,6 +53,8 @@ const names = new Map<string, string>();
 const reactFiles = new Map<string, boolean>();
 /** The copies that have loaded a package. The runtime keeps them until the server stops. */
 const loaded = new Set<string>();
+/** Packages that projects share, because the runtime loads them itself. */
+const shared = new Set<string>();
 let installed = false;
 let bundles: string | undefined;
 let modules: string | undefined;
@@ -97,7 +103,7 @@ function isReactFile(file: string): boolean | undefined {
   if (!source || !URL.canParse(source)) {
     return fail("A package file doesn't say where it comes from, so it can't be loaded");
   }
-  const isReact = REACT_PATH.test(new URL(source).pathname);
+  const isReact = isEsmShUrl(source) && REACT_PATH.test(new URL(source).pathname);
   reactFiles.set(file, isReact);
   return isReact;
 }
@@ -107,6 +113,18 @@ function countCopy(copy: string): void {
   if (loaded.has(copy)) return;
   loaded.add(copy);
   runOutsideRequests(() => logger.info("Package copies in this server", { copies: loaded.size }));
+}
+
+/** Logs the name of a package that a project's module loads from the runtime's own packages. */
+function nameShared(address: string, parentAddress: string | undefined): void {
+  const name = /.*\/node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(address)?.[1];
+  if (!name || shared.has(name)) return;
+  if (!parentAddress?.startsWith(modules!) && !parentAddress?.startsWith(copyStart!)) return;
+  if (parentAddress.startsWith(`${modules}framework/`)) return;
+  shared.add(name);
+  runOutsideRequests(() =>
+    logger.warn("A server package is shared by all projects", { package: name })
+  );
 }
 
 /** The copy that a module of this parent gets, or undefined for the framework's own. */
@@ -132,7 +150,10 @@ const hooks: Hooks = {
   resolve(specifier, context, next) {
     const result = next(specifier, context);
     const target = parsePackage(result.url);
-    if (!target) return result;
+    if (!target) {
+      nameShared(result.url, context.parentURL);
+      return result;
+    }
     const isReact = isReactFile(target.file);
     // The parent decides, so naming the address of another copy gives the parent's own.
     const copy = isReact ? undefined : getCopyFor(context.parentURL);

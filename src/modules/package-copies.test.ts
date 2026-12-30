@@ -45,7 +45,13 @@ describe("modules/package-copies", () => {
   it("gives each project its own copy and uses it again", async () => {
     start();
     // A package, and a file that a project imports from another server.
-    for (const source of ["https://esm.sh/example@1.0.0/index.mjs", "https://example.com/a.js"]) {
+    for (
+      const source of [
+        "https://esm.sh/example@1.0.0/index.mjs",
+        "https://example.com/a.js",
+        "https://example.com/react/settings.js",
+      ]
+    ) {
       const address = await writePackage(source);
       const own = await load(first!, address);
       assertEquals((await load(first!, address)).state === own.state, true, source);
@@ -65,6 +71,22 @@ describe("modules/package-copies", () => {
       (await load(first!, other)).state === (await load(second!, other)).state,
       false,
     );
+  });
+
+  it("names a package that projects share, once", async () => {
+    start();
+    const { warn } = console;
+    const lines: string[] = [];
+    console.warn = (...parts: unknown[]) => void lines.push(parts.map(String).join(" "));
+    try {
+      for (const project of [first!, second!]) await load(project, "npm:yaml@2.9.0");
+    } finally {
+      console.warn = warn;
+    }
+    const named = lines.filter((line) => line.includes("shared by all projects"));
+    assertEquals(named.length, 1, lines.join("\n"));
+    assertMatch(named[0]!, /yaml/);
+    assertEquals(named[0]!.includes(id), false);
   });
 
   it("refuses a package for a module of no known project", async () => {
