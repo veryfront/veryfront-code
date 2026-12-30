@@ -51,6 +51,7 @@ describe("page data at the page's own address", () => {
     const headers = new Headers({
       "cache-control": "public, max-age=60",
       "cdn-cache-control": "max-age=60",
+      "content-type": "application/json",
       "example-cdn-cache-control": "max-age=60",
       "surrogate-control": "max-age=60",
       etag: '"a"',
@@ -64,6 +65,7 @@ describe("page data at the page's own address", () => {
     const names = [...new Set(response.headers.keys())];
     assertEquals(names, ["cache-control", "content-type", "set-cookie"]);
     assertEquals(response.headers.get("cache-control"), "private, no-store");
+    assertEquals(response.headers.get("content-type"), "application/json");
     assertEquals(response.headers.getSetCookie(), ["a=1", "b=2"]);
   });
 });
