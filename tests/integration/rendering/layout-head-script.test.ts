@@ -228,6 +228,14 @@ describe("the head of a layout that also runs in the browser", () => {
     }
   });
 
+  it("shows the inner layout's title again after it was gone", async () => {
+    const title = (text: string) => React.createElement("title", { key: text }, text);
+    for (const texts of [["Loading"], ["Outer", "Layout"], ["Outer"], ["Outer", "Layout"]]) {
+      await render([TAGS[1], ...texts.map(title)]);
+      assertEquals(dom.window.document.title, texts.at(-1));
+    }
+  });
+
   it("shows the inner layout's title once it follows the outer one's", async () => {
     await stop();
     await start("<title>Layout</title><title>Outer</title>");

@@ -267,7 +267,7 @@ export function buildLayoutHeadScript(
 ): string {
   return `<script${buildNonceAttribute(nonce)}>
 (function(){
-  var head=document.head,own=[].slice.call(head.children),titles=[].slice.call(head.querySelectorAll("title"),0,1),started=false,taken=null,layoutTitles=${
+  var head=document.head,own=[].slice.call(head.children),titles=[].slice.call(head.querySelectorAll("title"),0,1),started=false,taken=[],layoutTitles=${
     jsonForInlineScript(layout.titles)
   },overridden=${jsonForInlineScript(overridden)};
   function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");c.removeAttribute("itemprop");return c}
@@ -287,7 +287,7 @@ export function buildLayoutHeadScript(
   function takesPlace(node){
     if(!titles[0])return false;
     if(titles[0].parentNode!==head)return true;
-    return titles[0]===taken&&layoutTitles.indexOf(node.text)>=layoutTitles.indexOf(taken.text);
+    return taken.indexOf(titles[0])>=0&&layoutTitles.indexOf(node.text)>=layoutTitles.indexOf(titles[0].text);
   }
   function added(node){
     if(node.parentNode!==head||!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||!usedByReact(node))return;
@@ -299,7 +299,7 @@ export function buildLayoutHeadScript(
       titles=titles.map(function(t){return t===e?node:t});
       return false;
     });
-    if(node.tagName==="TITLE"&&(!isLayoutTitle||takesPlace(node))){titles.unshift(node);taken=isLayoutTitle?node:null}
+    if(node.tagName==="TITLE"&&(!isLayoutTitle||takesPlace(node))){titles.unshift(node);if(isLayoutTitle)taken.push(node)}
     var first=head.querySelector("title[${HEAD_REACT_MANAGED_ATTRIBUTE}]")||titles[0];
     if(first&&first.parentNode===head&&first!==head.querySelector("title"))head.insertBefore(first,head.querySelector("title"));
   }
