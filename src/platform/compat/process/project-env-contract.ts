@@ -22,3 +22,18 @@ export const PROJECT_ENV_SNAPSHOT_LIMITS = objectFreeze({
   maxValueChars: 1024 * 1024,
   maxUtf8Bytes: 1024 * 1024,
 });
+
+const unavailable = new WeakSet<ProjectEnvSnapshot>();
+const apply = Reflect.apply;
+const weakSetAdd = WeakSet.prototype.add;
+const weakSetHas = WeakSet.prototype.has;
+
+/** Records that the environment of a request is not known. Its snapshot is empty. */
+export function markProjectEnvUnavailable(snapshot: ProjectEnvSnapshot): void {
+  apply(weakSetAdd, unavailable, [snapshot]);
+}
+
+/** Whether `snapshot` is empty because the environment is not known. */
+export function isProjectEnvUnavailable(snapshot: ProjectEnvSnapshot | undefined): boolean {
+  return snapshot !== undefined && apply(weakSetHas, unavailable, [snapshot]) as boolean;
+}

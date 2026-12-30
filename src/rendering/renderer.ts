@@ -1670,7 +1670,7 @@ export class Renderer {
       projectId: ctx.projectId,
       contentSourceId: ctx.contentSourceId,
       config: ctx.config,
-      directories: ctx.config.directories,
+      directories: { ...ctx.config.directories, router: ctx.config.router },
       queryParamOptions: ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
       renderCacheKeyComposition: {
         backendPrefix: "render",

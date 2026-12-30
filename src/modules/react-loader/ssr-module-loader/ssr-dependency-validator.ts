@@ -18,6 +18,8 @@ import { registerCSSImport } from "../css-import-collector.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { isAbsolute } from "#veryfront/platform/compat/path/index.ts";
 import { BUILD_FAILED, createError, toError, VeryfrontError } from "#veryfront/errors";
+import { markProjectComponentDiagnostic } from "#veryfront/errors/tenant-classification.ts";
+import { isProjectSourceDiagnostic } from "#veryfront/transforms/shared/source-diagnostics.ts";
 import { rendererLogger, throwIfAborted } from "#veryfront/utils";
 import { sanitizePathForDisplay } from "#veryfront/security";
 import { fnv1aHash } from "#veryfront/utils/hash-utils.ts";
@@ -437,6 +439,7 @@ function selectPropagatedFailure(
 export class SSRDependencyValidator {
   /** Accumulated missing dependencies across the transform tree. */
   missingDependencies: MissingImport[] = [];
+  private projectSourceDiagnosticCount = 0;
 
   /** Bound, no-follow snapshot read capability captured from the adapter. */
   private readonly projectSnapshotReader?: CapturedSnapshotReader;
@@ -485,6 +488,7 @@ export class SSRDependencyValidator {
   /** Reset missing dependencies for a new load cycle. */
   reset(): void {
     this.missingDependencies = [];
+    this.projectSourceDiagnosticCount = 0;
   }
 
   /**
@@ -507,7 +511,7 @@ export class SSRDependencyValidator {
       details: this.missingDependencies,
     });
 
-    throw toError(
+    const error = toError(
       createError({
         type: "build",
         message: `Component has missing dependencies:\n${missingList}`,
@@ -518,6 +522,15 @@ export class SSRDependencyValidator {
         },
       }),
     );
+    // Mixed batches must remain reportable if even one dependency failed for
+    // a reason other than a confirmed project source diagnostic.
+    if (
+      this.projectSourceDiagnosticCount > 0 &&
+      this.projectSourceDiagnosticCount === this.missingDependencies.length
+    ) {
+      markProjectComponentDiagnostic(error);
+    }
+    throw error;
   }
 
   /**
@@ -704,6 +717,9 @@ export class SSRDependencyValidator {
             // A cycle must reject the shared transform for every waiter, not
             // only for the loader that happened to detect it.
             if (isCircularImportError(error)) throw error;
+            if (isProjectSourceDiagnostic(error)) {
+              this.projectSourceDiagnosticCount++;
+            }
             pushArrayValue(this.missingDependencies, {
               specifier: imp.specifier,
               fromFile: fromFilePath,

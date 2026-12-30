@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { SECURITY_VIOLATION } from "#veryfront/errors";
 import { findFirstExistingFile } from "./fs-probe.ts";
 
 function namedError(name: string, message: string): Error {
@@ -149,5 +150,31 @@ describe("modules/server/fs-probe", () => {
     assertEquals(found, "preferred");
     releaseFallback();
     await fallback;
+  });
+
+  it("treats a path outside the allowed directories as a miss", async () => {
+    const refused = SECURITY_VIOLATION.create({
+      detail:
+        "Path validation failed for stat: Access to directory 'page.js.map.json' not allowed.",
+      context: { code: "NOT_IN_ALLOWLIST" },
+    });
+    const found = await findFirstExistingFile(
+      { stat: () => Promise.reject(refused) },
+      ["app/page.js.map", "page.js.map.json"],
+    );
+
+    assertEquals(found, null);
+  });
+
+  it("still propagates other security violations", async () => {
+    const traversal = SECURITY_VIOLATION.create({
+      detail: "Path validation failed for stat: traversal",
+      context: { code: "PATH_TRAVERSAL" },
+    });
+    await assertRejects(
+      () => findFirstExistingFile({ stat: () => Promise.reject(traversal) }, ["x"]),
+      Error,
+      "traversal",
+    );
   });
 });

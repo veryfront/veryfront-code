@@ -7,6 +7,11 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { computeHash, rendererLogger as logger } from "#veryfront/utils";
 import { createError, getErrorMessage, RENDER_ERROR, toError } from "#veryfront/errors";
+import {
+  isProjectComponentDiagnostic,
+  markProjectComponentDiagnostic,
+} from "#veryfront/errors/tenant-classification.ts";
+import { isProjectSourceDiagnostic } from "#veryfront/transforms/shared/source-diagnostics.ts";
 import type * as BundledReact from "react";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { EntityInfo, PageBundle } from "#veryfront/types";
@@ -230,7 +235,15 @@ export async function loadComponentPage(
       mode: options?.environment,
       signal: options?.signal,
     },
-  );
+  ).catch((error: unknown) => {
+    if (
+      error instanceof Error &&
+      isProjectSourceDiagnostic(error)
+    ) {
+      markProjectComponentDiagnostic(error);
+    }
+    throw error;
+  });
 
   if (!PageComponent) {
     throw toError(
@@ -318,10 +331,13 @@ export async function handleComponentPage(
     // A cancelled render fails with its abort reason, not a render error.
     throwIfAborted(options?.signal);
     logger.error(`Failed to import TSX/JSX file: ${pageInfo.entity.path}`, error);
-    throw RENDER_ERROR.create({
+    const renderError = RENDER_ERROR.create({
       detail: `Failed to load TSX/JSX component: ${(error as Error).message}`,
       context: { slug, error },
     });
+    throw isProjectComponentDiagnostic(error)
+      ? markProjectComponentDiagnostic(renderError)
+      : renderError;
   }
 }
 
@@ -407,11 +423,14 @@ export async function bundleComponentForClient(
       filePath,
       error: errorMessage,
     });
-    throw toError(
+    const renderError = toError(
       createError({
         type: "render",
         message: `Component transformation failed for ${filePath}: ${errorMessage}`,
       }),
     );
+    throw isProjectSourceDiagnostic(error)
+      ? markProjectComponentDiagnostic(renderError)
+      : renderError;
   }
 }

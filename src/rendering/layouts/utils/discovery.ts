@@ -1,10 +1,11 @@
 import { memoizeHash as simpleHash, rendererLogger as logger } from "#veryfront/utils";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { LayoutItem } from "#veryfront/types";
-import { dirname, extname, join } from "#veryfront/compat/path";
+import { dirname, extname, isAbsolute, join } from "#veryfront/compat/path";
 import { LAYOUT_EXTENSIONS } from "../types.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { registerLRUCache } from "#veryfront/cache";
+import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 
 const discoveryLog = logger.component("discovery");
 const layoutLog = logger.component("layout");
@@ -128,6 +129,32 @@ export async function discoverNestedLayouts(
   }
 
   return layouts;
+}
+
+/**
+ * Whether a page can have a layout or App component by the place of its files. A file that
+ * can't be looked up counts as one.
+ */
+export async function mayHaveWrapper(
+  pagePath: string,
+  projectDir: string,
+  adapter: RuntimeAdapter,
+): Promise<boolean> {
+  const pageFile = isAbsolute(pagePath) ? pagePath : join(projectDir, pagePath);
+  const candidates = [
+    ...collectLayoutCandidates(pageFile, projectDir),
+    ...LAYOUT_EXTENSIONS.flatMap((extension) =>
+      ["app", "layout"].map((name) => join(projectDir, `components/${name}.${extension}`))
+    ),
+  ];
+  const found = await Promise.all(candidates.map(async (file) => {
+    try {
+      return (await adapter.fs.stat(file)).isFile;
+    } catch (error) {
+      return !isCanonicalNotFoundError(error);
+    }
+  }));
+  return found.includes(true);
 }
 
 async function discoverNestedLayoutsImpl(

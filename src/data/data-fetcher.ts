@@ -13,6 +13,7 @@ import { validateDataResult } from "./data-result-validation.ts";
 import { DATA_FETCH_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
 import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
+import { requireKnownProjectEnv } from "./project-env.ts";
 import { StaticPathsFetcher } from "./static-paths-fetcher.ts";
 import type { DataContext, DataResult, PageWithData, StaticPathsResult } from "./types.ts";
 
@@ -145,6 +146,7 @@ export class DataFetcher {
     context: DataContext,
     options: IsolatedModuleDataFetchOptions,
   ): Promise<IsolatedModuleDataResult> {
+    requireKnownProjectEnv();
     if (this.serverFetcher === undefined) {
       const { ServerDataFetcher } = await import("./server-data-fetcher.ts");
       this.serverFetcher = new ServerDataFetcher();

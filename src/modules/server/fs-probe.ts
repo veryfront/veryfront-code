@@ -1,4 +1,18 @@
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
+import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
+import { PathValidationError } from "#veryfront/security";
+
+/**
+ * A candidate outside the project's allowed directories (for example a
+ * root-level `page.js.map.json`) cannot be a source file, so it is a miss.
+ */
+function isOutsideAllowedDirectories(error: unknown): boolean {
+  const snapshot = snapshotVeryfrontError(error);
+  if (snapshot?.slug !== "security-violation") return false;
+  const context = snapshot.context;
+  return typeof context === "object" && context !== null &&
+    (context as { code?: unknown }).code === PathValidationError.NOT_IN_ALLOWLIST;
+}
 
 /** Minimal stat surface shared by the secure and platform filesystems. */
 interface StatCapableFs {
@@ -19,7 +33,9 @@ export async function findFirstExistingFile(
       const stat = await fs.stat(path);
       return { path: stat.isFile ? path : null } as const;
     } catch (error) {
-      if (isNotFoundError(error)) return { path: null } as const;
+      if (isNotFoundError(error) || isOutsideAllowedDirectories(error)) {
+        return { path: null } as const;
+      }
       return { error } as const;
     }
   });

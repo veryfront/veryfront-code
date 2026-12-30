@@ -180,6 +180,8 @@ export interface ExecutePagesRouteRequest {
 }
 
 export interface InspectApiRouteMethodsRequest {
+  /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
+  consoleLevelMask?: number;
   type: "inspect-api-route-methods";
   id: string;
   module: PreparedWorkerModule;
@@ -214,6 +216,8 @@ export type DataFunctionSelection =
 export type DataFunctionKind = "server" | "static" | "none";
 
 export interface FetchDataRequest {
+  /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
+  consoleLevelMask?: number;
   type: "fetch-data";
   id: string;
   /**

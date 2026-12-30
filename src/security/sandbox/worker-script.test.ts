@@ -1493,15 +1493,22 @@ describe("worker-script prepared modules", () => {
         Map.prototype.set = () => {
           throw new Error("poisoned Map.set was used");
         };
-        Deno.env.get = () => {
-          throw new Error("poisoned Deno.env.get was used");
-        };
+        let envReplaced = true;
+        try {
+          Deno.env.get = () => {
+            throw new Error("poisoned Deno.env.get was used");
+          };
+        } catch {
+          envReplaced = false;
+        }
         export async function GET(_request, { env }) {
           await new Promise((resolve) => setTimeout(resolve, 20));
           return Response.json({
             observed: globalThis[${JSON.stringify(observedKey)}],
             env: env[${JSON.stringify(envKey)}],
             envFrozen: Object.isFrozen(env),
+            envReplaced,
+            ownEnv: process.env[${JSON.stringify(envKey)}],
           });
         }
       `;
@@ -1538,7 +1545,13 @@ describe("worker-script prepared modules", () => {
       assertExists(first.response?.body);
       assertEquals(
         JSON.parse(new TextDecoder().decode(first.response.body)),
-        { observed: 0, env: "first-tenant-secret", envFrozen: true },
+        {
+          observed: 0,
+          env: "first-tenant-secret",
+          envFrozen: true,
+          envReplaced: false,
+          ownEnv: "first-tenant-secret",
+        },
       );
 
       const healthySource = `

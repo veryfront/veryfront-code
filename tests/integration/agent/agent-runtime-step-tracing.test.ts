@@ -11,6 +11,8 @@ import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { agent } from "#veryfront/agent/factory.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 import { ConversationMemory } from "#veryfront/agent/memory/index.ts";
+import { resolveAgentModelTransport } from "#veryfront/agent/runtime/model-transport.ts";
+import { registerVeryfrontCloudModelFacts } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { prepareTracedAgentRuntimeStep } from "#veryfront/agent/runtime/agent-runtime-step.ts";
 
 it("traces complete step preparation and its child phases on success and failure", async () => {
@@ -106,6 +108,54 @@ it("traces complete step preparation and its child phases on success and failure
         ]);
         assertEquals(records.every((record) => record.ended === 1), true);
       }
+    }
+    for (const failure of [undefined, "hook", "prepare", "prepare-sync"] as const) {
+      records.length = 0;
+      const error = new Error("transport setup failed");
+      const calls: string[] = [];
+      const model = scriptedModel([{ text: "OK" }], { only: "stream" });
+      model.prepare = () => {
+        calls.push("prepare");
+        if (failure === "prepare-sync") throw error;
+        return failure === "prepare" ? Promise.reject(error) : Promise.resolve();
+      };
+      registerVeryfrontCloudModelFacts(model, () => ({
+        provider: "openai",
+        surface: "openai",
+        native: true,
+        transportPlan: { transport: "responses", pinned: true },
+      }));
+      const resolve = () =>
+        withSpan("test.transport", () =>
+          resolveAgentModelTransport({
+            agentId: "transport-tracing",
+            config: {
+              model: "hosted/preflight",
+              resolveModelTransport: () => {
+                calls.push("hook");
+                return failure === "hook" ? Promise.reject(error) : Promise.resolve({ model });
+              },
+            },
+            mode: "stream",
+            context: undefined,
+            modelOverride: undefined,
+          }));
+      if (failure === "hook" || failure === "prepare-sync") {
+        assertStrictEquals(await assertRejects(resolve), error);
+      } else {
+        // Preparation errors remain deferred to the provider call, as before.
+        assertStrictEquals((await resolve()).languageModel, model);
+      }
+      assertEquals(calls, failure === "hook" ? ["hook"] : ["hook", "prepare"]);
+      assertEquals(
+        records.map((record) => record.name),
+        failure === "hook"
+          ? ["test.transport", "chat.resolveModelTransportHook"]
+          : ["test.transport", "chat.resolveModelTransportHook", "chat.prepareModel"],
+      );
+      assertEquals(records.every((record) => record.ended === 1), true);
+      for (const child of records.slice(1)) assertStrictEquals(child.parent, records[0]!.span);
+      assertEquals(model.callCount, 0);
     }
     for (const failure of [undefined, "model", "system", "memory"] as const) {
       records.length = 0;

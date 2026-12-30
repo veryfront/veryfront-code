@@ -16,6 +16,7 @@ import {
   matchesPattern,
   parseRouteParameterSegment,
   removeFileExtension,
+  type RouterDirectories,
 } from "./route-path-utils.ts";
 
 describe("route-path-utils", () => {
@@ -290,6 +291,54 @@ describe("route-path-utils", () => {
       assertEquals(result.relativePath, "users/[id]/page.tsx");
     });
 
+    it("finds the router by the place of the file in the project", () => {
+      const src = { app: "src/app", pages: "src/pages" };
+      const nested: RouterDirectories = { app: "src", pages: "src/pages" };
+      const cases: [string, string, RouterDirectories | undefined, string | null, string | null][] =
+        [
+          ["/app/pages/[id].tsx", "/app", undefined, "pages", "[id].tsx"],
+          ["/app/app/[id]/page.tsx", "/app", undefined, "app", "[id]/page.tsx"],
+          ["/app/app/app/[id]/page.tsx", "/app/", undefined, "app", "app/[id]/page.tsx"],
+          ["app/pages/[id]/page.tsx", "/app", undefined, "app", "pages/[id]/page.tsx"],
+          ["pages/app/[id].tsx", "/app", undefined, "pages", "app/[id].tsx"],
+          ["/app/src/pages/[id].tsx", "/app", src, "pages", "[id].tsx"],
+          ["/srv/app/pages/[id].tsx", "/srv/app", undefined, "pages", "[id].tsx"],
+          ["C:\\app\\pages\\[id].tsx", "C:\\app", undefined, "pages", "[id].tsx"],
+          ["/pages/[id].tsx", "/", undefined, "pages", "[id].tsx"],
+          // A pages folder inside the app folder.
+          ["/app/src/pages/page/[id].tsx", "/app", nested, "pages", "page/[id].tsx"],
+          ["src/pages/route/[id].tsx", "/app", nested, "pages", "route/[id].tsx"],
+          ["src/pages/[id]/page.tsx", "/app", nested, "app", "pages/[id]/page.tsx"],
+          [
+            "src/pages/[id]/page.tsx",
+            "/app",
+            { ...nested, router: "pages" },
+            "pages",
+            "[id]/page.tsx",
+          ],
+          [
+            "src/app/[id].tsx",
+            "/app",
+            { pages: "src", app: "src/app", router: "pages" },
+            "pages",
+            "app/[id].tsx",
+          ],
+          ["src/blog/[id]/page.tsx", "/app", nested, "app", "blog/[id]/page.tsx"],
+          // Below a relative project folder or another folder, the last match counts.
+          ["app/pages/[id]/page.tsx", "app", undefined, "app", "pages/[id]/page.tsx"],
+          ["pages/[id].tsx", ".", undefined, "pages", "[id].tsx"],
+          ["/other/app/[id]/page.tsx", "/project", undefined, "app", "[id]/page.tsx"],
+          ["/app/components/Button.tsx", "/project", { app: "x", pages: "y" }, null, null],
+        ];
+      for (const [path, projectDir, directories, type, relativePath] of cases) {
+        assertEquals(
+          extractRouterBasePath(path, directories, projectDir),
+          { type, relativePath } as ReturnType<typeof extractRouterBasePath>,
+          `${path} in ${projectDir}`,
+        );
+      }
+    });
+
     it("should return null for paths without router prefix", () => {
       const result = extractRouterBasePath("/project/components/Button.tsx");
       assertEquals(result.type, null);
@@ -304,6 +353,18 @@ describe("route-path-utils", () => {
       assertEquals(app.params["files"], ["a", "b"]);
       const pages = extractRouteParams("/pages/(team)/[id].tsx", "(team)/7");
       assertEquals(pages.params["id"], "7");
+    });
+
+    it("counts folders named page or route", () => {
+      const cases: [path: string, slug: string][] = [
+        ["/project/app/blog/page/[id]/page.tsx", "blog/page/2"],
+        ["/project/app/route/[id]/route.ts", "route/2"],
+        ["/project/pages/blog/page/[id].tsx", "blog/page/2"],
+        ["/project/pages/page/[id]/index.tsx", "page/2"],
+      ];
+      for (const [path, slug] of cases) {
+        assertEquals({ ...extractRouteParams(path, slug).params }, { id: "2" }, path);
+      }
     });
 
     it("should extract single dynamic param from app router", () => {
