@@ -38,7 +38,7 @@ export interface UseAppAgentResult {
  * `GET /api/agents`.
  *
  * `<Chat>` resolves the same way when it is given no `agentId`, so a page
- * needs this hook only for what sits outside the chat, such as the tab title:
+ * can also use this hook for a named composer placeholder and the tab title:
  *
  * ```tsx
  * const { agent } = useAppAgent();

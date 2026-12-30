@@ -30,6 +30,7 @@ import {
   restoreMockFetch,
   withMockFetch,
 } from "#veryfront/testing/mock-fetch.ts";
+import { useAppAgent } from "#veryfront/agent/react/use-app-agent.ts";
 import { AGENT_CHECK_HEADER } from "#veryfront/agent/ag-ui/agent-check.ts";
 import { CsrfHandler } from "#veryfront/security/http/csrf/csrf-handler.ts";
 import { applyCsrfCookie } from "#veryfront/security/csrf/helpers.ts";
@@ -177,7 +178,9 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
     try {
       await withMockFetch((input, init) => {
         const url = String(input instanceof Request ? input.url : input);
-        if (url.endsWith("/api/agents/assistant")) return Promise.resolve(responses.metadata());
+        if (url.endsWith("/api/agents/assistant") || url.endsWith("/api/agents")) {
+          return Promise.resolve(responses.metadata());
+        }
         if (url.endsWith("/api/ag-ui") && responses.chatRoute) {
           assert(new Headers(init?.headers).has(AGENT_CHECK_HEADER), "an agent check");
           assertEquals(init?.body, undefined, "the check carries no message");
@@ -240,6 +243,29 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
     } finally {
       warn.restore();
     }
+  });
+
+  it("shows the listed agent when its implicit route check requires CSRF", async () => {
+    await renderWithResponses(
+      {
+        metadata: () => {
+          document.cookie = "__Host-vf_csrf=fixture; Path=/; Secure";
+          return Response.json({ agents: [{ id: "book-buddy", name: "Book Buddy" }] });
+        },
+        chatRoute: (init) => {
+          if (new Headers(init?.headers).get("x-csrf-token") !== "fixture") {
+            return new Response(null, { status: 403 });
+          }
+          return new Response(null, { status: 204, headers: { "x-agent-id": "book-buddy" } });
+        },
+      },
+      (root, checks) => {
+        assertEquals(checks, 1);
+        assertEquals(root.querySelector("h2")?.textContent, "Book Buddy");
+        assert(root.querySelector("[data-agent-face]"));
+      },
+      { agentId: undefined },
+    );
   });
 
   it("shows unavailable when the agent check passes through CSRF protection", async () => {
@@ -341,7 +367,14 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
   });
 });
 
-describe("ConversationBoundChat — app mode without an agentId", () => {
+describe("ConversationBoundChat — app agent resolution", () => {
+  interface ListedAgent {
+    id: string;
+    name: string;
+    avatar_url?: string;
+    suggestions?: { suggestions: Array<{ type: "prompt"; title: string; prompt: string }> };
+  }
+
   /** One request the chat made. */
   interface RecordedRequest {
     url: string;
@@ -355,7 +388,7 @@ describe("ConversationBoundChat — app mode without an agentId", () => {
    * agent, so the unavailable path is reachable. Every request is recorded.
    */
   function installAgentsFetch(
-    agents: Array<{ id: string; name: string }>,
+    agents: ListedAgent[],
   ): { requests: RecordedRequest[]; restore: () => void } {
     const requests: RecordedRequest[] = [];
     installMockFetch((input: RequestInfo | URL, init?: RequestInit) => {
@@ -369,13 +402,18 @@ describe("ConversationBoundChat — app mode without an agentId", () => {
         body = null;
       }
       requests.push({ url, method: init?.method ?? "GET", body });
-      const wire = agents.map((agent) => ({ ...agent, description: null, avatar_url: null }));
+      const wire = agents.map((agent) => ({ description: null, avatar_url: null, ...agent }));
       const notFound = () =>
         Promise.resolve(
           new Response(JSON.stringify({ error: "Agent not found" }), { status: 404 }),
         );
       if (url === "/api/agents") {
         return Promise.resolve(new Response(JSON.stringify({ agents: wire })));
+      }
+      if (url === "/api/ag-ui" && body) {
+        return Promise.resolve(
+          new Response("", { headers: { "content-type": "text/event-stream" } }),
+        );
       }
       if (url === "/api/ag-ui" && agents.length) {
         return Promise.resolve(
@@ -402,7 +440,7 @@ describe("ConversationBoundChat — app mode without an agentId", () => {
   }
 
   async function renderChat(
-    agents: Array<{ id: string; name: string }>,
+    agents: ListedAgent[],
     element: React.ReactElement,
     inspect?: (root: HTMLElement) => void,
   ): Promise<{ text: string; requests: RecordedRequest[]; urls: string[] }> {
@@ -430,6 +468,58 @@ describe("ConversationBoundChat — app mode without an agentId", () => {
       restoreDom();
     }
   }
+
+  function AgentChat() {
+    const { agent } = useAppAgent();
+    return (
+      <ConversationBoundChat
+        agentId={agent?.id}
+        placeholder={agent ? `Ask ${agent.name}…` : undefined}
+      />
+    );
+  }
+
+  it("shows the resolved agent on an empty thread and sends the selected prompt", async () => {
+    const titles = ["Who is Ishmael?", "What is Queequeg like?", "What happens in chapter 1?"];
+    const suggestions = titles.map((title) => ({
+      type: "prompt" as const,
+      title,
+      prompt: `In Moby-Dick, ${title}`,
+    }));
+    const agent = {
+      id: "book-buddy",
+      name: "Book Buddy",
+      avatar_url: "/book.svg",
+      suggestions: { suggestions },
+    };
+    const { requests } = await renderChat([agent], <AgentChat />, (root) => {
+      const heading = root.querySelector("h2");
+      assertEquals(heading?.textContent, agent.name);
+      const hero = heading?.parentElement;
+      assert(hero);
+      assertEquals(hero.querySelector("img")?.getAttribute("src"), agent.avatar_url);
+      assertEquals(root.querySelector("textarea")?.placeholder, "Ask Book Buddy…");
+      const starters = Array.from(hero.querySelectorAll("button"));
+      assertEquals(starters.map((button) => button.textContent), titles);
+      starters[1]!.click();
+    });
+    const sent = requests.filter((request) => request.url === "/api/ag-ui" && request.body);
+    assertEquals(sent.length, 1);
+    assertEquals(sent[0]?.method, "POST");
+    assertEquals(sent[0]?.body?.agentId, agent.id);
+    const messages = sent[0]?.body?.messages;
+    assert(Array.isArray(messages));
+    assertEquals(messages.length, 1);
+    assertEquals(messages[0].role, "user");
+    assertEquals(messages[0].parts, [{ type: "text", text: suggestions[1]!.prompt }]);
+  });
+
+  it("keeps the default composer placeholder when no app agent resolves", async () => {
+    await renderChat([], <AgentChat />, (root) => {
+      assertEquals(root.querySelector("textarea")?.placeholder, "Type a message...");
+      assertStringIncludes(root.textContent ?? "", UNAVAILABLE);
+    });
+  });
 
   it("chats with the project's only agent whatever its id", async () => {
     const { text, urls } = await renderChat(
