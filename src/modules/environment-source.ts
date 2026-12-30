@@ -32,8 +32,14 @@ interface Source {
 
 // Never shortened: the runtime keeps the modules, too, so a place can't be given out again.
 const sources = new Map<string, Source>();
-/** Every numbered place that was given out. */
-const numbered = new Set<string>();
+/** The folder names of every numbered place, each with the name for the plain source. */
+const plainFolders = new Map<string, string>();
+/** How a source is written as a folder name, on disk and in a file address. */
+const folderNames = [
+  cacheNamespaceSegment,
+  encodeURIComponent,
+  (sourceId: string) => encodeURIComponent(encodeURIComponent(sourceId)),
+];
 
 function hasSameVariables(a: Variables, b: Variables): boolean {
   if (typeof a === "string" || typeof b === "string") return a === b;
@@ -94,14 +100,8 @@ export function getPlainModuleSource(sourceId: string): string {
 
 /** The text with the plain source in place of each numbered one. */
 function namePlainSources(text: string): string {
-  // Later places come first, because a longer number can start with a shorter one.
-  for (const place of [...numbered].reverse()) {
-    const plain = getPlainModuleSource(place);
-    for (const encode of [cacheNamespaceSegment, encodeURIComponent]) {
-      text = text.replaceAll(encode(place), encode(plain));
-    }
-  }
-  return text;
+  if (plainFolders.size === 0) return text;
+  return text.replaceAll(/[^/\\]+/g, (folder) => plainFolders.get(folder) ?? folder);
 }
 
 /** Removes the number of a copy from the texts of an error, which a page can show. */
@@ -143,6 +143,8 @@ export function getModuleSourceId<T extends string | undefined>(projectId: strin
   // A source that has such an ending itself always gets a number, so no two share a place.
   if (copy === 1 && !sourceId.includes(SEPARATOR)) return sourceId;
   const place = `${sourceId}${SEPARATOR}${copy}`;
-  numbered.add(place);
+  if (!plainFolders.has(encodeURIComponent(place))) {
+    for (const encode of folderNames) plainFolders.set(encode(place), encode(sourceId));
+  }
   return place as T;
 }

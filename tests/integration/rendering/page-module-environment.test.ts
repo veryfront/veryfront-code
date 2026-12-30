@@ -56,6 +56,11 @@ function shown(html: string): string[] {
   return [...new Set([...found].map(([, value]) => value!))];
 }
 
+/** Compiled files have a hash of their content in the name. */
+function withoutHashes(text: string): string {
+  return text.replaceAll(/(?<=\.|v=)[0-9a-f]+(?=\.m?js|:)/g, "hash");
+}
+
 describe("page modules follow the project environment", () => {
   for (const router of ["pages", "app"] as const) {
     for (const environment of ["production", "preview"] as const) {
@@ -164,16 +169,15 @@ export default function Page() { return <p>Data</p>; }`,
         "lib/names.ts": `export const names = ["label"];`,
         "lib/late.ts": `import { none } from "./names.ts";\nexport const late = none;`,
       };
-      const data = `export async function getServerData() {
-  const { late } = await import("LIB/late.ts");
-  return { props: { late } };
-}
-export default function Page() { return <p>Page</p>; }`;
       const shown =
         `return <pre>{"shown " + String(error?.message) + String(error?.cause?.message)}</pre>;`;
       const sites = {
         pages: {
-          "pages/index.tsx": data.replace("LIB", "../lib"),
+          "pages/index.tsx": `export async function getStaticData() {
+  const { late } = await import("../lib/late.ts");
+  return { props: { late } };
+}
+export default function Page() { return <p>Page</p>; }`,
           "pages/_error.tsx": `export default function Failed({ err, error = err }) { ${shown} }`,
         },
         app: {
@@ -182,27 +186,45 @@ export default function Page() { return <p>Page</p>; }`;
   return <p>{late}</p>;
 }`,
           "app/error.tsx": `"use client";\nexport default function Failed({ error }) { ${shown} }`,
+          "app/data/page.tsx": `export default function Page() { throw new Error("Page"); }`,
+          "app/data/error.tsx": `export default async function Failed() {
+  await import("../../lib/late.ts");
+  return <p>Failed</p>;
+}`,
+          "app/render/page.tsx": `export default async function Page() {
+  await import("../../lib/late.ts");
+  return <p>Page</p>;
+}`,
         },
       };
+      const addresses = {
+        pages: [["/", /shown [^<]*/]],
+        app: [
+          ["/", /shown [^<]*/],
+          ["/_veryfront/page-data/data.json", /"cssError":"[^"]*/],
+          ["/_veryfront/rsc/render/render", /"detail":"[^"]*/],
+        ],
+      } as const;
+      const branches = environment === "preview" ? ["main", "feature/example"] : ["release-1"];
       for (const router of ["pages", "app"] as const) {
         const files = { ...lib, ...sites[router] };
-        const name = `module-env-late-${router}`;
-        await withStoredSite({ name, router, environment, files }, async (request) => {
-          for (const greeting of ["first", "second"]) {
-            const response = await runWithProjectEnv(
-              { GREETING: greeting },
-              () => request(`/?visit=${greeting}`),
-            );
-            const html = await response.text();
-            assertStringIncludes(html, "shown ", `${router} ${response.status} ${html}`);
-            const segments = ["release-release-1", "preview-main"].map((source) =>
-              cacheNamespaceSegment(`${source}.env-2`)
-            );
-            for (const copy of [".env-", ...segments]) {
-              assertEquals(html.includes(copy), false, `${router} ${html}`);
+        for (const source of branches) {
+          const name = `module-env-late-${router}`;
+          await withStoredSite({ name, router, environment, files, source }, async (request) => {
+            for (const [path, pattern] of addresses[router]) {
+              const texts: string[] = [];
+              for (const greeting of ["first", "second"]) {
+                const response = await runWithProjectEnv(
+                  { GREETING: greeting },
+                  () => request(`${path}?visit=${greeting}`),
+                );
+                texts.push(withoutHashes(pattern.exec(await response.text())?.[0] ?? ""));
+              }
+              assertStringIncludes(texts[0]!, "names", `${path} ${source}`);
+              assertEquals(texts[1], texts[0], `${path} ${source}`);
             }
-          }
-        });
+          });
+        }
       }
     });
 
@@ -225,8 +247,7 @@ export default function Page() { return <p>Page</p>; }`;
             () => request("/@components/button"),
           );
           const text = /error-message">([^<]*)/.exec(await response.text())?.[1] ?? "";
-          // Compiled files have a hash of their content in the name.
-          texts.push(text.replaceAll(/(?<=\.|v=)[0-9a-f]+(?=\.mjs|:)/g, "hash"));
+          texts.push(withoutHashes(text));
         }
         assertStringIncludes(texts[0]!, "none");
         assertEquals(texts[1], texts[0]);

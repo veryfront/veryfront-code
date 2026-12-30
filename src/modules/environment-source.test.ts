@@ -3,6 +3,7 @@ import { assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { markProjectEnvUnavailable } from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { cacheNamespaceSegment } from "#veryfront/utils/hash-utils.ts";
+import { toFileUrl } from "#veryfront/compat/path/index.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
 import { getModuleSourceId, nameNoCopy } from "./environment-source.ts";
@@ -58,19 +59,29 @@ describe("modules/environment-source", () => {
   });
 
   it("names the plain source in an error, whichever copy it comes from", () => {
-    const places = Array.from(
-      { length: 21 },
-      (_, index) => sourceFor("errors", "many-main", { A: String(index) }),
-    );
-    for (const encode of [cacheNamespaceSegment, encodeURIComponent]) {
-      const texts = places.map((place) => {
-        const cause = new TypeError(`file:///cache/${encode(place)}/a.mjs has no export`);
-        const error = new Error("Page failed", { cause });
-        nameNoCopy(error);
-        return cause.message;
-      });
-      const plain = `file:///cache/${encode("many-main")}/a.mjs has no export`;
-      assertEquals(texts, places.map(() => plain));
+    const folders = [cacheNamespaceSegment, encodeURIComponent];
+    for (const source of ["many-main", "many-feature/example", "many-main.env-2"]) {
+      sourceFor("errors", source, { A: "first" });
+      for (let copy = 2; copy < 22; copy++) {
+        const place = sourceFor("errors", source, { A: String(copy) });
+        for (const folder of folders) {
+          for (const address of [(path: string) => path, (path: string) => toFileUrl(path).href]) {
+            const cause = new TypeError(`'${address(`/cache/${folder(place)}/a.mjs`)}' failed`);
+            nameNoCopy(new Error("Page failed", { cause }));
+            assertEquals(cause.message, `'${address(`/cache/${folder(source)}/a.mjs`)}' failed`);
+          }
+        }
+      }
+    }
+  });
+
+  it("changes no other text of an error", () => {
+    sourceFor("others", "text-main", { A: "1" });
+    assertEquals(sourceFor("others", "text-main", { A: "2" }), "text-main.env-2");
+    for (const text of ["Missing .env-2", "see /text-main.env-20/a", "/text-main.env-2x/a", ""]) {
+      const error = new Error(text);
+      nameNoCopy(error);
+      assertEquals(error.message, text);
     }
   });
 

@@ -72,9 +72,9 @@ export async function tryErrorPageFallback(
   requestedDependencySnapshot?: DependencyPinningSnapshot,
 ): Promise<Response | null> {
   const { statusCode, error, pathname } = options;
-  nameNoCopy(error);
 
   try {
+    nameNoCopy(error);
     const reactPeers = (isNode || isBun) && !getRuntimeModuleLoader(ctx.adapter)
       ? captureLocalReactPeers()
       : undefined;
