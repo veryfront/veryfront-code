@@ -16,6 +16,8 @@ open the file, `/docs` and `/docs/index.html`. The file is served as before.
   it for `/docs`.
 - A redirect from `/docs` to `/docs/index.html` repeats without end if it looks at
   the normal address. Remove it, or look at the requested address.
+- On macOS and Windows, a static HTML file opens only at its name as written,
+  letter case included. `/Docs` answers `404` for `public/docs/index.html`.
 - The address that the visitor requested is still in `c.get("originalUrl")`.
 
 ### Breaking: Page data requests use the address of the page

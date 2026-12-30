@@ -17,7 +17,13 @@ import type { HandlerContext } from "#veryfront/types";
 
 const SITE = "https://example.com";
 const PROJECT = "/static-index";
-const FILES = ["public/docs/index.html", "public/Team/index.html", "public/about.html"];
+const FILES = [
+  "public/docs/index.html",
+  "public/Team/index.html",
+  "public/about.html",
+  "public/shop/Index.html",
+  "public/LICENSE",
+];
 const WORKER_ENV = {
   WORKER_ISOLATION_ENABLED: "1",
   WORKER_ISOLATION_MIDDLEWARE: "1",
@@ -110,6 +116,22 @@ for (const place of ["server", "worker"] as const) {
       const team = await open(place, "/Team/index.html", allow);
       assertEquals(await team?.text(), "<p>public/Team/index.html</p>");
       assertEquals((await open(place, "/about.html", allow))?.status, 200);
+    });
+
+    it("opens a folder whose index.html has a name in another letter case", async () => {
+      for (const address of ["/shop", "/shop/Index.html"]) {
+        const asked: string[] = [];
+        const response = await open(place, address, (c, next) => {
+          asked.push(new URL(c.request.url).pathname);
+          return next();
+        });
+        assertEquals(await response?.text(), "<p>public/shop/Index.html</p>", address);
+        assertEquals(asked, ["/shop"], address);
+      }
+    });
+
+    it("leaves files that are no HTML as they are", async () => {
+      assertEquals((await open(place, "/license", allow))?.status, 200);
     });
 
     it("has the folder's address for a method in lower case", async () => {

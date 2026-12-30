@@ -67,10 +67,10 @@ async function hasExactNames(
   pathname: string,
   filePath: string,
 ): Promise<boolean> {
-  const own = normalizePath(pathname).replace(/\/$/, "");
-  const names = own && filePath.endsWith(own) ? own : `${own}${INDEX_FILE}`;
-  if (!filePath.endsWith(names)) return false;
-  let directory = filePath.slice(0, -names.length);
+  const names = normalizePath(pathname).replace(/\/$/, "");
+  const opened = filePath.endsWith(names) ? names : names + INDEX_FILE;
+  if (!filePath.endsWith(opened)) return false;
+  let directory = filePath.slice(0, -opened.length);
   for (const name of names.split("/").filter(Boolean)) {
     let isListed = false;
     for await (const entry of ctx.adapter.fs.readDir(directory)) isListed ||= entry.name === name;
@@ -90,19 +90,22 @@ export async function getStaticPageAddress(
   pathname: string,
 ): Promise<string | null | undefined> {
   const service = new StaticFileService();
-  const isIndexFile = pathname.endsWith(INDEX_FILE);
+  const folder = /^(.*)\/index\.html$/i.exec(pathname)?.[1];
   // A project that isn't on a disk is stored with exact names.
-  const hasLooseNames = !isVirtualFilesystem(ctx.adapter.fs) &&
-    (service.shouldProbeIndexPage(pathname) || /\.htm[^/]*$/i.test(pathname));
-  if (!isIndexFile && !hasLooseNames) return undefined;
+  const hasLooseNames = !isVirtualFilesystem(ctx.adapter.fs);
+  const mayOpenHtml = folder !== undefined ||
+    (hasLooseNames && (service.shouldProbeIndexPage(pathname) || /\.htm[^/]*$/i.test(pathname)));
+  if (!mayOpenHtml) return undefined;
 
   const options = getStaticFileOptions(ctx);
   const file = await service.resolveFile(pathname, options);
-  if (!file) return undefined;
+  if (!file || !isHtmlResponse(file.contentType)) return undefined;
   if (hasLooseNames && !await hasExactNames(ctx, pathname, file.path)) return null;
-  if (!isIndexFile) return undefined;
-  const folder = pathname.slice(0, -INDEX_FILE.length) || "/";
-  return (await service.resolveFile(folder, options))?.path === file.path ? folder : undefined;
+  if (folder === undefined) return undefined;
+
+  const index = await service.resolveFile(folder || "/", options);
+  const toName = (path = "") => hasLooseNames ? path.toLowerCase() : path;
+  return toName(index?.path) === toName(file.path) ? folder || "/" : undefined;
 }
 
 export class StaticHandler extends BaseHandler {
