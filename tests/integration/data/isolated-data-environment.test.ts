@@ -6,13 +6,16 @@ import "#veryfront/schemas/_test-setup.ts";
  * @module tests/integration/data/isolated-data-environment
  */
 
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { waitFor } from "#veryfront/testing/deno-compat.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join } from "#veryfront/compat/path";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import type { Logger } from "#veryfront/utils/logger/logger.ts";
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 
@@ -71,9 +74,56 @@ async function readLater() {
   return [before, process.env.GREETING, process.env.ADDED];
 }`,
   ),
+  "pages/print.tsx": page(
+    "getServerData",
+    "print()",
+    `import "../lib/print.ts";
+const secret = { password: process.env.SECRET };
+console.log("top", secret);
+function print() {
+  console.log("log", secret);
+  console.info("info", secret);
+  console.warn("warn", secret);
+  console.error("error", secret);
+  console.debug("debug", secret);
+  console.dir(secret, { depth: 1 });
+  console.dirxml(secret);
+  console.table([process.env.GREETING]);
+  console.trace(process.env.GREETING);
+  setTimeout(() => console.log("late", process.env.GREETING), 50);
+  return "printed";
+}`,
+  ),
+  "lib/print.ts": `console.log("imported", { password: process.env.SECRET });`,
   "pages/pid.tsx": page("getServerData", "Deno.pid"),
   "lib/greeting.ts": `export const imported = process.env.GREETING;`,
 };
+
+interface LogLine {
+  level: string;
+  message: string;
+  fields: Record<string, unknown>;
+}
+
+/** Runs `run` as a request of `projectId`, whose log lines go to `lines`. */
+function asRequestOf<T>(projectId: string, lines: LogLine[], run: () => Promise<T>): Promise<T> {
+  const createLogger = (fields: Record<string, unknown>): Logger => {
+    const write = (level: string) => (message: string) => {
+      lines.push({ level, message, fields });
+    };
+    return {
+      debug: write("debug"),
+      info: write("info"),
+      warn: write("warn"),
+      error: write("error"),
+      time: (_label, fn) => fn(),
+      child: (context) => createLogger({ ...fields, ...context }),
+      component: () => createLogger(fields),
+    };
+  };
+  const logger = createLogger({ project_id: projectId });
+  return runWithRequestContext({ requestId: crypto.randomUUID(), projectId, logger }, run);
+}
 
 /** What a page's data function returns with `env` as the project's environment. */
 async function read(
@@ -164,6 +214,40 @@ describe("the environment of page data in the project's own worker", () => {
       await inProject(flags, async (projectDir) => {
         for (const GREETING of ["one", "two", "one"]) {
           assertEquals(await read(projectDir, "top", { GREETING }), Array(3).fill(GREETING));
+        }
+      });
+    });
+
+    it(`puts what a data function prints in its project's log (${place})`, async () => {
+      await inProject(flags, async (projectDir) => {
+        const names = ["one", "two"];
+        const logs = names.map((): LogLine[] => []);
+        await Promise.all(names.map((GREETING, index) =>
+          asRequestOf(
+            GREETING,
+            logs[index]!,
+            () => read(projectDir, "print", { GREETING, SECRET: `secret ${GREETING}` }),
+          )
+        ));
+        // One line is printed after the result.
+        await waitFor(() =>
+          logs.every((lines) => lines.some(({ message }) => /late/.test(message)))
+        );
+        for (const [index, lines] of logs.entries()) {
+          const printed = lines.filter(({ fields }) => fields.event_kind === "route_console");
+          const text = printed.map(({ level, message }) => `${level}: ${message}`).join("\n");
+          for (const word of ["imported", "top", "log", "info", "late"]) {
+            assertStringIncludes(text, `info: ${word}`);
+          }
+          for (const level of ["warn", "error"]) assertStringIncludes(text, `${level}: ${level}`);
+          assertStringIncludes(text, "info: debug");
+          assertEquals(printed.length, 12, text);
+          assertEquals(text.includes("secret"), false, text);
+          assertEquals(text.includes(names[1 - index]!), false, text);
+          assertEquals(
+            new Set(printed.map(({ fields }) => fields.project_id)),
+            new Set([names[index]]),
+          );
         }
       });
     });

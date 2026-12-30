@@ -24,14 +24,8 @@ describe("worker console", () => {
     assert(budget.warnOnce("a"));
   });
 
-  it("leaves disabled debug output on the console without starving errors", async () => {
-    const originals = {
-      log: console.log,
-      info: console.info,
-      warn: console.warn,
-      error: console.error,
-      debug: console.debug,
-    };
+  it("sends output of a level that the host does not log without starving errors", async () => {
+    const originals = { ...console };
     const messages: WorkerConsoleMessage[] = [];
     const outside: unknown[][] = [];
     try {
@@ -43,24 +37,19 @@ describe("worker console", () => {
         for (let i = 0; i < WORKER_CONSOLE_LIMIT; i++) console.debug("debug");
         console.error("IMPORTANT");
       });
-      assertEquals(messages.map(({ level, message }) => ({ level, message })), [{
-        level: "error",
-        message: "IMPORTANT",
-      }]);
-      assertEquals(outside.length, WORKER_CONSOLE_LIMIT);
+      const printed = messages.map(({ level, message }) => `${level}: ${message}`);
+      assertEquals(printed, [
+        ...Array(WORKER_CONSOLE_LIMIT / 2).fill("info: debug"),
+        "error: IMPORTANT",
+      ]);
+      assertEquals(outside, []);
     } finally {
       Object.assign(console, originals);
     }
   });
 
   it("preserves plain output when the host has no request logger", async () => {
-    const originals = {
-      log: console.log,
-      info: console.info,
-      warn: console.warn,
-      error: console.error,
-      debug: console.debug,
-    };
+    const originals = { ...console };
     const messages: WorkerConsoleMessage[] = [];
     const outside: unknown[][] = [];
     try {
@@ -76,14 +65,65 @@ describe("worker console", () => {
     }
   });
 
+  it("forwards every method that prints, and nothing to the console itself", async () => {
+    const originals = { ...console };
+    const messages: WorkerConsoleMessage[] = [];
+    const outside: unknown[][] = [];
+    const methods = Object.keys(originals) as (keyof typeof originals)[];
+    try {
+      for (const method of methods) {
+        if (typeof console[method] !== "function") continue;
+        Object.assign(console, {
+          [method]: (...args: unknown[]) => outside.push([method, ...args]),
+        });
+      }
+      installWorkerConsole((message) => messages.push(message));
+      await runWithWorkerConsole("all", () => {
+        const secret = { password: "sensitive-fixture" };
+        console.dir(secret, { depth: 1 });
+        console.dirxml(secret);
+        console.table([secret]);
+        console.group("group", secret);
+        console.groupCollapsed();
+        console.groupEnd();
+        console.trace("trace", secret);
+        console.assert(true, "passes");
+        console.assert(false, "fails", secret);
+        console.count("visits");
+        console.count("visits");
+        console.countReset("visits");
+        console.count("visits");
+        console.time("work");
+        console.timeLog("work", secret);
+        console.timeEnd("work");
+        console.timeEnd("work");
+      });
+      const redacted = '{"password":[REDACTED]}';
+      assertEquals(
+        messages.map(({ level, message }) => `${level}: ${message.replace(/[\d.]+ms/, "0ms")}`),
+        [
+          `info: ${redacted}`,
+          `info: ${redacted}`,
+          `info: [${redacted}]`,
+          `info: group ${redacted}`,
+          `info: Trace: trace ${redacted}`,
+          `error: Assertion failed: fails ${redacted}`,
+          "info: visits: 1",
+          "info: visits: 2",
+          "info: visits: 1",
+          `info: work: 0ms ${redacted}`,
+          "info: work: 0ms",
+        ],
+      );
+      // These print nothing.
+      assertEquals(outside, [["groupEnd"]]);
+    } finally {
+      Object.assign(console, originals);
+    }
+  });
+
   it("bounds formatting and sending, redacts, and preserves captured references", async () => {
-    const originals = {
-      log: console.log,
-      info: console.info,
-      warn: console.warn,
-      error: console.error,
-      debug: console.debug,
-    };
+    const originals = { ...console };
     const messages: WorkerConsoleMessage[] = [];
     try {
       const outside: unknown[][] = [];
@@ -118,7 +158,8 @@ describe("worker console", () => {
       });
       release();
       await detached;
-      assertEquals(messages.length, 2);
+      assertEquals(messages.slice(2).map(({ id, message }) => [id, message]), [["ended", "late"]]);
+      messages.pop();
       await runWithWorkerConsole("large", () => log("x".repeat(20_000)));
       assert(messages[2]!.message.length <= WORKER_CONSOLE_MESSAGE_LIMIT);
       let reads = 0;
@@ -131,14 +172,13 @@ describe("worker console", () => {
       await runWithWorkerConsole("flood", () => {
         for (let i = 0; i < 200; i++) log(value);
       });
-      assertEquals(messages.length, WORKER_CONSOLE_LIMIT + 1);
+      // The line that was removed above counts as well.
+      assertEquals(messages.length, WORKER_CONSOLE_LIMIT);
       assertEquals(messages.at(-1)?.message, WORKER_CONSOLE_LIMIT_MESSAGE);
       assertEquals(messages.filter((message) => message.limited).length, 1);
       assertEquals(reads, 0);
     } finally {
-      for (const method of ["log", "info", "warn", "error", "debug"] as const) {
-        console[method] = originals[method];
-      }
+      Object.assign(console, originals);
     }
   });
 });

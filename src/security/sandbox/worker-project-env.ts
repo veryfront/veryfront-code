@@ -1,5 +1,5 @@
 /**
- * The project environment a worker receives when it renders or runs work.
+ * The project environment that code in a project's worker reads.
  *
  * @module security/sandbox/worker-project-env
  */

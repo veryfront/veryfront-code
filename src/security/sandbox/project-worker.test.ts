@@ -1388,7 +1388,7 @@ testSuite("ProjectWorker - real worker request isolation", () => {
     }
   });
 
-  it("passes immutable request env without granting process-global env access", async () => {
+  it("passes immutable request env and keeps env writes out of the server", async () => {
     const projectDir = await Deno.makeTempDir();
     const modulePath = await Deno.makeTempFile({ dir: projectDir, suffix: ".mjs" });
     const projectKey = "VERYFRONT_TEST_TENANT_SECRET";
@@ -1462,7 +1462,8 @@ testSuite("ProjectWorker - real worker request isolation", () => {
           value: "tenant-a",
           frozen: true,
           mutationDenied: true,
-          processEnvDenied: true,
+          // The write changes only what this request reads.
+          processEnvDenied: false,
         },
       );
       assertEquals(Deno.env.get(WORKER_INTERNAL_EGRESS_OVERRIDE_ENV), "0");
@@ -1915,7 +1916,7 @@ testSuite("ProjectWorker - real worker request isolation", () => {
     }
   });
 
-  it("denies all Deno env access while exposing only request env in context", async () => {
+  it("exposes only request env through Deno env and context", async () => {
     const projectDir = await Deno.makeTempDir();
     const modulePath = await Deno.makeTempFile({ dir: projectDir, suffix: ".mjs" });
     const hostKey = "VERYFRONT_TEST_HOST_ONLY_SECRET";
@@ -2001,11 +2002,11 @@ testSuite("ProjectWorker - real worker request isolation", () => {
 
       const body = JSON.parse(new TextDecoder().decode(response.response.body ?? new Uint8Array()));
       assertEquals(body.hostValue, null);
-      assertEquals(body.hostDenied, true);
+      assertEquals(body.hostDenied, false);
       assertEquals(body.objectHostValue, null);
-      assertEquals(body.objectDenied, true);
-      assertEquals(body.projectValue, null);
-      assertEquals(body.projectDenied, true);
+      assertEquals(body.objectDenied, false);
+      assertEquals(body.projectValue, "project-secret");
+      assertEquals(body.projectDenied, false);
       assertEquals(body.contextProjectValue, "project-secret");
     } finally {
       worker.terminate();
