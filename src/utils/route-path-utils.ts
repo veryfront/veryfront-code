@@ -155,7 +155,7 @@ function findRouterBasePath(
 
   const findBelow = (type: "app" | "pages") => {
     const root = (directories[type] ?? type).replaceAll("\\", "/")
-      .replace(/^\/+|(?<!\/)\/+$/g, "");
+      .replace(/(?:^\/+)|(?:(?<!\/)\/+$)/g, "");
     return root && projectPath.startsWith(`${root}/`)
       ? { type, relativePath: projectPath.slice(root.length + 1) }
       : undefined;

@@ -55,7 +55,7 @@ export default function Page({ params, data }) {
     }, async (request) => {
       const addresses = ["/1", "/2", "/user/1/edit", "/user/2/edit"];
       const read = async (address: string) => {
-        const id = address.match(/\d/)?.[0];
+        const id = /\d/.exec(address)?.[0];
         const html = (await (await request(address)).text())
           .replaceAll("<!-- -->", "").replaceAll("&quot;", '"');
         assertEquals(
