@@ -1,3 +1,4 @@
+import { applyAssetCache } from "../utils/asset-cache.ts";
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import {
@@ -121,10 +122,9 @@ export class CSSHandler extends BaseHandler {
 
     const body = method === "HEAD" ? null : css;
 
-    const response = this.createResponseBuilder(ctx)
-      .withCORS(req, ctx.securityConfig?.cors)
-      .withCache("immutable")
-      .withContentType("text/css; charset=utf-8", body, HTTP_OK);
+    const builder = this.createResponseBuilder(ctx).withCORS(req, ctx.securityConfig?.cors);
+    applyAssetCache(builder, ctx, "immutable");
+    const response = builder.withContentType("text/css; charset=utf-8", body, HTTP_OK);
 
     return this.respond(response);
   }

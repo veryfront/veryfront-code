@@ -14,6 +14,7 @@ import {
 import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
 import { arePackagesSeparate, setPackageCopy } from "./package-copies.ts";
 import { rendererLogger } from "#veryfront/utils";
+import { cacheNamespaceSegment } from "#veryfront/utils/hash-utils.ts";
 
 const logger = rendererLogger.component("module-environment");
 const SEPARATOR = ".env-";
@@ -80,6 +81,25 @@ export function isNumberedModuleSource(sourceId: string | undefined): boolean {
 /** The content source without the number that a copy has. */
 export function getPlainModuleSource(sourceId: string): string {
   return sourceId.replace(/\.env-\d+$/, "");
+}
+
+/** Names the plain source in the text of an error, which a page can show. */
+export function withPlainModuleSource(error: unknown, sourceId: string | undefined): unknown {
+  if (!(error instanceof Error) || !sourceId || !isNumberedModuleSource(sourceId)) return error;
+  const plain = getPlainModuleSource(sourceId);
+  const clean = (text: string) =>
+    [cacheNamespaceSegment, encodeURIComponent].reduce(
+      (result, encode) => result.replaceAll(encode(sourceId), encode(plain)),
+      text,
+    );
+  try {
+    const stack = error.stack;
+    error.message = clean(error.message);
+    if (stack) error.stack = clean(stack);
+    return error;
+  } catch {
+    return new Error(clean(error.message));
+  }
 }
 
 /**

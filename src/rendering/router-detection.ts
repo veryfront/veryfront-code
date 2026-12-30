@@ -12,6 +12,7 @@ import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { rendererLogger } from "#veryfront/utils";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
+import { selectRouterBasePath } from "#veryfront/utils/route-path-utils.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -79,12 +80,9 @@ export interface DetectAppRouterOptions {
   projectId?: string;
 }
 
-function isPathInside(path: string, directory: string): boolean {
-  const relativePath = relative(directory, path).replaceAll("\\", "/");
-  return relativePath === "" ||
-    (relativePath !== ".." &&
-      !relativePath.startsWith("../") &&
-      !isAbsolute(relativePath));
+function pathInside(path: string, directory: string): string | null {
+  const result = relative(directory, path).replaceAll("\\", "/");
+  return result === ".." || result.startsWith("../") || isAbsolute(result) ? null : result;
 }
 
 function resolveProjectPath(projectDir: string, path: string): string {
@@ -120,18 +118,10 @@ export function resolveRouterModeForPage(
     config.directories?.pages ?? "pages",
   );
 
-  const isAppRoute = isPathInside(resolvedPagePath, appRoot);
-  const isPagesRoute = isPathInside(resolvedPagePath, pagesRoot);
-
-  if (isAppRoute && isPagesRoute) {
-    const appDistance = relative(appRoot, resolvedPagePath).split(/[\\/]/).filter(Boolean).length;
-    const pagesDistance =
-      relative(pagesRoot, resolvedPagePath).split(/[\\/]/).filter(Boolean).length;
-    return pagesDistance < appDistance ? "pages" : "app";
-  }
-
-  if (isAppRoute) return "app";
-  return "pages";
+  return selectRouterBasePath(
+    pathInside(resolvedPagePath, appRoot),
+    pathInside(resolvedPagePath, pagesRoot),
+  ).type ?? "pages";
 }
 
 /**

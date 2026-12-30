@@ -552,7 +552,7 @@ export class LayoutCollector {
 
   private async collectNestedLayouts(pageInfo: EntityInfo): Promise<LayoutItem[]> {
     const pageFilePath = resolvePagePath(pageInfo.entity.path, this.projectDir);
-    const routerMode = resolveRouterModeForPage(
+    const routerMode = pageInfo.resolvedRouter ?? resolveRouterModeForPage(
       this.projectDir,
       pageInfo.entity.path,
       this.config,

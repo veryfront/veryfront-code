@@ -739,9 +739,9 @@ Ordinary tools are unaffected, whether they were emitted before or after
 
 Skill scripts run in one of two modes, selected automatically:
 
-- **Local (development)**: When no Veryfront Cloud sandbox credentials are
-  available, scripts run as direct subprocesses on your machine via
-  `runCommand()`. No remote sandbox is needed.
+- **Local**: Under `veryfront dev`, `veryfront start` and a self-hosted
+  `veryfront serve`, when no Veryfront Cloud sandbox credentials are available,
+  scripts run as direct subprocesses on that machine. No remote sandbox is needed.
 - **Cloud (production)**: When `SANDBOX_AUTH_TOKEN`, `VERYFRONT_API_TOKEN`, or
   request-scoped Veryfront credentials are available, scripts are uploaded to
   and executed inside a remote sandbox session.

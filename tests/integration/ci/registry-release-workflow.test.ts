@@ -1817,13 +1817,12 @@ printf '%064d  %s\n' 0 "$1"
         "veryfront",
       ],
     );
+    const registry = asRecord(jobs["quality-gate-registry"], "registry");
     assertEquals(
-      tokenRepositories(asRecord(jobs["quality-gate-registry"], "dispatch")),
-      [
-        "veryfront-server",
-        "veryfront-job-runner",
-        "veryfront-sandbox",
-      ],
+      steps(registry, "registry").some((step) =>
+        String(step.uses).startsWith("actions/create-github-app-token@")
+      ),
+      false,
     );
   });
 
@@ -2271,11 +2270,6 @@ printf '%064d  %s\n' 0 "$1"
         "Validate exact registry release",
         "Resolve published version",
         "Check current RC tag",
-        "Build dispatch payload",
-        "Create release GitHub App token",
-        "Trigger server deploy",
-        "Trigger job-runner deploy",
-        "Trigger sandbox deploy",
       ],
       "registry gate must not add host execution around the container",
     );
@@ -2295,92 +2289,39 @@ printf '%064d  %s\n' 0 "$1"
       registrySteps.some((step) =>
         String(step.uses).startsWith("actions/create-github-app-token@")
       ),
-      true,
-      "registry gate creates the downstream token only after isolated validation",
+      false,
+      "registry validation never receives the downstream dispatch token",
     );
     assertEquals(registry.environment, REGISTRY_ENVIRONMENT);
 
-    // The downstream App token is created only after the container terminates.
-    // Every subsequent step is fixed workflow code or a pinned remote action.
     for (const [name, value] of Object.entries(jobs)) {
       const job = asRecord(value, name);
       if (job.uses !== undefined) {
-        assert(
-          /^veryfront\/veryfront-code\/\.github\/workflows\/cancel-failed-merge-group\.yml@[0-9a-f]{40}$/
-            .test(String(job.uses)),
-          `${name} must run the cancellation workflow pinned to a trusted commit`,
-        );
-        assertEquals(
-          job.if,
-          "${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}",
-        );
-        assertEquals(job.permissions, { actions: "write" });
-        assertEquals(job.steps, undefined);
-        continue;
-      }
-      const jobSteps = steps(job, name);
-      if (
-        name !== "dispatch-framework-pins" &&
-        !jobSteps.some((step) => String(step.uses).startsWith("peter-evans/repository-dispatch@"))
-      ) {
-        continue;
-      }
-      if (name === "dispatch-framework-pins") {
-        // Runs no repository code at all: no checkout, no scripts, no local actions.
-        assertEquals(
-          jobSteps.map((step) => String(step.name ?? step.uses)),
-          ["Build dispatch payload", "Create release GitHub App token", "Trigger framework pin"],
-          `${name} must hold only its fixed dispatch steps`,
-        );
-        for (const step of jobSteps) {
-          const uses = String(step.uses ?? "");
-          assertEquals(uses.startsWith("./"), false, `${name} must not use local actions`);
-          assertEquals(uses.startsWith("actions/checkout@"), false, `${name} must not check out`);
-          if (uses !== "") {
-            assert(/@[0-9a-f]{40}$/.test(uses), `${name} must pin ${uses} to a commit`);
-          }
-          assertEquals(String(step.run ?? "").includes("scripts/"), false);
+        if (name === "dispatch-framework-pins") {
+          assertEquals(job.uses, "./.github/workflows/announce-framework.yml");
+          assertStringIncludes(String(job.if), "github.ref == 'refs/heads/main'");
+          assertStringIncludes(String(job.if), "needs.publish-current-release.result == 'success'");
+          assertStringIncludes(
+            String(job.if),
+            "needs.quality-gate-registry.outputs.current_release != ''",
+          );
+          assertEquals(job.permissions, { contents: "write" });
+          assertEquals(job.with, {
+            version: "${{ needs.quality-gate-registry.outputs.current_release }}",
+          });
+        } else {
+          assert(
+            /^veryfront\/veryfront-code\/\.github\/workflows\/cancel-failed-merge-group\.yml@[0-9a-f]{40}$/
+              .test(String(job.uses)),
+            `${name} must pin the cancellation workflow to a trusted commit`,
+          );
+          assertEquals(
+            job.if,
+            "${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}",
+          );
+          assertEquals(job.permissions, { actions: "write" });
         }
-        continue;
-      }
-      assertEquals(name, "quality-gate-registry");
-      assert(
-        jobSteps.indexOf(registryStep) <
-          jobSteps.findIndex((step) => step.name === "Create release GitHub App token"),
-        `${name} must create credentials only after the registry container has finished`,
-      );
-      const tokenIndex = jobSteps.findIndex((step) =>
-        step.name === "Create release GitHub App token"
-      );
-      assert(tokenIndex >= 0, `${name} must create its release token after validation`);
-      assertEquals(
-        jobSteps.slice(jobSteps.indexOf(registryStep) + 1, tokenIndex + 1).map((step) =>
-          String(step.name ?? step.uses).split(" #")[0]
-        ),
-        [
-          "Resolve published version",
-          "Check current RC tag",
-          "Build dispatch payload",
-          "Create release GitHub App token",
-        ],
-        `${name} must not add arbitrary host execution before token creation`,
-      );
-      for (const step of jobSteps.slice(jobSteps.indexOf(registryStep) + 1)) {
-        assertEquals(
-          String(step.uses).startsWith("./"),
-          false,
-          `${name} must not use local actions`,
-        );
-        assertEquals(
-          String(step.uses).startsWith("actions/checkout@"),
-          false,
-          `${name} must not check out repository code`,
-        );
-        assertEquals(
-          String(step.run).includes("scripts/"),
-          false,
-          `${name} must not execute repository scripts`,
-        );
+        assertEquals(job.steps, undefined);
       }
     }
   });
@@ -2546,24 +2487,13 @@ fi
     // No npm lookup of any kind.
     assertEquals(String(guard.run).includes("npmjs"), false);
     assertEquals(asRecord(guard.env, "current RC environment").GH_TOKEN, "${{ github.token }}");
-    const dispatchSteps = steps(dispatch, "dispatch release job");
-    const token = namedStep(dispatch, "Create release GitHub App token");
     assertEquals(
-      token.if,
-      "${{ success() && needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success')) && steps.current.outputs.dispatch == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '') }}",
-    );
-    assert(dispatchSteps.indexOf(guard) < dispatchSteps.indexOf(token));
-    for (
-      const step of dispatchSteps.filter((step) =>
+      steps(dispatch, "registry gate").some((step) =>
+        String(step.uses).startsWith("actions/create-github-app-token@") ||
         String(step.uses).startsWith("peter-evans/repository-dispatch@")
-      )
-    ) {
-      assertEquals(
-        step.if,
-        "${{ success() && needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success')) && steps.current.outputs.dispatch == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '') }}",
-      );
-      assert(dispatchSteps.indexOf(guard) < dispatchSteps.indexOf(step));
-    }
+      ),
+      false,
+    );
   });
 
   for (
@@ -2732,120 +2662,26 @@ fi
     }
   });
 
-  it("dispatches exactly three downstream releases only after the registry gate", async () => {
+  it("resolves the validated version without dispatching from the registry runner", async () => {
     const jobs = await readJobs();
-    const dispatch = asRecord(jobs["quality-gate-registry"], "dispatch release job");
-    const dispatchSteps = steps(dispatch, "dispatch release job");
-    const dispatchActions = dispatchSteps.filter((step) =>
-      String(step.uses).startsWith("peter-evans/repository-dispatch@")
-    );
-    const versionStep = namedStep(dispatch, "Resolve published version");
-    const payloadStep = namedStep(dispatch, "Build dispatch payload");
-    const tokenStep = namedStep(dispatch, "Create release GitHub App token");
-
-    assertEquals(dispatch.needs, [
-      "merged-coverage-gate",
-      "prerelease",
-      "github-prerelease",
-      "registry-validation-rc",
-      "release",
-      "publish-public-release",
-      "version-check",
-    ]);
+    const registry = asRecord(jobs["quality-gate-registry"], "registry gate");
+    const registrySteps = steps(registry, "registry gate");
     assertEquals(
-      dispatch.if,
-      "${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.result == 'success' && (needs.version-check.outputs.is_stable == 'false' || needs.version-check.outputs.stable_release_requested == 'true') }}",
-      "registry diagnostics must retain admission after selected publication failure",
+      registrySteps.some((step) =>
+        String(step.uses).startsWith("peter-evans/repository-dispatch@") ||
+        String(step.uses).startsWith("actions/create-github-app-token@")
+      ),
+      false,
     );
     assertEquals(
-      tokenStep["timeout-minutes"],
-      5,
-      "release token creation must time out if it hangs",
+      asRecord(registry.outputs, "registry outputs").current_release,
+      "${{ steps.version.outputs.version }}",
     );
-    assertEquals(
-      dispatch.environment,
-      REGISTRY_ENVIRONMENT,
-      "release dispatch must remain inside the production approval boundary",
-    );
-    assertEquals(versionStep.id, "version");
-    assertEquals(payloadStep.id, "payload");
-    assertEquals(
-      asRecord(versionStep.env, "dispatch version environment"),
-      {
-        IS_STABLE: "${{ needs.version-check.outputs.is_stable }}",
-        RC_VERSION: "${{ needs.prerelease.outputs.version }}",
-        STABLE_VERSION: "${{ needs.release.outputs.version }}",
-      },
-    );
-    assert(
-      dispatchSteps.indexOf(versionStep) < dispatchSteps.indexOf(tokenStep),
-      "published version must be resolved before the release token is created",
-    );
-    assertEquals(
-      asRecord(payloadStep.env, "dispatch payload environment"),
-      {
-        VERSION: "${{ steps.version.outputs.version }}",
-      },
-    );
-    // Whether or not npm core publication is suspended, receivers take the
-    // core from the GitHub release, never from npm.
-    const expected = '{"version":"0.1.2-rc.200","npm_core_available":false}';
-    for (const suspended of ["false", "true"]) {
-      await withTempDir(async (stateDir) => {
-        const outputFile = `${stateDir}/github-output`;
-        const output = await new Deno.Command("bash", {
-          args: ["-c", String(payloadStep.run)],
-          env: {
-            VERSION: "0.1.2-rc.200",
-            NPM_CORE_PUBLISH_SUSPENDED: suspended,
-            GITHUB_OUTPUT: outputFile,
-          },
-          stdout: "piped",
-          stderr: "piped",
-        }).output();
-        assertEquals(output.code, 0, decoder.decode(output.stderr));
-        assertEquals(await Deno.readTextFile(outputFile), `payload=${expected}\n`);
-      });
-    }
-    assertStringIncludes(
-      String(payloadStep.run),
-      'jq -cn --arg version "$VERSION"',
-      "dispatch payload must pass the version to jq as an argument",
-    );
-    assertStringIncludes(
-      String(payloadStep.run),
-      "'{version: $version, npm_core_available: false}'",
-      "dispatch payload must be constructed as JSON by jq",
-    );
-    assert(
-      dispatchSteps.indexOf(versionStep) < dispatchSteps.indexOf(payloadStep) &&
-        dispatchSteps.indexOf(payloadStep) < dispatchSteps.indexOf(tokenStep),
-      "dispatch payload must be built after version resolution and before token creation",
-    );
-    assertEquals(dispatchActions.length, 3);
-    assertEquals(
-      tokenRepositories(dispatch),
-      [
-        "veryfront-server",
-        "veryfront-job-runner",
-        "veryfront-sandbox",
-      ],
-      "dispatch release token must only access downstream release repositories",
-    );
-    assertEquals(
-      dispatchActions.map((step) => asRecord(step.with, "repository dispatch inputs").repository),
-      [
-        "veryfront/veryfront-server",
-        "veryfront/veryfront-job-runner",
-        "veryfront/veryfront-sandbox",
-      ],
-    );
-    for (const action of dispatchActions) {
-      assertEquals(
-        asRecord(action.with, "repository dispatch inputs")["client-payload"],
-        "${{ steps.payload.outputs.payload }}",
-      );
-    }
+    assertEquals(asRecord(namedStep(registry, "Resolve published version").env, "version env"), {
+      IS_STABLE: "${{ needs.version-check.outputs.is_stable }}",
+      RC_VERSION: "${{ needs.prerelease.outputs.version }}",
+      STABLE_VERSION: "${{ needs.release.outputs.version }}",
+    });
 
     for (
       const [isStable, expected] of [
@@ -2928,31 +2764,25 @@ fi
   });
 });
 
-describe("folded registry dispatch", () => {
-  it("dispatches after isolated validation without another runner", async () => {
+describe("registry validation before batched dispatch", () => {
+  it("exposes the validated version without downstream credentials", async () => {
     const jobs = await readJobs();
     assertEquals(jobs["dispatch-release"], undefined);
     const gate = asRecord(jobs["quality-gate-registry"], "registry");
     const jobSteps = steps(gate, "registry");
     const validate = namedStep(gate, "Validate exact registry release");
-    const token = namedStep(gate, "Create release GitHub App token");
-    assert(jobSteps.indexOf(validate) < jobSteps.indexOf(token));
     assertEquals(gate.environment, REGISTRY_ENVIRONMENT);
-    const dispatchSteps = jobSteps.slice(jobSteps.indexOf(validate) + 1);
-    for (const step of dispatchSteps) {
-      assertEquals(
-        step.if,
-        "${{ success() && needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success'))" +
-          (step.uses
-            ? " && steps.current.outputs.dispatch == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '')"
-            : "") +
-          " }}",
-      );
+    const selectionSteps = jobSteps.slice(jobSteps.indexOf(validate) + 1);
+    assertEquals(selectionSteps.map((step) => step.name), [
+      "Resolve published version",
+      "Check current RC tag",
+    ]);
+    for (const step of selectionSteps) {
+      assertEquals(step.if, `\${{ success() && ${SELECTED_PUBLICATION_SUCCEEDED} }}`);
       assertEquals(step["timeout-minutes"], 5);
       assertEquals(String(step.run).includes("scripts/"), false);
-      assertEquals(String(step.uses).startsWith("./"), false);
+      assertEquals(step.uses, undefined);
     }
-    assertEquals(dispatchSteps.length, 7);
   });
 });
 
@@ -3036,11 +2866,6 @@ describe("parallel RC registry validation with folded stable dispatch", () => {
       const name of [
         "Resolve published version",
         "Check current RC tag",
-        "Build dispatch payload",
-        "Create release GitHub App token",
-        "Trigger server deploy",
-        "Trigger job-runner deploy",
-        "Trigger sandbox deploy",
       ]
     ) {
       const step = namedStep(join, name);

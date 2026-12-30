@@ -1,3 +1,4 @@
+import { resolveRouterModeForPage } from "../router-detection.ts";
 import { dirname, join } from "#veryfront/compat/path";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import type { HTMLGenerationOptions } from "#veryfront/html";
@@ -491,6 +492,7 @@ export class HTMLGenerator {
         pagePath,
         this.config.projectDir,
         this.config.config.directories?.app ?? "app",
+        context.pageInfo.resolvedRouter,
       );
     const hydrateIsland = hasPageIsland || localDocumentIsland;
 
@@ -646,7 +648,14 @@ export class HTMLGenerator {
     if (!htmlOptions.nestedLayouts?.length) return false;
     const { projectDir, adapter, config } = this.config;
     const pagePath = context.pageInfo.entity.path;
-    if (!startsAsAppRouterPage(pagePath, projectDir, config.directories?.app ?? "app")) return true;
+    if (
+      !startsAsAppRouterPage(
+        pagePath,
+        projectDir,
+        config.directories?.app ?? "app",
+        context.pageInfo.resolvedRouter,
+      )
+    ) return true;
 
     const startsLayout = htmlOptions.isolatedClientPage
       ? layoutDocument.isIsland
@@ -910,6 +919,12 @@ export class HTMLGenerator {
     context: HTMLGenerationContext,
   ): Promise<{ component: unknown; path: string } | null> {
     try {
+      const matchedRouter = context.pageInfo.resolvedRouter ?? resolveRouterModeForPage(
+        this.config.projectDir,
+        context.pageInfo.entity.path,
+        this.config.config,
+      );
+      if (matchedRouter !== "app") return null;
       const appRoot = join(
         this.config.projectDir,
         this.config.config?.directories?.app ?? "app",

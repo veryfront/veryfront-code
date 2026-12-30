@@ -9,6 +9,7 @@
  * @module server/handlers/request/static-handler
  */
 
+import { applyAssetCache } from "../utils/asset-cache.ts";
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { hasMatchingEtag } from "../utils/etag.ts";
@@ -221,6 +222,7 @@ export class StaticHandler extends BaseHandler {
           : result.data;
         const etag = computeEtag(responseData);
 
+        applyAssetCache(builder, ctx, result.cacheStrategy);
         if (hasMatchingEtag(req, etag)) {
           return builder
             .withSecurity(ctx.securityConfig ?? undefined, req)
@@ -230,7 +232,6 @@ export class StaticHandler extends BaseHandler {
         const body: BodyInit | null = isHead ? null : responseData.slice();
         const response = builder
           .withSecurity(ctx.securityConfig ?? undefined, req)
-          .withCache(result.cacheStrategy)
           .withETag(etag)
           .withContentType(result.contentType, body, HTTP_OK);
 

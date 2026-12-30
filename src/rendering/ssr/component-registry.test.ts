@@ -1,4 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { getEnv } from "#veryfront/platform/compat/process.ts";
+import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
@@ -239,6 +241,36 @@ describe("ComponentRegistry logic", () => {
         "Button(preview)",
       );
       assertEquals(seenEnvironments, ["production", "preview"]);
+    });
+
+    it("isolates component maps by the variables of the project", async () => {
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(
+        "/project/components/Banner.tsx",
+        "export default function Banner() { return null; }",
+      );
+      const registry = new ComponentRegistry(
+        { registerModule: () => Promise.resolve() } as unknown as VirtualModuleSystem,
+        3001,
+        adapter,
+        undefined,
+        undefined,
+        "variables-project",
+        "branch:main",
+        () => {
+          const Component: React.ComponentType<Record<string, unknown>> = () => null;
+          Component.displayName = getEnv("NAME");
+          return Promise.resolve(Component);
+        },
+      );
+      await registry.loadFromDirectory("/project/components", true);
+      const show = (name: string) =>
+        runWithProjectEnv({ NAME: name }, async () => {
+          const key = await registry.prepareDependencySnapshot("off");
+          return registry.getAllAsComponents(key).Banner?.displayName;
+        });
+      assertEquals(await Promise.all(["first", "second"].map(show)), ["first", "second"]);
+      assertEquals([await show("first"), await show("second")], ["first", "second"]);
     });
 
     it("materializes distinct component maps for concurrent package snapshots", async () => {

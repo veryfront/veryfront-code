@@ -110,6 +110,34 @@ describe("Proxy WebSocket Handler Tests", () => {
       };
     }
 
+    it("checks the preview handshake before bridging", async () => {
+      const url = new URL(`http://${BRIDGE_HOST}/_ws`);
+      for (
+        const [origin, allowed] of [
+          [`https://${BRIDGE_HOST}`, true],
+          ["https://veryfront.org", true],
+          ["https://other.example", false],
+          [`http://${BRIDGE_HOST}`, false],
+        ] as const
+      ) {
+        const req = new Request(url, {
+          headers: {
+            upgrade: "websocket",
+            origin,
+            "x-forwarded-host": "other.example",
+            "x-forwarded-proto": "https",
+          },
+        });
+        const result = await authorizeWebSocketRequest(
+          req,
+          url,
+          () => Promise.resolve(bridgeContext()),
+        );
+        assertEquals(result.allowed, allowed);
+        if (!result.allowed) assertEquals(result.error.status, 403);
+      }
+    });
+
     it("converts the renderer hop to ws and keeps the path and benign query", () => {
       const req = new Request(`https://${BRIDGE_HOST}/_ws?foo=bar&x-project-slug=victim`);
 

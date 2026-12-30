@@ -40,7 +40,9 @@ import {
   findBuildChange,
   PAGE_CONTAINER,
 } from "#veryfront/routing/page-data-address.ts";
-import { createBuildVersion } from "#veryfront/utils/version.ts";
+import { hasImmutableReleaseHydrationRuntime } from "#veryfront/html/hydration-script-builder/prod-runtime-selection.ts";
+import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import { type BuildVersion, createBuildVersion } from "#veryfront/utils/version.ts";
 import { profilePhase, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { FILE_NOT_FOUND, RENDER_ERROR, VeryfrontError } from "#veryfront/errors";
@@ -535,6 +537,7 @@ export class RenderPipeline {
         pageInfo.entity.path,
         this.config.projectDir,
         this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
+        pageInfo.resolvedRouter,
       ) && !hasUseClientDirective(pageInfo.entity.content ?? "", pageInfo.entity.path);
     const fs = this.config.adapter.fs;
     if (!serverPage || !fs) return false;
@@ -572,6 +575,7 @@ export class RenderPipeline {
       .filter((layout) => Boolean(layout.path));
 
     return planClientPageIsland({
+      resolvedRouter: pageInfo.resolvedRouter,
       pageSource: pageInfo.entity.content ?? "",
       pagePath: pageInfo.entity.path,
       projectDir: this.config.projectDir,
@@ -894,7 +898,11 @@ export class RenderPipeline {
     pagePath: string,
     nestedLayouts: LayoutItem[],
     options?: RenderOptions,
+    resolvedRouter?: RouterDirectories["router"],
   ): Promise<DataResolutionResult> {
+    const directories = resolvedRouter
+      ? { ...this.config.directories, router: resolvedRouter }
+      : this.config.directories;
     let params: Record<string, string | string[]> = options?.params ? { ...options.params } : {};
     const pageProps: Record<string, unknown> = {};
     const layoutProps = new Map<string, Record<string, unknown>>();
@@ -912,7 +920,7 @@ export class RenderPipeline {
       const extracted = extractRouteParamsShared(
         pagePath,
         slug,
-        this.config.directories,
+        directories,
         this.config.projectDir,
       );
       if (extracted.matched) {
@@ -936,7 +944,7 @@ export class RenderPipeline {
     const isComponentPage = ["tsx", "jsx", "ts", "js"].includes(fileExtension);
     const routerPath = extractRouterBasePath(
       pagePath,
-      this.config.directories,
+      directories,
       this.config.projectDir,
     );
 
@@ -1473,6 +1481,7 @@ export class RenderPipeline {
                     pageInfo.entity.path,
                     layoutResult.nestedLayouts,
                     options,
+                    pageInfo.resolvedRouter,
                   );
                   resolvedParams = dataResolution.params;
                   dataFetchingProps = Object.keys(dataResolution.pageProps).length > 0
@@ -1928,8 +1937,7 @@ export class RenderPipeline {
   ): Promise<boolean> {
     if (isLayoutDocumentsEnabled()) return true;
     const { build, containers } = documentState;
-    const currentBuild = createBuildVersion(this.resolveProjectUpdatedAt());
-    if (build && findBuildChange(build, currentBuild)) return true;
+    if (build && findBuildChange(build, await this.resolvePageBuild(options))) return true;
     const signal = options?.abortSignal;
     const { projectDir } = this.config;
     const pageInfo = await this.config.pageResolver.resolvePage(slug, { signal });
@@ -2031,6 +2039,7 @@ export class RenderPipeline {
           pageInfo.entity.path,
           layoutResult.nestedLayouts,
           options,
+          pageInfo.resolvedRouter,
         ),
     );
 
@@ -2073,7 +2082,7 @@ export class RenderPipeline {
 
     const providers: string[] = [];
 
-    const projectUpdatedAt = this.resolveProjectUpdatedAt();
+    const buildVersion = await this.resolvePageBuild(options);
 
     const appPath = pageIslandPlan ? undefined : await awaitAbortable(
       profilePhase("page_data.resolve_app_path", () => this.resolveAppPath()),
@@ -2086,6 +2095,7 @@ export class RenderPipeline {
         const resolved = isolatedRender
           ? (await awaitAbortable(
             findAppRouterComponents({
+              resolvedRouter: pageInfo.resolvedRouter,
               pagePath: pageInfo.entity.path,
               projectDir: this.config.projectDir,
               adapter: this.config.adapter,
@@ -2109,7 +2119,7 @@ export class RenderPipeline {
 
     const { css, cssAction, cssError, ignoresLeftOutParams } = await profilePhase(
       "page_data.resolve_css",
-      () => this.resolvePageDataCss(slug, options, projectUpdatedAt, dataResolution),
+      () => this.resolvePageDataCss(slug, options, buildVersion.projectUpdated, dataResolution),
     );
 
     const requiresFullDocumentNavigation = requiresDocument(pageIslandPlan, clientBoundaries) ||
@@ -2141,7 +2151,7 @@ export class RenderPipeline {
       props: pageProps,
       params,
       layoutProps,
-      buildVersion: createBuildVersion(projectUpdatedAt),
+      buildVersion,
       ...(dependencySnapshot.cacheKey === "off"
         ? {}
         : { dependencyPinningCacheKey: dependencySnapshot.cacheKey }),
@@ -2221,16 +2231,48 @@ export class RenderPipeline {
     return path ? extractRelativePathShared(path, projectDir) : undefined;
   }
 
-  private resolveProjectUpdatedAt(): string | undefined {
+  /** Use the same build before middleware and in the page data the browser receives. */
+  private async resolvePageBuild(options?: RenderOptions): Promise<BuildVersion> {
+    const { isLocalProject } = this.config;
+    const projectUpdated = await awaitAbortable(
+      this.resolveProjectUpdatedAt(),
+      options?.abortSignal,
+    );
+    const projectRevision = isLocalProject ? undefined : await awaitAbortable(
+      this.resolveProjectRevision(options),
+      options?.abortSignal,
+    );
+    return createBuildVersion(projectUpdated, { isLocalProject, projectRevision });
+  }
+
+  private async resolveProjectRevision(options?: RenderOptions): Promise<string | undefined> {
+    if (
+      options?.environment === "production" &&
+      hasImmutableReleaseHydrationRuntime(options.releaseId)
+    ) {
+      return `release:${options.releaseId}`;
+    }
+    try {
+      const fingerprint = await this.config.adapter.fs.getSourceSnapshotFingerprint?.();
+      // Keep the source snapshot itself out of page data.
+      return fingerprint ? await computeHash(`page-build:${fingerprint}`) : undefined;
+    } catch {
+      // An unavailable snapshot leaves the project timestamp as the fallback.
+      return undefined;
+    }
+  }
+
+  private async resolveProjectUpdatedAt(): Promise<string | undefined> {
     const fs = this.config.adapter?.fs;
     if (!fs || !isExtendedFSAdapter(fs) || !fs.isVeryfrontAdapter()) {
       return undefined;
     }
 
+    type Project = { updated_at?: string } | undefined;
     const wrappedAdapter = fs.getUnderlyingAdapter() as {
-      getProjectData?: () => { updated_at?: string } | undefined;
+      getProjectData?: () => Project | Promise<Project>;
     };
-    return wrappedAdapter.getProjectData?.()?.updated_at;
+    return (await wrappedAdapter.getProjectData?.())?.updated_at;
   }
 
   private async resolvePageDataCss(

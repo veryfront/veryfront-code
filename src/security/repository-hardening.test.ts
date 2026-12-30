@@ -271,7 +271,10 @@ describe("repository hardening", () => {
   });
 
   it("uses scoped GitHub App tokens instead of release PATs", async () => {
-    const workflows = await readText(".github/workflows/cicd.yml");
+    const workflows = [
+      await readText(".github/workflows/cicd.yml"),
+      await readText(".github/workflows/announce-framework.yml"),
+    ].join("\n");
 
     assertEquals(workflows.includes("GH_PAT_"), false);
     assertEquals(workflows.includes("HOMEBREW_TAP_PAT"), false);
