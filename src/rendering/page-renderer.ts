@@ -326,6 +326,7 @@ export class PageRenderer {
                     config: this.config,
                     projectDir: this.projectDir,
                     projectId: options?.projectId,
+                    contentSourceId: options?.contentSourceId,
                     adapter: this.adapter,
                     params: options?.params,
                     url: options?.url,

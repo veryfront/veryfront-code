@@ -40,6 +40,8 @@ import {
 } from "#veryfront/html/hydration-script-builder/prod-runtime-selection.ts";
 import { getProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-scripts.ts";
 import { computeHash } from "./utils/index.ts";
+import { getModuleSourceId } from "#veryfront/modules/environment-source.ts";
+import { arePackagesSeparate, getOwnModuleFolder } from "#veryfront/modules/package-copies.ts";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
 
 const logger = rendererLogger.component("script");
@@ -59,6 +61,8 @@ interface ScriptPageOptions {
   projectDir: string;
   /** Without it, the page names no files of its release. */
   projectId?: string;
+  /** The release or branch that the page's files come from. */
+  contentSourceId?: string;
   adapter: RuntimeAdapter;
   params?: Record<string, string | string[]>;
   url?: URL;
@@ -210,6 +214,10 @@ export async function handleScriptPage(
         options.projectDir,
         options.adapter,
         options.mode,
+        {
+          projectId: options.projectId ?? options.projectDir,
+          contentSourceId: options.contentSourceId ?? "",
+        },
         signal,
       ),
       signal,
@@ -479,8 +487,12 @@ async function transpileWithEsbuild(
 async function importFromTempFile(
   fs: Awaited<ReturnType<typeof createFileSystem>>,
   code: string,
+  parent: string | undefined,
 ): Promise<ScriptPageModule> {
-  const tempDir = await fs.makeTempDir({ prefix: "vf-script-" });
+  const tempDir = parent
+    ? join(parent, `vf-script-${crypto.randomUUID()}`)
+    : await fs.makeTempDir({ prefix: "vf-script-" });
+  if (parent) await fs.mkdir(tempDir, { recursive: true });
   const tempFile = join(tempDir, "module.mjs");
 
   await fs.writeTextFile(tempFile, code);
@@ -497,6 +509,7 @@ async function loadScriptModule(
   projectDir: string,
   adapter: RuntimeAdapter,
   mode: string,
+  origin: { projectId: string; contentSourceId: string },
   signal?: AbortSignal,
 ): Promise<ScriptPageModule> {
   const prepared = getRuntimeModuleLoader(adapter);
@@ -527,5 +540,12 @@ async function loadScriptModule(
   );
   logger.debug(`Transpiled ${modulePath}`);
 
-  return importFromTempFile(fs, rewriteNpmImports(transpiled, projectDir));
+  // In the project's folder, the module gets the project's copy of packages.
+  const folder = arePackagesSeparate()
+    ? getOwnModuleFolder(
+      origin.projectId,
+      getModuleSourceId(origin.projectId, origin.contentSourceId),
+    )
+    : undefined;
+  return importFromTempFile(fs, rewriteNpmImports(transpiled, projectDir), folder);
 }

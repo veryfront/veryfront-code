@@ -2,10 +2,11 @@
  * Gives each project its own loaded copy of the packages that its pages use.
  *
  * All projects read the same package files. A runtime keeps one loaded module per address,
- * so hooks give the packages of a project addresses in a folder of their own. The folder
- * doesn't exist: its files are read from the shared one. A file that a page imports from
- * another server at run time gets a copy by the end of its address. React and the framework
- * stay one instance. A package that can't be matched to a project fails to load.
+ * so a hook gives the packages of a project addresses in a folder of their own, which links
+ * to the shared one. The importing module decides on the folder, not the address that it
+ * names. A file that a page imports from another server at run time gets a copy by the end
+ * of its address, and a `data:` module by a file. React and the framework stay one instance.
+ * A package that can't be matched to a project fails to load.
  *
  * Packages that the runtime loads itself (`npm:` imports of server packages) stay shared.
  * The log names each of them once.
@@ -16,7 +17,17 @@
  */
 
 import nodeModule from "node:module";
-import { readFileSync } from "node:fs";
+import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { basename, dirname } from "#veryfront/compat/path";
 import { IMPORT_RESOLUTION_ERROR } from "#veryfront/errors";
@@ -36,11 +47,6 @@ interface Hooks {
     context: { parentURL?: string },
     next: (specifier: string, context: unknown) => { url: string },
   ): { url: string };
-  load(
-    address: string,
-    context: unknown,
-    next: (address: string, context: unknown) => unknown,
-  ): unknown;
 }
 
 /** A package file, and the copy it is in. */
@@ -49,17 +55,24 @@ interface PackageFile {
   copy?: string;
 }
 
-/** Whose module loads something: a copy's, everyone's (React, the framework), or another's. */
-type Owner = { copy: string } | "everyone" | "other";
+/**
+ * Whose module loads something: a copy's, everyone's (React, the framework), that of a page
+ * whose project isn't known, or one that is no page module.
+ */
+type Owner = { copy: string } | "everyone" | "unknown" | "other";
 
 const logger = rendererLogger.component("package-copies");
 const PACKAGE_FILE = /^http-[a-f0-9]+\.mjs$/;
 /** Addresses of the React packages on the package host, with or without a build version. */
 const REACT_PATH = /^\/(?:v\d+\/|stable\/)?(?:react|react-dom|scheduler)(?:@[^/]+)?(?:\/|$)/;
-const REMOTE = /^(?:https?|data):/;
-const REMOTE_COPY = /#copy-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/;
+const REMOTE = /^https?:/;
+const DATA = /^data:([^,]*?)(;base64)?,(.*)$/s;
+const REMOTE_COPY = /#copy-(\d+)$/;
 
-/** Names of copies by module folder and by group. They are random and stay in this process. */
+/**
+ * Names of copies by module folder and by group. They are numbers, so servers with one cache
+ * folder use the same links, and none has to be removed.
+ */
 const folders = new Map<string, string>();
 const names = new Map<string, string>();
 const reactFiles = new Map<string, boolean>();
@@ -74,6 +87,10 @@ let installed = false;
 
 function fail(detail: string): never {
   throw IMPORT_RESOLUTION_ERROR.create({ detail });
+}
+
+function failUnknown(): never {
+  return fail("A package was loaded by a module that belongs to no known project");
 }
 
 function toFolder(path: string): string {
@@ -92,6 +109,12 @@ function toPath(address: string): string | undefined {
   }
 }
 
+/** The copy that a path in the folder of a copy belongs to. */
+function getFolderCopy(path: string | undefined): string | undefined {
+  if (!path?.startsWith(places.copies)) return undefined;
+  return /^\d+(?=\/)/.exec(path.slice(places.copies.length))?.[0];
+}
+
 /** The package file that an address names. One that only looks like a package fails. */
 function parsePackage(address: string): PackageFile | undefined {
   const path = toPath(address);
@@ -99,9 +122,10 @@ function parsePackage(address: string): PackageFile | undefined {
   if (path.startsWith(places.packages)) {
     const file = path.slice(places.packages.length);
     if (PACKAGE_FILE.test(file)) return { file };
-  } else if (path.startsWith(places.copies)) {
-    const [copy, file] = path.slice(places.copies.length).split(places.packageFolder);
-    if (copy && file && PACKAGE_FILE.test(file)) return { file, copy };
+  } else {
+    const copy = getFolderCopy(path);
+    const file = path.slice(`${places.copies}${copy}${places.packageFolder}`.length);
+    if (copy && PACKAGE_FILE.test(file)) return { file, copy };
   }
   return fail("A package file has an unexpected address, so it can't be matched to a project");
 }
@@ -141,15 +165,18 @@ function getOwner(address: string | undefined): Owner {
   const parent = parsePackage(address);
   // Only React and the framework load package files that are in no copy.
   if (parent) return parent.copy === undefined ? "everyone" : { copy: parent.copy };
+  // A module that a page made itself doesn't say which page that was.
+  if (address.startsWith("blob:")) return "unknown";
   const path = toPath(address);
+  const folder = getFolderCopy(path);
+  if (folder) return { copy: folder };
   if (path?.startsWith(places.modules)) {
     const segments = path.slice(places.modules.length).split("/");
     // The component loader's folders are below one for the framework version.
     const copy = folders.get(segments.slice(0, 2).join("/")) ??
       folders.get(segments.slice(1, 3).join("/"));
     if (copy) return { copy };
-    if (segments[0] === "framework") return "everyone";
-    return "other";
+    return segments[0] === "framework" ? "everyone" : "unknown";
   }
   return path?.startsWith(places.framework) ? "everyone" : "other";
 }
@@ -176,9 +203,7 @@ function placePackage(address: string, target: PackageFile, parent: string | und
   let copy: string | undefined;
   if (!isReactFile(target.file)) {
     const owner = getOwner(parent);
-    if (owner === "other") {
-      return fail("A package was loaded by a module that belongs to no known project");
-    }
+    if (owner === "other" || owner === "unknown") return failUnknown();
     if (owner !== "everyone") copy = owner.copy;
   }
   if (copy !== undefined) countCopy(copy);
@@ -189,44 +214,48 @@ function placePackage(address: string, target: PackageFile, parent: string | und
   return pathToFileURL(folder + target.file).href;
 }
 
+/** A `data:` module as a file of the copy, because each address with that text is one module. */
+function placeData(address: string, copy: string): string {
+  const [, type = "", isBase64, body = ""] = DATA.exec(address.split("#")[0]!) ?? [];
+  const text = body.replace(
+    /(?:%[0-9a-f]{2})+/gi,
+    (bytes) => Buffer.from(bytes.replaceAll("%", ""), "hex").toString(),
+  );
+  const kind = /\b(json|typescript|wasm)\b/i.exec(type)?.[1]?.toLowerCase() ?? "javascript";
+  const ending = { json: "json", typescript: "mts", wasm: "wasm" }[kind] ?? "mjs";
+  const folder = `${places.copies}${copy}/data`;
+  const file = `${folder}/${createHash("sha256").update(address).digest("hex")}.${ending}`;
+  if (!existsSync(file)) {
+    mkdirSync(folder, { recursive: true });
+    // Another server can read the file, so it appears complete.
+    const draft = `${file}.${crypto.randomUUID()}`;
+    writeFileSync(draft, isBase64 ? Buffer.from(text, "base64") : text);
+    renameSync(draft, file);
+  }
+  return pathToFileURL(file).href;
+}
+
 /** The address for a file that isn't a stored package. */
 function placeOther(address: string, parent: string | undefined): string {
-  const isRemote = REMOTE.test(address) && !isReactAddress(address);
+  const isData = DATA.test(address);
+  const isRemote = isData || (REMOTE.test(address) && !isReactAddress(address));
   if (!isRemote && !address.includes("/node_modules/")) return address;
   const owner = getOwner(parent);
+  if (isRemote && owner === "unknown") return failUnknown();
   if (typeof owner === "string") return address;
   if (!isRemote) {
     nameShared(address);
     return address;
   }
   countCopy(owner.copy);
-  const [file, ...rest] = address.replace(REMOTE_COPY, "").split("#");
-  return `${file}#copy-${owner.copy}${rest.join("#")}`;
+  if (isData) return placeData(address, owner.copy);
+  return `${address.replace(REMOTE_COPY, "")}#copy-${owner.copy}`;
 }
 
 /**
- * WebAssembly as a module in code. The runtime can't load a `.wasm` file while there is a
- * `load` hook.
+ * The only hook. A `load` hook would change how the runtime loads other files in the whole
+ * process, such as required JSON files, native add-ons and WebAssembly.
  */
-function wrapWasm(path: string): string {
-  const bytes = readFileSync(path);
-  const module = new WebAssembly.Module(bytes);
-  const sources = [...new Set(WebAssembly.Module.imports(module).map((entry) => entry.module))];
-  const quote = JSON.stringify;
-  return [
-    ...sources.map((source, index) => `import * as i${index} from ${quote(source)};`),
-    `const bytes = Uint8Array.from(atob(${
-      quote(bytes.toString("base64"))
-    }), (c) => c.charCodeAt(0));`,
-    `const sources = {${sources.map((source, index) => `${quote(source)}: i${index}`).join()}};`,
-    `const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes), sources);`,
-    `const read = (value) => value instanceof WebAssembly.Global ? value.value : value;`,
-    ...WebAssembly.Module.exports(module).map(({ name }, index) =>
-      `const e${index} = read(exports[${quote(name)}]); export { e${index} as ${quote(name)} };`
-    ),
-  ].join("\n");
-}
-
 const hooks: Hooks = {
   resolve(specifier, context, next) {
     const result = next(specifier, context);
@@ -236,25 +265,14 @@ const hooks: Hooks = {
       : placeOther(result.url, context.parentURL);
     return url === result.url ? result : { ...result, url };
   },
-  load(address, context, next) {
-    const target = parsePackage(address);
-    const path = toPath(address);
-    let source: string | undefined;
-    if (target?.copy) source = readPackage(target.file);
-    else if (path?.endsWith(".wasm")) source = wrapWasm(path);
-    // A missing file gives the runtime's own error.
-    // The runtime prepares a remote module under its own address, without the copy.
-    if (source === undefined) return next(address.replace(REMOTE_COPY, ""), context);
-    return { format: "module", source, shortCircuit: true };
-  },
 };
 
 export function arePackagesSeparate(): boolean {
   return isDeno && getHostEnv("VERYFRONT_SEPARATE_PAGE_PACKAGES") === "1";
 }
 
-/** Installs the hooks once. While that fails, each page fails, too. */
-function installHooks(): void {
+/** Installs the hook once. While that fails, each page fails, too. */
+function installHook(): void {
   if (installed) return;
   const { registerHooks } = nodeModule as { registerHooks?: (hooks: Hooks) => void };
   if (!registerHooks) return fail("This runtime can't separate the packages of projects");
@@ -268,19 +286,45 @@ function installHooks(): void {
   installed = true;
 }
 
+/** Links the folder of a copy to the shared packages, also after the cache was cleared. */
+function linkPackages(copy: string): void {
+  const link = `${places.copies}${copy}${places.packageFolder}`.slice(0, -1);
+  if (existsSync(link)) return;
+  const packages = places.packages.slice(0, -1);
+  mkdirSync(packages, { recursive: true });
+  mkdirSync(dirname(link), { recursive: true });
+  try {
+    symlinkSync(packages, link, "junction");
+  } catch (error) {
+    // Another server can have made the link just now.
+    if ((error as { code?: string }).code !== "EEXIST") throw error;
+  }
+  if (toFolder(readlinkSync(link)) !== places.packages) {
+    fail("The folder of a package copy doesn't lead to the packages");
+  }
+}
+
 /**
  * Says which copy of packages the modules of a content source get. `group` names what
  * shares a copy: a project, its variables, and whether it is published.
  */
 export function setPackageCopy(projectId: string, sourceId: string, group: string): void {
-  installHooks();
+  installHook();
   let name = names.get(group);
   if (!name) {
-    name = crypto.randomUUID();
+    name = String(names.size + 1);
     names.set(group, name);
   }
+  linkPackages(name);
   // The folders of the page loader and of the component loader.
   for (const encode of [encodeURIComponent, cacheNamespaceSegment]) {
     folders.set(`${encode(projectId)}/${encode(sourceId)}`, name);
   }
+}
+
+/** The folder whose modules get the copy of a content source. */
+export function getOwnModuleFolder(projectId: string, sourceId: string): string {
+  return `${toFolder(getMdxEsmCacheDir())}${encodeURIComponent(projectId)}/${
+    encodeURIComponent(sourceId)
+  }`;
 }

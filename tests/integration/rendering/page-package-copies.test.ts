@@ -220,6 +220,15 @@ export default function Page() { return <pre>{"value " + owner}</pre>; }`,
       for (const name of ["address-a", "address-b"]) {
         assertEquals(await openSite(name, files), `value ${name}`);
       }
+      const script = {
+        "pages/shop/index.ts": `import { owner } from "data:text/javascript,${
+          encodeURIComponent("export const owner = process.env.NAME;")
+        }";
+export default () => "value " + owner;`,
+      };
+      for (const name of ["script-a", "script-b"]) {
+        assertEquals(await openSite(name, script), `value ${name}`);
+      }
     }));
 
   it("doesn't take a file for React because it says so", () =>

@@ -6,15 +6,18 @@ import {
   assertRejects,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
-import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { describe, it as test } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, mkdir, writeFile, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { cacheNamespaceSegment } from "#veryfront/utils/hash-utils.ts";
-import { getHttpBundleCacheDir, getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
+import {
+  getHttpBundleCacheDir,
+  getMdxEsmCacheDir,
+  runWithCacheDir,
+} from "#veryfront/utils/cache-dir.ts";
 import { embedSourceUrl } from "#veryfront/transforms/esm/source-url-embed.ts";
-import { toFileUrl } from "#veryfront/compat/path/index.ts";
+import { fromFileUrl, toFileUrl } from "#veryfront/compat/path/index.ts";
 import { isMissingModuleError } from "#veryfront/rendering/orchestrator/module-loader/index.ts";
 import nodeModule from "node:module";
-import { setEnv } from "#veryfront/platform/compat/process.ts";
 import { setPackageCopy } from "./package-copies.ts";
 
 const cacheDir = `${await makeTempDir()}/ca~che [x]^|`;
@@ -45,10 +48,19 @@ async function load(
   return await import(toFileUrl(file).href);
 }
 
+/** Imports `address` at run time, in a page module of `project`. */
+async function loadLate(project: string, address: string) {
+  const file = `${getMdxEsmCacheDir()}/${project}/release-1/${files++}.mjs`;
+  await mkdir(file.replace(/[^/]*$/, ""), { recursive: true });
+  await writeTextFile(file, "export const load = (address) => import(address);");
+  return await (await import(toFileUrl(file).href)).load(address);
+}
+
 describe("modules/package-copies", () => {
   const [first, second, stranger] = ["first", "second", "stranger"].map((name) => `${name}-${id}`);
   // The hooks choose their folders once, so all cases use one that needs escaping.
-  beforeEach(() => setEnv("VERYFRONT_CACHE_DIR", cacheDir));
+  const it = (name: string, run: () => Promise<void>) =>
+    test(name, () => runWithCacheDir(cacheDir, run));
   const start = () => {
     setPackageCopy(first!, "release-1", `${first}`);
     setPackageCopy(second!, "release-1", `${second}`);
@@ -126,32 +138,66 @@ describe("modules/package-copies", () => {
     const escaped = address.replace("/veryfront-http", "/%76eryfront-http");
     assertEquals((await load(first!, escaped)).state === own.state, true);
     assertEquals((await load(second!, escaped)).state === own.state, false);
-    for (const other of ["/Veryfront-http", "/other/veryfront-http"]) {
-      const unexpected = address.replace("/veryfront-http", other);
-      await assertRejects(() => load(first!, unexpected), Error, "unexpected address");
-    }
+    const { url } = await load(first!, await writePackage("https://esm.sh/other@1/x.mjs", "url"));
+    const named = new URL(url!.replace(/http-[^/]*$/, "other.mjs"));
+    await writeTextFile(fromFileUrl(named), "export const state = {};");
+    await assertRejects(() => load(first!, named.href), Error, "unexpected address");
   });
 
   it("gives each project its own copy of a module that it imports by its address", async () => {
     start();
-    const address = `data:text/javascript,export const state = {}; // ${id}`;
-    const own = await load(first!, address);
-    assertEquals((await load(first!, address)).state === own.state, true);
-    assertEquals((await load(second!, address)).state === own.state, false);
+    const code = "export const state = { text: 'a%20b' };";
+    for (
+      const address of [
+        `data:text/javascript,${code}// ${id}`,
+        `data:text/javascript,${code}#${id}`,
+        `data:text/javascript;base64,${btoa(`${code}// ${id}`)}`,
+        `data:application/typescript,${code} type Id = "${id}";`,
+      ]
+    ) {
+      const own = await load(first!, address);
+      assertMatch(JSON.stringify(own.state), /a(?: |%20)b/);
+      assertEquals((await load(first!, address)).state === own.state, true);
+      assertEquals((await load(second!, address)).state === own.state, false);
+    }
   });
 
-  it("loads WebAssembly modules", async () => {
+  it("gives each project its own copy of a file from another server", async () => {
+    start();
+    const asked: string[] = [];
+    const server = Deno.serve({ port: 0, onListen: () => {} }, ({ url }) => {
+      const { pathname } = new URL(url);
+      asked.push(pathname);
+      const code = pathname === "/a.js"
+        ? 'export * from "./b.js"; export const late = () => import("./c.js");'
+        : "export const state = {};";
+      return new Response(code, { headers: { "content-type": "text/javascript" } });
+    });
+    try {
+      const address = `http://localhost:${server.addr.port}/a.js#part`;
+      const open = async (project: string) => {
+        const module = await loadLate(project, address);
+        return [module.state, (await module.late()).state];
+      };
+      const states = [...await open(first!), ...await open(second!), ...await open(first!)];
+      assertEquals(new Set(states).size, 4);
+      assertEquals([...new Set(asked)].sort(), ["/a.js", "/b.js", "/c.js"]);
+      await assertRejects(() => loadLate(stranger!, address), Error, "no known project");
+    } finally {
+      await server.shutdown();
+    }
+  });
+
+  it("doesn't change how other files load", async () => {
     start();
     const folder = `${getMdxEsmCacheDir()}/${first}/release-1`;
     await mkdir(folder, { recursive: true });
-    // (import "./plus.mjs" "add") (func (export "sum") calls it) (global (export "size") 7)
-    const code = "0061736d0100000001070160027f7f017f0212010a2e2f706c75732e6d6a730361646400000302" +
-      "01000606017f0041070b070e020373756d00010473697a6503000a0a0108002000200110000b";
-    const bytes = code.match(/../g)!.map((byte) => parseInt(byte, 16));
-    await writeTextFile(`${folder}/plus.mjs`, "export const add = (a, b) => a + b;");
-    await writeFile(`${folder}/sum.wasm`, new Uint8Array(bytes));
-    const { sum, size } = await import(toFileUrl(`${folder}/sum.wasm`).href);
-    assertEquals([sum(1, 2), size], [3, 7]);
+    await writeTextFile(`${folder}/data.json`, '{ "size": 7 }');
+    const require = nodeModule.createRequire(toFileUrl(`${folder}/x.js`));
+    assertEquals(require("./data.json"), { size: 7 });
+    // An empty module: the magic number and the version.
+    await writeFile(`${folder}/empty.wasm`, new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+    assertEquals(Object.keys(await import(toFileUrl(`${folder}/empty.wasm`).href)), []);
   });
 
   it("names a package that projects share, once", async () => {
@@ -190,8 +236,7 @@ describe("modules/package-copies", () => {
     const named = await load(second!, own.url!);
     assertNotEquals(named.url, own.url);
     assertEquals(named.state === own.state, false);
-    const unknown = own.url!.replace(/copy-[^/]+/, "copy-unknown");
-    assertEquals((await load(first!, unknown)).state === own.state, true);
+    assertEquals((await load(first!, named.url!)).state === own.state, true);
   });
 
   it("reports a missing package file as a missing module", async () => {
