@@ -139,6 +139,9 @@ const VALUES = [
   "1",
 ];
 
+/** Plain data leads nowhere, so a new declaration of it may be accepted. */
+const DATA = new Set(["{ x: 1 }", "[1]", "'text'", "1"]);
+
 const USES = [
   "return v;",
   "return v.x;",
@@ -177,6 +180,7 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       for (const value of VALUES) {
         for (const use of USES) {
           for (const acceptVariableKeys of [false, true]) {
+            if (name === "a repeated declaration" && DATA.has(value)) continue;
             const source = moduleSource(pattern, value, use);
             const accepted = await isAccepted(source, acceptVariableKeys);
             if (!accepted) continue;
@@ -247,6 +251,10 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       "const o = { b: require }; let x; ({ x = (o.b = 1) } = { x: 2 }); o.b('q');",
       "const o = { b: require }; export const f = ({ x = (o.b = 1) }) => o.b('q');",
       "const o = { b: require }; const { x = Object.defineProperty(o, 'b', { value: 1 }) } = { x: 2 }; o.b('q');",
+    ],
+    "a name taken out of plain data": [
+      "var n = 'x'; var { a: n } = { a: 'constructor' }; (() => 1)[n]('q')();",
+      "const o = {}; const { constructor: { constructor: f } } = o; f('q')();",
     ],
     "the extensions of require": [
       "const { extensions: e } = require; e['.js'] = 1;",
@@ -333,6 +341,12 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       `export function f(data, k) { let { o } = data as any; if (!o) o = {}; return o[k]; }`,
     "a property of one of two parameters with a new value":
       `export function f(a, b, k) { let { o } = k ? a : b?.c!; if (!o) o = {}; return o[k]; }`,
+    "a property of a parameter with a fallback and a new value":
+      `export function f(data, k) { let { o } = data ? data : {}; if (!o) o = {}; return o[k]; }`,
+    "a property of a parameter with a default and a new value":
+      `export function f(data, k) { let { o } = data || { o: { n: 1 } }; if (!o) o = {}; return o[k]; }`,
+    "a property of a copy with a new value":
+      `export function f(data, k) { let { o } = { ...data }; if (!o) o = {}; return o[k]; }`,
     "the rest of a named list without a removed item":
       `const list = [Object, 1]; const [_, ...shown] = list; export { shown };`,
     "a removed property": `export const f = (o) => { const { id: _, ...rest } = o; return rest; };`,

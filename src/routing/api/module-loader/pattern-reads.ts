@@ -278,6 +278,8 @@ function otherNames(node: ASTNode): string[] {
     case "ForInStatement":
     case "ForOfStatement":
       return boundNames(node.left);
+    case "UpdateExpression":
+      return boundNames(node.argument);
     default:
       return [];
   }
@@ -337,48 +339,74 @@ const GLOBAL_NAMES = new Set([
   "window",
 ]);
 
+/** Names that every object has, and that lead further than its own properties. */
+const INHERITED_NAMES = new Set([
+  "__defineGetter__",
+  "__defineSetter__",
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+/** Answers of {@linkcode leadsToValue}. Every program has its own nodes. */
+const leading = new WeakMap<ASTNode, boolean>();
+
 /**
- * Whether the module itself says what `value` is. It does not for a parameter,
- * an import or the result of a call.
+ * Whether the module itself puts something into `value` that is worth
+ * following: a global, a function or a class. A parameter, an import, the
+ * result of a call and plain data hold nothing of that kind.
  */
-function isKnownValue(
-  value: ASTNode,
-  literals: Literals,
-  hops: number = MAX_LITERAL_HOPS,
-): boolean {
-  if (hops === 0) return false;
-  const known = (part: unknown) => isNode(part) && isKnownValue(part, literals, hops - 1);
-  const inner = unwrap(value);
-  switch (inner.type) {
+function leadsToValue(value: unknown, literals: Literals): boolean {
+  if (!isNode(value)) return false;
+  const answer = leading.get(value);
+  if (answer !== undefined) return answer;
+  // Names that stand for each other lead nowhere.
+  leading.set(value, false);
+  const leads = partsOf(value, literals).some((part) =>
+    part === true || leadsToValue(part, literals)
+  );
+  leading.set(value, leads);
+  return leads;
+}
+
+/** What decides {@linkcode leadsToValue}: `true` for a value to follow, or its parts. */
+function partsOf(value: ASTNode, literals: Literals): unknown[] {
+  if (FUNCTION_TYPES.has(value.type) || value.type === "ClassExpression") return [true];
+  switch (value.type) {
     case "Identifier": {
-      const name = inner.name as string;
-      return literals.has(name) ? known(literals.get(name)) : GLOBAL_NAMES.has(name);
+      const name = value.name as string;
+      return literals.has(name) ? [literals.get(name)] : [GLOBAL_NAMES.has(name)];
     }
+    case "StringLiteral":
+      return [INHERITED_NAMES.has(value.value as string)];
     case "MemberExpression":
     case "OptionalMemberExpression":
-      return known(inner.object);
+      return [value.object];
     case "LogicalExpression":
-      return known(inner.left) || known(inner.right) && !isPlainValue(inner.right as ASTNode);
+      return [value.left, value.right];
     case "ConditionalExpression":
-      return known(inner.consequent) || known(inner.alternate);
+      return [value.consequent, value.alternate];
     case "AssignmentExpression":
-      return known(inner.right);
+      return [value.right];
     case "SequenceExpression":
-      return known(nodes(inner.expressions).at(-1));
+      return nodes(value.expressions).slice(-1);
     case "AwaitExpression":
-      return known(inner.argument);
+    case "SpreadElement":
+      return [value.argument];
     case "ObjectExpression":
+      return nodes(value.properties).map((entry) =>
+        entry.type === "ObjectProperty" ? entry.value : entry
+      );
     case "ArrayExpression":
-    case "ClassExpression":
-      return true;
+      return nodes(value.elements);
     default:
-      return FUNCTION_TYPES.has(inner.type);
+      return WRAPPER_TYPES.has(value.type) ? [value.expression] : [];
   }
 }
 
 /**
  * `{ a: target } = o` for a read `o.a` of a value the module says nothing
- * about. The analysis judges it as it judges any such pattern.
+ * about, or that is plain data. The analysis judges it like any such pattern.
  */
 function unknownRead(target: ASTNode, value: ASTNode, literals: Literals): [ASTNode, ASTNode] {
   const read = value.type === "LogicalExpression" && isPlainValue(value.right as ASTNode)
@@ -388,7 +416,8 @@ function unknownRead(target: ASTNode, value: ASTNode, literals: Literals): [ASTN
   if (
     (read.computed === true && !/^(?:String|Numeric)Literal$/.test(key.type)) ||
     target.type !== "Identifier" || read.type !== "MemberExpression" ||
-    isKnownValue(read.object as ASTNode, literals)
+    INHERITED_NAMES.has(propertyName({ ...read, key }) ?? "") ||
+    leadsToValue(read.object, literals)
   ) return [target, value];
   const property = make("ObjectProperty", target, {
     // The analysis knows an index only as text in a pattern.
