@@ -46,6 +46,14 @@ export const ISOLATED_ERROR_KEY = "__veryfrontIsolatedError";
  */
 export const ISOLATED_METADATA_KEY = "__veryfrontIsolatedMetadata";
 
+/**
+ * Prop that names the loaded entry the metadata came from. The page may use what
+ * `generateMetadata` left in its module, so another loaded entry refuses to
+ * render it with {@link ISOLATED_ENTRY_REPLACED}.
+ */
+export const ISOLATED_ENTRY_ID_KEY = "__veryfrontIsolatedEntryId";
+export const ISOLATED_ENTRY_REPLACED = "The page was loaded again after its metadata was read";
+
 /** What `generateMetadata` of an MDX page receives. */
 export interface PageMetadataContext {
   params: Record<string, string>;
@@ -93,13 +101,18 @@ function decodeMetadata(encoded: unknown): unknown {
   throw new TypeError("Unknown metadata value");
 }
 
-/** The metadata in the markup of an entry rendered with {@link ISOLATED_METADATA_KEY}. */
-export function readIsolatedPageMetadata(html: string): Record<string, unknown> {
+/** The output of an entry rendered with {@link ISOLATED_METADATA_KEY}. */
+export function readIsolatedPageMetadata(
+  html: string,
+): { entryId: string; metadata: Record<string, unknown> } {
   try {
     // React may add tags of its own, such as for a preload the page asked for.
     const encoded = /<p>([^<]*)<\/p>/.exec(html)![1]!;
-    const metadata = decodeMetadata(JSON.parse(decodeURIComponent(encoded)));
-    if (metadata && typeof metadata === "object") return metadata as Record<string, unknown>;
+    const [entryId, value] = JSON.parse(decodeURIComponent(encoded));
+    const metadata = decodeMetadata(value);
+    if (typeof entryId === "string" && metadata && typeof metadata === "object") {
+      return { entryId, metadata: metadata as Record<string, unknown> };
+    }
   } catch {
     // Reported below: the project's process wrote this, so its text stays out.
   }
@@ -137,6 +150,7 @@ export function createIsolatedPageEntrySource(
   const loadingKey = JSON.stringify(ISOLATED_LOADING_KEY);
   const clientLayoutsKey = JSON.stringify(ISOLATED_CLIENT_LAYOUTS_KEY);
   const metadataKey = JSON.stringify(ISOLATED_METADATA_KEY);
+  const entryIdKey = JSON.stringify(ISOLATED_ENTRY_ID_KEY);
   return `import { createElement, Suspense, use } from "react";
 ${imports.join("\n")}
 ${classifyComponentExport.toString()}
@@ -154,6 +168,7 @@ function contentPage(namespace, specifier) {
   if (!Content) throw new Error("No content exported from " + specifier);
   return () => createElement(Content, { components: {} });
 }
+const entryId = crypto.randomUUID();
 const encodeMetadata = ${encodeMetadata.toString()};
 async function readMetadata(namespace, context) {
   let collected = {};
@@ -165,12 +180,15 @@ async function readMetadata(namespace, context) {
       if (generated && typeof generated === "object") collected = { ...collected, ...generated };
     }
   } catch (error) {
-    // React would wait for a thrown promise.
-    throw error instanceof Error ? error : new Error(String(error));
+    // React waits for anything thrown that has a \`then\`, so throw an error of our own.
+    const failure = new Error(error instanceof Error ? error.message : String(error));
+    if (error instanceof Error) failure.stack = error.stack;
+    throw failure;
   }
   try {
     // A quote is the one character that this leaves and markup escapes.
-    return encodeURIComponent(JSON.stringify(encodeMetadata(collected))).replaceAll("'", "%27");
+    return encodeURIComponent(JSON.stringify([entryId, encodeMetadata(collected)]))
+      .replaceAll("'", "%27");
   } catch {
     throw new Error(${
     JSON.stringify(`${UNSUPPORTED_RENDER_PREFIX} metadata values other than plain data yet`)
@@ -194,8 +212,10 @@ export default function VeryfrontIsolatedPage(props) {
     [${loadingKey}]: loading = false,
     [${clientLayoutsKey}]: clientLayouts,
     [${errorKey}]: error,
+    [${entryIdKey}]: metadataEntryId = entryId,
     ...pageProps
   } = props;
+  if (metadataEntryId !== entryId) throw new Error(${JSON.stringify(ISOLATED_ENTRY_REPLACED)});
   if (error) {
     const shown = new Error(error.message);
     shown.name = error.name;

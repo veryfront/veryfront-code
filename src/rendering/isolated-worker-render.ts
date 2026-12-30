@@ -156,6 +156,8 @@ export interface WorkerRenderInput {
   module: PreparedRenderModule["module"];
   props: Record<string, unknown>;
   render: IsolatedPageRenderContext;
+  /** Another request of the same render follows and needs the module as this one leaves it. */
+  keepWorker?: boolean;
   signal?: AbortSignal;
 }
 
@@ -232,7 +234,8 @@ export async function renderPreparedModuleInWorker(
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
-    if (!admission.reusable) pool.evictWorker(admission.workerId);
+    const keep = input.keepWorker && response?.type === "ssr-result";
+    if (!admission.reusable && !keep) pool.evictWorker(admission.workerId);
   }
   throwIfAborted(signal);
   if (response.type === "error") {

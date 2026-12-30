@@ -36,6 +36,8 @@ import type { ContentCompileInput } from "#veryfront/routing/api/module-loader/c
 import {
   isContentModulePath,
   ISOLATED_CLIENT_LAYOUTS_KEY,
+  ISOLATED_ENTRY_ID_KEY,
+  ISOLATED_ENTRY_REPLACED,
   ISOLATED_ERROR_KEY,
   ISOLATED_LAYOUT_PROPS_KEY,
   ISOLATED_LOADING_KEY,
@@ -228,6 +230,9 @@ function metadataContext(input: IsolatedPageRenderInput): PageMetadataContext {
 /** Whether compiled MDX may export metadata, itself or from another module. */
 const MAY_EXPORT_METADATA = /metadata|\*\s*from/i;
 
+/** How often a render starts over because its worker was replaced in between. */
+const MAX_METADATA_ATTEMPTS = 3;
+
 /**
  * Render the page in its project worker and assemble the document on the host.
  */
@@ -319,6 +324,7 @@ export function renderPageInProjectWorker(
       { module }: PreparedRenderModule,
       props: Record<string, unknown>,
       layoutData: ReadonlyMap<string, Record<string, unknown>>,
+      keepWorker = false,
     ) =>
       renderPreparedModuleInWorker({
         admission,
@@ -334,6 +340,7 @@ export function renderPageInProjectWorker(
           ...(clientPage ? { [ISOLATED_CLIENT_LAYOUTS_KEY]: clientLayoutCount } : {}),
         },
         render: pageRenderContext(input, pageBundle),
+        keepWorker,
         signal,
       });
 
@@ -374,12 +381,11 @@ export function renderPageInProjectWorker(
 
     // Before the page renders, as on the host: when it fails, so does the
     // request, and the route's error component does not present it.
-    let collectedMetadata: Record<string, unknown> = {};
-    if (contentBundle && MAY_EXPORT_METADATA.test(contentBundle.compiledCode ?? "")) {
+    const readMetadata = async () => {
       const props = { [ISOLATED_METADATA_KEY]: metadataContext(input) };
       try {
-        const { html } = await render(pagePath, prepared, props, new Map());
-        collectedMetadata = readIsolatedPageMetadata(html);
+        const { html } = await render(pagePath, prepared, props, new Map(), true);
+        return readIsolatedPageMetadata(html);
       } catch (error) {
         const refusal = unsupportedImportRefusal(error);
         if (refusal || !(error instanceof ProjectRenderError)) throw refusal ?? error;
@@ -388,7 +394,29 @@ export function renderPageInProjectWorker(
           context: { slug: input.slug, error },
         });
       }
-    }
+    };
+    let collectedMetadata: Record<string, unknown> = {};
+    const renderPage = async () => {
+      const props = pageProps(input);
+      if (!contentBundle || !MAY_EXPORT_METADATA.test(contentBundle.compiledCode ?? "")) {
+        return await render(pagePath, prepared, props, input.layoutDataMap);
+      }
+      for (let attempt = 0; attempt < MAX_METADATA_ATTEMPTS; attempt++) {
+        const { entryId, metadata } = await readMetadata();
+        collectedMetadata = metadata;
+        try {
+          const pagePropsWithEntry = { ...props, [ISOLATED_ENTRY_ID_KEY]: entryId };
+          return await render(pagePath, prepared, pagePropsWithEntry, input.layoutDataMap);
+        } catch (error) {
+          const replaced = error instanceof ProjectRenderError &&
+            error.message === ISOLATED_ENTRY_REPLACED;
+          if (!replaced) throw error;
+        }
+      }
+      throw isolatedRenderUnsupported(
+        "MDX metadata in a worker that is replaced after each request",
+      );
+    };
 
     let shownErrorPath: string | undefined;
     let errorBoundaryCause: unknown;
@@ -396,7 +424,7 @@ export function renderPageInProjectWorker(
       stylesheets: PreparedRenderModule["stylesheets"];
     };
     try {
-      const output = await render(pagePath, prepared, pageProps(input), input.layoutDataMap);
+      const output = await renderPage();
       rendered = { ...output, stylesheets: prepared.stylesheets };
     } catch (error) {
       if (!(error instanceof ProjectRenderError) || errorPath === undefined) throw error;

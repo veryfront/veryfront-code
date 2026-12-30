@@ -21,7 +21,12 @@ import {
   __resetPoolForTests,
   isSSRIsolationEnabled,
 } from "#veryfront/security/sandbox/worker-pool.ts";
+import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
+import {
+  type IsolatedPageRenderInput,
+  renderPageInProjectWorker,
+} from "../../../src/rendering/orchestrator/isolated-page-render.ts";
 import { resolveSSRFailure } from "../../../src/rendering/ssr-outcome.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 
@@ -424,6 +429,102 @@ calls: {calls.total}
     });
   });
 
+  it("renders the page in the module that its metadata came from", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/guide/page.mdx": `export const read = { by: "nobody" };
+export function generateMetadata({ query }) {
+  read.by = query.tab;
+  return { title: "Read" };
+}
+
+read by {read.by}
+`,
+    }, async (projectDir) => {
+      Deno.env.set("WORKER_MAX_REQUESTS_PER_WORKER", "3");
+      try {
+        // Every other render needs a new worker between its two requests.
+        const pages = await withRenderer(projectDir, "guide", true, async (renderer) => {
+          const htmls = [];
+          for (let tab = 0; tab < 5; tab++) {
+            const url = new URL(`http://localhost/guide?tab=${tab}`);
+            const { html } = await renderer.renderPage("guide", {
+              url,
+              request: new Request(url),
+              skipCacheCheck: true,
+              skipCachePersist: true,
+            });
+            htmls.push(html.match(/read by <!-- -->(\w+)/)?.[1]);
+          }
+          return htmls;
+        });
+        assertEquals(pages, ["0", "1", "2", "3", "4"]);
+      } finally {
+        Deno.env.delete("WORKER_MAX_REQUESTS_PER_WORKER");
+      }
+    });
+  });
+
+  it("keeps a worker for one render until its page has rendered", async () => {
+    await inProject({
+      "pages/guide.mdx": `export const metadata = { title: "Own" };\n\n# Page\n`,
+    }, async (projectDir) => {
+      await setIsolation(true);
+      let metadata: unknown;
+      // Without a source generation, every render has a worker of its own.
+      const output = await runWithExactSourceIntegrationPolicy(
+        { schemaVersion: 1, mode: "unrestricted" },
+        () =>
+          renderPageInProjectWorker({
+            slug: "guide",
+            pageInfo: {
+              entity: {
+                path: join(projectDir, "pages/guide.mdx"),
+                slug: "guide",
+                content: `export const metadata = { title: "Own" };\n\n# Page\n`,
+                frontmatter: {},
+              },
+            },
+            nestedLayouts: [],
+            options: {},
+            layoutDataMap: new Map(),
+            resolvedParams: {},
+            projectDir,
+            adapter: denoAdapter,
+            pageRenderer: { getRegisteredComponentNames: () => [] },
+            ssrOrchestrator: {
+              assembleIsolatedDocument: (
+                html: string,
+                _head: unknown,
+                context: { collectedMetadata: unknown },
+              ) => {
+                metadata = context.collectedMetadata;
+                return Promise.resolve({ html });
+              },
+            },
+          } as unknown as IsolatedPageRenderInput),
+      );
+      assertStringIncludes(JSON.stringify(output.ssrResult), "Page</h1>");
+      assertEquals(metadata, { title: "Own" });
+    });
+  });
+
+  it("shows the metadata of a page whose error component replaces it", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/error.tsx": `export default function Failed() { return <p>Failed</p>; }`,
+      "app/guide/page.mdx": `export const metadata = { title: "Own" };
+export const Broken = () => { throw new Error("Broken"); };
+
+<Broken />
+`,
+    }, async (projectDir) => {
+      const error = await assertRejects(() => render(projectDir, "guide", true), Error);
+      const failure = resolveSSRFailure(error, { isLocalProject: false });
+      assertStringIncludes(JSON.stringify(failure), ">Own</title>");
+    });
+  });
+
   it("fails as the host does when the metadata of a page does", async () => {
     await inProject({
       "app/layout.tsx": ROOT_LAYOUT,
@@ -434,8 +535,14 @@ calls: {calls.total}
         `export async function generateMetadata() { throw new TypeError("No metadata"); }\n\n# Page\n`,
       "app/waiting/page.mdx":
         `export function generateMetadata() { throw Promise.resolve("No metadata"); }\n\n# Page\n`,
+      "app/thenable/page.mdx": `export function generateMetadata() {
+  throw Object.assign(new Error("No metadata"), { then(resolve) { resolve(); } });
+}
+
+# Page
+`,
     }, async (projectDir) => {
-      for (const slug of ["thrown", "rejected", "waiting"]) {
+      for (const slug of ["thrown", "rejected", "waiting", "thenable"]) {
         for (const isolated of [false, true]) {
           const error = await assertRejects(() => render(projectDir, slug, isolated), Error);
           // The page never rendered, so its error component has nothing to replace.
