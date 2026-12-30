@@ -236,6 +236,7 @@ import {
 } from "./provider-replay-protocol.ts";
 import {
   attachOutputSchemaParser,
+  copyOutputSchemaParser,
   readStructuredAgentOutput,
   resolveAgentOutputSchema,
   type ResolvedAgentOutputSchema,
@@ -5245,7 +5246,7 @@ export class AgentRuntime {
                 )
                 : result;
             if (this.config.security !== false && (terminalCompleted || !streamedResponseText)) {
-              response = {
+              response = copyOutputSchemaParser(response, {
                 ...response,
                 messages: mapPrivateArray(response.messages, (message) => {
                   if (message.role !== "assistant" || existingMessageIds.has(message.id)) {
@@ -5263,8 +5264,8 @@ export class AgentRuntime {
                     text = undefined;
                   };
                   for (const part of message.parts) {
-                    if (part.type === "text") {
-                      text = { ...part, text: (text?.text ?? "") + part.text };
+                    if (part.type === "text" && "text" in part && typeof part.text === "string") {
+                      text = { type: "text", text: (text?.text ?? "") + part.text };
                     } else {
                       flush();
                       pushPrivateArray(parts, part);
@@ -5273,7 +5274,7 @@ export class AgentRuntime {
                   flush();
                   return { ...message, parts };
                 }),
-              };
+              });
             }
             const messages = await turnPersistence.persist();
             if (turnPersistence.validationState() === "pending") {

@@ -36,6 +36,7 @@ import type {
 } from "#veryfront/agent/types.ts";
 import { createError, toError } from "#veryfront/errors";
 import {
+  copyOutputSchemaParser,
   getOutputSchemaParser,
   readStructuredAgentOutput,
 } from "#veryfront/agent/output-schema.ts";
@@ -2133,10 +2134,14 @@ export function securityMiddleware(
 
     const structured = readStructuredAgentOutput(result);
     if (!structured) {
-      return { ...result, text: outputFiltering.filtered };
+      return copyOutputSchemaParser(result, { ...result, text: outputFiltering.filtered });
     }
     if (structured.data === undefined) {
-      return { ...result, text: outputFiltering.filtered, ...structured };
+      return copyOutputSchemaParser(result, {
+        ...result,
+        text: outputFiltering.filtered,
+        ...structured,
+      });
     }
 
     const objectFiltering = await filterStructuredOutputValue(structured.data, outputFilter);
@@ -2144,14 +2149,19 @@ export function securityMiddleware(
     const parseOutput = getOutputSchemaParser(result);
     if (parseOutput) {
       const object = await parseOutput(outputFiltering.filtered);
-      return { ...result, text: outputFiltering.filtered, data: object, object };
+      return copyOutputSchemaParser(result, {
+        ...result,
+        text: outputFiltering.filtered,
+        data: object,
+        object,
+      });
     }
 
-    return {
+    return copyOutputSchemaParser(result, {
       ...result,
       text: outputFiltering.filtered,
       data: objectFiltering.value,
       object: objectFiltering.value,
-    };
+    });
   };
 }
