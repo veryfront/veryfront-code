@@ -4,6 +4,7 @@
  * @module agent/runtime/model-transport
  */
 
+import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { type AgentConfig, type RuntimeReasoningOption } from "../types.ts";
 import { type ModelRuntime, resolveModel } from "#veryfront/provider";
 import { resolveModelWithCredential } from "#veryfront/provider/model-registry.ts";
@@ -338,15 +339,23 @@ export async function resolveAgentModelTransport(
   const privatelyResolvedModel = input.resolveModelRuntime && usesVeryfrontCloud
     ? input.resolveModelRuntime(routedModelString)
     : undefined;
-  const transport = privatelyResolvedModel
-    ? undefined
-    : await input.config.resolveModelTransport?.({
-      agentId: input.agentId,
-      requestedModel,
-      resolvedModel: routedModelString,
-      context: input.context,
-      mode: input.mode,
-    });
+  let transport: Awaited<ReturnType<NonNullable<AgentConfig["resolveModelTransport"]>>> | undefined;
+  if (!privatelyResolvedModel) {
+    const hook = input.config.resolveModelTransport;
+    if (hook) {
+      transport = await withSpan(
+        "chat.resolveModelTransportHook",
+        async () =>
+          hook.call(input.config, {
+            agentId: input.agentId,
+            requestedModel,
+            resolvedModel: routedModelString,
+            context: input.context,
+            mode: input.mode,
+          }),
+      );
+    }
+  }
   // A hook credential replaces the environment key for this call only. It is
   // consumed here and never copied onto the returned transport, so it cannot
   // reach headers, traces or logs.
@@ -397,7 +406,10 @@ export async function resolveAgentModelTransport(
     readVeryfrontCloudModelFacts(languageModel) !== undefined &&
     typeof languageModel.prepare === "function"
   ) {
-    await Promise.resolve(languageModel.prepare()).catch(() => {});
+    await withSpan(
+      "chat.prepareModel",
+      () => Promise.resolve(languageModel.prepare!()).catch(() => {}),
+    );
   }
   const providerOptionKey = readCatalog(() =>
     resolveModelProviderOptionKey(resolvedModelString, languageModel)

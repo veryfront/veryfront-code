@@ -179,8 +179,10 @@ import {
   EnvironmentVariableCache,
   fetchProjectEnvVars,
   filterRuntimeProjectEnv,
+  getProjectEnvSnapshot,
   runWithProjectEnv,
 } from "../project-env/index.ts";
+import { markProjectEnvUnavailable } from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { runWithTrustedProjectEnv } from "../project-env/storage.ts";
 import { SCANNER_PATH_PATTERN } from "#veryfront/utils/constants/security.ts";
 import { projectMiddlewareRuntime, runInProjectFilesystemContext } from "./project-middleware.ts";
@@ -1379,14 +1381,22 @@ export function createVeryfrontHandler(
             : undefined;
           const runInRequestProjectEnv = <T>(operation: () => T): T => {
             if (isolatedEnvForRequest === undefined) return operation();
+            const run = () => {
+              // The proxy names the environment of every request that it passes on.
+              const snapshot = getProjectEnvSnapshot();
+              if (isProxyMode && !ctx.environmentId && snapshot) {
+                markProjectEnvUnavailable(snapshot);
+              }
+              return operation();
+            };
             if (trustedProjectEnvIdentity) {
               return runWithTrustedProjectEnv(
                 isolatedEnvForRequest,
                 trustedProjectEnvIdentity,
-                operation,
+                run,
               );
             }
-            return runWithProjectEnv(isolatedEnvForRequest, operation);
+            return runWithProjectEnv(isolatedEnvForRequest, run);
           };
 
           const runInFilesystemContext = <T>(operation: () => Promise<T>) =>

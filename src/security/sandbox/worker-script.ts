@@ -123,6 +123,7 @@ import {
 } from "#veryfront/routing/api/response-normalization.ts";
 import type { ProjectWorkHandler } from "./project-work-handler.ts";
 import { installWorkerConsole, runWithWorkerConsole } from "./worker-console.ts";
+import { withoutServerOnlyVariables } from "./worker-project-env.ts";
 import { createWorkerExitControls } from "./worker-exit-controls.ts";
 import { composeIsolatedPage, publishWorkerRenderReact } from "./worker-page-render.ts";
 import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
@@ -2181,7 +2182,7 @@ function snapshotRouteMethodsWorkerRequest(
       "projectDir",
       "sourceIntegrationPolicy",
     ],
-    ["requestedMethod", "includeFrameworkOptions", "projectEnv", "skills"],
+    ["requestedMethod", "includeFrameworkOptions", "projectEnv", "skills", "consoleLevelMask"],
     "payload",
   );
   return {
@@ -2201,6 +2202,7 @@ function snapshotRouteMethodsWorkerRequest(
       MAX_WORKER_PATH_CHARS,
       false,
     ),
+    consoleLevelMask: snapshotConsoleLevelMask(request),
     requestedMethod: snapshotOptionalString(
       request,
       "requestedMethod",
@@ -2257,6 +2259,7 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
       "pageRender",
       "projectEnv",
       "skills",
+      "consoleLevelMask",
     ],
     "payload",
   );
@@ -2327,6 +2330,7 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
     sourceIntegrationPolicy,
     ...prepared,
     ...(projectEnv.present ? { projectEnv: snapshotProjectEnv(projectEnv.value) } : {}),
+    consoleLevelMask: snapshotConsoleLevelMask(request),
     ...snapshotWorkerSkillCatalogField(request),
   };
 }
@@ -2531,7 +2535,7 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
         "context",
         "sourceIntegrationPolicy",
       ],
-      ["projectEnv", "module", "select", "skills"],
+      ["projectEnv", "module", "select", "skills", "consoleLevelMask"],
       "payload",
     );
     const moduleField = readOptionalDataProperty(request, "module");
@@ -2549,6 +2553,7 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
     }
     return {
       type,
+      consoleLevelMask: snapshotConsoleLevelMask(request),
       id: requireString(
         readDataProperty(request, "id"),
         "id",
@@ -3514,7 +3519,7 @@ async function handleInspectApiRouteMethods(
 // SSR Rendering Handler
 // ---------------------------------------------------------------------------
 
-/** Run page code with the request's project environment as its environment, if it has one. */
+/** Load and run project code with the request's project environment as its own, if it has one. */
 async function runWithRequestEnvironment<T>(
   projectEnv: Record<string, string> | undefined,
   run: () => Promise<T>,
@@ -3523,7 +3528,7 @@ async function runWithRequestEnvironment<T>(
   // Loaded only here, as for project work: it puts the project environment
   // behind this process's own environment readers.
   const { runWithTrustedProjectEnv } = await import("#veryfront/server/project-env/storage.ts");
-  return await runWithTrustedProjectEnv(projectEnv, {}, run);
+  return await runWithTrustedProjectEnv(withoutServerOnlyVariables(projectEnv), {}, run);
 }
 
 /**
@@ -3544,10 +3549,7 @@ async function handleRenderSSR(
     req.sourceIntegrationPolicy,
     async () => {
       applyWorkerSkillCatalog(req.skills);
-      return await runWithRequestEnvironment(
-        req.projectEnv,
-        () => renderSSR(req, execution),
-      );
+      return await runWithRequestEnvironment(req.projectEnv, () => renderSSR(req, execution));
     },
   );
 }
@@ -3775,7 +3777,6 @@ async function renderPreparedPage(
     loadPreparedModule(module, {
       logicalModuleId,
       sourceIntegrationPolicy: req.sourceIntegrationPolicy,
-      projectEnv: req.projectEnv,
       kind: "page",
     });
   const component = (mod: Record<string, unknown>, label: string): unknown => {
@@ -3929,7 +3930,12 @@ async function processSSRWorkerRequest(
     if (!egressInitialized) {
       throw new NativeError("Worker egress guard is not initialized");
     }
-    const { html, head } = await handleRenderSSR(request, execution);
+    // A streamed render has no request log, so what it prints stays on the console.
+    const { html, head } = await runWithWorkerConsole(
+      request.id,
+      () => handleRenderSSR(request, execution),
+      request.consoleLevelMask ?? 0,
+    );
     if (execution.delivery === "stream") {
       const end: WorkerStreamEnd = {
         type: "stream-end",
@@ -4286,7 +4292,7 @@ async function processRunWorkRequest(
 ): Promise<void> {
   survivesUnhandledFaults = true;
   // Loaded only here: it puts the project environment behind this process's own
-  // environment readers, which workers for other requests do without.
+  // environment readers, which a worker without one does not need.
   const { runWithTrustedProjectEnv } = await import("#veryfront/server/project-env/storage.ts");
   if (running.cancelled) {
     sendControlMessage(
@@ -4358,7 +4364,12 @@ async function processWorkerRequest(
     if (request.type === "fetch-data") {
       const dataResult = await runWithWorkerHostCalls(
         request.id,
-        () => handleFetchData(request),
+        () =>
+          runWithWorkerConsole(
+            request.id,
+            () => handleFetchData(request),
+            request.consoleLevelMask,
+          ),
       );
       const response: WorkerDataResultResponse = {
         type: "data-result",
@@ -4374,7 +4385,16 @@ async function processWorkerRequest(
       const response: WorkerRouteMethodsResponse = {
         type: "api-route-methods",
         id: request.id,
-        methods: await handleInspectApiRouteMethods(request),
+        // This loads the route's module, which can print.
+        methods: await runWithWorkerConsole(
+          request.id,
+          () =>
+            runWithRequestEnvironment(
+              request.projectEnv,
+              () => handleInspectApiRouteMethods(request),
+            ),
+          request.consoleLevelMask,
+        ),
       };
       sendControlMessage(response);
       return;
@@ -4389,7 +4409,7 @@ async function processWorkerRequest(
     recorder = createWorkerTraceRecorder(request.traceparent);
     const running = route = openRouteRequest(request.id);
     const signal = apply(abortControllerSignalGetter, running.abort, []) as AbortSignal;
-    const executeRoute = async () => {
+    const runRoute = async () => {
       runWithWorkerSourceIntegrationPolicy(
         request.sourceIntegrationPolicy,
         () => stopRouteRequestInThisContext(running),
@@ -4410,6 +4430,7 @@ async function processWorkerRequest(
       }
       return routed;
     };
+    const executeRoute = () => runWithRequestEnvironment(request.projectEnv, runRoute);
     const outcome = await runWithWorkerHostCalls(
       request.id,
       () =>
@@ -4481,13 +4502,10 @@ async function processWorkerRequest(
         preparedFailure.failed ? preparedFailure.cause : error,
         dataModuleDigest,
       ),
-      // Other work of this worker may run for minutes, so the host replaces it.
-      ...(preparedFailure.failed && request.type === "run-work" ? { moduleFailed: true } : {}),
+      // The failed import stays cached. The pool retires this worker after its other calls finish.
+      ...(preparedFailure.failed ? { moduleFailed: true } : {}),
     };
     sendControlMessage(errorResponse);
-    if (preparedFailure.failed && request.type !== "run-work") {
-      closeWorkerProcess?.();
-    }
   } finally {
     if (route) apply(mapDelete, activeRouteRequests, [request.id]);
   }

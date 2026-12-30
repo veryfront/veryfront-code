@@ -23,6 +23,9 @@ import {
 import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { prepareComponentModule } from "#veryfront/routing/api/module-loader/loader.ts";
+import { waitFor } from "#veryfront/testing/deno-compat.ts";
+import type { Logger } from "#veryfront/utils/logger/logger.ts";
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { resolveSSRFailure } from "../../../src/rendering/ssr-outcome.ts";
 import { withTestContext } from "../../_helpers/context.ts";
@@ -52,6 +55,12 @@ export default function Page() {
 `,
   process: `export default function Page() {
   return <p>{process.env.GREETING} {String(process.env.MISSING)} {String(process.env.HOME)}</p>;
+}
+`,
+  deno: `export default function Page() { return <p>{Deno.env.get("GREETING")}</p>; }
+`,
+  listed: `export default function Page() {
+  return <p>{Object.keys(process.env).sort().join() + String("HOME" in process.env)} hello</p>;
 }
 `,
   key: `import { getEnv } from "veryfront";
@@ -84,6 +93,22 @@ const DATA_PAGE = `export function getServerData() {
 }
 export default function Page({ greeting, token }) { return <p>{greeting + ":" + token}</p>; }
 `;
+
+/** Collects what project code prints, not what the server logs. */
+function collectPrinted(lines: string[], isPrinted = false): Logger {
+  const write = (level: string) => (message: string) => {
+    if (isPrinted) lines.push(`${level}: ${message}`);
+  };
+  return {
+    debug: write("debug"),
+    info: write("info"),
+    warn: write("warn"),
+    error: write("error"),
+    time: (_label, fn) => fn(),
+    child: (fields) => collectPrinted(lines, isPrinted || fields?.event_kind === "route_console"),
+    component: () => collectPrinted(lines, isPrinted),
+  };
+}
 
 async function setIsolation(on: boolean): Promise<void> {
   for (const flag of ISOLATION_FLAGS) {
@@ -183,6 +208,43 @@ export default function Page() {
       await setIsolation(true);
       const env = { GREETING: "hello", VERYFRONT_API_TOKEN: "not-for-pages" };
       assertStringIncludes(await render(projectDir, "data", env), "<p>hello:undefined</p>");
+    });
+  });
+
+  it("puts what a render prints in its project's log", async () => {
+    await inProject(async (projectDir) => {
+      await writeTextFile(
+        join(projectDir, "app/named/page.tsx"),
+        `const secret = { password: process.env.SECRET };
+console.log("top", secret);
+export default function Page() {
+  console.error("render", secret);
+  setTimeout(() => console.log("late", process.env.GREETING), 50);
+  return <p>{process.env.GREETING}</p>;
+}
+`,
+      );
+      await setIsolation(true);
+      const names = ["one", "two"];
+      const logs = names.map((): string[] => []);
+      await Promise.all(names.map((GREETING, index) =>
+        runWithRequestContext(
+          { requestId: GREETING, projectId: GREETING, logger: collectPrinted(logs[index]!) },
+          () => render(projectDir, "named", { GREETING, SECRET: `secret ${GREETING}` }),
+        )
+      ));
+      await waitFor(() =>
+        names.every((name, index) => logs[index]!.includes(`info: late ${name}`))
+      );
+      for (const [index, name] of names.entries()) {
+        assertEquals(logs[index]!.sort(), [
+          'error: render {"password":[REDACTED]}',
+          `info: late ${name}`,
+          // The page loads once for its data and once to render.
+          'info: top {"password":[REDACTED]}',
+          'info: top {"password":[REDACTED]}',
+        ]);
+      }
     });
   });
 

@@ -1,17 +1,15 @@
 /**
- * The project environment a worker receives when it renders or runs work.
+ * The project environment that code in a project's worker reads.
  *
  * @module security/sandbox/worker-project-env
  */
 
-/** Variables that hold the server's own credential for the project. */
-const SERVER_ONLY_VARIABLES = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_TOKEN_FILE"];
-
-/** A copy of `env` without the variables that stay in the server. */
+/** A copy of `env` without the server's own credential for the project. */
 export function withoutServerOnlyVariables(
   env: Readonly<Record<string, string>> = {},
 ): Record<string, string> {
   const copy = { ...env };
-  for (const name of SERVER_ONLY_VARIABLES) delete copy[name];
+  delete copy.VERYFRONT_API_TOKEN;
+  delete copy.VERYFRONT_API_TOKEN_FILE;
   return copy;
 }

@@ -9,6 +9,11 @@ import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import type { EntityInfo } from "#veryfront/types";
 import { DEFAULT_REACT_VERSION } from "#veryfront/transforms/import-rewriter/url-builder.ts";
+import {
+  captureApplicationError,
+  setApplicationErrorReporter,
+} from "#veryfront/observability/application-errors.ts";
+import { isProjectComponentDiagnostic } from "#veryfront/errors/tenant-classification.ts";
 import { bundleComponentForClient, handleComponentPage } from "./component-handling.ts";
 
 const PIN_KEY_A = "on:z7bg3qnfgtcb";
@@ -471,6 +476,94 @@ describe("rendering/component-handling client hydration compile mode", () => {
     const clientModuleCode = result.pageBundle.clientModuleCode;
     assert(clientModuleCode !== undefined, "Expected a client hydration bundle");
     return clientModuleCode;
+  }
+
+  const invalidComponent = "export default function Live() { return <div>; }";
+  const validComponent = "export default function Live() { return null; }";
+  const importingPage = 'import Live from "../components/Live.tsx"; export default Live;';
+  const diagnosticCases = [
+    {
+      kind: "syntax",
+      dependencySource: invalidComponent,
+      projectDiagnostic: true,
+    },
+    {
+      kind: "direct",
+      pageSource: invalidComponent,
+      projectDiagnostic: true,
+    },
+    {
+      kind: "legacy-assertion",
+      dependencySource:
+        'import data from "./data.json" assert { type: "json" }; export default function Live() { return <div>unterminated; }',
+      projectDiagnostic: true,
+    },
+    {
+      kind: "platform",
+      failedRead: "Live.tsx",
+      projectDiagnostic: false,
+    },
+    {
+      kind: "mixed",
+      pageSource:
+        'import Live from "../components/Live.tsx"; import "../components/Broken.tsx"; export default Live;',
+      dependencySource: invalidComponent,
+      failedRead: "Broken.tsx",
+      projectDiagnostic: false,
+    },
+    {
+      kind: "decorator",
+      dependencySource: "export default class Live { method(@decorate parameter: string) {} }",
+      projectDiagnostic: false,
+    },
+  ];
+  for (const testCase of diagnosticCases) {
+    it(`classifies ${testCase.kind} failures in project component pages`, async () => {
+      const projectDir = `/component-diagnostic-${testCase.kind}`;
+      const path = `${projectDir}/app/page.tsx`;
+      const dependency = `${projectDir}/components/Live.tsx`;
+      const source = testCase.pageSource ?? importingPage;
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(path, source);
+      adapter.fs.files.set(dependency, testCase.dependencySource ?? validComponent);
+      adapter.fs.files.set(`${projectDir}/components/Broken.tsx`, "export default null;");
+      if (testCase.failedRead) {
+        const failedPath = `${projectDir}/components/${testCase.failedRead}`;
+        const readFile = adapter.fs.readFile.bind(adapter.fs);
+        adapter.fs.readFile = (file) =>
+          file === failedPath
+            ? Promise.reject(new Error("Cannot find module 'react-dom'"))
+            : readFile(file);
+      }
+      const captured: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captured.push(error);
+          return "event-id";
+        },
+        flush: () => Promise.resolve(true),
+      });
+      try {
+        const error = await assertRejects(() =>
+          handleComponentPage(
+            { entity: { ...pageEntity(path).entity, content: source } },
+            "diagnostic",
+            projectDir,
+            undefined,
+            adapter,
+            { projectId: projectDir, contentSourceId: "release-diagnostic", mode: "production" },
+          )
+        );
+        assert(error instanceof Error);
+        assert(error.message.includes(testCase.kind === "direct" ? "page.tsx" : "Live.tsx"));
+        if (testCase.failedRead) assert(error.message.includes(testCase.failedRead));
+        assertEquals(isProjectComponentDiagnostic(error), testCase.projectDiagnostic);
+        captureApplicationError(error, { boundary: "ssr.render" });
+        assertEquals(captured.length, testCase.projectDiagnostic ? 0 : 1);
+      } finally {
+        setApplicationErrorReporter(undefined);
+      }
+    });
   }
 
   it("builds a preloaded page with its props without loading it again", async () => {
