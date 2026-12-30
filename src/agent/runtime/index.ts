@@ -208,6 +208,7 @@ import { repairToolCall } from "./repair-tool-call.ts";
 import { createSensitiveToolInputs, type SensitiveToolInputs } from "./sensitive-tool-inputs.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import { readSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
+import { securityMiddleware } from "../middleware/security/validator.ts";
 import { MiddlewareChain } from "../middleware/chain.ts";
 import {
   getTurnInputValidator,
@@ -5224,7 +5225,16 @@ export class AgentRuntime {
                 }
               },
             );
-            const response = await inFlight;
+            const result = await inFlight;
+            // Direct runtimes (including hosted runs) can complete without
+            // factory middleware or provider deltas, e.g. a terminal tool.
+            const response =
+              this.config.security !== false && (terminalCompleted || !streamedResponseText)
+                ? await securityMiddleware({ output: { filterPII: true } })(
+                  agentContext,
+                  async () => result,
+                )
+                : result;
             const messages = await turnPersistence.persist();
             if (turnPersistence.validationState() === "pending") {
               await turnPersistence.validateProviderRequest(
@@ -7617,6 +7627,7 @@ export class AgentRuntime {
       while (true) {
         try {
           await processStream(streamSource, state, stepController, encoder, stepTextPartId, {
+            filterPII: this.config.security !== false,
             onChunk: deferredRecoveryOutput === undefined ? callbacks?.onChunk : (chunk) => {
               if (releasedDeferredRecoveryOutput) {
                 callbacks?.onChunk?.(chunk);

@@ -785,6 +785,21 @@ quick-start route. Use [Chat UI](./chat-ui.md) to pair that route with
 If a route returns `Agent not found`, ensure the agent file is in `agents/` and
 its `id` matches the value passed to `createAgUiHandler()`.
 
+## Mask personal data in answers
+
+By default, agents replace recognized email addresses with `[EMAIL]` in
+assistant text. They also mask phone numbers, US Social Security numbers
+and supported card numbers.
+
+When you call `stream()`, the agent holds text that could be part of a
+match, even if the provider splits an address across chunks. The stream,
+`onChunk`, run events and saved assistant message receive the same masked
+text. Chunk boundaries can differ from the provider's. The filter applies
+to each text segment separately. It does not scan tool inputs or results.
+
+Set `security: false` on the agent to keep the original text. This also
+disables the default prompt injection check. Use it only with trusted input.
+
 ## Non-streaming response
 
 Use `generate()` for server-side generation, such as in `getServerData`.

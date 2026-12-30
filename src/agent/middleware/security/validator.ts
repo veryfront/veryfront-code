@@ -421,7 +421,7 @@ export class OutputFilter {
     }
 
     if (this.config.filterPII) {
-      filtered = this.filterPII(filtered);
+      filtered = filterOutputPII(filtered);
     }
 
     const customFilter = this.config.filter;
@@ -431,22 +431,50 @@ export class OutputFilter {
 
     return { filtered, violations };
   }
+}
 
-  /**
-   * Filter PII from output
-   */
-  private filterPII(output: string): string {
-    let filtered = output;
-    for (let index = 0; index < PII_REPLACEMENTS.length; index++) {
-      const { pattern, label, accept } = PII_REPLACEMENTS[index]!;
-      filtered = replacePrivatePattern(
-        filtered,
-        pattern,
-        accept ? (match) => (accept(match) ? label : match) : label,
-      );
-    }
-    return filtered;
+/** Shared by the completed response and the runtime's streaming text sink. */
+export function filterOutputPII(output: string): string {
+  let filtered = output;
+  for (let index = 0; index < PII_REPLACEMENTS.length; index++) {
+    const { pattern, label, accept } = PII_REPLACEMENTS[index]!;
+    filtered = replacePrivatePattern(
+      filtered,
+      pattern,
+      accept ? (match) => (accept(match) ? label : match) : label,
+    );
   }
+  return filtered;
+}
+
+/**
+ * A provider can split a match anywhere, even before the @ of an email.
+ * Keep the unfinished token. Spaces after digits or a closing parenthesis
+ * can join groups of a phone or card number, so keep those groups together.
+ */
+export function createStreamingPIIFilter() {
+  let pending = "";
+  const boundary = /[^A-Za-z0-9_@.%+()\s-]|(?<![0-9)])\s/g;
+  function take(end: number): string {
+    if (!end) return "";
+    const text = privateTextSlice(pending, 0, end);
+    pending = privateTextSlice(pending, end);
+    return filterOutputPII(text);
+  }
+  return {
+    push(delta: string): string {
+      const previous = pending.length;
+      pending += delta;
+      boundary.lastIndex = previous;
+      let end = 0;
+      while (applyRegExp(regexpExec, boundary, [pending])) end = boundary.lastIndex;
+      // Preserve a single provider chunk when possible. A following delta
+      // or the end of the segment settles its last token.
+      if (!previous && end < pending.length) return "";
+      return take(end);
+    },
+    flush: () => take(pending.length),
+  };
 }
 
 /**
