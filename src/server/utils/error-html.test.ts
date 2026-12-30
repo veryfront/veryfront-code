@@ -63,6 +63,13 @@ describe("server/utils/error-html", () => {
   });
 
   describe("ErrorPages", () => {
+    it("uses a neutral title for missing app routes and keeps the branded platform title", () => {
+      assertIncludes(ErrorPages.notFound("/missing"), "<title>Not found</title>");
+      assertIncludes(ErrorPages.notFound(), "<title>Not found</title>");
+      const branded = ErrorPages.notFound(undefined, { branded: true });
+      assertIncludes(branded, "<title>404 Not Found \u2014 Veryfront</title>");
+    });
+
     it("should generate notFound page", () => {
       const html = ErrorPages.notFound("/missing");
 
