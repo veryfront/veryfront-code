@@ -288,6 +288,18 @@ function isLoopbackOrigin(origin: string): boolean {
 
 const MCP_SUPPORTED_VERSIONS = ["2025-11-25", "2024-11-05"];
 
+/**
+ * Whether `tools/list` shows a tool to `caller`. Agent-owned tools are never
+ * listed to MCP clients: external callers have no agent identity, so owned
+ * capabilities are invisible here (and rejected at execution time by the
+ * registry executor).
+ */
+function isListedFor(tool: Tool, caller: string | undefined): boolean {
+  if (tool.mcp?.enabled === false) return false;
+  if (tool.ownerAgentId !== undefined) return false;
+  return tool.mcp?.requiresAuth !== true || caller !== undefined;
+}
+
 /** Implement mcpserver. */
 export class MCPServer {
   private static LOG_LEVELS = [
@@ -519,12 +531,7 @@ export class MCPServer {
     const tools: ToolListEntry[] = [];
 
     for (const [id, tool] of registry.tools.entries()) {
-      if (tool.mcp?.enabled === false) continue;
-      // Agent-owned tools are never listed to MCP clients: external callers
-      // have no agent identity, so owned capabilities are invisible here
-      // (and rejected at execution time by the registry executor).
-      if (tool.ownerAgentId !== undefined) continue;
-      if (tool.mcp?.requiresAuth === true && caller === undefined) continue;
+      if (!isListedFor(tool, caller)) continue;
 
       const entry: ToolListEntry = {
         name: id,
@@ -956,10 +963,10 @@ export class MCPServer {
     const id = String(taskId);
     const task = this.taskStore.get(id, caller);
     if (!task) {
-      throw new JsonRpcError(-32602, `Task not found: ${taskId}`);
+      throw new JsonRpcError(-32602, `Task not found: ${id}`);
     }
     if (!this.taskStore.cancel(id, caller)) {
-      throw new JsonRpcError(-32002, `Cannot cancel task: ${taskId}`);
+      throw new JsonRpcError(-32002, `Cannot cancel task: ${id}`);
     }
     this.pendingTasks.get(id)?.abortController.abort();
     return Promise.resolve({ ...task });

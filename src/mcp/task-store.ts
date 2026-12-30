@@ -29,7 +29,7 @@ export class TaskStore {
   private tasks = new Map<string, Task>();
   private results = new Map<string, unknown>();
   /** taskId -> the caller that created the task (undefined when unauthenticated). */
-  private owners = new Map<string, string | undefined>();
+  private readonly owners = new Map<string, string | undefined>();
   private lastSweep = 0;
 
   create(ttl: number, owner?: string): Task {
@@ -95,7 +95,7 @@ export class TaskStore {
     return true;
   }
 
-  getResult(taskId: string, owner?: string): unknown | undefined {
+  getResult(taskId: string, owner?: string): unknown {
     const task = this.get(taskId, owner);
     if (!task || !TERMINAL_STATUSES.has(task.status)) return undefined;
     return this.results.get(taskId);

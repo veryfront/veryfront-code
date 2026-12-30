@@ -10,6 +10,7 @@ const MCP_URL = "http://localhost/mcp";
 const TOKENS = new Set(["token-a", "token-b"]);
 
 type Handler = (request: Request) => Promise<Response>;
+type RpcBody = { result?: Record<string, unknown>; error?: { code: number; message: string } };
 
 function bearerServer() {
   return createMCPServer({
@@ -49,8 +50,17 @@ async function rpcBody(
   sessionId: string | undefined,
   method: string,
   params: Record<string, unknown> = {},
-): Promise<{ result?: Record<string, unknown>; error?: { code: number; message: string } }> {
+): Promise<RpcBody> {
   return await (await rpc(handler, token, sessionId, method, params)).json();
+}
+
+function resultOf(body: RpcBody): Record<string, unknown> {
+  if (body.result === undefined) throw new Error(`expected a result, got ${JSON.stringify(body)}`);
+  return body.result;
+}
+
+function taskIdOf(body: RpcBody): string {
+  return (resultOf(body).task as { taskId: string }).taskId;
 }
 
 async function initialize(handler: Handler, token: string): Promise<string> {
@@ -113,11 +123,11 @@ describe("mcp/server callers", () => {
       arguments: {},
       task: {},
     });
-    const taskId = (started.result?.task as { taskId: string }).taskId;
+    const taskId = taskIdOf(started);
     await server.waitForPendingTasks();
 
     const listA = await rpcBody(handler, "token-a", sessionA, "tasks/list");
-    assertEquals((listA.result?.tasks as Array<{ taskId: string }>).map((t) => t.taskId), [
+    assertEquals((resultOf(listA).tasks as Array<{ taskId: string }>).map((t) => t.taskId), [
       taskId,
     ]);
     const resultA = await rpcBody(handler, "token-a", sessionA, "tasks/result", { taskId });
@@ -144,7 +154,7 @@ describe("mcp/server callers", () => {
       arguments: {},
       task: {},
     });
-    const taskId = (started.result?.task as { taskId: string }).taskId;
+    const taskId = taskIdOf(started);
 
     const cancelB = await rpcBody(handler, "token-b", sessionB, "tasks/cancel", { taskId });
     assertEquals(cancelB.error?.message, `Task not found: ${taskId}`);
@@ -204,7 +214,7 @@ describe("mcp/server callers", () => {
     const sessionA = await initialize(handler, "token-a");
     const authed = await rpcBody(handler, "token-a", sessionA, "tools/list");
     assertEquals(
-      (authed.result?.tools as Array<{ name: string }>).map((t) => t.name).sort(),
+      (resultOf(authed).tools as Array<{ name: string }>).map((t) => t.name).sort(),
       ["test:private", "test:public"],
     );
     const called = await rpcBody(handler, "token-a", sessionA, "tools/call", {

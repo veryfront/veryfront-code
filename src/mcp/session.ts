@@ -23,7 +23,7 @@ export class SessionManager {
   /** id -> last-seen timestamp (ms). */
   private sessions = new Map<string, number>();
   /** id -> the caller that created the session (undefined when unauthenticated). */
-  private owners = new Map<string, string | undefined>();
+  private readonly owners = new Map<string, string | undefined>();
   private readonly ttlMs: number;
   private readonly now: () => number;
   private sessionHeaderRequired = false;
