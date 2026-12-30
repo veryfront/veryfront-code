@@ -1,4 +1,4 @@
-import { logger as baseLogger } from "#veryfront/utils";
+import { getBaseLogger, logger as baseLogger } from "#veryfront/utils";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
 import {
   type EnvironmentConfig,
@@ -30,6 +30,8 @@ import { readOAuthBrowserTransaction } from "./browser-transaction.ts";
 import type { GetUserIdFn } from "./init-handler.ts";
 
 const logger = baseLogger.component("o-auth");
+// Request loggers can include the callback URL and current user.
+const transactionLogger = getBaseLogger("VERYFRONT").component("o-auth");
 
 /** Options accepted by oauth callback handler. */
 export interface OAuthCallbackHandlerOptions {
@@ -232,6 +234,14 @@ function createOAuthCallbackRuntime(
     return redirectWithError(normalizedCode);
   }
 
+  function rejectTransaction(): Promise<Response> {
+    transactionLogger.warn(
+      "OAuth callback transaction cookie missing or unmatched",
+      defaultErrorServiceId === undefined ? {} : { serviceId: defaultErrorServiceId },
+    );
+    return handleError("invalid_state", defaultErrorServiceId);
+  }
+
   return async function handler(request: Request): Promise<Response> {
     if (request.method !== "GET") {
       return createOAuthJsonResponse(
@@ -279,9 +289,7 @@ function createOAuthCallbackRuntime(
       appUrl,
       request.headers.get("cookie"),
     );
-    if (!transaction) {
-      return handleError("invalid_state", defaultErrorServiceId);
-    }
+    if (!transaction) return rejectTransaction();
     const response = await completeCallback(request, transaction.stateKey, code, providerError);
     response.headers.append("Set-Cookie", transaction.clearCookie);
     return response;
@@ -305,6 +313,7 @@ function createOAuthCallbackRuntime(
       );
     }
 
+    if (consumedState === null) return rejectTransaction();
     const storedState = normalizeStoredOAuthStateForStorage(consumedState);
     const service = storedState ? selectService(storedState) : null;
     const stateHasRequiredPkce = service?.pkceMode === "unsupported"
@@ -324,12 +333,14 @@ function createOAuthCallbackRuntime(
 
     try {
       if (getUserId !== undefined && await getUserId(request) !== storedState.userId) {
+        transactionLogger.warn("OAuth callback current user does not match the initiating user", {
+          serviceId,
+        });
         return handleError("invalid_state", serviceId);
       }
-    } catch (error) {
-      return handleError("callback_error", serviceId, "OAuth user lookup failed", {
-        error: error instanceof Error ? error.name : "Error",
-      });
+    } catch {
+      transactionLogger.error("OAuth user lookup failed", { serviceId });
+      return handleError("callback_error", serviceId);
     }
 
     if (providerError) {

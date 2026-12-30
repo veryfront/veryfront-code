@@ -74,6 +74,10 @@ HTTPS uses a secure, host-only cookie. Plain HTTP loopback development also
 works. If you wrap either route, forward the framework response headers,
 including `Set-Cookie`.
 
+Start the connection on the same address as `APP_URL`. For example, a connection
+that starts on `www.example.com` can't finish on `example.com`. In local
+development, use either `127.0.0.1` or `localhost` throughout the connection.
+
 The callback's optional `getUserId` checks that the current signed-in user
 matches the initiating user. Use the same session resolver in both routes.
 Integration templates include this check.

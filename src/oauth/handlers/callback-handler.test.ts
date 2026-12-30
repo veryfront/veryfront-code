@@ -2,6 +2,8 @@ import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { assertEquals, assertNotEquals, assertThrows } from "#veryfront/testing/assert.ts";
+import { getBaseLogger, runWithRequestContextAsync } from "#veryfront/utils";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { FakeTime } from "#std/testing/time";
 import { createTestEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
@@ -858,6 +860,35 @@ it("callback-handler: error hook failures do not replace the OAuth response", as
   );
 });
 
+async function expectCallbackLog(
+  callback: (request: Request) => Promise<Response>,
+  request: Request,
+  message: string,
+  level: "warn" | "error" = "warn",
+): Promise<Response> {
+  const entries: LogEntry[] = [];
+  const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+  try {
+    const logger = getBaseLogger("SERVER").child({
+      request_url: "https://example.test/callback?state=fixture",
+      user_id: "fixture-user",
+    });
+    const response = await runWithRequestContextAsync(
+      { logger, requestId: "fixture-request" },
+      () => callback(request),
+    );
+    assertEquals(entries[0]?.request_url, undefined);
+    assertEquals(entries[0]?.user_id, undefined);
+    assertEquals(
+      entries.map(({ level, message, context }) => ({ level, message, context })),
+      [{ level, message, context: { serviceId: TEST_CONFIG.serviceId } }],
+    );
+    return response;
+  } finally {
+    unsubscribe();
+  }
+}
+
 it("OAuth handlers complete a browser transaction once", async () => {
   const tokenStore = new MemoryTokenStore();
   const sharedOptions = {
@@ -880,7 +911,8 @@ it("OAuth handlers complete a browser transaction once", async () => {
     exchanges++;
     return Response.json({ access_token: "fixture-token" });
   }, async () => {
-    const incomplete = await callback(new Request(url));
+    const warning = "OAuth callback transaction cookie missing or unmatched";
+    const incomplete = await expectCallbackLog(callback, new Request(url), warning);
     assertEquals(
       new URL(incomplete.headers.get("location")!).searchParams.get("error"),
       "invalid_state",
@@ -888,7 +920,16 @@ it("OAuth handlers complete a browser transaction once", async () => {
     assertEquals(exchanges, 0);
 
     const changedCookie = cookie.replace(/=.+$/, `=${"f".repeat(64)}`);
-    const mismatched = await callback(new Request(url, { headers: { cookie: changedCookie } }));
+    await expectCallbackLog(
+      callback,
+      new Request(url, { headers: { cookie: cookie.replace(/=.+$/, "=invalid") } }),
+      warning,
+    );
+    const mismatched = await expectCallbackLog(
+      callback,
+      new Request(url, { headers: { cookie: changedCookie } }),
+      warning,
+    );
     assertEquals(
       new URL(mismatched.headers.get("location")!).searchParams.get("error"),
       "invalid_state",
@@ -942,7 +983,11 @@ it("OAuth callback verifies the configured current user", async () => {
       exchanges++;
       return Response.json({ access_token: "fixture-token" });
     }, async () => {
-      const response = await callback(new Request(url, { headers: { cookie } }));
+      const response = await expectCallbackLog(
+        callback,
+        new Request(url, { headers: { cookie } }),
+        "OAuth callback current user does not match the initiating user",
+      );
       assertEquals(
         new URL(response.headers.get("location")!).searchParams.get("error"),
         "invalid_state",
@@ -951,4 +996,36 @@ it("OAuth callback verifies the configured current user", async () => {
       assertEquals(await tokenStore.getTokens(TEST_CONFIG.serviceId, "alice"), null);
     });
   }
+});
+
+it("OAuth callback reports a current user lookup error", async () => {
+  const notifications: string[][] = [];
+  const callback = createOAuthCallbackHandler(TEST_CONFIG, {
+    tokenStore: createConsumedStateStore({
+      userId: "alice",
+      serviceId: TEST_CONFIG.serviceId,
+      codeVerifier: CODE_VERIFIER,
+      redirectUri: `${APP_URL}/api/auth/test-provider/callback`,
+      scopes: ["read"],
+      createdAt: Date.now(),
+    }),
+    envReader: (key) => ENV[key],
+    getUserId: () => {
+      throw new Error("fixture lookup failed");
+    },
+    onError: (serviceId, error) => {
+      notifications.push([serviceId, error]);
+    },
+  });
+  const response = await expectCallbackLog(
+    callback,
+    makeRequest({ state: "lookup", code: "fixture-code" }),
+    "OAuth user lookup failed",
+    "error",
+  );
+  assertEquals(
+    new URL(response.headers.get("location")!).searchParams.get("error"),
+    "callback_error",
+  );
+  assertEquals(notifications, [[TEST_CONFIG.serviceId, "callback_error"]]);
 });
