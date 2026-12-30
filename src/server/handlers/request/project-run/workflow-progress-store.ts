@@ -79,14 +79,13 @@ async function refusal(response: Response): Promise<Error> {
 }
 
 function tooLarge(changes: WorkflowProgressCommit, bytes: number): Error {
-  const largest = changes.put.reduce((left, right) =>
-    right.value.length > left.value.length ? right : left
-  );
+  const [largest] = changes.put.toSorted((left, right) => right.value.length - left.value.length);
+  const culprit = largest === undefined
+    ? ""
+    : ` The largest entry is ${largest.kind} "${largest.key.slice(0, 200)}".`;
   return INVALID_ARGUMENT.create({
     detail: `Workflow progress is too large to save. One save would be ${bytes} bytes; ` +
-      `the limit is ${REQUEST_LIMIT_BYTES} bytes. The largest entry is ${largest.kind} "${
-        largest.key.slice(0, 200)
-      }".`,
+      `the limit is ${REQUEST_LIMIT_BYTES} bytes.${culprit}`,
   });
 }
 
