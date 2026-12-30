@@ -188,11 +188,15 @@ interface Reads {
 
 function sourceOf(value: ASTNode, reads: Reads): Source {
   const named = value.type === "Identifier" || value.type === "ThisExpression";
-  if (!named) return { reference: reads.keep(value), value, named };
-  return { reference: value, value: reads.literals.get(value.name as string) ?? value, named };
+  const literal = literalBehind(value, reads.literals);
+  return {
+    reference: named ? value : reads.keep(value),
+    value: literal,
+    named: named || literal !== value,
+  };
 }
 
-/** Object and list literals by the only name the module declares them under. */
+/** What the module writes for each name it declares once. */
 type Literals = ReadonlyMap<string, ASTNode | null>;
 
 function literalsOf(program: ASTNode): Literals {
@@ -203,11 +207,32 @@ function literalsOf(program: ASTNode): Literals {
     if (node.type !== "VariableDeclarator" || !isNode(node.id)) continue;
     const { name } = node.id;
     if (typeof name !== "string") continue;
-    const literal = isNode(node.init) &&
-      (node.init.type === "ObjectExpression" || node.init.type === "ArrayExpression");
-    literals.set(name, literal && !literals.has(name) ? node.init as ASTNode : null);
+    literals.set(name, isNode(node.init) && !literals.has(name) ? node.init : null);
   }
   return literals;
+}
+
+/** Names and properties followed to reach the literal behind a value. */
+const MAX_LITERAL_HOPS = 10;
+
+/** The literal that `value` stands for as the module was written, or `value`. */
+function literalBehind(
+  value: ASTNode,
+  literals: Literals,
+  hops: number = MAX_LITERAL_HOPS,
+): ASTNode {
+  let found: ASTNode | null | undefined = value;
+  for (let left = hops; found && left > 0; left--) {
+    if (found.type === "Identifier") found = literals.get(found.name as string);
+    else if (found.type === "MemberExpression") {
+      const owner = literalBehind(found.object as ASTNode, literals, left - 1);
+      const name = propertyName({ ...found, key: found.property });
+      found = nodes(owner.properties).findLast((entry) =>
+        entry.type === "ObjectProperty" && name !== null && propertyName(entry) === name
+      )?.value as ASTNode | undefined;
+    } else return found;
+  }
+  return value;
 }
 
 /** What `...rest` receives. Leaves out what the pattern took if that is certain. */
@@ -236,25 +261,26 @@ function propertiesLeft(source: Source, pattern: ASTNode, at: ASTNode): ASTNode[
   if (source.value.type !== "ObjectExpression") return null;
   const taken = nodes(pattern.properties).filter((entry) => entry.type === "ObjectProperty")
     .map(propertyName);
+  if (taken.includes(null)) return null;
   const written = nodes(source.value.properties);
-  const known = !taken.includes(null) &&
-    written.every((entry) => entry.type !== "SpreadElement" && propertyName(entry) !== null);
-  if (!known) return null;
-  const left = written.filter((entry) => !taken.includes(propertyName(entry)));
-  if (!source.named) return copy(left);
-  return left.map((entry) => {
-    const key = make("StringLiteral", at, { value: propertyName(entry) });
-    const read = make("MemberExpression", at, {
-      object: copy(source.reference),
-      property: copy(key),
-      computed: true,
-    });
-    // Its value now, or as it was written.
-    const value = entry.type === "ObjectProperty"
-      ? either(read, copy(entry.value as ASTNode))
-      : read;
-    return make("ObjectProperty", at, { key, value, computed: false, shorthand: false });
+  const left = written.filter((entry) =>
+    entry.type === "SpreadElement" || !taken.includes(propertyName(entry))
+  );
+  return source.named ? left.map((entry) => propertyNow(source, entry, at)) : copy(left);
+}
+
+/** A property of a named object: its value now, or as it was written. */
+function propertyNow(source: Source, entry: ASTNode, at: ASTNode): ASTNode {
+  const name = entry.type === "ObjectProperty" ? propertyName(entry) : null;
+  if (name === null) return copy(entry);
+  const key = make("StringLiteral", at, { value: name });
+  const read = make("MemberExpression", at, {
+    object: copy(source.reference),
+    property: copy(key),
+    computed: true,
   });
+  const value = either(read, copy(entry.value as ASTNode));
+  return make("ObjectProperty", at, { key, value, computed: false, shorthand: false });
 }
 
 function readProperty(source: Source, property: ASTNode): ASTNode {

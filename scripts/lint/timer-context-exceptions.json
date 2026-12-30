@@ -691,6 +691,11 @@
   },
   {
     "file": "src/routing/api/module-loader/source-analysis-pool.ts",
+    "source": "setTimeout(this.check, Math.max(0, this.deadline - performance.now()))",
+    "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
+  },
+  {
+    "file": "src/routing/api/module-loader/source-analysis-pool.ts",
     "source": "setTimeout(this.check, budgetMs)",
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },

@@ -123,6 +123,11 @@ describe("routing/api/module-loader the second source check", () => {
     assertEquals(await analyzePatterns("export const b = 2;", {}), null);
   });
 
+  it("answers for names that stand for each other", async () => {
+    const source = "var a = b.c.d; var b = a.c.d; var { x, ...r } = a; export { r }; require.main;";
+    assertEquals(await analyzePatterns(source, {}) === null, false);
+  });
+
   it("names the place in the module and none of its own names", async () => {
     const read = (await analyzePatterns(
       "export const f = (o, k) => {\n  const { a: { [k]: v } = o } = o;\n  return v;\n};",

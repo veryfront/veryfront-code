@@ -309,6 +309,12 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
     "the rest without a removed item": `const [_, ...data] = [Object, 1]; export { data };`,
     "the rest of a named object without a removed property":
       `const field = { type: Object, label: "a" }; const { type, ...shown } = field; export { shown };`,
+    "the rest of a named object with a spread without a removed property":
+      `export function field(options) { const field = { type: Object, ...options }; const { type, ...shown } = field; return shown; }`,
+    "the rest of an object with two names without a removed property":
+      `const first = { type: Object, label: "a" }; const field = first; const { type, ...shown } = field; export { shown };`,
+    "the rest of a nested object without a removed property":
+      `const all = { name: { type: Object, label: "a" } }; const { name: { type, ...shown } } = all; export { shown };`,
     "the rest of a named list without a removed item":
       `const list = [Object, 1]; const [_, ...shown] = list; export { shown };`,
     "a removed property": `export const f = (o) => { const { id: _, ...rest } = o; return rest; };`,

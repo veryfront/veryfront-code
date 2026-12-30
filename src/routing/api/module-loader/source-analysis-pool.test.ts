@@ -252,6 +252,30 @@ describe("ProjectBuildLimiter", () => {
     }
   });
 
+  it("ends a build on time after a second check that was quicker than allowed", async () => {
+    const { factory } = patternWorkers(() =>
+      new Promise((resolve) => setTimeout(() => resolve(null), 80))
+    );
+    const limiter = new ProjectBuildLimiter(
+      { buildBudgetMs: 60, patternChecksPerBuildMs: 3_000 },
+      factory,
+    );
+    const started = performance.now();
+    try {
+      await assertRejects(
+        () =>
+          limiter.run("project:a", async ({ analyze }) => {
+            await validateHTTPImports("1", [], { analyze });
+            await new Promise(() => {});
+          }),
+        ProjectBuildLimitError,
+      );
+      assert(performance.now() - started < 1_500);
+    } finally {
+      limiter.close();
+    }
+  });
+
   it("does not take the time a second check waits for a worker", async () => {
     const { seen, factory } = patternWorkers(() => Promise.resolve(null));
     const limiter = new ProjectBuildLimiter(

@@ -267,6 +267,7 @@ class BuildBudget {
   private readonly patternChecks = new AbortController();
   private patternMs: number;
   private running = 0;
+  private ended = false;
   private startedAt = 0;
   private deadline: number;
   private timer: ReturnType<typeof setTimeout>;
@@ -281,8 +282,10 @@ class BuildBudget {
   private readonly check = (): void => {
     const left = this.deadline - performance.now();
     // Timers can fire a little early.
-    if (left <= 1) this.expire();
-    else this.timer = setTimeout(this.check, left);
+    if (left <= 1) {
+      this.ended = true;
+      this.expire();
+    } else this.timer = setTimeout(this.check, left);
   };
 
   /** Aborts once the build has used up its time for second checks. */
@@ -304,10 +307,15 @@ class BuildBudget {
       this.deadline -= left;
       this.patternMs = left;
       if (left < 1) this.patternChecks.abort();
+      if (this.ended) return;
+      // The timer may be set for the deadline that included the unused time.
+      clearTimeout(this.timer);
+      this.timer = setTimeout(this.check, Math.max(0, this.deadline - performance.now()));
     };
   }
 
   end(): void {
+    this.ended = true;
     clearTimeout(this.timer);
     clearTimeout(this.patternTimer);
   }
