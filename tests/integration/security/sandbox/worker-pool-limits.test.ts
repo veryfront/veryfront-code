@@ -363,12 +363,18 @@ testSuite("WorkerPool on a one-CPU host with real workers", () => {
 
           // The first page awaits this response until the second import has failed.
           let failure: string | undefined;
+          let later: ReturnType<typeof run> | undefined;
           server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, async () => {
             const denied = await run(
               "broken.mjs",
               `await import(${JSON.stringify(toFileUrl(outside.modulePath).href)});`,
             );
             if (denied.type === "error") failure = denied.error.message;
+            // Arrives while the failed worker drains; it waits for the active request.
+            later = run(
+              "later.mjs",
+              "export function getServerData() { return { props: { later: true } }; }",
+            );
             return Response.json({ finished: true });
           });
           const url = `http://127.0.0.1:${server.addr.port}/`;
@@ -385,7 +391,9 @@ testSuite("WorkerPool on a one-CPU host with real workers", () => {
           );
           assert(response.type === "data-result", JSON.stringify(response));
           assertEquals(response.result, { props: { finished: true } });
-          assertEquals(running.getStats().poolSize, 0);
+          const afterDrain = await later;
+          assert(afterDrain?.type === "data-result", JSON.stringify(afterDrain));
+          assertEquals(afterDrain.result, { props: { later: true } });
         });
       });
     });

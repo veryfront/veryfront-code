@@ -2577,7 +2577,8 @@ export class WorkerPool {
       if (response.type === "prepared-module-capacity") {
         this.markPreparedModuleCapacityReached(projectId, entry);
       }
-      // The worker keeps the failure. Its other requests finish, and new ones get a successor.
+      // The worker keeps the failure. Its other requests finish. New work starts on a successor;
+      // API and data requests wait for the drain, so they can queue until active ones end.
       if (response.type === "error" && response.moduleFailed) {
         this.requestRetirement(projectId, entry, "module_failed");
       }
