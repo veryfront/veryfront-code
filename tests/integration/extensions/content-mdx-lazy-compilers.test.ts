@@ -50,11 +50,7 @@ function allModuleSpecifiers(info: unknown): string[] {
 
 /** Modules and npm package names reachable from the root without dynamic imports. */
 function staticGraph(info: unknown): { modules: string[]; packages: Set<string> } {
-  const bySpecifier = new Map<string, unknown>();
-  for (const module of infoModules(info)) {
-    const specifier = objectProperty(module, "specifier");
-    if (typeof specifier === "string") bySpecifier.set(specifier, module);
-  }
+  const bySpecifier = moduleIndex(info);
   const roots = objectProperty(info, "roots");
   const pending = Array.isArray(roots) ? roots.filter((r) => typeof r === "string") : [];
   const visited = new Set<string>();
@@ -64,21 +60,37 @@ function staticGraph(info: unknown): { modules: string[]; packages: Set<string> 
     const specifier = pending.pop()!;
     if (visited.has(specifier)) continue;
     visited.add(specifier);
-    // Dependencies name npm modules as `npm:pkg@1.0.0`; the module list as `npm:/pkg@1.0.0`.
-    const module = bySpecifier.get(specifier) ??
-      bySpecifier.get(specifier.replace(/^npm:(?!\/)/, "npm:/"));
+    const module = findModule(bySpecifier, specifier);
     const npmPackage = objectProperty(module, "npmPackage");
     if (typeof npmPackage === "string") npmRoots.push(npmPackage);
-    const dependencies = objectProperty(module, "dependencies");
-    if (!Array.isArray(dependencies)) continue;
-    for (const dependency of dependencies) {
-      if (objectProperty(dependency, "isDynamic") === true) continue;
-      const code = objectProperty(objectProperty(dependency, "code"), "specifier");
-      if (typeof code === "string") pending.push(code);
-    }
+    pending.push(...staticDependencies(module));
   }
 
   return { modules: [...visited], packages: npmPackageClosure(info, npmRoots) };
+}
+
+function moduleIndex(info: unknown): Map<string, unknown> {
+  const bySpecifier = new Map<string, unknown>();
+  for (const module of infoModules(info)) {
+    const specifier = objectProperty(module, "specifier");
+    if (typeof specifier === "string") bySpecifier.set(specifier, module);
+  }
+  return bySpecifier;
+}
+
+// Dependencies name npm modules as `npm:pkg@1.0.0`; the module list as `npm:/pkg@1.0.0`.
+function findModule(bySpecifier: Map<string, unknown>, specifier: string): unknown {
+  return bySpecifier.get(specifier) ?? bySpecifier.get(specifier.replace(/^npm:(?!\/)/, "npm:/"));
+}
+
+function staticDependencies(module: unknown): string[] {
+  const dependencies = objectProperty(module, "dependencies");
+  if (!Array.isArray(dependencies)) return [];
+  return dependencies.flatMap((dependency) => {
+    if (objectProperty(dependency, "isDynamic") === true) return [];
+    const code = objectProperty(objectProperty(dependency, "code"), "specifier");
+    return typeof code === "string" ? [code] : [];
+  });
 }
 
 function npmPackageClosure(info: unknown, roots: string[]): Set<string> {
