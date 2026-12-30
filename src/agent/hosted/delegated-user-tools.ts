@@ -1722,10 +1722,8 @@ function describeSeatsReduce(
 /** The budget fields a budget change keeps: what it caps, its limit and this month's use. */
 function budgetResult(budget: unknown): Record<string, unknown> {
   const result: Record<string, unknown> = pickStrings(budget, ["id"]);
-  for (const key of ["monthly_limit_credits", "monthly_limit_usd"]) {
-    const value = ownValue(budget, key);
-    if (typeof value === "number") result[key] = value;
-  }
+  const limit = ownValue(budget, "monthly_limit_credits");
+  if (typeof limit === "number") result.monthly_limit_credits = limit;
   const scope = ownValue(budget, "scope");
   if (typeof scope === "object" && scope !== null) {
     const picked: Record<string, string | null> = {};
@@ -1747,6 +1745,19 @@ function budgetResult(budget: unknown): Record<string, unknown> {
     result.status = picked;
   }
   return result;
+}
+
+/** Preserve the budget list and its pagination while removing the legacy USD limit. */
+function budgetListResult(body: unknown): unknown {
+  if (!isPlainRecord(body) || !Array.isArray(body.data)) return body;
+  return {
+    ...body,
+    data: body.data.map((budget) => {
+      if (!isPlainRecord(budget)) return budget;
+      const { monthly_limit_usd: _legacyLimit, ...creditsBudget } = budget;
+      return creditsBudget;
+    }),
+  };
 }
 
 /**
@@ -2258,7 +2269,7 @@ function createCapabilityTools(
             cursor: input.cursor,
           }),
           context,
-        );
+        ).then(budgetListResult);
       },
     });
   }
