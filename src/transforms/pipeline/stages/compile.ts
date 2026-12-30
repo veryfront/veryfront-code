@@ -14,7 +14,12 @@ import {
   getLoaderFromPath,
   isGeneratedContentOutput,
 } from "../../esm/transform-utils.ts";
-import { isEsbuildSourceDiagnostic, isSourceCheckError } from "../../shared/source-diagnostics.ts";
+import {
+  isEsbuildSourceDiagnostic,
+  isSourceCheckError,
+  recordProjectSourceDiagnostic,
+} from "../../shared/source-diagnostics.ts";
+import { isFrameworkSourcePath } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import { type TransformContext, type TransformPlugin, TransformStage } from "../types.ts";
 
 const logger = rendererLogger.component("esm-transform");
@@ -108,7 +113,7 @@ export const compilePlugin: TransformPlugin = {
 
       getErrorCollector().addCompileError(errorMsg, ctx.filePath);
 
-      throw COMPILATION_ERROR.create({
+      const error = COMPILATION_ERROR.create({
         detail: `ESM transform failed for ${ctx.filePath} (loader: ${loader}): ${errorMsg}`,
         cause: err,
         context: {
@@ -116,6 +121,10 @@ export const compilePlugin: TransformPlugin = {
             (isEsbuildSourceDiagnostic(err) || isSourceCheckError(err)),
         },
       });
+      if (isEsbuildSourceDiagnostic(err) && !isFrameworkSourcePath(ctx.filePath)) {
+        recordProjectSourceDiagnostic(error, err, ctx.filePath, ctx.projectDir);
+      }
+      throw error;
     }
   },
 };
