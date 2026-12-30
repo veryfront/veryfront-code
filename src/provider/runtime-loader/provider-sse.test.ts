@@ -76,4 +76,13 @@ describe("provider/runtime-loader/provider-sse", () => {
       "buffer exceeded",
     );
   });
+
+  // Found by provider-sse.property.test.ts: a single CRLF was read as CR plus
+  // LF, a blank line, which cut a multi-line data field in two.
+  it("keeps a data field continued over CRLF lines in one event", () => {
+    assertEquals(parseSseChunk('data: {\r\ndata: "a": 1\r\ndata: }\r\n\r\n'), {
+      events: [{ a: 1 }],
+      remainder: "",
+    });
+  });
 });
