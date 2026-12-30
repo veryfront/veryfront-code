@@ -29,6 +29,7 @@ async function openSite(
   path = "/shop",
   router: "pages" | "app" = "pages",
   environment: "production" | "preview" = "production",
+  value = name,
 ): Promise<string> {
   let shown = "";
   await withStoredSite({
@@ -40,7 +41,7 @@ async function openSite(
       ...files,
     },
   }, async (request) => {
-    const response = await runWithProjectEnv({ NAME: name, DEBUG: name }, () => request(path));
+    const response = await runWithProjectEnv({ NAME: value, DEBUG: value }, () => request(path));
     shown = /value [^<]*/.exec(await response.text())?.[0] ?? `status ${response.status}`;
   });
   return shown;
@@ -113,6 +114,15 @@ export default function Page() { return <pre>value late</pre>; }`,
       }
       resolve();
       assertEquals(await Promise.all([late["after-a"], late["after-b"]]), ["after-a", "after-b"]);
+    }));
+
+  it("gives each set of variables of one project its own packages", () =>
+    separately(async () => {
+      const files = { "lib/app.ts": LIB, "pages/shop/index.tsx": PAGE };
+      for (const value of ["one", "two", "one"]) {
+        const shown = await openSite("variables", files, "/shop", "pages", "production", value);
+        assertEquals(shown, `value ${value} ${value} true`);
+      }
     }));
 
   it("keeps common packages working on component, data and MDX pages", () =>

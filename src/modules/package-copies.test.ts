@@ -44,10 +44,13 @@ describe("modules/package-copies", () => {
 
   it("gives each project its own copy and uses it again", async () => {
     start();
-    const address = await writePackage("https://esm.sh/example@1.0.0/index.mjs");
-    const own = await load(first!, address);
-    assertEquals((await load(first!, address)).state === own.state, true);
-    assertNotEquals((await load(second!, address)).state === own.state, true);
+    // A package, and a file that a project imports from another server.
+    for (const source of ["https://esm.sh/example@1.0.0/index.mjs", "https://example.com/a.js"]) {
+      const address = await writePackage(source);
+      const own = await load(first!, address);
+      assertEquals((await load(first!, address)).state === own.state, true, source);
+      assertEquals((await load(second!, address)).state === own.state, false, source);
+    }
   });
 
   it("shares React", async () => {
