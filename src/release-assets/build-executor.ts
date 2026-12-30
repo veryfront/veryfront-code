@@ -1133,7 +1133,9 @@ async function collectServerModuleImports(
         reason === jsonAttributeError && missingSpecifiers.includes(specifier)
       );
       if (invalid) {
-        throw new MissingServerImportsError(`'${invalid.specifier}': ${jsonAttributeError}`);
+        throw new MissingServerImportsError(
+          `'${diagnosticImportPath(invalid.specifier)}': ${jsonAttributeError}`,
+        );
       }
     }
     throw new MissingServerImportsError(describeMissingImports(missingSpecifiers));
@@ -1878,13 +1880,18 @@ function pushGap(gaps: string[], gap: string): void {
   gaps.push(boundedGap);
 }
 
+/** Keep project filenames in build diagnostics without disclosing URL parameters. */
+function diagnosticImportPath(specifier: string): string {
+  // A leading hash names a package import alias.
+  if (specifier.startsWith("#")) return "#" + splitSpecifierSuffix(specifier.slice(1)).path;
+  // Canonical module endpoints name project files, not host filesystem paths.
+  return splitSpecifierSuffix(specifier).path.replace(/^\/_vf_modules\//, "");
+}
+
 /** One line naming the imports a module could not resolve. */
 function describeMissingImports(specifiers: readonly string[]): string {
-  const unique = [...new Set(specifiers)];
-  // Canonical module endpoints name project files, not host filesystem paths.
-  const shown = unique.slice(0, 3).map((specifier) =>
-    `'${specifier.replace(/^\/_vf_modules\//, "")}'`
-  ).join(", ");
+  const unique = [...new Set(specifiers.map(diagnosticImportPath))];
+  const shown = unique.slice(0, 3).map((path) => `'${path}'`).join(", ");
   const remaining = unique.length > 3 ? ` (+${unique.length - 3} more)` : "";
   return `cannot find ${shown}${remaining}`;
 }

@@ -4300,6 +4300,39 @@ describe("release asset build executor", () => {
     assertCoverageFailure(result, rec, "module-rewrite-failed:pages/");
   });
 
+  for (
+    const [path, suffix] of [
+      ["app/page.tsx", "?query-marker#fragment-marker"],
+      ["pages/index.tsx", "#fragment-marker?query-marker"],
+    ] as const
+  ) {
+    it(`reports only the missing module filename for ${path}`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const records: unknown[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+        if (entry.component === "release-asset-build") records.push(entry.context?.error);
+      });
+      const client = makeClient([{
+        path,
+        content: `import "/_vf_modules/lib/missing.ts.js${suffix}"; export default () => null;`,
+      }], rec);
+      try {
+        const result = await runReleaseAssetBuild(
+          baseInput(client, (source) => Promise.resolve(source)),
+          await tmp(),
+        );
+        assertEquals(result.success, false);
+        const reason = "cannot find 'lib/missing.ts.js'";
+        assertStringIncludes(result.error ?? "", reason);
+        assertEquals(rec.states[0]?.error, result.error);
+        assert(records.includes(reason));
+        assertEquals(JSON.stringify(records).includes("-marker"), false);
+      } finally {
+        unsubscribe();
+      }
+    });
+  }
+
   it("never publishes project modules with unresolved relative imports", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const client = makeClient(
