@@ -1,3 +1,9 @@
+import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
+import {
+  hostedInheritedRunAdmitter,
+  registerHostedTerminalCredential,
+} from "./terminal-credential.ts";
+import type { ParsedHostedChatRequest } from "./chat-request-parser.ts";
 import { registerModelProvider } from "#veryfront/provider";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import "#veryfront/schemas/_test-setup.ts";
@@ -36,7 +42,7 @@ import {
   executeDefaultHostedInvokeAgentTool,
   getDefaultHostedInvokeAgentInputSchema,
 } from "./default-invoke-agent-tool.ts";
-import { resolveHostedChildToolNames } from "./cloud-agent-child-tools.ts";
+import { getDiscoveredHostTools, resolveHostedChildToolNames } from "./cloud-agent-child-tools.ts";
 import { HostedChildAgentResolutionError } from "./project-agent-definition-resolver.ts";
 
 const createBashTool: CreateSandboxBashTool = () => Promise.resolve({ tools: {} });
@@ -1323,6 +1329,195 @@ it("executeDefaultHostedInvokeAgentTool returns durable context failure before l
   assertEquals(traceAttributes.at(-1)?.["child.agent.id"], "security-reviewer");
   assertEquals(traceAttributes.at(-1)?.["tool.name"], "invoke_agent");
   assertEquals(traceAttributes.at(-1)?.["tool.call.id"], "tool-call-1");
+});
+
+// The API fixture admits a run on a separate project runtime. Only that runtime
+// registers the starter calculator. A deterministic model requests one tool call.
+async function runStarterAssistant(prompt: string) {
+  const { default: calculator } = await import(
+    "../../../templates/files/ai-agent/tools/calculator.ts"
+  );
+  const provider = "project-calculator-fixture";
+  let calls = 0;
+  const unregister = registerModelProvider(provider, () => ({
+    provider,
+    modelId: provider + "/model",
+    doGenerate: () => Promise.reject(new Error("unused")),
+    doStream: () =>
+      Promise.resolve({
+        stream: new ReadableStream({
+          start(controller) {
+            if (++calls === 1) {
+              controller.enqueue({
+                type: "tool-call",
+                toolName: "calculator",
+                toolCallId: "product",
+                input: { operation: "multiply", a: 6, b: 7 },
+              });
+              controller.enqueue({ type: "finish", finishReason: "tool-calls", usage: {} });
+            } else {
+              controller.enqueue({ type: "text-delta", text: "Done" });
+              controller.enqueue({ type: "finish", finishReason: "stop", usage: {} });
+            }
+            controller.close();
+          },
+        }),
+      }),
+  }));
+  toolRegistryInternal.register("calculator", calculator);
+  try {
+    const child = await executeDefaultHostedInvokeAgentTool(
+      createTestOptions({
+        config: { mcpServers: [], studioMcpUrl: undefined },
+        options: {
+          resolveModelId: (model) => model,
+          resolveProvider: () => provider,
+          resolveChildAgentExecutionConfig: () =>
+            Promise.resolve({
+              system: "Use calculator",
+              localHostTools: true,
+              model: provider + "/model",
+              toolNames: ["calculator"],
+            }),
+          buildGlobalTools: (_, agentId) => getDiscoveredHostTools({ agentId }),
+          createAgentServiceSandboxTools: () =>
+            Promise.resolve({
+              tools: {},
+              sandbox: {} as never,
+              closeSandbox: () => Promise.resolve(),
+            }),
+        },
+      }),
+      { agent_id: "assistant", description: "Multiply", prompt, context: {} },
+      "assistant",
+      { toolCallId: "project-call" },
+    );
+    assert("success" in child && child.success, JSON.stringify(child));
+    assertEquals(child.toolResults[0]?.toolName, "calculator");
+    assertEquals(child.toolResults[0]?.output, { result: 42 });
+    return child.toolResults[0]?.output;
+  } finally {
+    toolRegistryInternal.delete("calculator");
+    unregister();
+  }
+}
+
+it("invoke_agent runs the starter assistant with its project calculator", async () => {
+  const parentRunId = "parent-run";
+  const parentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const projectId = "55555555-5555-4555-8555-555555555555";
+  const branchId = "66666666-6666-4666-8666-666666666666";
+  const parent = {
+    projectId,
+    agentId: "veryfront",
+    authToken: "test-invocation",
+    durableRootRun: { runId: parentRunId },
+  } as ParsedHostedChatRequest;
+  const claims = {
+    runId: parentRunId,
+    canonicalRunId: parentId,
+    tokenUse: "run_event_writer",
+    writerPurpose: "current_run_terminal",
+    dispatchNonce: "generation",
+  };
+  registerHostedTerminalCredential(parent, "header." + btoa(JSON.stringify(claims)) + ".signature");
+  const run = {
+    id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    run_id: "child-run",
+    project_id: projectId,
+    parent_run_id: parentId,
+    target: { type: "agent", id: "assistant" },
+    conversation_id: "22222222-2222-4222-a222-222222222222",
+    output_message_id: "44444444-4444-4444-8444-444444444444",
+  };
+  const apiUrl = "https://api.example.com";
+  let output: unknown;
+  const calls: string[] = [];
+  const send: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    calls.push(url.pathname);
+    if (url.pathname === "/projects/" + projectId + "/tools") {
+      assertEquals(url.searchParams.get("target_branch_id"), branchId);
+      return Response.json({ data: [{ id: "calculator" }] });
+    }
+    if (url.pathname === "/runs") {
+      assertEquals(request.headers.has("X-Veryfront-Run-Execution-Mode"), false);
+      assertEquals(request.headers.has("X-Veryfront-Run-Terminal-Token"), false);
+      const body = await request.json();
+      assertEquals(body.project_id, projectId);
+      assertEquals(body.parent_run_id, parentId);
+      assertEquals(body.tool_call_id, "calculate");
+      assertEquals(body.target, run.target);
+      assertEquals(body.execution.runtime, { type: "preview_branch", id: branchId });
+      assertEquals(body.config.conversation_mode, "create_new");
+      assertEquals(body.config.forwarded_props.runtimeOverrides.maxSteps, 20);
+      assertStringIncludes(body.input, "Multiply 6 by 7");
+      output = await runStarterAssistant(body.input);
+      return Response.json({ ...run, status: "pending" }, { status: 202 });
+    }
+    if (url.pathname === "/runs/" + run.id + "/stream") {
+      return new Response("data: {}\n\n", { headers: { "Content-Type": "text/event-stream" } });
+    }
+    assertEquals(url.pathname, "/runs/" + run.id);
+    return Response.json({ ...run, status: "completed", output });
+  };
+  const capability = createHostedRunEventWriterCapability({
+    apiUrl,
+    runId: parentRunId,
+    canonicalRunId: parentId,
+    runEventAppendToken: "test-parent",
+    inheritedAdmitter: hostedInheritedRunAdmitter(parent, { apiUrl, fetch: send }),
+  });
+  const statuses: string[] = [];
+  const tool = createDefaultHostedInvokeAgentTool(createTestOptions({
+    context: {
+      ...INCOMPLETE_PARENT_CONTEXT,
+      publishParentRunEvents(events) {
+        for (const event of events) {
+          if (event.type === "CUSTOM" && event.name === "veryfront.invoke_agent.lifecycle") {
+            statuses.push((event.value as { status: string }).status);
+          }
+        }
+      },
+      projectId,
+      branchId,
+      agentId: "veryfront",
+      runtimeTargetKind: "preview_branch",
+      parentRunId,
+      parentMessageId: "parent-message",
+    },
+    options: {
+      runEventWriterCapability: capability,
+      resolveChildAgentExecutionConfig: () =>
+        Promise.resolve({ system: "Use calculator", toolNames: ["calculator"], maxSteps: 20 }),
+      startRuntime: () => {
+        throw new Error("Caller must not execute project code");
+      },
+    },
+  }));
+  const result = await tool.execute({
+    agent_id: "assistant",
+    prompt: "Multiply 6 by 7",
+    max_steps: 1,
+    context: {},
+  }, { toolCallId: "calculate" });
+  assertEquals("text" in result && result.text, '{"result":42}');
+  assertEquals("childCanonicalRunId" in result && result.childCanonicalRunId, run.id);
+  const replay = await tool.execute({
+    agent_id: "assistant",
+    prompt: "Multiply 6 by 7",
+    max_steps: 1,
+    context: {},
+  }, { toolCallId: "calculate" });
+  assertEquals(replay, result);
+  assertEquals(statuses, ["pending", "completed"]);
+  assertEquals(calls, [
+    "/projects/" + projectId + "/tools",
+    "/runs",
+    "/runs/" + run.id + "/stream",
+    "/runs/" + run.id,
+  ]);
 });
 
 it("durable invoke admits the child before resolving its mutable saved definition", async () => {

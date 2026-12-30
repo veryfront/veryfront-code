@@ -392,6 +392,13 @@ Veryfront Cloud connection. Standalone execution requires model credentials;
 Cloud run history is optional. Reload replay depends on the application's chat
 storage.
 
+When the Veryfront Agent calls a saved agent that uses a tool from the same
+project's `tools/` directory, the project runtime runs the child on the selected
+branch. The parent receives the child run ID, lifecycle updates and final result.
+The project runtime owns the child transcript. Omit the `temperature` override
+for these calls. If a tool is missing, check its ID and source on that branch
+before changing the saved agent.
+
 ### Bound large tool results
 
 Set `toolResultContext: true` to keep oversized results out of later model calls.
