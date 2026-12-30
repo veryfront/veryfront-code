@@ -351,6 +351,10 @@ function registeredContextWindowErrorEvent(error: unknown): RuntimeStreamErrorEv
  * agent-run or provider-spend cap. Only the kind crosses: it is a closed set of
  * three public values, while the rest of a gateway `limit` body (amounts,
  * identifiers) is private.
+ *
+ * This records no operator failure code. A caller that needs the code logged
+ * must also resolve the error event with `resolveRuntimeExecutionErrorEvent`,
+ * which records it once; calling this alone leaves the failure without one.
  */
 export function resolveRelayableExecutionFailure(
   error: unknown,
@@ -376,7 +380,7 @@ export function resolveRelayableExecutionFailure(
   }
 
   if (isStreamLifecycleFailure(error)) {
-    // The stream error event already recorded any operator code for this failure.
+    // Records nothing: see the contract above.
     const event = streamLifecycleFailureEvent(error);
     return {
       message: event.error,
