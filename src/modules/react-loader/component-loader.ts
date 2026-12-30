@@ -1,4 +1,4 @@
-import { getModuleSourceId } from "#veryfront/modules/environment-source.ts";
+import { getModuleSourceId, withPlainModuleSource } from "#veryfront/modules/environment-source.ts";
 import { join } from "#veryfront/compat/path/index.ts";
 import type * as React from "react";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -61,13 +61,14 @@ export async function loadModuleFromSource(
         : undefined;
 
       if (ssr) {
+        const contentSourceId = getModuleSourceId(projectId, options?.contentSourceId);
         const loader = new SSRModuleLoader({
           projectDir,
           projectId,
           projectSlug: options?.projectSlug,
           adapter,
           dev,
-          contentSourceId: getModuleSourceId(projectId, options?.contentSourceId),
+          contentSourceId,
           reactVersion: options?.reactVersion,
           reactPeers: options?.reactPeers,
           serverExternalPackages: options?.serverExternalPackages,
@@ -80,7 +81,11 @@ export async function loadModuleFromSource(
           signal: options?.signal,
         });
 
-        return await loader.loadRawModule(filePath, source);
+        try {
+          return await loader.loadRawModule(filePath, source);
+        } catch (error) {
+          throw withPlainModuleSource(error, contentSourceId);
+        }
       }
 
       const transformOpts: TransformOptions = {

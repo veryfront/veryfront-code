@@ -1,5 +1,5 @@
 import "../../_helpers/context.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { withStoredSite } from "../routing/stored-site.test-helpers.ts";
@@ -133,6 +133,33 @@ export default function Page() { return <p>{x}</p>; }`,
             assertEquals(html.includes(".env-"), false, `${path} ${response.status} ${html}`);
           }
         }
+      });
+    });
+
+    it(`names no copy in the error of a snippet, ${environment}`, async () => {
+      await withStoredSite({
+        name: "module-env-snippet",
+        router: "pages",
+        environment,
+        files: {
+          "pages/index.tsx": `export default function Page() { return <p>Home</p>; }`,
+          "lib/label.ts": `export const label = "label";`,
+          "components/button.snippet.mdx":
+            `import { none } from "../lib/label.ts"\n\n<p>{none}</p>\n`,
+        },
+      }, async (request) => {
+        const texts: string[] = [];
+        for (const greeting of ["first", "second"]) {
+          const response = await runWithProjectEnv(
+            { GREETING: greeting },
+            () => request("/@components/button"),
+          );
+          const text = /error-message">([^<]*)/.exec(await response.text())?.[1] ?? "";
+          // Compiled files have a hash of their content in the name.
+          texts.push(text.replaceAll(/\b[0-9a-f]{8}\b/g, "hash"));
+        }
+        assertStringIncludes(texts[0]!, "none");
+        assertEquals(texts[1], texts[0]);
       });
     });
   }
