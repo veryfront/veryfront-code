@@ -185,7 +185,7 @@ const CODE_LOADERS: Record<string, CodeLoader> = {
   },
   "src/modules/package-copies.ts": {
     code: "framework",
-    loads: "Nothing: installs a hook that chooses the copy of a package",
+    loads: "Nothing: a hook that sends page imports to a project's copy, `data:` modules as files",
     count: 1,
   },
   "src/modules/react-loader/ssr-module-loader/loader.ts": {

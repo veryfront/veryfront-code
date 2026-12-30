@@ -155,6 +155,22 @@ export default function Page() { return <pre>value late</pre>; }`,
       }
     }));
 
+  it("opens pages in project folders that are named like the package folder", () =>
+    separately(async () => {
+      const page = PAGE.replaceAll("../../lib/", "../veryfront-http-bundle/");
+      const files = {
+        "pages/veryfront-http-bundle/app.ts": LIB,
+        "pages/veryfront-http-bundle/http-abc.tsx": page,
+        "pages/veryfront-http-bundle/text.mdx":
+          `import { shown } from "./app.ts"\n\n<pre>{"value " + shown()}</pre>\n`,
+      };
+      for (const name of ["folder-a", "folder-b"]) {
+        const open = (path: string) => openSite(name, files, `/veryfront-http-bundle/${path}`);
+        assertEquals(await open("http-abc"), `value ${name} ${name} true`);
+        assertEquals(await open("text"), `value ${name} true`);
+      }
+    }));
+
   it("gives each project and set of variables its own files from another server", () =>
     separately(async () => {
       const id = crypto.randomUUID();

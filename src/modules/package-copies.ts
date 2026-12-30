@@ -126,17 +126,25 @@ function getFolderCopy(path: string | undefined): string | undefined {
   return /^\d+(?=\/)/.exec(path.slice(places.copies.length))?.[0];
 }
 
+/** Whether a path outside the package folders ends like one of a package file. */
+function looksLikePackage(path: string): boolean {
+  // A project can have a folder of that name, too.
+  if (path.startsWith(places.modules)) return false;
+  const [folder, file] = path.toLowerCase().split("/").slice(-2);
+  return `/${folder}/` === places.packageFolder.toLowerCase() && PACKAGE_FILE.test(file ?? "");
+}
+
 /** The package file that an address names. One that only looks like a package fails. */
 function parsePackage(address: string): PackageFile | undefined {
   const path = toPath(address);
-  if (!path?.toLowerCase().includes(places.packageFolder.toLowerCase())) return undefined;
-  if (path.startsWith(places.packages)) {
-    const file = path.slice(places.packages.length);
-    if (PACKAGE_FILE.test(file)) return { file };
-  } else {
-    const copy = getFolderCopy(path);
-    const file = path.slice(`${places.copies}${copy}${places.packageFolder}`.length);
-    if (copy && PACKAGE_FILE.test(file)) return { file, copy };
+  if (!path) return undefined;
+  const copy = getFolderCopy(path);
+  const folder = copy ? `${places.copies}${copy}${places.packageFolder}` : places.packages;
+  if (path.startsWith(folder)) {
+    const file = path.slice(folder.length);
+    if (PACKAGE_FILE.test(file)) return { file, copy };
+  } else if (!looksLikePackage(path)) {
+    return undefined;
   }
   return fail("A package file has an unexpected address, so it can't be matched to a project");
 }
