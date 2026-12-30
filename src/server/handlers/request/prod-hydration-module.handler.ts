@@ -1,3 +1,4 @@
+import { applyAssetCache } from "../utils/asset-cache.ts";
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import {
@@ -51,23 +52,16 @@ export class ProdHydrationModuleHandler extends BaseHandler {
     }
 
     const method = req.method.toUpperCase();
-    const cacheStrategy = isVersioned ? "immutable" : "no-cache";
     const { js, etag } = getProdHydrationModuleBundle();
-    const builder = this.createResponseBuilder(ctx).withCORS(req, ctx.securityConfig?.cors);
+    const builder = this.createResponseBuilder(ctx)
+      .withCORS(req, ctx.securityConfig?.cors)
+      .withSecurity(ctx.securityConfig ?? undefined, req);
+    applyAssetCache(builder, ctx, isVersioned ? "immutable" : "no-cache");
 
-    if (hasMatchingEtag(req, etag)) {
-      return this.respond(
-        builder
-          .withSecurity(ctx.securityConfig ?? undefined, req)
-          .withCache(cacheStrategy)
-          .notModified(etag),
-      );
-    }
+    if (hasMatchingEtag(req, etag)) return this.respond(builder.notModified(etag));
 
     return this.respond(
       builder
-        .withSecurity(ctx.securityConfig ?? undefined, req)
-        .withCache(cacheStrategy)
         .withETag(etag)
         .withContentType(
           "application/javascript; charset=utf-8",

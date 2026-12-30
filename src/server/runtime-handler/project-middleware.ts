@@ -53,6 +53,7 @@ import {
   sendToPageAddress,
   toPageDataAnswer,
 } from "./middleware-address.ts";
+import { markMiddlewareRequest } from "../handlers/utils/asset-cache.ts";
 import { isAtPageAddress } from "./page-data-request.ts";
 import { ProjectMiddlewareUnavailableError, runMiddlewareInWorker } from "./worker-middleware.ts";
 
@@ -347,6 +348,7 @@ export class ProjectMiddlewareRuntime {
     next: NextStep,
     ask: AskMiddleware,
   ): Promise<Response | undefined> {
+    markMiddlewareRequest(ctx);
     const pageUrl = getRequestedPageUrl(request.url);
     const isPageData = isPageDataRequest(request.url);
     if (!isPageData && pageUrl === undefined) {
