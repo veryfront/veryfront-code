@@ -15,6 +15,70 @@ import { it } from "#veryfront/testing/bdd.ts";
 import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 
+for (const firstToken of ["", "expired"]) {
+  it(`isolates concurrent CSS regeneration from a ${firstToken || "missing"} credential`, async () => {
+    register(
+      CSSProcessorName,
+      {
+        cacheIdentity: "test-processor:credential-regeneration",
+        defaultStylesheet: "sheet",
+        compile: (stylesheet) =>
+          Promise.resolve({ build: (candidates) => `${stylesheet}|${candidates.join(",")}` }),
+      } satisfies CSSProcessor,
+    );
+    const inScope = <T>(token: string, fn: () => T): T =>
+      runWithRuntimeRequestContext({
+        projectId: "credential-project",
+        projectSlug: "compiler-scope",
+        token,
+        productionMode: true,
+      }, fn);
+    try {
+      await withEnv({
+        PROXY_MODE: "1",
+        VF_CACHE_BACKEND: "",
+        VERYFRONT_API_BASE_URL: "https://api.example.com",
+      }, async () => {
+        const generated = await generateTailwindCSS("sheet", ["alpha"], { minify: true });
+        const hash = hashCSS(generated.css);
+        const entry = JSON.stringify({
+          css: generated.css,
+          candidates: ["alpha"],
+          stylesheet: "sheet",
+          pipelineIdentity: generated.cacheIdentity,
+        });
+        let reads = 0;
+        let writes = 0;
+        clearCSSCache();
+        await withMockFetch((_input, init) => {
+          if (new Headers(init?.headers).get("Authorization") !== "Bearer good") {
+            return Promise.resolve(new Response(null, { status: 401 }));
+          }
+          if (init?.method === "GET") {
+            reads++;
+            return Promise.resolve(Response.json({ value: entry }));
+          }
+          writes++;
+          return Promise.resolve(Response.json({}));
+        }, async () => {
+          const regenerate = (token: string) =>
+            inScope(token, () => regenerateCSSByHash(hash, "compiler-scope"));
+          assertEquals(
+            await Promise.all([regenerate(firstToken), regenerate("good"), regenerate("good")]),
+            [undefined, generated.css, generated.css],
+          );
+          assertEquals(reads, 1, "same-credential callers share the cache read");
+          assertEquals(writes, 1, "same-credential callers publish only once");
+        });
+      });
+    } finally {
+      unregister(CSSProcessorName);
+      clearCSSCache();
+      invalidateCompiler();
+    }
+  });
+}
+
 it("publishes regenerated CSS for every cache project sharing a compiler scope", async () => {
   const processor: CSSProcessor = {
     cacheIdentity: "test-processor:regeneration-publication",
