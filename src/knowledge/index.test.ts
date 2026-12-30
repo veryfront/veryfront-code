@@ -1095,6 +1095,32 @@ describe("projectKnowledge", () => {
     });
   });
 
+  it("uses a consistent hosted configuration for each lookup", async () => {
+    const origins: string[] = [];
+    await withMockFetch((input) => {
+      origins.push(new URL(input instanceof Request ? input.url : String(input)).origin);
+      return Promise.resolve(Response.json({
+        data: [],
+        page_info: { self: null, first: null, next: null, prev: null },
+      }));
+    }, () =>
+      runWithRequestContext(
+        { projectSlug: "acme", projectId: "project-1", token: "fixture", productionMode: false },
+        async () => {
+          const query = { query: "billing" };
+          const apiUrl = "https://api.example.test";
+          await searchProjectKnowledge(query);
+          await searchProjectKnowledge(query, {}, { apiUrl });
+          await searchProjectKnowledge(query, {}, { apiUrl, authToken: "" });
+          await searchProjectKnowledge(query, {}, { apiUrl, authToken: "fixture-two" });
+        },
+      ));
+    assertEquals(origins.length, 4);
+    assertEquals(origins[1] === origins[0], true);
+    assertEquals(origins[2] === origins[0], true);
+    assertEquals(origins[3], "https://api.example.test");
+  });
+
   it("refuses a cursor for a different hosted branch before listing files", async () => {
     let calls = 0;
     await withMockFetch(() => {

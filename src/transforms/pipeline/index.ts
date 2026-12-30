@@ -13,6 +13,7 @@ import {
   generateCacheKey,
   getCachedTransformAsync,
   setCachedTransformAsync,
+  toServerTransformKey,
 } from "../esm/transform-cache.ts";
 import { rendererLogger } from "#veryfront/utils";
 import { createTransformContext, formatTimingLog, recordStageTiming } from "./context.ts";
@@ -320,6 +321,7 @@ export function runPipeline(
             effectiveOptions.studioEmbed ?? false,
             { depsHash, configHash, projectId: effectiveOptions.projectId },
           );
+          if (effectiveOptions.serverOnly) cacheKey = toServerTransformKey(cacheKey);
         }
       }
 

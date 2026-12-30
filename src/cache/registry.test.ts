@@ -459,6 +459,28 @@ describe("CacheRegistry", () => {
     assertEquals(m.size, 1);
   });
 
+  it("should delete the copies of a content source with it", () => {
+    const sources = [
+      "preview-main",
+      "preview-main.env-2",
+      "preview-maintenance.env-2",
+      "release-r1.env-3",
+    ];
+    const m = new Map<string, unknown>(
+      sources.flatMap((
+        source,
+      ) => [[`v2:proj1:${source}:file`, 1], [`layout:proj1:${source}:c`, 1]]),
+    );
+    registerMapCache("cs-copies-store", m);
+
+    assertEquals(cacheRegistry.deleteKeysForContentSource("proj1", "main"), 4);
+    assertEquals(cacheRegistry.deleteKeysForProjectEnvironment("proj1", "production"), 2);
+    assertEquals([...m.keys()], [
+      "v2:proj1:preview-maintenance.env-2:file",
+      "layout:proj1:preview-maintenance.env-2:c",
+    ]);
+  });
+
   it("should delete file, layout, and render keys for a branch content source", () => {
     const m = new Map<string, unknown>([
       ["file:branch:proj1:main:a", 1],

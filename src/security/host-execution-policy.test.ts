@@ -14,6 +14,7 @@ import {
   HOST_SHARED_ACCOUNT_AGENTS_ENV,
   isAssignedToHost,
   isHostDedicatedProjectConfigured,
+  isHostedServer,
   isHostProjectExecutionOverrideEnabled,
   isHostSharedAccountAgentsEnabled,
   readHostDedicatedProjectId,
@@ -255,4 +256,22 @@ describe("security/host-execution-policy shared account agents posture", () => {
       String.prototype.toLowerCase = toLowerCase;
     }
   });
+});
+
+describe("security/host-execution-policy hosted server", () => {
+  for (
+    const [name, env, expected] of [
+      ["a self-hosted server", {}, false],
+      ["proxy mode that is off", { PROXY_MODE: "0" }, false],
+      ["proxy mode", { PROXY_MODE: "1" }, true],
+      ["the CLI's own proxy mode", { PROXY_MODE: "1", VERYFRONT_CLI_LOCAL_PROXY_MODE: "1" }, false],
+      ["a pinned project", { [HOST_DEDICATED_PROJECT_ENV]: "project" }, true],
+      ["a process started for one project", { VERYFRONT_EXECUTOR_ALLOCATION_ID: "test" }, true],
+    ] as const
+  ) {
+    it(`${expected ? "recognizes" : "excludes"} ${name}`, async () => {
+      const hosted = await withEnv({ ...env }, () => Promise.resolve(isHostedServer()));
+      assertEquals(hosted, expected);
+    });
+  }
 });

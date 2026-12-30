@@ -215,6 +215,23 @@ describe("agent/ag-ui-detached-start", () => {
     );
   });
 
+  it("validates the selected model before accepting a run", async () => {
+    const agent = createTestAgent();
+    agent.config.allowedModels = ["host/one"];
+    let accepted = false;
+    const handler = createAgUiDetachedStartHandler({
+      agent,
+      sessionManager: new RunResumeSessionManager(),
+      onAccepted: () => {
+        accepted = true;
+      },
+      startDetachedExecution: () => {},
+    });
+    const response = await handler(createDetachedRequest({ model: "host/two" }));
+    assertEquals(response.status, 403);
+    assertEquals(accepted, false);
+  });
+
   it("rejects a malformed runId before the run is started", async () => {
     const sessionManager = new RunResumeSessionManager<{
       result: unknown;

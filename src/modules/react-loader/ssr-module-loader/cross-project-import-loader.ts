@@ -26,6 +26,7 @@ interface TransformCrossProjectImportFlowOptions {
   options: Pick<
     SSRModuleLoaderOptions,
     | "projectId"
+    | "contentSourceId"
     | "projectDir"
     | "dev"
     | "apiBaseUrl"
@@ -57,6 +58,7 @@ function getRegistryBaseUrl(apiBaseUrl?: string): string {
 interface CrossProjectImportCacheKeyOptions {
   specifier: string;
   projectId: string;
+  contentSourceId?: string;
   reactVersion?: string;
   registryBaseUrl: string;
   moduleServerOrigin?: string;
@@ -69,8 +71,11 @@ export function buildCrossProjectImportCacheKey(
   const reactVersion = options.reactVersion ?? "default";
   const projectKey = encodeCacheKeySegment(options.projectId);
   const registryKey = base64urlEncode(options.registryBaseUrl);
+  const sourceKey = options.contentSourceId === undefined
+    ? ""
+    : `:source:${encodeCacheKeySegment(options.contentSourceId)}`;
   const baseKey =
-    `${options.specifier}:${reactVersion}:owner:${projectKey}:registry:${registryKey}`;
+    `${options.specifier}:${reactVersion}${sourceKey}:owner:${projectKey}:registry:${registryKey}`;
   const cacheVariant = buildDependencyPinningCacheVariant(
     options.dependencyPinningCacheKey,
     options.moduleServerOrigin,
@@ -98,6 +103,7 @@ export async function transformCrossProjectImportFlow(
   const cacheKey = buildCrossProjectImportCacheKey({
     specifier,
     projectId: options.projectId,
+    contentSourceId: options.contentSourceId,
     reactVersion: options.reactVersion,
     registryBaseUrl,
     moduleServerOrigin: options.moduleServerOrigin,

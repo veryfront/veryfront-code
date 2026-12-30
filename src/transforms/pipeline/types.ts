@@ -79,6 +79,8 @@ export interface TransformOptions {
   importMapPreloadContext?: PreloadImportMapContext;
   /** File reader for dependency hash computation. When provided, enables dependency-aware cache invalidation. */
   readFile?: (path: string) => Promise<string>;
+  /** Internal: whether the result stays on this server, out of caches that servers share. */
+  serverOnly?: boolean;
   /** Internal per-render dependency hash cache. */
   dependencyHashCache?: DependencyHashCache;
   /** Internal stable flag + package dependency-map key for cache isolation. */

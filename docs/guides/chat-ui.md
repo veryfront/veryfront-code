@@ -78,10 +78,9 @@ a different message renderer or a second child-stream implementation.
 
 ## Let the app resolve its agent
 
-An app that names its agent id in the page, the AG-UI route and the tab title
-must keep all three in step with `agents/`: rename the agent, and the published
-chat answers 404. Name no agent instead. `<Chat>` without an `agentId` and
-`createAgUiHandler()` without an id both resolve the agent the project exposes:
+Use `useAppAgent()` to keep the tab title, chat and composer in sync when
+you rename your agent. The AI agent template passes the resolved id to
+`<Chat>` and lets the route look up the agent for each request.
 
 ```ts
 // app/api/ag-ui/route.ts
@@ -104,22 +103,28 @@ export default function ChatPage() {
       <Head>
         <title>{agent?.name ?? "Chat"}</title>
       </Head>
-      <Chat className="h-screen" />
+      <Chat
+        className="h-screen"
+        agentId={agent?.id}
+        placeholder={agent ? `Ask ${agent.name}…` : undefined}
+      />
     </>
   );
 }
 ```
 
-How the agent resolves:
+The result depends on how many agents your app lists.
 
-- One agent in `agents/`: the app chats with it, whatever its id. `<Chat>` shows
-  its name, avatar and prompt suggestions when the chat route confirms the same
-  agent. `useAppAgent()` returns the listed agent.
-- Several: the route answers with the first in `agents/` order unless the
-  request names one. There is no single agent the app is "about", so `<Chat>`
-  claims no identity and `useAppAgent()` returns `agent: null` with the whole
-  list in `agents`. Render `<AgentPicker>` over it and pass the chosen id as
-  `<Chat agentId>` to offer a switcher.
+- With one listed agent, the empty chat shows its name, avatar and prompt
+  suggestions. Select a suggestion to send its full prompt. For an agent named
+  Book Buddy, the composer reads “Ask Book Buddy…”.
+- With no listed agent, the title stays “Chat” and the composer keeps its
+  default placeholder.
+- With several listed agents, `useAppAgent()` returns `agent: null` and the
+  full list in `agents`. The chat shows no agent identity. The route uses the
+  first agent in `agents/` order unless the request names one. To offer a
+  switcher, render `<AgentPicker>` and pass the chosen id to `<Chat>` as
+  `agentId`.
 - A sub-agent (`listed: false`) is never resolved and never reachable through a
   route that names no agent. It stays callable as a delegate.
 - An id the app no longer defines resolves as if the request named none, so a
@@ -127,8 +132,8 @@ How the agent resolves:
 - An explicit `agentId` or `createAgUiHandler("assistant")` keeps working, and
   wins over resolution.
 
-`<Chat>` never sends a resolved id with its requests. Before showing implicit
-metadata, it sends a bodiless agent check to its configured route. The route
+When you pass an `agentId`, `<Chat>` sends it with each message. Without an
+id, `<Chat>` checks its configured route before showing agent metadata. The route
 identifies its agent without running it. If that identity differs from the
 listed agent, or a legacy route cannot confirm an identity, the chat leaves
 implicit metadata unset and keeps the composer usable. A confirmed missing
@@ -200,6 +205,8 @@ point `Chat` at that route:
 import { createChatUploadHandler } from "veryfront/chat/uploads";
 import { authorizeSession } from "@/lib/auth";
 
+export const maxBodySize = 25 * 1024 * 1024 + 64 * 1024;
+
 export const { POST, GET, DELETE } = createChatUploadHandler({
   // Verify a signed same-origin session cookie. <Chat> does not expose secret
   // bearer credentials to browser code.
@@ -222,12 +229,18 @@ To change the upload limits, bound the complete multipart request separately
 from the file bytes:
 
 ```ts
+export const maxBodySize = 25 * 1024 * 1024 + 64 * 1024;
+
 export const { POST, GET, DELETE } = createChatUploadHandler({
   authorize,
   maxFileSize: 25 * 1024 * 1024,
-  maxBodySize: 25 * 1024 * 1024 + 64 * 1024,
+  maxBodySize,
 });
 ```
+
+The route export sets the in-process API request limit. The factory option
+sets the upload handler's own limit. Set both when you change the multipart
+budget; the smaller limit applies.
 
 ```tsx
 <Chat

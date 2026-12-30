@@ -435,9 +435,17 @@ export function readRawTransformCache(
   return read.promise;
 }
 
+const SERVER_KEY_PREFIX = "server:";
+
+/** A key that nothing is stored under: only work that runs right now is shared. */
+export function toServerTransformKey(key: string): string {
+  return `${SERVER_KEY_PREFIX}${key}`;
+}
+
 export async function getCachedTransformAsync(
   key: string,
 ): Promise<TransformCacheEntry | undefined> {
+  if (key.startsWith(SERVER_KEY_PREFIX)) return undefined;
   const gateway = getEffectiveCacheGateway();
 
   if (gateway) {
@@ -485,6 +493,7 @@ export async function setCachedTransformAsync(
   bundleManifestId?: string,
   dependencyResolutionObservations?: ReadonlyArray<DependencyResolutionObservation>,
 ): Promise<void> {
+  if (key.startsWith(SERVER_KEY_PREFIX)) return;
   const entry: TransformCacheEntry = {
     code,
     hash,

@@ -6,6 +6,7 @@ import {
 import { withPristineIntrinsics } from "#veryfront/schemas/pristine-intrinsics.ts";
 import { proxyInputGuidance, proxyUnknownToolGuidance } from "./tool-proxy-guidance.ts";
 import { eitherSignal, readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
+import { getModelOverrideError } from "./execution-config.ts";
 import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import {
   type SnapshotAgentToolApprovalRule,
@@ -132,6 +133,7 @@ import { ensureModelReady, type ModelRuntime, resolveModel } from "#veryfront/pr
 import {
   CONFIG_INVALID,
   DURABLE_RUN_EVENT_PERSISTENCE_FAILED,
+  INVALID_ARGUMENT,
   isVeryfrontError,
 } from "#veryfront/errors";
 import {
@@ -4608,6 +4610,9 @@ export class AgentRuntime {
     transport: ResolvedModelTransport;
     resolveModelRuntime?: AgentModelRuntimeResolver;
   }> {
+    const error = getModelOverrideError(this.config, modelOverride);
+    if (error) throw INVALID_ARGUMENT.create({ detail: error });
+
     const resolverState = this.#modelResolverState;
     if (resolverState.status === "consumed") {
       throw new TypeError("AgentRuntime model resolver has already been consumed");

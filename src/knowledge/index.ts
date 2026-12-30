@@ -1297,9 +1297,10 @@ function getHostedKnowledgeContext(
   frameworkOwned: boolean,
 ): HostedKnowledgeContext | null {
   const requestContext = getRuntimeRequestContext();
-  const authToken = typeof context?.authToken === "string" && context.authToken
+  const contextToken = typeof context?.authToken === "string" && context.authToken
     ? context.authToken
-    : requestContext?.token;
+    : undefined;
+  const authToken = contextToken ?? requestContext?.token;
   const helper = frameworkOwned ? resolveWorkerHelper(authToken) : undefined;
   const requestToken = helper?.token ?? authToken;
   const projectSlug = typeof context?.projectSlug === "string" && context.projectSlug
@@ -1325,7 +1326,7 @@ function getHostedKnowledgeContext(
     typeof context?.environmentName === "string" || context?.environmentName === null
       ? context.environmentName
       : requestContext?.environmentName ?? null;
-  const configuredUrl = typeof context?.apiUrl === "string" && context.apiUrl
+  const configuredUrl = contextToken && typeof context?.apiUrl === "string" && context.apiUrl
     ? context.apiUrl
     : getHostEnv("VERYFRONT_API_URL");
   const apiUrl = configuredUrl?.length ? configuredUrl : "https://api.veryfront.com";
@@ -1803,6 +1804,19 @@ export function createSearchKnowledgeTool(
     return searchScopedProjectKnowledge(lookup, config, context, owner);
   }
 
+  const searchDescription = frameworkSearch
+    ? "Search authorized knowledge by path, frontmatter and document text. " +
+      "A document-text match returns the matching passages and, for a paged document, their page. " +
+      "page_info.next is present only when more results exist: to continue, pass it as cursor. " +
+      "Never write a cursor yourself."
+    : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target.";
+  const quoteRule =
+    "Copy every quote character for character from a single returned passage or document. " +
+    "Never edit or add brackets inside quotation marks, even to fix grammar. " +
+    "Rephrase your own sentence around the quote or quote a shorter exact span. " +
+    "Prefer a span of at least six words when possible so it can be cited. " +
+    "Keep paraphrases outside quotation marks.";
+
   return tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>({
     id,
     ...(frameworkOwned && {
@@ -1814,12 +1828,7 @@ export function createSearchKnowledgeTool(
       },
     }),
     description: description ??
-      (frameworkSearch
-        ? "Search authorized knowledge by path, frontmatter and document text. " +
-          "A document-text match returns the matching passages and, for a paged document, their page. " +
-          "page_info.next is present only when more results exist: to continue, pass it as cursor. " +
-          "Never write a cursor yourself."
-        : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target."),
+      (frameworkOwned ? `${searchDescription} ${quoteRule}` : searchDescription),
     inputSchema: knowledgeInputSchema(),
     execute: async (input, context) =>
       withoutEmptyNextPage(await executeSearchKnowledge(input, context)),

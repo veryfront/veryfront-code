@@ -34,7 +34,13 @@ import { withLocalChildExecution } from "./local-child-execution.ts";
 import { DurableRunEventPersistenceError } from "../conversation/private-run-event.ts";
 import { AgentRuntime } from "../runtime/index.ts";
 import { scriptedModel } from "../runtime/model-runtime.test-helpers.ts";
-import { agentAsTool, agentRegistry, getAgentsAsTools, registerAgent } from "./composition.ts";
+import {
+  agentAsTool,
+  agentRegistry,
+  createWorkflow,
+  getAgentsAsTools,
+  registerAgent,
+} from "./composition.ts";
 import { createInvokeAgentTool } from "../runtime/agent-delegation.ts";
 import { parseInvokeAgentStreamValue } from "#veryfront/chat/invoke-agent-stream.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
@@ -174,6 +180,44 @@ function createMinimalAgent(id: string): Agent {
 }
 
 describe("agentAsTool", () => {
+  it("uses a stateless agent's custom stream for tool calls", async () => {
+    const { createEphemeralAgent } = await import("../factory.ts");
+    const child = createEphemeralAgent({
+      system: "Process a work item.",
+      model: "custom/child",
+      resolveModelTransport: () => {
+        throw new Error("Expected the custom stream");
+      },
+    });
+    child.stream = createMinimalAgent("custom").stream;
+    const result = await agentAsTool(child, "Process item").execute({ input: "Item A" });
+    assertEquals(result, { text: "ok", toolCalls: 0, status: "completed" });
+  });
+
+  it("keeps configured instance memory separate from tool invocation state", async () => {
+    const { createEphemeralAgent } = await import("../factory.ts");
+    const model = scriptedModel([{ text: "Complete" }, { text: "Complete" }], { only: "stream" });
+    const child = createEphemeralAgent({
+      system: "Process a work item.",
+      model: "custom/child",
+      resolveModelTransport: () => ({ model }),
+      memory: { type: "conversation" },
+    });
+    const tool = agentAsTool(child, "Process item");
+    for (const input of ["Item A", "Item B"]) {
+      const result = await tool.execute({ input });
+      assertEquals(result.status, "completed");
+    }
+    const inputs = model.calls.map(({ prompt }) =>
+      prompt.flatMap((message) =>
+        message.role === "user"
+          ? message.content.flatMap((part) => part.type === "text" ? [part.text] : [])
+          : []
+      )
+    );
+    assertEquals(inputs, [["Item A"], ["Item B"]]);
+    assertEquals((await child.getMemoryStats()).totalMessages, 0);
+  });
   it("streams a local tool result and final child text after a stop-finished preamble", async () => {
     const { createEphemeralAgent } = await import("../factory.ts");
     const { tool } = await import("#veryfront/tool");
@@ -1447,5 +1491,32 @@ describe("agentAsTool", () => {
     finishChild?.();
     childController?.close();
     await execution;
+  });
+});
+
+describe("createWorkflow agent invocation", () => {
+  it("keeps configured instance memory separate from workflow state", async () => {
+    const { createEphemeralAgent } = await import("../factory.ts");
+    const model = scriptedModel([{ text: "Complete" }, { text: "Complete" }], { only: "generate" });
+    const agent = createEphemeralAgent({
+      system: "Process a work item.",
+      model: "custom/step",
+      resolveModelTransport: () => ({ model }),
+      memory: { type: "conversation" },
+    });
+    const workflow = createWorkflow({ steps: [{ name: "process", agent }] });
+    for (const input of ["Item A", "Item B"]) {
+      const result = await workflow.execute(input);
+      assertEquals(result.output, "Complete");
+    }
+    const inputs = model.calls.map(({ prompt }) =>
+      prompt.flatMap((message) =>
+        message.role === "user"
+          ? message.content.flatMap((part) => part.type === "text" ? [part.text] : [])
+          : []
+      )
+    );
+    assertEquals(inputs, [["Item A"], ["Item B"]]);
+    assertEquals((await agent.getMemoryStats()).totalMessages, 0);
   });
 });

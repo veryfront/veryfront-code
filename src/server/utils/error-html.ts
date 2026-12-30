@@ -8,6 +8,8 @@ const SCRIPT_LESS_THAN_ESCAPE = String.raw`\u003c`;
 interface ErrorHtmlOptions {
   statusCode: number;
   title: string;
+  /** Override the styled page's browser title without changing its heading. */
+  documentTitle?: string;
   message: string;
   /** Optional path to display in error message */
   pathname?: string;
@@ -36,22 +38,18 @@ function safeActionHref(href: string): string | undefined {
 }
 
 export function generateErrorHtml(options: ErrorHtmlOptions): string {
-  const { statusCode, title, message, pathname, minimal, branded, action } = options;
-
-  if (minimal) {
+  if (options.minimal) {
+    const { statusCode, title, message, pathname } = options;
     return generateMinimalErrorHtml(statusCode, title, message, pathname);
   }
 
-  return generateStyledErrorHtml(statusCode, title, message, branded === true, action);
+  return generateStyledErrorHtml(options);
 }
 
-function generateStyledErrorHtml(
-  statusCode: number,
-  title: string,
-  message: string,
-  branded = false,
-  action?: ErrorHtmlAction,
-): string {
+function generateStyledErrorHtml(options: ErrorHtmlOptions): string {
+  const { statusCode, title, message, action } = options;
+  const branded = options.branded === true;
+  const documentTitle = options.documentTitle ?? `${statusCode} ${title} \u2014 Veryfront`;
   const errorMessage = title === "Not Found" ? `Page not found: ${message}` : message;
 
   // 4xx = warning (routing/config issue), 5xx = error (something broke)
@@ -73,7 +71,7 @@ function generateStyledErrorHtml(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width">
   <link rel="icon" type="image/png" href="https://cdn.veryfront.com/images/veryfront-favicon.png">
-  <title>${statusCode} ${escapeHTML(title)} — Veryfront</title>
+  <title>${escapeHTML(documentTitle)}</title>
   <style>
     :root {
       --bg: #ffffff;
@@ -212,6 +210,7 @@ export const ErrorPages = {
     return generateErrorHtml({
       statusCode: 404,
       title: "Not Found",
+      documentTitle: options.branded === true ? undefined : "Not found",
       message: pathname
         ? `The page "${pathname}" could not be found.`
         : "The page you requested could not be found.",

@@ -6,19 +6,14 @@
  * @module
  */
 
-import {
-  getEnv,
-  getHostEnv,
-  getHostEnvExcludingEnvFile,
-  runCommand,
-} from "#veryfront/platform/compat/process.ts";
+import { getEnv, runCommand } from "#veryfront/platform/compat/process.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import {
   getVeryfrontCloudAuthToken,
   getVeryfrontCloudBootstrap,
 } from "#veryfront/platform/cloud/resolver.ts";
 import { getCurrentVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
-import { isHostDedicatedProjectConfigured } from "#veryfront/security/host-execution-policy.ts";
+import { isHostedServer } from "#veryfront/security/host-execution-policy.ts";
 import { dirname, extname } from "#veryfront/compat/path";
 import { isProxyWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
 import { createFileSystem, readTextFile } from "#veryfront/platform/compat/fs.ts";
@@ -875,23 +870,6 @@ class CloudScriptExecutor implements SkillScriptExecutor {
       }
     }
   }
-}
-
-/**
- * Whether this process serves projects for others. The project execution setting
- * does not matter here: such a server can hold credentials that a script must not
- * reach. `veryfront start` also uses proxy mode, on the developer's own computer.
- */
-function isHostedServer(): boolean {
-  // A process that the platform starts for one project's work has its own marker,
-  // because it never runs in proxy mode.
-  if (
-    isHostDedicatedProjectConfigured() ||
-    getHostEnvExcludingEnvFile("VERYFRONT_EXECUTOR_ALLOCATION_ID") !== undefined
-  ) return true;
-  const proxyMode = getHostEnv("PROXY_MODE")?.trim().toLowerCase();
-  if (!proxyMode || proxyMode === "0" || proxyMode === "false") return false;
-  return getHostEnvExcludingEnvFile("VERYFRONT_CLI_LOCAL_PROXY_MODE") !== "1";
 }
 
 /**

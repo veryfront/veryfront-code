@@ -17,6 +17,7 @@ import {
   PAGE_DATA_REQUEST_HEADER,
   withoutPageAddressParam,
 } from "#veryfront/routing/page-data-address.ts";
+import { removeSharedCacheOverrides } from "#veryfront/middleware/core/pipeline/response-cache.ts";
 import { inheritIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
 import { inheritRequestPeerProvenance } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import { getPageDataUrl } from "../handlers/request/requested-page.ts";
@@ -56,15 +57,12 @@ export function readPageDataRequest(request: Request): Request {
     : copyRequest(request, pageUrl);
 }
 
-/** Headers that let a browser or a CDN store an answer. */
-const CACHE_HEADER =
-  /^(?:etag|expires|last-modified|surrogate-(?:control|key)|(?:.+-)?cdn-cache-control|edge-control|x-accel-expires)$/;
-
 /** Page data must never be stored under an address that also opens the page. */
 export function keepOutOfCaches(response: Response): Response {
   const headers = new Headers(response.headers);
-  for (const name of response.headers.keys()) {
-    if (CACHE_HEADER.test(name)) headers.delete(name);
+  removeSharedCacheOverrides(headers);
+  for (const name of ["etag", "expires", "last-modified", "surrogate-key"]) {
+    headers.delete(name);
   }
   headers.set("cache-control", "private, no-store");
   return new Response(response.body, {

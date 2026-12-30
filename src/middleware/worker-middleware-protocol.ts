@@ -12,7 +12,10 @@
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 
-/** Host service behind `next()`. It answers with a response head, or null for no response. */
+/**
+ * Host service behind `next()`. A boolean payload says whether middleware matched
+ * (null from older workers means matched). Answers with a response head, or null.
+ */
 export const MIDDLEWARE_NEXT_SERVICE = "middleware-next";
 /** Host service that returns the next bytes of a body the server holds, or null at its end. */
 export const MIDDLEWARE_READ_SERVICE = "middleware-read";

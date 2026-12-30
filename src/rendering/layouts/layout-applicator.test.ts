@@ -21,6 +21,7 @@ import { FILE_NOT_FOUND } from "#veryfront/errors/error-registry/general.ts";
 import { register, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
 import type { ContentProcessor } from "#veryfront/extensions/content/index.ts";
 import { isVeryfrontError } from "#veryfront/errors";
+import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 
 /** Passthrough stand-ins for the framework providers, so the tree stays readable. */
 const Pass = ({ children }: { children?: React.ReactNode }) => children;
@@ -860,6 +861,16 @@ describe("LayoutApplicator helpers", () => {
         (second.props as FallbackProps).children.props.fallback.type,
         (first.props as FallbackProps).children.props.fallback.type,
       );
+    });
+
+    it("loads reserved components for each project environment", async () => {
+      const { render, loads } = createReservedRenderer({}, reservedFiles);
+
+      await runWithProjectEnv({ GREETING: "first" }, render);
+      await runWithProjectEnv({ GREETING: "second" }, render);
+      assertEquals(loads.length, 4);
+      await runWithProjectEnv({ GREETING: "first" }, render);
+      assertEquals(loads.length, 4);
     });
 
     it("remembers that a release has no reserved components", async () => {
