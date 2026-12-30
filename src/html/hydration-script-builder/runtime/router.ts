@@ -68,6 +68,8 @@ class SentToPageAddressError extends Error {}
 interface NavigationOrigin {
   event: unknown;
   sequence: number;
+  /** Another navigation was still running, so this one had to wait. */
+  hasWaited?: boolean;
 }
 
 export type HistoryMode = "push" | "replace" | "none";
@@ -639,7 +641,8 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     currentAbortController?.abort();
 
     if (isNavigating) {
-      startNextNavigation = () => navigateSPA(requestedHref, historyMode, restoreScroll, origin);
+      const waited = { ...origin, hasWaited: true };
+      startNextNavigation = () => navigateSPA(requestedHref, historyMode, restoreScroll, waited);
       return;
     }
     isNavigating = true;
@@ -736,8 +739,8 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
         return;
       }
 
-      // In a built project the other router has already added the entry for this click.
-      const hasEntry = window.veryFrontRouter !== undefined &&
+      // In a built project the other router has already added an entry for a click that waited.
+      const hasEntry = origin.hasWaited && window.veryFrontRouter !== undefined &&
         new URL(href, window.location.href).href === window.location.href;
       if (historyMode === "push" && !hasEntry) {
         window.history.pushState({ pageData, scrollY: 0 }, "", href);
