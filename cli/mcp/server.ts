@@ -8,6 +8,7 @@
 
 import { cwd, readTextFile, type StdinReader } from "veryfront/internal/platform";
 import { createHttpServer, type HttpServer } from "veryfront/platform/http";
+import { isTrustedLocalControlRequest } from "#cli/local-control-request";
 import { cliLogger } from "#cli/utils";
 import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { createIssuesManager } from "veryfront/issues";
@@ -17,6 +18,7 @@ import { getLogBuffer } from "#cli/observability/log-buffer";
 import { isRequestBodyTooLargeError, readBodyWithLimit } from "veryfront/security";
 import { zodToJsonSchema } from "veryfront/tool/schema";
 import { allTools, getTool, setServerStartTime } from "./tools.ts";
+import { removeMcpConnection, saveMcpConnection } from "./connection-file.ts";
 import { startStdioJsonRpc } from "./stdio.ts";
 import {
   buildInitializeResult,
@@ -34,30 +36,13 @@ import {
   ToolsCallParamsSchema,
 } from "./jsonrpc.ts";
 
-// Exact loopback origins only. `localhost` is the hostname the CLI prints.
-// Project subdomains were never admitted here and still are not.
-const ALLOWED_HTTP_ORIGIN_HOSTS = new Set([
-  "localhost",
-  "127.0.0.1",
-  "[::1]",
-]);
-
-function isAllowedHttpOrigin(origin: string): boolean {
-  if (!origin) return true;
-
-  try {
-    const url = new URL(origin);
-    return url.protocol === "http:" && ALLOWED_HTTP_ORIGIN_HOSTS.has(url.hostname);
-  } catch {
-    return false;
-  }
-}
-
 export interface MCPServerConfig {
   /** Enable stdio transport (for Claude Code, Cursor, etc.) */
   stdio?: boolean;
   /** Loopback HTTP port used by local development integrations. */
   httpPort?: number;
+  /** Save local HTTP connection settings in the user configuration directory. */
+  persistHttpConnection?: boolean;
   /** Called after the HTTP listener is bound, including its OS-assigned port when `httpPort` is 0. */
   onHttpListen?: (address: { hostname: string; port: number }) => void;
   /** Server name for MCP protocol */
@@ -69,6 +54,14 @@ export interface MCPServerConfig {
 export class MCPDevServer {
   private config: MCPServerConfig;
   private running = false;
+  private httpToken = "";
+  private connectionReady: Promise<void> = Promise.resolve();
+  private boundHttpPort?: number;
+
+  /** Connection settings for this process. Treat headers as private. */
+  getHttpHeaders(): Record<string, string> {
+    return { Authorization: `Bearer ${this.httpToken}` };
+  }
   private stdinReader: StdinReader | null = null;
   private httpServer: HttpServer | null = null;
   private httpServePromise: Promise<void> | null = null;
@@ -114,41 +107,68 @@ export class MCPDevServer {
     this.httpServePromise = null;
 
     if (!httpServer) return;
-    await httpServer.close();
-    await httpServePromise?.catch(() => undefined);
+    try {
+      await this.connectionReady.catch(() => undefined);
+      if (this.config.persistHttpConnection && this.boundHttpPort !== undefined) {
+        await removeMcpConnection(this.boundHttpPort, this.getHttpHeaders());
+      }
+    } finally {
+      this.httpToken = "";
+      await httpServer.close();
+      await httpServePromise?.catch(() => undefined);
+    }
   }
 
   private startHTTP(port: number): void {
+    this.httpToken = crypto.randomUUID() + crypto.randomUUID();
     const httpServer = createHttpServer();
     this.httpServer = httpServer;
 
     const handler = async (req: Request): Promise<Response> => {
+      try {
+        await this.connectionReady;
+      } catch {
+        return new Response(null, { status: 503 });
+      }
       const url = new URL(req.url);
 
-      // CORS headers - allow localhost and veryfront dev domains
-      const origin = req.headers.get("Origin") ?? "";
-      const isAllowedOrigin = isAllowedHttpOrigin(origin);
-
+      const origin = req.headers.get("Origin");
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
         "Access-Control-Allow-Headers":
-          "Content-Type, Accept, mcp-protocol-version, mcp-session-id",
+          "Authorization, Content-Type, Accept, mcp-protocol-version, mcp-session-id",
       };
-
-      if (isAllowedOrigin && origin) headers["Access-Control-Allow-Origin"] = origin;
-
+      if (
+        !isTrustedLocalControlRequest(req) ||
+        (origin !== null && origin !== url.origin)
+      ) {
+        void req.body?.cancel().catch(() => {});
+        return new Response(JSON.stringify({ error: "Local connection required" }), {
+          status: 403,
+          headers,
+        });
+      }
+      if (origin) headers["Access-Control-Allow-Origin"] = origin;
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
-
-      if (origin && !isAllowedOrigin) {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: null,
-            error: { code: -32600, message: "Forbidden: Origin not allowed" },
-          }),
-          { status: 403, headers },
-        );
+      if (req.headers.get("Authorization") !== `Bearer ${this.httpToken}`) {
+        void req.body?.cancel().catch(() => {});
+        return new Response(JSON.stringify({ error: "Client session required" }), {
+          status: 401,
+          headers,
+        });
+      }
+      if (
+        req.method === "POST" &&
+        req.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase() !==
+          "application/json"
+      ) {
+        void req.body?.cancel().catch(() => {});
+        return new Response(JSON.stringify({ error: "JSON content required" }), {
+          status: 415,
+          headers,
+        });
       }
 
       if (url.pathname !== "/mcp") {
@@ -229,7 +249,19 @@ export class MCPDevServer {
 
     const servePromise = httpServer.serve(handler, {
       port,
-      onListen: this.config.onHttpListen,
+      hostname: "127.0.0.1",
+      onListen: (address) => {
+        this.boundHttpPort = address.port;
+        this.connectionReady = this.config.persistHttpConnection
+          ? saveMcpConnection(address.port, this.getHttpHeaders())
+          : Promise.resolve();
+        void this.connectionReady.then(() => {
+          if (this.running) this.config.onHttpListen?.(address);
+        }).catch(() => {
+          cliLogger.warn("Veryfront could not save local MCP connection settings.");
+          void httpServer.close();
+        });
+      },
     });
     this.httpServePromise = servePromise;
     void servePromise.catch(() => {

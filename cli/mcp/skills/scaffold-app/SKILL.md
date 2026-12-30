@@ -34,7 +34,9 @@ Create a new Veryfront application with proper structure and conventions.
    veryfront dev
    ```
    Verify MCP is available at the printed dev MCP URL. The default URL is
-   `http://localhost:3002/mcp`.
+   `http://localhost:3002/mcp`. Copy both `url` and `headers` from the current
+   user-config `veryfront/mcp/<MCP_PORT>.json` record into your HTTP client.
+   Reload the settings after each dev restart, or use `veryfront mcp` for stdio.
 
 ## Error Recovery
 

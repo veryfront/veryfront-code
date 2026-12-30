@@ -170,7 +170,15 @@ port the dev server bound (default `3002`). The endpoint is always `/mcp`.
 http://localhost:3002/mcp        # dev
 ```
 
-`localhost` is what the CLI prints by default; `127.0.0.1` reaches the same server.
+Each dev session saves its connection settings in the user configuration
+folder, under `veryfront/mcp/<MCP_PORT>.json` (using `XDG_CONFIG_HOME` when
+set). The record contains `url` and `headers`. Copy both into your HTTP
+client configuration, replacing `<TOKEN>` below with the current value.
+Reload the settings after restarting `veryfront dev`; the credential changes
+on each start. Keep the record private and out of source control.
+
+Use stdio (`veryfront mcp`) for clients that should reconnect without updating
+HTTP settings. Browser integrations must use the MCP endpoint's own origin.
 
 ## Connect Claude Code
 
@@ -180,7 +188,8 @@ Add an `mcpServers` entry in `~/.claude.json`:
 {
   "mcpServers": {
     "veryfront": {
-      "url": "http://localhost:3002/mcp"
+      "url": "http://localhost:3002/mcp",
+      "headers": { "Authorization": "Bearer <TOKEN>" }
     }
   }
 }
@@ -195,6 +204,7 @@ Open Cursor settings, find the **Model Context Protocol** section, and add a new
 - **Name:** `veryfront`
 - **URL:** `http://localhost:3002/mcp`
 - **Transport:** HTTP
+- **Headers:** copy `headers` from the current connection record.
 
 Save and reload. Cursor's agent can now call Veryfront tools while you edit.
 
@@ -257,6 +267,7 @@ Smoke-test the MCP endpoint with a `tools/list` request:
 ```bash
 curl -s -X POST http://localhost:3002/mcp \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <TOKEN>" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | head -c 500
 ```
 

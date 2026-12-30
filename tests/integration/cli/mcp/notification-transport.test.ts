@@ -73,7 +73,7 @@ Deno.test("HTTP valid notifications return empty202; requests and malformed inpu
     const post = (body: unknown) =>
       fetch(`http://localhost:${port}/mcp`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...server.getHttpHeaders() },
         body: typeof body === "string" ? body : JSON.stringify(body),
       });
     for (const method of ["notifications/initialized", "missing-notification-method"]) {
