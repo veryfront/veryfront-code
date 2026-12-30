@@ -8,8 +8,8 @@ import {
 } from "#veryfront/channels/control-plane.ts";
 import { validateVeryfrontConfig } from "#veryfront/config/schemas/index.ts";
 import { MiddlewareContext, ORIGINAL_URL_KEY } from "#veryfront/middleware/core/context.ts";
-import { composeProjectMiddleware } from "#veryfront/middleware/core/pipeline/composer.ts";
-import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts";
+import { runProjectMiddleware } from "#veryfront/middleware/core/pipeline/composer.ts";
+import { openMiddlewareResponse } from "#veryfront/middleware/core/pipeline/response-cache.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env";
 import {
   findMiddlewareFile,
@@ -563,13 +563,6 @@ export class ProjectMiddlewareRuntime {
       if (middleware.length === 0) return next();
       onMiddlewareStart?.();
 
-      const pipeline = new MiddlewarePipeline();
-      for (const handler of middleware) pipeline.use(handler);
-
-      const composed = composeProjectMiddleware(
-        pipeline.compose(),
-        () => markMiddlewareRequest(ctx),
-      );
       return await this.#askMiddleware(ctx, request, next, async (url, openPage) => {
         const middlewareContext = new MiddlewareContext(
           createApplicationRequest(request, {
@@ -581,7 +574,9 @@ export class ProjectMiddlewareRuntime {
           ctx.applicationIdentity ?? null,
         );
         if (url !== undefined) middlewareContext.set(ORIGINAL_URL_KEY, requestedUrl);
-        return await composed(middlewareContext, openPage);
+        return await runProjectMiddleware(middleware, middlewareContext, (matched) =>
+          openMiddlewareResponse(matched, openPage, () => markMiddlewareRequest(ctx))
+        );
       });
     };
     const executeWithPreparedSnapshot = () =>

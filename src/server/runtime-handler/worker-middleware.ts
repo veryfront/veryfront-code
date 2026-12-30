@@ -6,7 +6,7 @@
  * @module server/runtime-handler/worker-middleware
  */
 
-import { revalidateMiddlewareResponse } from "#veryfront/middleware/core/pipeline/response-cache.ts";
+import { openMiddlewareResponse } from "#veryfront/middleware/core/pipeline/response-cache.ts";
 import { INVALID_ARGUMENT, TIMEOUT_ERROR } from "#veryfront/errors";
 import {
   getMiddlewareReadSchema,
@@ -186,7 +186,6 @@ class MiddlewareRequest {
         if (matched !== null && typeof matched !== "boolean") {
           throw INVALID_ARGUMENT.create({ detail: "Invalid middleware match" });
         }
-        if (matched !== false) this.#options.onMiddlewareMatch?.();
         const next = runInRequestContext(() => this.#next(matched !== false));
         this.#nextSettled ??= next.catch(() => {});
         return next;
@@ -203,8 +202,11 @@ class MiddlewareRequest {
     this.#nextCalled = true;
     this.#clock.stop();
     try {
-      const downstream = await this.#options.next();
-      const response = matched ? revalidateMiddlewareResponse(downstream) : downstream;
+      const response = await openMiddlewareResponse(
+        matched,
+        this.#options.next,
+        this.#options.onMiddlewareMatch,
+      );
       if (this.#ended) {
         response?.body?.cancel().catch(() => {});
         return null;

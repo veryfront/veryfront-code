@@ -247,6 +247,17 @@ Root middleware has the same ordering and short-circuit contract in local develo
 
 On hosted sites, `c.request.url` uses the public scheme and host, including your custom domain or Preview address. Use `new URL("/about", c.request.url)` to build a redirect that stays on the same site. API routes and page data functions receive the same public origin.
 
+### Caching files and pages
+
+When root middleware calls `next()`, files and pages use `Cache-Control: private, no-cache` by default.
+Browsers revalidate the response before reuse, so middleware runs again.
+Files keep their ETags, and a `304 Not Modified` response carries the same cache policy.
+Existing `no-store` policies still apply.
+
+Projects without root middleware keep their usual cache headers. The same applies
+when no handler in a scoped pipeline matches the request. To set your own policy,
+set `Cache-Control` on the response after `await next()`.
+
 ### Check a path with and without the final slash
 
 A page opens at `/admin` and at `/admin/`, and middleware gets the address as the visitor wrote it. A check on a path should cover both, and everything below the path if that belongs to it:
@@ -470,14 +481,3 @@ curl -i http://localhost:3000/api/protected \
 
 For global CORS, include an `Origin` header and confirm the configured
 `Access-Control-Allow-Origin` value is set on the response.
-
-## Root middleware and response caching
-
-Files and pages that pass through root middleware use `private, no-cache` by
-default. Browsers revalidate each request, so middleware runs before a cached
-response can be reused. ETags remain available for conditional requests and 304
-responses carry the same cache policy. Existing `no-store` policies remain in force.
-
-Projects without root middleware and paths outside a pipeline's `useFor()` patterns
-keep their normal cache headers. Middleware can set `cache-control` after calling
-`next()` to supply its own policy.

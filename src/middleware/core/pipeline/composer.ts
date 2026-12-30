@@ -1,32 +1,41 @@
 import { createError, toError } from "#veryfront/errors";
 import type { Context, MiddlewareHandler, Next } from "../types.ts";
-import { revalidateMiddlewareResponse } from "./response-cache.ts";
 
-const projectContexts = new WeakMap<Context, { active: number }>();
-const composedHandlers = new WeakSet<MiddlewareHandler>();
-
-/** Enable project response defaults without changing standalone route pipelines. */
-export function composeProjectMiddleware(
-  handler: MiddlewareHandler,
+// Project modules can load their own copy of the pipeline implementation.
+const RUN_PIPELINE = Symbol.for("veryfront.middleware.runPipeline");
+type RunPipeline = (
+  context: Context,
+  finalNext: Next,
   onMatch?: () => void,
-): MiddlewareHandler {
-  return (context, next) => {
-    const state = { active: 0 };
-    projectContexts.set(context, state);
-    return handler(context, async () => {
-      const matched = state.active > 0;
-      if (matched) onMatch?.();
-      const response = await next();
-      return matched ? revalidateMiddlewareResponse(response) : response;
-    });
-  };
-}
+) => Promise<Response | undefined>;
 
 export function composeMiddleware(
   globalMiddlewares: MiddlewareHandler[],
   registry: Array<{ pattern: RegExp; use: MiddlewareHandler[] }>,
 ): MiddlewareHandler {
-  const composed = (context: Context, finalNext: Next): Promise<Response | undefined> => {
+  const run = createPipeline(globalMiddlewares, registry);
+  const composed: MiddlewareHandler = (context, next) => run(context, next);
+  Object.defineProperty(composed, RUN_PIPELINE, { value: run });
+  return composed;
+}
+
+/** Report whether any project handler ran before dispatch reached the server. */
+export function runProjectMiddleware(
+  handlers: readonly MiddlewareHandler[],
+  context: Context,
+  next: (matched: boolean) => Promise<Response | undefined>,
+): Promise<Response | undefined> {
+  let matched = false;
+  return createPipeline(handlers, [])(context, () => next(matched), () => {
+    matched = true;
+  });
+}
+
+function createPipeline(
+  globalMiddlewares: readonly MiddlewareHandler[],
+  registry: Array<{ pattern: RegExp; use: MiddlewareHandler[] }>,
+): RunPipeline {
+  return (context, finalNext, onMatch) => {
     let index = -1;
     const pathname = new URL(context.request.url).pathname;
 
@@ -39,35 +48,21 @@ export function composeMiddleware(
       if (i <= index) {
         throw toError(createError({ type: "api", message: "next() called multiple times" }));
       }
-
       index = i;
-
-      if (i === chain.length) {
-        return Promise.resolve(finalNext());
-      }
+      if (i === chain.length) return Promise.resolve(finalNext());
 
       const middleware = chain[i];
       if (!middleware) return Promise.resolve(undefined);
-
       const next = () => dispatch(i + 1);
-      // A composed handler owns matching inside its own chain. An empty scoped
-      // chain must leave the response untouched.
-      const state = projectContexts.get(context);
-      if (!state || composedHandlers.has(middleware)) {
-        return Promise.resolve(middleware(context, next));
+      if (onMatch) {
+        // Only a handler inside a scoped pipeline counts, not its wrapper.
+        const nested = (middleware as { [RUN_PIPELINE]?: RunPipeline })[RUN_PIPELINE];
+        if (nested) return nested(context, next, onMatch);
+        onMatch();
       }
-      state.active++;
-      return (async () => {
-        try {
-          return await middleware(context, next);
-        } finally {
-          state.active--;
-        }
-      })();
+      return Promise.resolve(middleware(context, next));
     }
 
     return dispatch(0);
   };
-  composedHandlers.add(composed);
-  return composed;
 }
