@@ -4,8 +4,10 @@ import * as pathHelper from "#veryfront/compat/path";
 import {
   BindingPath,
   closeLookup,
+  countRecordedEntry,
   countResolutionSteps,
   enterExpression,
+  finishRecordingBindings,
   forgetResolvedValues,
   leaveExpression,
   openLookup,
@@ -396,6 +398,23 @@ export async function rewriteUnboundCommonJsDynamicRequire(
   replacementIdentifier: string,
   staticRequireRecorderIdentifier?: string,
 ): Promise<string | null> {
+  try {
+    return await rewriteDynamicRequire(
+      source,
+      replacementIdentifier,
+      staticRequireRecorderIdentifier,
+    );
+  } catch (error) {
+    if (isTooComplexError(error)) return null;
+    throw error;
+  }
+}
+
+async function rewriteDynamicRequire(
+  source: string,
+  replacementIdentifier: string,
+  staticRequireRecorderIdentifier?: string,
+): Promise<string | null> {
   if (!(ReflectApply(StringPrototypeIncludes, source, ["require"]) as boolean)) return source;
   if (!/^[A-Za-z_$][A-Za-z\d_$]*$/.test(replacementIdentifier)) {
     throw new TypeError("The CommonJS require replacement must be an identifier");
@@ -411,12 +430,7 @@ export async function rewriteUnboundCommonJsDynamicRequire(
 
   startValueResolution();
   const { nodeScopes, parents } = buildScopes(program);
-  try {
-    collectAssignments(program, nodeScopes, parents);
-  } catch (error) {
-    if (isTooComplexError(error)) return null;
-    throw error;
-  }
+  collectAssignments(program, nodeScopes, parents);
   const replacements: Array<{ start: number; end: number; value: string }> = [];
   const staticCalls: Array<{
     specifier: string;
@@ -1893,6 +1907,7 @@ function collectAssignments(
     forEachChild(node, visit);
   };
   visit(program);
+  finishRecordingBindings();
 }
 
 const CONDITIONAL_EXECUTION_CONTAINERS = new Set([
@@ -1996,6 +2011,7 @@ function recordPropertySource(
     const binding = resolveBinding(scope, expression.name);
     if (binding === null || seen.has(binding)) return;
     seen.add(binding);
+    countRecordedEntry();
     binding.propertySources.push(source);
     forgetResolvedValues();
     for (const initializer of binding.initializers) {
@@ -2056,6 +2072,7 @@ function recordPropertyInitializer(
     const binding = resolveBinding(scope, expression.name);
     if (binding === null || seen.has(binding)) return;
     seen.add(binding);
+    countRecordedEntry();
     binding.propertyInitializers.push({
       propertyName: context.propertyName,
       value: context.value,

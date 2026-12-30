@@ -2,10 +2,10 @@
  * Bookkeeping for the value lookups of the source capability analysis.
  *
  * One lookup asks many others, and several of them ask about the same part of
- * an expression. Without reuse, the work multiplies with every call in a chain
- * such as `a.b().c().d()`. Every lookup also follows a path of bindings it must
- * not visit twice, so its answer can depend on where it was asked. An answer is
- * therefore reused only where everything it depended on is the same.
+ * an expression, so answers are reused. Every lookup also follows a path of
+ * bindings it must not visit twice, so its answer can depend on where it was
+ * asked. An answer is therefore reused only where everything it depended on is
+ * the same.
  *
  * The analysis is synchronous, so one state per thread is enough. Each analysis
  * starts with {@linkcode startValueResolution}.
@@ -26,10 +26,10 @@ export interface BindingIdentity {
 }
 
 /**
- * The most steps one module may take. The largest real modules checked while
- * choosing it need well under a tenth of this.
+ * The most steps one module may take. Ordinary modules, including large
+ * bundled packages, need far less.
  */
-export const MAX_RESOLUTION_STEPS = 300_000_000;
+export const MAX_RESOLUTION_STEPS = 150_000_000;
 
 /**
  * Answers kept for one question, newest first: neighbouring lookups follow
@@ -41,7 +41,13 @@ const MAX_ANSWERS_PER_QUESTION = 64;
  * Entries one generation of answers may hold together. The previous generation
  * is kept as well, so twice this number bounds the memory.
  */
-const MAX_GENERATION_ENTRIES = 8_000_000;
+const MAX_GENERATION_ENTRIES = 2_000_000;
+
+/** What an entry kept until the end counts for, which bounds their memory. */
+const STEPS_PER_RECORDED_ENTRY = 100;
+
+/** What each value in a list counts for, which bounds the length of the lists. */
+const STEPS_PER_LISTED_VALUE = 8;
 
 /** The analysis stopped because the module needs more steps than allowed. */
 export class ResolutionLimitError extends Error {
@@ -112,6 +118,7 @@ type Answers = WeakMap<ASTNode, Map<string, Answer[]>>;
 let answers: Answers = new WeakMap();
 let previousAnswers: Answers = new WeakMap();
 let keptEntries = 0;
+let recordingBindings = true;
 let activeExpressions = new Map<string, ActiveExpressions>();
 
 /** Forget everything about the previous module and allow `steps` for this one. */
@@ -120,6 +127,7 @@ export function startValueResolution(steps: number = stepLimit): void {
   nextCheck = steps;
   clock = 0;
   recording = null;
+  recordingBindings = true;
   activeExpressions = new Map();
   forgetResolvedValues();
 }
@@ -147,6 +155,21 @@ export function forgetResolvedValues(): void {
   answers = new WeakMap();
   previousAnswers = new WeakMap();
   keptEntries = 0;
+}
+
+/**
+ * Say that everything about the module's bindings is recorded. Until then a
+ * lookup lists a value once for every way that reaches it, because recording
+ * one of them can change what the next one leads to.
+ */
+export function finishRecordingBindings(): void {
+  recordingBindings = false;
+  forgetResolvedValues();
+}
+
+/** Count an entry the analysis keeps until it ends, which costs memory too. */
+export function countRecordedEntry(): void {
+  countResolutionSteps(STEPS_PER_RECORDED_ENTRY);
 }
 
 /** Count work. Throws once the module has used up its steps or was stopped. */
@@ -260,18 +283,22 @@ function markedAs<T>(mark: boolean, marks: ReadonlyMap<T, boolean>): T[] {
   return marked;
 }
 
+function dependencyCount(answer: Answer): number {
+  let count = answer.onPath.length + answer.offPath.length;
+  for (const { inProgress, idle } of answer.expressions) count += inProgress.length + idle.length;
+  return count;
+}
+
 /** Entries an answer holds: itself, its values and what it depends on. */
 function answerSize(answer: Answer): number {
-  let size = 8 + answer.onPath.length + answer.offPath.length + answer.added.length;
-  if (Array.isArray(answer.value)) size += answer.value.length;
-  for (const { inProgress, idle } of answer.expressions) size += inProgress.length + idle.length;
-  return size;
+  const values = Array.isArray(answer.value) ? answer.value.length : 0;
+  return 8 + values + answer.added.length + dependencyCount(answer);
 }
 
 /** The outer lookup depends on everything the inner one depended on. */
 function noteDependencies(answer: Answer): void {
   if (recording === null) return;
-  countResolutionSteps(answerSize(answer));
+  countResolutionSteps(1 + dependencyCount(answer));
   answer.onPath.forEach(noteBinding);
   answer.offPath.forEach(noteBinding);
   for (const { active, inProgress, idle } of answer.expressions) {
@@ -285,9 +312,14 @@ function noteDependencies(answer: Answer): void {
  * analysis only asks whether some or all values match, so once is enough.
  */
 function withoutRepeats<T>(value: T): T {
-  if (!Array.isArray(value) || value.length < 2) return value;
+  if (recordingBindings || !Array.isArray(value) || value.length < 2) return value;
   countResolutionSteps(value.length);
   return [...new Set(value)] as T;
+}
+
+/** Count a list a lookup built. Its callers copy it, so it costs memory as well. */
+function countValues(value: unknown): void {
+  if (Array.isArray(value)) countResolutionSteps(value.length * STEPS_PER_LISTED_VALUE);
 }
 
 function findAnswer(
@@ -345,7 +377,7 @@ export function openLookup<T>(
   if (answer !== undefined) {
     noteDependencies(answer);
     for (const binding of answer.added) path.add(binding);
-    if (Array.isArray(answer.value)) countResolutionSteps(answer.value.length);
+    countValues(answer.value);
     return { answered: true, value: answer.value as T, recording: undefined };
   }
   recording = {
@@ -366,6 +398,7 @@ export function openLookup<T>(
 export function closeLookup<T>(lookup: Lookup<T>, resolved: T): T {
   if (lookup.recording === undefined) return resolved;
   const { bindings, expressions, node, parent, path, pathSize, question, scope } = lookup.recording;
+  countValues(resolved);
   const answer: Answer = {
     scope,
     value: withoutRepeats(resolved),

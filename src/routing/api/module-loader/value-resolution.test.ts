@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { type SourceAnalyzer, validateHTTPImports } from "./http-validator.ts";
 import type { SourceAnalysisWorkerResponse } from "./source-analysis-pool.ts";
-import { analyzeSourceCapabilities } from "./source-capability-analyzer.ts";
+import {
+  analyzeSourceCapabilities,
+  rewriteUnboundCommonJsDynamicRequire,
+} from "./source-capability-analyzer.ts";
 import type { ASTNode } from "#veryfront/extensions/parser/index.ts";
 import {
   __setStepLimitForTests,
@@ -43,7 +46,7 @@ function nestedCalls(depth: number): string {
   return `export const f = (s) => ${expression};`;
 }
 
-/** Much work for its size: each line reads every value the variable had before. */
+/** Each line reads every value the variable had before. */
 function demandingSource(): string {
   return `export const f = (q) => { let s = q; ${
     "s = s.replace(/a/, 'b').trim();\n".repeat(900)
@@ -63,8 +66,7 @@ describe("source analysis of chained calls", () => {
       const short = await stepsFor(chain(10));
       const medium = await stepsFor(chain(30));
       const long = await stepsFor(chain(200));
-      // Never more than the cube of the length, where it used to double or more
-      // with every single call.
+      // At most the cube of the length.
       assert(medium < short * 30, `10 calls: ${short} steps, 30 calls: ${medium}`);
       assert(long < medium * 300, `30 calls: ${medium} steps, 200 calls: ${long}`);
     });
@@ -105,6 +107,38 @@ describe("source analysis of chained calls", () => {
   });
 });
 
+describe("values recorded while the analysis reads them", () => {
+  const source = (value: string) =>
+    `const first = {}, second = {}, third = {};
+     const alias = third;
+     for (let i = 0; i < 2; i++) {
+       if (i) alias.x = second.b; else alias.x = second;
+       Object.assign(alias.x, { b: first, run: ${value} });
+     }
+     first.run("ls");`;
+
+  it("follows a value that a later assignment makes reachable", async () => {
+    for (const value of ["Deno.run", "process.binding"]) {
+      assertEquals(
+        (await analyzeSourceCapabilities(source(value)))?.hasDynamicCodeGeneration,
+        true,
+      );
+    }
+    assertEquals(
+      (await analyzeSourceCapabilities(source("Math.max")))?.hasDynamicCodeGeneration,
+      false,
+    );
+  });
+
+  it("limits what it records about one variable", async () => {
+    const levels = Array.from({ length: 26 }, (_, i) => `let s${i + 1} = c ? s${i} : s${i};`);
+    const analysis = await analyzeSourceCapabilities(
+      `let s0 = {}; ${levels.join(" ")} ${"s26.key = q; ".repeat(60)}`,
+    );
+    assertEquals(analysis?.tooComplex, true);
+  });
+});
+
 describe("the step limit", () => {
   beforeEach(() => __setStepLimitForTests(1_000_000));
   afterEach(() => __setStepLimitForTests());
@@ -139,6 +173,12 @@ describe("the step limit", () => {
       "too complex to check",
     );
     await stepsFor("export const f = (s) => s.trim();");
+  });
+
+  it("leaves a config module alone when its requires need more work", async () => {
+    __setStepLimitForTests(1_000);
+    const source = `${demandingSource()}\nmodule.exports = require(f("x"));`;
+    assertEquals(await rewriteUnboundCommonJsDynamicRequire(source, "projectRequire"), null);
   });
 
   const denoIt = isDeno ? it : it.skip;
