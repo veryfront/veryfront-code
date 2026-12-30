@@ -127,6 +127,30 @@ export interface InlineCitationTriggerProps extends React.ButtonHTMLAttributes<H
 /** Citation chip: the cited page (`p. 52`), or the citation number when there is no page. */
 function InlineCitationTrigger({
   className,
+  ...props
+}: InlineCitationTriggerProps): React.ReactElement {
+  const { triggerClasses } = useInlineCitation();
+  return (
+    <span className="relative inline-block">
+      <CitationButton
+        {...props}
+        className={cn(
+          "inline-flex items-center justify-center",
+          "h-4 min-w-4 px-1.5 rounded-full border border-[var(--outline-border)] text-[10px] font-semibold leading-none tabular-nums whitespace-nowrap",
+          "bg-[var(--accent)] text-[var(--soft)]",
+          "hover:border-[var(--faint)] hover:text-[var(--foreground)] transition-colors",
+          "cursor-pointer align-super -translate-y-px ml-0.5",
+          triggerClasses,
+          className,
+        )}
+      />
+    </span>
+  );
+}
+InlineCitationTrigger.displayName = "InlineCitation.Trigger";
+
+/** Share the card interactions between the inline marker and the source row. */
+export function CitationButton({
   children,
   onClick,
   onMouseEnter,
@@ -137,7 +161,6 @@ function InlineCitationTrigger({
   const {
     index,
     sources,
-    triggerClasses,
     onCitationClick,
     cardVisible,
     show,
@@ -153,43 +176,31 @@ function InlineCitationTrigger({
   }, [ref, setTriggerRef]);
 
   return (
-    <span className="relative inline-block">
-      <button
-        {...props}
-        ref={setRef}
-        type={props.type ?? "button"}
-        aria-expanded={cardVisible}
-        onClick={(event) => {
-          onClick?.(event);
-          if (event.defaultPrevented) return;
-          // A click (or a tap on a phone, which has no hover) opens the card.
-          toggle();
-          onCitationClick?.(index);
-        }}
-        onMouseEnter={(event) => {
-          show();
-          onMouseEnter?.(event);
-        }}
-        onMouseLeave={(event) => {
-          hide();
-          onMouseLeave?.(event);
-        }}
-        className={cn(
-          "inline-flex items-center justify-center",
-          "h-4 min-w-4 px-1.5 rounded-full border border-[var(--outline-border)] text-[10px] font-semibold leading-none tabular-nums whitespace-nowrap",
-          "bg-[var(--accent)] text-[var(--soft)]",
-          "hover:border-[var(--faint)] hover:text-[var(--foreground)] transition-colors",
-          "cursor-pointer align-super -translate-y-px ml-0.5",
-          triggerClasses,
-          className,
-        )}
-      >
-        {children ?? formatCitationPages(sources) ?? index + 1}
-      </button>
-    </span>
+    <button
+      {...props}
+      ref={setRef}
+      type={props.type ?? "button"}
+      aria-expanded={cardVisible}
+      onClick={(event) => {
+        onClick?.(event);
+        if (event.defaultPrevented) return;
+        // A click (or a tap on a phone, which has no hover) opens the card.
+        toggle();
+        onCitationClick?.(index);
+      }}
+      onMouseEnter={(event) => {
+        show();
+        onMouseEnter?.(event);
+      }}
+      onMouseLeave={(event) => {
+        hide();
+        onMouseLeave?.(event);
+      }}
+    >
+      {children ?? formatCitationPages(sources) ?? index + 1}
+    </button>
   );
 }
-InlineCitationTrigger.displayName = "InlineCitation.Trigger";
 
 /** Props accepted by `InlineCitation.Card`. */
 export interface InlineCitationCardProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -317,7 +328,7 @@ function InlineCitationCardBody(): React.ReactElement | null {
     >
       <div className="flex min-w-0 shrink-0 items-start justify-between gap-3">
         <p className="min-w-0 text-sm font-medium text-[var(--foreground)] line-clamp-2">
-          {isDocument ? `${source.title} · Page ${source.page}` : source.title}
+          {isDocument ? `${source.title} · p. ${source.page}` : source.title}
         </p>
         <InlineCitationPager />
       </div>

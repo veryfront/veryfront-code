@@ -46,6 +46,41 @@ describe("Sources", () => {
     assertStringIncludes(html, "p. 52");
   });
 
+  it("opens the cited page and passage unless the app handles the click", async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: "https://example.com/",
+    });
+    const restore = installComponentDom(dom, {
+      windowGlobals: ["self", "innerWidth", "innerHeight"],
+    });
+    try {
+      const root = createRoot(document.getElementById("root")!);
+      const book = { title: "moby-dick-100.pdf", page: 52, snippet: "a perpendicular side ladder" };
+      flushSync(() => root.render(<Sources sources={[book]} />));
+      const chip = document.querySelector("button");
+      assert(chip);
+      flushSync(() => chip.click());
+      const card = document.querySelector("[data-citation-card]");
+      assert(card, "Expected the source chip to open the citation card");
+      assertEquals(card.querySelector("p")?.textContent, "moby-dick-100.pdf · p. 52");
+      assertEquals(card.querySelector("blockquote")?.textContent, book.snippet);
+      assertEquals(chip.getAttribute("aria-expanded"), "true");
+      flushSync(() => chip.click());
+      assertEquals(document.querySelector("[data-citation-card]"), null);
+
+      const clicks: Source[] = [];
+      flushSync(() => {
+        root.render(<Sources sources={[book]} onSourceClick={(source) => clicks.push(source)} />);
+      });
+      flushSync(() => document.querySelector("button")!.click());
+      assertEquals(clicks, [book]);
+      assertEquals(document.querySelector("[data-citation-card]"), null);
+      await unmountReactRoot(root);
+    } finally {
+      restore();
+    }
+  });
+
   it("renders custom items through the canonical collection callback", () => {
     const rendered: string[] = [];
     const html = renderToString(

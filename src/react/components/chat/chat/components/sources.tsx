@@ -1,6 +1,7 @@
 import * as React from "react";
 import { cn } from "../../theme.ts";
 import { createStrictContext } from "../../../create-strict-context.ts";
+import { CitationButton, InlineCitation } from "./inline-citation.tsx";
 import { snippetText } from "./snippet-text.ts";
 
 /** Public API contract for source. */
@@ -157,7 +158,7 @@ export interface SourcePillProps {
   source: Source;
   /** Zero-based position in the list; rendered as the pill's `index + 1` badge. */
   index: number;
-  /** Click handler for the pill; when omitted the pill is non-interactive. */
+  /** Override the default action. Paged sources open their citation card. */
   onClick?: () => void;
   className?: string;
   /** React 19: ref is a regular prop, forwarded to the pill's root wrapper. */
@@ -170,6 +171,51 @@ export function SourcePill(
 ): React.ReactElement {
   const [showPreview, setShowPreview] = React.useState(false);
 
+  const openCitation = !onClick && source.page != null;
+  const classes = cn(
+    "inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--outline-border)] py-1 pl-1 pr-2 text-xs no-underline",
+    "bg-transparent text-[var(--foreground)]",
+    "transition-colors hover:bg-[var(--tertiary)]",
+    onClick || openCitation ? "cursor-pointer" : "cursor-default",
+    className,
+  );
+  const label = (
+    <>
+      <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--outline-border)] text-xs font-medium">
+        {index + 1}
+      </span>
+      <span className="ml-0.5 max-w-[150px] truncate">{source.title}</span>
+      {source.page != null && (
+        <span className="shrink-0 text-[var(--soft)]">{`· p. ${source.page}`}</span>
+      )}
+      {source.score != null && (
+        <span className="ml-0.5 flex shrink-0 items-center gap-1">
+          <span
+            className={cn(
+              "size-1.5 rounded-full",
+              source.score >= 0.7
+                ? "bg-emerald-500"
+                : source.score >= 0.4
+                ? "bg-amber-500"
+                : "bg-neutral-400",
+            )}
+          />
+        </span>
+      )}
+    </>
+  );
+
+  if (openCitation) {
+    return (
+      <span ref={ref} className="relative">
+        <InlineCitation index={index} source={source}>
+          <CitationButton className={classes}>{label}</CitationButton>
+          <InlineCitation.Card />
+        </InlineCitation>
+      </span>
+    );
+  }
+
   return (
     <span ref={ref} className="relative">
       <button
@@ -177,35 +223,9 @@ export function SourcePill(
         onClick={onClick}
         onMouseEnter={() => setShowPreview(true)}
         onMouseLeave={() => setShowPreview(false)}
-        className={cn(
-          "inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--outline-border)] py-1 pl-1 pr-2 text-xs no-underline",
-          "bg-transparent text-[var(--foreground)]",
-          "transition-colors hover:bg-[var(--tertiary)]",
-          onClick ? "cursor-pointer" : "cursor-default",
-          className,
-        )}
+        className={classes}
       >
-        <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--outline-border)] text-xs font-medium">
-          {index + 1}
-        </span>
-        <span className="ml-0.5 max-w-[150px] truncate">{source.title}</span>
-        {source.page != null && (
-          <span className="shrink-0 text-[var(--soft)]">{`· p. ${source.page}`}</span>
-        )}
-        {source.score != null && (
-          <span className="ml-0.5 flex shrink-0 items-center gap-1">
-            <span
-              className={cn(
-                "size-1.5 rounded-full",
-                source.score >= 0.7
-                  ? "bg-emerald-500"
-                  : source.score >= 0.4
-                  ? "bg-amber-500"
-                  : "bg-neutral-400",
-              )}
-            />
-          </span>
-        )}
+        {label}
       </button>
 
       {/* Hover preview */}

@@ -324,6 +324,10 @@ import { Message } from "veryfront/chat";
 </Message.Root>;
 ```
 
+For a document with a page number, select the source chip under the answer to
+open the same passage card as the inline citation. Pass `onSourceClick` to
+`Message.Sources` to handle the selection yourself.
+
 ## Theming and the token scope
 
 The chat and `veryfront/ui` primitives resolve their `var(--token)` styles
