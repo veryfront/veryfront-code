@@ -1,6 +1,7 @@
 import {
   getModuleSourceId,
   isNumberedModuleSource,
+  loadFromModuleSource,
 } from "#veryfront/modules/environment-source.ts";
 import { createDependencyHashCache } from "#veryfront/cache/dependency-graph.ts";
 import { buildReadFile } from "#veryfront/transforms/pipeline/index.ts";
@@ -949,6 +950,16 @@ export async function loadModule(
       usesServerClientBoundaries(config.dependencyPinningSource),
     ),
   };
+  return await loadFromModuleSource(
+    config.contentSourceId,
+    () => loadConfiguredModule(filePath, config),
+  );
+}
+
+async function loadConfiguredModule(
+  filePath: string,
+  config: ModuleLoaderConfig,
+): Promise<Record<string, unknown>> {
   const tmpDir = await getModuleCacheDir(config);
   const localAdapter = await getLocalAdapter();
   markModuleLoadProgress(config, "module:cache-ready", filePath);

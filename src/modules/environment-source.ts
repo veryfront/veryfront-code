@@ -82,22 +82,37 @@ export function getPlainModuleSource(sourceId: string): string {
   return sourceId.replace(/\.env-\d+$/, "");
 }
 
-/** Names the plain source in the text of an error, which a page can show. */
-export function withPlainModuleSource(error: unknown, sourceId: string | undefined): unknown {
-  if (!(error instanceof Error) || !sourceId || !isNumberedModuleSource(sourceId)) return error;
+/** Removes the number of a copy from the texts of an error, which a page can show. */
+function nameNoCopy(error: unknown, sourceId: string): void {
   const plain = getPlainModuleSource(sourceId);
-  const clean = (text: string) =>
-    [cacheNamespaceSegment, encodeURIComponent].reduce(
-      (result, encode) => result.replaceAll(encode(sourceId), encode(plain)),
-      text,
-    );
+  const encodings = [cacheNamespaceSegment, encodeURIComponent];
+  for (
+    let part = error, depth = 0;
+    part instanceof Error && depth < 8;
+    part = part.cause, depth++
+  ) {
+    for (const field of ["message", "stack", "detail"]) {
+      const text: unknown = Reflect.get(part, field);
+      if (typeof text !== "string") continue;
+      const clean = encodings.reduce(
+        (result, encode) => result.replaceAll(encode(sourceId), encode(plain)),
+        text,
+      );
+      if (clean !== text) Reflect.set(part, field, clean);
+    }
+  }
+}
+
+/** Loads a module of a content source. An error names the plain source. */
+export async function loadFromModuleSource<T>(
+  sourceId: string | undefined,
+  load: () => Promise<T>,
+): Promise<T> {
   try {
-    const stack = error.stack;
-    error.message = clean(error.message);
-    if (stack) error.stack = clean(stack);
-    return error;
-  } catch {
-    return new Error(clean(error.message));
+    return await load();
+  } catch (error) {
+    if (sourceId && isNumberedModuleSource(sourceId)) nameNoCopy(error, sourceId);
+    throw error;
   }
 }
 

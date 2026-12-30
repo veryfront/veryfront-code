@@ -2,6 +2,13 @@ import "../../_helpers/context.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import type { ComponentType } from "react";
+import { getModuleSourceId, loadFromModuleSource } from "#veryfront/modules/environment-source.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { getEnv } from "#veryfront/platform/compat/process.ts";
+import { ComponentRegistry } from "#veryfront/rendering/ssr/component-registry.ts";
+import type { VirtualModuleSystem } from "#veryfront/rendering/virtual-module-system.ts";
+import { cacheNamespaceSegment } from "#veryfront/utils/hash-utils.ts";
 import { withStoredSite } from "../routing/stored-site.test-helpers.ts";
 
 const TOP = `const top = String(process.env.GREETING);`;
@@ -121,16 +128,32 @@ describe("page modules follow the project environment", () => {
           "pages/missing.tsx": `import { x } from "../lib/none.ts";
 export default function Page() { return <p>{x}</p>; }`,
           "pages/throws.tsx": `throw new Error("at " + import.meta.url);`,
+          "lib/label.ts": `export const label = "label";`,
+          "pages/tsx.tsx": `import { none } from "../lib/label.ts";
+export default function Page() { return <p>{none}</p>; }`,
+          "pages/text.mdx": `import { none } from "../lib/label.ts"\n\n<p>{none}</p>\n`,
+          "pages/data.tsx": `import { none } from "../lib/label.ts";
+export function getServerData() { return { props: { none } }; }
+export default function Page() { return <p>Data</p>; }`,
+          "pages/_error.tsx": `export default function Failed({ err, error }) {
+  const shown = err ?? error;
+  return <pre>{"shown " + String(shown?.message) + String(shown?.detail) + String(shown?.cause?.message)}</pre>;
+}`,
         },
       }, async (request) => {
         for (const greeting of ["first", "second"]) {
-          for (const path of ["/", "/missing", "/throws"]) {
+          for (const path of ["/", "/missing", "/throws", "/tsx", "/text", "/data"]) {
             const response = await runWithProjectEnv(
               { GREETING: greeting },
               () => request(`${path}?visit=${greeting}`),
             );
             const html = await response.text();
-            assertEquals(html.includes(".env-"), false, `${path} ${response.status} ${html}`);
+            const segments = ["release-release-1", "preview-main"].map((source) =>
+              cacheNamespaceSegment(`${source}.env-2`)
+            );
+            for (const name of [".env-", ...segments]) {
+              assertEquals(html.includes(name), false, `${path} ${response.status} ${html}`);
+            }
           }
         }
       });
@@ -163,4 +186,46 @@ export default function Page() { return <p>{x}</p>; }`,
       });
     });
   }
+
+  it("keeps shared components with the environment that they were loaded for", async () => {
+    const adapter = createMockAdapter();
+    adapter.fs.files.set(
+      "/project/components/Banner.tsx",
+      "export default function Banner() { return null; }",
+    );
+    const registry = new ComponentRegistry(
+      { registerModule: () => Promise.resolve() } as unknown as VirtualModuleSystem,
+      3001,
+      adapter,
+      undefined,
+      undefined,
+      "module-env-registry",
+      "branch:main",
+      () => {
+        const Component: ComponentType<Record<string, unknown>> = () => null;
+        Component.displayName = getEnv("GREETING");
+        return Promise.resolve(Component);
+      },
+    );
+    await registry.loadFromDirectory("/project/components", true);
+    const show = (greeting: string) =>
+      runWithProjectEnv({ GREETING: greeting }, async () => {
+        const key = await registry.prepareDependencySnapshot("off");
+        return registry.getAllAsComponents(key).Banner?.displayName;
+      });
+    assertEquals(await Promise.all(["first", "second"].map(show)), ["first", "second"]);
+    assertEquals([await show("first"), await show("second")], ["first", "second"]);
+  });
+
+  it("passes on the reason of an aborted load in every environment", async () => {
+    for (const greeting of ["first", "second"]) {
+      await runWithProjectEnv({ GREETING: greeting }, async () => {
+        const reason = new DOMException("The visitor left", "AbortError");
+        const sourceId = getModuleSourceId("module-env-abort", "release-1");
+        const failed = await loadFromModuleSource(sourceId, () => Promise.reject(reason))
+          .catch((error) => error);
+        assertEquals(failed === reason, true);
+      });
+    }
+  });
 });
