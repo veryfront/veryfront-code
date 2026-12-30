@@ -235,6 +235,27 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
     assertEquals(calls.length, 1);
   });
 
+  it("returns a project's budget limit in credits only", async () => {
+    const legacyProject = {
+      id: PROJECT_ID,
+      slug: "bright-mountain",
+      name: "Bright Mountain",
+      budget: { monthly_limit_usd: 25, monthly_limit_credits: 2500 },
+    };
+    const projects: unknown[] = [legacyProject, { ...legacyProject, budget: null }];
+    const { client } = delegatedApi(() => Response.json(projects.shift()));
+    const tools = createHostedDelegatedUserTools(client);
+
+    assertEquals(await execute(tools, "user_project_get", { project_reference: PROJECT_ID }), {
+      ...legacyProject,
+      budget: { monthly_limit_credits: 2500 },
+    });
+    assertEquals(await execute(tools, "user_project_get", { project_reference: PROJECT_ID }), {
+      ...legacyProject,
+      budget: null,
+    });
+  });
+
   it("requires exactly one scope for input requests", async () => {
     const { calls, client } = delegatedApi(() => Response.json({}));
     const tools = createHostedDelegatedUserTools(client);
