@@ -29097,6 +29097,389 @@ export const connectors: IntegrationConfig[] = [
         },
         "response": { "transform": "events" },
       },
+    }, {
+      "id": "gocardless__get_customer",
+      "name": "Get customer",
+      "description": "Get customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless customer ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_customer_bank_account",
+      "name": "Get customer bank account",
+      "description": "Get customer bank account",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/customer_bank_accounts/{bankAccountId}",
+        "params": {
+          "bankAccountId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless bankAccount ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_mandate",
+      "name": "Get mandate",
+      "description": "Get mandate",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/mandates/{mandateId}",
+        "params": {
+          "mandateId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless mandate ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_subscription",
+      "name": "Get subscription",
+      "description": "Get subscription",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/subscriptions/{subscriptionId}",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless subscription ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_refund",
+      "name": "Get refund",
+      "description": "Get refund",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/refunds/{refundId}",
+        "params": {
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless refund ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_payout",
+      "name": "Get payout",
+      "description": "Get payout",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/payouts/{payoutId}",
+        "params": {
+          "payoutId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless payout ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__get_event",
+      "name": "Get event",
+      "description": "Get event",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/events/{eventId}",
+        "params": {
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "GoCardless event ID",
+            "required": true,
+          },
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__list_customer_bank_accounts",
+      "name": "List customer bank accounts",
+      "description": "List customer bank accounts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/customer_bank_accounts",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "customer": { "type": "string", "in": "query", "description": "Filter by customer" },
+        },
+      },
+    }, {
+      "id": "gocardless__list_subscriptions",
+      "name": "List subscriptions",
+      "description": "List subscriptions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/subscriptions",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "customer": { "type": "string", "in": "query", "description": "Filter by customer" },
+          "mandate": { "type": "string", "in": "query", "description": "Filter by mandate" },
+          "status": { "type": "string", "in": "query", "description": "Filter by status" },
+        },
+      },
+    }, {
+      "id": "gocardless__list_refunds",
+      "name": "List refunds",
+      "description": "List refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/refunds",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "payment": { "type": "string", "in": "query", "description": "Filter by payment" },
+          "mandate": { "type": "string", "in": "query", "description": "Filter by mandate" },
+          "refund_type": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by refund type",
+          },
+        },
+      },
+    }, {
+      "id": "gocardless__list_payouts",
+      "name": "List payouts",
+      "description": "List payouts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/payouts",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "creditor": { "type": "string", "in": "query", "description": "Filter by creditor" },
+          "creditor_bank_account": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by creditor bank account",
+          },
+          "currency": { "type": "string", "in": "query", "description": "Filter by currency" },
+          "status": { "type": "string", "in": "query", "description": "Filter by status" },
+        },
+      },
+    }, {
+      "id": "gocardless__list_payout_items",
+      "name": "List payout items",
+      "description": "List payout items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gocardless.com/payout_items",
+        "params": {
+          "GoCardless-Version": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "GoCardless API version date; the current released version is 2015-07-06",
+            "required": true,
+            "default": "2015-07-06",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (1-500)",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the start of the desired set",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor pointing to the end of the desired set",
+          },
+          "payout": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Required payout ID; only payouts from the last six months are available",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "recent_payments",
