@@ -249,10 +249,13 @@ export function findOverriddenLayoutTags(
  * - While React starts the page, its copy of a tag replaces the server's.
  * - The best title is first: one that `Head` manages, then the newest that React
  *   adds for the page, then the page's from the server, then the innermost
- *   layout's. A title with the text of a layout's counts as the layout's. If it
- *   takes the place of React's last title for the page, the server's counts no more.
- * - The first title of the server has an itemprop attribute, as the titles that
- *   `Head` manages have. React would write a layout's title into it otherwise.
+ *   layout's. A title gets its place in this order when it is added, and keeps it
+ *   if its text changes. One that React adds with the text of a layout's counts as
+ *   the layout's. If it takes the place of React's last title for the page, the
+ *   server's no longer counts as the page's.
+ * - The titles of the server have an itemprop attribute, as the ones that `Head`
+ *   manages have. React would write another title into them otherwise. `Head` can
+ *   take over a title in place, so the attribute that shows this is observed.
  * - React's copy of a tag that the page or an inner layout replaced loses its
  *   attributes and has no effect, as long as the page has another such tag.
  *
@@ -285,7 +288,7 @@ export function buildLayoutHeadScript(
     return e!==node&&kind(e)===kind(node);
   })}
   var SERVER=layoutTitles.length,PAGE=SERVER+1,titles=[],server=head.querySelector("title");
-  function track(node,rank){titles=titles.filter(function(t){return t.node!==node}).concat({node:node,rank:rank})}
+  function track(node,rank){titles.push({node:node,rank:rank})}
   function hasPageTitle(){return titles.some(function(t){return t.rank===PAGE})}
   function showBestTitle(){
     var best=titles.reduce(function(a,b){return b.rank>=a.rank?b:a},{rank:-1}).node;
@@ -306,22 +309,23 @@ export function buildLayoutHeadScript(
     return isLayoutTitle;
   }
   function isStart(node){return usedByReact(node)&&!/^(stylesheet|preload|modulepreload|preconnect|dns-prefetch)$/.test(node.rel)}
-  if(server){
-    server.setAttribute("itemprop","");
-    track(server,server.text===layoutTitles[SERVER-1]?SERVER-1:SERVER);
-  }
-  new MutationObserver(function(records,observer){
+  head.querySelectorAll("title").forEach(function(t){t.setAttribute("itemprop","")});
+  if(server)track(server,server.text===layoutTitles[SERVER-1]?SERVER-1:SERVER);
+  var observer=new MutationObserver(function(records){
     var starts=false,hadPageTitle=hasPageTitle(),hasNewLayoutTitle=false;
     records.forEach(function(r){r.addedNodes.forEach(function(node){
       starts=isStart(node)||starts;
       hasNewLayoutTitle=added(node)||hasNewLayoutTitle;
     })});
     titles=titles.filter(function(t){return t.node.parentNode===head});
-    if(hadPageTitle&&hasNewLayoutTitle&&!hasPageTitle())titles=titles.filter(function(t){return t.rank!==SERVER});
+    if(hadPageTitle&&hasNewLayoutTitle&&!hasPageTitle())titles.forEach(function(t){if(t.rank===SERVER)t.rank=layoutTitles.lastIndexOf(t.node.text)});
     showBestTitle();
     started=started||starts;
     observer.takeRecords();
-  }).observe(head,{childList:true});
+  });
+  observer.observe(head,{childList:true});
+  new MutationObserver(function(){showBestTitle();observer.takeRecords()})
+    .observe(head,{subtree:true,attributes:true,attributeFilter:["${HEAD_REACT_MANAGED_ATTRIBUTE}"]});
 })();
 </script>`;
 }

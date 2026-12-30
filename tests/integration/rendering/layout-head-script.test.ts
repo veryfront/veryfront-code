@@ -329,6 +329,92 @@ describe("the head of a layout that also runs in the browser", () => {
     }
   }
 
+  const headWith = (text: string) =>
+    React.createElement(
+      Head as React.FC<React.PropsWithChildren>,
+      { key: "head" },
+      title("title", text),
+    );
+
+  it("shows the title of a Head that takes over the server's title later", async () => {
+    for (const owner of [HEAD_PROVENANCE_ATTRIBUTE, HEAD_SHELL_PROVENANCE_ATTRIBUTE]) {
+      await stop();
+      await start(`<title ${owner}="true">Page</title>`);
+      const others = [title("page", "Other"), title("layout", "Layout")];
+      await render(others);
+      assertEquals(dom.window.document.title, "Other");
+      await render([...others, headWith("Managed")]);
+      assertEquals(dom.window.document.title, "Managed");
+      await render(others);
+      assertEquals(dom.window.document.title, "Other");
+    }
+  });
+
+  it("shows the title of a Head that takes over a layout's title from the server", async () => {
+    await stop();
+    const shell = `${HEAD_SHELL_PROVENANCE_ATTRIBUTE}="true"`;
+    await start(`<title ${shell}>Layout</title><title ${shell}>Outer</title>`);
+    await render([title("layout", "Layout")]);
+    await render([title("layout", "Layout"), headWith("Managed")]);
+    assertEquals(dom.window.document.title, "Managed");
+  });
+
+  it("keeps a layout's title that was the same as the page's", async () => {
+    await stop();
+    const layouts = ["Outer", "Middle", "Inner"];
+    await start("<title>Middle</title>", [], layouts);
+    const outer = [title("outer", "Outer"), title("middle", "Middle")];
+    await render([...outer, title("inner", "Inner"), title("page", "Tab")]);
+    await render([...outer, title("inner again", "Inner")]);
+    assertEquals(dom.window.document.title, "Inner");
+    await render(outer);
+    assertEquals(dom.window.document.title, "Middle");
+  });
+
+  it("shows a layout's title that comes together with a tag in the page's place", async () => {
+    await render([title("page", "Tab")]);
+    const meta = React.createElement("meta", { key: "late", name: "late", content: "b" });
+    await render([title("layout", "Layout"), meta]);
+    assertEquals(dom.window.document.title, "Layout");
+  });
+
+  it("shows a late title for the page after the inner layout's has gone", async () => {
+    await stop();
+    await start("<title>Layout</title><title>Outer</title>");
+    const { part, show } = latePart(title("page", "Late"));
+    let removeTitle = () => {};
+    const Inner = () => {
+      const [isShown, setIsShown] = React.useState(true);
+      removeTitle = () => setIsShown(false);
+      return isShown ? title("layout", "Layout") : null;
+    };
+    const outer = latePart(title("outer", "Outer"));
+    await hydrate(
+      [
+        React.createElement(Inner, { key: "inner" }),
+        part,
+        React.cloneElement(outer.part, { key: "outer" }),
+      ],
+      "<!--$--><!--/$--><!--$--><!--/$-->",
+    );
+    removeTitle();
+    await settle();
+    show();
+    await settle();
+    outer.show();
+    await settle();
+    assertEquals(dom.window.document.title, "Late");
+  });
+
+  it("keeps the page's title from the server if it is the same as an outer layout's", async () => {
+    await stop();
+    await start("<title>Outer</title><title>Layout</title>");
+    await render([title("layout", "Layout"), title("outer", "Outer")]);
+    assertEquals(dom.window.document.title, "Outer");
+    await render([title("layout", "Layout"), title("outer", "Outer"), TAGS[1]]);
+    assertEquals(dom.window.document.title, "Outer");
+  });
+
   it("keeps a title for the page whose text changes when an outer layout's arrives", async () => {
     await render([TAGS[1], title("page", "Tab"), title("layout", "Layout")]);
     await render([TAGS[1], title("page", "Tab 2"), title("layout", "Layout")]);
