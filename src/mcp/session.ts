@@ -22,6 +22,8 @@ export interface SessionManagerOptions {
 export class SessionManager {
   /** id -> last-seen timestamp (ms). */
   private sessions = new Map<string, number>();
+  /** id -> the caller that created the session (undefined when unauthenticated). */
+  private readonly owners = new Map<string, string | undefined>();
   private readonly ttlMs: number;
   private readonly now: () => number;
   private sessionHeaderRequired = false;
@@ -31,28 +33,36 @@ export class SessionManager {
     this.now = options.now ?? Date.now;
   }
 
-  create(): string {
+  create(owner?: string): string {
     this.pruneExpired();
     const id = crypto.randomUUID();
     this.sessions.set(id, this.now());
+    this.owners.set(id, owner);
     this.sessionHeaderRequired = true;
     return id;
   }
 
-  isValid(id: string): boolean {
+  /** Whether the session exists, is live and belongs to `owner`. */
+  isValid(id: string, owner?: string): boolean {
     const lastSeen = this.sessions.get(id);
     if (lastSeen === undefined) return false;
     if (this.isExpired(lastSeen)) {
-      this.sessions.delete(id);
+      this.remove(id);
       return false;
     }
+    if (this.owners.get(id) !== owner) return false;
     // Touch: activity refreshes the inactivity window.
     this.sessions.set(id, this.now());
     return true;
   }
 
+  /** Whether a session with this id is still held, whoever owns it. */
+  has(id: string): boolean {
+    return this.sessions.has(id);
+  }
+
   terminate(id: string): void {
-    this.sessions.delete(id);
+    this.remove(id);
     if (this.sessions.size === 0) this.sessionHeaderRequired = false;
   }
 
@@ -63,6 +73,7 @@ export class SessionManager {
 
   clear(): void {
     this.sessions.clear();
+    this.owners.clear();
     this.sessionHeaderRequired = false;
   }
 
@@ -77,7 +88,12 @@ export class SessionManager {
   private pruneExpired(): void {
     const cutoff = this.now() - this.ttlMs;
     for (const [id, lastSeen] of this.sessions) {
-      if (lastSeen < cutoff) this.sessions.delete(id);
+      if (lastSeen < cutoff) this.remove(id);
     }
+  }
+
+  private remove(id: string): void {
+    this.sessions.delete(id);
+    this.owners.delete(id);
   }
 }

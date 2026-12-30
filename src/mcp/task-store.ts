@@ -28,9 +28,11 @@ const MAX_TASKS = 1000;
 export class TaskStore {
   private tasks = new Map<string, Task>();
   private results = new Map<string, unknown>();
+  /** taskId -> the caller that created the task (undefined when unauthenticated). */
+  private readonly owners = new Map<string, string | undefined>();
   private lastSweep = 0;
 
-  create(ttl: number): Task {
+  create(ttl: number, owner?: string): Task {
     this.lazySweep();
     if (this.tasks.size >= MAX_TASKS) {
       // The lazy sweep may be throttled even though the store just reached its
@@ -53,17 +55,19 @@ export class TaskStore {
       pollInterval: DEFAULT_POLL_INTERVAL,
     };
     this.tasks.set(task.taskId, task);
+    this.owners.set(task.taskId, owner);
     return task;
   }
 
-  get(taskId: string): Task | undefined {
+  /** Returns the task only when it is live and belongs to `owner`. */
+  get(taskId: string, owner?: string): Task | undefined {
     const task = this.tasks.get(taskId);
-    if (task && this.isExpired(task)) {
-      this.tasks.delete(taskId);
-      this.results.delete(taskId);
+    if (!task) return undefined;
+    if (this.isExpired(task)) {
+      this.remove(taskId);
       return undefined;
     }
-    return task;
+    return this.owners.get(taskId) === owner ? task : undefined;
   }
 
   complete(taskId: string, result: unknown): void {
@@ -82,8 +86,8 @@ export class TaskStore {
     task.lastUpdatedAt = new Date().toISOString();
   }
 
-  cancel(taskId: string): boolean {
-    const task = this.tasks.get(taskId);
+  cancel(taskId: string, owner?: string): boolean {
+    const task = this.get(taskId, owner);
     if (!task || TERMINAL_STATUSES.has(task.status)) return false;
     task.status = "cancelled";
     task.statusMessage = "The task was cancelled by request.";
@@ -91,22 +95,23 @@ export class TaskStore {
     return true;
   }
 
-  getResult(taskId: string): unknown | undefined {
-    const task = this.get(taskId);
+  getResult(taskId: string, owner?: string): unknown {
+    const task = this.get(taskId, owner);
     if (!task || !TERMINAL_STATUSES.has(task.status)) return undefined;
     return this.results.get(taskId);
   }
 
-  list(): Task[] {
+  /** Lists the live tasks that belong to `owner`. */
+  list(owner?: string): Task[] {
     this.lazySweep();
     const tasks: Task[] = [];
     for (const [id, task] of this.tasks) {
       // Mirror get(): an expired terminal task is gone, never advertised.
       if (this.isExpired(task)) {
-        this.tasks.delete(id);
-        this.results.delete(id);
+        this.remove(id);
         continue;
       }
+      if (this.owners.get(id) !== owner) continue;
       tasks.push(task);
     }
     return tasks;
@@ -115,6 +120,13 @@ export class TaskStore {
   clear(): void {
     this.tasks.clear();
     this.results.clear();
+    this.owners.clear();
+  }
+
+  private remove(taskId: string): void {
+    this.tasks.delete(taskId);
+    this.results.delete(taskId);
+    this.owners.delete(taskId);
   }
 
   private isExpired(task: Task): boolean {
@@ -134,10 +146,7 @@ export class TaskStore {
 
   private sweep(): void {
     for (const [id, task] of this.tasks) {
-      if (this.isExpired(task)) {
-        this.tasks.delete(id);
-        this.results.delete(id);
-      }
+      if (this.isExpired(task)) this.remove(id);
     }
   }
 
@@ -158,8 +167,7 @@ export class TaskStore {
     }
 
     if (oldestTerminal) {
-      this.tasks.delete(oldestTerminal);
-      this.results.delete(oldestTerminal);
+      this.remove(oldestTerminal);
       return true;
     }
 

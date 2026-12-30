@@ -34,10 +34,16 @@ export interface MCPHTTPTransportDependencies {
   authEnabled: boolean;
   getCORSHeaders: (requestOrigin?: string | null) => Record<string, string>;
   validateAuth: (request: Request) => Promise<boolean>;
+  /**
+   * Stable key for the authenticated caller, or undefined when requests are
+   * unauthenticated. Sessions and tasks belong to the key that created them.
+   */
+  identifyCaller?: (request: Request) => Promise<string | undefined>;
   handleRequest: (
     request: JSONRPCRequest,
     context?: ToolExecutionContext,
     sessionId?: string,
+    caller?: string,
   ) => Promise<JSONRPCResponse>;
   extractRequestContext: (request: Request) => ToolExecutionContext | undefined;
   isOriginAllowed: (requestOrigin?: string | null) => boolean;
@@ -69,6 +75,7 @@ export function createMCPHTTPHandler(
     authEnabled,
     getCORSHeaders,
     validateAuth,
+    identifyCaller,
     handleRequest,
     extractRequestContext,
     isOriginAllowed,
@@ -91,10 +98,16 @@ export function createMCPHTTPHandler(
       const authorized = await validateAuth(request);
       if (!authorized) return new Response("Unauthorized", { status: 401 });
     }
+    const caller = authEnabled ? await identifyCaller?.(request) : undefined;
 
     if (request.method === "DELETE") {
       const sessionId = request.headers.get("MCP-Session-Id");
-      if (sessionId) {
+      // A live session is ended only by its own caller; an ended or expired
+      // one is cleaned up for anyone, as before.
+      if (
+        sessionId &&
+        (sessionManager.isValid(sessionId, caller) || !sessionManager.has(sessionId))
+      ) {
         sessionManager.terminate(sessionId);
         sessionCapabilities.delete(sessionId);
       }
@@ -140,11 +153,11 @@ export function createMCPHTTPHandler(
 
     if (rpcRequest.method === "initialize") {
       const context = extractRequestContext(request);
-      const rpcResponse = await handleRequest(rpcRequest, context);
+      const rpcResponse = await handleRequest(rpcRequest, context, undefined, caller);
       const clientCaps =
         ((rpcRequest.params as Record<string, unknown> | undefined)?.capabilities ??
           {}) as Record<string, unknown>;
-      const sessionId = sessionManager.create();
+      const sessionId = sessionManager.create(caller);
       sessionCapabilities.set(sessionId, clientCaps);
       responseHeaders["MCP-Session-Id"] = sessionId;
       return createJSONResponse(rpcResponse, { headers: responseHeaders });
@@ -156,19 +169,19 @@ export function createMCPHTTPHandler(
       if (!sessionId) {
         return createJSONRPCErrorResponse(400, -32600, "Missing MCP-Session-Id header");
       }
-      if (!sessionManager.isValid(sessionId)) {
+      if (!sessionManager.isValid(sessionId, caller)) {
         return createJSONRPCErrorResponse(404, -32600, "Session not found or expired");
       }
     }
 
     if (rpcRequest.id === undefined) {
       const context = extractRequestContext(request);
-      await handleRequest(rpcRequest, context, sessionId);
+      await handleRequest(rpcRequest, context, sessionId, caller);
       return new Response(null, { status: 202, headers: responseHeaders });
     }
 
     const context = extractRequestContext(request);
-    const rpcResponse = await handleRequest(rpcRequest, context, sessionId);
+    const rpcResponse = await handleRequest(rpcRequest, context, sessionId, caller);
     return createJSONResponse(rpcResponse, { headers: responseHeaders });
   };
 }
