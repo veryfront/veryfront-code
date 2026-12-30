@@ -1,4 +1,8 @@
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import coverageDurations from "./coverage-durations.json" with {
   type: "json",
@@ -16,20 +20,37 @@ import {
 const sorted = (values: readonly string[]) => [...values].sort();
 
 describe("coverage shard durations", () => {
-  it("sums each file's top-level tests from coverage logs and keeps the slowest run", () => {
-    const first = [
+  it("reads parallel results and process-isolated serial batches from coverage logs", () => {
+    const parallel = [
       "2026-12-30T20:05:59.1Z \x1b[0m\x1b[38;5;245m./src/a.test.ts =>\x1b[0m suite ... step ... \x1b[0m\x1b[32mok\x1b[0m (50ms)",
       "2026-12-30T20:06:00.0Z ./src/a.test.ts => suite ... ok (2m7s)",
       "2026-12-30T20:06:01.0Z ./src/a.test.ts => other ... ok (19s)",
-      "2026-12-30T20:06:02.0Z ./src/b.test.tsx => tiny ... ok (900µs)",
-      "2026-12-30T20:06:03.0Z ./src/c.test.ts => broken ... FAILED (3s)",
     ].join("\n");
-    const second = "./src/a.test.ts => suite ... ok (1m)";
+    // An isolated file runs alone; only the header names it.
+    const serial = [
+      "2026-12-30T20:07:00.0Z running 2 tests from ./src/isolated.test.ts",
+      "2026-12-30T20:07:10.0Z routes a request ... ok (10s)",
+      "2026-12-30T20:07:12.0Z   nested step ... ok (2s)",
+      "2026-12-30T20:07:32.0Z streams a response ... ok (22s)",
+      "2026-12-30T20:07:32.1Z ok | 2 passed | 0 failed (32s)",
+    ].join("\n");
 
-    assertEquals(parseCoverageLogs([first, second]), {
-      "src/a.test.ts": 146,
-      "src/b.test.tsx": 0.1,
-    });
+    assertEquals(
+      parseCoverageLogs([parallel, serial], [
+        "src/a.test.ts",
+        "src/isolated.test.ts",
+      ]),
+      { "src/a.test.ts": 146, "src/isolated.test.ts": 32 },
+    );
+  });
+
+  it("refuses logs that measure under 95% of the planned files", () => {
+    const one = "./src/a.test.ts => suite ... ok (1s)";
+    assertThrows(
+      () => parseCoverageLogs([one], ["src/a.test.ts", "src/b.test.ts"]),
+      Error,
+      "Insufficient timing coverage: 1/2",
+    );
   });
 
   it("keeps reserved load off a shard and leaves no shard empty", () => {
@@ -84,17 +105,20 @@ describe("coverage shard durations", () => {
     }
   });
 
-  it("keeps the reserved shard lighter in files than the rest", () => {
-    const loads = planDurationShards(
+  it("gives the reserved shard less unit time than any other shard", () => {
+    const shards = planDurationShards(
       Object.keys(coverageDurations),
       COVERAGE_SHARD_TOTAL,
       coverageDurations,
       medianDuration(coverageDurations),
       COVERAGE_SHARD_RESERVED_SECONDS,
     );
-    const reserved = loads[0]!;
-    const busiest = Math.max(...loads.slice(1).map((shard) => shard.load));
-    // Its unit files add less than the busiest other shard carries.
-    assert(reserved.load - COVERAGE_SHARD_RESERVED_SECONDS[0]! < busiest);
+    const durations: Record<string, number> = coverageDurations;
+    const unitSeconds = shards.map((shard) =>
+      shard.files.reduce((sum, file) => sum + durations[file]!, 0)
+    );
+    // Measured from the files themselves, so a plan that ignored the reserve
+    // and gave shard 1 a full share would fail here.
+    assert(unitSeconds[0]! < Math.min(...unitSeconds.slice(1)));
   });
 });
