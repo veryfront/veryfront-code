@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
 import { assertEquals, assertInstanceOf, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { isRequestFromLoopbackPeer } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
@@ -303,17 +304,9 @@ describe("toNodeHandler", () => {
   it("streams a POST request body into the Web Request", async () => {
     // A Node IncomingMessage is an async-iterable stream, so the adapter has to
     // forward it as the Request body (which also requires duplex: "half").
-    const events = new EventEmitter();
     const req = Object.assign(
-      new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode('{"a":1}'));
-          controller.close();
-        },
-      }),
+      Readable.from([new TextEncoder().encode('{"a":1}')]),
       {
-        once: events.once.bind(events),
-        off: events.off.bind(events),
         method: "POST",
         url: "/api",
         headers: { host: "localhost", "content-type": "application/json" },

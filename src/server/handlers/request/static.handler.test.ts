@@ -3,6 +3,7 @@ import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/as
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { HandlerContext } from "../types.ts";
 import { StaticHandler } from "./static.handler.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { getAdapter } from "#veryfront/platform/adapters/detect.ts";
 import {
   makeTempDir,
@@ -30,6 +31,39 @@ function makeCtx(overrides: Partial<HandlerContext> = {}): HandlerContext {
 }
 
 describe("server/handlers/request/static.handler", () => {
+  it("keeps response metadata consistent across request methods", async () => {
+    const handler = new StaticHandler();
+    const adapter = createMockAdapter();
+    adapter.fs.files.set("/project/public/style.css", "body {}");
+    const ctx = makeCtx({ projectDir: "/project", adapter });
+    const url = "https://example.com/style.css";
+    const first = await handler.handle(new Request(url), ctx);
+    assertEquals(first.response?.headers.get("cache-control"), "public, max-age=3600");
+    const etag = first.response?.headers.get("etag");
+    assertExists(etag);
+    adapter.env.set("VERYFRONT_BEARER_TOKEN", "test");
+    for (
+      const [request, status] of [
+        [new Request(url), 200],
+        [new Request(url, { method: "HEAD" }), 200],
+        [new Request(url, { headers: { "if-none-match": etag } }), 304],
+      ] as const
+    ) {
+      const { response } = await handler.handle(request, ctx);
+      assertEquals(response?.status, status);
+      assertEquals(response?.headers.get("cache-control"), "private, max-age=3600");
+    }
+
+    const preview = await handler.handle(new Request(url), {
+      ...ctx,
+      requestContext: { ...ctx.requestContext!, mode: "preview" },
+    });
+    assertEquals(
+      preview.response?.headers.get("cache-control"),
+      "no-cache, no-store, must-revalidate",
+    );
+  });
+
   it("serves generated production build assets under /_veryfront", async () => {
     const handler = new StaticHandler();
     let resolvedPath = "";

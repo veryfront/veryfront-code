@@ -89,6 +89,23 @@ function withLocalFallback(hosted: ProjectFiles, local: ProjectFiles): ProjectFi
   };
 }
 
+/** Select project sources consistently across local and hosted paths. */
+function excluded(path: string): boolean {
+  return path.split(/[\\/]/).some((part) => {
+    const name = part.toLowerCase();
+    return name.startsWith(".env") || name === ".git" || name === "node_modules";
+  });
+}
+
+type LocatedPath = string | { notFound: true } | { escapes: true };
+
+function writablePath(path: string, location: LocatedPath): string {
+  if (typeof location === "string") return location;
+  throw new Error(
+    "escapes" in location ? `Path escapes project directory: ${path}` : `File not found: ${path}`,
+  );
+}
+
 /** True when `target` is the same as, or nested under, `root` (both canonical). */
 function isWithin(root: string, target: string): boolean {
   const r = root.replace(/\\/g, "/");
@@ -100,7 +117,8 @@ function isWithin(root: string, target: string): boolean {
 export function localProjectFiles(root: string): ProjectFiles {
   // Canonicalize both sides so a symlink that points outside the project is
   // resolved to its real target before the containment check.
-  async function locate(path: string): Promise<string | { notFound: true } | { escapes: true }> {
+  async function locate(path: string): Promise<LocatedPath> {
+    if (excluded(path)) return { notFound: true };
     let projectDir: string;
     let absolute: string;
     try {
@@ -109,7 +127,9 @@ export function localProjectFiles(root: string): ProjectFiles {
     } catch {
       return { notFound: true };
     }
-    return isWithin(projectDir, absolute) ? absolute : { escapes: true };
+    if (!isWithin(projectDir, absolute)) return { escapes: true };
+    // A project alias can resolve to a different file inside the same root.
+    return excluded(absolute.slice(projectDir.length)) ? { notFound: true } : absolute;
   }
 
   return {
@@ -119,7 +139,7 @@ export function localProjectFiles(root: string): ProjectFiles {
       // `readDir` streams entries, so collect the files before filtering.
       const files: string[] = [];
       for await (const entry of readDir(absolute)) {
-        if (entry.isFile) files.push(entry.name);
+        if (entry.isFile && !excluded(entry.name)) files.push(entry.name);
       }
       return { files };
     },
@@ -129,15 +149,7 @@ export function localProjectFiles(root: string): ProjectFiles {
       return { content: await readTextFile(absolute) };
     },
     async write(path, content) {
-      const absolute = await locate(path);
-      if (typeof absolute !== "string") {
-        throw new Error(
-          "escapes" in absolute
-            ? `Path escapes project directory: ${path}`
-            : `File not found: ${path}`,
-        );
-      }
-      await writeTextFile(absolute, content);
+      await writeTextFile(writablePath(path, await locate(path)), content);
     },
     async notFoundHint() {
       // A scaffolded project always has the `tools/` folder these tools live
@@ -152,16 +164,18 @@ export function localProjectFiles(root: string): ProjectFiles {
 /**
  * Normalize a project-relative path for the platform file API.
  *
- * Returns `null` for a path that leaves the project root. An empty string is
- * the project root.
+ * An empty string is the project root.
  */
-function projectPath(path: string): string | null {
+function projectPath(path: string): LocatedPath {
+  if (excluded(path)) return { notFound: true };
   const segments: string[] = [];
-  if (path.startsWith("/") || path.startsWith("\\") || /^[A-Za-z]:/.test(path)) return null;
+  if (path.startsWith("/") || path.startsWith("\\") || /^[A-Za-z]:/.test(path)) {
+    return { escapes: true };
+  }
   for (const segment of path.split(/[\\/]+/)) {
     if (segment === "" || segment === ".") continue;
     if (segment === "..") {
-      if (segments.length === 0) return null;
+      if (segments.length === 0) return { escapes: true };
       segments.pop();
       continue;
     }
@@ -192,7 +206,7 @@ export function hostedProjectFiles(
   return {
     async list(directory) {
       const dir = projectPath(directory);
-      if (dir === null) return { escapes: true };
+      if (typeof dir !== "string") return dir;
       // `*` matches one path segment, so `app/*` is the files directly in `app`.
       const pattern = dir === "" ? "*" : `${dir}/*`;
       const files: string[] = [];
@@ -211,7 +225,9 @@ export function hostedProjectFiles(
         for (const entry of entries) {
           // Every entry is a file; `type` is its kind (page, component, function or file).
           const { path } = record(entry);
-          if (typeof path === "string") files.push(path.slice(path.lastIndexOf("/") + 1));
+          if (typeof path === "string" && !excluded(path)) {
+            files.push(path.slice(path.lastIndexOf("/") + 1));
+          }
         }
         const next = record(result.page_info).next;
         if (typeof next !== "string" || next === "") break;
@@ -223,7 +239,7 @@ export function hostedProjectFiles(
     },
     async read(path) {
       const file = projectPath(path);
-      if (file === null) return { escapes: true };
+      if (typeof file !== "string") return file;
       let result: Record<string, unknown>;
       try {
         result = record(await execute("veryfront__get_file", { ...scope, file_path: file }));
@@ -237,8 +253,7 @@ export function hostedProjectFiles(
       return typeof result.content === "string" ? { content: result.content } : { notFound: true };
     },
     async write(path, content) {
-      const file = projectPath(path);
-      if (file === null) throw new Error(`Path escapes project directory: ${path}`);
+      const file = writablePath(path, projectPath(path));
       assertNotErrorResult(
         record(await execute("veryfront__update_file", { ...scope, file_path: file, content })),
         "veryfront__update_file",

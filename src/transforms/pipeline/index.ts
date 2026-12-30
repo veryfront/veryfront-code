@@ -308,15 +308,19 @@ export function runPipeline(
             projectDir,
             effectiveOptions.readFile,
             effectiveOptions.dependencyHashCache,
+            effectiveOptions.importMapAdapter,
           ),
         ]);
-        cacheKey = generateCacheKey(
-          filePath,
-          ctx.contentHash,
-          effectiveOptions.ssr ?? false,
-          effectiveOptions.studioEmbed ?? false,
-          { depsHash, configHash, projectId: effectiveOptions.projectId },
-        );
+        // An incomplete dependency scan cannot safely identify reusable output.
+        if (!effectiveOptions.readFile || depsHash !== undefined) {
+          cacheKey = generateCacheKey(
+            filePath,
+            ctx.contentHash,
+            effectiveOptions.ssr ?? false,
+            effectiveOptions.studioEmbed ?? false,
+            { depsHash, configHash, projectId: effectiveOptions.projectId },
+          );
+        }
       }
 
       const cached = cacheKey ? await getCachedTransformAsync(cacheKey) : undefined;
@@ -479,11 +483,18 @@ async function computeDepsHashSafe(
   projectDir: string,
   readFile?: (path: string) => Promise<string>,
   dependencyHashCache?: TransformOptions["dependencyHashCache"],
+  importMapAdapter?: RuntimeAdapter,
 ): Promise<string | undefined> {
   if (!readFile) return undefined;
 
   try {
-    return await computeDepsHash(filePath, readFile, projectDir, dependencyHashCache);
+    return await computeDepsHash(
+      filePath,
+      readFile,
+      projectDir,
+      dependencyHashCache,
+      importMapAdapter,
+    );
   } catch (err) {
     logger.debug("depsHash computation failed, skipping", {
       file: filePath.slice(-60),
@@ -560,7 +571,11 @@ function hasSymlinkFreeSemantics(adapter: unknown): boolean {
  * source roots are the only native-read exception. Every other outside path
  * rejects before either filesystem can inspect it.
  */
-function buildReadFile(adapter: unknown, projectDir: string): (path: string) => Promise<string> {
+export function buildReadFile(
+  adapter: unknown,
+  projectDir: string,
+  plannedSources?: ReadonlyMap<string, string>,
+): (path: string) => Promise<string> {
   const adapterRead = extractReadFile(adapter);
   const adapterRealPath = extractRealPath(adapter);
   const adapterIsSymlinkFree = hasSymlinkFreeSemantics(adapter);
@@ -586,8 +601,8 @@ function buildReadFile(adapter: unknown, projectDir: string): (path: string) => 
         canonicalProjectRoot,
         canonicalize(candidatePath),
       ]);
-    } catch {
-      throw new Error("Transform dependency reader cannot verify project containment");
+    } catch (cause) {
+      throw new Error("Transform dependency reader cannot verify project containment", { cause });
     }
     if (!isWithinDirectory(canonicalRoot, canonicalCandidate)) rejectOutsideProject();
     return canonicalCandidate;
@@ -610,6 +625,10 @@ function buildReadFile(adapter: unknown, projectDir: string): (path: string) => 
       rejectOutsideProject();
     }
     const readPath = await canonicalizeProjectPath(candidatePath);
+    // Hash the same bytes the module loader resolved, but only after the
+    // dependency passes the same containment checks as a fresh read.
+    const planned = plannedSources?.get(candidatePath);
+    if (planned !== undefined) return planned;
     if (adapterRead) return adapterRead(adapterIsSymlinkFree ? normalizedPath : readPath);
     return fs.readTextFile(readPath);
   };

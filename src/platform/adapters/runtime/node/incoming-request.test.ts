@@ -7,6 +7,17 @@ import {
 } from "./incoming-request.ts";
 
 describe("Node incoming request", () => {
+  for (const target of ["http://proxy.test/api/items?q=1", "https://proxy.test/api/items?q=1"]) {
+    it(`round trips an additional request target (${target.split(":")[0]})`, () => {
+      const req = {
+        url: target,
+        httpVersionMajor: 1,
+        headers: { host: "example.test" },
+      } as unknown as import("node:http").IncomingMessage;
+      assertEquals(incomingRequestUrl(req, "localhost"), "http://example.test/api/items?q=1");
+    });
+  }
+
   for (const version of [1, 2]) {
     it(`round trips an HTTP/${version} request target`, () => {
       const req = {

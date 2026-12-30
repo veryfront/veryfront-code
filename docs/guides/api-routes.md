@@ -162,6 +162,10 @@ Self-hosted app and pages routes that run in the server process accept up to
 body. If the body exceeds the limit, Veryfront returns HTTP 413 before
 calling the route handler.
 
+Veryfront buffers the complete body before calling an in-process route.
+A route that reads `request.body` receives buffered bytes after the upload
+finishes.
+
 Export `maxBodySize` as a non-negative integer in bytes to change the limit
 for one route. Include form fields and multipart boundaries when you size an
 upload route. This route accepts up to 5 MiB.
@@ -180,6 +184,12 @@ Isolated workers keep their separate 10 MiB limit. For workflow requests,
 `createWorkflowHandler` also applies a 1 MiB default. To accept larger
 workflow inputs, set `maxBodySize` in the handler options and on the route
 that mounts it. The smaller limit applies.
+
+Routes that mount `createChatUploadHandler` or `createUploadHandler` also need
+this export. Set it to the factory's complete multipart budget, including
+form fields and boundaries. A factory option does not change the route limit.
+See the [chat upload example](./chat-ui.md) and
+[RAG upload example](./build-a-rag-app.md).
 
 ### JSON body
 

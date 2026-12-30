@@ -1,3 +1,4 @@
+import { applyAssetCache } from "../utils/asset-cache.ts";
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { joinPath, normalizePath } from "#veryfront/utils/path-utils.ts";
@@ -189,13 +190,13 @@ export class LibModulesHandler extends BaseHandler {
 
     const builder = this.createResponseBuilder(ctx).withCORS(req, ctx.securityConfig?.cors);
 
+    applyAssetCache(builder, ctx, ctx.isLocalProject ? "no-cache" : "immutable");
     if (hasMatchingEtag(req, etag)) {
       return this.respond(
         builder.withSecurity(ctx.securityConfig ?? undefined, req).notModified(etag),
       );
     }
 
-    const isDev = !!ctx.isLocalProject;
     const body = method === "HEAD" ? null : content;
 
     this.logDebug(
@@ -207,7 +208,6 @@ export class LibModulesHandler extends BaseHandler {
     return this.respond(
       builder
         .withSecurity(ctx.securityConfig ?? undefined, req)
-        .withCache(isDev ? "no-cache" : "immutable")
         .withETag(etag)
         .withContentType("application/javascript; charset=utf-8", body, HTTP_OK),
     );

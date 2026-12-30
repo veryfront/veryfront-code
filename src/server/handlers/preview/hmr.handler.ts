@@ -22,6 +22,9 @@ import {
 import { handleHmrClientMessage } from "./hmr-client-message.ts";
 import { getPingIntervalMs, startPingInterval, stopPingInterval } from "./hmr-ping-keepalive.ts";
 import { broadcastUpdate, getMetrics } from "./hmr-message-router.ts";
+import { getEffectiveRequestOrigin } from "../../utils/request-host.ts";
+import { isTrustedLocalControlRequest } from "#veryfront/security/http/local-control-request.ts";
+import { acceptsPreviewOrigin } from "#veryfront/security/http/preview-origin.ts";
 import { requestForWebSocketUpgrade } from "#veryfront/security/http/ingress-credentials.ts";
 
 const logger = serverLogger.component("hmr-handler");
@@ -104,6 +107,16 @@ export class HMRHandler extends BaseHandler {
       return this.continue();
     }
 
+    const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket";
+    if (upgrade) {
+      const site = ctx.requestOrigin === undefined
+        ? getEffectiveRequestOrigin(req)
+        : ctx.requestOrigin;
+      if (!acceptsPreviewOrigin(req.headers.get("origin"), site)) {
+        return this.respond(new Response("Forbidden", { status: 403 }));
+      }
+    }
+
     HMRHandler.initialize();
 
     // In proxy mode, ensure the adapter is initialized so WebSocketManager connects
@@ -118,22 +131,20 @@ export class HMRHandler extends BaseHandler {
       });
     }
 
-    if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-      return this.respond(
-        new Response(
-          JSON.stringify({
-            status: "ok",
-            clients: getClientCount(),
-            clientDetails: getClientDetails(),
-            metrics: {
-              ...getMetrics(),
-              reloadNotifierMetrics: ReloadNotifier.getMetrics(),
-            },
-            message: "HMR WebSocket endpoint - connect via WebSocket",
-          }),
-          { headers: { "content-type": "application/json" } },
-        ),
-      );
+    if (!upgrade) {
+      const status = {
+        status: "ok",
+        message: "HMR WebSocket endpoint - connect via WebSocket",
+      };
+      const body = isLocal && isTrustedLocalControlRequest(req)
+        ? {
+          ...status,
+          clients: getClientCount(),
+          clientDetails: getClientDetails(),
+          metrics: { ...getMetrics(), reloadNotifierMetrics: ReloadNotifier.getMetrics() },
+        }
+        : status;
+      return this.respond(Response.json(body, { headers: { "cache-control": "no-store" } }));
     }
 
     if (!ctx.adapter?.server) {

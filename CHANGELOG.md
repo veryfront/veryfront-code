@@ -6,15 +6,33 @@ versions are listed at
 
 ## Unreleased
 
-### Breaking
+### Breaking: Skill scripts take arguments, not environment variables
 
-#### Set the request size for large API uploads
+`veryfront__execute_skill_script` no longer has an `env` input. This affects only
+skills whose instructions tell the agent to set a variable for a script. Pass the
+value in `args` and read it as an argument in the script. A custom
+`SkillScriptExecutor` no longer gets `env` from this tool.
+
+A server in proxy mode, or one that is pinned to a single project, no longer runs
+skill scripts itself. Without a sandbox credential, the tool now returns an error.
+Set `SANDBOX_AUTH_TOKEN` or `VERYFRONT_API_TOKEN` there. `veryfront dev`,
+`veryfront start` and a self-hosted `veryfront serve` run scripts as before.
+
+### Breaking: Set the request size for large API uploads
 
 Self-hosted API routes that run in the server process and workflow HTTP
 handlers now default to 1 MiB per body. Larger bodies receive HTTP 413.
 Before upgrading, [set `maxBodySize` in bytes](docs/guides/api-routes.md#set-a-request-body-limit)
 on routes that accept larger requests. For workflows, set it in the
 `createWorkflowHandler` options too.
+
+This also applies to routes that mount `createChatUploadHandler` or
+`createUploadHandler`. Match the route export to the factory's complete
+multipart budget. The chat and RAG guides and the docs-agent template include
+the required export. Factory options alone do not change the route limit.
+
+In-process routes now buffer the full body before invoking the handler.
+Request-body streams become available after the upload finishes.
 
 ## 0.1.1298 - 2026-12-30
 

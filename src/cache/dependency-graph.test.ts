@@ -190,6 +190,11 @@ describe("filterLocalImports", () => {
 });
 
 describe("normalizeSpecifierToPath", () => {
+  it("keeps non-local module specifiers unchanged", () => {
+    const url = "https://example.com/view.tsx";
+    expect(normalizeSpecifierToPath(url, "/project/page.tsx", "/project")).toBe(url);
+  });
+
   it("should normalize @/ alias to project path", () => {
     const result = normalizeSpecifierToPath(
       "@/components/Button",

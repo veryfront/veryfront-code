@@ -15,9 +15,15 @@ import {
   ServerResponse,
 } from "node:http";
 import { createConnection } from "node:net";
+import { connect as connectHttp2, createServer as createHttp2Server } from "node:http2";
 import { isNode } from "#veryfront/platform/compat/runtime.ts";
 import { createWebSocketUpgradeResponse } from "../../base.ts";
-import { createNodeServer, createNodeServerWithStartupOwner, NodeServer } from "./http-server.ts";
+import {
+  createNodeRequestListener,
+  createNodeServer,
+  createNodeServerWithStartupOwner,
+  NodeServer,
+} from "./http-server.ts";
 import type { NodeHttpServer } from "./types.ts";
 import { NodeServerAdapter } from "./websocket-adapter.ts";
 import { getRequestPeerProvenance, getRequestTransportLifetime } from "../shared/request-peer.ts";
@@ -25,6 +31,9 @@ import { isTrustedLocalControlRequest } from "#veryfront/security/http/local-con
 import { ProxyRequestDrainTracker } from "#veryfront/proxy/request-drain.ts";
 import { WsNodeWebSocketServerProvider } from "../../../../../extensions/ext-node-websocket-ws/src/index.ts";
 import { NODE_WEBSOCKET_SERVER_PROVIDER_PACKAGE } from "#veryfront/extensions/websocket";
+import { toNodeHandler } from "#veryfront/server/node-handler.ts";
+import { createWorkflowHandler } from "#veryfront/workflow/http/handler.ts";
+import type { WorkflowClient } from "#veryfront/workflow/api/index.ts";
 
 function createHttpServer(
   close: NodeHttpServer["close"],
@@ -38,6 +47,85 @@ function createHttpServer(
 function rawHttpTransport(server: object): ReturnType<typeof createServer> {
   return (server as { server: ReturnType<typeof createServer> }).server;
 }
+
+for (const adapter of ["public", "runtime"] as const) {
+  for (const declaredLength of [false, true]) {
+    it(`completes body handling (${adapter}, ${declaredLength ? "fixed" : "streamed"})`, async () => {
+      if (!isNode) return;
+      const { POST } = createWorkflowHandler({} as WorkflowClient, {
+        authorize: () => "test-user",
+        maxBodySize: 3,
+      });
+      const runtime = adapter === "runtime"
+        ? await createNodeServer(POST, { hostname: "127.0.0.1", port: 0 })
+        : undefined;
+      const server = runtime ? rawHttpTransport(runtime) : createServer(toNodeHandler(POST));
+      if (!runtime) {
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      }
+      const address = server.address() as import("node:net").AddressInfo;
+      const client = nodeRequest({
+        host: "127.0.0.1",
+        port: address.port,
+        path: "/api/workflows/example/start",
+        method: "POST",
+        headers: declaredLength ? { "content-length": "4" } : {},
+        agent: false,
+      });
+      try {
+        const result = new Promise<number | undefined>((resolve, reject) => {
+          client.once("error", reject);
+          client.once("response", (response) => {
+            response.resume();
+            response.once("error", reject);
+            response.once("end", () => resolve(response.statusCode));
+          });
+        });
+        client.write("1234");
+        assertEquals(await withTimeout(result, 2_000, "Response did not finish"), 413);
+      } finally {
+        client.destroy();
+        if (runtime) await runtime.stop();
+        else {
+          server.closeAllConnections();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+      }
+    });
+  }
+}
+
+it("completes body handling (HTTP/2)", async () => {
+  if (!isNode) return;
+  const { POST } = createWorkflowHandler({} as WorkflowClient, {
+    authorize: () => "test-user",
+    maxBodySize: 3,
+  });
+  const listener = createNodeRequestListener(POST);
+  const server = createHttp2Server((request, response) => void listener(request, response));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as import("node:net").AddressInfo;
+  const session = connectHttp2(`http://127.0.0.1:${address.port}`);
+  const client = session.request({ ":method": "POST", ":path": "/api/workflows/example/start" });
+  try {
+    const result = new Promise<number | undefined>((resolve, reject) => {
+      let status: number | undefined;
+      session.once("error", reject);
+      client.once("error", reject);
+      client.once("response", (headers) => {
+        status = headers[":status"];
+      });
+      client.once("end", () => resolve(status));
+      client.resume();
+    });
+    client.write("1234");
+    assertEquals(await withTimeout(result, 2_000, "Response did not finish"), 413);
+  } finally {
+    client.close();
+    session.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
 
 function withTimeout<T>(
   promise: Promise<T>,

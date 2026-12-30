@@ -2,6 +2,7 @@ import {
   createIncomingRequest,
   createUpgradeId,
   incomingRequestUrl,
+  isIncomingRequestBodyCancelled,
   NativeAbortController,
 } from "./incoming-request.ts";
 import {
@@ -591,6 +592,14 @@ export function createNodeRequestListener(
       }
       if (setCookies.length > 0 && !connectionHeaders?.has("set-cookie")) {
         _res.setHeader("set-cookie", setCookies);
+      }
+
+      if (isIncomingRequestBodyCancelled(_req)) {
+        if (http2) _res.once("finish", () => _req.destroy());
+        else {
+          (_res as import("node:http").ServerResponse).shouldKeepAlive = false;
+          _res.setHeader("connection", "close");
+        }
       }
 
       // The public listener commits the status before pulling the first chunk.

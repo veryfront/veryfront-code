@@ -63,6 +63,24 @@ function createRuntime(nativeServer: FakeNativeServer): {
 }
 
 describe("Deno HTTP server lifecycle", () => {
+  it("round trips a request target", async () => {
+    const native = new FakeNativeServer();
+    const fake = createRuntime(native);
+    const server = await createDenoServerWithRuntime(
+      fake.runtime,
+      (request) => new Response(request.url),
+    );
+    try {
+      const request = new Request("http://example.test//catalog/items?q=1");
+      const response = await fake.getOptions().handler(request, {
+        remoteAddr: { transport: "tcp", hostname: "127.0.0.1", port: 52_000 },
+      });
+      assertEquals(await response.text(), "http://example.test//catalog/items?q=1");
+    } finally {
+      await server.stop();
+    }
+  });
+
   it("admits a real Deno loopback listener request with native peer provenance", async () => {
     const server = await createDenoServer((request) =>
       new Response(null, {

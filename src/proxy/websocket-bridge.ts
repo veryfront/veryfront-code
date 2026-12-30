@@ -1,4 +1,6 @@
 import type { WebSocketUpgradeOptions } from "#veryfront/platform/compat/http/index.ts";
+import { acceptsPreviewOrigin } from "#veryfront/security/http/preview-origin.ts";
+import { getEffectiveRequestOrigin } from "#veryfront/server/utils/request-host.ts";
 import { createProxyContextHeaders } from "./handler.ts";
 import type { ProxyContext, ProxyRequestOptions } from "./handler.ts";
 
@@ -15,7 +17,19 @@ export async function authorizeWebSocketRequest(
   resolveContext: (req: Request, options: ProxyRequestOptions) => Promise<ProxyContext>,
 ): Promise<WebSocketAuthorization> {
   const context = await resolveContext(req, { url });
-  return context.error ? { allowed: false, error: context.error } : { allowed: true, context };
+  if (context.error) return { allowed: false, error: context.error };
+
+  if (url.pathname === "/_ws" && (context.environment === "preview" || context.isLocalProject)) {
+    // Match the renderer hop: the proxy supplies the authority, and TLS may end at the edge.
+    const headers = new Headers({ host: context.requestAuthority ?? context.host });
+    const proto = req.headers.get("x-forwarded-proto");
+    if (proto !== null && url.protocol === "http:") headers.set("x-forwarded-proto", proto);
+    const site = getEffectiveRequestOrigin(new Request(url, { headers }), url, true);
+    if (!acceptsPreviewOrigin(req.headers.get("origin"), site)) {
+      return { allowed: false, error: { status: 403, message: "Forbidden" } };
+    }
+  }
+  return { allowed: true, context };
 }
 
 /** The upstream hop the proxy opens to the renderer for a browser WebSocket. */
