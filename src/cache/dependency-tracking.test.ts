@@ -1,6 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { expect } from "#std/expect.ts";
+import { assertRejects } from "#veryfront/testing/assert.ts";
+import { register, resolve } from "#veryfront/extensions/contracts.ts";
+import type { Bundler } from "#veryfront/extensions/bundler/bundler.ts";
 import {
   computeDepsHash,
   createDependencyHashCache,
@@ -12,7 +15,9 @@ import { buildTransformCacheKey } from "./keys.ts";
 function createGetContent(files: Map<string, string>): (p: string) => Promise<string> {
   return (p) => {
     const content = files.get(p);
-    if (content == null) return Promise.reject(new Error(`not found: ${p}`));
+    if (content == null) {
+      return Promise.reject(Object.assign(new Error(`not found: ${p}`), { code: "ENOENT" }));
+    }
     return Promise.resolve(content);
   };
 }
@@ -21,7 +26,7 @@ describe("Dependency tracking cache invalidation", () => {
   describe("computeDepsHash", () => {
     it("tracks imports through TSX closing tags and invalidates imported components", async () => {
       const page = "/project/app/page.tsx";
-      const component = "/project/components/card.js";
+      const component = "/project/components/card.tsx";
       const source = `import { Card } from "../components/card.tsx";
         export default function Page() { return <main><Card /></main>; }`;
       const files = new Map<string, string>([
@@ -86,6 +91,67 @@ describe("Dependency tracking cache invalidation", () => {
       expect(invalidateDependencyHashCache(cache, ["/project/app/label.js"])).toBe(3);
       const after = await computeDepsHash(page, createGetContent(files), "/project", cache);
       expect(after).not.toBe(before);
+    });
+
+    it("rebuilds the same page after a transient compiler failure in a dependency", async () => {
+      const page = "/project/page.tsx";
+      const card = `import { label } from "./label.ts"; export const Card = () => <p>{label}</p>;`;
+      const getContent = createGetContent(
+        new Map([
+          [
+            page,
+            `import "./left.js"; import "./right.js"; export default () => <main>page</main>;`,
+          ],
+          ["/project/left.js", `export { Card } from "./card.tsx";`],
+          ["/project/right.js", `export { Card } from "./card.tsx";`],
+          ["/project/card.js", card],
+          ["/project/label.js", `export const label = "ready";`],
+        ]),
+      );
+      const cache = createDependencyHashCache();
+      const bundler = resolve<Bundler>("Bundler");
+      let failed = false;
+      register<Bundler>("Bundler", {
+        bundle: (options) => bundler.bundle(options),
+        transform: (options) => {
+          if (!failed && options.code === card) {
+            failed = true;
+            return Promise.reject(new Error("compiler unavailable"));
+          }
+          return bundler.transform(options);
+        },
+      });
+      try {
+        await assertRejects(
+          () => computeDepsHash(page, getContent, "/project", cache),
+          Error,
+          "compiler unavailable",
+        );
+        expect(cache.completedModules.size).toBe(0);
+        const recovered = await computeDepsHash(page, getContent, "/project", cache);
+        expect(cache.graph.getTransitiveDependencies(page)).toContain("/project/label.js");
+        expect(recovered).toBe(await computeDepsHash(page, getContent, "/project"));
+      } finally {
+        register("Bundler", bundler);
+      }
+    });
+
+    it("does not substitute a sibling JS file when a TSX read fails transiently", async () => {
+      const page = "/project/page.tsx";
+      const component = "/project/card.tsx";
+      const read = createGetContent(
+        new Map([
+          [page, `import { Card } from "./card.tsx"; export default () => <main><Card /></main>;`],
+          [component, `export const Card = () => <p>current</p>;`],
+          ["/project/card.js", `export const Card = () => "unrelated";`],
+        ]),
+      );
+      const cache = createDependencyHashCache();
+      const busy = (path: string) =>
+        path === component ? Promise.reject(new Error("EBUSY")) : read(path);
+      await assertRejects(() => computeDepsHash(page, busy, "/project", cache), Error, "EBUSY");
+      await computeDepsHash(page, read, "/project", cache);
+      expect(cache.graph.getDirectDependencies(page)).toEqual([component]);
     });
 
     it("should produce different hash when dependency content changes", async () => {
@@ -216,11 +282,9 @@ describe("Dependency tracking cache invalidation", () => {
       const reads = new Map<string, number>();
       const cache = createDependencyHashCache();
 
-      const getContent = async (path: string): Promise<string> => {
+      const getContent = (path: string): Promise<string> => {
         reads.set(path, (reads.get(path) ?? 0) + 1);
-        const content = files.get(path);
-        if (content == null) throw new Error(`not found: ${path}`);
-        return content;
+        return createGetContent(files)(path);
       };
 
       await computeDepsHash("/project/pages/a.js", getContent, "/project", cache);
@@ -308,9 +372,7 @@ describe("Dependency tracking cache invalidation", () => {
       const getContent = async (path: string): Promise<string> => {
         reads.set(path, (reads.get(path) ?? 0) + 1);
         await Promise.resolve();
-        const content = files.get(path);
-        if (content == null) throw new Error(`not found: ${path}`);
-        return content;
+        return createGetContent(files)(path);
       };
 
       let timeout: ReturnType<typeof setTimeout> | undefined;

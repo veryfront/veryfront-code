@@ -5,6 +5,7 @@
 
 import { computeHash, logger as baseLogger } from "#veryfront/utils";
 import { parseAllImports } from "#veryfront/transforms/import-rewriter/parse-cache.ts";
+import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { getEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import {
   ESBUILD_SUPPORTED_FEATURES,
@@ -200,16 +201,12 @@ export async function extractImports(code: string): Promise<string[]> {
  * Filter imports to only local/relative paths (excludes npm, URLs, and framework imports).
  */
 export function filterLocalImports(specifiers: string[]): string[] {
-  return specifiers.filter((spec) => {
-    // Framework imports are resolved via import map, not filesystem
-    if (spec.startsWith("#veryfront/")) return false;
-    return (
-      spec.startsWith("./") ||
-      spec.startsWith("../") ||
-      spec.startsWith("@/") ||
-      spec.startsWith("file://")
-    );
-  });
+  return specifiers.filter(isLocalImport);
+}
+
+function isLocalImport(spec: string): boolean {
+  return spec.startsWith("./") || spec.startsWith("../") ||
+    spec.startsWith("@/") || spec.startsWith("file://");
 }
 
 export function normalizeSpecifierToPath(
@@ -217,6 +214,11 @@ export function normalizeSpecifierToPath(
   fromFile: string,
   projectDir: string,
 ): string {
+  if (!isLocalImport(specifier)) return specifier;
+  return normalizeExtension(resolveSourcePath(specifier, fromFile, projectDir));
+}
+
+function resolveSourcePath(specifier: string, fromFile: string, projectDir: string): string {
   if (specifier.startsWith("@/")) {
     return normalizeDependencyPath(`${projectDir}/${specifier.slice(2)}`, fromFile);
   }
@@ -249,7 +251,7 @@ function normalizeDependencyPath(path: string, fromFile: string): string {
     return `${path}.src`;
   }
 
-  return normalizeExtension(path);
+  return path;
 }
 
 function normalizeExtension(path: string): string {
@@ -262,13 +264,21 @@ export async function computeDepsHash(
   projectDir: string,
   cache: DependencyHashCache = createDependencyHashCache(),
 ): Promise<string> {
-  await enqueueDependencyGraphBuild(cache, () =>
-    buildDependencyGraph(
-      filePath,
-      cache,
-      getContent,
-      projectDir,
-    ));
+  await enqueueDependencyGraphBuild(cache, async () => {
+    const visited = new Set<string>();
+    try {
+      await buildDependencyGraph(filePath, cache, getContent, projectDir, visited);
+    } catch (error) {
+      // A sibling may have finished while another branch was still building
+      // their shared dependency. Discard only this traversal's partial work.
+      for (const path of visited) {
+        cache.completedModules.delete(path);
+        cache.contentHashes.delete(path);
+        cache.graph.removeModule(path);
+      }
+      throw error;
+    }
+  });
 
   const deps = [filePath, ...cache.graph.getTransitiveDependencies(filePath)].sort(compareStrings);
   const combinedHash = deps
@@ -297,7 +307,8 @@ async function buildDependencyGraph(
   cache: DependencyHashCache,
   getContent: (path: string) => Promise<string>,
   projectDir: string,
-  visited: Set<string> = new Set<string>(),
+  visited: Set<string>,
+  source?: string,
 ): Promise<void> {
   if (cache.completedModules.has(filePath)) return;
   if (visited.has(filePath)) return;
@@ -323,6 +334,7 @@ async function buildDependencyGraph(
     getContent,
     projectDir,
     visited,
+    source,
   );
   cache.inProgressModules.set(filePath, buildPromise);
 
@@ -339,10 +351,11 @@ async function buildDependencyGraphFresh(
   getContent: (path: string) => Promise<string>,
   projectDir: string,
   visited: Set<string>,
+  source?: string,
 ): Promise<void> {
   let content: string;
   try {
-    content = await getContent(filePath);
+    content = source ?? await getContent(filePath);
   } catch (error) {
     // A read failure may be transient (e.g., the file is mid-write during a hot
     // reload). Record an empty dependency set for this traversal but do NOT mark
@@ -355,31 +368,13 @@ async function buildDependencyGraphFresh(
 
   cache.contentHashes.set(filePath, await computeHash(content));
 
-  let normalizedDeps: string[];
+  let code: string;
   try {
-    // Dependency paths normalize TSX/JSX imports to .js, but readFile can still
-    // return authored JSX. Compile before using the JavaScript-only lexer.
-    const loader = getLoaderFromPath(filePath);
-    const esbuild = getEsbuild();
-    const options = {
-      loader: loader === "js" ? "tsx" as const : loader,
-      format: "esm" as const,
-      target: "esnext",
-      supported: ESBUILD_SUPPORTED_FEATURES,
-      jsx: "automatic" as const,
-      treeShaking: false,
-    };
-    const { code } = await esbuild.transform(content, options).catch((error: unknown) => {
-      // Normalization also erases .ts: an angle assertion is valid TypeScript
-      // but invalid TSX. Only a source diagnostic permits this syntax fallback.
-      if (loader !== "js" || !isEsbuildSourceDiagnostic(error)) throw error;
-      return esbuild.transform(content, { ...options, loader: "ts" });
-    });
-    const allImports = await extractImports(code);
-    normalizedDeps = filterLocalImports(allImports).map((spec) =>
-      normalizeSpecifierToPath(spec, filePath, projectDir)
-    );
+    code = await compileForImportScan(content, filePath);
   } catch (error) {
+    // Infrastructure failures must unwind the traversal before this module or
+    // its ancestors are marked complete. The pipeline can retry on its next build.
+    if (!isEsbuildSourceDiagnostic(error)) throw error;
     // A parse failure is deterministic for this exact content, so recording empty
     // deps and marking completed is safe — re-parsing identical bytes would fail
     // the same way. (If the file later changes, its content hash changes and the
@@ -390,11 +385,57 @@ async function buildDependencyGraphFresh(
     return;
   }
 
-  cache.graph.addModule(filePath, normalizedDeps);
+  const imports = filterLocalImports(await extractImports(code));
+  const paths = new Set(imports.map((spec) => resolveSourcePath(spec, filePath, projectDir)));
+  const deps = await Promise.all(Array.from(paths, async (path) => {
+    // Keep the authored filename for reads and invalidation. Some readers
+    // expose only compiled .js files, so retain that fallback for them.
+    const normalized = normalizeExtension(path);
+    if (path !== normalized && !cache.completedModules.has(path) && !visited.has(path)) {
+      try {
+        return { path, source: await getContent(path) };
+      } catch (error) {
+        if (!isNotFoundError(error)) throw error;
+        return { path: normalized };
+      }
+    }
+    return { path };
+  }));
+  cache.graph.addModule(filePath, deps.map((dep) => dep.path));
 
-  await Promise.all(
-    normalizedDeps.map((dep) => buildDependencyGraph(dep, cache, getContent, projectDir, visited)),
+  // Drain sibling writes before the next queued build can reuse the cache.
+  const results = await Promise.allSettled(
+    deps.map((dep) =>
+      buildDependencyGraph(dep.path, cache, getContent, projectDir, visited, dep.source)
+    ),
   );
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
+  }
 
   cache.completedModules.add(filePath);
+}
+
+async function compileForImportScan(content: string, filePath: string): Promise<string> {
+  // A .js path can still return authored JSX. Lower it before import lexing.
+  const loader = getLoaderFromPath(filePath);
+  if (loader === "css" || loader === "json") return "";
+  const esbuild = getEsbuild();
+  const options = {
+    loader: loader === "js" ? "tsx" as const : loader,
+    format: "esm" as const,
+    target: "esnext",
+    supported: ESBUILD_SUPPORTED_FEATURES,
+    jsx: "automatic" as const,
+    treeShaking: false,
+    // Keep value imports even when they have no local references.
+    tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
+  };
+  const { code } = await esbuild.transform(content, options).catch((error: unknown) => {
+    // Normalization also erases .ts: an angle assertion is valid TypeScript
+    // but invalid TSX. Only a source diagnostic permits this syntax fallback.
+    if (loader !== "js" || !isEsbuildSourceDiagnostic(error)) throw error;
+    return esbuild.transform(content, { ...options, loader: "ts" });
+  });
+  return code;
 }

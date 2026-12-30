@@ -284,6 +284,46 @@ describe(
       }
     });
 
+    it("invalidates an unchanged SSR page when its imported TSX component changes", async () => {
+      const projectDir = "/project";
+      const page = "/project/page.tsx";
+      const source = `import { Card } from "./card.tsx";
+        export default function Page() { return <main><Card /></main>; }`;
+      const files = new Map([
+        [page, source],
+        ["/project/card.tsx", `export const Card = () => <p>before</p>;`],
+      ]);
+      const readFile = pipelineInternals.buildReadFile({
+        fs: {
+          symlinkSemantics: "none",
+          readFile: (path: string) => {
+            const text = files.get(path);
+            return text === undefined
+              ? Promise.reject(new Error("File not found"))
+              : Promise.resolve(text);
+          },
+        },
+      }, projectDir);
+      const render = () =>
+        runPipeline(source, page, projectDir, {
+          projectId: "tsx-dependency-cache-project",
+          dev: false,
+          ssr: true,
+          readFile,
+        });
+
+      try {
+        destroyTransformCache();
+        assertEquals((await render()).cached, false);
+        assertEquals((await render()).cached, true);
+        files.set("/project/card.tsx", `export const Card = () => <p>after</p>;`);
+        assertEquals((await render()).cached, false);
+        assertEquals((await render()).cached, true);
+      } finally {
+        destroyTransformCache();
+      }
+    });
+
     it("invalidates cached transforms when the project import map changes", async () => {
       const projectDir = await makeTempDir({ prefix: "vf-pipeline-import-map-" });
       const mainFile = join(projectDir, "main.ts");
