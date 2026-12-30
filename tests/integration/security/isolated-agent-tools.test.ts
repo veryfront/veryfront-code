@@ -5,6 +5,7 @@
  * approvals. The project's code runs in a real project worker.
  */
 import "#veryfront/schemas/_test-setup.ts";
+import { checkProjectProcess, fixtureCredential } from "./runner-inputs.fixture.ts";
 import {
   assert,
   assertEquals,
@@ -56,6 +57,7 @@ function it(name: string, fn: () => void | Promise<void>): void {
   bddIt(name, { ignore: !isDeno }, fn);
 }
 
+const PLATFORM_TOKEN = fixtureCredential();
 const PROJECT_ID = "isolated-agent-tools";
 const PROJECT_DIR = "/test/isolated-agent-tools";
 const APPROVER = "11111111-1111-4111-8111-111111111111";
@@ -224,7 +226,7 @@ function inRun<T>(fn: () => Promise<T>): Promise<T> {
         normalizeSourceIntegrationPolicy({ allow: {} }),
         () =>
           runWithTrustedProjectEnv(
-            { REGION: "north", VERYFRONT_API_TOKEN: "run-credential" },
+            { REGION: "north", VERYFRONT_API_TOKEN: PLATFORM_TOKEN },
             { projectId: PROJECT_ID, projectSlug: PROJECT_ID },
             fn,
           ),
@@ -316,6 +318,20 @@ describe("agent tools in the project worker", () => {
     assertEquals(result.token, null);
     assert(!(result.context as string[]).includes("authToken"));
     assertEquals((globalThis as Record<string, unknown>).__vfProjectCodeRan, undefined);
+  });
+
+  it("keeps the run credential out of the tool process", async () => {
+    const authToken = fixtureCredential();
+    const query = crypto.randomUUID();
+    await checkProjectProcess({ platform: PLATFORM_TOKEN, authToken }, [query], async () => {
+      const { tools } = await discover(createSharedServerContext());
+      const result = await inRun(() =>
+        Promise.resolve(tools.get("lookup")!.execute({ query }, { authToken }))
+      );
+      const reply = result as { query: string; token: unknown };
+      assertEquals(reply.query, query);
+      assert(reply.token === null);
+    });
   });
 
   it("asks for a tool's approval here before its code runs", async () => {

@@ -15,7 +15,10 @@
 import { serverLogger } from "#veryfront/utils";
 import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
-import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import {
+  getHostEnv,
+  getTrustedProjectEnvSnapshot,
+} from "#veryfront/platform/compat/process/env.ts";
 import { getFrameworkRootFromMeta } from "#veryfront/platform/compat/vfs-paths.ts";
 import { isCompiledBinaryRuntime } from "./worker-permissions.ts";
 import { encodeRunnerFrame, readRunnerFrames } from "./runner-frame-codec.ts";
@@ -163,7 +166,7 @@ export function canPrestartProjectRunner(command?: readonly string[]): boolean {
 }
 
 function runnerEnvironment(): Record<string, string> {
-  // The runner starts from an empty environment. These three only tell Deno
+  // The runner starts from an empty environment. These settings only tell Deno
   // where its module cache is and keep its output plain.
   const env: Record<string, string> = { NO_COLOR: "1", DENO_NO_UPDATE_CHECK: "1" };
   for (const key of ["DENO_DIR", "HOME"]) {
@@ -173,18 +176,33 @@ function runnerEnvironment(): Record<string, string> {
   return env;
 }
 
+// The scoped Deno.Command adds the current project snapshot even with clearEnv.
+// Only the worker protocol may supply project values, after server-only keys are
+// removed. Use an empty scope for both the runner and its dependency cache.
+async function createRunnerCommand(
+  executable: string,
+  options: Omit<Deno.CommandOptions, "env" | "clearEnv">,
+): Promise<Deno.Command> {
+  const create = () =>
+    new Deno.Command(executable, { ...options, clearEnv: true, env: runnerEnvironment() });
+  if (getTrustedProjectEnvSnapshot() === undefined) return create();
+  // Loading storage installs the project environment views. Only import it
+  // where the server has already registered a project scope.
+  const { runWithProjectEnv } = await import("#veryfront/server/project-env/storage.ts");
+  return runWithProjectEnv({}, create);
+}
+
 // Deno's import permission does not prevent npm downloads. Resolve dependencies
 // without executing them before the source runner starts in cache-only mode.
 async function cacheSourceModules(modules: string[], flags: string[] = []): Promise<void> {
   const signal = AbortSignal.timeout(30_000);
-  const result = await new Deno.Command(Deno.execPath(), {
+  const command = await createRunnerCommand(Deno.execPath(), {
     args: ["cache", "--no-check", ...flags, ...modules],
-    clearEnv: true,
-    env: runnerEnvironment(),
     signal,
     stdout: "null",
     stderr: "piped",
-  }).output();
+  });
+  const result = await command.output();
   if (!result.success) {
     // Registry URLs, file paths and package names in stderr can be private.
     const diagnostic = new TextDecoder().decode(result.stderr);
@@ -555,14 +573,14 @@ export class ProjectRunnerProcess {
     const runnerCommand = this.command ?? defaultRunnerCommand(this.permissions, socketPath);
     const command = launcher === null ? runnerCommand : [launcher, ...runnerCommand];
     const token = crypto.randomUUID() + crypto.randomUUID();
-    const child = new Deno.Command(command[0]!, {
+    const launchCommand = await createRunnerCommand(command[0]!, {
       args: [...command.slice(1), socketPath],
       stdin: "piped",
       stdout: "inherit",
       stderr: "inherit",
-      clearEnv: true,
-      env: runnerEnvironment(),
-    }).spawn();
+    });
+    if (this.ended) throw new RunnerStartError("was stopped while starting");
+    const child = launchCommand.spawn();
     this.child = child;
     this.spawned = true;
     // A runner must not keep the host alive once the host has nothing else to do.
