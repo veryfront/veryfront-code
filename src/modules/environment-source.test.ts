@@ -32,9 +32,11 @@ describe("modules/environment-source", () => {
     );
   });
 
-  it("uses a source again when only the server's own token differs", () => {
-    assertEquals(sourceFor("token", "r", { A: "1", VERYFRONT_API_TOKEN: "x" }), "r");
-    assertEquals(sourceFor("token", "r", { A: "1", VERYFRONT_API_TOKEN: "y" }), "r");
+  it("compares every variable that a module can read", () => {
+    for (const name of ["VERYFRONT_API_TOKEN", "VERYFRONT_API_TOKEN_FILE"]) {
+      assertEquals(sourceFor(name, "r", { A: "1", [name]: "x" }), "r");
+      assertEquals(sourceFor(name, "r", { A: "1", [name]: "y" }), "r.env-2");
+    }
   });
 
   it("keeps an unknown environment and no project environment apart from an empty one", () => {

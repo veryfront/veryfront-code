@@ -12,7 +12,6 @@ import {
   type ProjectEnvSnapshot,
 } from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
-import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
 import { rendererLogger } from "#veryfront/utils";
 
 const logger = rendererLogger.component("module-environment");
@@ -40,7 +39,7 @@ function hasSameVariables(a: Variables, b: Variables): boolean {
 
 function readVariables(snapshot: ProjectEnvSnapshot | undefined): Variables {
   if (snapshot === undefined) return "host";
-  return isProjectEnvUnavailable(snapshot) ? "unknown" : withoutServerOnlyVariables(snapshot);
+  return isProjectEnvUnavailable(snapshot) ? "unknown" : { ...snapshot };
 }
 
 function getCopy(projectId: string, sourceId: string): number {
