@@ -11120,6 +11120,7 @@ export default tool({
     await entered.promise;
     try {
       await time.tickAsync(10 * 60 * 1_000 + 1);
+      await time.runMicrotasks();
       assertEquals(answered, true, "the runtime must leave five minutes for transport and cleanup");
       const { payload } = await pending;
       assertEquals(payload.status, "waiting");
