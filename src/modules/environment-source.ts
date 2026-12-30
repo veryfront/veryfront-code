@@ -12,6 +12,7 @@ import {
   type ProjectEnvSnapshot,
 } from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
+import { arePackagesSeparate, setPackageCopy } from "./package-copies.ts";
 import { rendererLogger } from "#veryfront/utils";
 
 const logger = rendererLogger.component("module-environment");
@@ -92,5 +93,11 @@ export function getModuleSourceId<T extends string | undefined>(projectId: strin
   const place = copy === 1 && !sourceId.includes(SEPARATOR)
     ? sourceId
     : `${sourceId}${SEPARATOR}${copy}`;
+  if (arePackagesSeparate()) {
+    // Releases and branches with the same variables share packages. Preview code stays apart.
+    const kind = getPlainModuleSource(sourceId).startsWith("preview") ? "preview" : "published";
+    const packages = JSON.stringify([projectId, kind, getCopy(projectId, `packages:${kind}`)]);
+    setPackageCopy(projectId, place, packages);
+  }
   return place as T;
 }
