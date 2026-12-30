@@ -13,6 +13,8 @@
  *   return Boolean(token && request.headers.get("authorization") === `Bearer ${token}`);
  * }
  *
+ * export const maxBodySize = 25 * 1024 * 1024 + 64 * 1024;
+ *
  * export const { POST, GET, DELETE } = createChatUploadHandler({ authorize });
  * ```
  *

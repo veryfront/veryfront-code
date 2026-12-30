@@ -40,6 +40,27 @@ Affected exports
 
 - `./embedding#UploadHandlerConfig changed`
 
+### Breaking: Set the request size for large API uploads
+
+Self-hosted API routes that run in the server process and workflow HTTP
+handlers now default to 1 MiB per body. Larger bodies receive HTTP 413.
+Before upgrading, [set `maxBodySize` in bytes](docs/guides/api-routes.md#set-a-request-body-limit)
+on routes that accept larger requests. For workflows, set it in the
+`createWorkflowHandler` options too.
+
+This also applies to routes that mount `createChatUploadHandler` or
+`createUploadHandler`. Match the route export to the factory's complete
+multipart budget. The chat and RAG guides and the docs-agent template include
+the required export. Factory options alone do not change the route limit.
+
+In-process routes now buffer the full body before invoking the handler.
+Request-body streams become available after the upload finishes.
+
+Affected exports
+
+- `.#APIRoute changed`
+- `./workflow#WorkflowHandlerOptions changed`
+
 ## 0.1.1298 - 2026-12-30
 
 ### Breaking
