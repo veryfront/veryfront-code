@@ -397,7 +397,7 @@ export function estimateIntegrationProfileSeconds(
 
 /**
  * Allocate both integration profiles using their actual batch boundaries.
- * Measurements: successful CI run 52443965754 (2026-12-29). Refresh with
+ * Measurements: successful CI run 52818301696 (2026-12-30). Refresh with
  * scripts/test/integration-durations.ts and all three successful shard logs.
  */
 export async function planIntegrationShard(
