@@ -75,6 +75,28 @@ describe("Sources", () => {
       flushSync(() => document.querySelector("button")!.click());
       assertEquals(clicks, [book]);
       assertEquals(document.querySelector("[data-citation-card]"), null);
+
+      const composedClicks: Array<[Source, number]> = [];
+      let pillClicks = 0;
+      flushSync(() => {
+        root.render(
+          <Sources
+            sources={sources}
+            onSourceClick={(source, index) => composedClicks.push([source, index])}
+          >
+            <Sources.List>
+              <Sources.Pill source={book} index={1} />
+              <Sources.Pill source={book} index={2} onClick={() => pillClicks++} />
+            </Sources.List>
+          </Sources>,
+        );
+      });
+      const [inherited, explicit] = document.querySelectorAll("button");
+      flushSync(() => inherited!.click());
+      flushSync(() => explicit!.click());
+      assertEquals(composedClicks, [[book, 1]]);
+      assertEquals(pillClicks, 1);
+      assertEquals(document.querySelector("[data-citation-card]"), null);
       await unmountReactRoot(root);
     } finally {
       restore();

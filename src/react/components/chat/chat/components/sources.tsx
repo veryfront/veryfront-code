@@ -12,7 +12,7 @@ export interface Source {
   url?: string;
   /** Relevance score (0-1); colors the pill's trailing dot. */
   score?: number;
-  /** Short excerpt shown in the hover preview popover. */
+  /** Short excerpt shown in the citation card or hover preview. */
   snippet?: string;
   /** Page of a document source, shown after its title (`report.pdf · p. 4`). */
   page?: number;
@@ -57,7 +57,7 @@ export const useSources = useSourcesContext;
 
 /**
  * Read the enclosing `Sources` state if present, or `null` outside one. Lets a
- * leaf like `Message.Source` opt into the row's `onSourceClick` without failing
+ * leaf like `Sources.Pill` opt into the row's `onSourceClick` without failing
  * when rendered standalone.
  *
  * @example
@@ -128,7 +128,7 @@ export interface SourcesListProps {
 function SourcesList(
   { className, renderItem, children, ref }: SourcesListProps,
 ): React.JSX.Element {
-  const { sources, onSourceClick } = useSources();
+  const { sources } = useSources();
   return (
     <div ref={ref} className={cn("flex flex-wrap gap-2", className)}>
       {children ?? sources.map((source, index) =>
@@ -143,7 +143,6 @@ function SourcesList(
               key={`${source.title}-${index}`}
               source={source}
               index={index}
-              onClick={onSourceClick ? () => onSourceClick(source, index) : undefined}
             />
           )
       )}
@@ -158,7 +157,7 @@ export interface SourcePillProps {
   source: Source;
   /** Zero-based position in the list; rendered as the pill's `index + 1` badge. */
   index: number;
-  /** Override the default action. Paged sources open their citation card. */
+  /** Override the row handler or the default citation card for paged sources. */
   onClick?: () => void;
   className?: string;
   /** React 19: ref is a regular prop, forwarded to the pill's root wrapper. */
@@ -170,13 +169,15 @@ export function SourcePill(
   { source, index, onClick, className, ref }: SourcePillProps,
 ): React.ReactElement {
   const [showPreview, setShowPreview] = React.useState(false);
+  const onSourceClick = useSourcesOptional()?.onSourceClick;
+  const handleClick = onClick ?? (onSourceClick ? () => onSourceClick(source, index) : undefined);
 
-  const openCitation = !onClick && source.page != null;
+  const openCitation = !handleClick && source.page != null;
   const classes = cn(
     "inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--outline-border)] py-1 pl-1 pr-2 text-xs no-underline",
     "bg-transparent text-[var(--foreground)]",
     "transition-colors hover:bg-[var(--tertiary)]",
-    onClick || openCitation ? "cursor-pointer" : "cursor-default",
+    handleClick || openCitation ? "cursor-pointer" : "cursor-default",
     className,
   );
   const label = (
@@ -220,7 +221,7 @@ export function SourcePill(
     <span ref={ref} className="relative">
       <button
         type="button"
-        onClick={onClick}
+        onClick={handleClick}
         onMouseEnter={() => setShowPreview(true)}
         onMouseLeave={() => setShowPreview(false)}
         className={classes}
