@@ -33,17 +33,12 @@ import {
 } from "./path-safety.ts";
 import { createSkillOperationBudget, type SkillOperationBudget } from "./operation-budget.ts";
 import {
-  isValidSkillScriptEnvironmentKey,
   SKILL_DOCUMENT_MAX_CHARACTERS,
   SKILL_FILE_OPERATION_TIMEOUT_MS,
   SKILL_SCRIPT_MAX_ARG_BYTES_TOTAL,
   SKILL_SCRIPT_MAX_ARG_LENGTH,
   SKILL_SCRIPT_MAX_ARGS,
   SKILL_SCRIPT_MAX_CONTENT_BYTES,
-  SKILL_SCRIPT_MAX_ENV_BYTES_TOTAL,
-  SKILL_SCRIPT_MAX_ENV_ENTRIES,
-  SKILL_SCRIPT_MAX_ENV_KEY_LENGTH,
-  SKILL_SCRIPT_MAX_ENV_VALUE_LENGTH,
   SKILL_SCRIPT_MAX_OUTPUT_BYTES,
   SKILL_SCRIPT_MAX_TIMEOUT_MS,
   SKILL_SCRIPT_SNAPSHOT_MAX_BYTES,
@@ -125,9 +120,6 @@ const getExecuteSkillScriptInputSchema = defineSchema((v) =>
     skillId: v.string().describe("The ID of the skill"),
     script: v.string().describe("Relative path to the script (e.g. 'scripts/setup.sh')"),
     args: v.array(v.string()).optional().describe("Arguments to pass to the script"),
-    env: v.record(v.string(), v.string()).optional().describe(
-      "Environment variables for the script",
-    ),
     timeoutMs: v
       .number()
       .int()
@@ -191,7 +183,6 @@ function assertDocumentCharacterLimit(content: string): void {
 
 function assertScriptInputs(
   args: readonly string[] | undefined,
-  env: Readonly<Record<string, string>> | undefined,
 ): void {
   if ((args?.length ?? 0) > SKILL_SCRIPT_MAX_ARGS) {
     throw new RangeError(`Skill scripts accept at most ${SKILL_SCRIPT_MAX_ARGS} arguments`);
@@ -207,30 +198,6 @@ function assertScriptInputs(
     if (argumentBytes > SKILL_SCRIPT_MAX_ARG_BYTES_TOTAL) {
       throw new RangeError(
         `Skill script arguments may contain at most ${SKILL_SCRIPT_MAX_ARG_BYTES_TOTAL} bytes`,
-      );
-    }
-  }
-
-  const entries = Object.entries(env ?? {});
-  if (entries.length > SKILL_SCRIPT_MAX_ENV_ENTRIES) {
-    throw new RangeError(
-      `Skill script environments may contain at most ${SKILL_SCRIPT_MAX_ENV_ENTRIES} entries`,
-    );
-  }
-  let environmentBytes = 0;
-  for (const [key, value] of entries) {
-    if (!isValidSkillScriptEnvironmentKey(key) || key.length > SKILL_SCRIPT_MAX_ENV_KEY_LENGTH) {
-      throw new TypeError(`Invalid skill script environment key: ${key}`);
-    }
-    if (value.length > SKILL_SCRIPT_MAX_ENV_VALUE_LENGTH) {
-      throw new RangeError(
-        `Skill script environment values may contain at most ${SKILL_SCRIPT_MAX_ENV_VALUE_LENGTH} characters`,
-      );
-    }
-    environmentBytes += utf8Encoder.encode(key).byteLength + utf8Encoder.encode(value).byteLength;
-    if (environmentBytes > SKILL_SCRIPT_MAX_ENV_BYTES_TOTAL) {
-      throw new RangeError(
-        `Skill script environments may contain at most ${SKILL_SCRIPT_MAX_ENV_BYTES_TOTAL} bytes`,
       );
     }
   }
@@ -651,7 +618,7 @@ export function createExecuteSkillScriptTool(
     inputSchema: getExecuteSkillScriptInputSchema(),
     execute: async (input, context) => {
       const budget = createFileBudget(context, input.timeoutMs);
-      assertScriptInputs(input.args, input.env);
+      assertScriptInputs(input.args);
       const skill = resolveVisibleSkillOrThrow(input.skillId, context, options);
       const authoritativeScripts = await assertActiveSkillFileAvailable(
         {
@@ -712,7 +679,6 @@ export function createExecuteSkillScriptTool(
           scriptContent,
           scriptSnapshot,
           args: input.args,
-          env: input.env,
           validatedSourceRoot: skill.fsAdapter === undefined ? skill.rootPath : undefined,
           timeoutMs: remainingMs,
           abortSignal: executorController.signal,

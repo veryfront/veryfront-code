@@ -1,3 +1,4 @@
+import { applyAssetCache } from "../../utils/asset-cache.ts";
 import type { HandlerContext, HandlerResult } from "../../types.ts";
 import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
@@ -115,15 +116,16 @@ export function handlePageModule(
           .withCORS(req, ctx.securityConfig?.cors)
           .withSecurity(ctx.securityConfig ?? undefined, req);
 
+        applyAssetCache(
+          builder,
+          ctx,
+          shouldUseNoCacheHeadersFromHandler(ctx) ? "no-cache" : "short",
+        );
         if (hasMatchingEtag(req, etag)) {
           return respond(builder.notModified(etag));
         }
 
-        const cacheMode = shouldUseNoCacheHeadersFromHandler(ctx) ? "no-cache" : "short";
-
-        return respond(
-          builder.withCache(cacheMode).withETag(etag).javascript(code, 200),
-        );
+        return respond(builder.withETag(etag).javascript(code, 200));
       } catch (error) {
         const unavailable = snapshotStoreFailureResponse(
           error,

@@ -74,6 +74,18 @@ describe("rendering/rsc/page-island", () => {
     }
   });
 
+  it("does not plan an App Router island for a Pages match under overlapping roots", async () => {
+    assertEquals(
+      await planClientPageIsland({
+        ...createOptions([]),
+        pagePath: "/project/src/pages/[id]/page.tsx",
+        appDir: "src",
+        resolvedRouter: "pages",
+      }),
+      null,
+    );
+  });
+
   it("recognizes use client within a directive prologue after leading trivia", () => {
     const source =
       `\uFEFF#!/usr/bin/env -S deno run\n/* license */\n\"use strict\"\n// boundary\n'use client'\nexport default null;`;
@@ -162,6 +174,7 @@ describe("rendering/rsc/page-island", () => {
     const plan = (isWrapped?: boolean) =>
       planClientPageIsland({
         ...createOptions([]),
+        resolvedRouter: "pages",
         pagePath: "/app/pages/open.tsx",
         projectDir: "/app",
         ...(isWrapped === undefined ? {} : { isWrapped: () => Promise.resolve(isWrapped) }),

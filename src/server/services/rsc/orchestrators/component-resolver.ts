@@ -139,5 +139,10 @@ export function extractParams(
   projectDir?: string,
 ): Record<string, string | string[]> {
   if (!componentPath) return {};
-  return extractRouteParams(componentPath, cleanPathname(pathname), { app }, projectDir).params;
+  return extractRouteParams(
+    componentPath,
+    cleanPathname(pathname),
+    { app, router: "app" },
+    projectDir,
+  ).params;
 }

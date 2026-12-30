@@ -808,6 +808,51 @@ describe("hydration-script-builder/runtime/router", () => {
     assertEquals(harness.router.pathname, "/list");
   });
 
+  for (const hasMiddleware of [false, true]) {
+    it(`keeps the document across replicas with middleware=${hasMiddleware}`, async () => {
+      const harness = createRouterHarness({ hasMiddleware });
+      harness.runtime.signalHydrationComplete();
+      if (hasMiddleware) await learnAboutMiddleware(harness);
+      for (const path of ["/one", "/two"]) {
+        harness.setNextPageData({
+          pagePath: "page",
+          params: {},
+          buildVersion: {
+            framework: "1",
+            serverStart: 0,
+            projectRevision: "release-a",
+            projectUpdated: path === "/one" ? "older" : "newer",
+          },
+        });
+        await harness.runtime.navigateSPA(path);
+        assertEquals(harness.historyCalls.at(-1)?.href, path);
+        assertEquals(harness.window.location.href, "https://veryfront.test/");
+      }
+    });
+  }
+
+  it("loads a document for a framework change, project change or local restart", async () => {
+    const hosted = { framework: "1", serverStart: 0, projectRevision: "release-a" };
+    const local = { framework: "1", serverStart: 1 };
+    for (
+      const [first, second] of [
+        [hosted, { ...hosted, framework: "2" }],
+        [hosted, { ...hosted, projectRevision: "release-b" }],
+        [local, { ...local, serverStart: 2 }],
+      ] as const
+    ) {
+      const harness = createRouterHarness();
+      harness.runtime.signalHydrationComplete();
+      harness.setNextPageData({ pagePath: "one", params: {}, buildVersion: first });
+      await harness.runtime.navigateSPA("/one");
+      harness.setNextPageData({ pagePath: "two", params: {}, buildVersion: second });
+      void harness.runtime.navigateSPA("/two");
+      await flushUntil(() => harness.window.location.href.endsWith("/two"));
+      assertEquals(harness.window.location.href, "https://veryfront.test/two");
+      assertEquals(harness.historyCalls.map((call) => call.href), ["/one"]);
+    }
+  });
+
   it("ignores a newer build in the answer of a stopped navigation", async () => {
     const answers: Array<() => void> = [];
     const harness = createRouterHarness({

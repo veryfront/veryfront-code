@@ -140,6 +140,16 @@ describe("server/handlers/request/prod-hydration-module.handler", () => {
     assertEquals(second.response?.headers.get("cache-control"), IMMUTABLE_CACHE_CONTROL);
     assertEquals(second.response?.headers.get("pragma"), null);
     assertEquals(second.response?.headers.get("expires"), null);
+
+    const configured = await handler.handle(
+      new Request(`http://localhost${runtimePath}`, { headers: { "if-none-match": etag } }),
+      makeCtx({ securityConfig: { auth: { bearer: { token: "test" } } } }),
+    );
+    assertEquals(configured.response?.status, 304);
+    assertEquals(
+      configured.response?.headers.get("cache-control"),
+      "private, max-age=31536000, immutable",
+    );
   });
 
   it("lets a non-current versioned path fall through to release static assets", async () => {

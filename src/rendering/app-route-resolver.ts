@@ -380,6 +380,7 @@ async function loadAppPage(
 
   return {
     ...info,
+    resolvedRouter: "app",
     entity: {
       ...info.entity,
       slug,

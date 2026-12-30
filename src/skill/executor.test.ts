@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { deleteEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
+import { runWithVeryfrontCloudContextAsync } from "#veryfront/provider/veryfront-cloud/context.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import {
   commandResponse,
@@ -38,6 +39,11 @@ const SKILL_ENV_KEYS = [
   "VERYFRONT_API_BASE_URL",
   "VERYFRONT_API_USER",
   "TENANT_PROJECT_ID",
+  "PROXY_MODE",
+  "VERYFRONT_CLI_LOCAL_PROXY_MODE",
+  "VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION",
+  "VERYFRONT_HOST_DEDICATED_PROJECT_ID",
+  "VERYFRONT_EXECUTOR_ALLOCATION_ID",
 ] as const;
 
 let fetchCalls: FetchCall[] = [];
@@ -525,6 +531,57 @@ describe("src/skill/executor", () => {
       );
 
       assertEquals(executorType, "CloudScriptExecutor");
+    });
+
+    for (
+      const [name, values] of [
+        ["a shared server", { PROXY_MODE: "1" }],
+        ["a shared server that may run project code", {
+          PROXY_MODE: "1",
+          VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION: "1",
+        }],
+        ["a dedicated server", {
+          VERYFRONT_HOST_DEDICATED_PROJECT_ID: "00000000-0000-4000-8000-000000000000",
+        }],
+        ["a process started for one project", { VERYFRONT_EXECUTOR_ALLOCATION_ID: "test" }],
+      ] as const
+    ) {
+      it(`refuses without a sandbox credential on ${name}`, () => {
+        for (const [key, value] of Object.entries(values)) setEnv(key, value);
+        assertThrows(() => getSkillScriptExecutor(), Error, "need a cloud sandbox");
+      });
+    }
+
+    it("keeps local scripts for the CLI's own proxy mode", () => {
+      setEnv("PROXY_MODE", "1");
+      setEnv("VERYFRONT_CLI_LOCAL_PROXY_MODE", "1");
+      assertEquals(getSkillScriptExecutor().constructor.name, "LocalScriptExecutor");
+    });
+
+    it("refuses in a request that has no credential", async () => {
+      for (
+        const run of [
+          (check: () => Promise<void>) =>
+            runWithRequestContext({ projectSlug: "skill-test", token: "" }, check),
+          (check: () => Promise<void>) =>
+            runWithVeryfrontCloudContextAsync({ apiToken: "" }, check),
+          (check: () => Promise<void>) =>
+            runWithVeryfrontCloudContextAsync({ projectSlug: "skill-test" }, check),
+        ]
+      ) {
+        await run(() => {
+          assertThrows(() => getSkillScriptExecutor(), Error, "need a cloud sandbox");
+          return Promise.resolve();
+        });
+      }
+    });
+
+    it("keeps local scripts for a signed-out eval, whose scope names only its billing group", async () => {
+      const executorType = await runWithVeryfrontCloudContextAsync(
+        { billingGroupId: "eval" },
+        () => Promise.resolve(getSkillScriptExecutor().constructor.name),
+      );
+      assertEquals(executorType, "LocalScriptExecutor");
     });
 
     it("keeps SANDBOX_AUTH_TOKEN as an explicit cloud override", () => {

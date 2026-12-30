@@ -9,6 +9,7 @@ import {
   type RuntimeAdapter,
   type WebSocketConnection,
 } from "#veryfront/platform/adapters/base.ts";
+import { recordRequestPeerFromTransport } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import { HMRHandler } from "./hmr.handler.ts";
 
 const encoder = new TextEncoder();
@@ -401,9 +402,45 @@ describe("server/handlers/preview/hmr.handler", () => {
   });
 
   describe("handle - non-websocket request", () => {
+    it("returns a stable preview response", async () => {
+      const handler = new HMRHandler();
+      const projects = ["alpha", "beta"].map((slug) => ({
+        url: `https://${slug}.example/_ws`,
+        ctx: makeCtx({
+          projectSlug: slug,
+          requestContext: { mode: "preview", slug, branch: null, token: "" },
+          adapter: createMockAdapter({
+            upgradeWebSocket: () => ({
+              socket: createMockSocket().socket,
+              response: createWebSocketUpgradeResponse(),
+            }),
+          }),
+        }),
+      }));
+      for (const { url, ctx } of projects) {
+        const req = new Request(url, {
+          headers: { upgrade: "websocket", origin: new URL(url).origin },
+        });
+        assertEquals((await handler.handle(req, ctx)).response?.status, 101);
+      }
+      assertEquals(HMRHandler.getClientCount(), 2);
+      for (const { url, ctx } of projects) {
+        const result = await handler.handle(new Request(url), ctx);
+        assertEquals(await result.response!.json(), {
+          status: "ok",
+          message: "HMR WebSocket endpoint - connect via WebSocket",
+        });
+      }
+    });
+
     it("returns JSON status when not a websocket upgrade", async () => {
       const handler = new HMRHandler();
-      const req = new Request("http://localhost/_ws");
+      const req = new Request("http://localhost/_ws", { headers: { host: "localhost" } });
+      recordRequestPeerFromTransport(req, {
+        runtime: "node",
+        transport: "tcp",
+        hostname: "127.0.0.1",
+      });
       const ctx = makeCtx({
         isLocalProject: true,
         adapter: createMockAdapter(),
@@ -415,10 +452,54 @@ describe("server/handlers/preview/hmr.handler", () => {
       assertEquals(body.status, "ok");
       assertEquals("clients" in body, true);
       assertEquals("metrics" in body, true);
+      assertEquals(body.clientDetails, []);
+      assertEquals(result.response!.headers.get("cache-control"), "no-store");
+
+      const other = await handler.handle(new Request(req.url, { headers: req.headers }), ctx);
+      assertEquals(Object.keys(await other.response!.json()).sort(), ["message", "status"]);
     });
   });
 
   describe("handle - websocket upgrade", () => {
+    it("handles preview handshake variants", async () => {
+      const handler = new HMRHandler();
+      const site = "https://preview.example";
+      const ctx = makeCtx({
+        requestOrigin: site,
+        requestContext: { mode: "preview", slug: "demo", branch: null, token: "" },
+        adapter: createMockAdapter({
+          upgradeWebSocket: () => ({
+            socket: createMockSocket().socket,
+            response: createWebSocketUpgradeResponse(),
+          }),
+        }),
+      });
+      for (
+        const origin of [
+          "https://other.example",
+          "http://renderer",
+          "http://preview.example",
+          "https://veryfront.org/path",
+          "null",
+          "",
+          "https://preview.example:8443",
+          "https://veryfront.org.example",
+        ]
+      ) {
+        const req = new Request("http://renderer/_ws", {
+          headers: { upgrade: "websocket", origin },
+        });
+        assertEquals((await handler.handle(req, ctx)).response?.status, 403);
+        assertEquals(HMRHandler.getClientCount(), 0);
+      }
+      for (const origin of [site, "https://veryfront.org", "https://veryfront.com", undefined]) {
+        const headers = new Headers({ upgrade: "websocket" });
+        if (origin !== undefined) headers.set("origin", origin);
+        const req = new Request("http://renderer/_ws", { headers });
+        assertEquals((await handler.handle(req, ctx)).response?.status, 101);
+      }
+    });
+
     it("returns an explicit WebSocket upgrade signal from adapter upgrades", async () => {
       const handler = new HMRHandler();
       const mock = createMockSocket();

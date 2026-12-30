@@ -105,8 +105,8 @@ also expose the two supporting skill tools when skill access is enabled:
 
 Script execution uses the runtime's project identity for cloud sandbox billing.
 Scripts receive that identity as `VERYFRONT_PROJECT_ID` and the runtime's branch
-as `VERYFRONT_BRANCH_REF` (default `main`). Tool arguments and script environment
-input cannot override these bindings. Cloud execution requires a project binding;
+as `VERYFRONT_BRANCH_REF` (default `main`). Tool arguments cannot override
+these bindings. Cloud execution requires a project binding;
 local execution can run without one.
 
 Cloud script execution requires `project.sandboxes.manage`. Use your linked project and signed-in account for local development. Let the runtime supply script credentials; keep them out of source, logs, and tool arguments.
