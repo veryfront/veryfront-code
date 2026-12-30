@@ -107,6 +107,15 @@ const MODULE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 /** The endings of a file that a hosted project reads for a path without an ending. */
 const HOSTED_FILE_EXTENSIONS = [...FILE_EXTENSIONS, ...READ_OPERATION_EXTENSION_PRIORITY];
 
+/** A bounded read of a bare stem may itself try extensions. Probe named files first. */
+function identityCandidates(path: string, stem: string): string[] {
+  if (path.endsWith(".mjs")) return [path];
+  const named = READ_OPERATION_EXTENSION_PRIORITY.map((extension) => stem + extension);
+  if (path !== stem) return [path, ...named.filter((candidate) => candidate !== path)];
+  named.push(stem + ".mjs");
+  return pathHelper.basename(path).includes(".") ? [path, ...named] : [...named, path];
+}
+
 /** The first ending with which the folder's listing has a file of this path's name. */
 function findExtension(
   names: ReadonlySet<string> | null,
@@ -305,6 +314,11 @@ export async function createProjectSourceSnapshot(
     return read === listed ? listedPath : path;
   }
 
+  function sourceChanged(): never {
+    failedRead = true;
+    throw new TypeError("Project source changed during module resolution");
+  }
+
   // The bundler may resolve the recovered filename again before loading it.
   // Keep the bytes that established its identity for both kinds of read.
   async function rememberExactFile(logicalPath: string, readPath: string, contents: string) {
@@ -313,10 +327,7 @@ export async function createProjectSourceSnapshot(
       files.set(logicalPath, readUncached(logicalPath, readPath));
     }
     const file = await read(logicalPath);
-    if (file.readPath !== readPath || file.contents !== contents) {
-      failedRead = true;
-      throw new TypeError("Project source changed during module resolution");
-    }
+    if (file.readPath !== readPath || file.contents !== contents) sourceChanged();
     if (!located.has(logicalPath)) located.set(logicalPath, Promise.resolve(logicalPath));
     return logicalPath;
   }
@@ -339,25 +350,24 @@ export async function createProjectSourceSnapshot(
       // reader before the worker decides whether to register its exports.
       const reader = captureBoundedTextReader(adapter.fs, "Project source identity");
       const original = await readText(path);
-      for (
-        const candidate of [
-          path,
-          ...[...READ_OPERATION_EXTENSION_PRIORITY, ".mjs"].map((extension) => stem + extension),
-        ]
-      ) {
+      for (const candidate of identityCandidates(path, stem)) {
         const authorized = await resolveAuthorizedReadPath(candidate, roots);
         try {
           const exact = await recordFailure(
             () => reader.readUtf8(authorized, MAX_WORKER_MODULE_SOURCE_BYTES, "Project source"),
             (error) => error instanceof TypeError && error.message.startsWith("Project source"),
           );
-          if (exact.content === original) {
-            return rememberExactFile(candidate, authorized, exact.content);
-          }
+          // A sibling may still have the old contents. Only a missing file
+          // allows probing another name in the adapter's resolution order.
+          if (exact.content !== original) sourceChanged();
+          return rememberExactFile(candidate, authorized, exact.content);
         } catch (error) {
-          if (!isUnusablePathError(error)) throw error;
+          if (!isNotFoundError(error) && (error as { status?: number } | null)?.status !== 404) {
+            throw error;
+          }
         }
       }
+      sourceChanged();
     }
     // A file system can also ignore the case of a name.
     const written = pathHelper.basename(path).toLowerCase();

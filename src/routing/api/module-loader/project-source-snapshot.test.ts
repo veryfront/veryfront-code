@@ -16,6 +16,66 @@ function snapshotOf(readFile: (path: string) => Promise<string>) {
 }
 
 describe("routing/api/module-loader/project-source-snapshot", () => {
+  it("tries the typed filename only after a missing JavaScript file", async () => {
+    const stem = `${PROJECT_DIR}/virtual-entry`;
+    for (const code of ["ENOENT", "EACCES"]) {
+      const snapshot = await createProjectSourceSnapshot(PROJECT_DIR, {
+        fs: {
+          readFile: () => Promise.resolve("original"),
+          readFileBytesWithinLimit: (path: string) =>
+            path === stem + ".ts"
+              ? Promise.resolve(new TextEncoder().encode("original"))
+              : Promise.reject(Object.assign(new Error(code), { code })),
+        },
+      } as unknown as RuntimeAdapter);
+      if (code === "ENOENT") {
+        assertEquals(await snapshot.locate(stem + ".js"), stem + ".ts");
+        assertEquals(snapshot.hasFailedRead(), false);
+      } else {
+        await assertRejects(() => snapshot.locate(stem + ".js"), Error, code);
+        assertEquals(snapshot.hasFailedRead(), true);
+      }
+    }
+  });
+
+  it("rejects a changed source before a sibling can match its earlier bytes", async () => {
+    const stem = `${PROJECT_DIR}/virtual-entry`;
+    const cases = [[stem + ".js", stem + ".js"], [stem, stem + ".tsx"]] as const;
+    for (const [requested, changed] of cases) {
+      const probes: string[] = [];
+      const snapshot = await createProjectSourceSnapshot(PROJECT_DIR, {
+        fs: {
+          readFile: () => Promise.resolve("original"),
+          readFileBytesWithinLimit: (path: string) => {
+            probes.push(path);
+            if (path === changed) return Promise.resolve(new TextEncoder().encode("changed"));
+            if (path === stem + ".mjs") {
+              return Promise.resolve(new TextEncoder().encode("original"));
+            }
+            return Promise.reject(Object.assign(new Error("Missing"), { code: "ENOENT" }));
+          },
+        },
+      } as unknown as RuntimeAdapter);
+      await assertRejects(() => snapshot.locate(requested), TypeError, "Project source changed");
+      assertEquals(probes, [changed]);
+      assertEquals(snapshot.hasFailedRead(), true);
+    }
+  });
+
+  it("recovers a hosted source ending when bounded stem reads also resolve extensions", async () => {
+    const stem = `${PROJECT_DIR}/virtual-entry`;
+    const snapshot = await createProjectSourceSnapshot(PROJECT_DIR, {
+      fs: {
+        readFile: () => Promise.resolve("original"),
+        readFileBytesWithinLimit: (path: string) =>
+          path === stem || path === stem + ".js"
+            ? Promise.resolve(new TextEncoder().encode("original"))
+            : Promise.reject(Object.assign(new Error("Missing"), { code: "ENOENT" })),
+      },
+    } as unknown as RuntimeAdapter);
+    assertEquals(await snapshot.locate(stem), stem + ".js");
+  });
+
   it("rejects a recovered identity that conflicts with an earlier snapshot read", async () => {
     const stem = `${PROJECT_DIR}/virtual-entry`;
     const module = `${stem}.mjs`;
