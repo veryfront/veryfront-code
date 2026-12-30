@@ -35,6 +35,7 @@ import {
   readRuntimeProviderStreamFailureCause,
   recordStreamFailureDiagnosticCause,
 } from "#veryfront/runtime/provider-stream-error-provenance.ts";
+import { createStreamingPIIFilter } from "../middleware/security/validator.ts";
 import { sendSSE } from "./sse-utils.ts";
 import {
   introduceToolCallOccurrence,
@@ -691,6 +692,10 @@ export interface ChatStreamState {
 }
 
 export interface ChatStreamCallbacks {
+  /** Mask assistant text before delivery and persistence. */
+  filterPII?: boolean;
+  /** Buffer schema output and filter JSON string values without changing numeric tokens. */
+  structuredOutput?: boolean;
   onChunk?: (chunk: string) => void;
   onUsage?: (usage: {
     promptTokens?: number;
@@ -1106,6 +1111,46 @@ function finalizeActiveUnresolvedProviderToolCalls(
   }
 }
 
+// Keep provider progress, retries and shadow comparisons on the original
+// deltas. Only delivered text becomes part of the assistant message.
+function createTextDelivery(
+  controller: ReadableStreamDefaultController,
+  encoder: TextEncoder,
+  callbacks: ChatStreamCallbacks | undefined,
+) {
+  const filter = callbacks?.filterPII
+    ? createStreamingPIIFilter(callbacks.structuredOutput)
+    : undefined;
+  let delivered = "";
+  let id: string | undefined;
+  function emit(delta: string) {
+    if (filter && !delta) return;
+    if (filter) delivered += delta;
+    sendSSE(
+      controller,
+      encoder,
+      withRuntimeStepMessageObservation({
+        type: "text-delta",
+        id,
+        delta,
+      }, callbacks),
+    );
+    callbacks?.onChunk?.(delta);
+  }
+  return {
+    write(partId: string | undefined, text: string) {
+      id = partId;
+      emit(filter ? filter.push(text) : text);
+    },
+    flush() {
+      if (filter) emit(filter.flush());
+    },
+    commit(state: ChatStreamState) {
+      if (filter) state.accumulatedText = delivered;
+    },
+  };
+}
+
 async function processActiveStream(
   source: RuntimeStreamSource,
   state: ChatStreamState,
@@ -1116,6 +1161,7 @@ async function processActiveStream(
   abortSignal: AbortSignal | undefined,
   firstTokenTiming: StreamFirstTokenTiming,
 ): Promise<void> {
+  const delivery = createTextDelivery(controller, encoder, callbacks);
   const baseAdapter = createRuntimeStreamProviderAdapter({
     open: (signal) => source.open(signal).fullStream,
     options: {
@@ -1188,9 +1234,6 @@ async function processActiveStream(
       ) {
         firstTokenTiming.noteToken();
       }
-      if (frame.class === "semantic" && frame.event.type === "text_content") {
-        callbacks?.onChunk?.(frame.event.delta);
-      }
       if (frame.class === "semantic" && frame.event.type === "usage") {
         callbacks?.onUsage?.(toLegacyRuntimeUsage(frame.event.usage));
       }
@@ -1198,6 +1241,11 @@ async function processActiveStream(
       for (let index = 0; index < events.length; index++) {
         if (hasOwn(events, index)) {
           const event = events[index]!;
+          if (event.type === "text-delta") {
+            delivery.write(event.id, event.delta);
+            continue;
+          }
+          if (event.type === "text-end") delivery.flush();
           let occurrenceId: string | undefined;
           if (
             event.type === "tool-input-start" &&
@@ -1232,6 +1280,8 @@ async function processActiveStream(
     state.streamOutcome = streamOutcome;
     if (deliveryError === undefined) {
       applyLifecycleSnapshotToChatStreamState(state, streamOutcome.snapshot);
+      delivery.flush();
+      delivery.commit(state);
       for (const call of state.toolCalls.values()) {
         retainToolCallOccurrence(toolOccurrences.get(call.id), call);
       }
@@ -1359,6 +1409,7 @@ export function processStreamInternal(
       })
       : null;
     let shadowLifecycleFailed = false;
+    const delivery = createTextDelivery(controller, encoder, callbacks);
     let textOpen = false;
     let activeTextPartId: string | undefined;
     let nextTextSegmentIndex = 0;
@@ -1489,6 +1540,7 @@ export function processStreamInternal(
         return;
       }
 
+      delivery.flush();
       textOpen = false;
       sendSSE(
         controller,
@@ -1904,16 +1956,7 @@ export function processStreamInternal(
               noteSemanticProgress();
               firstTokenTiming.noteToken();
             }
-            sendSSE(
-              controller,
-              encoder,
-              withRuntimeStepMessageObservation({
-                type: "text-delta",
-                id: activeTextPartId,
-                delta: typedPart.text,
-              }, callbacks),
-            );
-            callbacks?.onChunk?.(typedPart.text);
+            delivery.write(activeTextPartId, typedPart.text);
             break;
           }
 
@@ -2472,6 +2515,8 @@ export function processStreamInternal(
       // loop, so the upstream iterator is released here rather than only on the
       // timeout path.
       returnStreamIteratorOnce();
+      delivery.flush();
+      delivery.commit(state);
     }
 
     setActiveSpanAttributes({

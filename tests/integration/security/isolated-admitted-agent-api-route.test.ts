@@ -446,13 +446,15 @@ describe("admitted agents in API routes of project workers", () => {
 
   it("streams an admitted AG-UI run while its model is still answering", async () => {
     // The model sends its text, then finishes only when the test lets it.
+    // Terminate the token so PII masking can release it before the model ends.
+    const streamedReply = `${ADMITTED_REPLY}!`;
     const finish = Promise.withResolvers<void>();
     let finishing = false;
     const host = serveHost(() =>
       new Response(
         new ReadableStream({
           async start(controller) {
-            const text = { choices: [{ delta: { content: ADMITTED_REPLY } }] };
+            const text = { choices: [{ delta: { content: streamedReply } }] };
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(text)}\n\n`));
             await finish.promise;
             const end = { choices: [{ delta: {}, finish_reason: "stop" }] };
@@ -477,7 +479,7 @@ describe("admitted agents in API routes of project workers", () => {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let body = "";
-      while (!body.includes(ADMITTED_REPLY)) {
+      while (!body.includes(streamedReply)) {
         const { done, value } = await reader.read();
         assertEquals(done, false, `the body ended before the model's text: ${body}`);
         body += decoder.decode(value, { stream: true });
