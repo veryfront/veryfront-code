@@ -13,6 +13,8 @@ export interface ProjectRunExecuteRequest {
   /** Private immutable selection covered by the control-plane signature. */
   runtimeConfiguration?: RuntimeConfigurationReference;
   schema_snapshot_protocol?: 1;
+  /** Workflow runs: keep the run's progress in the control plane. Absent: the store this server is set up with. */
+  workflow_progress_store?: "api";
   runId: string;
   /** Persisted Run UUID authenticated by the control-plane request signature. */
   canonicalRunId?: string;

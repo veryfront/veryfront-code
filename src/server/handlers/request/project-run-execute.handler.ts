@@ -198,6 +198,8 @@ import { computeHash, computeHash as computeObservationHash } from "#veryfront/u
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { type DiscoveredWorkflow, findWorkflowById } from "#veryfront/workflow/discovery";
 import { createWorkflowClient, hasEventWaitSupport, RedisBackend } from "#veryfront/workflow";
+import { ControlPlaneWorkflowBackend } from "#veryfront/workflow/backends/control-plane/index.ts";
+import { createWorkflowProgressStore } from "./project-run/workflow-progress-store.ts";
 import {
   CONTROL_PLANE_DECISION,
   CONTROL_PLANE_OWNED_START,
@@ -569,7 +571,7 @@ export interface ProjectRunExecuteHandlerDeps {
   ): Promise<DiscoveredEval>;
   createWorkflowClient(
     config: WorkflowClientConfig | undefined,
-    options: { projectId: string } & ProjectWorkflowRedisTargetScope,
+    options: RuntimeWorkflowClientOptions,
   ): WorkflowClientView | Promise<WorkflowClientView>;
   runEval(definition: EvalDefinition, options: RunEvalOptions): Promise<EvalReport>;
   createEvalAgentAdapter(config: AgentServiceEvalAdapterConfig): EvalAgentAdapter;
@@ -833,6 +835,19 @@ function parseSchemaSnapshotProtocol(value: unknown): 1 {
   return 1;
 }
 
+/** A run with a captured configuration keeps its progress with its project. */
+function parseWorkflowProgressStore(
+  value: unknown,
+  kind: ProjectRunExecuteRequest["kind"],
+  runtimeConfiguration: RuntimeConfigurationReference | undefined,
+): { workflow_progress_store?: "api" } {
+  if (value === undefined) return {};
+  if (value !== "api" || kind !== "workflow" || runtimeConfiguration !== undefined) {
+    throw new ControlPlaneRequestError(400, "Unsupported workflow progress store");
+  }
+  return { workflow_progress_store: value };
+}
+
 function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecuteRequest {
   if (!isRecord(value)) throw INPUT_VALIDATION_FAILED.create({ detail: "Expected object" });
 
@@ -913,6 +928,7 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
     ...(value.schema_snapshot_protocol === undefined
       ? {}
       : { schema_snapshot_protocol: parseSchemaSnapshotProtocol(value.schema_snapshot_protocol) }),
+    ...parseWorkflowProgressStore(value.workflow_progress_store, kind, runtimeConfiguration),
     ...(canonicalRunId === undefined ? {} : { canonicalRunId }),
     ...(executionAttemptId === undefined ? {} : { executionAttemptId }),
     kind,
@@ -1155,6 +1171,12 @@ function encodeWorkflowRedisScope(value: string): string {
   return encoded;
 }
 
+type RuntimeWorkflowClientOptions = {
+  projectId: string;
+  /** Set when the control plane keeps this run's progress. */
+  openProgressBackend?: () => Promise<ControlPlaneWorkflowBackend>;
+} & ProjectWorkflowRedisTargetScope;
+
 export interface ProjectWorkflowRedisTargetScope {
   canonicalRunId?: string;
   runtimeConfiguration?: RuntimeConfigurationReference;
@@ -1272,11 +1294,54 @@ export function projectWorkflowRedisUrl(
   return getProjectEnv("REDIS_URL")?.trim() || undefined;
 }
 
-async function createRuntimeWorkflowClient(
+/** The backend of a run whose progress the control plane keeps. */
+function createProgressBackendOpener(input: {
+  request: ProjectRunExecuteRequest;
+  apiUrl: string;
+  authToken: string;
+  eventToken: string | undefined;
+  deps: Pick<ProjectRunExecuteHandlerDeps, "sleep">;
+}): () => Promise<ControlPlaneWorkflowBackend> {
+  const { request, authToken, eventToken, deps } = input;
+  return async () => {
+    const { canonicalRunId } = request;
+    if (!eventToken || !canonicalRunId) {
+      throw INPUT_VALIDATION_FAILED.create({
+        detail:
+          "Workflow progress in the control plane requires a run identity and its event token",
+      });
+    }
+    const apiUrl = requireHostPrivateApiHttps(input.apiUrl);
+    return await ControlPlaneWorkflowBackend.open({
+      runId: request.runId,
+      token: authToken,
+      store: createWorkflowProgressStore({
+        apiUrl,
+        runId: canonicalRunId,
+        authToken,
+        eventToken,
+        fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
+        sleep: deps.sleep,
+      }),
+    });
+  };
+}
+
+/** Exported for tests that run a workflow through its real store. */
+export async function createRuntimeWorkflowClient(
   config: WorkflowClientConfig | undefined,
-  options: { projectId: string } & ProjectWorkflowRedisTargetScope,
+  options: RuntimeWorkflowClientOptions,
 ): Promise<WorkflowClientView> {
   const clientConfig = withRuntimeStepRegistries(config);
+  // The control plane chose where this run keeps its progress. Never fall back to another store:
+  // a run that is already there would start from nothing.
+  if (options.openProgressBackend) {
+    const backend = await options.openProgressBackend();
+    return Object.assign(createWorkflowClient({ ...clientConfig, backend, debug: config?.debug }), {
+      statePersistence: "durable" as const,
+      persistsEventWaits: hasEventWaitSupport(backend),
+    });
+  }
   const redisUrl = projectWorkflowRedisUrl(options.projectId, options);
   if (!redisUrl) {
     return Object.assign(createWorkflowClient(clientConfig), {
@@ -2248,6 +2313,7 @@ async function executeWorkflowRun(
   captureSchemas?: HostSchemaCapture,
   ownerStopSignal?: AbortSignal,
   retainCancellationClient = false,
+  openProgressBackend?: () => Promise<ControlPlaneWorkflowBackend>,
 ): Promise<ProjectRunExecuteResponse> {
   let executionEntered = false;
   try {
@@ -2312,6 +2378,7 @@ async function executeWorkflowRun(
         onExecutionOwned,
         ownerStopSignal,
         retainCancellationClient,
+        openProgressBackend,
       );
     } catch (error) {
       // A failure after discovery still ran against the declared schemas; keep their identity.
@@ -2350,6 +2417,7 @@ async function runDiscoveredWorkflow(
   onExecutionOwned?: () => void,
   ownerStopSignal?: AbortSignal,
   retainCancellationClient = false,
+  openProgressBackend?: () => Promise<ControlPlaneWorkflowBackend>,
 ): Promise<ProjectRunExecuteResponse> {
   // Only a durable run can pause: an ephemeral one has nothing to resume from.
   let pauseChecksEnabled = false;
@@ -2380,6 +2448,7 @@ async function runDiscoveredWorkflow(
       }),
       {
         projectId: request.projectId,
+        ...(openProgressBackend ? { openProgressBackend } : {}),
         ...(request.runtimeConfiguration
           ? {
             runtimeConfiguration: request.runtimeConfiguration,
@@ -5599,6 +5668,9 @@ async function executeProjectRun(
   const hostApiUrl = resolveHostOwnedSourceApiBaseUrl();
   const eventToken = retainedEventToken;
   const authToken = getRuntimeApiToken(req, ctx);
+  const openProgressBackend = request.workflow_progress_store === "api"
+    ? createProgressBackendOpener({ request, apiUrl: hostApiUrl, authToken, eventToken, deps })
+    : undefined;
   let runAgentNode: ReturnType<typeof createWorkflowAgentNodeRunner> | undefined;
   let workflowStarted = false;
   const execute = () => {
@@ -5631,6 +5703,7 @@ async function executeProjectRun(
       captureSchemas,
       ownerStopSignal,
       retainCancellationClient,
+      openProgressBackend,
     );
   };
   try {
