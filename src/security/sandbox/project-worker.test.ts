@@ -1005,7 +1005,8 @@ testSuite("ProjectWorker - route console forwarding", () => {
     assertEquals(records.length, 0);
     for (let i = 0; i < 100; i++) internals.handleMessage({ ...message, level: "debug" });
     internals.handleMessage({ ...message, level: "error", message: "IMPORTANT" });
-    assertEquals(records, ["IMPORTANT"]);
+    // Output at a level that the host does not log can use half of the budget.
+    assertEquals(records, [...Array(50).fill("valid"), "IMPORTANT"]);
     for (let i = 0; i < 110; i++) internals.handleMessage(message);
     assertEquals(records.length, 101);
     assertEquals(

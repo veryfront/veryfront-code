@@ -127,9 +127,10 @@ async function answer(
   type: Kind,
   source: string,
   projectEnv?: Record<string, string>,
+  worker = "shared",
 ): Promise<Record<string, unknown> | string | readonly string[]> {
   const response = await getWorkerPool().execute(
-    "shared",
+    worker,
     [PROJECT_DIR],
     await createRequest(type, source, projectEnv),
   );
@@ -267,6 +268,28 @@ describe("the environment of requests that share a project worker", () => {
         ]);
         assertEquals(logs, expected, type);
       }
+    });
+
+    it(`leaves room for errors when workers print debug output (${place})`, async () => {
+      await setFlags(flags);
+      const lines: string[] = [];
+      const source = `
+export function GET() {
+  for (let line = 0; line < 200; line++) console.debug("debug", line);
+  console.error("failed");
+  return Response.json({});
+}`;
+      const projectId = `busy-${place}`;
+      await runWithRequestContext(
+        { requestId: projectId, projectId, logger: collectPrinted(lines) },
+        async () => {
+          for (const worker of ["first", "second"]) {
+            await answer("execute-app-route", source, {}, worker);
+          }
+        },
+      );
+      assertEquals(lines.length, 52);
+      assertEquals(lines.filter((line) => line === "error: failed").length, 2);
     });
 
     it(`decides which methods a route has (${place})`, async () => {

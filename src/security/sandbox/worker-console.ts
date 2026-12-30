@@ -13,6 +13,8 @@ import {
 } from "#veryfront/utils/logger/logger.ts";
 
 export const WORKER_CONSOLE_LIMIT = 100;
+/** Lines at a level that the host doesn't log leave this much room for the others. */
+export const WORKER_CONSOLE_UNLOGGED_LIMIT = WORKER_CONSOLE_LIMIT / 2;
 export const WORKER_CONSOLE_WINDOW_MS = 60_000;
 // The formatter can append a truncation marker after its character budget.
 export const WORKER_CONSOLE_MESSAGE_LIMIT = 8256;
@@ -59,6 +61,13 @@ export function getWorkerConsoleLevelMask(): number {
 export function isWorkerConsoleLevelEnabled(level: WorkerConsoleLevel): boolean {
   return (getWorkerConsoleLevelMask() & levelBits[level]) !== 0;
 }
+/** The level itself if the host logs it, or else the lowest one that it logs. */
+export function getLoggedLevel(level: WorkerConsoleLevel): WorkerConsoleLevel {
+  if (isWorkerConsoleLevelEnabled(level)) return level;
+  if (isWorkerConsoleLevelEnabled("info")) return "info";
+  return isWorkerConsoleLevelEnabled("warn") ? "warn" : "error";
+}
+
 /** A bounded project budget shared by every concurrent request and worker generation. */
 export class WorkerConsoleBudget {
   private readonly projects = new Map<string, BudgetWindow>();
@@ -144,13 +153,6 @@ const printers = {
   },
 } satisfies Record<string, (...args: unknown[]) => PrintedLine | undefined>;
 
-/** The level itself if the host logs it, or else the lowest one that it logs. */
-function forwardedLevel(level: WorkerConsoleLevel, levelMask: number): WorkerConsoleLevel {
-  if (levelMask & levelBits[level]) return level;
-  if (levelMask & levelBits.info) return "info";
-  return levelMask & levelBits.warn ? "warn" : "error";
-}
-
 /** Install before project modules load, including modules retaining console references. */
 export function installWorkerConsole(send: (message: WorkerConsoleMessage) => void): void {
   // One project owns this realm, so its worker-side budget needs only one key.
@@ -160,13 +162,12 @@ export function installWorkerConsole(send: (message: WorkerConsoleMessage) => vo
     const id = request.id;
     const isLogged = (request.levelMask & levelBits[level]) !== 0;
     // Reject before formatting or posting, so floods do not amplify host work.
-    // Lines at a level that the host doesn't log leave room for the others.
-    const limit = isLogged ? WORKER_CONSOLE_LIMIT : WORKER_CONSOLE_LIMIT / 2;
+    const limit = isLogged ? WORKER_CONSOLE_LIMIT : WORKER_CONSOLE_UNLOGGED_LIMIT;
     if (budget.take("project", now(), limit)) {
       send({
         type: "route-console",
         id,
-        level: forwardedLevel(level, request.levelMask),
+        level,
         message: formatRouteConsoleMessage(args),
       });
       return;

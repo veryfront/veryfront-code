@@ -39,7 +39,7 @@ describe("worker console", () => {
       });
       const printed = messages.map(({ level, message }) => `${level}: ${message}`);
       assertEquals(printed, [
-        ...Array(WORKER_CONSOLE_LIMIT / 2).fill("info: debug"),
+        ...Array(WORKER_CONSOLE_LIMIT / 2).fill("debug: debug"),
         "error: IMPORTANT",
       ]);
       assertEquals(outside, []);
