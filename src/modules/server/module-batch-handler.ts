@@ -39,7 +39,6 @@ import { join } from "#veryfront/compat/path/index.ts";
 import {
   resolveSSRImportTargetModulePath,
   type SSRImportRewriteTarget,
-  stripSSRModuleJsExtension,
 } from "./ssr-import-rewriter.ts";
 import { transformModuleToServable } from "./module-transform.ts";
 import { buildModuleTransformCacheKey } from "#veryfront/cache/keys.ts";
@@ -88,7 +87,7 @@ const transformCache = new LRUCache<string, string>({
 // Register cache for monitoring
 registerLRUCache("module-batch-transform-cache", transformCache);
 
-const EXTENSIONS = [".tsx", ".ts", ".jsx", ".js", ".mdx", ".md"] as const;
+const EXTENSIONS = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".mdx", ".md"] as const;
 
 // Extensions including .src for compiled binary embedded sources
 const FRAMEWORK_EXTENSIONS = [
@@ -101,6 +100,26 @@ const FRAMEWORK_EXTENSIONS = [
   ".jsx",
   ".js", // Regular sources for dev mode
 ] as const;
+
+/** Qualified transport addresses name exactly one source file. */
+function batchSourceCandidates(modulePath: string, framework = false): string[] {
+  const basePath = modulePath.replace(/\.js$/, "");
+  if (/\.(?:tsx?|jsx?|mjs|mdx?)(?:\.src)?$/.test(basePath)) {
+    return framework && !basePath.endsWith(".src") ? [basePath + ".src", basePath] : [basePath];
+  }
+  return (framework ? FRAMEWORK_EXTENSIONS : EXTENSIONS).map((ext) => basePath + ext);
+}
+
+async function findBatchProjectSource(
+  modulePath: string,
+  projectDir: string,
+  secureFs: ReturnType<typeof createSecureFs>,
+): Promise<string | null> {
+  const paths = batchSourceCandidates(modulePath).map((path) => join(projectDir, path));
+  const matches = (await Promise.all(paths.map((path) => findFirstExistingFile(secureFs, [path]))))
+    .filter((path): path is string => path !== null);
+  return matches.length === 1 ? matches[0] : null;
+}
 
 /** Identity a batch transform is cached under. */
 export interface BatchCacheProjectIdentity {
@@ -504,10 +523,7 @@ async function loadModuleSource(
   });
   if (hasSourceMiss(missCacheKey)) return null;
 
-  const sourcePath = await findFirstExistingFile(
-    secureFs,
-    EXTENSIONS.map((ext) => join(projectDir, basePath + ext)),
-  );
+  const sourcePath = await findBatchProjectSource(modulePath, projectDir, secureFs);
   if (sourcePath) {
     return {
       source: await secureFs.readFile(sourcePath),
@@ -526,7 +542,7 @@ async function loadModuleSource(
   for (const lookupDir of frameworkLookupDirs) {
     const frameworkPath = await findFirstExistingFile(
       platformFs,
-      FRAMEWORK_EXTENSIONS.map((ext) => join(lookupDir, basePath + ext)),
+      batchSourceCandidates(modulePath, true).map((path) => join(lookupDir, path)),
     );
     if (frameworkPath) {
       return {
@@ -612,21 +628,11 @@ async function readBatchTargetSource(
   secureFs: ReturnType<typeof createSecureFs>,
   modulePath: string,
 ): Promise<{ path: string; source: string } | null> {
-  const basePath = stripSSRModuleJsExtension(modulePath);
+  const basePath = modulePath.replace(/\.js$/, "");
 
-  for (const ext of EXTENSIONS) {
-    const fullPath = join(projectDir, basePath + ext);
-    try {
-      const stat = await secureFs.stat(fullPath);
-      if (!stat.isFile) continue;
-
-      return {
-        path: fullPath,
-        source: await secureFs.readFile(fullPath),
-      };
-    } catch (_) {
-      /* expected: file may not exist at this extension */
-    }
+  const sourcePath = await findBatchProjectSource(modulePath, projectDir, secureFs);
+  if (sourcePath) {
+    return { path: sourcePath, source: await secureFs.readFile(sourcePath) };
   }
 
   if (!basePath.startsWith("lib/")) return null;
@@ -634,8 +640,8 @@ async function readBatchTargetSource(
   const frameworkLookupDirs = getFrameworkSourceLookupDirs();
   const platformFs = createFileSystem();
   for (const lookupDir of frameworkLookupDirs) {
-    for (const ext of FRAMEWORK_EXTENSIONS) {
-      const frameworkPath = join(lookupDir, basePath + ext);
+    for (const path of batchSourceCandidates(modulePath, true)) {
+      const frameworkPath = join(lookupDir, path);
       try {
         const stat = await platformFs.stat(frameworkPath);
         if (!stat.isFile) continue;
