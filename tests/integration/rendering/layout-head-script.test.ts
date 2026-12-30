@@ -698,6 +698,34 @@ describe("the head of a layout that also runs in the browser", () => {
     }
   });
 
+  for (const mode of ["render", "hydrate"] as const) {
+    it(`uses the innermost layout's tag while the page has none (${mode})`, async () => {
+      const link = (href: string) =>
+        React.createElement("link", { key: href, rel: "canonical", href });
+      const replaced = ["/inner", "/outer"].map((href): OverriddenLayoutTag => ({
+        tagName: "link",
+        attributes: [["rel", "canonical"], ["href", href]],
+      }));
+      const shown = () =>
+        [...dom.window.document.head.querySelectorAll("link[rel], link[href]")]
+          .map((node) => node.getAttribute("href"));
+      await stop();
+      await start(`<title>Page</title><link rel="canonical" href="/page">`, replaced);
+      const layouts = [link("/outer"), link("/inner")];
+      const first = [...layouts, link("/page")];
+      await (mode === "render" ? render(first) : hydrate(first));
+      assertEquals(shown(), ["/page"]);
+      await render(layouts);
+      assertEquals(shown(), ["/inner"]);
+      await render([link("/outer")]);
+      assertEquals(shown(), ["/outer"]);
+      await render(layouts);
+      assertEquals(shown(), ["/inner"]);
+      await render([...layouts, link("/page")]);
+      assertEquals(shown(), ["/page"]);
+    });
+  }
+
   it("keeps a tag that React already uses", async () => {
     const { document } = dom.window;
     Object.assign(document.querySelector("meta")!, { __reactFiber$a: {} });

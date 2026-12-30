@@ -249,15 +249,16 @@ export function findOverriddenLayoutTags(
  * - While React starts the page, its copy of a tag replaces the server's.
  * - The best title is first: one that `Head` manages, then the newest that React
  *   adds for the page, then the page's from the server, then the innermost
- *   layout's. A title gets its place in this order when it is added, and keeps it
- *   if its text changes. One that React adds with the text of a layout's counts as
- *   the layout's. If it takes the place of React's last title for the page, the
- *   server's no longer counts as the page's.
+ *   layout's. A title gets its place in this order when this script first sees it,
+ *   and keeps it if its text changes. One that React adds with the text of a
+ *   layout's counts as the layout's. If it takes the place of React's last title
+ *   for the page, the server's no longer counts as the page's.
  * - The titles of the server have an itemprop attribute, as the ones that `Head`
  *   manages have. React would write another title into them otherwise. `Head` can
  *   take over a title in place, so the attribute that shows this is observed.
  * - React's copy of a tag that the page or an inner layout replaced loses its
- *   attributes and has no effect, as long as the page has another such tag.
+ *   attributes and has no effect, as long as the page has another such tag. If
+ *   that one goes away, the innermost layout's gets its attributes back.
  *
  * The last two go on after the start, because a layout's tags may arrive late.
  * A tag that React uses always stays. The script ignores its own changes and tags
@@ -280,13 +281,26 @@ export function buildLayoutHeadScript(
     name=(name||"").trim().toLowerCase();
     return [e.tagName,name,name==="theme-color"?(e.getAttribute("media")||"").trim():""].join();
   }
-  function isOverridden(node){return overridden.some(function(o){
-    var e=document.createElement(o.tagName);
-    o.attributes.forEach(function(a){e.setAttribute(a[0],a[1])});
-    return plain(node).isEqualNode(e);
-  })&&[].some.call(head.children,function(e){
-    return e!==node&&kind(e)===kind(node);
-  })}
+  function hasOther(name,nodes){return [].some.call(head.children,function(e){return nodes.indexOf(e)<0&&kind(e)===name})}
+  var replaceable=[];
+  function trackReplaceable(node){
+    var place=overridden.findIndex(function(o){
+      var e=document.createElement(o.tagName);
+      o.attributes.forEach(function(a){e.setAttribute(a[0],a[1])});
+      return plain(node).isEqualNode(e);
+    });
+    if(place<0)return false;
+    replaceable.push({node:node,place:place,kind:kind(node),attributes:[].slice.call(node.attributes),isOff:false});
+    return hasOther(kind(node),[node]);
+  }
+  function switchReplaceable(){
+    replaceable=replaceable.filter(function(t){return t.node.parentNode===head}).sort(function(a,b){return a.place-b.place});
+    replaceable.forEach(function(t,index){
+      var isOff=hasOther(t.kind,replaceable.slice(index).map(function(o){return o.node}));
+      if(isOff!==t.isOff)t.attributes.forEach(function(a){isOff?t.node.removeAttribute(a.name):t.node.setAttribute(a.name,a.value)});
+      t.isOff=isOff;
+    });
+  }
   var SERVER=layoutTitles.length,PAGE=SERVER+1,titles=[],server=head.querySelector("title");
   function track(node,rank){titles.push({node:node,rank:rank})}
   function hasPageTitle(){return titles.some(function(t){return t.rank===PAGE})}
@@ -297,7 +311,7 @@ export function buildLayoutHeadScript(
   }
   function added(node){
     if(node.parentNode!==head||!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||!usedByReact(node))return;
-    if(isOverridden(node)){[].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});return}
+    if(trackReplaceable(node))return;
     var place=node.tagName==="TITLE"?layoutTitles.lastIndexOf(node.text):-1,isLayoutTitle=place>=0,replaced=null;
     if(!started||isLayoutTitle)own=own.filter(function(e){
       if(usedByReact(e)||!plain(e).isEqualNode(plain(node)))return true;
@@ -319,6 +333,7 @@ export function buildLayoutHeadScript(
     })});
     titles=titles.filter(function(t){return t.node.parentNode===head});
     if(hadPageTitle&&hasNewLayoutTitle&&!hasPageTitle())titles.forEach(function(t){if(t.rank===SERVER)t.rank=layoutTitles.lastIndexOf(t.node.text)});
+    switchReplaceable();
     showBestTitle();
     started=started||starts;
     observer.takeRecords();
