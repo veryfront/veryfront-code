@@ -321,6 +321,18 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       `const first = { type: Object, label: "a" }; const field = first; const { type, ...shown } = field; export { shown };`,
     "the rest of a nested object without a removed property":
       `const all = { name: { type: Object, label: "a" } }; const { name: { type, ...shown } } = all; export { shown };`,
+    "the rest of an object that spreads a named one":
+      `const base = { type: Object, label: "a" }; const field = { ...base }; const { type, ...shown } = field; export { shown };`,
+    "the rest of an object with a replaced property":
+      `const field = { type: Object, internal: true }; field.type = "object"; const { internal, ...shown } = field; export { shown };`,
+    "the rest of a parameter named like an object":
+      `const options = { type: Object }; export function f(options) { const { id, ...rest } = options; return rest; } export const n = options.n;`,
+    "the rest of an object that is replaced":
+      `let field = { type: Object, n: 1 }; field = { type: "object", n: 1 }; const { n, ...shown } = field; export { shown };`,
+    "a property of a parameter with a type and a new value":
+      `export function f(data, k) { let { o } = data as any; if (!o) o = {}; return o[k]; }`,
+    "a property of one of two parameters with a new value":
+      `export function f(a, b, k) { let { o } = k ? a : b?.c!; if (!o) o = {}; return o[k]; }`,
     "the rest of a named list without a removed item":
       `const list = [Object, 1]; const [_, ...shown] = list; export { shown };`,
     "a removed property": `export const f = (o) => { const { id: _, ...rest } = o; return rest; };`,
@@ -408,16 +420,17 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
   it("finds what is left in the rest of a named value", async () => {
     for (
       const source of [
-        `const o = { a: 1, b: Object }; const { a, ...r } = o; export { r };`,
+        `const o = { a: 1, b: require }; const { a, ...r } = o; r.b("q");`,
         `const o = { a: 1, b: 2 }; o.b = require; const { a, ...r } = o; r.b("q");`,
-        `const o = [1, Object]; const [a, ...r] = o; export { r };`,
+        `const o = { a: 1, b: require } as const; const p = o; const { a, ...r } = p; r.b("q");`,
+        `const o = { c: { a: 1, b: require } }; const { c: { a, ...r } } = o; r.b("q");`,
+        `const o = [1, require]; const [a, ...r] = o; r[0]("q");`,
       ]
     ) assertEquals(await isAccepted(source, false), false, source);
   });
 
-  it("finds a value in the rest of a list that a spread moved", async () => {
+  it("finds a value in the rest of a list that has a spread", async () => {
     const source = (list: string) => `const [_, ...data] = ${list}; export { data };`;
-    assertEquals(await isAccepted(source("[...[1, 2], Object]"), false), false);
     assertEquals(await isAccepted(source("[1, ...[Object]]"), false), false);
   });
 

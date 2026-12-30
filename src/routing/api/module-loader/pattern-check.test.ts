@@ -128,7 +128,7 @@ describe("routing/api/module-loader the second source check", () => {
       const [list, pattern] of [
         ["1,".repeat(5_000), "[x, ...r]"],
         [",".repeat(5_000), "[x, ...r]"],
-        ["1,".repeat(5_000), "[...[...[...r]]]"],
+        ["1,".repeat(5_000), "[x, ...[y, ...[z, ...r]]]"],
       ]
     ) {
       const source = `const a = [${list}];${`{ const ${pattern} = a; }`.repeat(1_000)}`;

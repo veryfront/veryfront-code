@@ -179,7 +179,8 @@ function anyOf(values: ASTNode[]): ASTNode {
 }
 
 function propertyName(property: ASTNode): string | null {
-  const key = property.key as ASTNode;
+  const key = property.key;
+  if (!isNode(key)) return null;
   if (key.type === "Identifier" && property.computed !== true) return key.name as string;
   if (key.type === "StringLiteral" || key.type === "NumericLiteral") return String(key.value);
   return null;
@@ -212,18 +213,86 @@ function sourceOf(value: ASTNode, reads: Reads): Source {
   };
 }
 
-/** What the module writes for each name it declares once. */
+/**
+ * What the module writes for each name it declares. Null when it declares the
+ * name again, in any scope, or assigns to it: its value is then not certain.
+ */
 type Literals = Map<string, ASTNode | null>;
 
+const WRAPPER_TYPES = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSInstantiationExpression",
+  "TSNonNullExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+]);
+
+function unwrap(node: ASTNode): ASTNode {
+  let inner = node;
+  while (WRAPPER_TYPES.has(inner.type) && isNode(inner.expression)) inner = inner.expression;
+  return inner;
+}
+
+/** The names a pattern, or a name by itself, binds or assigns to. */
+function boundNames(target: unknown): string[] {
+  if (!isNode(target)) return [];
+  switch (target.type) {
+    case "Identifier":
+      return [target.name as string];
+    case "ObjectPattern":
+      return nodes(target.properties).flatMap((entry) =>
+        boundNames(entry.type === "ObjectProperty" ? entry.value : entry)
+      );
+    case "ArrayPattern":
+      return nodes(target.elements).flatMap(boundNames);
+    case "AssignmentPattern":
+      return boundNames(target.left);
+    case "RestElement":
+      return boundNames(target.argument);
+    case "TSParameterProperty":
+      return boundNames(target.parameter);
+    default:
+      return [];
+  }
+}
+
+/** The names a node binds or assigns to without saying what they are. */
+function otherNames(node: ASTNode): string[] {
+  if (FUNCTION_TYPES.has(node.type)) {
+    return [...boundNames(node.id), ...nodes(node.params).flatMap(boundNames)];
+  }
+  switch (node.type) {
+    case "VariableDeclarator":
+      return isPattern(node.id) || !isNode(node.init) ? boundNames(node.id) : [];
+    case "ClassDeclaration":
+    case "ClassExpression":
+      return boundNames(node.id);
+    case "ImportSpecifier":
+    case "ImportDefaultSpecifier":
+    case "ImportNamespaceSpecifier":
+      return boundNames(node.local);
+    case "CatchClause":
+      return boundNames(node.param);
+    case "AssignmentExpression":
+    case "ForInStatement":
+    case "ForOfStatement":
+      return boundNames(node.left);
+    default:
+      return [];
+  }
+}
+
 function literalsOf(program: ASTNode): Literals {
-  const literals = new Map<string, ASTNode | null>();
+  const literals: Literals = new Map();
   const pending = [program];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     for (const child of children(node)) pending.push(child);
-    if (node.type !== "VariableDeclarator" || !isNode(node.id)) continue;
-    const { name } = node.id;
-    if (typeof name !== "string") continue;
-    literals.set(name, isNode(node.init) && !literals.has(name) ? node.init : null);
+    for (const name of otherNames(node)) literals.set(name, null);
+    if (node.type !== "VariableDeclarator" || !isNode(node.init) || isPattern(node.id)) continue;
+    for (const name of boundNames(node.id)) {
+      literals.set(name, literals.has(name) ? null : node.init);
+    }
   }
   return literals;
 }
@@ -239,6 +308,7 @@ function literalBehind(
 ): ASTNode {
   let found: ASTNode | null | undefined = value;
   for (let left = hops; found && left > 0; left--) {
+    found = unwrap(found);
     if (found.type === "Identifier") found = literals.get(found.name as string);
     else if (found.type === "MemberExpression") {
       const owner = literalBehind(found.object as ASTNode, literals, left - 1);
@@ -276,26 +346,33 @@ function isKnownValue(
   literals: Literals,
   hops: number = MAX_LITERAL_HOPS,
 ): boolean {
-  if (hops === 0) return true;
+  if (hops === 0) return false;
   const known = (part: unknown) => isNode(part) && isKnownValue(part, literals, hops - 1);
-  switch (value.type) {
+  const inner = unwrap(value);
+  switch (inner.type) {
     case "Identifier": {
-      const name = value.name as string;
-      const written = literals.get(name);
-      return written ? known(written) : written === null || GLOBAL_NAMES.has(name);
+      const name = inner.name as string;
+      return literals.has(name) ? known(literals.get(name)) : GLOBAL_NAMES.has(name);
     }
     case "MemberExpression":
-      return known(value.object);
+    case "OptionalMemberExpression":
+      return known(inner.object);
     case "LogicalExpression":
-      return known(value.left) || (known(value.right) && !isPlainValue(value.right as ASTNode));
+      return known(inner.left) || known(inner.right) && !isPlainValue(inner.right as ASTNode);
+    case "ConditionalExpression":
+      return known(inner.consequent) || known(inner.alternate);
+    case "AssignmentExpression":
+      return known(inner.right);
+    case "SequenceExpression":
+      return known(nodes(inner.expressions).at(-1));
     case "AwaitExpression":
-      return known(value.argument);
-    case "CallExpression":
-    case "NewExpression":
-    case "ThisExpression":
-      return false;
-    default:
+      return known(inner.argument);
+    case "ObjectExpression":
+    case "ArrayExpression":
+    case "ClassExpression":
       return true;
+    default:
+      return FUNCTION_TYPES.has(inner.type);
   }
 }
 
@@ -325,54 +402,81 @@ function unknownRead(target: ASTNode, value: ASTNode, literals: Literals): [ASTN
   return [make("ObjectPattern", target, { properties: [property] }), read.object as ASTNode];
 }
 
-/** What `...rest` receives. Leaves out what the pattern took if that is certain. */
-function restOf(source: Source, pattern: ASTNode, at: ASTNode): ASTNode {
+/**
+ * What `...rest` receives, without what the pattern took. Null when the module
+ * does not say exactly what is left.
+ */
+function restOf(source: Source, pattern: ASTNode, at: ASTNode): ASTNode | null {
   const isList = pattern.type === "ArrayPattern";
   const left = isList ? itemsLeft(source, pattern, at) : propertiesLeft(source, pattern, at);
-  const all = () => [make("SpreadElement", at, { argument: copy(source.reference) })];
+  if (left === null) return null;
   return isList
-    ? make("ArrayExpression", at, { elements: left ?? all() })
-    : make("ObjectExpression", at, { properties: left ?? all() });
+    ? make("ArrayExpression", at, { elements: left })
+    : make("ObjectExpression", at, { properties: left });
 }
 
+const spreadOf = (value: ASTNode, at: ASTNode) =>
+  make("SpreadElement", at, { argument: copy(value) });
+
 function itemsLeft(source: Source, pattern: ASTNode, at: ASTNode): unknown[] | null {
+  const taken = (pattern.elements as unknown[]).length - 1;
+  if (taken === 0) return [spreadOf(source.reference, at)];
   if (source.value.type !== "ArrayExpression") return null;
   const items = source.value.elements as Array<ASTNode | null>;
   countAdded(items.length);
-  const taken = (pattern.elements as unknown[]).length - 1;
   if (items.slice(0, taken).some((item) => item?.type === "SpreadElement")) return null;
   if (!source.named) return copy(items.slice(taken));
   if (items.some((item) => item?.type === "SpreadElement")) return null;
-  return items.slice(taken).map((item, index) =>
-    item && either(readItem(source, taken + index, at), copy(item))
-  );
+  return items.slice(taken).map((item, index) => item && readItem(source, taken + index, at));
 }
 
 function propertiesLeft(source: Source, pattern: ASTNode, at: ASTNode): ASTNode[] | null {
-  if (source.value.type !== "ObjectExpression") return null;
   const taken = nodes(pattern.properties).filter((entry) => entry.type === "ObjectProperty")
     .map(propertyName);
-  if (taken.includes(null)) return null;
+  if (taken.length === 0) return [spreadOf(source.reference, at)];
+  if (source.value.type !== "ObjectExpression") return null;
   const written = nodes(source.value.properties);
   countAdded(written.length);
-  const left = written.filter((entry) =>
-    entry.type === "SpreadElement" || !taken.includes(propertyName(entry))
-  );
+  // A property with an unknown name could be one that the pattern took.
+  if (taken.includes(null) || written.some((entry) => propertyName(entry) === null)) return null;
+  const left = written.filter((entry) => !taken.includes(propertyName(entry)));
   return source.named ? left.map((entry) => propertyNow(source, entry, at)) : copy(left);
 }
 
-/** A property of a named object: its value now, or as it was written. */
+/** A property of a named object, which can have changed since it was written. */
 function propertyNow(source: Source, entry: ASTNode, at: ASTNode): ASTNode {
-  const name = entry.type === "ObjectProperty" ? propertyName(entry) : null;
-  if (name === null) return copy(entry);
-  const key = make("StringLiteral", at, { value: name });
-  const read = make("MemberExpression", at, {
+  const key = make("StringLiteral", at, { value: propertyName(entry) });
+  const value = make("MemberExpression", at, {
     object: copy(source.reference),
     property: copy(key),
     computed: true,
   });
-  const value = either(read, copy(entry.value as ASTNode));
   return make("ObjectProperty", at, { key, value, computed: false, shorthand: false });
+}
+
+/** Pass on the rest, as the pattern it is when it cannot be written as reads. */
+function takeRest(pattern: ASTNode, rest: ASTNode, source: Source, reads: Reads): void {
+  const target = rest.argument as ASTNode;
+  const value = restOf(source, pattern, rest);
+  if (value !== null) return takeOut(target, value, reads);
+  // The reads before this one already give the other names their values.
+  const isList = pattern.type === "ArrayPattern";
+  const entries = isList
+    ? [...(pattern.elements as unknown[]).slice(0, -1).map(() => null), rest]
+    : nodes(pattern.properties).map((entry) =>
+      entry === rest ? rest : make("ObjectProperty", entry, {
+        key: copy(entry.key),
+        value: identifier(TEMPORARY_PREFIX, entry),
+        computed: entry.computed,
+        shorthand: false,
+      })
+    );
+  const left = make(
+    pattern.type,
+    pattern,
+    isList ? { elements: entries } : { properties: entries },
+  );
+  reads.give(left, copy(source.reference));
 }
 
 function readProperty(source: Source, property: ASTNode): ASTNode {
@@ -405,7 +509,7 @@ function takeItems(pattern: ASTNode, source: Source, reads: Reads): void {
   for (const [index, item] of (pattern.elements as Array<ASTNode | null>).entries()) {
     if (item === null) continue;
     if (item.type === "RestElement") {
-      takeOut(item.argument as ASTNode, restOf(source, pattern, item), reads);
+      takeRest(pattern, item, source, reads);
     } else takeOut(item, readItem(source, index, item), reads);
   }
 }
@@ -413,7 +517,7 @@ function takeItems(pattern: ASTNode, source: Source, reads: Reads): void {
 function takeProperties(pattern: ASTNode, source: Source, reads: Reads): void {
   for (const property of nodes(pattern.properties)) {
     if (property.type === "RestElement") {
-      takeOut(property.argument as ASTNode, restOf(source, pattern, property), reads);
+      takeRest(pattern, property, source, reads);
     } else takeOut(property.value as ASTNode, readProperty(source, property), reads);
   }
 }
