@@ -1435,6 +1435,7 @@ export class Renderer {
     const { pipeline } = this.createServicesForContext(ctx);
     return await pipeline.opensAsDocument(slug, documentState, {
       environment: ctx.environment,
+      releaseId: ctx.releaseId,
       abortSignal,
     });
   }

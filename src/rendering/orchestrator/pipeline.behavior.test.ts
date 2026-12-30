@@ -2307,6 +2307,48 @@ describe("RenderPipeline behavior", () => {
     assertEquals(pageData.releaseId, "rel-1");
   });
 
+  it("compares hosted preview content across replicas with different metadata ages", async () => {
+    const slug = "/replicas";
+    const projectId = "proj-replicas";
+    const pipeline = createPipeline("/project/pages/replicas.tsx", { isLocalProject: false });
+    let updated = "2026-01-02T00:00:00Z";
+    let fingerprint: string | undefined = "a".repeat(64);
+    (pipeline as any).loadModule = async () => ({});
+    (pipeline as any).config.adapter.fs = {
+      exists: async () => false,
+      isMultiProjectMode: () => true,
+      isVeryfrontAdapter: () => true,
+      getUnderlyingAdapter: () => ({
+        getProjectData: async () => ({ updated_at: updated }),
+      }),
+      getSourceSnapshotFingerprint: async () => fingerprint,
+    };
+    const options = { projectId, environment: "preview", releaseId: "last-published" } as const;
+    const readBuild = async () => {
+      cachePageCss(getPageCssCacheKey(projectId, "preview", slug, updated), "/* cached css */");
+      return (await pipeline.resolvePageData(slug, options)).buildVersion;
+    };
+    const build = await readBuild();
+    assertEquals(build.serverStart, 0);
+    assertEquals(build.projectUpdated, updated);
+    assert(build.projectRevision && !build.projectRevision.includes(fingerprint));
+    updated = "2026-01-01T00:00:00Z";
+    assertEquals(await pipeline.opensAsDocument(slug, { build }, options), false);
+    fingerprint = "b".repeat(64);
+    assertEquals(await pipeline.opensAsDocument(slug, { build }, options), true);
+    fingerprint = undefined;
+    const fallback = await readBuild();
+    assertEquals(fallback.projectUpdated, updated);
+    assertEquals(fallback.projectRevision, undefined);
+    assertEquals(await pipeline.opensAsDocument(slug, { build }, options), true);
+    (pipeline as any).config.adapter.fs.getSourceSnapshotFingerprint = async () => {
+      throw new Error("snapshot unavailable");
+    };
+    assertEquals(await readBuild(), fallback);
+    updated = "2026-01-03T00:00:00Z";
+    assertEquals(await pipeline.opensAsDocument(slug, { build: fallback }, options), true);
+  });
+
   it("resolvePageData includes projectUpdated in buildVersion when available", async () => {
     const slug = "/behavior-build-version";
     const projectId = "proj-build-version";
@@ -2336,6 +2378,9 @@ describe("RenderPipeline behavior", () => {
     });
 
     assertEquals(pageData.buildVersion.projectUpdated, projectUpdated);
+    assert(pageData.buildVersion.serverStart > 0);
+    const beforeRestart = { ...pageData.buildVersion, serverStart: 1 };
+    assertEquals(await pipeline.opensAsDocument(slug, { build: beforeRestart }), true);
   });
 
   it("resolvePageData serializes non-empty layouts with project-relative paths", async () => {

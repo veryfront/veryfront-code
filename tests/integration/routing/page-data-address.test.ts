@@ -385,6 +385,33 @@ describe("the data of a page", () => {
     assertEquals(outcomes, [true, true, true, true, false, false]);
   });
 
+  it("accepts page data across replicas of the same release before middleware", async () => {
+    const site = {
+      name: "replicas",
+      router: "pages",
+      environment: "production",
+      files: SITES.pages,
+      middleware: refuse,
+    } as const;
+    await withStoredSite(site, async (request) => {
+      const first = await readData(request, `/guide?${AT_PAGE}`, VISIT);
+      assertStringIncludes(first, "200 {");
+      const { buildVersion: build } = JSON.parse(first.slice(4));
+      assertEquals(build.serverStart, 0);
+      assertEquals(build.projectRevision, "release:release-1");
+      const ask = (revision: string) =>
+        readData(request, `/items/7?${AT_PAGE}`, {
+          ...VISIT,
+          "x-vf-document-state": JSON.stringify({
+            containers: ["root"],
+            build: { ...build, projectRevision: revision, projectUpdated: "older" },
+          }),
+        });
+      assertStringIncludes(await ask(build.projectRevision), "200 {");
+      assertStringIncludes(await ask("release:previous"), "403");
+    });
+  });
+
   it("are left to the document when the one in the browser can't show the page", async () => {
     let visits = 0;
     const middleware: MiddlewareHandler = (c, next) => {
