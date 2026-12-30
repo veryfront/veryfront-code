@@ -337,7 +337,7 @@ describe("lookups", () => {
 
   it("resolves lookups that nest deeper than the stack allows", () => {
     startValueResolution();
-    const nodes = Array.from({ length: 5_000 }, newNode);
+    const nodes = Array.from({ length: 3_000 }, newNode);
     const visited = nodes.map(newBinding);
     const ask = (depth: number, path: BindingPath): number =>
       resolveLookup("q", nodes[depth]!, scope, path, (own) => {

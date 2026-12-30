@@ -112,6 +112,61 @@ describe("ProjectBuildLimiter", () => {
     }
   });
 
+  it("analyzes one large module at a time without holding up the others", async () => {
+    const workers = new ControlledWorkers();
+    const limiter = new ProjectBuildLimiter({}, workers.factory);
+    const large = (name: string) => name.padEnd(200_000);
+    const check = (project: string, source: string) =>
+      limiter.run(project, ({ analyze }) => analyze(source, {}));
+    try {
+      const builds = [
+        check("project:a", large("a")),
+        check("project:b", large("b")),
+        check("project:b", "small b"),
+        check("project:c", "small c"),
+      ];
+      await tick();
+      assertEquals(workers.started, [large("a"), "small b"]);
+      workers.finish("small b");
+      await tick();
+      assertEquals(workers.started, [large("a"), "small b", "small c"]);
+      workers.finish("small c");
+      await tick();
+      assertEquals(workers.started.length, 3);
+      assertEquals(workers.terminated, 0);
+      // The worker ends with the large analysis, and the next one starts.
+      workers.finish(large("a"));
+      await tick();
+      assertEquals(workers.terminated, 1);
+      assertEquals(workers.started[3], large("b"));
+      workers.finish(large("b"));
+      await Promise.all(builds);
+    } finally {
+      limiter.close();
+    }
+  });
+
+  it("starts the next large module when one is stopped by its budget", async () => {
+    const workers = new ControlledWorkers();
+    const limiter = new ProjectBuildLimiter({ buildBudgetMs: 60 }, workers.factory);
+    const first = "first".padEnd(200_000);
+    const second = "second".padEnd(200_000);
+    try {
+      const stopped = assertRejects(
+        () => limiter.run("project:a", ({ analyze }) => analyze(first, {})),
+        ProjectBuildLimitError,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const next = limiter.run("project:b", ({ analyze }) => analyze(second, {}));
+      await stopped;
+      await tick();
+      workers.finish(second);
+      assertEquals(await next, EMPTY_ANALYSIS);
+    } finally {
+      limiter.close();
+    }
+  });
+
   it("fails a build past its budget with a typed error and stops its worker", async () => {
     const workers = new ControlledWorkers();
     const limiter = new ProjectBuildLimiter({ buildBudgetMs: 30 }, workers.factory);

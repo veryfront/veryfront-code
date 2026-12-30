@@ -50,8 +50,8 @@ const MAX_RECENT_ENTRIES = 200_000;
 /** What an entry kept until the end counts for, which bounds their memory. */
 const STEPS_PER_RECORDED_ENTRY = 100;
 
-/** What each part of the state kept for a postponed lookup counts for. */
-const STEPS_PER_POSTPONED_ENTRY = 32;
+/** Entries the postponed lookups of one outermost lookup may keep together. */
+const MAX_POSTPONED_ENTRIES = 200_000;
 
 /** What each entry of an answer that a postponed lookup waits for counts for. */
 const STEPS_PER_AWAITED_ENTRY = 2;
@@ -463,7 +463,7 @@ export function resolveLookup<T>(
     return resolveDeepestFirst({ question, node, scope, path, inProgress: [], resolve }) as T;
   }
   if (nestedLookups === MAX_NESTED_LOOKUPS) {
-    countResolutionSteps((1 + path.size) * STEPS_PER_POSTPONED_ENTRY);
+    countResolutionSteps(path.size);
     throw new DeeperLookupError({
       question,
       node,
@@ -483,6 +483,7 @@ export function resolveLookup<T>(
  */
 function resolveDeepestFirst(outermost: PendingLookup): unknown {
   const pending = [outermost];
+  let postponedEntries = 0;
   while (true) {
     const lookup = pending[pending.length - 1] as PendingLookup;
     const pathSize = lookup.path.size;
@@ -491,6 +492,7 @@ function resolveDeepestFirst(outermost: PendingLookup): unknown {
     try {
       const answer = recordAnswer(lookup);
       pending.pop();
+      postponedEntries -= pathSize + lookup.inProgress.length;
       if (pending.length === 0) {
         awaitedAnswers = new Map();
         return answer.value;
@@ -503,6 +505,8 @@ function resolveDeepestFirst(outermost: PendingLookup): unknown {
       nestedLookups = 0;
       lookup.path.returnTo(pathSize);
       pending.push(error.lookup);
+      postponedEntries += error.lookup.path.size + error.lookup.inProgress.length;
+      if (postponedEntries > MAX_POSTPONED_ENTRIES) throw new ResolutionLimitError();
     } finally {
       for (const { active, expression } of resumed) active.delete(expression);
     }
@@ -517,7 +521,7 @@ function expressionsInProgress(): InProgressExpression[] {
       inProgress.push({ active, expression, startedAt });
     }
   }
-  countResolutionSteps(inProgress.length * STEPS_PER_POSTPONED_ENTRY);
+  countResolutionSteps(inProgress.length);
   return inProgress;
 }
 

@@ -13,6 +13,8 @@
  *   a typed overload error and its running analysis is stopped.
  * - Analysis jobs are dispatched round-robin across projects, and one project
  *   holds at most `maxWorkersPerProject` workers at a time.
+ * - Large modules need much memory, so only one is analyzed at a time. Other
+ *   modules do not wait for it.
  *
  * @module
  */
@@ -196,6 +198,8 @@ export function createDenoAnalysisWorker(): AnalysisWorker {
 
 interface AnalysisJob {
   readonly projectKey: string;
+  /** Whether it analyzes a large module. */
+  readonly large: boolean;
   /** The work, on a pool worker. */
   readonly onWorker: (worker: AnalysisWorker) => Promise<unknown>;
   /** The same work on the calling thread, for a runtime without workers. */
@@ -216,6 +220,9 @@ interface IdleWorker {
   readonly timer: ReturnType<typeof setTimeout>;
 }
 
+/** The length from which a source counts as large. */
+const LARGE_SOURCE_LENGTH = 128 * 1024;
+
 /** Modules remembered as too complex to check, over all projects. */
 const MAX_REFUSED_MODULES = 1_000;
 
@@ -232,6 +239,7 @@ export class ProjectBuildLimiter {
    * Each used up its step limit, so no route computes one a second time.
    */
   private readonly refused = new Map<string, SourceCapabilityAnalysis>();
+  private largeJobRunning = false;
   private closed = false;
   /** Set when this runtime cannot start a worker at all. */
   private workerUnavailable = false;
@@ -377,6 +385,7 @@ export class ProjectBuildLimiter {
   ): Promise<ImportMetaSites | null> {
     return this.submit(
       projectKey,
+      false,
       signal,
       (worker) => worker.locateImportMeta(source),
       () => locateImportMetaSites(source),
@@ -394,6 +403,7 @@ export class ProjectBuildLimiter {
       }
       const analysis = await this.submit(
         projectKey,
+        source.length >= LARGE_SOURCE_LENGTH,
         signal,
         (worker) => worker.analyze(source, options),
         () => analyzeSourceCapabilities(source, options),
@@ -416,6 +426,7 @@ export class ProjectBuildLimiter {
 
   private submit<T>(
     projectKey: string,
+    large: boolean,
     signal: AbortSignal,
     onWorker: (worker: AnalysisWorker) => Promise<T>,
     inProcess: () => Promise<T>,
@@ -426,6 +437,7 @@ export class ProjectBuildLimiter {
     return new Promise<T>((resolve, reject) => {
       const job: AnalysisJob = {
         projectKey,
+        large,
         onWorker,
         inProcess,
         signal,
@@ -461,7 +473,9 @@ export class ProjectBuildLimiter {
     for (const [projectKey, queue] of this.jobs) {
       const held = this.workersPerProject.get(projectKey) ?? 0;
       if (held >= this.limits.maxWorkersPerProject) continue;
-      const job = queue.shift() as AnalysisJob;
+      const index = queue.findIndex((job) => !job.large || !this.largeJobRunning);
+      if (index === -1) continue;
+      const job = queue.splice(index, 1)[0] as AnalysisJob;
       this.jobs.delete(projectKey);
       if (queue.length > 0) this.jobs.set(projectKey, queue);
       return job;
@@ -501,6 +515,7 @@ export class ProjectBuildLimiter {
     }
     const { projectKey } = job;
     this.busy.add(worker);
+    if (job.large) this.largeJobRunning = true;
     this.workersPerProject.set(projectKey, (this.workersPerProject.get(projectKey) ?? 0) + 1);
 
     let settled = false;
@@ -508,10 +523,12 @@ export class ProjectBuildLimiter {
       settled = true;
       job.signal.removeEventListener("abort", onAbort);
       this.busy.delete(worker);
+      if (job.large) this.largeJobRunning = false;
       const held = (this.workersPerProject.get(projectKey) ?? 1) - 1;
       if (held > 0) this.workersPerProject.set(projectKey, held);
       else this.workersPerProject.delete(projectKey);
-      if (reusable && !this.closed) this.park(worker);
+      // Ending the worker gives back the memory a large module needed.
+      if (reusable && !job.large && !this.closed) this.park(worker);
       else worker.terminate();
       this.dispatch();
     };
