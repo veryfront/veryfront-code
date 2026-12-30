@@ -21,6 +21,8 @@ export interface ClientPageIslandLayout {
 export interface ClientPageIslandPlan {
   serverLayouts: ClientPageIslandLayout[];
   clientLayouts: ClientPageIslandLayout[];
+  /** A click on a link to the page loads its document. */
+  loadsDocument: boolean;
 }
 
 export interface ClientPageIslandPlanOptions {
@@ -31,6 +33,8 @@ export interface ClientPageIslandPlanOptions {
   layouts: readonly ClientPageIslandLayout[];
   fs: FileSystemAdapter | null | undefined;
   strategy: ClientModuleStrategy;
+  /** Whether a layout or App component is around the page. Without it, the page counts as wrapped. */
+  isWrapped?: () => Promise<boolean>;
 }
 
 const SCRIPT_EXTENSION_PATTERN = /\.(?:tsx?|jsx?)$/i;
@@ -186,14 +190,31 @@ function isPathInside(path: string, directory: string): boolean {
     !isAbsolute(relativePath);
 }
 
+/** Whether a page file is in the app folder of the project. */
 export function isAppRouterPath(pagePath: string, projectDir: string, appDir: string): boolean {
+  const projectRoot = normalize(projectDir);
+  const pageFile = normalize(isAbsolute(pagePath) ? pagePath : join(projectRoot, pagePath));
+  const appRoot = normalize(isAbsolute(appDir) ? appDir : join(projectRoot, appDir));
+  // A path in the project is complete, also if the project's own folder is named `app`.
+  return isPathInside(pageFile, projectRoot)
+    ? isPathInside(pageFile, appRoot)
+    : startsAsAppRouterPage(pagePath, projectDir, appDir);
+}
+
+/**
+ * Whether the document of a page starts as one of the App Router. In a project folder
+ * named `app`, documents of the Pages Router do too.
+ */
+export function startsAsAppRouterPage(
+  pagePath: string,
+  projectDir: string,
+  appDir: string,
+): boolean {
   const projectRoot = normalize(projectDir);
   const appRoot = normalize(isAbsolute(appDir) ? appDir : join(projectRoot, appDir));
   const pageFile = normalize(isAbsolute(pagePath) ? pagePath : join(projectRoot, pagePath));
 
   if (isPathInside(pageFile, appRoot)) return true;
-  // A path in the project is complete, also if the project's own folder is named `app`.
-  if (isPathInside(pageFile, projectRoot)) return false;
 
   // Hydration paths can be project-relative while retaining a leading slash.
   const projectRelativePage = normalize(join(projectRoot, pagePath.replace(/^[/\\]+/, "")));
@@ -257,10 +278,12 @@ export async function planClientPageIsland(
     strategy !== "rsc-module" ||
     !fs ||
     !hasUseClientDirective(pageSource, pagePath) ||
-    !isAppRouterPath(pagePath, projectDir, appDir)
+    !startsAsAppRouterPage(pagePath, projectDir, appDir)
   ) {
     return null;
   }
+  const isPagesRouterPage = !isAppRouterPath(pagePath, projectDir, appDir);
+  if (isPagesRouterPage && await options.isWrapped?.() === false) return null;
 
   const serverLayouts: ClientPageIslandLayout[] = [];
   const clientLayouts: ClientPageIslandLayout[] = [];
@@ -288,5 +311,9 @@ export async function planClientPageIsland(
     serverLayouts.push(layout);
   }
 
-  return { serverLayouts, clientLayouts };
+  return {
+    serverLayouts,
+    clientLayouts,
+    loadsDocument: isPagesRouterPage || serverLayouts.length > 0,
+  };
 }

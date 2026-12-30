@@ -147,10 +147,11 @@ import {
 import {
   type ClientPageIslandPlan,
   hasUseClientDirective,
-  isAppRouterPath,
   isClientLayout,
   planClientPageIsland,
+  startsAsAppRouterPage,
 } from "#veryfront/rendering/rsc/page-island.ts";
+import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
 
 // Extracted modules
@@ -433,7 +434,7 @@ function throwFetchedDataError(error: Error, responseMetadata: DataResponseMetad
  * head as a direct visit does.
  */
 function requiresDocument(plan: ClientPageIslandPlan | null, clientBoundaries: boolean): boolean {
-  return Boolean(plan?.serverLayouts.length) || clientBoundaries || isLayoutDocumentsEnabled();
+  return Boolean(plan?.loadsDocument) || clientBoundaries || isLayoutDocumentsEnabled();
 }
 
 function buildClientPageIslandOptions(pageIslandPlan: ClientPageIslandPlan | null) {
@@ -523,7 +524,7 @@ export class RenderPipeline {
     nestedLayouts: LayoutItem[],
   ): Promise<boolean> {
     const serverPage = isRSCEnabled(this.config.config) &&
-      isAppRouterPath(
+      startsAsAppRouterPage(
         pageInfo.entity.path,
         this.config.projectDir,
         this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
@@ -574,7 +575,20 @@ export class RenderPipeline {
         isLocalProject: this.config.isLocalProject,
         environment: options?.environment,
       }),
+      isWrapped: async () => nestedLayouts.length > 0 || await this.hasAppComponent(),
     });
+  }
+
+  /** Whether the server or a click puts an App component around the page. */
+  private async hasAppComponent(): Promise<boolean> {
+    const { projectDir, adapter, config } = this.config;
+    try {
+      return await resolveAppComponentPath(projectDir, adapter, config) !== null ||
+        await this.resolveAppPath() !== undefined;
+    } catch {
+      // Rendering the page reports the error.
+      return true;
+    }
   }
 
   /** Warn, without waiting, about page and layout code that has no effect. */
