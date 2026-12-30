@@ -21,6 +21,7 @@ import { buildEsmShUrl } from "../import-rewriter/url-builder.ts";
 import { parseBarePackageSpecifier } from "../shared/package-specifier.ts";
 import { DEFAULT_REACT_VERSION, getReactImportMap } from "./react-cdn.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import { VERSION } from "#veryfront/utils/version-constant.ts";
 import { canonicalizeServerExternalPackages } from "#veryfront/config/server-external-packages.ts";
 import {
   captureLocalReactPeers,
@@ -318,8 +319,10 @@ function compareImportMapKeys(left: [string, string], right: [string, string]): 
 }
 
 const HTTP_IMPORT_MAP_FINGERPRINT_NAMESPACE = "veryfront:http-import-map:v2";
-const HTTP_CACHE_IDENTITY_NAMESPACE = "veryfront:http-module:v2";
-const HTTP_CACHE_EXTERNAL_IDENTITY_NAMESPACE = "veryfront:http-module:v3";
+// Cached bundles are framework output, and `veryfront serve` keeps them across
+// restarts, so a framework upgrade must not reuse bundles an older release built.
+const HTTP_CACHE_IDENTITY_NAMESPACE = `veryfront:http-module:v2@${VERSION}`;
+const HTTP_CACHE_EXTERNAL_IDENTITY_NAMESPACE = `veryfront:http-module:v3@${VERSION}`;
 const HTTP_CACHE_FILE_HASH_NAMESPACE = "veryfront:http-module-file:v2";
 
 /** Build an order-independent fingerprint covering imports and scoped imports. */
