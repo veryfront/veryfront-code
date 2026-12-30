@@ -1,4 +1,5 @@
 import type { Agent, AgentMessage as Message, AgentResponse } from "#veryfront/agent";
+import { generateAgentRequest } from "#veryfront/agent/factory.ts";
 import { fromError, getErrorMessage } from "#veryfront/errors";
 import type { HandlerContext } from "#veryfront/types";
 import { serverLogger } from "#veryfront/utils";
@@ -500,10 +501,8 @@ export async function executeChannelInvoke(
   }
 
   const normalizedHistory = normalizeConversationHistoryForRuntime(payload.conversationHistory);
-  await agent.clearMemory();
-
   try {
-    const result = await agent.generate({
+    const result = await generateAgentRequest(agent, {
       input: normalizedHistory,
       context: {
         requestId: payload.dispatchId,
