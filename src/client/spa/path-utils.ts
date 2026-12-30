@@ -166,9 +166,6 @@ function stripModuleServerPrefix(path: string): string {
 
 function normalizeModuleIdentity(key: string): string {
   if (JAVASCRIPT_SOURCE_EXT_PATTERN.test(key)) return key;
-  if (AUTHORED_SOURCE_EXT_PATTERN.test(key)) {
-    return key.replace(AUTHORED_SOURCE_EXT_PATTERN, ".js");
-  }
   return `${key}.js`;
 }
 
@@ -192,7 +189,7 @@ function normalizeLogicalModuleRequestPath(path: string): string {
   const parts = splitModulePathSuffix(normalizeLogicalModulePath(path));
   const key = stripModuleServerPrefix(parts.path);
 
-  return `${normalizeModuleIdentity(key)}${parts.suffix}`;
+  return `${key}.js${parts.suffix}`;
 }
 
 export function getModuleServerUrl(): string {
@@ -335,9 +332,6 @@ export function getPathToModuleUrlScript(): string {
       return null;
     }
 
-    const authoredSourceExtensionPattern = new RegExp(${
-    JSON.stringify(AUTHORED_SOURCE_EXT_PATTERN.source)
-  });
     const javascriptSourceExtensionPattern = new RegExp(${
     JSON.stringify(JAVASCRIPT_SOURCE_EXT_PATTERN.source)
   });
@@ -356,9 +350,6 @@ export function getPathToModuleUrlScript(): string {
 
     function normalizeModuleIdentity(key) {
       if (javascriptSourceExtensionPattern.test(key)) return key;
-      if (authoredSourceExtensionPattern.test(key)) {
-        return key.replace(authoredSourceExtensionPattern, '.js');
-      }
       return key + '.js';
     }
 
@@ -384,7 +375,7 @@ export function getPathToModuleUrlScript(): string {
     function normalizeLogicalModuleRequestPath(path) {
       const parts = splitModulePathSuffix(normalizeLogicalModulePath(path));
       const key = stripModuleServerPrefix(parts.path);
-      return normalizeModuleIdentity(key) + parts.suffix;
+      return key + '.js' + parts.suffix;
     }
 
     function pathToModuleUrl(path, baseUrl) {

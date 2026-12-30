@@ -993,9 +993,12 @@ function toMdxEsmCacheKeys(
   relativePath = relativePath.replace(/^\/+/, "");
   const jsPath = relativePath.replace(/\.(tsx?|jsx|mdx)$/, ".js");
 
+  // A legacy alias that resembles a qualified address belongs to another
+  // source. Never use it for lookup or single-source invalidation.
+  const legacyPaths = /\.(?:[cm]?[jt]sx?|mdx?)\.js$/.test(jsPath) ? [] : [jsPath];
   const paths = /\.(?:[cm]?[jt]sx?|mdx?)$/.test(relativePath)
-    ? [`${relativePath}.js`, jsPath]
-    : [jsPath];
+    ? [`${relativePath}.js`, ...legacyPaths]
+    : legacyPaths;
   return [...new Set(paths)].map((path) =>
     buildMdxEsmPathCacheKey(`_vf_modules/${path}`, reactVersion, cacheVariant)
   );

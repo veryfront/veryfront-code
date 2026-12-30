@@ -843,6 +843,44 @@ describe("invalidateModulePaths — disk persistence", () => {
 });
 
 describe("lookupMdxEsmCache", () => {
+  it("does not consume or invalidate another source's qualified cache key", async () => {
+    const cacheDir = await makeTempDir({ prefix: "vf-mdx-qualified-alias-" });
+    try {
+      for (const extension of ["ts", "tsx", "jsx", "mdx", "md", "js", "mjs"]) {
+        clearModulePathCache();
+        const source = `lib/helper.${extension}`;
+        const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("qualifiedalias"));
+        const key = buildMdxEsmPathCacheKey(`_vf_modules/${source}.js`, "19.1.1");
+        await writeTextFile(cachedPath, "export default 42;");
+        await writeTextFile(join(cacheDir, "_index.json"), JSON.stringify({ [key]: cachedPath }));
+        assertEquals(
+          await lookupMdxEsmCache(
+            `${source}.js`,
+            cacheDir,
+            undefined,
+            undefined,
+            undefined,
+            "19.1.1",
+          ),
+          { status: "miss" },
+          extension,
+        );
+        assertEquals(invalidateMdxEsmModule(cacheDir, `${source}.js`, undefined, "19.1.1"), false);
+        assertEquals((await getModulePathCache(cacheDir)).get(key), cachedPath);
+        assertEquals(
+          await lookupMdxEsmCache(source, cacheDir, undefined, undefined, undefined, "19.1.1"),
+          {
+            status: "hit",
+            path: cachedPath,
+          },
+        );
+      }
+    } finally {
+      clearModulePathCache();
+      await remove(cacheDir, { recursive: true });
+    }
+  });
+
   it("keeps cached modules whose encoded file URL dependencies exist", async () => {
     clearModulePathCache();
 

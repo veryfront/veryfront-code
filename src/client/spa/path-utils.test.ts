@@ -114,19 +114,45 @@ describe("client/spa/path-utils", () => {
   });
 
   describe("pathToModuleUrl", () => {
+    it("keeps every selected source identity in native and generated URLs", () => {
+      for (const resolve of [pathToModuleUrl, runGeneratedPathToModuleUrl]) {
+        for (
+          const source of [
+            "Card.ts",
+            "Card.tsx",
+            "Card.js",
+            "Card.jsx",
+            "Card.mjs",
+            "Card.mdx",
+            "Card.md",
+            "Card.ts.js",
+          ]
+        ) {
+          assertEquals(
+            resolve(`components/${source}?v=1`),
+            `/_vf_modules/components/${source}.js?v=1`,
+          );
+          assertEquals(
+            resolve(`/_vf_modules/components/${source}.js?v=1`),
+            `/_vf_modules/components/${source}.js?v=1`,
+          );
+        }
+      }
+    });
+
     const cases: Array<[string, string, string]> = [
-      ["pages/index.tsx", "/_vf_modules", "/_vf_modules/pages/index.js"],
-      ["components/Button.tsx", "/_vf_modules", "/_vf_modules/components/Button.js"],
-      ["app/layout.tsx", "/_vf_modules", "/_vf_modules/app/layout.js"],
-      ["lib/utils.ts", "/_vf_modules", "/_vf_modules/lib/utils.js"],
-      ["layouts/main.tsx", "/_vf_modules", "/_vf_modules/layouts/main.js"],
-      ["components/Card.jsx", "/_vf_modules", "/_vf_modules/components/Card.js"],
-      ["pages/about.mdx", "/_vf_modules", "/_vf_modules/pages/about.js"],
-      ["utils/helper.ts", "/_vf_modules", "/_vf_modules/utils/helper.js"],
+      ["pages/index.tsx", "/_vf_modules", "/_vf_modules/pages/index.tsx.js"],
+      ["components/Button.tsx", "/_vf_modules", "/_vf_modules/components/Button.tsx.js"],
+      ["app/layout.tsx", "/_vf_modules", "/_vf_modules/app/layout.tsx.js"],
+      ["lib/utils.ts", "/_vf_modules", "/_vf_modules/lib/utils.ts.js"],
+      ["layouts/main.tsx", "/_vf_modules", "/_vf_modules/layouts/main.tsx.js"],
+      ["components/Card.jsx", "/_vf_modules", "/_vf_modules/components/Card.jsx.js"],
+      ["pages/about.mdx", "/_vf_modules", "/_vf_modules/pages/about.mdx.js"],
+      ["utils/helper.ts", "/_vf_modules", "/_vf_modules/utils/helper.ts.js"],
       [
         "providers/BreakpointsProvider.tsx",
         "/_vf_modules",
-        "/_vf_modules/providers/BreakpointsProvider.js",
+        "/_vf_modules/providers/BreakpointsProvider.tsx.js",
       ],
       ["some/module", "/_vf_modules", "/_vf_modules/some/module.js"],
       [
@@ -135,7 +161,7 @@ describe("client/spa/path-utils", () => {
         "/_vf_modules/some/module.js?version=1",
       ],
       ["some/module#named", "/_vf_modules", "/_vf_modules/some/module.js#named"],
-      ["utils/helper.js", "/_vf_modules", "/_vf_modules/utils/helper.js"],
+      ["utils/helper.js", "/_vf_modules", "/_vf_modules/utils/helper.js.js"],
       [
         "/_vf_modules/providers/BreakpointsProvider.js",
         "/_vf_modules",
@@ -146,13 +172,13 @@ describe("client/spa/path-utils", () => {
         "/_vf_modules",
         "/_vf_modules/custom-client/BreakpointsProvider.js?studio_embed=true",
       ],
-      ["/project/pages/index.tsx", "/_vf_modules", "/_vf_modules/pages/index.js"],
-      ["pages/home.tsx", "/custom", "/custom/pages/home.js"],
-      ["pages/home.tsx", "/custom/", "/custom/pages/home.js"],
+      ["/project/pages/index.tsx", "/_vf_modules", "/_vf_modules/pages/index.tsx.js"],
+      ["pages/home.tsx", "/custom", "/custom/pages/home.tsx.js"],
+      ["pages/home.tsx", "/custom/", "/custom/pages/home.tsx.js"],
       [
         "pages/home.tsx",
         "https://cdn.example.com/modules/",
-        "https://cdn.example.com/modules/pages/home.js",
+        "https://cdn.example.com/modules/pages/home.tsx.js",
       ],
     ];
 
@@ -181,12 +207,12 @@ describe("client/spa/path-utils", () => {
         withGlobalFlag("__veryfrontStudioEmbed", true, () => {
           assertEquals(
             pathToModuleUrl("pages/index.tsx"),
-            "/_vf_modules/pages/index.js",
+            "/_vf_modules/pages/index.tsx.js",
             "Studio embed loads freshly compiled modules, not pinned release assets",
           );
           assertEquals(
             runGeneratedPathToModuleUrl("pages/index.tsx"),
-            "/_vf_modules/pages/index.js",
+            "/_vf_modules/pages/index.tsx.js",
             "the generated helper also skips pinned release assets during Studio embed",
           );
         });
@@ -194,12 +220,12 @@ describe("client/spa/path-utils", () => {
         withGlobalFlag("__veryfrontHMRRefreshTimestamp", "42", () => {
           assertEquals(
             pathToModuleUrl("pages/index.tsx"),
-            "/_vf_modules/pages/index.js",
+            "/_vf_modules/pages/index.tsx.js",
             "HMR sessions load freshly compiled modules, not pinned release assets",
           );
           assertEquals(
             runGeneratedPathToModuleUrl("pages/index.tsx"),
-            "/_vf_modules/pages/index.js",
+            "/_vf_modules/pages/index.tsx.js",
             "the generated helper also skips pinned release assets during HMR sessions",
           );
         });
@@ -210,10 +236,10 @@ describe("client/spa/path-utils", () => {
       const siblingAssetUrl = "/_vf/assets/" + "b".repeat(64) + ".js";
 
       withReleaseAssetModules({ "app/page.ts": siblingAssetUrl }, () => {
-        assertEquals(pathToModuleUrl("app/page.tsx"), "/_vf_modules/app/page.js");
+        assertEquals(pathToModuleUrl("app/page.tsx"), "/_vf_modules/app/page.tsx.js");
         assertEquals(
           runGeneratedPathToModuleUrl("app/page.tsx"),
-          "/_vf_modules/app/page.js",
+          "/_vf_modules/app/page.tsx.js",
         );
       });
     });
@@ -227,19 +253,19 @@ describe("client/spa/path-utils", () => {
       });
     });
 
-    it("uses one endpoint for authored JavaScript and extensionless module paths", () => {
+    it("distinguishes authored JavaScript from extensionless module paths", () => {
       for (const resolve of [pathToModuleUrl, runGeneratedPathToModuleUrl]) {
-        assertEquals(resolve("app/page.js"), "/_vf_modules/app/page.js");
-        assertEquals(resolve("app/page.mjs"), "/_vf_modules/app/page.mjs");
+        assertEquals(resolve("app/page.js"), "/_vf_modules/app/page.js.js");
+        assertEquals(resolve("app/page.mjs"), "/_vf_modules/app/page.mjs.js");
         assertEquals(resolve("app/page"), "/_vf_modules/app/page.js");
       }
     });
 
     it("normalizes authored sources while preserving query or hash suffixes", () => {
       const cases = [
-        ["content/page.md", "/_vf_modules/content/page.js"],
-        ["app/page.tsx?cache=1", "/_vf_modules/app/page.js?cache=1"],
-        ["lib/runtime.mjs#named", "/_vf_modules/lib/runtime.mjs#named"],
+        ["content/page.md", "/_vf_modules/content/page.md.js"],
+        ["app/page.tsx?cache=1", "/_vf_modules/app/page.tsx.js?cache=1"],
+        ["lib/runtime.mjs#named", "/_vf_modules/lib/runtime.mjs.js#named"],
       ] as const;
 
       for (const [path, expected] of cases) {
@@ -254,10 +280,10 @@ describe("client/spa/path-utils", () => {
       }) as Record<string, string>;
 
       withReleaseAssetModules(inherited, () => {
-        assertEquals(pathToModuleUrl("pages/index.tsx"), "/_vf_modules/pages/index.js");
+        assertEquals(pathToModuleUrl("pages/index.tsx"), "/_vf_modules/pages/index.tsx.js");
         assertEquals(
           runGeneratedPathToModuleUrl("pages/index.tsx"),
-          "/_vf_modules/pages/index.js",
+          "/_vf_modules/pages/index.tsx.js",
         );
       });
     });
@@ -271,10 +297,10 @@ describe("client/spa/path-utils", () => {
         ]
       ) {
         withReleaseAssetModules({ "pages/index.tsx": value }, () => {
-          assertEquals(pathToModuleUrl("pages/index.tsx"), "/_vf_modules/pages/index.js");
+          assertEquals(pathToModuleUrl("pages/index.tsx"), "/_vf_modules/pages/index.tsx.js");
           assertEquals(
             runGeneratedPathToModuleUrl("pages/index.tsx"),
-            "/_vf_modules/pages/index.js",
+            "/_vf_modules/pages/index.tsx.js",
           );
         });
       }
@@ -283,7 +309,7 @@ describe("client/spa/path-utils", () => {
     it("keeps the TypeScript and generated helpers in parity", () => {
       const cases: Array<[string, string | undefined]> = [
         ["pages/index.tsx", undefined],
-        ["/_vf_modules/components/Card.js?version=1", undefined],
+        ["/_vf_modules/components/Card.jsx.js?version=1", undefined],
         ["/project/features/search/index.ts", "/custom/"],
         ["shared/value.mjs#named", "https://cdn.example.com/modules/"],
       ];
