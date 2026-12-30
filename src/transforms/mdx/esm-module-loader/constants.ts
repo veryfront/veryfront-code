@@ -1,5 +1,4 @@
 import { join } from "#veryfront/compat/path";
-import { isBun, isDeno, isNode } from "#veryfront/platform/compat/runtime.ts";
 import { getFrameworkRootFromMeta } from "#veryfront/platform/compat/vfs-paths.ts";
 
 // Re-export shared patterns for backwards compatibility
@@ -13,8 +12,6 @@ export {
   UNRESOLVED_VF_MODULES_PATTERN,
   VF_MODULE_IMPORT_PATTERN,
 } from "#veryfront/modules/loader-shared/patterns.ts";
-
-export const IS_TRUE_NODE = (isNode || isBun) && !isDeno;
 
 export const FRAMEWORK_ROOT = getFrameworkRootFromMeta(import.meta.url);
 

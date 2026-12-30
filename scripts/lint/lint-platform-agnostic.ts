@@ -150,10 +150,6 @@ const EXCEPTIONS: Record<string, string[]> = {
   // gunzipSync used for distributed cache decompression
   "src/transforms/esm/http-cache-wrapper.ts": ["node: import"],
 
-  // --- node:url ---
-  // fileURLToPath for resolving React import paths in Node.js MDX loader
-  "src/transforms/mdx/esm-module-loader/utils/react-transforms.ts": ["node: import"],
-
   // --- Code generation: emits node: imports / Deno API calls as string literals ---
   // Module loader emits require shims and env access as generated code
   "src/routing/api/module-loader/loader.ts": [
