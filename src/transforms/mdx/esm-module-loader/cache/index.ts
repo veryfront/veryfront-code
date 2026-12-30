@@ -27,6 +27,7 @@ import {
   getCycleManifestCacheDir,
   getCycleManifestCacheRootDir,
   MDX_ESM_ALL_FILE_URL_PATTERN_SOURCE,
+  mdxSourceModulePath,
   UNRESOLVED_IMPORTS_SIDECAR_SUFFIX,
 } from "../cache-format.ts";
 import {
@@ -716,7 +717,7 @@ function invalidateMdxEsmModuleFromCache(
   cacheVariant?: string,
 ): boolean {
   let invalidated = false;
-  for (const cacheKey of toMdxEsmCacheKeys(filePath, projectDir, reactVersion, cacheVariant)) {
+  for (const cacheKey of mdxInvalidationKeys(filePath, projectDir, reactVersion, cacheVariant)) {
     const cachedPath = cache.get(cacheKey);
     if (expectedCachedPath) verifiedModuleDeps.delete(`${expectedCachedPath}:${cacheKey}`);
     if (cachedPath === undefined) continue;
@@ -978,30 +979,29 @@ export async function clearAllLocalCaches(
   );
 }
 
-function toMdxEsmCacheKeys(
+function relativeSourcePath(filePath: string, projectDir?: string): string {
+  const root = projectDir?.replace(/(?<!\/)\/+$/, "");
+  const path = root && filePath.startsWith(`${root}/`) ? filePath.slice(root.length) : filePath;
+  return path.replace(/^\/+/, "");
+}
+
+// Evict a shortened address as well, but never trust it for source lookup.
+// It may reflect any one of the files with this stem.
+function mdxInvalidationKeys(
   filePath: string,
   projectDir?: string,
   reactVersion = REACT_DEFAULT_VERSION,
   cacheVariant?: string,
 ): string[] {
-  let relativePath = filePath;
-
-  if (projectDir && filePath.startsWith(projectDir)) {
-    relativePath = filePath.slice(projectDir.length).replace(/^\/+/, "");
+  const relativePath = relativeSourcePath(filePath, projectDir);
+  const keys = [
+    buildMdxEsmPathCacheKey(mdxSourceModulePath(relativePath), reactVersion, cacheVariant),
+  ];
+  const legacy = relativePath.replace(/\.(tsx?|jsx|mdx)$/, ".js");
+  if (!/\.(?:[cm]?[jt]sx?|mdx?)\.js$/.test(legacy)) {
+    keys.push(buildMdxEsmPathCacheKey(`_vf_modules/${legacy}`, reactVersion, cacheVariant));
   }
-
-  relativePath = relativePath.replace(/^\/+/, "");
-  const jsPath = relativePath.replace(/\.(tsx?|jsx|mdx)$/, ".js");
-
-  // A legacy alias that resembles a qualified address belongs to another
-  // source. Never use it for lookup or single-source invalidation.
-  const legacyPaths = /\.(?:[cm]?[jt]sx?|mdx?)\.js$/.test(jsPath) ? [] : [jsPath];
-  const paths = /\.(?:[cm]?[jt]sx?|mdx?)$/.test(relativePath)
-    ? [`${relativePath}.js`, ...legacyPaths]
-    : legacyPaths;
-  return [...new Set(paths)].map((path) =>
-    buildMdxEsmPathCacheKey(`_vf_modules/${path}`, reactVersion, cacheVariant)
-  );
+  return keys;
 }
 
 export async function lookupMdxEsmCache(
@@ -1019,9 +1019,11 @@ export async function lookupMdxEsmCache(
   cacheVariant?: string,
 ): Promise<CacheLookupResult> {
   const cache = await getModulePathCache(cacheDir);
-  const cacheKey = toMdxEsmCacheKeys(filePath, projectDir, reactVersion, cacheVariant)
-    .find((key) => cache.has(key));
-  if (!cacheKey) return { status: "miss" };
+  const cacheKey = buildMdxEsmPathCacheKey(
+    mdxSourceModulePath(relativeSourcePath(filePath, projectDir)),
+    reactVersion,
+    cacheVariant,
+  );
   const cachedPath = cache.get(cacheKey);
   if (!cachedPath) return { status: "miss" };
 

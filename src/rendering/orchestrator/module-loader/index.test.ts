@@ -460,12 +460,12 @@ describe("module-loader/transformModuleWithDeps", () => {
 
           const pathCache = await getModulePathCache(cacheDir);
           const developmentKey = buildMdxEsmPathCacheKey(
-            "_vf_modules/app/page.js",
+            "_vf_modules/app/page.ts.js",
             diskConfig.reactVersion,
             `${MDX_MODULE_DEV_COMPILE_VARIANT}:on:react-runtime-${TEST_REACT_RUNTIME_SCOPE}`,
           );
           const productionKey = buildMdxEsmPathCacheKey(
-            "_vf_modules/app/page.js",
+            "_vf_modules/app/page.ts.js",
             diskConfig.reactVersion,
             `on:react-runtime-${TEST_REACT_RUNTIME_SCOPE}`,
           );
@@ -517,7 +517,7 @@ describe("module-loader/transformModuleWithDeps", () => {
           const pathCache = await getModulePathCache(cacheDir);
           pathCache.set(
             buildMdxEsmPathCacheKey(
-              "_vf_modules/app/page.js",
+              "_vf_modules/app/page.ts.js",
               diskConfig.reactVersion,
               `${MDX_MODULE_DEV_COMPILE_VARIANT}:on:react-runtime-${TEST_REACT_RUNTIME_SCOPE}`,
             ),
@@ -525,7 +525,7 @@ describe("module-loader/transformModuleWithDeps", () => {
           );
           pathCache.set(
             buildMdxEsmPathCacheKey(
-              "_vf_modules/app/page.js",
+              "_vf_modules/app/page.ts.js",
               diskConfig.reactVersion,
               `on:react-runtime-${TEST_REACT_RUNTIME_SCOPE}`,
             ),

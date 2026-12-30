@@ -104,10 +104,9 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
    * other URL shape — but only outside Studio embed and HMR, where the point is
    * to serve freshly compiled modules instead.
    */
-  function resolveReleaseAssetModuleUrl(path: string): string | null {
+  function resolveReleaseAssetModuleUrl(key: string): string | null {
     if (!releaseAssetModules || studioEmbed || hmrRefreshTimestamp) return null;
 
-    const key = normalizeReleaseAssetModulePath(path);
     if (releaseAssetModules[key]) return releaseAssetModules[key] as string;
 
     // A named source must never fall back to another source ending.
@@ -125,25 +124,24 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     embedInStudio?: boolean,
     moduleData?: PageDataPayload,
   ): string {
-    const releaseAssetUrl = resolveReleaseAssetModuleUrl(path);
+    const endpoint = /^\/?_vf_modules\//.test(path);
+    const normalized = normalizeReleaseAssetModulePath(path);
+    const key = endpoint ? normalized.replace(/\.js$/, "") : normalized;
+    const releaseAssetUrl = resolveReleaseAssetModuleUrl(key);
     if (releaseAssetUrl) return releaseAssetUrl;
 
-    const pattern =
-      /(pages|components|app|lib|layouts|shared|features)\/(.+)\.(tsx|ts|jsx|mdx|js|mjs)$/;
-
-    // Local island paths already start at the project root. A directory
-    // named "app" further down is part of the path, not its starting point.
-    const match = moduleData && isLocalDocumentIsland(moduleData)
-      ? null
-      : new RegExp("/" + pattern.source).exec(path) ||
-        new RegExp("^" + pattern.source).exec(path);
-
-    let url;
-    if (match) {
-      url = moduleServerUrl + "/" + match[1] + "/" + match[2] + "." + match[3] + ".js";
-    } else {
-      url = moduleServerUrl + "/" + path + ".js";
+    const suffix = /[?#].*$/s.exec(path)?.[0] ?? "";
+    let request = normalized;
+    if (!endpoint) {
+      // Prefer a project-relative source over any nested directory of the
+      // same name. Only prefixed paths need their leading directory removed.
+      const source =
+        /(?:^|\/)((?:pages|components|app|lib|layouts|shared|features)\/.+\.(?:tsx?|jsx?|mdx|mjs))$/;
+      const local = moduleData && isLocalDocumentIsland(moduleData);
+      const logicalPath = local ? normalized : source.exec(normalized)?.[1] ?? normalized;
+      request = logicalPath + ".js";
     }
+    let url = moduleServerUrl + "/" + request + suffix;
 
     if (embedInStudio) url = appendQueryParam(url, "studio_embed", "true");
     if (hmrRefreshTimestamp) url = appendQueryParam(url, "t", hmrRefreshTimestamp);

@@ -416,7 +416,7 @@ describe("MDX module path cache", () => {
     const projectDir = await makeTempDir({ prefix: "vf-mdx-remove-log-project-" });
     const filePath = join(projectDir, "app/page.tsx");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("unresolved"));
-    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.js", "19.1.1");
+    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.tsx.js", "19.1.1");
     const localFs = getLocalFs();
     const originalRemove = localFs.remove.bind(localFs);
     const originalDebug = log.debug.bind(log);
@@ -843,6 +843,22 @@ describe("invalidateModulePaths — disk persistence", () => {
 });
 
 describe("lookupMdxEsmCache", () => {
+  it("never takes a legacy transport entry as proof of the authored source", async () => {
+    const cacheDir = await makeTempDir({ prefix: "vf-legacy-alias-" });
+    try {
+      const cache = await getModulePathCache(cacheDir);
+      const path = join(cacheDir, buildMdxEsmModuleFileName("legacy"));
+      await writeTextFile(path, "export default 1;");
+      cache.set(buildMdxEsmPathCacheKey("_vf_modules/lib/helper.js"), path);
+      for (const ending of ["ts", "tsx", "js", "jsx"]) {
+        assertEquals(await lookupMdxEsmCache(`lib/helper.${ending}`, cacheDir), { status: "miss" });
+      }
+    } finally {
+      clearModulePathCache();
+      await remove(cacheDir, { recursive: true });
+    }
+  });
+
   it("does not consume or invalidate another source's qualified cache key", async () => {
     const cacheDir = await makeTempDir({ prefix: "vf-mdx-qualified-alias-" });
     try {
@@ -889,7 +905,7 @@ describe("lookupMdxEsmCache", () => {
     const filePath = join(projectDir, "app/page.tsx");
     const dependencyPath = join(cacheDir, "_pins/on%3Asnapshot/lib/value.mjs");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("encodeddep"));
-    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.js", "19.1.1");
+    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.tsx.js", "19.1.1");
 
     try {
       await getLocalFs().mkdir(join(cacheDir, "_pins/on%3Asnapshot/lib"), {
@@ -931,7 +947,7 @@ describe("lookupMdxEsmCache", () => {
     const filePath = join(projectDir, "app/page.tsx");
     const missingDependency = join(projectDir, "vf-missing-dependency.mjs");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("missingdep"));
-    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.js", "19.1.1");
+    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.tsx.js", "19.1.1");
 
     try {
       await writeTextFile(
@@ -983,7 +999,7 @@ describe("lookupMdxEsmCache", () => {
     const projectDir = await makeTempDir({ prefix: "vf-mdx-foreign-project-" });
     const filePath = join(projectDir, "app/page.tsx");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("foreignpaths"));
-    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.js", "19.1.1");
+    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.tsx.js", "19.1.1");
 
     try {
       await writeTextFile(
@@ -1030,7 +1046,7 @@ describe("lookupMdxEsmCache", () => {
     const dependencyDir = join(getMdxEsmCacheDir(), "vf-mdx-local-paths-dependency");
     const dependencyPath = join(dependencyDir, "local-dep.mjs");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("localpaths"));
-    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.js", "19.1.1");
+    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.tsx.js", "19.1.1");
 
     try {
       await getLocalFs().mkdir(dependencyDir, { recursive: true });
@@ -1072,7 +1088,7 @@ describe("lookupMdxEsmCache", () => {
     const projectDir = await makeTempDir({ prefix: "vf-mdx-project-" });
     const filePath = join(projectDir, "components/Button.tsx");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("react18"));
-    const react18Key = buildMdxEsmPathCacheKey("_vf_modules/components/Button.js", "18.3.1");
+    const react18Key = buildMdxEsmPathCacheKey("_vf_modules/components/Button.tsx.js", "18.3.1");
 
     try {
       await writeTextFile(cachedPath, `export default "react18";`);
@@ -1118,7 +1134,7 @@ describe("lookupMdxEsmCache — stale verified artifact (#2077)", () => {
     const projectDir = await makeTempDir({ prefix: "vf-mdx-stale-project-" });
     const filePath = join(projectDir, "app/page.tsx");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("page7b82"));
-    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.js", "19.1.1");
+    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.tsx.js", "19.1.1");
 
     try {
       await writeTextFile(cachedPath, `export default 1;`);

@@ -114,6 +114,27 @@ describe("client/spa/path-utils", () => {
   });
 
   describe("pathToModuleUrl", () => {
+    it("keeps nested project directories in native and generated URLs", () => {
+      for (const resolve of [pathToModuleUrl, runGeneratedPathToModuleUrl]) {
+        const path = "pages/components/index.js";
+        assertEquals(resolve(path), `/_vf_modules/${path}.js`);
+      }
+    });
+
+    it("distinguishes endpoint addresses from authored double endings in release assets", () => {
+      withReleaseAssetModules({
+        "pages/index.ts": "/assets/typed.js",
+        "pages/index.ts.js": "/assets/script.js",
+        "pages/index.tsx": "/assets/sibling.js",
+      }, () => {
+        for (const resolve of [pathToModuleUrl, runGeneratedPathToModuleUrl]) {
+          assertEquals(resolve("/_vf_modules/pages/index.ts.js"), "/assets/typed.js");
+          assertEquals(resolve("pages/index.ts.js"), "/assets/script.js");
+          assertEquals(resolve("pages/index"), "/_vf_modules/pages/index.js");
+        }
+      });
+    });
+
     it("keeps every selected source identity in native and generated URLs", () => {
       for (const resolve of [pathToModuleUrl, runGeneratedPathToModuleUrl]) {
         for (

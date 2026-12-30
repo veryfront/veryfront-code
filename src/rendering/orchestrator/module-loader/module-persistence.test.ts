@@ -14,7 +14,10 @@ import {
   writeTextFile,
 } from "#veryfront/testing/deno-compat.ts";
 import { hashCodeHex } from "#veryfront/utils/hash-utils.ts";
-import { getModulePathCache } from "#veryfront/transforms/mdx/esm-module-loader/cache/index.ts";
+import {
+  getModulePathCache,
+  lookupMdxEsmCache,
+} from "#veryfront/transforms/mdx/esm-module-loader/cache/index.ts";
 import {
   buildMdxEsmPathCacheKey,
   UNRESOLVED_IMPORTS_SIDECAR_SUFFIX,
@@ -63,6 +66,48 @@ describe("module-loader/module-persistence", () => {
     await drainModulePathCacheSaves();
   });
 
+  it("publishes only the exact source identity for authored double endings", async () => {
+    const projectDir = await makeTempDir({ prefix: "vf-publish-source-" });
+    const tmpDir = await makeTempDir({ prefix: "vf-publish-cache-" });
+    const localAdapter = await getLocalAdapter();
+    const runtimeScope = await getSSRReactRuntimeCacheScope();
+    const variant = getMdxModuleCacheVariant(undefined, undefined, undefined, false, runtimeScope);
+    const lookup = (source: string) =>
+      lookupMdxEsmCache(
+        join(projectDir, source),
+        tmpDir,
+        projectDir,
+        undefined,
+        undefined,
+        "19.1.1",
+        variant,
+      );
+    try {
+      const publish = (source: string) =>
+        persistTransformedModule({
+          filePath: join(projectDir, source),
+          projectDir,
+          tmpDir,
+          transformedCode: `export default "${source}";`,
+          localAdapter,
+          moduleCache: new Map(),
+          cacheKey: source,
+          contentSourceId: "preview-main",
+          reactVersion: "19.1.1",
+          runtimeScope,
+        });
+      const script = await publish("lib/helper.ts.js");
+      assertEquals(await lookup("lib/helper.ts"), { status: "miss" });
+      const typed = await publish("lib/helper.ts");
+      assertEquals(await lookup("lib/helper.ts"), { status: "hit", path: typed });
+      assertEquals(await lookup("lib/helper.ts.js"), { status: "hit", path: script });
+    } finally {
+      await drainModulePathCacheSaves();
+      await remove(projectDir, { recursive: true });
+      await remove(tmpDir, { recursive: true });
+    }
+  });
+
   it("writes transformed code, registers MDX path-cache, and updates module cache", async () => {
     const projectDir = await makeTempDir({ prefix: "vf-module-persist-project-" });
     const tmpDir = await makeTempDir({ prefix: "vf-module-persist-out-" });
@@ -104,7 +149,7 @@ describe("module-loader/module-persistence", () => {
 
       const pathCache = await getModulePathCache(tmpDir);
       const mdxCacheKey = buildMdxEsmPathCacheKey(
-        "_vf_modules/app/page.js",
+        "_vf_modules/app/page.tsx.js",
         "19.1.1",
         getMdxModuleCacheVariant(
           undefined,
@@ -198,7 +243,7 @@ describe("module-loader/module-persistence", () => {
 
       const pathCache = await getModulePathCache(tmpDir);
       const mdxCacheKey = buildMdxEsmPathCacheKey(
-        "_vf_modules/app/page.js",
+        "_vf_modules/app/page.ts.js",
         "19.1.1",
         getMdxModuleCacheVariant(
           undefined,
@@ -518,7 +563,7 @@ describe("module-loader/module-persistence", () => {
 
       const pathCache = await getModulePathCache(tmpDir);
       const developmentKey = buildMdxEsmPathCacheKey(
-        "_vf_modules/app/page.js",
+        "_vf_modules/app/page.ts.js",
         "19.1.1",
         getMdxModuleCacheVariant(
           undefined,
@@ -529,7 +574,7 @@ describe("module-loader/module-persistence", () => {
         ),
       );
       const productionKey = buildMdxEsmPathCacheKey(
-        "_vf_modules/app/page.js",
+        "_vf_modules/app/page.ts.js",
         "19.1.1",
         getMdxModuleCacheVariant(
           undefined,
@@ -1211,7 +1256,7 @@ describe("module-loader/module-persistence", () => {
 
       const pathCache = await getModulePathCache(tmpDir);
       const mdxCacheKey = buildMdxEsmPathCacheKey(
-        "_vf_modules/lib/evidence.js",
+        "_vf_modules/lib/evidence.ts.js",
         "19.1.1",
         getMdxModuleCacheVariant(
           undefined,

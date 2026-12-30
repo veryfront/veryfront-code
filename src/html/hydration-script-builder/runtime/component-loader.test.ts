@@ -61,6 +61,26 @@ function createLoaderHarness(
 
 describe("hydration-script-builder/runtime/component-loader", () => {
   describe("pathToModuleUrl", () => {
+    it("keeps the first project directory when source directories are nested", () => {
+      const { loader } = createLoaderHarness();
+      for (const extension of ["js", "mjs", "ts", "tsx", "jsx"]) {
+        const path = `pages/components/index.${extension}`;
+        assertEquals(loader.pathToModuleUrl(path), `/_vf_modules/${path}.js`);
+      }
+    });
+
+    it("decodes a module endpoint once and keeps literal double endings separate", () => {
+      const { loader } = createLoaderHarness();
+      const endpoint = "/_vf_modules/pages/components/index.ts.js";
+      assertEquals(loader.pathToModuleUrl(endpoint), endpoint);
+      loader.setReleaseAssetModules({
+        "pages/components/index.ts": "/assets/typed.js",
+        "pages/components/index.ts.js": "/assets/script.js",
+      });
+      assertEquals(loader.pathToModuleUrl(endpoint), "/assets/typed.js");
+      assertEquals(loader.pathToModuleUrl("pages/components/index.ts.js"), "/assets/script.js");
+    });
+
     it("retains exact source identity for hydration roots", () => {
       const { loader } = createLoaderHarness();
       for (const ext of ["ts", "tsx", "js", "jsx", "mjs", "mdx"]) {

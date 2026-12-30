@@ -18,6 +18,7 @@ import {
 } from "#veryfront/transforms/mdx/esm-module-loader/cache/index.ts";
 import {
   buildMdxEsmPathCacheKey,
+  mdxSourceModulePath,
   UNRESOLVED_IMPORTS_SIDECAR_SUFFIX,
 } from "#veryfront/transforms/mdx/esm-module-loader/cache-format.ts";
 import { isMemberNameBefore } from "#veryfront/transforms/mdx/esm-module-loader/utils/source-spans.ts";
@@ -704,9 +705,8 @@ export async function persistTransformedModule(
   if (shouldPublishReusableCache) {
     const publish = async () => {
       if (input.contentSourceId) {
-        const normalizedPath = `_vf_modules/${relativePath.replace(/\.(tsx?|jsx|mdx)$/, ".js")}`;
         const mdxCacheKey = buildMdxEsmPathCacheKey(
-          normalizedPath,
+          mdxSourceModulePath(relativePath),
           input.reactVersion,
           buildModuleTransformCacheVariant(
             input.dependencyPinningCacheKey,
