@@ -534,10 +534,14 @@ describe("StepExecutor agent node ownership", () => {
       const result = await executor.execute(node, makeContext());
       assertEquals(result.success, true);
     }
-    assertEquals(model.calls.map(({ prompt }) => prompt.filter((m) => m.role === "user").length), [
-      1,
-      1,
-    ]);
+    const inputs = model.calls.map(({ prompt }) =>
+      prompt.flatMap((message) =>
+        message.role === "user"
+          ? message.content.flatMap((part) => part.type === "text" ? [part.text] : [])
+          : []
+      )
+    );
+    assertEquals(inputs, [["Item A"], ["Item B"]]);
     assertEquals((await agent.getMemoryStats()).totalMessages, 0);
   });
   it("wraps the whole retry loop with the actual first resolved input", async () => {

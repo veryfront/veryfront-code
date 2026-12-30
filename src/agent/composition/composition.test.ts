@@ -194,10 +194,14 @@ describe("agentAsTool", () => {
       const result = await tool.execute({ input });
       assertEquals(result.status, "completed");
     }
-    assertEquals(model.calls.map(({ prompt }) => prompt.filter((m) => m.role === "user").length), [
-      1,
-      1,
-    ]);
+    const inputs = model.calls.map(({ prompt }) =>
+      prompt.flatMap((message) =>
+        message.role === "user"
+          ? message.content.flatMap((part) => part.type === "text" ? [part.text] : [])
+          : []
+      )
+    );
+    assertEquals(inputs, [["Item A"], ["Item B"]]);
     assertEquals((await child.getMemoryStats()).totalMessages, 0);
   });
   it("streams a local tool result and final child text after a stop-finished preamble", async () => {
@@ -1491,10 +1495,14 @@ describe("createWorkflow agent invocation", () => {
       const result = await workflow.execute(input);
       assertEquals(result.output, "Complete");
     }
-    assertEquals(model.calls.map(({ prompt }) => prompt.filter((m) => m.role === "user").length), [
-      1,
-      1,
-    ]);
+    const inputs = model.calls.map(({ prompt }) =>
+      prompt.flatMap((message) =>
+        message.role === "user"
+          ? message.content.flatMap((part) => part.type === "text" ? [part.text] : [])
+          : []
+      )
+    );
+    assertEquals(inputs, [["Item A"], ["Item B"]]);
     assertEquals((await agent.getMemoryStats()).totalMessages, 0);
   });
 });
