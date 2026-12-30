@@ -182,10 +182,12 @@ export function buildRSCActionUrl(
 }
 
 function normalizeReleaseAssetModulePath(path: string): string {
-  return path
-    .replace(/^\/+_vf_modules\//, "")
-    .replace(/^\/+/, "")
-    .replace(/\.js$/, "");
+  // Only module endpoint URLs add a transport suffix. In a logical
+  // reference such as /Counter.js, .js belongs to the source filename.
+  const key = path.replace(/^\/+/, "");
+  return key.startsWith("_vf_modules/")
+    ? key.slice("_vf_modules/".length).replace(/\.js$/, "")
+    : key;
 }
 
 const RELEASE_ASSET_SOURCE_EXTENSION = /\.(tsx|ts|jsx|mdx|js|mjs)$/;
@@ -200,6 +202,7 @@ function releaseAssetModuleCandidates(path: string): string[] {
       `${normalized}.jsx`,
       `${normalized}.mdx`,
       `${normalized}.js`,
+      `${normalized}.mjs`,
     );
   }
   return Array.from(new Set(candidates));

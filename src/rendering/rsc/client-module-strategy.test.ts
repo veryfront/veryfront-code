@@ -210,6 +210,35 @@ describe("rendering/rsc/client-module-strategy", () => {
     );
   });
 
+  it("only removes a JavaScript transport suffix from module endpoint addresses", () => {
+    const modules = {
+      "components/counter.jsx": "/_vf/assets/jsx.js",
+    };
+    for (const path of ["components/counter.js", "/components/counter.js"]) {
+      assertEquals(resolveReleaseAssetModuleUrl(modules, path), null);
+    }
+    assertEquals(
+      resolveReleaseAssetModuleUrl(modules, "/_vf_modules/components/counter.js"),
+      "/_vf/assets/jsx.js",
+    );
+    const both = { ...modules, "components/counter.js": "/_vf/assets/js.js" };
+    assertEquals(resolveReleaseAssetModuleUrl(both, "/components/counter.js"), "/_vf/assets/js.js");
+    assertEquals(resolveReleaseAssetModuleUrl(both, "/_vf_modules/components/counter.js"), null);
+  });
+
+  it("counts MJS assets when checking for ambiguous legacy addresses", () => {
+    const modules = { "components/counter.mjs": "/_vf/assets/mjs.js" };
+    const address = "/_vf_modules/components/counter.js";
+    assertEquals(resolveReleaseAssetModuleUrl(modules, address), "/_vf/assets/mjs.js");
+    assertEquals(
+      resolveReleaseAssetModuleUrl(
+        { ...modules, "components/counter.jsx": "/_vf/assets/jsx.js" },
+        address,
+      ),
+      null,
+    );
+  });
+
   it("retains source identity when resolving client reference release assets", () => {
     for (const [client, sibling] of [["ts", "tsx"], ["js", "jsx"]]) {
       const modules = {
