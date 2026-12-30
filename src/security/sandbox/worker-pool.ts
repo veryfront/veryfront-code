@@ -481,7 +481,7 @@ interface MeasuredRunner {
 type RunInContext = ReturnType<typeof captureRequestContext>;
 
 interface PoolEntry {
-  /** The key this worker is pooled under; for work it may be a successor's. */
+  /** The key this worker is pooled under, including any successor suffix. */
   workerKey: string;
   worker: ProjectWorker;
   lastAccessedAt: number;
@@ -495,6 +495,8 @@ interface PoolEntry {
   activeRequests: number;
   /** Active requests that were cancelled and whose project code did not stop in time. */
   overdueRequests: number;
+  /** A failed import stays cached until this multiplexed worker becomes idle. */
+  retireOnIdle: boolean;
   retirementRequested: boolean;
   retirementReason?: string;
   releaseIdleListener: () => void;
@@ -1308,6 +1310,7 @@ export class WorkerPool {
       isProjectProcess: runner === "process" && permissions.import === false,
       activeRequests: 0,
       overdueRequests: 0,
+      retireOnIdle: false,
       retirementRequested: false,
       releaseIdleListener: () => {},
       idleTimeoutMs: undefined,
@@ -1383,7 +1386,9 @@ export class WorkerPool {
         const isWork = request.type === "run-work";
         while (true) {
           // Work never waits for a worker to retire; admission picks a successor.
-          const retiringEntry = isWork ? undefined : this.pool.get(projectId);
+          const retiringEntry = isWork
+            ? undefined
+            : this.pool.get(this.requestWorkerKey(projectId, kind));
           if (
             canRetryCapacity &&
             retiringEntry?.preparedModuleCapacityReached
@@ -1412,7 +1417,7 @@ export class WorkerPool {
             entry = admitted instanceof Promise ? await admitted : admitted;
             entry.idleTimeoutMs = options.idleTimeoutMs;
           } catch (error) {
-            const current = this.pool.get(projectId);
+            const current = this.pool.get(this.requestWorkerKey(projectId, kind));
             if (
               canRetryCapacity &&
               !isWork &&
@@ -1454,6 +1459,56 @@ export class WorkerPool {
       },
       { "workerPool.requestType": request.type },
     );
+  }
+
+  /** The current worker, a spare key, and the least busy worker with a cached failure. */
+  private requestWorkerCandidates(callerKey: string) {
+    let free: string | undefined;
+    let current: PoolEntry | undefined;
+    let draining: PoolEntry | undefined;
+    for (let number = 1; number <= this.config.maxWorkersPerProject; number++) {
+      const key = number === 1 ? callerKey : `${callerKey}${SUCCESSOR_KEY_SEPARATOR}${number}`;
+      const entry = this.pool.get(key);
+      if (!entry) {
+        free ??= key;
+      } else if (entry.retirementRequested || !entry.retireOnIdle) {
+        current = entry;
+        if (entry.activeRequests > 0 || entry.retirementRequested) break;
+      } else if (!draining || entry.activeRequests < draining.activeRequests) {
+        draining = entry;
+      }
+    }
+    return { current, free, draining };
+  }
+
+  /**
+   * Prefer a fresh worker after a failed import. A busy API or data worker
+   * still costs a thread, even while its stream waits for I/O. If there is
+   * no spare thread or slot, multiplex on that worker until it goes idle.
+   * Request-count and age limits bound admission even under continuous traffic.
+   * Normal admission still checks permissions, lifecycle and request limits.
+   */
+  private requestWorkerKey(callerKey: string, kind: WorkerWorkKind): string {
+    if (kind !== "api" && kind !== "data") return callerKey;
+    const { current, free, draining } = this.requestWorkerCandidates(callerKey);
+    if (!draining || current?.retirementRequested || current?.activeRequests) {
+      return current?.workerKey ?? callerKey;
+    }
+    const project = draining.projectKey;
+    if (this.countProjectBusyThreads(project, kind) >= this.config.maxWorkerThreadsPerProject) {
+      return draining.workerKey;
+    }
+    if (current) return current.workerKey;
+    if (
+      free &&
+      (this.countWorkers("other", project) < this.config.maxWorkersPerProject ||
+        this.findIdleVictim((entry) =>
+          entry.projectKey === project && slotsOf(entry.kind) === "other"
+        )) &&
+      (this.countWorkers("other") < this.config.maxPoolSize ||
+        this.findIdleVictim((entry) => slotsOf(entry.kind) === "other"))
+    ) return free;
+    return draining.workerKey;
   }
 
   /**
@@ -1689,7 +1744,7 @@ export class WorkerPool {
         requestCount: entry.worker.requestCount,
         hasPending: entry.worker.hasPendingRequests,
         activeRequests: entry.activeRequests,
-        retiring: entry.retirementRequested,
+        retiring: entry.retirementRequested || entry.retireOnIdle,
         idleMs: now - entry.lastAccessedAt,
         ageMs: now - entry.createdAt,
       };
@@ -2246,7 +2301,9 @@ export class WorkerPool {
     kind: WorkerWorkKind,
   ): PoolEntry {
     // Chosen at admission, so queued work follows a worker that retires meanwhile.
-    const projectId = isProjectWorkKind(kind) ? this.workerKeyForWork(callerKey) : callerKey;
+    const projectId = isProjectWorkKind(kind)
+      ? this.workerKeyForWork(callerKey)
+      : this.requestWorkerKey(callerKey, kind);
     const existing = this.pool.get(projectId);
     const reusable = existing !== undefined &&
       this.canReuseFor(existing, readPaths, renderer);
@@ -2326,7 +2383,7 @@ export class WorkerPool {
       }
       return this.admitRequest(workerKey, readPaths, renderer, projectKey, kind);
     } catch (error) {
-      if (!this.canWaitOut(error, workerKey)) throw error;
+      if (!this.canWaitOut(error, workerKey, kind)) throw error;
       waitReason = error as Error;
     }
 
@@ -2394,9 +2451,10 @@ export class WorkerPool {
    * Whether a refused admission clears by itself: the worker or a slot is
    * busy, or the key's worker is retiring and will be replaced once idle.
    */
-  private canWaitOut(error: unknown, workerKey: string): boolean {
+  private canWaitOut(error: unknown, workerKey: string, kind: WorkerWorkKind): boolean {
     if (error instanceof WorkerPoolLimitError) return WAITABLE_LIMIT_REASONS.has(error.reason);
-    return error instanceof Error && this.pool.get(workerKey)?.retirementRequested === true;
+    return error instanceof Error &&
+      this.pool.get(this.requestWorkerKey(workerKey, kind))?.retirementRequested === true;
   }
 
   private settleQueued(queued: QueuedAdmission): void {
@@ -2471,7 +2529,7 @@ export class WorkerPool {
           )
         );
       } catch (error) {
-        if (this.canWaitOut(error, queued.workerKey)) {
+        if (this.canWaitOut(error, queued.workerKey, queued.kind)) {
           blockedKeys.add(queued.workerKey);
         } else {
           this.settleQueued(queued);
@@ -2577,10 +2635,9 @@ export class WorkerPool {
       if (response.type === "prepared-module-capacity") {
         this.markPreparedModuleCapacityReached(projectId, entry);
       }
-      // The worker keeps the failure. Its other requests finish. New work starts on a successor;
-      // API and data requests wait for the drain, so they can queue until active ones end.
       if (response.type === "error" && response.moduleFailed) {
-        this.requestRetirement(projectId, entry, "module_failed");
+        if (entry.kind === "api" || entry.kind === "data") entry.retireOnIdle = true;
+        else this.requestRetirement(projectId, entry, "module_failed");
       }
       if (response.type === "route-stream") bodyEnded = response.completion;
       return response;
@@ -2802,6 +2859,10 @@ export class WorkerPool {
       return;
     }
 
+    if (entry.retireOnIdle && entry.activeRequests === 0) {
+      this.requestRetirement(projectId, entry, "module_failed");
+      return;
+    }
     this.startIdleTimer(projectId, entry);
   }
 

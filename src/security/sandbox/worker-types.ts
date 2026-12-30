@@ -434,6 +434,8 @@ export interface WorkerSSRWireError {
   token: string;
   sequence: number;
   error: SerializedError;
+  /** A prepared page or layout failed to load. */
+  moduleFailed?: boolean;
   /** Branded render control, reduced to data before structured cloning. */
   controlResult?: SerializedDataResult;
 }
