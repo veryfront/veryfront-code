@@ -391,6 +391,10 @@ describe("private terminal credential routing", () => {
       for (
         const [called, expected] of [
           [flat, flat],
+          [{ project_reference: "project-1", input: { target } }, {
+            project_reference: "project-1",
+            target,
+          }],
           [explicit, explicit],
           [{ ...flat, input: { target: "business" } }, { ...flat, input: { target: "business" } }],
           [args, { ...flat, input: { marker: "ok" } }],
@@ -451,14 +455,15 @@ describe("private terminal credential routing", () => {
   });
 
   for (
-    const [name, wrapped] of [
-      ["create_run", false],
-      ["veryfront__create_run", false],
-      ["create_run", true],
-      ["veryfront__create_run", true],
+    const [name, shape] of [
+      ["create_run", "flat"],
+      ["veryfront__create_run", "flat"],
+      ["create_run", "wrapped"],
+      ["veryfront__create_run", "wrapped"],
+      ["create_run", "hydrated"],
+      ["veryfront__create_run", "hydrated"],
     ] as const
   ) {
-    const shape = wrapped ? "wrapped" : "flat";
     it(`waits for durable tool start before forwarding ${shape} ${name}`, async () => {
       const value = request();
       const token = `header.${
@@ -512,9 +517,14 @@ describe("private terminal credential routing", () => {
       // Project routing can assemble its actual source after the private setup scope ends.
       const source = factory({ endpoint: "https://active.example/mcp" }, { kind: "veryfront-api" });
       const direct = { target: { type: "task", id: "echo" } };
+      const inputs = {
+        flat: direct,
+        wrapped: { input: direct },
+        hydrated: { project_reference: "project-1", input: direct },
+      };
       const admission = source.executeTool(
         name,
-        wrapped ? { input: direct } : direct,
+        inputs[shape],
         rootContext({ toolCallId: "call-task" }),
       );
       let persistence: Promise<void> | undefined;

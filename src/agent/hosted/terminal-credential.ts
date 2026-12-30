@@ -287,13 +287,13 @@ function directChildArguments(args: Record<string, unknown>): Record<string, unk
     return undefined;
   }
   // Project-scoped tools can add the active project before preparation. Never override it.
-  if (project_reference !== undefined && project_reference !== input.project_id) return undefined;
+  const { project_id = project_reference, ...request } = input;
+  if (project_reference !== undefined && project_reference !== project_id) return undefined;
   // Do not turn malformed envelopes into valid requests by moving or overwriting fields.
   if (
     Object.keys(transport).some((key) => key !== "idempotency_key") ||
     Object.hasOwn(input, "idempotency_key") || Object.hasOwn(input, "project_reference")
   ) return undefined;
-  const { project_id, ...request } = input;
   return {
     ...request,
     ...(project_id === undefined ? {} : { project_reference: project_id }),
