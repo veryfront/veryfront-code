@@ -856,7 +856,9 @@ function parseWorkflowProgressStore(
   return { workflow_progress_store: value };
 }
 
-function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecuteRequest {
+function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecuteRequest & {
+  runtimeTargetReleaseId?: string;
+} {
   if (!isRecord(value)) throw INPUT_VALIDATION_FAILED.create({ detail: "Expected object" });
 
   const runId = value.runId;
@@ -907,7 +909,21 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
 
   const attempt = parseProjectRunAttempt(value.attempt);
 
-  const runtimeTargetKind = parseRuntimeTargetKind(value.runtimeTargetKind);
+  // A distinct wire kind makes older receivers reject the request instead of ignoring its
+  // release precondition. Execution and workflow storage retain the environment selector.
+  const releaseBound = value.runtimeTargetKind === "environment_release";
+  const runtimeTargetReleaseId = value.runtimeTargetReleaseId;
+  if (releaseBound) {
+    if (
+      typeof runtimeTargetReleaseId !== "string" || !runtimeTargetReleaseId.trim() ||
+      kind === "tool" || value.runtimeConfiguration !== undefined
+    ) throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid release-bound runtime target" });
+  } else if (runtimeTargetReleaseId !== undefined) {
+    throw INPUT_VALIDATION_FAILED.create({ detail: "Unexpected runtimeTargetReleaseId" });
+  }
+  const runtimeTargetKind = releaseBound
+    ? "environment"
+    : parseRuntimeTargetKind(value.runtimeTargetKind);
   const runtimeTargetEnvironmentId = parseOptionalNullableString(
     value.runtimeTargetEnvironmentId,
     "runtimeTargetEnvironmentId",
@@ -932,6 +948,7 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
   });
   return {
     ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
+    ...(typeof runtimeTargetReleaseId === "string" ? { runtimeTargetReleaseId } : {}),
     runId,
     ...(value.schema_snapshot_protocol === undefined
       ? {}
@@ -5858,6 +5875,15 @@ export class ProjectRunExecuteHandler extends BaseHandler {
           (ctx.projectId !== undefined && request.projectId !== ctx.projectId)
         ) {
           return this.respond(builder.json({ error: "Invalid control-plane signature" }, 401));
+        }
+        // The proxy may have switched deployments since the API resolved this environment.
+        if (
+          request.runtimeTargetReleaseId !== undefined &&
+          (ctx.projectId !== request.projectId ||
+            ctx.environmentId !== request.runtimeTargetEnvironmentId ||
+            ctx.releaseId !== request.runtimeTargetReleaseId)
+        ) {
+          throw new ControlPlaneRequestError(409, "Webhook release changed before execution");
         }
         const eventToken = readIngressCredential(req, INGRESS_RUN_EVENT_TOKEN_HEADER) ?? undefined;
         // Captured runs may not downgrade to this host's ambient/current source.

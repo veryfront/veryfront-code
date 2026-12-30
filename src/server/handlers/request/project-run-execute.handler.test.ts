@@ -2795,6 +2795,48 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(startedInput, {});
   });
 
+  it("executes a release-bound webhook only on the signed environment and release", async () => {
+    let calls = 0;
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      runTask: () => {
+        calls++;
+        return Promise.resolve({ success: true, result: 1, durationMs: 1 });
+      },
+    }));
+    const environmentId = "11111111-1111-4111-8111-111111111111";
+    const releaseId = "22222222-2222-4222-8222-222222222222";
+    const body = {
+      runId: "run_task_1",
+      kind: "task",
+      target: "task:sync-calendar-events",
+      projectId: "proj-1",
+      runtimeTargetKind: "environment_release",
+      runtimeTargetEnvironmentId: environmentId,
+      runtimeTargetReleaseId: releaseId,
+    };
+    const invoke = async (payload: Record<string, unknown>, context: Partial<HandlerContext>) => {
+      const { request, publicKeyPem } = await signedRequest(
+        "/api/control-plane/runs/run_task_1/execute",
+        payload,
+      );
+      const result = await handler.handle(request, { ...createCtx(publicKeyPem), ...context });
+      assertExists(result.response);
+      return result.response.status;
+    };
+    const live = { environmentId, releaseId };
+    assertEquals(await invoke(body, live), 200);
+    assertEquals(await invoke(body, { ...live, releaseId: "changed" }), 409);
+    assertEquals(await invoke(body, { ...live, environmentId: "other" }), 409);
+    assertEquals(await invoke(body, {}), 409);
+    assertEquals(
+      await invoke({ ...body, kind: "workflow", target: "workflow:triage" }, { environmentId }),
+      409,
+    );
+    assertEquals(await invoke({ ...body, runtimeTargetReleaseId: undefined }, live), 400);
+    assertEquals(await invoke({ ...body, runtimeTargetKind: "environment" }, live), 400);
+    assertEquals(calls, 1);
+  });
+
   it("runs a discovered task and returns canonical runtime execution output", async () => {
     let receivedConfig: Record<string, unknown> | undefined;
     let receivedEnvironmentId: string | undefined;
