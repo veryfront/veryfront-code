@@ -76,6 +76,41 @@ describe("Discord high-priority reads", () => {
       assertEquals(result, fixture);
     });
   }
+  it("defaults member pages to 100 and preserves search indexing replies", async () => {
+    const members = connector.tools.find((t) => t.id === "discord__list_guild_members")!;
+    const definition = toolDefinition({ ...members, id: members.id! }, members.endpoint!, []);
+    assertEquals((definition.parameters.properties!.limit as { default?: number }).default, 100);
+    await executeLocalIntegrationEndpoint({
+      connectorName: "discord",
+      toolId: members.id!,
+      endpoint: members.endpoint!,
+      args: { guildId: "123" },
+      authHeaders: {},
+      allowedOrigin: "https://discord.com",
+      transport: (request) => {
+        assertEquals(new URL(request.url).searchParams.get("limit"), "100");
+        return Promise.resolve(Response.json([]));
+      },
+    });
+    const search = connector.tools.find((t) => t.id === "discord__search_guild_messages")!;
+    assertEquals(search.description.includes("retry_after"), true);
+    const fixture = {
+      message: "Index not ready",
+      code: 110000,
+      documents_indexed: 0,
+      retry_after: 2,
+    };
+    const result = await executeLocalIntegrationEndpoint({
+      connectorName: "discord",
+      toolId: search.id!,
+      endpoint: search.endpoint!,
+      args: { guildId: "123" },
+      authHeaders: {},
+      allowedOrigin: "https://discord.com",
+      transport: () => Promise.resolve(Response.json(fixture, { status: 202 })),
+    });
+    assertEquals(result, fixture);
+  });
   it("rejects missing path identifiers before sending a request", async () => {
     for (const [id, , args] of cases) {
       const spec = connector.tools.find((t) => t.id === `discord__${id}`)!;

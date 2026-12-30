@@ -21144,7 +21144,10 @@ export const connectors: IntegrationConfig[] = [
           "limit": {
             "type": "number",
             "in": "query",
-            "description": "Maximum members to return (1-1000)",
+            "description":
+              "Maximum members to return (1-1000; default 100). Use the last user ID as after to fetch the next page.",
+            "default": 100,
+            "exposeDefault": true,
           },
           "after": {
             "type": "string",
@@ -21180,7 +21183,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "discord__search_guild_messages",
       "name": "Search Guild Messages",
-      "description": "Search messages in a guild",
+      "description": "Search messages (202: retry_after seconds)",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -21190,7 +21193,8 @@ export const connectors: IntegrationConfig[] = [
           "guildId": {
             "type": "string",
             "in": "path",
-            "description": "Discord guild (server) ID",
+            "description":
+              "Discord guild (server) ID. An HTTP 202 response with code 110000 means the index is not ready, not that no messages match. Wait retry_after seconds before trying again.",
             "required": true,
           },
           "content": {
