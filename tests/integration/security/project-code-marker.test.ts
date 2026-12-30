@@ -224,7 +224,11 @@ async function runServer(project: Project, env: Record<string, string>): Promise
   }).output();
   const stdout = new TextDecoder().decode(output.stdout);
   const log = stdout + new TextDecoder().decode(output.stderr);
-  assertEquals(output.code, 0, log);
+  assertEquals(
+    output.code,
+    0,
+    `child exited with code ${output.code}, signal ${output.signal}\n${log}`,
+  );
 
   const answers: ServerRun["answers"] = new Map();
   for (const [, json] of stdout.matchAll(/^report (.*)$/gm)) {
@@ -324,7 +328,7 @@ describe("where project code runs", () => {
       for (const [kind, answer] of Object.entries(DESCRIPTION_ANSWERS)) {
         const answered = run.answers.get(kind);
         assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
-        assertStringIncludes(answered!.body, answer, kind);
+        assertStringIncludes(answered!.body, answer, `${kind}\n${run.log}`);
       }
     });
 
@@ -384,12 +388,12 @@ describe("where project code runs", () => {
       assertEquals(phasesOf(run, kind), expectedPhases(kind), `${kind}\n${run.log}`);
       const answered = run.answers.get(kind);
       assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
-      assertStringIncludes(answered!.body, `${kind} output`, kind);
+      assertStringIncludes(answered!.body, `${kind} output`, `${kind}\n${run.log}`);
     }
     for (const kind of ["pages-page", "page-data"]) {
       const answer = run.answers.get(kind);
       assertEquals(answer?.status, 200, `${kind}\n${run.log}`);
-      assertStringIncludes(answer!.body, `${kind} output`, kind);
+      assertStringIncludes(answer!.body, `${kind} output`, `${kind}\n${run.log}`);
     }
     for (const mark of run.marks) assertNotEquals(mark.pid, run.serverPid, mark.kind);
   });
