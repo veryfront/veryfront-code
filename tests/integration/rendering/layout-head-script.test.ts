@@ -10,6 +10,7 @@ import {
 } from "#veryfront/rendering/orchestrator/html-document-layout.ts";
 import {
   HEAD_PROVENANCE_ATTRIBUTE,
+  HEAD_REACT_MANAGED_ATTRIBUTE,
   HEAD_SHELL_PROVENANCE_ATTRIBUTE,
 } from "#veryfront/html/managed-head-protocol.ts";
 import { Head } from "#veryfront/react/components/Head.tsx";
@@ -24,7 +25,12 @@ describe("the head of a layout that also runs in the browser", () => {
   let root: Root;
   let restoreGlobals: () => void;
 
-  beforeEach(() => start(`<title>Page</title><meta name="a" content="b">`));
+  beforeEach(() =>
+    start(
+      `<title>Page</title><meta name="a" content="b" nonce="n" ` +
+        `${HEAD_SHELL_PROVENANCE_ATTRIBUTE}="true">`,
+    )
+  );
 
   async function start(
     head: string,
@@ -99,10 +105,6 @@ describe("the head of a layout that also runs in the browser", () => {
     );
     return { part, show };
   }
-  const usesReact = (name: string) =>
-    Object.keys(dom.window.document.head.querySelector(name)!).some((key) =>
-      key.startsWith("__react")
-    );
   // React shows late content no sooner than 300 ms after its fallback.
   const settle = () => new Promise((done) => dom.window.setTimeout(done, 400));
 
@@ -148,16 +150,69 @@ describe("the head of a layout that also runs in the browser", () => {
     assertEquals(counts(), [2, 0]);
   });
 
-  it("removes the server's copy of a late tag, and puts it back afterwards", async () => {
-    const { part, show } = latePart(TAGS[1]);
-    await render([TAGS[0], part]);
+  it("shows the inner layout's title when the outer one's arrives late", async () => {
+    await stop();
+    await start("<title>Layout</title><title>Outer</title>");
+    const { part, show } = latePart(React.createElement("title", null, "Outer"));
+    await render([part, TAGS[0]]);
     show();
     await settle();
-    assertEquals([counts(), usesReact("meta")], [[2, 1], true]);
+    assertEquals(dom.window.document.title, "Layout");
+    assertEquals(counts(), [2, 0]);
+  });
 
+  it("keeps the server's stylesheet, which React may still load", async () => {
+    await stop();
+    await start(`<link rel="stylesheet" href="/a.css">`);
+    const { document } = dom.window;
+    const link = document.createElement("link");
+    Object.assign(link, { rel: "stylesheet", href: "/a.css", __reactMarker$a: true });
+    document.head.append(link);
+    await render(null);
+    assertEquals(document.head.querySelectorAll("link").length, 2);
+  });
+
+  it("shows a title that React changes later", async () => {
+    const title = (key: string, text: string) => React.createElement("title", { key }, text);
+    const meta = TAGS[1];
+    for (const [head, late] of [["Page", "Page"], ["Layout", "Layout"], ["Page", "Other"]]) {
+      await stop();
+      await start(`<title>${head}</title>`);
+      const { part, show } = latePart(title("a", late!));
+      await render([meta, part]);
+      show();
+      await settle();
+      assertEquals(dom.window.document.title, late);
+
+      await render([meta, title("b", "Tab 2")]);
+      assertEquals(dom.window.document.title, "Tab 2");
+      await render([meta, title("b", "Tab 3")]);
+      assertEquals(dom.window.document.title, "Tab 3");
+    }
+  });
+
+  it("shows the title of a layout that React moves and then changes", async () => {
+    await stop();
+    await start("<title>Layout</title>");
+    const title = (text: string) => React.createElement("title", null, text);
+    const parts = (first: React.ReactNode, second: React.ReactNode) => [
+      TAGS[1],
+      React.createElement("div", { key: "first" }, first),
+      React.createElement("div", { key: "second" }, second),
+    ];
+    await render(parts(null, null));
+    await render(parts(null, title("Layout")));
+    await render(parts(title("Layout"), null));
+    assertEquals(dom.window.document.title, "Layout");
+    await render(parts(title("Tab 2"), null));
+    assertEquals(dom.window.document.title, "Tab 2");
+  });
+
+  it("keeps a tag of the page that React also shows for a while", async () => {
     await render([TAGS[0]]);
-    assertEquals([counts(), usesReact("meta")], [[2, 1], false]);
-    assertEquals(dom.window.document.title, "Page");
+    await render(TAGS);
+    await render([TAGS[0]]);
+    assertEquals(counts(), [2, 1]);
   });
 
   it("keeps the page's title when the layout changes its own", async () => {
@@ -253,6 +308,37 @@ describe("the head of a layout that also runs in the browser", () => {
 
     const canonicals = [...dom.window.document.head.querySelectorAll('link[rel="canonical"]')];
     assertEquals(canonicals.map((link) => link.getAttribute("href")), ["/inner"]);
+  });
+
+  it("shows the outer layout's tag again once the inner layout is gone", async () => {
+    await stop();
+    await start(`<link rel="canonical" href="/inner"><link rel="icon" href="/icon">`, [
+      { tagName: "link", attributes: [["rel", "canonical"], ["href", "/outer"]] },
+    ]);
+    const link = (href: string) =>
+      React.createElement("link", { key: href, rel: "canonical", href });
+    const canonicals = () =>
+      [...dom.window.document.head.querySelectorAll('link[rel="canonical"]')]
+        .map((node) => node.getAttribute("href"));
+    await render([link("/outer"), link("/inner")]);
+    assertEquals(canonicals(), ["/inner"]);
+    await render(null);
+    await render([link("/outer")]);
+    assertEquals(canonicals(), ["/outer"]);
+  });
+
+  it("shows a title that Head adds before a late layout's", async () => {
+    await stop();
+    await start("<title>Layout</title>");
+    const { part, show } = latePart(TAGS[0]);
+    const title = dom.window.document.createElement("title");
+    title.setAttribute(HEAD_REACT_MANAGED_ATTRIBUTE, "true");
+    title.text = "Page";
+    await render([TAGS[1], part]);
+    dom.window.document.head.append(title);
+    show();
+    await settle();
+    assertEquals(dom.window.document.title, "Page");
   });
 
   describe("when two layouts declare a tag that the page replaced", () => {

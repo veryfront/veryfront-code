@@ -365,7 +365,10 @@ describe("a layout that renders its own document", () => {
     it("leaves out an outer layout's tag that the inner layout replaced", async () => {
       const canonical = (href: string) => `<link rel="canonical" href="${href}"/>`;
       const html = await render(
-        page(`<title>Layout</title>${canonical("/outer")}${canonical("/inner")}`),
+        page(
+          `<title>Layout</title>${canonical("/outer")}${canonical("/inner")}` +
+            `<meta name="a" content="b"/><meta name="description" content="same"/>`.repeat(2),
+        ),
         overrides,
       );
       const head = html.slice(0, html.indexOf("</head>"));
@@ -426,6 +429,7 @@ describe("a layout that renders its own document", () => {
       );
       const titles = [...html.matchAll(/<title[^>]*>([^<]*)/g)].map((match) => match[1]);
       assertEquals(titles, ["Inner", "Outer"]);
+      assertEquals(/layoutTitles=(\[.*?\])/.exec(html)?.[1], '["Outer","Inner"]');
       // React adds the outer viewport again, and the script leaves its copy without effect.
       assertEquals([...html.matchAll(/name="viewport" content="(.)"/g)].map((m) => m[1]), ["b"]);
     });

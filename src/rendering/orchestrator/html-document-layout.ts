@@ -244,17 +244,17 @@ export function findOverriddenLayoutTags(
 
 /**
  * A layout that also runs in the browser adds its head tags again there. This
- * removes the server's copy of each, and keeps the right title first:
+ * keeps the page's values and one copy of each tag:
  *
+ * - While React starts the page, its copy of a tag replaces the server's.
  * - The page's title, or the inner layout's if the page has none, stays before
  *   the titles of the layouts. React would write a layout's title into the
  *   first title it finds, except into one with an itemprop attribute, as on the
  *   titles that `Head` manages.
  * - React's copy of a tag that the page or an inner layout replaced loses its
- *   attributes and has no effect.
- * - Tags may arrive late, so this goes on after React has started the page.
- *   From then on, the server's copy comes back when React removes its own.
+ *   attributes and has no effect, as long as the page has another such tag.
  *
+ * The last two go on after the start, because a layout's tags may arrive late.
  * A tag that React uses always stays. The script has to be the last element of
  * the head.
  */
@@ -265,7 +265,7 @@ export function buildLayoutHeadScript(
 ): string {
   return `<script${buildNonceAttribute(nonce)}>
 (function(){
-  var head=document.head,own=[].slice.call(head.children),title=head.querySelector("title"),started=false,late=[],layoutTitles=${
+  var head=document.head,own=[].slice.call(head.children),title=head.querySelector("title"),started=false,layoutTitles=${
     jsonForInlineScript(layout.titles)
   },overridden=${jsonForInlineScript(overridden)};
   function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");c.removeAttribute("itemprop");return c}
@@ -274,40 +274,27 @@ export function buildLayoutHeadScript(
     var e=document.createElement(o.tagName);
     o.attributes.forEach(function(a){e.setAttribute(a[0],a[1])});
     return plain(node).isEqualNode(e);
+  })&&[].some.call(head.children,function(e){
+    return e!==node&&["name","property","rel"].every(function(a){return e.getAttribute(a)===node.getAttribute(a)});
   })}
-  function showTitle(){
-    var first=head.querySelector("title[${HEAD_REACT_MANAGED_ATTRIBUTE}]")||title;
-    if(first&&first.parentNode===head&&first!==head.querySelector("title"))head.insertBefore(first,head.querySelector("title"));
-  }
   function added(node){
-    if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||node===title||!usedByReact(node))return;
+    if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||!usedByReact(node))return;
     if(isOverridden(node)){[].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});return}
-    own=own.filter(function(e){
+    var isLayoutTitle=node.tagName==="TITLE"&&layoutTitles.indexOf(node.text)>=0;
+    if(!started||isLayoutTitle)own=own.filter(function(e){
       if(usedByReact(e)||!plain(e).isEqualNode(plain(node)))return true;
       e.remove();
-      if(started)late.push([node,e]);
       if(e===title)title=node;
       return false;
     });
-    if(node.tagName==="TITLE"&&layoutTitles.indexOf(node.text)>=0)showTitle();
-  }
-  function removed(node){
-    late=late.filter(function(pair){
-      if(pair[0]!==node||node.parentNode===head)return true;
-      head.appendChild(pair[1]);
-      own.push(pair[1]);
-      if(title===node){title=pair[1];showTitle()}
-      return false;
-    });
+    var first=head.querySelector("title[${HEAD_REACT_MANAGED_ATTRIBUTE}]")||title;
+    if(isLayoutTitle&&first&&first.parentNode===head&&first!==head.querySelector("title"))head.insertBefore(first,head.querySelector("title"));
   }
   function isStart(node){return usedByReact(node)&&!/^(stylesheet|preload|modulepreload|preconnect|dns-prefetch)$/.test(node.rel)}
-  if(title&&layoutTitles.length>0)title.setAttribute("itemprop","");
+  if(title)title.setAttribute("itemprop","");
   new MutationObserver(function(records){
-    var starts=own.some(usedByReact);
-    records.forEach(function(r){
-      r.addedNodes.forEach(function(node){starts=isStart(node)||starts;added(node)});
-      r.removedNodes.forEach(removed);
-    });
+    var starts=false;
+    records.forEach(function(r){r.addedNodes.forEach(function(node){starts=isStart(node)||starts;added(node)})});
     started=started||starts;
   }).observe(head,{childList:true});
 })();
