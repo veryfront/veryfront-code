@@ -145,17 +145,20 @@ describe("deeply nested code", () => {
     Array.from({ length: count }, (_, index) => line(index)).join("\n");
 
   it("follows long chains of variables and functions", async () => {
-    const variables = (value: string) =>
-      `const v0 = ${value}; ${lines(1_000, (i) => `const v${i + 1} = v${i};`)} v1000("x");`;
+    const aliases = lines(1_000, (i) => `const v${i + 1} = v${i};`);
+    const variables = (value: string) => `const v0 = ${value}; ${aliases} v1000("x");`;
+    const callers = lines(1_000, (i) => `function f${i + 1}(value) { return f${i}(value); }`);
     const functions = `function f0(value) { return value; }
-      ${lines(1_000, (i) => `function f${i + 1}(value) { return f${i}(value); }`)}
+      ${callers}
       f1000(1).done();`;
+    const later = lines(1_500, (i) => `let v${i} = v${i + 1};`);
+    const properties = lines(1_000, (i) => `let v${i} = { a: v${i + 1}.a };`);
     for (
       const [source, expected] of [
         [variables("eval"), true],
         [functions, false],
-        [`v0(); ${lines(1_500, (i) => `let v${i} = v${i + 1};`)}`, false],
-        [`v0.a(); ${lines(1_000, (i) => `let v${i} = { a: v${i + 1}.a };`)}`, false],
+        [`v0(); ${later}`, false],
+        [`v0.a(); ${properties}`, false],
       ] as const
     ) {
       const analysis = await analyzeSourceCapabilities(source);
@@ -244,7 +247,11 @@ describe("lookups", () => {
 
   function counted<T>(value: T): { resolve: () => T; calls: () => number } {
     let calls = 0;
-    return { resolve: () => (calls++, value), calls: () => calls };
+    const resolve = () => {
+      calls++;
+      return value;
+    };
+    return { resolve, calls: () => calls };
   }
 
   it("answers the same question about the same node once", () => {

@@ -37,8 +37,11 @@ export function openThreadMemory(access: CollectorAccess = ENGINE): ThreadMemory
     let collect: unknown;
     try {
       access.expose();
-      collect = access.read();
-      access.hide();
+      try {
+        collect = access.read();
+      } finally {
+        access.hide();
+      }
     } catch {
       // The runtime does not support this. The caller reports the missing limit.
       return undefined;

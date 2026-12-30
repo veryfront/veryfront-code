@@ -2809,6 +2809,48 @@ function resolvesToGlobalIntrinsicMember(
   );
 }
 
+/** The same question for a member expression, such as `value.key`. */
+function memberResolvesToGlobalIntrinsicMember(
+  expression: ASTNode & { object: ASTNode },
+  objectName: string,
+  propertyName: string,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
+): boolean {
+  if (
+    !enterExpression(
+      "resolvesToGlobalIntrinsicMember",
+      `${objectName}.${propertyName}`,
+      expression,
+    )
+  ) return false;
+  try {
+    const memberName = memberPropertyName(expression);
+    if (
+      memberName === propertyName &&
+      resolvesToGlobalIntrinsic(expression.object, objectName, scope, nodeScopes)
+    ) return true;
+    return objectPropertyValues(expression.object, memberName, scope, nodeScopes, seen).some(
+      (value) =>
+        resolvesToGlobalIntrinsicMember(
+          value,
+          objectName,
+          propertyName,
+          nodeScopes.get(value) ?? scope,
+          nodeScopes,
+          new BindingPath(seen),
+        ),
+    );
+  } finally {
+    leaveExpression(
+      "resolvesToGlobalIntrinsicMember",
+      `${objectName}.${propertyName}`,
+      expression,
+    );
+  }
+}
+
 function followsToGlobalIntrinsicMember(
   node: ASTNode,
   objectName: string,
@@ -2843,37 +2885,14 @@ function followsToGlobalIntrinsicMember(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    if (
-      !enterExpression(
-        "resolvesToGlobalIntrinsicMember",
-        `${objectName}.${propertyName}`,
-        expression,
-      )
-    ) return false;
-    try {
-      const memberName = memberPropertyName(expression);
-      if (
-        memberName === propertyName &&
-        resolvesToGlobalIntrinsic(expression.object, objectName, scope, nodeScopes)
-      ) return true;
-      return objectPropertyValues(expression.object, memberName, scope, nodeScopes, seen).some(
-        (value) =>
-          resolvesToGlobalIntrinsicMember(
-            value,
-            objectName,
-            propertyName,
-            nodeScopes.get(value) ?? scope,
-            nodeScopes,
-            new BindingPath(seen),
-          ),
-      );
-    } finally {
-      leaveExpression(
-        "resolvesToGlobalIntrinsicMember",
-        `${objectName}.${propertyName}`,
-        expression,
-      );
-    }
+    return memberResolvesToGlobalIntrinsicMember(
+      expression,
+      objectName,
+      propertyName,
+      scope,
+      nodeScopes,
+      seen,
+    );
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
   if (
@@ -3142,13 +3161,48 @@ function objectPropertyValues(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen: BindingPath,
 ): readonly ASTNode[] {
+  const property = propertyName === null ? "*" : `=${propertyName}`;
   return resolveLookup(
-    `objectPropertyValues:${propertyName === null ? "*" : `=${propertyName}`}`,
+    `objectPropertyValues:${property}`,
     node,
     scope,
     seen,
     (path) => followPropertyValues(node, propertyName, scope, nodeScopes, path),
   );
+}
+
+/** Whether an identifier names a binding initialized only with object literals. */
+function holdsOnlyObjectLiterals(expression: ASTNode, scope: Scope): boolean {
+  if (expression.type !== "Identifier" || typeof expression.name !== "string") return false;
+  const binding = resolveBinding(scope, expression.name);
+  return binding !== null &&
+    binding.initializers.every((value) => value.type === "ObjectExpression");
+}
+
+/** The values of a property of a member expression, such as `value.key`. */
+function memberExpressionPropertyValues(
+  expression: ASTNode & { object: ASTNode },
+  propertyName: string | null,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
+): readonly ASTNode[] {
+  if (!enterExpression("objectPropertyValues", propertyName ?? "*", expression)) return [];
+  try {
+    const memberName = memberPropertyName(expression);
+    return objectPropertyValues(expression.object, memberName, scope, nodeScopes, seen).flatMap(
+      (value) =>
+        objectPropertyValues(
+          value,
+          propertyName,
+          nodeScopes.get(value) ?? scope,
+          nodeScopes,
+          new BindingPath(seen),
+        ),
+    );
+  } finally {
+    leaveExpression("objectPropertyValues", propertyName ?? "*", expression);
+  }
 }
 
 function followPropertyValues(
@@ -3162,11 +3216,8 @@ function followPropertyValues(
   // A binding initialized only with object literals cannot resolve to a class.
   // Avoid copying the whole binding path for a speculative class lookup at
   // every hop. Keep the ordinary lookup, including later property writes.
-  if (expression.type === "Identifier" && typeof expression.name === "string") {
-    const binding = resolveBinding(scope, expression.name);
-    if (binding?.initializers.every((value) => value.type === "ObjectExpression")) {
-      return identifierPropertyValues(expression, propertyName, scope, nodeScopes, seen);
-    }
+  if (holdsOnlyObjectLiterals(expression, scope)) {
+    return identifierPropertyValues(expression, propertyName, scope, nodeScopes, seen);
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
   if (returned.length > 0) {
@@ -3201,22 +3252,7 @@ function followPropertyValues(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    if (!enterExpression("objectPropertyValues", propertyName ?? "*", expression)) return [];
-    try {
-      const memberName = memberPropertyName(expression);
-      return objectPropertyValues(expression.object, memberName, scope, nodeScopes, seen).flatMap(
-        (value) =>
-          objectPropertyValues(
-            value,
-            propertyName,
-            nodeScopes.get(value) ?? scope,
-            nodeScopes,
-            new BindingPath(seen),
-          ),
-      );
-    } finally {
-      leaveExpression("objectPropertyValues", propertyName ?? "*", expression);
-    }
+    return memberExpressionPropertyValues(expression, propertyName, scope, nodeScopes, seen);
   }
   if (expression.type === "ArrayExpression") {
     return arrayPropertyValues(expression, propertyName, scope, nodeScopes, seen);

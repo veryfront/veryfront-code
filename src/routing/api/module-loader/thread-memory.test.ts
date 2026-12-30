@@ -10,11 +10,11 @@ describe("openThreadMemory", () => {
     assert(memory !== undefined);
     memory.collectGarbage();
     const before = memory.usedBytes();
-    let values: unknown[] | undefined = Array.from({ length: 1_000_000 }, (_, i) => ({ i }));
+    const holder = { values: Array.from({ length: 1_000_000 }, (_, i) => ({ i })) };
     memory.collectGarbage();
     const held = memory.usedBytes() - before;
-    assert(values.length > 0 && held > 10_000_000);
-    values = undefined;
+    assert(holder.values.length > 0 && held > 10_000_000);
+    holder.values = [];
     memory.collectGarbage();
     assert(memory.usedBytes() - before < held / 2);
     assertEquals((globalThis as { gc?: unknown }).gc, undefined);
@@ -31,6 +31,18 @@ describe("openThreadMemory", () => {
     });
     memory?.collectGarbage();
     assertEquals([reads, exposed, collected], [3, 0, 1]);
+  });
+
+  it("clears the flag when reading the collector fails", () => {
+    let exposed = 0;
+    const memory = openThreadMemory({
+      expose: () => exposed++,
+      read: () => {
+        throw new Error("not supported");
+      },
+      hide: () => exposed--,
+    });
+    assertEquals([memory, exposed], [undefined, 0]);
   });
 
   it("offers nothing when the runtime does not", () => {

@@ -170,7 +170,7 @@ export function createDenoAnalysisWorker(): AnalysisWorker {
   type WorkerMessage = SourceAnalysisWorkerResponse | MemoryLimitNotice;
   worker.addEventListener("message", (event: MessageEvent<WorkerMessage>) => {
     const response = event.data;
-    if ("memoryLimit" in response) {
+    if (typeof response === "object" && response !== null && "memoryLimit" in response) {
       return warnOnceWithoutMemoryLimit((message) => logger.warn(message));
     }
     if (pending?.id === undefined || response?.id !== pending.id) return;
