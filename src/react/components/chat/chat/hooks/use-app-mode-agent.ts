@@ -4,13 +4,13 @@
  */
 import * as React from "react";
 import {
-  AGENT_CHECK_HEADER,
   AGENT_CHECK_ID_HEADER,
   isAgentNotFoundResponse,
 } from "#veryfront/agent/ag-ui/agent-check.ts";
 import { useAppAgent } from "#veryfront/agent/react/use-app-agent.ts";
 import {
   CHAT_UNAVAILABLE_MESSAGE,
+  requestAgentCheck,
   useChatAgent,
   type UseChatAgentResult,
 } from "./use-chat-agent.ts";
@@ -37,11 +37,7 @@ export function useAppModeAgent(
       let id: string | null = null;
       let missing = false;
       try {
-        const response = await fetch(api, {
-          method: "POST",
-          headers: { accept: "application/json", [AGENT_CHECK_HEADER]: "1" },
-          signal: controller.signal,
-        });
+        const response = await requestAgentCheck(api, controller.signal);
         missing = await isAgentNotFoundResponse(response);
         if (response.status === 204) id = response.headers.get(AGENT_CHECK_ID_HEADER);
       } catch {
