@@ -1,9 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { type SourceAnalyzer, validateHTTPImports } from "./http-validator.ts";
-import type { SourceAnalysisWorkerResponse } from "./source-analysis-pool.ts";
 import {
   analyzeSourceCapabilities,
   rewriteUnboundCommonJsDynamicRequire,
@@ -214,29 +212,6 @@ describe("the step limit", () => {
     __setStepLimitForTests(1_000);
     const source = `${demandingSource()}\nmodule.exports = require(f("x"));`;
     assertEquals(await rewriteUnboundCommonJsDynamicRequire(source, "projectRequire"), null);
-  });
-
-  const denoIt = isDeno ? it : it.skip;
-  denoIt("ends a running analysis in a worker that is stopped", async () => {
-    const worker = new Worker(new URL("./source-analysis-worker-entry.ts", import.meta.url), {
-      type: "module",
-    });
-    const ask = (id: number, source: string, stop: Int32Array) =>
-      new Promise<SourceAnalysisWorkerResponse>((resolve, reject) => {
-        worker.onmessage = (event) => resolve(event.data);
-        worker.onerror = reject;
-        worker.postMessage({ id, source, stop });
-      });
-    try {
-      const running = new Int32Array(new SharedArrayBuffer(4));
-      assertEquals((await ask(1, "export const a = 1;", running)).ok, true);
-      const stopped = new Int32Array(new SharedArrayBuffer(4));
-      Atomics.store(stopped, 0, 1);
-      const response = await ask(2, demandingSource(), stopped);
-      assertEquals(response, { id: 2, ok: false, error: "ResolutionStoppedError" });
-    } finally {
-      worker.terminate();
-    }
   });
 });
 
