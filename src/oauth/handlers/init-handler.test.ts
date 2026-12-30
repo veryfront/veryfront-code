@@ -8,6 +8,7 @@ import {
   createOAuthInitHandler,
   createOAuthStatusHandler,
 } from "./init-handler.ts";
+import { readOAuthBrowserTransaction } from "./browser-transaction.ts";
 import { MemoryTokenStore } from "../token-store/memory.ts";
 import { MAX_OAUTH_USER_ID_LENGTH } from "../limits.ts";
 import type {
@@ -34,6 +35,17 @@ const ENV: Record<string, string> = {
   TEST_CLIENT_ID: "test-id",
   TEST_CLIENT_SECRET: "test-secret",
 };
+
+async function consumeResponseState(store: MemoryTokenStore, response: Response) {
+  const location = new URL(response.headers.get("location")!);
+  const transaction = await readOAuthBrowserTransaction(
+    location.searchParams.get("state")!,
+    new URL(location.searchParams.get("redirect_uri")!),
+    response.headers.get("set-cookie")?.split(";", 1)[0] ?? null,
+  );
+  if (!transaction) throw new Error("Expected a browser transaction cookie");
+  return await store.consumeState(transaction.stateKey);
+}
 
 function makeRequest(): Request {
   return new Request("http://localhost:3000/api/auth/test-provider/status");
@@ -224,6 +236,11 @@ it("init handler: stores state with userId and redirects to the provider", async
   const response = await handler(new Request("http://localhost:3000/api/auth/test-provider"));
 
   assertEquals(response.status, 302);
+  const cookie = response.headers.get("set-cookie") ?? "";
+  assertMatch(cookie, /^__Host-[^=]+=[^;]+;/);
+  for (const attribute of ["Path=/", "HttpOnly", "Secure", "SameSite=Lax", "Max-Age=600"]) {
+    assertEquals(cookie.split("; ").includes(attribute), true);
+  }
 
   const location = new URL(response.headers.get("location")!);
   assertEquals(location.origin + location.pathname, "https://provider.test/auth");
@@ -248,7 +265,7 @@ it("init handler: stores state with userId and redirects to the provider", async
   }
 
   // Peek without consuming — use a separate method for test assertion by consuming a clone.
-  const storedState = await store.consumeState(state);
+  const storedState = await consumeResponseState(store, response);
   assertEquals(storedState?.userId, "alice");
   assertEquals(storedState?.serviceId, "test-provider");
   assertEquals(storedState?.redirectUri, `${appUrl}/api/auth/test-provider/callback`);
@@ -288,10 +305,9 @@ it("init handler binds provider state to an explicit shared callback route", asy
   const response = await handler(new Request("http://localhost:3000/api/auth/test-provider"));
   const location = new URL(response.headers.get("location")!);
   const expectedRedirectUri = `${appUrl}/api/auth/shared-oauth/callback`;
-  const state = location.searchParams.get("state")!;
 
   assertEquals(location.searchParams.get("redirect_uri"), expectedRedirectUri);
-  assertEquals((await store.consumeState(state))?.redirectUri, expectedRedirectUri);
+  assertEquals((await consumeResponseState(store, response))?.redirectUri, expectedRedirectUri);
 });
 
 it("init handler validates an explicit callback route eagerly", () => {
@@ -321,8 +337,7 @@ it("init handler: supports async isAuthenticated and getUserId", async () => {
   const response = await handler(new Request("http://localhost:3000/api/auth/test-provider"));
 
   assertEquals(response.status, 302);
-  const state = new URL(response.headers.get("location")!).searchParams.get("state")!;
-  const storedState = await store.consumeState(state);
+  const storedState = await consumeResponseState(store, response);
   assertEquals(storedState?.userId, "bob");
 });
 
@@ -749,7 +764,7 @@ it("init handler omits PKCE only for providers declaring it unsupported", async 
   assertEquals(response.status, 302);
   const location = new URL(response.headers.get("location")!);
   assertEquals(location.searchParams.has("code_challenge"), false);
-  const state = await store.consumeState(location.searchParams.get("state")!);
+  const state = await consumeResponseState(store, response);
   assertEquals(state?.codeVerifier, undefined);
 });
 
@@ -987,10 +1002,9 @@ it("handler factories snapshot mutable provider configuration", async () => {
   config.defaultScopes[0] = "write";
   const response = await handler(makeRequest());
   const location = new URL(response.headers.get("location")!);
-  const state = location.searchParams.get("state")!;
 
   assertEquals(location.searchParams.get("scope"), "read");
-  assertEquals((await store.consumeState(state))?.serviceId, "test-provider");
+  assertEquals((await consumeResponseState(store, response))?.serviceId, "test-provider");
   assertEquals(
     location.searchParams.get("redirect_uri"),
     "http://localhost:3000/api/auth/test-provider/callback",

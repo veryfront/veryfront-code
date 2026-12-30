@@ -1,4 +1,8 @@
 import { createOAuthCallbackHandler, shopifyConfig } from "veryfront/oauth";
 import { tokenStore } from "../../../../../lib/token-store.ts";
+import { requireUserIdFromRequest } from "../../../../../lib/user-id.ts";
 
-export const GET = createOAuthCallbackHandler(shopifyConfig, { tokenStore });
+export const GET = createOAuthCallbackHandler(shopifyConfig, {
+  tokenStore,
+  getUserId: requireUserIdFromRequest,
+});

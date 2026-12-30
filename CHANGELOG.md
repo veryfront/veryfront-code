@@ -6,6 +6,23 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Complete OAuth connections in the same browser
+
+Complete an account connection in the browser that started it, within ten
+minutes. If you wrap the start or callback handlers in your own routes, forward
+their response headers, including `Set-Cookie`. Finish any in-progress
+connections by starting them again after upgrading. If you implement your own
+`TokenStore`, treat the transaction state key as opaque. The integration templates
+also validate the current signed-in user when the connection finishes.
+
+Start the connection on the same address as `APP_URL`. For example, a connection
+that starts on `www.example.com` can't finish on `example.com`. In local
+development, use either `127.0.0.1` or `localhost` throughout the connection.
+
+Affected exports
+
+- `./oauth#OAuthCallbackHandlerOptions changed`
+
 ### Breaking: Update agent route inputs
 
 Pass route context with `agent.respond(request, { context })`. The one-argument
