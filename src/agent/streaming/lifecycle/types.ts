@@ -274,11 +274,14 @@ export interface StreamLifecyclePolicy {
   requireProviderFinish?: boolean;
   streamRequiresFinish?: boolean;
   statusIntervalMs: number;
+  /** Total attempt budget, or provider inactivity budget when streamRequiresFinish is true. */
   attemptTimeoutMs: number;
 }
 
 export interface StreamProviderAdapter<TProviderPart> {
   open(signal: AbortSignal): AsyncIterable<TProviderPart>;
+  /** Optional raw-part classifier for synthetic parts that cannot renew the provider inactivity budget. */
+  isProviderActivity?(part: TProviderPart): boolean;
   decode(
     part: TProviderPart,
     snapshot: Readonly<StreamSnapshot>,

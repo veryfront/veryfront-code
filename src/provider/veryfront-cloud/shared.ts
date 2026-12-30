@@ -607,7 +607,6 @@ const NEUTRAL_REFUSAL_SHAPES: ReadonlyMap<string, NeutralRefusalShape> = new Map
     field: "slug",
     value: "insufficient-credits",
     limitKind: "provider_spend",
-    renames: new Map([["remaining_usd", "balance"], ["required_usd", "required"]]),
   }],
   ["ai-budget-exceeded", {
     field: "slug",
@@ -670,7 +669,11 @@ function toVendorRouteRefusal(body: unknown, status: number): Record<string, unk
     ...(typeof message === "string" ? { error: message } : {}),
   };
   const detail = readOwn(error, "veryfront");
-  if (isJsonRecord(detail)) {
+  if (shape.limitKind === "provider_spend") {
+    // Older gateways include internal USD amounts alongside the remedy.
+    const suggestion = isJsonRecord(detail) ? readOwn(detail, "suggestion") : undefined;
+    if (typeof suggestion === "string") refusal.suggestion = suggestion;
+  } else if (isJsonRecord(detail)) {
     for (const key of Object.keys(detail)) {
       const renamed = shape.renames
         ? IntrinsicReflectApply(MapPrototypeGet, shape.renames, [key]) as string | undefined

@@ -83,7 +83,11 @@ export default function AgentPanel() {
         Analyze
       </button>
       <p>Status: {status}</p>
-      {messages.map((message, index) => <p key={index}>{message.content}</p>)}
+      {messages.map((message) => (
+        <p key={message.id}>
+          {message.parts.map((part) => part.type === "text" && "text" in part ? part.text : "")}
+        </p>
+      ))}
     </div>
   );
 }
@@ -435,7 +439,7 @@ import { type ChatMessage, Message, useChatScroll } from "veryfront/chat";
 export default function CustomTranscript(
   { messages }: { messages: ChatMessage[] },
 ) {
-  const scroll = useChatScroll<HTMLDivElement>(messages.length);
+  const scroll = useChatScroll<HTMLDivElement, HTMLDivElement>(messages.length);
 
   return (
     <div ref={scroll.scrollRef} className="overflow-y-auto">
@@ -446,6 +450,8 @@ export default function CustomTranscript(
   );
 }
 ```
+
+The type arguments name the elements for `scrollRef` and `contentRef`.
 
 Also: `viewportRef`, `isAtBottom`, `scrollToBottom`/`scrollToEnd`, `scrollToStart`,
 `scrollToMessage(id)`, and `getViewportProps()`.
