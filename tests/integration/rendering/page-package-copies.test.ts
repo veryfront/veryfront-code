@@ -119,8 +119,10 @@ export default function Page() { return <pre>value late</pre>; }`,
   it("gives each set of variables of one project its own packages", () =>
     separately(async () => {
       const files = { "lib/app.ts": LIB, "pages/shop/index.tsx": PAGE };
-      for (const value of ["one", "two", "one"]) {
-        const shown = await openSite("variables", files, "/shop", "pages", "production", value);
+      for (const [visit, value] of ["one", "two", "one"].entries()) {
+        // Another address each time, so no visit gets a stored page.
+        const path = `/shop?visit=${visit}`;
+        const shown = await openSite("variables", files, path, "pages", "production", value);
         assertEquals(shown, `value ${value} ${value} true`);
       }
     }));
