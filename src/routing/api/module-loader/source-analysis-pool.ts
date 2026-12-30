@@ -23,9 +23,8 @@ import { computeHash, serverLogger } from "#veryfront/utils";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { unrefTimer } from "#veryfront/platform/compat/process/lifecycle.ts";
 import type { PatternAnalyzer, SourceAnalyzer } from "./http-validator.ts";
-import { analyzePatterns } from "./pattern-check.ts";
+import { analyzeAndFindPatterns, analyzePatterns } from "./pattern-check.ts";
 import {
-  analyzeSourceCapabilities,
   type ImportMetaLocator,
   type ImportMetaSites,
   locateImportMetaSites,
@@ -78,7 +77,10 @@ export interface ProjectBuildLimits {
   readonly maxWorkers: number;
   readonly maxWorkersPerProject: number;
   readonly idleWorkerTtlMs: number;
-  /** Time one second check may run, and a build may spend on all of them. */
+  /**
+   * Time one second check may run on a worker, and a build may spend on all of
+   * them. Without workers, only the limits on its work end a running check.
+   */
   readonly patternCheckMs: number;
   readonly patternChecksPerBuildMs: number;
 }
@@ -552,7 +554,7 @@ export class ProjectBuildLimiter {
         source.length >= LARGE_SOURCE_LENGTH,
         signal,
         (worker) => worker.analyze(source, options),
-        () => analyzeSourceCapabilities(source, options),
+        () => analyzeAndFindPatterns(source, options),
       );
       if (analysis?.tooComplex === true) this.rememberRefusal(await key(), analysis);
       return analysis;

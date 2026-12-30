@@ -262,7 +262,7 @@ async function loadParser(): Promise<ParseOnlyParser> {
   return parser;
 }
 
-async function getParser(): Promise<ParseOnlyParser> {
+export async function getParser(): Promise<ParseOnlyParser> {
   const pending = parserLoad ??= { promise: parserLoader() };
   try {
     return await pending.promise;

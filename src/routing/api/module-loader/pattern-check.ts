@@ -14,6 +14,7 @@ import { hasTrackedPattern, hideTemporaryNames, writePatternsAsReads } from "./p
 import {
   analyzeRewrittenSource,
   analyzeSourceCapabilities,
+  getParser,
   type ParseOnlyParser,
   type SourceCapabilityAnalysis,
   type SourceParseOptions,
@@ -35,8 +36,15 @@ function mayHavePattern(program: ASTNode): boolean {
 export async function analyzeAndFindPatterns(
   source: string,
   options: SourceParseOptions,
-  parser: ParseOnlyParser,
+  suppliedParser?: ParseOnlyParser,
 ): Promise<SourceCapabilityAnalysis | null> {
+  let parser: ParseOnlyParser;
+  try {
+    parser = suppliedParser ?? await getParser();
+  } catch {
+    // The caller asks why there is no analysis.
+    return null;
+  }
   let parsed: ASTNode | undefined;
   const analysis = await analyzeSourceCapabilities(source, options, {
     parse: async (request) => parsed = await parser.parse(request),

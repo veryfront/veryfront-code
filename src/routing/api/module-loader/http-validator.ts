@@ -12,9 +12,8 @@
 import { createApiImportRejection } from "#veryfront/errors/api-import-rejection.ts";
 import { createError, toError } from "#veryfront/errors";
 import { serverLogger } from "#veryfront/utils";
-import { analyzePatterns } from "./pattern-check.ts";
+import { analyzeAndFindPatterns, analyzePatterns } from "./pattern-check.ts";
 import {
-  analyzeSourceCapabilities,
   describeSourceParseFailure,
   type ImportMetaLocator,
   type SourceCapabilityAnalysis,
@@ -292,7 +291,7 @@ export async function validateHTTPImports(
   const parseOptions: SourceParseOptions = options.commonJS === undefined
     ? {}
     : { commonJS: options.commonJS };
-  const analysis = await (options.analyze ?? analyzeSourceCapabilities)(source, parseOptions);
+  const analysis = await (options.analyze ?? analyzeAndFindPatterns)(source, parseOptions);
   if (analysis === null) {
     const failure = await describeSourceParseFailure();
     if (failure === "parser-unavailable") {

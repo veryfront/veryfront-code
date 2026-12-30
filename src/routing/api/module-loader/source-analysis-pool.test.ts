@@ -214,6 +214,15 @@ describe("ProjectBuildLimiter", () => {
     return { seen, factory };
   }
 
+  it("says without a worker whether a module needs a second check", async () => {
+    const limiter = new ProjectBuildLimiter({}, null);
+    const needs = await limiter.run("project-a", async ({ analyze }) => [
+      (await analyze("export const a = 1;", {}))?.hasPatterns,
+      (await analyze("export const { a: { b } } = c;", {}))?.hasPatterns,
+    ]);
+    assertEquals(needs, [false, true]);
+  });
+
   it("stops a second check at its limit and keeps the first answer", async () => {
     const { seen, factory } = patternWorkers(() => new Promise(() => {}));
     const limiter = new ProjectBuildLimiter({ patternCheckMs: 20 }, factory);
