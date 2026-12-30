@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
+import { expandTaskChain } from "../../../scripts/lint/run-parallel-tasks.ts";
 
 const intro = "# Changelog\n\n## Unreleased\n\n";
 const history = "## 1.0.0 - 2026-11-01\n\n### Added\n\n#### First version\n";
@@ -73,7 +74,7 @@ describe("stable release changelog", () => {
     const config = JSON.parse(
       await Deno.readTextFile(new URL("../../../deno.json", import.meta.url)),
     );
-    assert(config.tasks["lint:ci"].split(" && ").includes("deno task lint:changelog"));
+    assert(expandTaskChain(config.tasks["lint:ci"]).includes("deno task lint:changelog"));
   });
   it("refuses a missing break even if another key and the release history mention it", async () => {
     await withTempDir(async (root) => {
