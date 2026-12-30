@@ -5084,6 +5084,7 @@ async function executeReleaseAssetBuildRun(input: {
             dev: options.dev,
             ssr: options.ssr,
             studioEmbed: false,
+            moduleServerUrl: options.moduleServerUrl,
             reactVersion: options.reactVersion,
             serverExternalPackages: releaseConfig.build?.serverExternalPackages,
             dependencyPinningCacheKey: options.dependencyPinningSnapshot?.cacheKey,

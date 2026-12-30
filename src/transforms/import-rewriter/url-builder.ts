@@ -457,11 +457,12 @@ export function buildVeryfrontModuleUrl(path: string): string {
   return `/_vf_modules/_veryfront/${normalizedPath}`;
 }
 
-const sourceEnding = /\.(tsx?|jsx|mdx)$/;
+const sourceEnding = /\.(?:(?:tsx?|jsx|mdx)(?:\.js)*|(?:js|mjs)\.js(?:\.js)*)$/;
 const matchSourceEnding = sourceEnding.exec.bind(sourceEnding);
 
 /**
  * Preserve explicit source endings before the JavaScript transport suffix.
+ * Filenames resembling qualified addresses get an additional transport suffix.
  * Authored .js imports retain TypeScript's conventional .js-to-.ts lookup.
  * Authored .mjs imports retain their native ESM address and directory lookup.
  * Client-boundary references use their known filename, including .js, directly.

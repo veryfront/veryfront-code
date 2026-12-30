@@ -79,8 +79,10 @@ describe("resolveModuleFile", () => {
       let present = true;
       let fallbackCalls = 0;
       const missing = () => API_CLIENT_ERROR.create({ detail: "not found", status: 404 });
-      const read = (path: string): Promise<string> =>
-        path === source && present ? Promise.resolve("client source") : Promise.reject(missing());
+      const read = async (path: string): Promise<string> => {
+        if (path === source && present) return "client source";
+        throw missing();
+      };
       const client = {
         getRequestBranch: () => "main",
         getPublishedFileContent: read,

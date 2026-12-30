@@ -506,8 +506,8 @@ export async function computePipelineConfigIdentity(
     studioEmbed,
     dev,
   });
-  // v6 resolves MDX project imports through the shared browser resolver.
-  let identity = "veryfront:transform-pipeline:v6;";
+  // v7 distinguishes authored double endings from generated module addresses.
+  let identity = "veryfront:transform-pipeline:v7;";
   if (
     readOwnDataProperty(input, "experimentalDecorators", "Transform pipeline identity") === true
   ) {

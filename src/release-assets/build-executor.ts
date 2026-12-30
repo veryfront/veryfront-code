@@ -254,6 +254,8 @@ export type ReleaseAssetTransform = (
     dev: boolean;
     ssr: boolean;
     reactVersion?: string;
+    /** Canonical module endpoint for generated project import addresses. */
+    moduleServerUrl?: string;
     /** Immutable dependency state shared by every transform in this build. */
     dependencyPinningSnapshot?: DependencyPinningSnapshot;
     /** Package source paired with dependencyPinningSnapshot. */
@@ -1879,7 +1881,10 @@ function pushGap(gaps: string[], gap: string): void {
 /** One line naming the imports a module could not resolve. */
 function describeMissingImports(specifiers: readonly string[]): string {
   const unique = [...new Set(specifiers)];
-  const shown = unique.slice(0, 3).map((specifier) => `'${specifier}'`).join(", ");
+  // Canonical module endpoints name project files, not host filesystem paths.
+  const shown = unique.slice(0, 3).map((specifier) =>
+    `'${specifier.replace(/^\/_vf_modules\//, "")}'`
+  ).join(", ");
   const remaining = unique.length > 3 ? ` (+${unique.length - 3} more)` : "";
   return `cannot find ${shown}${remaining}`;
 }
@@ -3559,6 +3564,8 @@ async function runBuildInner(
     let code: string;
     try {
       code = await transform(source, sourceFile, tempDir, transformAdapter, {
+        // Keep generated transport addresses distinct from authored filenames.
+        moduleServerUrl: "/_vf_modules",
         projectId: input.projectId,
         dev: false,
         ssr: false,

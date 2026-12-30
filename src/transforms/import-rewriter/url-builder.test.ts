@@ -20,6 +20,7 @@ import {
   isEsmShUrl,
   normalizeExtension,
   parseEsmShUrl,
+  sourceModulePath,
 } from "./url-builder.ts";
 
 describe("transforms/import-rewriter/url-builder", () => {
@@ -653,4 +654,15 @@ describe("buildPinnedEsmShUrl", () => {
     assertEquals(parseEsmShUrl(pinned)?.packageName, "@dnd-kit/core");
     assertEquals(parseEsmShUrl(pinned)?.subpath, "/dist");
   });
+});
+
+describe("authored filenames resembling transport addresses", () => {
+  for (const ending of ["ts.js", "tsx.js", "jsx.js", "js.js", "mjs.js", "mdx.js", "ts.js.js"]) {
+    it(`escapes the transport suffix of ${ending}`, () => {
+      assertEquals(
+        sourceModulePath(`../lib/helper.${ending}?v=1`),
+        `../lib/helper.${ending}.js?v=1`,
+      );
+    });
+  }
 });
