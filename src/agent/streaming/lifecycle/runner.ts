@@ -133,6 +133,15 @@ export function runStreamLifecycle<TProviderPart>(
         onDeadline: settleAttemptTimeout,
       });
     let attemptDeadline = armAttemptDeadline();
+    // A read can settle while the consumer holds a status frame. Count it
+    // once at settlement, even if decoding waits until the consumer resumes.
+    const onProviderPart = (part: TProviderPart, settledAtMs: number) => {
+      if (outcome.settled || settledAtMs >= deadlines.attemptDeadlineMs) return;
+      if (input.provider.isProviderActivity?.(part) === false) return;
+      attemptDeadline.dispose();
+      deadlines.renewAttemptDeadline(settledAtMs);
+      attemptDeadline = armAttemptDeadline();
+    };
     try {
       if (activeCancellation.source) return;
       try {
@@ -164,7 +173,11 @@ export function runStreamLifecycle<TProviderPart>(
             );
             return;
           }
-          pendingRead = trackProviderRead(read, policy.clock);
+          pendingRead = trackProviderRead(
+            read,
+            policy.clock,
+            policy.streamRequiresFinish ? onProviderPart : undefined,
+          );
         }
         deadlines.resumeProviderWait(reducer.snapshot);
         const raced = await deadlines.raceProviderRead(
@@ -319,15 +332,6 @@ export function runStreamLifecycle<TProviderPart>(
         }
         let signals: readonly StreamProviderSignal[];
         try {
-          // Hosted required-finish streams use the attempt budget as a
-          // provider inactivity deadline. Synthetic status frames never renew it.
-          if (
-            policy.streamRequiresFinish && input.provider.isProviderActivity?.(next.value) !== false
-          ) {
-            attemptDeadline.dispose();
-            deadlines.renewAttemptDeadline();
-            attemptDeadline = armAttemptDeadline();
-          }
           signals = input.provider.decode(next.value, reducer.snapshot);
         } catch (error) {
           settleProviderFailure(

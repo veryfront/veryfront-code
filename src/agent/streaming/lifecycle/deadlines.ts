@@ -23,7 +23,7 @@ export type StreamReadRace<T> =
 
 export interface StreamDeadlineController {
   readonly attemptDeadlineMs: number;
-  renewAttemptDeadline(): void;
+  renewAttemptDeadline(settledAtMs: number): void;
   resumeProviderWait(snapshot: Readonly<StreamSnapshot>): void;
   pauseProviderWait(): void;
   noteSemanticProgress(snapshot: Readonly<StreamSnapshot>): void;
@@ -37,6 +37,7 @@ export interface StreamDeadlineController {
 export function trackProviderRead<T>(
   promise: Promise<IteratorResult<T>>,
   clock: MonotonicClock,
+  onPart?: (part: T, settledAtMs: number) => void,
 ): TrackedProviderRead<T> {
   let settled = false;
   let settledAtMs: number | null = null;
@@ -46,6 +47,12 @@ export function trackProviderRead<T>(
     (value) => {
       settled = true;
       settledAtMs = clock.nowMs();
+      try {
+        if (!value.done) onPart?.(value.value, settledAtMs);
+      } catch (caught) {
+        error = caught;
+        throw caught;
+      }
       result = value;
       return value;
     },
@@ -141,8 +148,8 @@ export function createStreamDeadlineController(input: {
     get attemptDeadlineMs() {
       return attemptDeadlineMs;
     },
-    renewAttemptDeadline() {
-      attemptDeadlineMs = clock.nowMs() + policy.attemptTimeoutMs;
+    renewAttemptDeadline(settledAtMs) {
+      attemptDeadlineMs = settledAtMs + policy.attemptTimeoutMs;
     },
     resumeProviderWait(snapshot) {
       const now = clock.nowMs();

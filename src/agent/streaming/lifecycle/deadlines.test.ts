@@ -126,6 +126,125 @@ describe("stream lifecycle deadlines", () => {
     assertEquals(clock.pendingWaitCount, 0);
   });
 
+  it("keeps the original attempt deadline without streamRequiresFinish despite provider activity", async () => {
+    const clock = new ManualMonotonicClock();
+    const provider = createControllableSignalProvider();
+    const run = runStreamLifecycle({
+      provider,
+      policy: {
+        clock,
+        attemptTimeoutMs: 100,
+        firstProgressTimeoutMs: 1_000,
+        semanticIdleTimeoutMs: 1_000,
+      },
+    });
+    const iterator = run.frames[Symbol.asyncIterator]();
+    for (const id of ["a", "b"]) {
+      const pending = iterator.next();
+      clock.advanceBy(40);
+      provider.resolveNext({
+        done: false,
+        value: { kind: "protocol", event: { type: "custom", name: id, data: null } },
+      });
+      assertEquals((await pending).done, false);
+    }
+    const pending = iterator.next();
+    clock.advanceBy(20);
+    provider.resolveNext({
+      done: false,
+      value: { kind: "protocol", event: { type: "step_finish", finishReason: "stop" } },
+    });
+    assertEquals((await pending).done, true);
+    const outcome = await run.outcome;
+    assertEquals(outcome.status, "failed");
+    if (outcome.status === "failed") assertEquals(outcome.error.code, "STREAM_ATTEMPT_TIMEOUT");
+    assertEquals(outcome.elapsedMs, 100);
+  });
+
+  it("counts a required-finish read once when it settles while the consumer holds a status frame", async () => {
+    const clock = new ManualMonotonicClock();
+    const provider = createControllableSignalProvider();
+    const run = runStreamLifecycle({
+      provider,
+      policy: { clock, streamRequiresFinish: true, attemptTimeoutMs: 100, statusIntervalMs: 20 },
+    });
+    const iterator = run.frames[Symbol.asyncIterator]();
+    provider.resolveNext({
+      done: false,
+      value: {
+        kind: "protocol",
+        event: { type: "tool_input_start", toolCallId: "t1", toolName: "lookup" },
+      },
+    });
+    await iterator.next();
+    const status = iterator.next();
+    clock.advanceBy(20);
+    assertEquals((await status).value?.class, "telemetry");
+    clock.advanceBy(30);
+    provider.resolveNext({
+      done: false,
+      value: {
+        kind: "protocol",
+        event: { type: "tool_input_content", toolCallId: "t1", delta: "{}" },
+      },
+    });
+    // Let the pending read settle at 50 ms without resuming the consumer.
+    await Promise.resolve();
+    clock.advanceBy(50);
+    assertEquals((await iterator.next()).value?.event.type, "tool_input_content");
+    clock.advanceBy(50);
+    assertEquals((await iterator.next()).done, true);
+    const outcome = await run.outcome;
+    assertEquals(outcome.status, "failed");
+    if (outcome.status === "failed") assertEquals(outcome.error.code, "STREAM_ATTEMPT_TIMEOUT");
+    assertEquals(outcome.elapsedMs, 150);
+    assertEquals(clock.pendingWaitCount, 0);
+  });
+
+  it("lets the attempt deadline win a tie with required-finish provider activity", async () => {
+    const clock = new ManualMonotonicClock();
+    const provider = createControllableSignalProvider();
+    const run = runStreamLifecycle({
+      provider,
+      policy: { clock, streamRequiresFinish: true, attemptTimeoutMs: 100 },
+    });
+    const pending = run.frames[Symbol.asyncIterator]().next();
+    provider.resolveNext({
+      done: false,
+      value: { kind: "protocol", event: { type: "step_finish", finishReason: "stop" } },
+    });
+    // The read callback runs first, but observes the clock exactly at expiry.
+    clock.advanceBy(100);
+    assertEquals((await pending).done, true);
+    const outcome = await run.outcome;
+    assertEquals(outcome.status, "failed");
+    if (outcome.status === "failed") assertEquals(outcome.error.code, "STREAM_ATTEMPT_TIMEOUT");
+    assertEquals(clock.pendingWaitCount, 0);
+  });
+
+  it("reports a provider failure if activity classification throws", async () => {
+    const provider = createControllableSignalProvider();
+    const run = runStreamLifecycle({
+      provider: {
+        ...provider,
+        isProviderActivity() {
+          throw new Error("activity classifier failed");
+        },
+      },
+      policy: { streamRequiresFinish: true },
+    });
+    const pending = run.frames[Symbol.asyncIterator]().next();
+    provider.resolveNext({
+      done: false,
+      value: { kind: "protocol", event: { type: "step_finish", finishReason: "stop" } },
+    });
+    assertEquals((await pending).done, true);
+    const outcome = await run.outcome;
+    assertEquals(outcome.status, "failed");
+    if (outcome.status === "failed") assertEquals(outcome.error.source, "provider");
+    assertEquals(provider.returnCount, 1);
+  });
+
   it("expires a required-finish stream from its last provider part despite tool status telemetry", async () => {
     const clock = new ManualMonotonicClock();
     const provider = createScriptedStreamProvider<unknown>([], { autoComplete: false });
