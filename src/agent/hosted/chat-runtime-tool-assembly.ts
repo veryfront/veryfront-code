@@ -76,7 +76,7 @@ import {
   normalizeHostedRuntimeAllowedToolNames,
   resolveHostedRuntimeAllowedToolNames,
 } from "./runtime-essential-tools.ts";
-import { snapshotScopedStartupTools } from "./scoped-startup-tools.ts";
+import { snapshotBroadToolLoading, snapshotScopedStartupTools } from "./scoped-startup-tools.ts";
 import type { HostedSubmittedFormInputResult } from "./chat-runtime-contract.ts";
 import {
   isIntegrationToolAllowedBySourcePolicy,
@@ -224,7 +224,9 @@ export type HostedChatRuntimeAllowedToolNames = HostedRuntimeAllowedToolNames;
 /** Service-operator authorization ceiling for Framework-owned host tools. */
 export type HostedHostToolPolicy = {
   readonly allow: readonly string[];
-  /** Additional startup preferences for broad deferred chats. Never grants tool access. */
+  /** Default discovery mode for broad chats without an authored loading mode or tool list. */
+  readonly broadToolLoading?: "deferred" | "proxy";
+  /** Additional startup preferences for broad deferred and proxy chats. Never grants tool access. */
   readonly optionalEagerToolsByScope?: {
     readonly account?: readonly string[];
     readonly project?: readonly string[];
@@ -1403,7 +1405,9 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   const toolSearchDenied = deniedProviderToolNames.has(TOOL_SEARCH_TOOL_NAME) ||
     deniedProviderToolNames.has("tool_search");
   const requestedToolLoadingMode: RuntimeToolLoadingMode = input.toolLoading ??
-    (normalizedAllowedToolNames === null && !toolSearchDenied ? "deferred" : "eager");
+    (normalizedAllowedToolNames === null
+      ? snapshotBroadToolLoading(input.hostToolPolicy) ?? "deferred"
+      : "eager");
   const toolLoadingMode: RuntimeToolLoadingMode = requestedToolLoadingMode !== "eager" &&
       (toolSearchDenied || requestedToolLoadingMode === "proxy" &&
           (deniedProviderToolNames.has(TOOL_CALL_TOOL_NAME) ||

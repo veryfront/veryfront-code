@@ -234,3 +234,33 @@ it("service startup snapshots both scoped lists without reading accessors", asyn
   );
   assertEquals(reads, 0);
 });
+
+it("service startup validates and snapshots broad tool loading with or without scoped tools", async () => {
+  const resolve = (hostToolPolicy: HostedHostToolPolicy) =>
+    resolveNodeVeryfrontCloudAgentServiceOptions({
+      serviceName: "agent",
+      env: { OTEL_TRACES_ENABLED: "false" },
+      createBashTool: () => Promise.resolve({ tools: {} }),
+      hostToolPolicy,
+    });
+  for (const scopes of [undefined, { account: ["read"] }]) {
+    const policy = {
+      allow: ["read"],
+      optionalEagerToolsByScope: scopes,
+      broadToolLoading: "proxy",
+    } satisfies HostedHostToolPolicy;
+    const options = await resolve(policy);
+    Reflect.set(policy, "broadToolLoading", "deferred");
+    assertEquals(options.hostToolPolicy?.broadToolLoading, "proxy");
+  }
+  for (const value of ["eager", null, false]) {
+    const policy = Object.defineProperty({ allow: [] }, "broadToolLoading", { value });
+    await assertRejects(() => resolve(policy), Error, "hostToolPolicy.broadToolLoading");
+  }
+  const accessor = Object.defineProperty({ allow: [] }, "broadToolLoading", {
+    get() {
+      throw new Error("unexpected getter");
+    },
+  });
+  await assertRejects(() => resolve(accessor), Error, "hostToolPolicy.broadToolLoading");
+});

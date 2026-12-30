@@ -31,3 +31,15 @@ export function snapshotScopedStartupTools(
     project: snapshotConfiguredToolBootstrapNames(project, `${field}.project`),
   };
 }
+
+/** Validate the operator's discovery default without invoking policy getters. */
+export function snapshotBroadToolLoading(
+  policy: HostedHostToolPolicy | undefined,
+): HostedHostToolPolicy["broadToolLoading"] {
+  if (!policy) return undefined;
+  const mode = readOwnDataProperty(policy, "broadToolLoading", "hostToolPolicy", false);
+  if (mode === undefined || mode === "deferred" || mode === "proxy") return mode;
+  throw CONFIG_INVALID.create({
+    detail: "hostToolPolicy.broadToolLoading must be deferred or proxy",
+  });
+}

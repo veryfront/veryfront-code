@@ -3288,6 +3288,14 @@ for (const traced of [false, true]) {
 }
 
 it("sends the scoped API or host tool on the first hosted model call", async () => {
+  await checkScopedModelTools(undefined, []);
+});
+
+it("keeps scoped tools direct alongside both proxy controls on the first hosted model call", async () => {
+  await checkScopedModelTools("proxy", ["veryfront__tool_call"]);
+});
+
+async function checkScopedModelTools(broadToolLoading: "proxy" | undefined, proxy: string[]) {
   const calls: string[][] = [];
   clearModelProviders();
   registerModelProvider("test", () => ({
@@ -3308,6 +3316,7 @@ it("sends the scoped API or host tool on the first hosted model call", async () 
       const runtime = await createDefaultHostedChatRuntime({
         sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
         hostToolPolicy: {
+          broadToolLoading,
           allow: ["veryfront__user_account_members_list"],
           optionalEagerToolsByScope: {
             account: ["veryfront__user_account_members_list"],
@@ -3352,10 +3361,10 @@ it("sends the scoped API or host tool on the first hosted model call", async () 
       });
     }
     assertEquals(calls, [
-      ["veryfront__tool_search", "veryfront__user_account_members_list"],
-      ["veryfront__get_project", "veryfront__tool_search"],
+      [...proxy, "veryfront__tool_search", "veryfront__user_account_members_list"],
+      ["veryfront__get_project", ...proxy, "veryfront__tool_search"],
     ]);
   } finally {
     clearModelProviders();
   }
-});
+}
