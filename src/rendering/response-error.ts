@@ -1,8 +1,9 @@
 import { nameNoCopy } from "#veryfront/modules/environment-source.ts";
 
 /**
- * Prepare a render failure for an error component or response body. Imports can fail
- * during rendering as well as loading. Keep the error itself, including its type and tags.
+ * Call before passing a failure to an error component or copying its message into output.
+ * Loaders preserve the original paths, and imports can also fail during rendering.
+ * Keep the error itself, including its type and tags.
  */
 export function renderErrorForResponse<T extends Error>(error: T): T;
 export function renderErrorForResponse(error: unknown): Error;

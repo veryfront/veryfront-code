@@ -7,6 +7,9 @@
 import "../../_helpers/contract-init.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { getModuleSourceId } from "#veryfront/modules/environment-source.ts";
+import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { cacheNamespaceSegment } from "#veryfront/utils/hash-utils.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import { renderToString } from "react-dom/server";
@@ -40,6 +43,22 @@ async function createRegistryWithFailingComponent(
 }
 
 describe("ComponentRegistry error fallback", () => {
+  it("uses the same source folder in failure records and development fallbacks across environments", async () => {
+    const source = "branch:main";
+    const expected = `Missing /cache/${cacheNamespaceSegment(source)}/Button.tsx`;
+    for (const value of ["first", "second"]) {
+      await runWithProjectEnv({ NODE_ENV: "development", COLOR: value }, async () => {
+        const folder = cacheNamespaceSegment(getModuleSourceId("project-id", source));
+        const { registry, snapshotKey } = await createRegistryWithFailingComponent(
+          `Missing /cache/${folder}/Button.tsx`,
+        );
+        assertEquals(registry.getFailedComponents()[0]?.error, expected);
+        const Fallback = registry.getAllAsComponents(snapshotKey).Button;
+        assertStringIncludes(renderToString(React.createElement(Fallback!)), expected);
+      });
+    }
+  });
+
   it("reveals the loader error in the fallback only in development", async () => {
     const { registry, snapshotKey } = await createRegistryWithFailingComponent(
       "Module not found",
