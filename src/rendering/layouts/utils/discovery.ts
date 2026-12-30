@@ -50,8 +50,8 @@ export function clearLayoutDiscoveryCache(projectDir?: string): void {
     return;
   }
 
-  for (const key of wrapperDiscoveryCache.keys()) {
-    if (wrapperDiscoveryCache.get(key)?.projectDir === projectDir) {
+  for (const [key, entry] of wrapperDiscoveryCache.entries()) {
+    if (entry.projectDir === projectDir) {
       wrapperDiscoveryCache.delete(key);
     }
   }
@@ -145,6 +145,16 @@ export async function discoverNestedLayouts(
   return layouts;
 }
 
+// Undefined means an unversioned filesystem. A failed read leaves the wrapper
+// status uncertain, even if all candidate files appeared to be missing.
+async function wrapperSnapshot(fs: RuntimeAdapter["fs"]): Promise<number | undefined | null> {
+  try {
+    return await fs.getSourceSnapshotVersion?.();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Whether a page can have a layout or App component by the place of its files. A file that
  * can't be looked up counts as one.
@@ -156,7 +166,8 @@ export async function mayHaveWrapper(
 ): Promise<boolean> {
   // Snapshot versions advance when the adapter's source changes. Without one,
   // this may be a mutable filesystem and a negative result cannot be reused.
-  const snapshot = await adapter.fs.getSourceSnapshotVersion?.();
+  const snapshot = await wrapperSnapshot(adapter.fs);
+  if (snapshot === null) return true;
   let adapterId = wrapperAdapterIds.get(adapter.fs);
   if (adapterId === undefined) {
     adapterId = nextWrapperAdapterId++;
@@ -186,11 +197,10 @@ export async function mayHaveWrapper(
     }
   }));
   const wrapped = found.includes(true);
-  if (
-    key !== undefined && !lookupFailed &&
-    await adapter.fs.getSourceSnapshotVersion?.() === snapshot
-  ) {
-    wrapperDiscoveryCache.set(key, { wrapped, projectDir });
+  if (key !== undefined && !lookupFailed) {
+    const current = await wrapperSnapshot(adapter.fs);
+    if (current === null) return true;
+    if (current === snapshot) wrapperDiscoveryCache.set(key, { wrapped, projectDir });
   }
   return wrapped;
 }
