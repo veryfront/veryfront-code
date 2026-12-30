@@ -42,18 +42,21 @@ Affected exports
 
 ### Breaking: Set the request size for large API uploads
 
-Self-hosted API routes that run in the server process and workflow HTTP
-handlers now default to 1 MiB per body. Larger bodies receive HTTP 413.
+This affects only apps that you host yourself. Sites that Veryfront hosts accept
+the same requests as before.
+
+Self-hosted API routes that run in the server process now default to 1 MiB per
+body, and workflow HTTP handlers to 10 MiB. Larger bodies receive HTTP 413.
 Before upgrading, [set `maxBodySize` in bytes](docs/guides/api-routes.md#set-a-request-body-limit)
-on routes that accept larger requests. For workflows, set it in the
-`createWorkflowHandler` options too.
+on routes that accept larger requests. For workflow requests over 10 MiB, set it
+in the `createWorkflowHandler` options too.
 
 This also applies to routes that mount `createChatUploadHandler` or
 `createUploadHandler`. Match the route export to the factory's complete
 multipart budget. The chat and RAG guides and the docs-agent template include
 the required export. Factory options alone do not change the route limit.
 
-In-process routes now buffer the full body before invoking the handler.
+Self-hosted in-process routes now buffer the full body before invoking the handler.
 Request-body streams become available after the upload finishes.
 
 Affected exports

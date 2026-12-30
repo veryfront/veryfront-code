@@ -5,6 +5,7 @@ import {
   isRequestBodyTooLargeError,
   readBodyBytesWithLimit,
 } from "#veryfront/security/input-validation/limits.ts";
+import { isHostedServer } from "#veryfront/security/host-execution-policy.ts";
 import { assertNativeRequestDefaults } from "#veryfront/security/http/native-request-processing.ts";
 import { inheritIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
 import { createContext, normalizeParams, parseCookies } from "./context-builder.ts";
@@ -1729,7 +1730,10 @@ export async function resolvePreparedRouteMethods(
   }
 }
 
-/** Bound the bytes before either the raw request or a context reader can consume them. */
+/**
+ * Bound the bytes before either the raw request or a context reader can consume them.
+ * On a hosted server, a route without its own limit gets the request unread.
+ */
 export async function prepareRouteRequest(
   request: Request,
   route: APIRoute,
@@ -1739,6 +1743,7 @@ export async function prepareRouteRequest(
   if (maxBodySize !== undefined && typeof maxBodySize !== "number") {
     throw new TypeError("maxBodySize must be a non-negative safe integer");
   }
+  if (maxBodySize === undefined && isHostedServer()) return request;
   let bytes: Uint8Array;
   try {
     bytes = await readBodyBytesWithLimit(request, maxBodySize);
