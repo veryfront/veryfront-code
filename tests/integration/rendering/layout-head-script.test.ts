@@ -8,7 +8,11 @@ import {
   buildLayoutHeadScript,
   type OverriddenLayoutTag,
 } from "#veryfront/rendering/orchestrator/html-document-layout.ts";
-import { HEAD_SHELL_PROVENANCE_ATTRIBUTE } from "#veryfront/html/managed-head-protocol.ts";
+import {
+  HEAD_PROVENANCE_ATTRIBUTE,
+  HEAD_SHELL_PROVENANCE_ATTRIBUTE,
+} from "#veryfront/html/managed-head-protocol.ts";
+import { Head } from "#veryfront/react/components/Head.tsx";
 
 const TAGS = [
   React.createElement("title", { key: "title" }, "Layout"),
@@ -26,21 +30,7 @@ describe("the head of a layout that also runs in the browser", () => {
     head: string,
     overridden: readonly OverriddenLayoutTag[] = [],
   ): Promise<void> {
-    const script = buildLayoutHeadScript(
-      {
-        htmlTag: "<html>",
-        bodyTag: "<body>",
-        headContent: "",
-        browserHeadContent: "",
-        bodyContent: "",
-        title: "Layout",
-        isIsland: false,
-        head: [],
-        replacedHead: [],
-      },
-      undefined,
-      overridden,
-    );
+    const script = buildLayoutHeadScript({ titles: ["Outer", "Layout"] }, undefined, overridden);
     dom = new JSDOM(
       `<head>${head}${script}</head><div id="root"></div>`,
       { runScripts: "dangerously" },
@@ -94,6 +84,28 @@ describe("the head of a layout that also runs in the browser", () => {
     await new Promise((done) => dom.window.setTimeout(done, 50));
   }
 
+  /** A part of the page that shows its tags only when `show` is called. */
+  function latePart(...tags: React.ReactNode[]) {
+    let show = () => {};
+    const ready = new Promise<void>((resolve) => show = resolve);
+    const Late = React.lazy(async () => {
+      await ready;
+      return { default: () => React.createElement(React.Fragment, null, ...tags) };
+    });
+    const part = React.createElement(
+      React.Suspense,
+      { key: "late" },
+      React.createElement(Late),
+    );
+    return { part, show };
+  }
+  const usesReact = (name: string) =>
+    Object.keys(dom.window.document.head.querySelector(name)!).some((key) =>
+      key.startsWith("__react")
+    );
+  // React shows late content no sooner than 300 ms after its fallback.
+  const settle = () => new Promise((done) => dom.window.setTimeout(done, 400));
+
   it("shows the inner layout's title when React starts from the server's tags", async () => {
     await stop();
     await start("<title>Layout</title><title>Outer</title>");
@@ -105,27 +117,86 @@ describe("the head of a layout that also runs in the browser", () => {
   it("keeps a title that only the server wrote", async () => {
     await hydrate(TAGS);
     assertEquals(dom.window.document.title, "Page");
-    assertEquals(dom.window.document.querySelectorAll("[itemprop]").length, 0);
   });
 
   it("keeps the page's title when the layout's tags arrive late", async () => {
-    let show = () => {};
-    const ready = new Promise<void>((resolve) => show = resolve);
-    const Late = React.lazy(async () => {
-      await ready;
-      return { default: () => React.createElement(React.Fragment, null, TAGS) };
-    });
+    const { part, show } = latePart(...TAGS);
     await hydrate([
       React.createElement("meta", { key: "early", name: "early" }),
-      React.createElement(React.Suspense, { key: "late" }, React.createElement(Late)),
+      part,
     ], "<!--$--><!--/$-->");
     assertEquals(dom.window.document.title, "Page");
 
     show();
-    await new Promise((done) => dom.window.setTimeout(done, 50));
+    await settle();
     assertEquals(dom.window.document.title, "Page");
     assertEquals(counts(), [2, 2]);
-    assertEquals(dom.window.document.querySelectorAll("[itemprop]").length, 0);
+  });
+
+  it("shows the inner layout's title while only the outer one's is there", async () => {
+    await stop();
+    await start("<title>Layout</title><title>Outer</title>");
+    const { part, show } = latePart(TAGS[0]);
+    await hydrate(
+      [React.createElement("title", { key: "outer" }, "Outer"), part],
+      "<!--$--><!--/$-->",
+    );
+    assertEquals(dom.window.document.title, "Layout");
+    show();
+    await settle();
+    assertEquals(dom.window.document.title, "Layout");
+    assertEquals(counts(), [2, 0]);
+  });
+
+  it("removes the server's copy of a late tag, and puts it back afterwards", async () => {
+    const { part, show } = latePart(TAGS[1]);
+    await render([TAGS[0], part]);
+    show();
+    await settle();
+    assertEquals([counts(), usesReact("meta")], [[2, 1], true]);
+
+    await render([TAGS[0]]);
+    assertEquals([counts(), usesReact("meta")], [[2, 1], false]);
+    assertEquals(dom.window.document.title, "Page");
+  });
+
+  it("keeps the page's title when the layout changes its own", async () => {
+    const title = (text: string) => React.createElement("title", { key: "title" }, text);
+    await hydrate([title("Layout")]);
+    await render([title("Changed")]);
+    assertEquals(dom.window.document.title, "Page");
+  });
+
+  it("keeps the title and the tags of the page's Head", async () => {
+    await stop();
+    const managed = `${HEAD_PROVENANCE_ATTRIBUTE}="true"`;
+    await start(
+      `<title ${managed}>Page</title><link rel="canonical" href="/page" ${managed}>`,
+      [{ tagName: "link", attributes: [["rel", "canonical"], ["href", "/layout"]] }],
+    );
+    const canonical = (href: string) =>
+      React.createElement("link", { key: href, rel: "canonical", href });
+    const head = (title: string) =>
+      React.createElement(
+        Head as React.FC<React.PropsWithChildren>,
+        { key: "head" },
+        React.createElement("title", null, title),
+        canonical("/page"),
+      );
+    const { part, show } = latePart(TAGS[0]);
+    await render([canonical("/layout"), head("Page"), part]);
+    const canonicals = () =>
+      [...dom.window.document.head.querySelectorAll('link[rel="canonical"]')]
+        .map((link) => link.getAttribute("href"));
+    assertEquals([dom.window.document.title, ...canonicals()], ["Page", "/page"]);
+
+    show();
+    await settle();
+    assertEquals([dom.window.document.title, ...canonicals()], ["Page", "/page"]);
+    await render([canonical("/layout"), head("New"), part]);
+    assertEquals([dom.window.document.title, ...canonicals()], ["New", "/page"]);
+    await render([canonical("/layout"), head("New")]);
+    assertEquals([dom.window.document.title, ...canonicals()], ["New", "/page"]);
   });
 
   it("waits for the layout when React first adds a stylesheet", async () => {
@@ -145,13 +216,11 @@ describe("the head of a layout that also runs in the browser", () => {
       [
         {
           tagName: "link",
-          layout: [["rel", "canonical"], ["href", "/layout"]],
-          winner: [["rel", "canonical"], ["href", "/page"]],
+          attributes: [["rel", "canonical"], ["href", "/layout"]],
         },
         {
           tagName: "meta",
-          layout: [["name", "description"], ["content", "layout"]],
-          winner: [["name", "description"], ["content", "page"]],
+          attributes: [["name", "description"], ["content", "layout"]],
         },
       ],
     );
@@ -173,9 +242,7 @@ describe("the head of a layout that also runs in the browser", () => {
     await start(`<title>Page</title><link rel="canonical" href="/inner">`, [
       {
         tagName: "link",
-        layout: [["rel", "canonical"], ["href", "/outer"]],
-        winner: [["rel", "canonical"], ["href", "/inner"]],
-        replacedByLayout: true,
+        attributes: [["rel", "canonical"], ["href", "/outer"]],
       },
     ]);
     await render([
@@ -192,27 +259,19 @@ describe("the head of a layout that also runs in the browser", () => {
     const attributes = (href: string) => [["rel", "canonical"], ["href", href]] as const;
     const link = (key: string, href: string) =>
       React.createElement("link", { key, rel: "canonical", href });
+    const overridden = (...hrefs: string[]) =>
+      hrefs.map((href) => ({ tagName: "link", attributes: attributes(href) }));
     const cases = [
       {
         name: "and the page has the outer layout's value",
         page: "/outer",
-        overridden: [
-          { tagName: "link", layout: attributes("/inner"), winner: attributes("/outer") },
-          {
-            tagName: "link",
-            layout: attributes("/outer"),
-            winner: attributes("/outer"),
-            replacedByLayout: true,
-          },
-        ],
+        overridden: overridden("/inner", "/outer"),
         tags: [link("outer", "/outer"), link("inner", "/inner")],
       },
       {
         name: "and both layouts have the same value",
         page: "/page",
-        overridden: [
-          { tagName: "link", layout: attributes("/layout"), winner: attributes("/page") },
-        ],
+        overridden: overridden("/layout"),
         tags: [link("outer", "/layout"), link("inner", "/layout")],
       },
     ] as const;

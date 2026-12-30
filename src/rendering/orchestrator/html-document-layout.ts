@@ -9,6 +9,7 @@ import { CLIENT_PAGE_ISLAND_ID } from "#veryfront/rendering/rsc/page-island.ts";
 import { jsonForInlineScript } from "#veryfront/security/client/html-sanitizer.ts";
 import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
 import {
+  HEAD_REACT_MANAGED_ATTRIBUTE,
   HEAD_SHELL_PROVENANCE_ATTRIBUTE,
   type ManagedHeadAttribute,
   type ManagedHeadDescriptor,
@@ -26,6 +27,8 @@ export interface LayoutDocument {
   readonly browserHeadContent: string;
   readonly bodyContent: string;
   readonly title: string | undefined;
+  /** The titles of all layouts, also those that an inner layout replaced. */
+  readonly titles: readonly string[];
   /** The root layout is part of the page that starts in the browser. */
   readonly isIsland: boolean;
   /** Tags that the browser keeps when it navigates between pages. */
@@ -117,8 +120,11 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
 
   const title = kept.find(({ tagName }) => tagName === "title");
   const titleTag = title ? html.slice(title.start, title.end) : "";
-  const titleText = titleTag
-    .replace(/^<title(?:[^>"']|"[^"]*"|'[^']*')*>/i, "").replace(/<\/title[^>]*>$/i, "");
+  const readTitle = ({ start, end }: typeof headElements[number]) =>
+    decodeAttribute(
+      html.slice(start, end)
+        .replace(/^<title(?:[^>"']|"[^"]*"|'[^']*')*>/i, "").replace(/<\/title[^>]*>$/i, ""),
+    );
   return {
     htmlTag: html.slice(htmlTag.start, htmlTag.end),
     bodyTag: html.slice(bodyTag.start, bodyTag.end),
@@ -132,7 +138,8 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
         ),
       ),
     bodyContent: islandTag + html.slice(bodyTag.end, bodyEnd) + (islandTag && "</div>"),
-    title: title && decodeAttribute(titleText),
+    title: title && readTitle(title),
+    titles: headElements.filter(({ tagName }) => tagName === "title").map(readTitle),
     isIsland: islandTag !== "",
     head: describeAuthoredHead(kept),
     replacedHead: describeAuthoredHead(replacedSingletons),
@@ -199,18 +206,11 @@ export function mergeLayoutDocument(
   };
 }
 
-/** A layout's head tag that the page's metadata or `Head` replaced on the server. */
+/** A layout's head tag that the page or an inner layout replaced on the server. */
 export interface OverriddenLayoutTag {
   readonly tagName: string;
   /** The layout's own attributes, which React adds again in the browser. */
-  readonly layout: readonly ManagedHeadAttribute[];
-  /** The attributes that won on the server. */
-  readonly winner: readonly ManagedHeadAttribute[];
-  /**
-   * An inner layout's tag won, which React adds itself, so React's copy of
-   * this one is left without attributes instead.
-   */
-  readonly replacedByLayout?: true;
+  readonly attributes: readonly ManagedHeadAttribute[];
 }
 
 /** Attributes that only the server adds, which the browser script ignores too. */
@@ -223,95 +223,92 @@ function comparableAttributes(
 }
 
 /**
- * The layout's singleton tags (description, viewport, canonical and the like)
- * whose value lost to the page in the finished `document`.
+ * The layouts' singleton tags (description, viewport, canonical and the like)
+ * whose value lost to the page or to an inner layout in the finished `document`.
  */
 export function findOverriddenLayoutTags(
   layout: LayoutDocument,
   document: string,
 ): OverriddenLayoutTag[] {
   const final = describeAuthoredHead(readDocumentStructure(document).headElements);
-  const overridden: OverriddenLayoutTag[] = [];
-  for (const own of layout.head) {
-    if (final.some(({ signature }) => signature === own.signature)) continue;
-    const winner = final.find(({ singletonKey }) => singletonKey === own.singletonKey);
-    if (winner === undefined) continue;
-    overridden.push({
-      tagName: own.tagName,
-      layout: comparableAttributes(own),
-      winner: comparableAttributes(winner),
-    });
-  }
-  for (const own of layout.replacedHead) {
-    // An identical inner tag is one copy that React's cleanup already handles.
-    if (layout.head.some(({ signature }) => signature === own.signature)) continue;
-    const winner = final.find(({ singletonKey }) => singletonKey === own.singletonKey);
-    if (winner === undefined) continue;
-    overridden.push({
-      tagName: own.tagName,
-      layout: comparableAttributes(own),
-      winner: comparableAttributes(winner),
-      replacedByLayout: true,
-    });
-  }
-  return overridden;
+  const hasSignature = (tags: readonly ManagedHeadDescriptor[], own: ManagedHeadDescriptor) =>
+    tags.some(({ signature }) => signature === own.signature);
+  return [
+    ...layout.head.filter((own) => !hasSignature(final, own)),
+    // An identical inner tag is one copy that the browser script already handles.
+    ...layout.replacedHead.filter((own) => !hasSignature(layout.head, own)),
+  ]
+    .filter((own) => final.some(({ singletonKey }) => singletonKey === own.singletonKey))
+    .map((own) => ({ tagName: own.tagName, attributes: comparableAttributes(own) }));
 }
 
 /**
  * A layout that also runs in the browser adds its head tags again there. This
- * removes the server's copy of each while React starts the page, and keeps the
- * page's title before the layout's. React would write the layout's title into
- * the first title it finds, except into one with an itemprop attribute, so the
- * page's title has one until React has rendered the layout's. A tag that React
- * uses always stays. When React adds a layout tag whose value the
- * page replaced, React's tag takes the page's value and the server's copy
- * goes, so the page's value still wins and appears once. When an inner
- * layout's tag replaced it, React adds that one too, so React's copy of the
- * outer tag loses its attributes and has no effect. So does a layout tag that
- * React adds when it already uses a tag with the page's value. The script has
- * to be the last element of the head.
+ * removes the server's copy of each, and keeps the right title first:
+ *
+ * - The page's title, or the inner layout's if the page has none, stays before
+ *   the titles of the layouts. React would write a layout's title into the
+ *   first title it finds, except into one with an itemprop attribute, as on the
+ *   titles that `Head` manages.
+ * - React's copy of a tag that the page or an inner layout replaced loses its
+ *   attributes and has no effect.
+ * - Tags may arrive late, so this goes on after React has started the page.
+ *   From then on, the server's copy comes back when React removes its own.
+ *
+ * A tag that React uses always stays. The script has to be the last element of
+ * the head.
  */
 export function buildLayoutHeadScript(
-  layout: LayoutDocument,
+  layout: Pick<LayoutDocument, "titles">,
   nonce: string | undefined,
   overridden: readonly OverriddenLayoutTag[] = [],
 ): string {
   return `<script${buildNonceAttribute(nonce)}>
 (function(){
-  var head=document.head,own=[].slice.call(head.children),title=head.querySelector("title"),layoutTitle=${
-    jsonForInlineScript(layout.title ?? null)
+  var head=document.head,own=[].slice.call(head.children),title=head.querySelector("title"),started=false,late=[],layoutTitles=${
+    jsonForInlineScript(layout.titles)
   },overridden=${jsonForInlineScript(overridden)};
   function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");c.removeAttribute("itemprop");return c}
   function usedByReact(e){return Object.keys(e).some(function(key){return key.indexOf("__react")===0})}
-  function make(tag,attributes){var e=document.createElement(tag);attributes.forEach(function(a){e.setAttribute(a[0],a[1])});return e}
-  function clear(node){[].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)})}
-  function takeWinner(node){
-    var o=overridden.filter(function(o){return node.tagName.toLowerCase()===o.tagName&&plain(node).isEqualNode(make(o.tagName,o.layout))})[0];
-    if(!o)return;
-    if(o.replacedByLayout)return clear(node);
-    var winner=make(o.tagName,o.winner),copies=[].filter.call(head.children,function(e){return e!==node&&plain(e).isEqualNode(winner)});
-    if(copies.some(usedByReact))return clear(node);
-    var server=copies.filter(function(e){return own.indexOf(e)>=0})[0];
-    if(!server)return;
-    clear(node);
-    o.winner.forEach(function(a){node.setAttribute(a[0],a[1])});
-    server.remove();own=own.filter(function(e){return e!==server});
+  function isOverridden(node){return overridden.some(function(o){
+    var e=document.createElement(o.tagName);
+    o.attributes.forEach(function(a){e.setAttribute(a[0],a[1])});
+    return plain(node).isEqualNode(e);
+  })}
+  function showTitle(){
+    var first=head.querySelector("title[${HEAD_REACT_MANAGED_ATTRIBUTE}]")||title;
+    if(first&&first.parentNode===head&&first!==head.querySelector("title"))head.insertBefore(first,head.querySelector("title"));
   }
   function added(node){
-    if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||own.indexOf(node)>=0)return;
-    if(usedByReact(node))takeWinner(node);
-    own=own.filter(function(e){if(usedByReact(e)||e.tagName!==node.tagName||!plain(e).isEqualNode(plain(node)))return true;e.remove();return false});
-    if(node.tagName==="TITLE"&&node.text===layoutTitle&&title&&title.parentNode===head)head.insertBefore(title,head.querySelector("title"));
+    if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||node===title||!usedByReact(node))return;
+    if(isOverridden(node)){[].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});return}
+    own=own.filter(function(e){
+      if(usedByReact(e)||!plain(e).isEqualNode(plain(node)))return true;
+      e.remove();
+      if(started)late.push([node,e]);
+      if(e===title)title=node;
+      return false;
+    });
+    if(node.tagName==="TITLE"&&layoutTitles.indexOf(node.text)>=0)showTitle();
+  }
+  function removed(node){
+    late=late.filter(function(pair){
+      if(pair[0]!==node||node.parentNode===head)return true;
+      head.appendChild(pair[1]);
+      own.push(pair[1]);
+      if(title===node){title=pair[1];showTitle()}
+      return false;
+    });
   }
   function isStart(node){return usedByReact(node)&&!/^(stylesheet|preload|modulepreload|preconnect|dns-prefetch)$/.test(node.rel)}
-  if(title&&layoutTitle!==null)title.setAttribute("itemprop","");
-  new MutationObserver(function(records,observer){
-    var started=false;
-    records.forEach(function(r){r.addedNodes.forEach(function(node){started=isStart(node)||started;added(node)})});
-    if(!started&&!own.some(usedByReact))return;
-    if(layoutTitle!==null&&![].some.call(head.querySelectorAll("title"),function(e){return usedByReact(e)&&e.text===layoutTitle}))return;
-    if(title)title.removeAttribute("itemprop");
-    observer.disconnect();
+  if(title&&layoutTitles.length>0)title.setAttribute("itemprop","");
+  new MutationObserver(function(records){
+    var starts=own.some(usedByReact);
+    records.forEach(function(r){
+      r.addedNodes.forEach(function(node){starts=isStart(node)||starts;added(node)});
+      r.removedNodes.forEach(removed);
+    });
+    started=started||starts;
   }).observe(head,{childList:true});
 })();
 </script>`;
