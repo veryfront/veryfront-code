@@ -1943,7 +1943,7 @@ describe("worker-script prepared modules", () => {
     }
   });
 
-  it("reports prepared import failures and then retires the worker", async () => {
+  it("reports prepared import failures for the pool to retire the worker", async () => {
     const projectDir = await Deno.makeTempDir();
     const worker = new Worker(
       import.meta.resolve("./worker-script.ts"),
@@ -2004,10 +2004,6 @@ describe("worker-script prepared modules", () => {
         channel.port1,
         (message) => hasMessageIdentity(message, "fatal-import"),
       );
-      const exitMessage = waitForPortMessage(
-        channel.port1,
-        isWorkerExitMessage,
-      );
       channel.port1.postMessage({
         type: "inspect-api-route-methods",
         id: "fatal-import",
@@ -2020,16 +2016,20 @@ describe("worker-script prepared modules", () => {
       const response = await errorMessage as {
         type: string;
         error?: unknown;
+        moduleFailed?: boolean;
       };
       assertEquals(response.type, "error");
       const serialized = JSON.stringify(response.error);
       assert(!serialized.includes("data:text/javascript"));
       assert(!serialized.includes(sentinel));
       assert(serialized.includes(`vf-api:${prepared.sha256}:`));
-      assertEquals(
-        (await exitMessage).type,
-        "worker-exit",
+      assertEquals(response.moduleFailed, true);
+      const ready = waitForPortMessage(
+        channel.port1,
+        (message) => hasMessageIdentity(message, "after-failure"),
       );
+      channel.port1.postMessage({ type: "ping", id: "after-failure" });
+      await ready;
     } finally {
       worker.terminate();
       channel.port1.close();
