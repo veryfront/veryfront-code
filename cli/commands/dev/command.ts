@@ -714,6 +714,9 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
       }
       if (mcpServer && isVerbose()) {
         console.log(`  ${dim("MCP")} ${brand(`http://localhost:${mcpPort}/mcp`)}`);
+        console.log(
+          `  ${dim("MCP settings:")} user-config veryfront/mcp/${mcpPort}.json (url and headers)`,
+        );
       }
       console.log(`  Waiting for requests…${isTTY() ? "  Press ? for shortcuts." : ""}`);
       console.log();

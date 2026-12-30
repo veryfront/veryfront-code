@@ -156,12 +156,12 @@ through `veryfront login`, `VERYFRONT_API_KEY`, or provider keys such as
 
 ## Choose a transport
 
-The CLI MCP server supports two transports. Most agents work with HTTP.
+The CLI MCP server supports two transports. Prefer stdio for editor setup that stays stable across dev restarts.
 
 | Transport | When to use it                                                    | How to start                        |
 | --------- | ----------------------------------------------------------------- | ----------------------------------- |
 | HTTP      | Your agent supports remote MCP URLs (Claude Code, Cursor, Codex). | Auto-starts with `veryfront dev`.   |
-| stdio     | Your agent only supports stdio MCP servers.                       | Run `veryfront mcp` from the agent. |
+| stdio     | Your agent can launch a local MCP command.                        | Run `veryfront mcp` from the agent. |
 
 When you run `veryfront dev`, the HTTP MCP server listens two ports above the
 port the dev server bound (default `3002`). The endpoint is always `/mcp`.
@@ -173,7 +173,8 @@ http://localhost:3002/mcp        # dev
 Each dev session saves its connection settings in the user configuration
 folder, under `veryfront/mcp/<MCP_PORT>.json` (using `XDG_CONFIG_HOME` when
 set). The record contains `url` and `headers`. Copy both into your HTTP
-client configuration, replacing `<TOKEN>` below with the current value.
+client configuration. For an existing URL-only configuration, add the current
+`headers` before reconnecting.
 Reload the settings after restarting `veryfront dev`; the credential changes
 on each start. Keep the record private and out of source control.
 
@@ -188,8 +189,8 @@ Add an `mcpServers` entry in `~/.claude.json`:
 {
   "mcpServers": {
     "veryfront": {
-      "url": "http://localhost:3002/mcp",
-      "headers": { "Authorization": "Bearer <TOKEN>" }
+      "command": "veryfront",
+      "args": ["mcp"]
     }
   }
 }
@@ -202,21 +203,32 @@ Restart Claude Code, then run `veryfront dev` in your project. Claude Code disco
 Open Cursor settings, find the **Model Context Protocol** section, and add a new server with:
 
 - **Name:** `veryfront`
-- **URL:** `http://localhost:3002/mcp`
-- **Transport:** HTTP
-- **Headers:** copy `headers` from the current connection record.
+- **Command:** `veryfront`
+- **Arguments:** `mcp`
+- **Transport:** stdio
 
 Save and reload. Cursor's agent can now call Veryfront tools while you edit.
 
 ## Connect Codex (or any other MCP-aware client)
 
-For any MCP-aware client that supports HTTP transport, point it at `http://localhost:3002/mcp` while `veryfront dev` is running. The CLI also exposes a stdio MCP server, so clients that require stdio can launch it as a subprocess:
+Configure Codex or another MCP client to launch the stdio command:
 
 ```bash
 veryfront mcp
 ```
 
+For HTTP clients, copy both `url` and `headers` from the current connection record.
+
+Stdio connects to the dev server on port `3000` by default. For another bound
+port, set the command arguments to `mcp --port <BOUND_PORT>`. If `veryfront dev`
+falls forward to a free port, use that bound port, not the requested port.
+
 The stdio transport reads JSON-RPC requests on `stdin` and writes responses on `stdout`. Agents that only accept a command path can use the binary that `npm install -g veryfront` puts on `PATH`.
+
+The HTTP transport also offers `vf_preview_route`, `vf_list_routes`,
+`vf_list_local_projects`, `vf_list_templates`,
+`vf_list_integrations` and `vf_create_project`. These discovery tools are not
+available through the standalone stdio command.
 
 ## What the agent can do
 
@@ -290,4 +302,6 @@ The dev MCP port is always two above the port the dev server bound, so a dev ser
 
 ### CORS error from a browser-based agent
 
-The HTTP MCP only accepts requests from `localhost`, `127.0.0.1`, and `[::1]`. Browser agents that run from any other origin are rejected by design.
+Browser integrations must use the exact MCP endpoint origin, including its port,
+and the current connection headers. Use stdio for editor integrations that launch
+a local process.

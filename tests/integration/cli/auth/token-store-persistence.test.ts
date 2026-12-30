@@ -1,3 +1,4 @@
+import { makeTempDir } from "#veryfront/testing/deno-compat";
 import nativeFs from "node:fs/promises";
 import "#veryfront/schemas/_test-setup.ts";
 import { stub } from "#std/testing/mock";
@@ -14,7 +15,7 @@ describe("Token persistence", () => {
   let directory = "";
   let testEnv: EnvironmentConfig;
   beforeEach(async () => {
-    directory = await Deno.makeTempDir();
+    directory = await makeTempDir();
     testEnv = createTestEnvironmentConfig({ xdgConfigHome: directory, homeDir: directory });
   });
   afterEach(async () => {

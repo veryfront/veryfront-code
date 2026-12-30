@@ -1,3 +1,4 @@
+import { makeTempDir } from "#veryfront/testing/deno-compat";
 import nativeFs from "node:fs/promises";
 import { dirname } from "veryfront/internal/platform/path";
 import { stub } from "#std/testing/mock";
@@ -16,7 +17,7 @@ import {
 } from "../../../../cli/mcp/connection-file.ts";
 
 async function withDirectory(fn: (directory: string) => Promise<void>): Promise<void> {
-  const directory = await Deno.makeTempDir();
+  const directory = await makeTempDir();
   try {
     await fn(directory);
   } finally {
