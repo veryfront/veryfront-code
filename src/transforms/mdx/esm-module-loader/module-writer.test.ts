@@ -83,6 +83,16 @@ describe("MDX root module cache identity", () => {
     assertEquals(snapshotA.importUrl === snapshotB.importUrl, false);
   });
 
+  it("keeps equal modules of different directories apart in memory", async () => {
+    const [first, second] = await Promise.all(
+      ["/cache/first", "/cache/second"].map((dir) =>
+        buildMdxModuleCacheIdentity(dir, "project-id", "19.1.1", "export default 1;")
+      ),
+    );
+    assertEquals(first!.compositeKey === second!.compositeKey, false);
+    assertEquals(first!.namespaceKey, second!.namespaceKey);
+  });
+
   it("preserves the flag-off cache identity", async () => {
     const code = "export const value = 1;";
     const [omitted, flagOff] = await Promise.all([

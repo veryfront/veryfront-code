@@ -50,7 +50,7 @@ import type {
 import { isChildRunAbortError, throwIfChildRunAborted } from "../child-run/execution-support.ts";
 import type { ConversationRunEvent } from "../conversation/run-events.ts";
 import { createConversationChildLifecycleAdapter } from "../conversation/hosted-lifecycle.ts";
-import { bootstrapHostedChildRun } from "./child-bootstrap.ts";
+import { bootstrapHostedChildRunWithSelection } from "./child-bootstrap.ts";
 import { createHostedChildExecutionLogWriter } from "./child-execution-logging.ts";
 import {
   type StartedHostedChildForkRuntime,
@@ -1008,11 +1008,9 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
     }
     let childConfig: DefaultHostedChildAgentExecutionConfig | undefined;
     let forkInput = resolvedInput;
-    // The saved agent definition is mutable: resolve it only when this call
-    // will actually run the child. A durable retry replays its terminal
-    // receipt first, so a since-deleted agent or narrowed model allowlist
-    // cannot turn a finished child into a new failure.
-    const resolveChildExecution = async (): Promise<
+    // A project dispatch probe and an inherited execution must use the same
+    // definition and authorization ceilings for this invocation.
+    const loadChildExecution = async (): Promise<
       { terminalErrorCode: string; terminalErrorMessage: string } | null
     > => {
       try {
@@ -1045,6 +1043,8 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
       forkInput = applyChildAgentExecutionConfig(resolvedInput, childConfig);
       return null;
     };
+    let resolution: ReturnType<typeof loadChildExecution> | undefined;
+    const resolveChildExecution = () => resolution ??= loadChildExecution();
     const sourceIntegrationPolicy = getRuntimeSourceIntegrationPolicyFromContext(executionContext);
     const durableInvokeRecorder = createHostedDurableChildInvokeTraceRecorder({
       traceBase: {
@@ -1164,7 +1164,25 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
         buildReplayedSuccessResult: (success) =>
           durableInvokeRecorder.recordSuccess(success, { resultMode: input.result_mode }),
         runtime: {
-          bootstrapChildRun: bootstrapHostedChildRun,
+          bootstrapChildRun: (bootstrap) =>
+            bootstrapHostedChildRunWithSelection(bootstrap, {
+              signal: abortSignal,
+              overrides: resolvedInput,
+              publishParentRunEvents: options.context.publishParentRunEvents,
+              resolveTools: async () => {
+                const failure = await resolveChildExecution();
+                if (failure || !childConfig || childConfig.localHostTools) return undefined;
+                return {
+                  names: forkInput.tools,
+                  defaultMaxSteps: childConfig.maxSteps ?? options.defaultMaxSteps ??
+                    DEFAULT_USER_AGENT_MAX_STEPS,
+                  excluded: [
+                    ...childConfig.deniedToolNames ?? [],
+                    ...childConfig.providerOnlyToolNames ?? [],
+                  ],
+                };
+              },
+            }),
           createLifecycleAdapter: createConversationChildLifecycleAdapter,
           runLifecycle: runHostedChildExecutionLifecycle,
           shouldSkipTerminalPersistence: shouldSkipHostedChildTerminalPersistence,

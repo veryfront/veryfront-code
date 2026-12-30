@@ -1,7 +1,8 @@
-import { assertEquals, assertStringIncludes } from "#std/assert";
+import { assert, assertEquals, assertStringIncludes } from "#std/assert";
 import { describe, it } from "#std/testing/bdd";
 import { fromFileUrl } from "#std/path";
 import { checkReleaseVersions } from "../../../scripts/release-policy.mjs";
+import { expandTaskChain } from "../../../scripts/lint/run-parallel-tasks.ts";
 
 const ROOT = new URL("../../../", import.meta.url);
 
@@ -24,7 +25,7 @@ describe("release policy in this repository", () => {
   it("runs in lint and before the release workflow resolves a version", async () => {
     const tasks = JSON.parse(await Deno.readTextFile(new URL("deno.json", ROOT))).tasks;
     for (const task of ["lint:ci", "verify", "verify:quick"]) {
-      assertStringIncludes(tasks[task], "deno task lint:release-policy");
+      assert(expandTaskChain(tasks[task]).includes("deno task lint:release-policy"), task);
     }
     const workflow = await Deno.readTextFile(new URL(".github/workflows/cicd.yml", ROOT));
     const job = workflow.slice(workflow.indexOf("\n  version-check:\n"));

@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertMatch, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { VERSION } from "#veryfront/utils/version-constant.ts";
 import {
   buildHttpCacheIdentity,
   ensureAbsoluteDir,
@@ -41,7 +42,7 @@ describe("transforms/esm/http-cache-helpers", () => {
       const bbIdentity = await buildHttpCacheIdentity("https://modules.example.com/root.js", {
         importMap: { imports: { collision: "BB" }, scopes: {} },
       });
-      assertMatch(aaIdentity, /^veryfront:http-module:v2:/);
+      assertEquals(aaIdentity.startsWith(`veryfront:http-module:v2@${VERSION}:`), true);
       assertMatch(await hashHttpCacheIdentity(aaIdentity), /^[a-f0-9]{64}$/);
       assertNotEquals(
         await hashHttpCacheIdentity(aaIdentity),
@@ -127,7 +128,7 @@ describe("transforms/esm/http-cache-helpers", () => {
       );
       assertEquals(
         baseline,
-        'veryfront:http-module:v2:["https://modules.example.com/root.js","19.0.0","318ae612f9deb78c22b7ccf3a2d45fe489d63ca499d03712e9df30c41f9c39e5"]',
+        `veryfront:http-module:v2@${VERSION}:["https://modules.example.com/root.js","19.0.0","318ae612f9deb78c22b7ccf3a2d45fe489d63ca499d03712e9df30c41f9c39e5"]`,
       );
       const originalStringify = JSON.stringify;
       const arrayToJson = Object.getOwnPropertyDescriptor(Array.prototype, "toJSON");

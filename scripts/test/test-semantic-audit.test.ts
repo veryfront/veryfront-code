@@ -27,6 +27,7 @@ import {
 import {
   TEST_SEMANTIC_AUDIT_MIGRATION_ENTRIES,
 } from "./test-semantic-audit-migration.ts";
+import { expandTaskChain } from "../lint/run-parallel-tasks.ts";
 
 const UNIT_ROOTS = [
   "src",
@@ -8398,19 +8399,19 @@ describe("semantic audit task wiring", () => {
       "deno run --config=scripts/test.deno.json --no-check --allow-read --allow-run=git --allow-env=TEST_SEMANTIC_AUDIT_BASE_REF scripts/lint/audit-test-semantic-dispositions.ts",
     );
     assertEquals(
-      denoJson.tasks["lint:ci"].includes(
+      expandTaskChain(denoJson.tasks["lint:ci"]).includes(
         "deno task lint:test-semantic-dispositions",
       ),
       true,
     );
     assertEquals(
-      denoJson.tasks.verify.includes(
+      expandTaskChain(denoJson.tasks.verify).includes(
         "deno task lint:test-semantic-dispositions",
       ),
       true,
     );
     assertEquals(
-      denoJson.tasks["verify:quick"].includes(
+      expandTaskChain(denoJson.tasks["verify:quick"]).includes(
         "deno task lint:test-semantic-dispositions",
       ),
       true,

@@ -183,6 +183,11 @@ const CODE_LOADERS: Record<string, CodeLoader> = {
     loads: "The Node worker port, in a test worker",
     count: 1,
   },
+  "src/modules/package-copies.ts": {
+    code: "framework",
+    loads: "Nothing: a hook that sends page imports to a project's copy, `data:` modules as files",
+    count: 1,
+  },
   "src/modules/react-loader/ssr-module-loader/loader.ts": {
     code: "project",
     runsIn: "server",
@@ -283,6 +288,11 @@ const CODE_LOADERS: Record<string, CodeLoader> = {
   "src/routing/api/module-loader/source-analysis-pool.ts": {
     code: "framework",
     loads: "The source analysis worker",
+    count: 1,
+  },
+  "src/routing/api/module-loader/thread-memory.ts": {
+    code: "framework",
+    loads: "A fixed expression that reads the engine's garbage collector",
     count: 1,
   },
   "src/security/guarded-worker-threads.ts": {

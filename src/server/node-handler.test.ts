@@ -1,63 +1,49 @@
+import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
 import { assertEquals, assertInstanceOf, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { isRequestFromLoopbackPeer } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import { toNodeHandler } from "./node-handler.ts";
 
-type FakeRes = {
+class FakeRes extends EventEmitter {
   statusCode?: number;
-  headersSent: boolean;
+  headersSent = false;
   writeHeadHeaders?: Record<string, unknown>;
-  setHeaderCalls: Array<[string, unknown]>;
-  chunks: Uint8Array[];
-  ended: boolean;
+  setHeaderCalls: Array<[string, unknown]> = [];
+  chunks: Uint8Array[] = [];
+  ended = false;
   endBody?: string;
-  destroyed: boolean;
+  destroyed = false;
   destroyError?: unknown;
-  writeHead(status: number, headers?: Record<string, unknown>): void;
-  setHeader(name: string, value: unknown): void;
-  write(chunk: Uint8Array): void;
-  end(body?: string): void;
-  destroy(error?: unknown): void;
-  on(event: string, listener: () => void): void;
-};
 
-function createFakeRes(): FakeRes {
-  return {
-    headersSent: false,
-    setHeaderCalls: [],
-    chunks: [],
-    ended: false,
-    destroyed: false,
-    writeHead(status, headers) {
-      // Mirror Node: the head can only be written once, and never after
-      // headers have already been flushed.
-      if (this.headersSent) throw new Error("ERR_HTTP_HEADERS_SENT");
-      this.statusCode = status;
-      this.writeHeadHeaders = headers;
-      this.headersSent = true;
-    },
-    setHeader(name, value) {
-      // Mirror Node: headers cannot be mutated once they have been sent.
-      if (this.headersSent) throw new Error("ERR_HTTP_HEADERS_SENT");
-      this.setHeaderCalls.push([name, value]);
-    },
-    write(chunk) {
-      this.chunks.push(chunk);
-    },
-    end(body) {
-      this.ended = true;
-      this.endBody = body;
-    },
-    destroy(error) {
-      // Mirror Node: the socket is torn down without a terminating chunk, so
-      // the peer sees an incomplete message rather than a complete response.
-      this.destroyed = true;
-      this.destroyError = error;
-    },
-    on(_event, _listener) {
-      // no-op: close-handler registration is not exercised in unit tests
-    },
-  };
+  writeHead(status: number, headers?: Record<string, unknown>): void {
+    if (this.headersSent) throw new Error("ERR_HTTP_HEADERS_SENT");
+    this.statusCode = status;
+    this.writeHeadHeaders = headers;
+    this.headersSent = true;
+  }
+
+  setHeader(name: string, value: unknown): void {
+    if (this.headersSent) throw new Error("ERR_HTTP_HEADERS_SENT");
+    this.setHeaderCalls.push([name, value]);
+  }
+
+  write(chunk: Uint8Array): boolean {
+    this.chunks.push(chunk);
+    return true;
+  }
+
+  end(body?: string): void {
+    this.ended = true;
+    this.endBody = body;
+    this.emit("finish");
+  }
+
+  destroy(error?: unknown): void {
+    this.destroyed = true;
+    this.destroyError = error;
+    this.emit("close");
+  }
 }
 
 function createFakeReq(
@@ -68,12 +54,12 @@ function createFakeReq(
     remoteAddress?: string;
   },
 ): import("node:http").IncomingMessage {
-  return {
+  return Object.assign(new EventEmitter(), {
     method: init.method ?? "GET",
     url: init.url ?? "/",
     headers: { host: "localhost", ...(init.headers ?? {}) },
     socket: { remoteAddress: init.remoteAddress },
-  } as unknown as import("node:http").IncomingMessage;
+  }) as unknown as import("node:http").IncomingMessage;
 }
 
 /**
@@ -142,6 +128,72 @@ function collectSetCookies(res: FakeRes): string[] {
 }
 
 describe("toNodeHandler", () => {
+  it("round trips a request target", async () => {
+    const res = new FakeRes();
+    await runRequest(
+      toNodeHandler((request) => new Response(request.url)),
+      createFakeReq({ url: "//catalog/items?q=1" }),
+      res,
+    );
+    assertEquals(decodeBody(res), "http://localhost//catalog/items?q=1");
+  });
+
+  it("streams a response in order", async () => {
+    const res = new FakeRes();
+    const firstWrite = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    res.once("finish", finished.resolve);
+    res.write = (chunk) => {
+      res.chunks.push(chunk);
+      firstWrite.resolve();
+      return res.chunks.length > 1;
+    };
+    const handler = toNodeHandler(() =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(Uint8Array.of(65));
+            controller.enqueue(Uint8Array.of(66));
+            controller.close();
+          },
+        }),
+      )
+    );
+    handler(createFakeReq({}), res as unknown as import("node:http").ServerResponse);
+    await firstWrite.promise;
+    assertEquals(res.listenerCount("drain"), 1);
+    assertEquals(decodeBody(res), "A");
+    res.emit("drain");
+    await finished.promise;
+    assertEquals(decodeBody(res), "AB");
+    assertEquals(res.listenerCount("drain"), 0);
+  });
+
+  it("tracks the response lifetime", async () => {
+    const res = new FakeRes();
+    const started = Promise.withResolvers<AbortSignal>();
+    const cancelled = Promise.withResolvers<void>();
+    const handler = toNodeHandler((req) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.enqueue(Uint8Array.of(65));
+            started.resolve(req.signal);
+          },
+          cancel: cancelled.resolve,
+        }, { highWaterMark: 0 }),
+      )
+    );
+    res.write = () => false;
+    handler(createFakeReq({}), res as unknown as import("node:http").ServerResponse);
+    const signal = await started.promise;
+    res.emit("close");
+    assertEquals(signal.aborted, true);
+    await cancelled.promise;
+    assertEquals(res.ended, false);
+    assertEquals(res.listenerCount("drain"), 0);
+  });
+
   it("preserves multiple Set-Cookie headers as distinct values", async () => {
     const handler = () => {
       const headers = new Headers();
@@ -151,7 +203,7 @@ describe("toNodeHandler", () => {
     };
 
     const nodeHandler = toNodeHandler(handler);
-    const res = createFakeRes();
+    const res = new FakeRes();
     await runRequest(nodeHandler, createFakeReq({ url: "/" }), res);
 
     const cookies = collectSetCookies(res);
@@ -198,7 +250,7 @@ describe("toNodeHandler", () => {
     };
 
     const nodeHandler = toNodeHandler(handler);
-    const res = createFakeRes();
+    const res = new FakeRes();
     await runRequest(nodeHandler, createFakeReq({ url: "/" }), res);
 
     // Must not have fallen into the catch block and emitted a 500.
@@ -220,7 +272,7 @@ describe("toNodeHandler", () => {
     };
 
     const nodeHandler = toNodeHandler(handler);
-    const res = createFakeRes();
+    const res = new FakeRes();
     await runRequest(
       nodeHandler,
       createFakeReq({ url: "/", headers: { "x-multi": ["one", "two"] } }),
@@ -239,7 +291,7 @@ describe("toNodeHandler", () => {
     };
 
     const nodeHandler = toNodeHandler(handler);
-    const res = createFakeRes();
+    const res = new FakeRes();
     await runRequest(
       nodeHandler,
       createFakeReq({ url: "/_projects", remoteAddress: "127.0.0.1" }),
@@ -253,12 +305,7 @@ describe("toNodeHandler", () => {
     // A Node IncomingMessage is an async-iterable stream, so the adapter has to
     // forward it as the Request body (which also requires duplex: "half").
     const req = Object.assign(
-      new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode('{"a":1}'));
-          controller.close();
-        },
-      }),
+      Readable.from([new TextEncoder().encode('{"a":1}')]),
       {
         method: "POST",
         url: "/api",
@@ -274,7 +321,7 @@ describe("toNodeHandler", () => {
     };
 
     const nodeHandler = toNodeHandler(handler);
-    const res = createFakeRes();
+    const res = new FakeRes();
     await runRequest(nodeHandler, req, res);
 
     assertEquals(
@@ -299,7 +346,7 @@ describe("toNodeHandler", () => {
     };
 
     const nodeHandler = toNodeHandler(handler);
-    const res = createFakeRes();
+    const res = new FakeRes();
     await runRequest(nodeHandler, createFakeReq({ method: "HEAD", url: "/" }), res);
 
     assertEquals(sawMethod, "HEAD", "the request method must be forwarded unchanged");
@@ -316,7 +363,7 @@ describe("toNodeHandler", () => {
     };
 
     const nodeHandler = toNodeHandler(handler);
-    const res = createFakeRes();
+    const res = new FakeRes();
     // The handler returns without touching the response, so there is nothing
     // to settle on: let the in-flight request finish, then assert it did nothing.
     nodeHandler(
@@ -340,7 +387,7 @@ describe("toNodeHandler", () => {
     };
 
     const nodeHandler = toNodeHandler(handler);
-    const res = createFakeRes();
+    const res = new FakeRes();
     await runRequest(nodeHandler, createFakeReq({ url: "/boom" }), res);
 
     assertEquals(res.statusCode, 500, "a handler failure must be served as a 500");
@@ -373,7 +420,7 @@ describe("toNodeHandler", () => {
     };
 
     const nodeHandler = toNodeHandler(handler);
-    const res = createFakeRes();
+    const res = new FakeRes();
     await runRequest(nodeHandler, createFakeReq({ url: "/stream" }), res);
 
     // The 200 head is already on the wire, so the failure cannot be reported
@@ -406,7 +453,7 @@ describe("toNodeHandler", () => {
     };
 
     const nodeHandler = toNodeHandler(handler);
-    const res = createFakeRes();
+    const res = new FakeRes();
     await runRequest(nodeHandler, createFakeReq({ url: "/stream" }), res);
 
     assertEquals(res.destroyed, true);

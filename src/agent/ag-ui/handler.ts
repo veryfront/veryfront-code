@@ -13,7 +13,7 @@ import { NO_MODEL_CREDENTIALS_CODE } from "../inference-setup.ts";
 import { missingCloudProjectHint } from "../inference-diagnostics.ts";
 import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
-import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
+import { getAgentExecutionConfig, getModelOverrideError } from "../runtime/execution-config.ts";
 import { resolveRuntimeToolLoading } from "../runtime/runtime-tool-config.ts";
 import { isResponseLike } from "../service/response-like.ts";
 import { getAgent } from "../composition/index.ts";
@@ -1446,6 +1446,9 @@ function buildAgUiHandler(
       if (isResponseLike(parsed)) {
         return parsed;
       }
+
+      const error = getModelOverrideError(agent.config, parsed.model);
+      if (error) return Response.json({ error }, { status: 403 });
 
       if (parsed.tools.length > 0) {
         const rejection = checkInjectedAgUiRequest(options);

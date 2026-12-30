@@ -5,6 +5,7 @@ import { inlinePublicPoolJobs } from "../../../scripts/ci/public-pool-jobs.ts";
 import { normalizeLcovSourcePaths } from "../../../scripts/test/coverage-ci.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { evaluateWorkflowCondition } from "./workflow-condition.ts";
+import { expandTaskChain } from "../../../scripts/lint/run-parallel-tasks.ts";
 
 type YamlRecord = Record<string, unknown>;
 
@@ -1377,9 +1378,8 @@ exit 7
     for (const entrypoint of ["lint:ci", "verify", "verify:quick"]) {
       const entrypointTask = denoConfig.tasks[entrypoint];
       assert(entrypointTask, `deno.json must define ${entrypoint}`);
-      assertStringIncludes(
-        entrypointTask,
-        "deno task lint:ci-typescript",
+      assert(
+        expandTaskChain(entrypointTask).includes("deno task lint:ci-typescript"),
         `${entrypoint} must run the CI TypeScript static gate`,
       );
     }

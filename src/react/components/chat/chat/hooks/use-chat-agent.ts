@@ -29,6 +29,17 @@ export interface UseChatAgentResult {
   unavailable: string | undefined;
 }
 
+/** Check the route without starting a run, using the same CSRF proof as a message. */
+export function requestAgentCheck(api: string, signal: AbortSignal): Promise<Response> {
+  return fetch(api, {
+    method: "POST",
+    headers: csrfMutationHeaders(api, {
+      headers: { accept: "application/json", [AGENT_CHECK_HEADER]: "1" },
+    }),
+    signal,
+  });
+}
+
 /**
  * Ask the chat route itself whether it has an agent. Agent metadata alone is
  * no proof: a route built from an inline `agent()` answers without a
@@ -36,15 +47,7 @@ export interface UseChatAgentResult {
  */
 async function chatRouteHasNoAgent(api: string, signal: AbortSignal): Promise<boolean> {
   try {
-    return await isAgentNotFoundResponse(
-      await fetch(api, {
-        method: "POST",
-        headers: csrfMutationHeaders(api, {
-          headers: { accept: "application/json", [AGENT_CHECK_HEADER]: "1" },
-        }),
-        signal,
-      }),
-    );
+    return await isAgentNotFoundResponse(await requestAgentCheck(api, signal));
   } catch {
     return false;
   }

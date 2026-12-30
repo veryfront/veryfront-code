@@ -6,17 +6,21 @@ import { MarkdownRendererProvider } from "veryfront/markdown";
 import { MarkdownRenderer } from "./markdown-renderer.tsx";
 
 export default function ChatPage(): React.JSX.Element {
-  // The page names no agent id: `useAppAgent()` and the chat both resolve the
-  // agent this project defines in `agents/`, so the tab and the chat follow
-  // the agent you build there, whatever its id.
-  const { agent } = useAppAgent();
+  // Keep the tab and chat in sync when you rename the agent in `agents/`.
+  const { agent, isLoading } = useAppAgent();
 
   return (
     <MarkdownRendererProvider renderer={MarkdownRenderer}>
       <Head>
         <title>{agent?.name ?? "Chat"}</title>
       </Head>
-      <Chat className="h-screen" />
+      {isLoading ? <Chat.Skeleton className="block h-screen" /> : (
+        <Chat
+          className="h-screen"
+          agentId={agent?.id}
+          placeholder={agent ? `Ask ${agent.name}…` : undefined}
+        />
+      )}
     </MarkdownRendererProvider>
   );
 }

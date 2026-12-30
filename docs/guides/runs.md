@@ -374,8 +374,9 @@ Run `veryfront schedule list` or `veryfront schedules` to list local definitions
 When a definition sets a timezone, the line shows it after the cron expression,
 for example `(30 8 * * 1-5 Europe/Berlin)`. Without a timezone, the line shows
 only the cron expression.
-For a linked project, each line shows the stored schedule status on the main
-branch (`active`, `paused`, or `deleting`) or `[not stored on main]` when no match exists.
+For a linked project, each line shows the status (`active`, `paused`, or `deleting`)
+on main and for each environment by ID. A line with no match shows `[not stored]`.
+The `stored` bracket refers to main. Each environment has its own bracket.
 When Cloud reports health and the last run start time, the same line shows
 `[stored: active, health: stale, last run: 2026-12-01T08:00:00.000Z]`.
 If Cloud reports a null start time, the line shows `last run: never`.
@@ -392,8 +393,9 @@ only the failure time. Equal timestamps and recovered failures add no text.
 The CLI matches by source trigger ID, so a match does not confirm that you
 pushed your latest edits.
 
-With `--json`, each item includes `storedSchedule` with `id` and `status`, or
-`null` for no match. When available, `storedSchedule.health_status` includes
+With `--json`, each item includes `storedSchedule` with `id` and `status` for main,
+or `null` for no match on main. The `environmentSchedules` array contains the same
+fields per environment plus `runtime_target_environment_id` (null if unavailable). When available, `storedSchedule.health_status` includes
 `state` and `last_run_at`. The last run start is `null` if no start was recorded.
 When available, `storedSchedule.next_run_at` holds the next fire time. It is `null`
 for a paused, deleting or completed schedule, when the run limit is reached, or
@@ -407,7 +409,7 @@ When available, `storedSchedule.last_failure_at`, `last_failure_code` and
 run time. These fields can be `null`; older APIs can omit them. JSON retains the
 failure fields after recovery even when the readable line shows no failure.
 If Cloud is unavailable or your login has expired, the CLI
-still lists local definitions and omits the status and `storedSchedule`.
+still lists local definitions and omits the status, `storedSchedule` and `environmentSchedules`.
 
 ## Verify it worked
 

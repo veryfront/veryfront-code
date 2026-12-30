@@ -1,3 +1,4 @@
+import { renderErrorForResponse } from "#veryfront/rendering/response-error.ts";
 import { rendererLogger } from "#veryfront/utils";
 import type * as React from "react";
 import { createError, toError } from "#veryfront/errors";
@@ -272,7 +273,7 @@ export class SSROrchestrator {
       errorPath: string;
     } | null
   > {
-    const err = renderError instanceof Error ? renderError : new Error(String(renderError));
+    const err = renderErrorForResponse(renderError);
     const errorInfo = await this.config.htmlGenerator.resolveErrorComponent(
       { ...generationContext, html: "", ssrHash: "" } as HTMLGenerationContext,
       err,

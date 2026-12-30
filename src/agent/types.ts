@@ -677,8 +677,8 @@ export interface Agent<TOutput = any> {
 
   stream(input: AgentStreamInput): Promise<AgentStreamResult>;
 
-  /** Convert an HTTP request into an AG-UI streaming response for route handlers. */
-  respond(request: Request): Promise<Response>;
+  /** Stream an HTTP response with optional context supplied by the route. */
+  respond(request: Request, options?: { context?: Record<string, unknown> }): Promise<Response>;
 
   getMemory(): Memory<Message>;
 

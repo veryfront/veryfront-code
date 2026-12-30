@@ -21,10 +21,10 @@ describe("transforms/esm/source-url-embed", () => {
       assertEquals(result, code);
     });
 
-    it("does not double-embed with different URL", () => {
+    it("replaces the URL that downloaded code names itself", () => {
       const code = "/*! @vf-source: https://esm.sh/react@18 */\nexport default 42;";
       const result = embedSourceUrl(code, "https://esm.sh/lodash@4");
-      assertEquals(result, code);
+      assertEquals(result, "/*! @vf-source: https://esm.sh/lodash@4 */\nexport default 42;");
     });
   });
 

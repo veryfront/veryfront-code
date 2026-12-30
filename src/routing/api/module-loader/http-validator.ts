@@ -11,8 +11,9 @@
  */
 import { createApiImportRejection } from "#veryfront/errors/api-import-rejection.ts";
 import { createError, toError } from "#veryfront/errors";
+import { serverLogger } from "#veryfront/utils";
+import { analyzeAndFindPatterns, analyzePatterns } from "./pattern-check.ts";
 import {
-  analyzeSourceCapabilities,
   describeSourceParseFailure,
   type ImportMetaLocator,
   type SourceCapabilityAnalysis,
@@ -184,7 +185,19 @@ export type SourceAnalyzer =
      * parses on the calling thread.
      */
     readonly locateImportMeta?: ImportMetaLocator;
+    /**
+     * The second check of a module this analyzer has analyzed, see
+     * `pattern-check.ts`. A wrapper that changes the source for the first
+     * check has to change it here too.
+     */
+    readonly analyzePatterns: PatternAnalyzer;
   };
+
+/** Null says that the second check has nothing to add. */
+export type PatternAnalyzer = (
+  source: string,
+  options: SourceParseOptions,
+) => Promise<SourceCapabilityAnalysis | null>;
 
 export interface HTTPImportValidationOptions extends SourceParseOptions {
   /** The module's path or URL, named in a rejection so the reader can find it. */
@@ -220,6 +233,47 @@ function dynamicCodeGenerationMessage(
     `Use a Map, or a literal key such as obj["name"].`;
 }
 
+const logger = serverLogger.component("api");
+
+let patternCheckFailureLogged = false;
+
+/** @internal Let the warning appear again in tests. */
+export function __resetPatternCheckWarningForTests(): void {
+  patternCheckFailureLogged = false;
+}
+
+/**
+ * Refuse an accepted module whose patterns, written as property reads, would
+ * be refused. A check that fails or stops at a limit changes nothing.
+ */
+async function assertPatternsAllowed(
+  source: string,
+  allowedHosts: string[],
+  options: HTTPImportValidationOptions,
+  parseOptions: SourceParseOptions,
+): Promise<void> {
+  let analysis: SourceCapabilityAnalysis | null;
+  try {
+    analysis = await (options.analyze?.analyzePatterns ?? analyzePatterns)(source, parseOptions);
+  } catch (error) {
+    if (patternCheckFailureLogged) return;
+    patternCheckFailureLogged = true;
+    // The name only: a message could quote project source.
+    logger.warn("API route source analysis could not check a module's patterns", {
+      reason: error instanceof Error ? error.name : typeof error,
+    });
+    return;
+  }
+  if (analysis === null || analysis.tooComplex === true) return;
+  const found = analysis;
+  await validateHTTPImports(source, allowedHosts, {
+    ...options,
+    analyze: Object.assign(() => Promise.resolve(found), {
+      analyzePatterns: () => Promise.resolve(null),
+    }),
+  });
+}
+
 /**
  * Validate a handler module's imports, workers and capabilities against the
  * remote-import allow-list, and describe how the loader must execute it.
@@ -237,7 +291,7 @@ export async function validateHTTPImports(
   const parseOptions: SourceParseOptions = options.commonJS === undefined
     ? {}
     : { commonJS: options.commonJS };
-  const analysis = await (options.analyze ?? analyzeSourceCapabilities)(source, parseOptions);
+  const analysis = await (options.analyze ?? analyzeAndFindPatterns)(source, parseOptions);
   if (analysis === null) {
     const failure = await describeSourceParseFailure();
     if (failure === "parser-unavailable") {
@@ -249,6 +303,13 @@ export async function validateHTTPImports(
     }
     throw createApiImportRejection(
       "[API] handler build failed: Veryfront could not parse this module as TypeScript or JavaScript, so it cannot validate its imports.",
+    );
+  }
+
+  if (analysis.tooComplex === true) {
+    throw createApiImportRejection(
+      `[API] handler build failed: ${options.path ?? "The module"} is too complex to check ` +
+        `against the remote import allow-list. Split it into smaller modules.`,
     );
   }
 
@@ -272,6 +333,9 @@ export async function validateHTTPImports(
     throw createApiImportRejection(
       "[API] handler build failed: unconstrained dynamic import cannot be allow-listed statically.",
     );
+  }
+  if (analysis.hasPatterns !== false) {
+    await assertPatternsAllowed(source, allowedHosts, options, parseOptions);
   }
 
   return {

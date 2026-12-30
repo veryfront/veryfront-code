@@ -1,6 +1,20 @@
 import type { ASTNode } from "#veryfront/extensions/parser/index.ts";
 import { importFirstPartyExtensionModule } from "#veryfront/extensions/first-party-import.ts";
 import * as pathHelper from "#veryfront/compat/path";
+import {
+  BindingPath,
+  countRecordedEntry,
+  countResolutionSteps,
+  endValueResolution,
+  enterExpression,
+  finishRecordingBindings,
+  forgetResolvedValues,
+  leaveExpression,
+  ResolutionLimitError,
+  resolveLookup,
+  startValueResolution,
+  withinSteps,
+} from "./value-resolution.ts";
 
 const IntrinsicJSON = JSON;
 const IntrinsicSet = Set;
@@ -111,6 +125,12 @@ export interface SourceCapabilityAnalysis {
   readonly computedImports?: readonly ComputedImportSite[];
   readonly hasDynamicCodeGeneration: boolean;
   /**
+   * The module needs more steps or a deeper stack than the analysis may use,
+   * so nothing here says what it does. Every other field describes a module to
+   * refuse.
+   */
+  readonly tooComplex?: true;
+  /**
    * The only reasons for `hasDynamicCodeGeneration` are reads such as
    * `texts[key]`: a variable key on a value that is not a runtime global.
    */
@@ -143,6 +163,11 @@ export interface SourceCapabilityAnalysis {
    * pipeline validates it against the allow-list.
    */
   readonly usesJsx: boolean;
+  /**
+   * Whether the second check in `pattern-check.ts` has anything to look at.
+   * Absent when nobody looked. It says nothing about this analysis.
+   */
+  readonly hasPatterns?: boolean;
 }
 
 const COMMENT_KEYS = new Set([
@@ -237,7 +262,7 @@ async function loadParser(): Promise<ParseOnlyParser> {
   return parser;
 }
 
-async function getParser(): Promise<ParseOnlyParser> {
+export async function getParser(): Promise<ParseOnlyParser> {
   const pending = parserLoad ??= { promise: parserLoader() };
   try {
     return await pending.promise;
@@ -379,6 +404,25 @@ export async function rewriteUnboundCommonJsDynamicRequire(
   replacementIdentifier: string,
   staticRequireRecorderIdentifier?: string,
 ): Promise<string | null> {
+  try {
+    return await rewriteDynamicRequire(
+      source,
+      replacementIdentifier,
+      staticRequireRecorderIdentifier,
+    );
+  } catch (error) {
+    if (isTooComplexError(error)) return null;
+    throw error;
+  } finally {
+    endValueResolution();
+  }
+}
+
+async function rewriteDynamicRequire(
+  source: string,
+  replacementIdentifier: string,
+  staticRequireRecorderIdentifier?: string,
+): Promise<string | null> {
   if (!(ReflectApply(StringPrototypeIncludes, source, ["require"]) as boolean)) return source;
   if (!/^[A-Za-z_$][A-Za-z\d_$]*$/.test(replacementIdentifier)) {
     throw new TypeError("The CommonJS require replacement must be an identifier");
@@ -392,6 +436,7 @@ export async function rewriteUnboundCommonJsDynamicRequire(
   const program = await parseSource(source);
   if (program === null) return null;
 
+  startValueResolution();
   const { nodeScopes, parents } = buildScopes(program);
   collectAssignments(program, nodeScopes, parents);
   const replacements: Array<{ start: number; end: number; value: string }> = [];
@@ -1080,6 +1125,7 @@ function proveBinding(
   onCycle: boolean,
   prove: () => boolean,
 ): boolean {
+  countResolutionSteps();
   const cached = context.proven.get(binding);
   if (cached !== undefined) return cached;
   const index = context.active.get(binding);
@@ -1789,7 +1835,7 @@ function collectAssignments(
   const markPrototypeMutation = (
     target: ASTNode,
     scope: Scope,
-    seen = new Set<Binding>(),
+    seen = new BindingPath(),
   ): void => {
     const expression = unwrapExpression(target);
     if (expression.type !== "Identifier" || typeof expression.name !== "string") {
@@ -1824,7 +1870,7 @@ function collectAssignments(
   const markEnumerableProtoProperty = (
     target: ASTNode,
     scope: Scope,
-    seen = new Set<Binding>(),
+    seen = new BindingPath(),
   ): void => {
     const expression = unwrapExpression(target);
     if (expression.type !== "Identifier" || typeof expression.name !== "string") return;
@@ -1869,6 +1915,7 @@ function collectAssignments(
     forEachChild(node, visit);
   };
   visit(program);
+  finishRecordingBindings();
 }
 
 const CONDITIONAL_EXECUTION_CONTAINERS = new Set([
@@ -1960,43 +2007,21 @@ function recordObjectPropertyCopies(
   }
 }
 
-/**
- * Member expressions being resolved on the current call path, per resolver and
- * query. A property whose own value reads it again (`o.p = o.p || x`) would
- * otherwise recurse without end; the inner read adds no value the outer
- * resolution does not already consider.
- */
-const activeMemberResolutions = new Map<string, Set<ASTNode>>();
-
-function enterMemberResolution(resolver: string, query: string, expression: ASTNode): boolean {
-  const key = `${resolver}:${query}`;
-  let active = activeMemberResolutions.get(key);
-  if (active === undefined) {
-    active = new Set();
-    activeMemberResolutions.set(key, active);
-  }
-  if (active.has(expression)) return false;
-  active.add(expression);
-  return true;
-}
-
-function leaveMemberResolution(resolver: string, query: string, expression: ASTNode): void {
-  activeMemberResolutions.get(`${resolver}:${query}`)?.delete(expression);
-}
-
 function recordPropertySource(
   target: ASTNode,
   source: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): void {
   const expression = unwrapExpression(target);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
     const binding = resolveBinding(scope, expression.name);
     if (binding === null || seen.has(binding)) return;
     seen.add(binding);
+    countRecordedEntry();
     binding.propertySources.push(source);
+    forgetResolvedValues();
     for (const initializer of binding.initializers) {
       recordPropertySource(
         initializer,
@@ -2009,7 +2034,7 @@ function recordPropertySource(
     return;
   }
   if (isMemberExpressionWithObject(expression)) {
-    if (!enterMemberResolution("recordPropertySource", "", expression)) return;
+    if (!enterExpression("recordPropertySource", "", expression)) return;
     try {
       const propertyName = memberPropertyName(expression);
       for (
@@ -2018,7 +2043,7 @@ function recordPropertySource(
           propertyName,
           scope,
           nodeScopes,
-          new Set(seen),
+          new BindingPath(seen),
         )
       ) {
         recordPropertySource(
@@ -2026,12 +2051,12 @@ function recordPropertySource(
           source,
           nodeScopes.get(value) ?? scope,
           nodeScopes,
-          new Set(seen),
+          new BindingPath(seen),
         );
       }
       return;
     } finally {
-      leaveMemberResolution("recordPropertySource", "", expression);
+      leaveExpression("recordPropertySource", "", expression);
     }
   }
   if (isAliasAssignmentExpression(expression)) {
@@ -2040,21 +2065,22 @@ function recordPropertySource(
   }
   const branches = expressionBranches(expression);
   if (branches === null) return;
-  recordPropertySource(branches[0], source, scope, nodeScopes, new Set(seen));
-  recordPropertySource(branches[1], source, scope, nodeScopes, new Set(seen));
+  recordPropertySource(branches[0], source, scope, nodeScopes, new BindingPath(seen));
+  recordPropertySource(branches[1], source, scope, nodeScopes, new BindingPath(seen));
 }
 
 function recordPropertyInitializer(
   target: ASTNode,
   scope: Scope,
   context: PropertyInitializerContext,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): void {
   const expression = unwrapExpression(target);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
     const binding = resolveBinding(scope, expression.name);
     if (binding === null || seen.has(binding)) return;
     seen.add(binding);
+    countRecordedEntry();
     binding.propertyInitializers.push({
       propertyName: context.propertyName,
       value: context.value,
@@ -2062,6 +2088,7 @@ function recordPropertyInitializer(
       definitelyAssigned: context.definitelyAssigned,
       position: context.position,
     });
+    forgetResolvedValues();
     for (const initializer of binding.initializers) {
       recordPropertyInitializer(
         initializer,
@@ -2087,13 +2114,13 @@ function recordPropertyInitializer(
     branches[0],
     scope,
     context,
-    new Set(seen),
+    new BindingPath(seen),
   );
   recordPropertyInitializer(
     branches[1],
     scope,
     context,
-    new Set(seen),
+    new BindingPath(seen),
   );
 }
 
@@ -2186,7 +2213,7 @@ function resolvesToPrototypeMutator(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): boolean {
   const expression = unwrapExpression(node);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -2201,7 +2228,7 @@ function resolvesToPrototypeMutator(
           name,
           nodeScopes.get(initializer.objectInitializer) ?? binding.scope,
           nodeScopes,
-          new Set(seen),
+          new BindingPath(seen),
         )
       )
     ) || binding.initializers.some((initializer) =>
@@ -2223,14 +2250,14 @@ function resolvesToPrototypeMutator(
   if (isAliasAssignmentExpression(expression)) {
     const leftMayRemain = logicalAssignmentMayRetainTruthyLeft(expression) &&
       isNode(expression.left) &&
-      resolvesToPrototypeMutator(expression.left, scope, nodeScopes, new Set(seen));
+      resolvesToPrototypeMutator(expression.left, scope, nodeScopes, new BindingPath(seen));
     return leftMayRemain ||
-      resolvesToPrototypeMutator(expression.right, scope, nodeScopes, new Set(seen));
+      resolvesToPrototypeMutator(expression.right, scope, nodeScopes, new BindingPath(seen));
   }
   const branches = expressionBranches(expression);
   if (branches !== null) {
-    return resolvesToPrototypeMutator(branches[0], scope, nodeScopes, new Set(seen)) ||
-      resolvesToPrototypeMutator(branches[1], scope, nodeScopes, new Set(seen));
+    return resolvesToPrototypeMutator(branches[0], scope, nodeScopes, new BindingPath(seen)) ||
+      resolvesToPrototypeMutator(branches[1], scope, nodeScopes, new BindingPath(seen));
   }
   return false;
 }
@@ -2240,7 +2267,7 @@ function staticArrayElements(
   index: number,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): ASTNode[] {
   if (!node) return [];
   const expression = unwrapExpression(node);
@@ -2258,7 +2285,7 @@ function staticArrayElements(
         index,
         nodeScopes.get(initializer) ?? binding.scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     );
   }
@@ -2268,8 +2295,8 @@ function staticArrayElements(
   const branches = expressionBranches(expression);
   if (branches !== null) {
     return [
-      ...staticArrayElements(branches[0], index, scope, nodeScopes, new Set(seen)),
-      ...staticArrayElements(branches[1], index, scope, nodeScopes, new Set(seen)),
+      ...staticArrayElements(branches[0], index, scope, nodeScopes, new BindingPath(seen)),
+      ...staticArrayElements(branches[1], index, scope, nodeScopes, new BindingPath(seen)),
     ];
   }
   return [];
@@ -2332,7 +2359,7 @@ function resolvesToObjectPrototypeProtoSetter(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): boolean {
   const expression = unwrapExpression(node);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -2359,8 +2386,13 @@ function resolvesToObjectPrototypeProtoSetter(
   }
   const branches = expressionBranches(expression);
   if (branches !== null) {
-    return resolvesToObjectPrototypeProtoSetter(branches[0], scope, nodeScopes, new Set(seen)) ||
-      resolvesToObjectPrototypeProtoSetter(branches[1], scope, nodeScopes, new Set(seen));
+    return resolvesToObjectPrototypeProtoSetter(
+      branches[0],
+      scope,
+      nodeScopes,
+      new BindingPath(seen),
+    ) ||
+      resolvesToObjectPrototypeProtoSetter(branches[1], scope, nodeScopes, new BindingPath(seen));
   }
   return false;
 }
@@ -2439,7 +2471,23 @@ function resolvesToGlobalIntrinsic(
   name: string,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
+): boolean {
+  return resolveLookup(
+    `resolvesToGlobalIntrinsic:${name}`,
+    node,
+    scope,
+    seen,
+    (path) => followsToGlobalIntrinsic(node, name, scope, nodeScopes, path),
+  );
+}
+
+function followsToGlobalIntrinsic(
+  node: ASTNode,
+  name: string,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
 ): boolean {
   const expression = unwrapExpression(node);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -2453,7 +2501,7 @@ function resolvesToGlobalIntrinsic(
         initializer.objectInitializer,
         nodeScopes.get(initializer.objectInitializer) ?? binding.scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     ) || binding.initializers.some((initializer) =>
       resolvesToGlobalIntrinsic(
@@ -2483,7 +2531,7 @@ function resolvesToGlobalIntrinsic(
         name,
         nodeScopes.get(value) ?? scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     )
   ) return true;
@@ -2495,8 +2543,8 @@ function resolvesToGlobalIntrinsic(
   }
   const branches = expressionBranches(expression);
   if (branches !== null) {
-    return resolvesToGlobalIntrinsic(branches[0], name, scope, nodeScopes, new Set(seen)) ||
-      resolvesToGlobalIntrinsic(branches[1], name, scope, nodeScopes, new Set(seen));
+    return followsToGlobalIntrinsic(branches[0], name, scope, nodeScopes, new BindingPath(seen)) ||
+      followsToGlobalIntrinsic(branches[1], name, scope, nodeScopes, new BindingPath(seen));
   }
   return false;
 }
@@ -2536,8 +2584,23 @@ function localFunctionValues(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
-): ASTNode[] {
+  seen: BindingPath,
+): readonly ASTNode[] {
+  return resolveLookup(
+    "localFunctionValues",
+    node,
+    scope,
+    seen,
+    (path) => followFunctionValues(node, scope, nodeScopes, path),
+  );
+}
+
+function followFunctionValues(
+  node: ASTNode,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
+): readonly ASTNode[] {
   const expression = unwrapExpression(node);
   if (isLocalFunctionValue(expression)) return [expression];
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -2549,12 +2612,12 @@ function localFunctionValues(
         initializer,
         nodeScopes.get(initializer) ?? binding.scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    if (!enterMemberResolution("localFunctionValues", "", expression)) return [];
+    if (!enterExpression("localFunctionValues", "", expression)) return [];
     try {
       const propertyName = memberPropertyName(expression);
       return objectPropertyValues(expression.object, propertyName, scope, nodeScopes, seen).flatMap(
@@ -2563,11 +2626,11 @@ function localFunctionValues(
             value,
             nodeScopes.get(value) ?? scope,
             nodeScopes,
-            new Set(seen),
+            new BindingPath(seen),
           ),
       );
     } finally {
-      leaveMemberResolution("localFunctionValues", "", expression);
+      leaveExpression("localFunctionValues", "", expression);
     }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
@@ -2577,7 +2640,7 @@ function localFunctionValues(
         value,
         nodeScopes.get(value) ?? scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     );
   }
@@ -2587,7 +2650,9 @@ function localFunctionValues(
   const branches = expressionBranches(expression);
   return branches === null
     ? []
-    : branches.flatMap((branch) => localFunctionValues(branch, scope, nodeScopes, new Set(seen)));
+    : branches.flatMap((branch) =>
+      followFunctionValues(branch, scope, nodeScopes, new BindingPath(seen))
+    );
 }
 
 /**
@@ -2630,7 +2695,7 @@ function localCallReturnExpressions(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: BindingPath,
 ): ASTNode[] {
   const expression = unwrapExpression(node);
   if (expression.type === "AwaitExpression" && isNode(expression.argument)) {
@@ -2646,8 +2711,23 @@ function localClassObjects(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
-): LocalClassObject[] {
+  seen: BindingPath,
+): readonly LocalClassObject[] {
+  return resolveLookup(
+    "localClassObjects",
+    node,
+    scope,
+    seen,
+    (path) => followClassObjects(node, scope, nodeScopes, path),
+  );
+}
+
+function followClassObjects(
+  node: ASTNode,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
+): readonly LocalClassObject[] {
   const expression = unwrapExpression(node);
   if (expression.type === "ClassDeclaration" || expression.type === "ClassExpression") {
     return [{ classValue: expression, access: "static" }];
@@ -2667,12 +2747,12 @@ function localClassObjects(
         initializer,
         nodeScopes.get(initializer) ?? binding.scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    if (!enterMemberResolution("localClassObjects", "", expression)) return [];
+    if (!enterExpression("localClassObjects", "", expression)) return [];
     try {
       const propertyName = memberPropertyName(expression);
       return objectPropertyValues(expression.object, propertyName, scope, nodeScopes, seen).flatMap(
@@ -2681,11 +2761,11 @@ function localClassObjects(
             value,
             nodeScopes.get(value) ?? scope,
             nodeScopes,
-            new Set(seen),
+            new BindingPath(seen),
           ),
       );
     } finally {
-      leaveMemberResolution("localClassObjects", "", expression);
+      leaveExpression("localClassObjects", "", expression);
     }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
@@ -2695,7 +2775,7 @@ function localClassObjects(
         value,
         nodeScopes.get(value) ?? scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     );
   }
@@ -2705,7 +2785,9 @@ function localClassObjects(
   const branches = expressionBranches(expression);
   return branches === null
     ? []
-    : branches.flatMap((branch) => localClassObjects(branch, scope, nodeScopes, new Set(seen)));
+    : branches.flatMap((branch) =>
+      followClassObjects(branch, scope, nodeScopes, new BindingPath(seen))
+    );
 }
 
 function isMemberExpressionWithObject(
@@ -2721,7 +2803,67 @@ function resolvesToGlobalIntrinsicMember(
   propertyName: string,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
+): boolean {
+  return resolveLookup(
+    `resolvesToGlobalIntrinsicMember:${objectName}.${propertyName}`,
+    node,
+    scope,
+    seen,
+    (path) =>
+      followsToGlobalIntrinsicMember(node, objectName, propertyName, scope, nodeScopes, path),
+  );
+}
+
+/** The same question for a member expression, such as `value.key`. */
+function memberResolvesToGlobalIntrinsicMember(
+  expression: ASTNode & { object: ASTNode },
+  objectName: string,
+  propertyName: string,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
+): boolean {
+  if (
+    !enterExpression(
+      "resolvesToGlobalIntrinsicMember",
+      `${objectName}.${propertyName}`,
+      expression,
+    )
+  ) return false;
+  try {
+    const memberName = memberPropertyName(expression);
+    if (
+      memberName === propertyName &&
+      resolvesToGlobalIntrinsic(expression.object, objectName, scope, nodeScopes)
+    ) return true;
+    return objectPropertyValues(expression.object, memberName, scope, nodeScopes, seen).some(
+      (value) =>
+        resolvesToGlobalIntrinsicMember(
+          value,
+          objectName,
+          propertyName,
+          nodeScopes.get(value) ?? scope,
+          nodeScopes,
+          new BindingPath(seen),
+        ),
+    );
+  } finally {
+    leaveExpression(
+      "resolvesToGlobalIntrinsicMember",
+      `${objectName}.${propertyName}`,
+      expression,
+    );
+  }
+}
+
+function followsToGlobalIntrinsicMember(
+  node: ASTNode,
+  objectName: string,
+  propertyName: string,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
 ): boolean {
   const expression = unwrapExpression(node);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -2735,7 +2877,7 @@ function resolvesToGlobalIntrinsicMember(
         objectName,
         nodeScopes.get(initializer.objectInitializer) ?? binding.scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     ) || binding.initializers.some((initializer) =>
       resolvesToGlobalIntrinsicMember(
@@ -2749,37 +2891,14 @@ function resolvesToGlobalIntrinsicMember(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    if (
-      !enterMemberResolution(
-        "resolvesToGlobalIntrinsicMember",
-        `${objectName}.${propertyName}`,
-        expression,
-      )
-    ) return false;
-    try {
-      const memberName = memberPropertyName(expression);
-      if (
-        memberName === propertyName &&
-        resolvesToGlobalIntrinsic(expression.object, objectName, scope, nodeScopes)
-      ) return true;
-      return objectPropertyValues(expression.object, memberName, scope, nodeScopes, seen).some(
-        (value) =>
-          resolvesToGlobalIntrinsicMember(
-            value,
-            objectName,
-            propertyName,
-            nodeScopes.get(value) ?? scope,
-            nodeScopes,
-            new Set(seen),
-          ),
-      );
-    } finally {
-      leaveMemberResolution(
-        "resolvesToGlobalIntrinsicMember",
-        `${objectName}.${propertyName}`,
-        expression,
-      );
-    }
+    return memberResolvesToGlobalIntrinsicMember(
+      expression,
+      objectName,
+      propertyName,
+      scope,
+      nodeScopes,
+      seen,
+    );
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
   if (
@@ -2790,7 +2909,7 @@ function resolvesToGlobalIntrinsicMember(
         propertyName,
         nodeScopes.get(value) ?? scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     )
   ) return true;
@@ -2803,7 +2922,7 @@ function resolvesToGlobalIntrinsicMember(
         propertyName,
         scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       );
     return leftMayRemain || resolvesToGlobalIntrinsicMember(
       expression.right,
@@ -2811,7 +2930,7 @@ function resolvesToGlobalIntrinsicMember(
       propertyName,
       scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     );
   }
   if (
@@ -2824,25 +2943,25 @@ function resolvesToGlobalIntrinsicMember(
       propertyName,
       scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     );
   }
   const branches = expressionBranches(expression);
   if (branches !== null) {
-    return resolvesToGlobalIntrinsicMember(
+    return followsToGlobalIntrinsicMember(
       branches[0],
       objectName,
       propertyName,
       scope,
       nodeScopes,
-      new Set(seen),
-    ) || resolvesToGlobalIntrinsicMember(
+      new BindingPath(seen),
+    ) || followsToGlobalIntrinsicMember(
       branches[1],
       objectName,
       propertyName,
       scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     );
   }
   return false;
@@ -2853,7 +2972,23 @@ function resolvesToMemberNamed(
   propertyName: string,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
+): boolean {
+  return resolveLookup(
+    `resolvesToMemberNamed:${propertyName}`,
+    node,
+    scope,
+    seen,
+    (path) => followsToMemberNamed(node, propertyName, scope, nodeScopes, path),
+  );
+}
+
+function followsToMemberNamed(
+  node: ASTNode,
+  propertyName: string,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
 ): boolean {
   const expression = unwrapExpression(node);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -2873,11 +3008,11 @@ function resolvesToMemberNamed(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    if (!enterMemberResolution("resolvesToMemberNamed", propertyName, expression)) return false;
+    if (!enterExpression("resolvesToMemberNamed", propertyName, expression)) return false;
     try {
       return memberPropertyName(expression) === propertyName;
     } finally {
-      leaveMemberResolution("resolvesToMemberNamed", propertyName, expression);
+      leaveExpression("resolvesToMemberNamed", propertyName, expression);
     }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
@@ -2888,7 +3023,7 @@ function resolvesToMemberNamed(
         propertyName,
         nodeScopes.get(value) ?? scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     )
   ) return true;
@@ -2897,18 +3032,18 @@ function resolvesToMemberNamed(
   }
   const branches = expressionBranches(expression);
   if (branches !== null) {
-    return resolvesToMemberNamed(
+    return followsToMemberNamed(
       branches[0],
       propertyName,
       scope,
       nodeScopes,
-      new Set(seen),
-    ) || resolvesToMemberNamed(
+      new BindingPath(seen),
+    ) || followsToMemberNamed(
       branches[1],
       propertyName,
       scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     );
   }
   return false;
@@ -2919,7 +3054,23 @@ function resolvesToUnboundIdentifier(
   name: string,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
+): boolean {
+  return resolveLookup(
+    `resolvesToUnboundIdentifier:${name}`,
+    node,
+    scope,
+    seen,
+    (path) => followsToUnboundIdentifier(node, name, scope, nodeScopes, path),
+  );
+}
+
+function followsToUnboundIdentifier(
+  node: ASTNode,
+  name: string,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
 ): boolean {
   const expression = unwrapExpression(node);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -2938,7 +3089,7 @@ function resolvesToUnboundIdentifier(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    if (!enterMemberResolution("resolvesToUnboundIdentifier", name, expression)) return false;
+    if (!enterExpression("resolvesToUnboundIdentifier", name, expression)) return false;
     try {
       const propertyName = memberPropertyName(expression);
       return objectPropertyValues(expression.object, propertyName, scope, nodeScopes, seen).some(
@@ -2948,11 +3099,11 @@ function resolvesToUnboundIdentifier(
             name,
             nodeScopes.get(value) ?? scope,
             nodeScopes,
-            new Set(seen),
+            new BindingPath(seen),
           ),
       );
     } finally {
-      leaveMemberResolution("resolvesToUnboundIdentifier", name, expression);
+      leaveExpression("resolvesToUnboundIdentifier", name, expression);
     }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
@@ -2963,7 +3114,7 @@ function resolvesToUnboundIdentifier(
         name,
         nodeScopes.get(value) ?? scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     )
   ) return true;
@@ -2972,18 +3123,18 @@ function resolvesToUnboundIdentifier(
   }
   const branches = expressionBranches(expression);
   if (branches !== null) {
-    return resolvesToUnboundIdentifier(
+    return followsToUnboundIdentifier(
       branches[0],
       name,
       scope,
       nodeScopes,
-      new Set(seen),
-    ) || resolvesToUnboundIdentifier(
+      new BindingPath(seen),
+    ) || followsToUnboundIdentifier(
       branches[1],
       name,
       scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     );
   }
   return false;
@@ -2994,7 +3145,7 @@ function identifierPropertyValues(
   propertyName: string | null,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: BindingPath,
 ): ASTNode[] {
   const binding = resolveBinding(scope, expression.name as string);
   if (binding === null || seen.has(binding)) return [];
@@ -3014,17 +3165,64 @@ function objectPropertyValues(
   propertyName: string | null,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
-): ASTNode[] {
+  seen: BindingPath,
+): readonly ASTNode[] {
+  const property = propertyName === null ? "*" : `=${propertyName}`;
+  return resolveLookup(
+    `objectPropertyValues:${property}`,
+    node,
+    scope,
+    seen,
+    (path) => followPropertyValues(node, propertyName, scope, nodeScopes, path),
+  );
+}
+
+/** Whether an identifier names a binding initialized only with object literals. */
+function holdsOnlyObjectLiterals(expression: ASTNode, scope: Scope): boolean {
+  if (expression.type !== "Identifier" || typeof expression.name !== "string") return false;
+  const initializers = resolveBinding(scope, expression.name)?.initializers;
+  return initializers?.every((value) => value.type === "ObjectExpression") ?? false;
+}
+
+/** The values of a property of a member expression, such as `value.key`. */
+function memberExpressionPropertyValues(
+  expression: ASTNode & { object: ASTNode },
+  propertyName: string | null,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
+): readonly ASTNode[] {
+  if (!enterExpression("objectPropertyValues", propertyName ?? "*", expression)) return [];
+  try {
+    const memberName = memberPropertyName(expression);
+    return objectPropertyValues(expression.object, memberName, scope, nodeScopes, seen).flatMap(
+      (value) =>
+        objectPropertyValues(
+          value,
+          propertyName,
+          nodeScopes.get(value) ?? scope,
+          nodeScopes,
+          new BindingPath(seen),
+        ),
+    );
+  } finally {
+    leaveExpression("objectPropertyValues", propertyName ?? "*", expression);
+  }
+}
+
+function followPropertyValues(
+  node: ASTNode,
+  propertyName: string | null,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
+): readonly ASTNode[] {
   const expression = unwrapExpression(node);
   // A binding initialized only with object literals cannot resolve to a class.
   // Avoid copying the whole binding path for a speculative class lookup at
   // every hop. Keep the ordinary lookup, including later property writes.
-  if (expression.type === "Identifier" && typeof expression.name === "string") {
-    const binding = resolveBinding(scope, expression.name);
-    if (binding?.initializers.every((value) => value.type === "ObjectExpression")) {
-      return identifierPropertyValues(expression, propertyName, scope, nodeScopes, seen);
-    }
+  if (holdsOnlyObjectLiterals(expression, scope)) {
+    return identifierPropertyValues(expression, propertyName, scope, nodeScopes, seen);
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
   if (returned.length > 0) {
@@ -3034,7 +3232,7 @@ function objectPropertyValues(
         propertyName,
         nodeScopes.get(value) ?? scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     );
   }
@@ -3043,10 +3241,10 @@ function objectPropertyValues(
   // class is found, the bindings on that path join `seen`, so the recursion
   // into its members' return expressions remembers the class they may name
   // again (`static f(n) { return n ? C.f(n - 1) : 0; }`).
-  const classSeen = new Set(seen);
+  const classSeen = new BindingPath(seen);
   const classObjects = localClassObjects(expression, scope, nodeScopes, classSeen);
   if (classObjects.length > 0) {
-    for (const binding of classSeen) seen.add(binding);
+    seen.addAll(classSeen);
     return classObjects.flatMap((classObject) =>
       classMemberPropertyValues(
         classObject.classValue,
@@ -3059,22 +3257,7 @@ function objectPropertyValues(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    if (!enterMemberResolution("objectPropertyValues", propertyName ?? "*", expression)) return [];
-    try {
-      const memberName = memberPropertyName(expression);
-      return objectPropertyValues(expression.object, memberName, scope, nodeScopes, seen).flatMap(
-        (value) =>
-          objectPropertyValues(
-            value,
-            propertyName,
-            nodeScopes.get(value) ?? scope,
-            nodeScopes,
-            new Set(seen),
-          ),
-      );
-    } finally {
-      leaveMemberResolution("objectPropertyValues", propertyName ?? "*", expression);
-    }
+    return memberExpressionPropertyValues(expression, propertyName, scope, nodeScopes, seen);
   }
   if (expression.type === "ArrayExpression") {
     return arrayPropertyValues(expression, propertyName, scope, nodeScopes, seen);
@@ -3124,8 +3307,8 @@ function objectPropertyValues(
   const branches = expressionBranches(expression);
   if (branches === null) return [];
   return [
-    ...objectPropertyValues(branches[0], propertyName, scope, nodeScopes, new Set(seen)),
-    ...objectPropertyValues(branches[1], propertyName, scope, nodeScopes, new Set(seen)),
+    ...followPropertyValues(branches[0], propertyName, scope, nodeScopes, new BindingPath(seen)),
+    ...followPropertyValues(branches[1], propertyName, scope, nodeScopes, new BindingPath(seen)),
   ];
 }
 
@@ -3222,7 +3405,7 @@ function inheritedClassPropertyValues(
     classValue.superClass,
     superScope,
     nodeScopes,
-    new Set(),
+    new BindingPath(),
   );
   for (const parentClass of parentClasses) {
     if (parentClass.access !== "static") continue;
@@ -3332,7 +3515,7 @@ function classInstanceCapabilityValues(
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
 ): ASTNode[] {
-  return localClassObjects(node, scope, nodeScopes, new Set())
+  return localClassObjects(node, scope, nodeScopes, new BindingPath())
     .filter((classObject) => classObject.access === "static")
     .flatMap((classObject) =>
       classMemberPropertyValues(
@@ -3351,7 +3534,7 @@ function arrayPropertyValues(
   propertyName: string | null,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: BindingPath,
 ): ASTNode[] {
   const elements = Array.isArray(expression.elements) ? expression.elements : [];
   let candidates: unknown[] = elements;
@@ -3373,7 +3556,7 @@ function arrayPropertyValues(
       null,
       nodeScopes.get(candidate.argument) ?? scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     ));
   }
   return values;
@@ -3384,7 +3567,7 @@ function objectLiteralPropertyValues(
   propertyName: string | null,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: ReadonlySet<Binding>,
+  seen: BindingPath,
 ): ASTNode[] {
   const values: ASTNode[] = [];
   const properties = Array.isArray(expression.properties) ? expression.properties : [];
@@ -3409,8 +3592,8 @@ function objectLiteralPropertyContribution(
   propertyName: string | null,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: ReadonlySet<Binding>,
-): { values: ASTNode[]; shadowsNamedProperty: boolean } | null {
+  seen: BindingPath,
+): { values: readonly ASTNode[]; shadowsNamedProperty: boolean } | null {
   if (property.type === "SpreadElement" && isNode(property.argument)) {
     return {
       values: objectPropertyValues(
@@ -3418,7 +3601,7 @@ function objectLiteralPropertyContribution(
         propertyName,
         nodeScopes.get(property.argument) ?? scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       ),
       shadowsNamedProperty: false,
     };
@@ -3452,8 +3635,9 @@ function bindingPropertyValues(
   readScope: Scope,
   readPosition: number | null,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: BindingPath,
 ): ASTNode[] {
+  countResolutionSteps(1 + (binding.propertyInitializers.length >> 3));
   const sequencedValues = propertyName === null || readPosition === null
     ? []
     : binding.propertyInitializers.filter((initializer) =>
@@ -3506,7 +3690,7 @@ function propertyValuesFromSources(
   propertyName: string | null,
   fallbackScope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: BindingPath,
 ): ASTNode[] {
   return sources.flatMap((source) => {
     const scope = nodeScopes.get(source) ?? fallbackScope;
@@ -3514,7 +3698,7 @@ function propertyValuesFromSources(
     if (source.type === "ObjectExpression") {
       return objectLiteralPropertyValues(source, propertyName, scope, nodeScopes, seen);
     }
-    return objectPropertyValues(source, propertyName, scope, nodeScopes, new Set(seen));
+    return objectPropertyValues(source, propertyName, scope, nodeScopes, new BindingPath(seen));
   });
 }
 
@@ -3523,7 +3707,7 @@ function assignedPropertyValuesFromSources(
   propertyName: string | null,
   fallbackScope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: BindingPath,
 ): ASTNode[] {
   const values: ASTNode[] = [];
   for (const source of sources) {
@@ -3537,7 +3721,7 @@ function assignedPropertyValuesFromSources(
       propertyName,
       sourceScope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     ));
   }
   return values;
@@ -3570,17 +3754,19 @@ function definedPropertyValues(
   propertyName: string | null,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: BindingPath,
 ): ASTNode[] {
   const target = args[0];
   if (target === undefined) return [];
-  const values = objectPropertyValues(
-    target,
-    propertyName,
-    nodeScopes.get(target) ?? scope,
-    nodeScopes,
-    new Set(seen),
-  );
+  const values = [
+    ...objectPropertyValues(
+      target,
+      propertyName,
+      nodeScopes.get(target) ?? scope,
+      nodeScopes,
+      new BindingPath(seen),
+    ),
+  ];
   const definedName = staticString(args[1]);
   if (
     args[2] !== undefined &&
@@ -3600,29 +3786,31 @@ function descriptorDefinedValues(
   descriptor: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): ASTNode[] {
-  const values = objectPropertyValues(
-    descriptor,
-    "value",
-    scope,
-    nodeScopes,
-    new Set(seen),
-  );
+  const values = [
+    ...objectPropertyValues(
+      descriptor,
+      "value",
+      scope,
+      nodeScopes,
+      new BindingPath(seen),
+    ),
+  ];
   for (
     const getter of objectPropertyValues(
       descriptor,
       "get",
       scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     )
   ) {
     const returned = localFunctionValues(
       getter,
       nodeScopes.get(getter) ?? scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     ).flatMap(functionReturnExpressions);
     values.push(...(returned.length > 0 ? returned : [getter]));
   }
@@ -3638,7 +3826,7 @@ function objectIntrinsicCallArguments(
   method: string,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): ResolvedCallArguments {
   return argumentsForResolvedCall(
     node,
@@ -3649,7 +3837,7 @@ function objectIntrinsicCallArguments(
         method,
         scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       ),
     scope,
     nodeScopes,
@@ -3664,7 +3852,7 @@ function argumentsForResolvedCall(
   resolvesCallee: (callee: ASTNode) => boolean,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): ResolvedCallArguments {
   if (!isCallExpression(node) || !isNode(node.callee)) return undefined;
   const callee = unwrapExpression(node.callee);
@@ -3682,7 +3870,7 @@ function argumentsForResolvedCall(
       "apply",
       scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     ) &&
     args[0] !== undefined && resolvesCallee(args[0])
   ) return null;
@@ -3722,7 +3910,7 @@ function staticStringFromImmutableBinding(
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
   parents: WeakMap<ASTNode, ParentLink>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): string | null {
   const direct = staticString(node);
   if (direct !== null) return direct;
@@ -3758,7 +3946,7 @@ function staticStringFromImmutableBinding(
       nodeScopes.get(expression.left) ?? scope,
       nodeScopes,
       parents,
-      new Set(seen),
+      new BindingPath(seen),
     );
     if (left === null) return null;
     const right = staticStringFromImmutableBinding(
@@ -3766,7 +3954,7 @@ function staticStringFromImmutableBinding(
       nodeScopes.get(expression.right) ?? scope,
       nodeScopes,
       parents,
-      new Set(seen),
+      new BindingPath(seen),
     );
     return right === null ? null : left + right;
   }
@@ -4056,7 +4244,22 @@ function isGlobalObject(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
+): boolean {
+  return resolveLookup(
+    "isGlobalObject",
+    node,
+    scope,
+    seen,
+    (path) => followsToGlobalObject(node, scope, nodeScopes, path),
+  );
+}
+
+function followsToGlobalObject(
+  node: ASTNode,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
 ): boolean {
   const expression = unwrapExpression(node);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -4064,8 +4267,8 @@ function isGlobalObject(
   }
   const branches = expressionBranches(expression);
   if (branches !== null) {
-    return isGlobalObject(branches[0], scope, nodeScopes, new Set(seen)) ||
-      isGlobalObject(branches[1], scope, nodeScopes, new Set(seen));
+    return followsToGlobalObject(branches[0], scope, nodeScopes, new BindingPath(seen)) ||
+      followsToGlobalObject(branches[1], scope, nodeScopes, new BindingPath(seen));
   }
   if (
     isMemberExpressionWithObject(expression) &&
@@ -4089,7 +4292,7 @@ function identifierResolvesToGlobalObject(
   name: string,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: BindingPath,
 ): boolean {
   const binding = resolveBinding(scope, name);
   if (binding === null) return GLOBAL_OBJECT_NAMES.has(name);
@@ -4102,7 +4305,7 @@ function identifierResolvesToGlobalObject(
       initializer.objectInitializer,
       nodeScopes.get(initializer.objectInitializer) ?? binding.scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     )
   ) || binding.initializers.some((initializer) =>
     isGlobalObject(initializer, nodeScopes.get(initializer) ?? binding.scope, nodeScopes, seen)
@@ -4124,7 +4327,22 @@ function isGlobalWorkerConstructor(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
+): boolean {
+  return resolveLookup(
+    "isGlobalWorkerConstructor",
+    node,
+    scope,
+    seen,
+    (path) => followsToGlobalWorkerConstructor(node, scope, nodeScopes, path),
+  );
+}
+
+function followsToGlobalWorkerConstructor(
+  node: ASTNode,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
 ): boolean {
   const expression = unwrapExpression(node);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -4147,7 +4365,7 @@ function isGlobalWorkerConstructor(
         value,
         nodeScopes.get(value) ?? scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     )
   ) return true;
@@ -4164,7 +4382,7 @@ function identifierResolvesToGlobalWorker(
   name: string,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: BindingPath,
 ): boolean {
   const binding = resolveBinding(scope, name);
   if (binding === null) return name === "Worker";
@@ -4184,14 +4402,14 @@ function identifierResolvesToGlobalWorker(
 function bindingHasGlobalWorkerObjectInitializer(
   binding: Binding,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: BindingPath,
 ): boolean {
   return binding.workerObjectInitializers.some((initializer) =>
     isGlobalObject(
       initializer,
       nodeScopes.get(initializer) ?? binding.scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     )
   );
 }
@@ -4245,7 +4463,7 @@ function isPlainObjectValue(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): boolean {
   if (programScope(scope).prototypeIntegrityUnknown) return false;
   const expression = unwrapExpression(node);
@@ -4273,7 +4491,7 @@ function mayCopyEnumerableProtoProperty(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): boolean {
   const expression = unwrapExpression(node);
   if (enumerableProtoDefinitionTarget(expression, scope, nodeScopes) !== undefined) return true;
@@ -4321,10 +4539,10 @@ function eitherBranchCopiesProto(
   branches: readonly [ASTNode, ASTNode],
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: BindingPath,
 ): boolean {
-  return mayCopyEnumerableProtoProperty(branches[0], scope, nodeScopes, new Set(seen)) ||
-    mayCopyEnumerableProtoProperty(branches[1], scope, nodeScopes, new Set(seen));
+  return mayCopyEnumerableProtoProperty(branches[0], scope, nodeScopes, new BindingPath(seen)) ||
+    mayCopyEnumerableProtoProperty(branches[1], scope, nodeScopes, new BindingPath(seen));
 }
 
 const CALLABLE_EXPRESSION_TYPES = new Set([
@@ -4346,7 +4564,7 @@ function isCallableValue(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): boolean {
   const expression = unwrapExpression(node);
   if (CALLABLE_EXPRESSION_TYPES.has(expression.type)) return true;
@@ -4377,10 +4595,10 @@ function eitherBranchCallable(
   branches: readonly [ASTNode, ASTNode],
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: BindingPath,
 ): boolean {
-  return isCallableValue(branches[0], scope, nodeScopes, new Set(seen)) ||
-    isCallableValue(branches[1], scope, nodeScopes, new Set(seen));
+  return isCallableValue(branches[0], scope, nodeScopes, new BindingPath(seen)) ||
+    isCallableValue(branches[1], scope, nodeScopes, new BindingPath(seen));
 }
 
 function isPrototypeOfCallableValue(
@@ -5090,7 +5308,7 @@ function hasIntrinsicNonCallablePrototype(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): boolean {
   if (programScope(scope).prototypeIntegrityUnknown) return false;
   const expression = unwrapExpression(node);
@@ -5230,7 +5448,7 @@ function resolvesDefinitelyToGlobalIntrinsic(
   name: string,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
 ): boolean {
   const expression = unwrapExpression(node);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -5246,7 +5464,7 @@ function resolvesDefinitelyToGlobalIntrinsic(
         name,
         nodeScopes.get(initializer) ?? binding.scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     );
   }
@@ -5264,14 +5482,14 @@ function resolvesDefinitelyToGlobalIntrinsic(
       name,
       scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     ) &&
     resolvesDefinitelyToGlobalIntrinsic(
       branches[1],
       name,
       scope,
       nodeScopes,
-      new Set(seen),
+      new BindingPath(seen),
     );
 }
 
@@ -5475,7 +5693,22 @@ function resolvesToProcessExecve(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
+): boolean {
+  return resolveLookup(
+    "resolvesToProcessExecve",
+    node,
+    scope,
+    seen,
+    (path) => followsToProcessExecve(node, scope, nodeScopes, path),
+  );
+}
+
+function followsToProcessExecve(
+  node: ASTNode,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
 ): boolean {
   const expression = unwrapExpression(node);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -5488,42 +5721,42 @@ function resolvesToProcessExecve(
         initializer.objectInitializer,
         nodeScopes.get(initializer.objectInitializer) ?? binding.scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     ) || binding.initializers.some((initializer) =>
       resolvesToProcessExecve(
         initializer,
         nodeScopes.get(initializer) ?? binding.scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    if (!enterMemberResolution("resolvesToProcessExecve", "", expression)) return false;
+    if (!enterExpression("resolvesToProcessExecve", "", expression)) return false;
     try {
       const property = memberPropertyName(expression);
       if (
         property === "execve" &&
-        resolvesToProcessObject(expression.object, scope, nodeScopes, new Set(seen))
+        resolvesToProcessObject(expression.object, scope, nodeScopes, new BindingPath(seen))
       ) return true;
       return objectPropertyValues(
         expression.object,
         property,
         scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       ).some(
         (value) =>
           resolvesToProcessExecve(
             value,
             nodeScopes.get(value) ?? scope,
             nodeScopes,
-            new Set(seen),
+            new BindingPath(seen),
           ),
       );
     } finally {
-      leaveMemberResolution("resolvesToProcessExecve", "", expression);
+      leaveExpression("resolvesToProcessExecve", "", expression);
     }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
@@ -5533,7 +5766,7 @@ function resolvesToProcessExecve(
         value,
         nodeScopes.get(value) ?? scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     )
   ) return true;
@@ -5542,8 +5775,8 @@ function resolvesToProcessExecve(
   }
   const branches = expressionBranches(expression);
   return branches !== null &&
-    (resolvesToProcessExecve(branches[0], scope, nodeScopes, new Set(seen)) ||
-      resolvesToProcessExecve(branches[1], scope, nodeScopes, new Set(seen)));
+    (followsToProcessExecve(branches[0], scope, nodeScopes, new BindingPath(seen)) ||
+      followsToProcessExecve(branches[1], scope, nodeScopes, new BindingPath(seen)));
 }
 
 const PROCESS_INTERNAL_BINDING_MEMBERS = new Set(["binding", "_linkedBinding"]);
@@ -5552,7 +5785,22 @@ function resolvesToProcessInternalBinding(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
+): boolean {
+  return resolveLookup(
+    "resolvesToProcessInternalBinding",
+    node,
+    scope,
+    seen,
+    (path) => followsToProcessInternalBinding(node, scope, nodeScopes, path),
+  );
+}
+
+function followsToProcessInternalBinding(
+  node: ASTNode,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
 ): boolean {
   const expression = unwrapExpression(node);
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -5566,42 +5814,42 @@ function resolvesToProcessInternalBinding(
         initializer.objectInitializer,
         nodeScopes.get(initializer.objectInitializer) ?? binding.scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     ) || binding.initializers.some((initializer) =>
       resolvesToProcessInternalBinding(
         initializer,
         nodeScopes.get(initializer) ?? binding.scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    if (!enterMemberResolution("resolvesToProcessInternalBinding", "", expression)) return false;
+    if (!enterExpression("resolvesToProcessInternalBinding", "", expression)) return false;
     try {
       const property = memberPropertyName(expression);
       if (
         property !== null && PROCESS_INTERNAL_BINDING_MEMBERS.has(property) &&
-        resolvesToProcessObject(expression.object, scope, nodeScopes, new Set(seen))
+        resolvesToProcessObject(expression.object, scope, nodeScopes, new BindingPath(seen))
       ) return true;
       return objectPropertyValues(
         expression.object,
         property,
         scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       ).some(
         (value) =>
           resolvesToProcessInternalBinding(
             value,
             nodeScopes.get(value) ?? scope,
             nodeScopes,
-            new Set(seen),
+            new BindingPath(seen),
           ),
       );
     } finally {
-      leaveMemberResolution("resolvesToProcessInternalBinding", "", expression);
+      leaveExpression("resolvesToProcessInternalBinding", "", expression);
     }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
@@ -5611,7 +5859,7 @@ function resolvesToProcessInternalBinding(
         value,
         nodeScopes.get(value) ?? scope,
         nodeScopes,
-        new Set(seen),
+        new BindingPath(seen),
       )
     )
   ) return true;
@@ -5620,18 +5868,33 @@ function resolvesToProcessInternalBinding(
   }
   const branches = expressionBranches(expression);
   return branches !== null &&
-    (resolvesToProcessInternalBinding(branches[0], scope, nodeScopes, new Set(seen)) ||
-      resolvesToProcessInternalBinding(branches[1], scope, nodeScopes, new Set(seen)));
+    (followsToProcessInternalBinding(branches[0], scope, nodeScopes, new BindingPath(seen)) ||
+      followsToProcessInternalBinding(branches[1], scope, nodeScopes, new BindingPath(seen)));
 }
 
 function resolvesToProcessObject(
   node: ASTNode,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen = new Set<Binding>(),
+  seen = new BindingPath(),
+): boolean {
+  return resolveLookup(
+    "resolvesToProcessObject",
+    node,
+    scope,
+    seen,
+    (path) => followsToProcessObject(node, scope, nodeScopes, path),
+  );
+}
+
+function followsToProcessObject(
+  node: ASTNode,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+  seen: BindingPath,
 ): boolean {
   const expression = unwrapExpression(node);
-  if (resolvesToGlobalIntrinsic(expression, "process", scope, nodeScopes, new Set(seen))) {
+  if (resolvesToGlobalIntrinsic(expression, "process", scope, nodeScopes, new BindingPath(seen))) {
     return true;
   }
   if (expression.type === "Identifier" && typeof expression.name === "string") {
@@ -5644,7 +5907,7 @@ function resolvesToProcessObject(
           initializer,
           nodeScopes.get(initializer) ?? binding.scope,
           nodeScopes,
-          new Set(seen),
+          new BindingPath(seen),
         )
       );
   }
@@ -5672,8 +5935,8 @@ function resolvesToProcessObject(
   }
   const branches = expressionBranches(expression);
   return branches !== null &&
-    (resolvesToProcessObject(branches[0], scope, nodeScopes, new Set(seen)) ||
-      resolvesToProcessObject(branches[1], scope, nodeScopes, new Set(seen)));
+    (followsToProcessObject(branches[0], scope, nodeScopes, new BindingPath(seen)) ||
+      followsToProcessObject(branches[1], scope, nodeScopes, new BindingPath(seen)));
 }
 
 function isProcessModuleSpecifier(specifier: string | null): boolean {
@@ -5899,7 +6162,12 @@ function applyInheritedClassCapability(
   ) return;
 
   const superScope = nodeScopes.get(node.superClass) ?? scope;
-  const parentClasses = localClassObjects(node.superClass, superScope, nodeScopes, new Set())
+  const parentClasses = localClassObjects(
+    node.superClass,
+    superScope,
+    nodeScopes,
+    new BindingPath(),
+  )
     .filter((parentClass) => parentClass.access === "static");
   for (const member of node.body.body) {
     if (!isNode(member)) continue;
@@ -5955,6 +6223,7 @@ function isCrossModuleCapabilityAlias(
   seenFunctions = new Set<ASTNode>(),
   seenValues = new Set<ASTNode>(),
 ): boolean {
+  countResolutionSteps(1 + (seenValues.size >> 3));
   const expression = unwrapExpression(node);
   if (seenValues.has(expression)) return false;
   const nextSeenValues = new Set(seenValues);
@@ -6002,7 +6271,9 @@ function isCrossModuleCapabilityAlias(
       seenFunctions,
       nextSeenValues,
     ) ||
-    objectPropertyValues(expression, null, scope, nodeScopes, new Set()).some((value) =>
+    objectPropertyValues(expression, null, scope, nodeScopes, new BindingPath()).some((
+      value,
+    ) =>
       isCrossModuleCapabilityAlias(
         value,
         nodeScopes.get(value) ?? scope,
@@ -6029,20 +6300,22 @@ function functionReturnsCrossModuleCapability(
   seenFunctions: Set<ASTNode>,
   seenValues: Set<ASTNode>,
 ): boolean {
-  return localFunctionValues(node, scope, nodeScopes, new Set()).some((functionValue) => {
-    if (seenFunctions.has(functionValue)) return false;
-    const nextSeen = new Set(seenFunctions);
-    nextSeen.add(functionValue);
-    return functionReturnExpressions(functionValue).some((returned) =>
-      isCrossModuleCapabilityAlias(
-        returned,
-        nodeScopes.get(returned) ?? scope,
-        nodeScopes,
-        nextSeen,
-        seenValues,
-      )
-    );
-  });
+  return localFunctionValues(node, scope, nodeScopes, new BindingPath()).some(
+    (functionValue) => {
+      if (seenFunctions.has(functionValue)) return false;
+      const nextSeen = new Set(seenFunctions);
+      nextSeen.add(functionValue);
+      return functionReturnExpressions(functionValue).some((returned) =>
+        isCrossModuleCapabilityAlias(
+          returned,
+          nodeScopes.get(returned) ?? scope,
+          nodeScopes,
+          nextSeen,
+          seenValues,
+        )
+      );
+    },
+  );
 }
 
 function exportedDeclarationValues(node: ASTNode): ASTNode[] {
@@ -6126,6 +6399,59 @@ export async function analyzeSourceCapabilities(
   const program = await parseSource(source, options, parser);
   if (program === null) return null;
 
+  try {
+    return analyzeProgram(program);
+  } catch (error) {
+    if (isTooComplexError(error)) return TOO_COMPLEX_ANALYSIS;
+    throw error;
+  } finally {
+    endValueResolution();
+  }
+}
+
+/** The step limit, or an expression nested deeper than the call stack allows. */
+function isTooComplexError(error: unknown): boolean {
+  return error instanceof ResolutionLimitError || error instanceof RangeError;
+}
+
+/**
+ * The same analysis on what `rewrite` makes of the parsed module, within
+ * `steps`. It says nothing about the module as it was written.
+ */
+export async function analyzeRewrittenSource(
+  source: string,
+  options: SourceParseOptions,
+  rewrite: (program: ASTNode) => void,
+  steps: number,
+  parser?: ParseOnlyParser,
+): Promise<SourceCapabilityAnalysis | null> {
+  const program = await parseSource(source, options, parser);
+  if (program === null) return null;
+  try {
+    rewrite(program);
+    return withinSteps(steps, () => analyzeProgram(program));
+  } catch (error) {
+    if (isTooComplexError(error)) return TOO_COMPLEX_ANALYSIS;
+    throw error;
+  } finally {
+    endValueResolution();
+  }
+}
+
+const TOO_COMPLEX_ANALYSIS: SourceCapabilityAnalysis = Object.freeze({
+  hasDynamicCodeGeneration: true,
+  tooComplex: true,
+  onlyReadsVariableKeys: false,
+  workers: [],
+  moduleSpecifiers: [],
+  hasUnconstrainedDynamicImport: true,
+  hasDynamicImport: true,
+  usesImportMeta: true,
+  usesJsx: true,
+});
+
+function analyzeProgram(program: ASTNode): SourceCapabilityAnalysis {
+  startValueResolution();
   const { nodeScopes, parents } = buildScopes(program);
   collectAssignments(program, nodeScopes, parents);
 

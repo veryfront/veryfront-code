@@ -1,12 +1,14 @@
+import { conversationMessages, hasConversationInput } from "./ag-ui/request-shared.ts";
 import { inheritDirectToolIdentity } from "#veryfront/tool/direct-identity.ts";
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import type { RuntimeResolvedAgentConfig } from "./runtime-agent-config.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import { getAgentRequestCalls, registerAgentRequestCalls } from "./request-calls.ts";
 import {
   type NormalizedProjectKnowledgeScopeSelector,
   normalizeProjectKnowledgeScopeSelector,
 } from "#veryfront/knowledge/index.ts";
-import { registerOmittedModelConfig } from "./runtime/execution-config.ts";
+import { getModelOverrideError, registerOmittedModelConfig } from "./runtime/execution-config.ts";
 import { recordAgentSharingSnapshot } from "./sharing-snapshot.ts";
 import { lockAgentSharing, readOwnAgentVisibility } from "./agent-visibility.ts";
 import type {
@@ -121,8 +123,10 @@ const STREAMING_HEADERS: Record<string, string> = {
 
 const getAgentRespondRequestSchema = defineSchema((v) =>
   v.object({
-    messages: v.array(getMessageSchema()).optional().default([]),
-    context: v.record(v.string(), v.unknown()).optional(),
+    messages: v.array(getMessageSchema()).refine(
+      hasConversationInput,
+      { message: "Invalid request message role" },
+    ).transform((messages) => conversationMessages(messages)).optional().default([]),
     model: v.string().optional(),
     maxOutputTokens: v.number().int().positive().optional(),
   })
@@ -305,27 +309,15 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
 
     stream: streamOn(runtime),
 
-    respond(request): Promise<Response> {
+    respond(request, options): Promise<Response> {
       return withSpan(
         "agent.factory.respond",
         async () => {
           const body = await parseAgentRespondRequest(request);
           if (body instanceof Response) return body;
 
-          // Validate model override against allowlist when configured
-          const modelOverride = body.model;
-          if (modelOverride && publicConfig.allowedModels?.length) {
-            if (!publicConfig.allowedModels.includes(modelOverride)) {
-              return new Response(
-                JSON.stringify({
-                  error: `Model "${modelOverride}" is not allowed. Allowed models: ${
-                    publicConfig.allowedModels.join(", ")
-                  }`,
-                }),
-                { status: 403, headers: { "Content-Type": "application/json" } },
-              );
-            }
-          }
+          const error = getModelOverrideError(publicConfig, body.model);
+          if (error) return Response.json({ error }, { status: 403 });
 
           const messages = body.messages;
           const skillSnapshot = resolveSkillSnapshot();
@@ -335,12 +327,12 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
             requestRuntime(),
             messages,
             withAllowedSkillIdsContext(
-              body.context,
+              options?.context,
               skillSnapshot.allowedSkillIds,
               shouldAttachAllowedSkillIds,
             ),
             undefined,
-            modelOverride,
+            body.model,
             body.maxOutputTokens,
           );
 
@@ -362,19 +354,13 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
       return runtime.clearMemory();
     },
   };
-  requestCalls.set(instance, {
+  registerAgentRequestCalls(instance, {
+    hasMemory: deps.createRequestRuntime !== undefined,
     generate: (input) => generateOn(requestRuntime())(input),
     stream: (input) => streamOn(requestRuntime())(input),
   });
   return instance;
 }
-
-interface AgentRequestCalls {
-  generate: (input: AgentGenerateInput) => Promise<AgentResponse>;
-  stream: (input: AgentStreamInput) => Promise<AgentStreamResult>;
-}
-
-const requestCalls = createPrivateWeakStore<object, AgentRequestCalls>();
 
 /**
  * @internal Streams one request that supplies its whole conversation.
@@ -387,7 +373,7 @@ export async function streamAgentRequest(
   agent: Agent,
   input: AgentStreamInput,
 ): Promise<AgentStreamResult> {
-  const calls = requestCalls.get(agent);
+  const calls = getAgentRequestCalls(agent);
   if (calls) return await calls.stream(input);
   await agent.clearMemory();
   return await agent.stream(input);
@@ -398,7 +384,7 @@ export async function generateAgentRequest(
   agent: Agent,
   input: AgentGenerateInput,
 ): Promise<AgentResponse> {
-  const calls = requestCalls.get(agent);
+  const calls = getAgentRequestCalls(agent);
   if (calls) return await calls.generate(input);
   await agent.clearMemory();
   return await agent.generate(input);

@@ -1,3 +1,4 @@
+import { renderErrorForResponse } from "#veryfront/rendering/response-error.ts";
 import {
   serverClientBoundaryCacheScope,
   serverClientBoundaryScope,
@@ -2353,7 +2354,7 @@ export class RenderPipeline {
       ) {
         throw error;
       }
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage = renderErrorForResponse(error).message;
       // Surface CSS generation failures instead of silently swallowing them.
       // This allows clients to show a warning or fall back gracefully.
       const renderError = error instanceof Error ? unwrapDataResponseMetadataError(error) : error;

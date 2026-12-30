@@ -1,4 +1,4 @@
-import type { ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
+import { resolveGoogleThinkingConfig } from "#veryfront/provider/shared/google-reasoning.ts";
 import {
   buildModelCallContextRequest,
   resolveModelCallProvider,
@@ -104,7 +104,7 @@ function assertPersistedProviderField(
   }
   if (normalized === "generationconfig") {
     if (provider !== "google") refuseOverride();
-    assertGoogleGenerationConfig(value, call.options);
+    assertGoogleGenerationConfig(value, call.options, call.model.modelId);
   }
   if (normalized === "thinking" || normalized === "outputconfig") {
     // The shared durable projector represents the canonical Anthropic
@@ -128,24 +128,6 @@ export function assertPersistedModelOptions(call: ExecutorModelDispatch): void {
   }
 }
 
-function expectedGoogleThinkingBudget(
-  reasoning: NonNullable<ModelRuntimeCallOptions["reasoning"]>,
-): number {
-  if (reasoning.effort === "low") return 512;
-  if (reasoning.effort === "high") return 8192;
-  if (reasoning.effort === "max") return -1;
-  return 2048;
-}
-
-function expectedGoogleThinking(reasoning: ModelRuntimeCallOptions["reasoning"]): unknown {
-  if (reasoning?.enabled !== true) return undefined;
-  // Match the first-party Google builder's neutral reasoning mapping. The
-  // offline provider-contract test checks this alongside the actual builder.
-  const thinkingBudget = reasoning.budgetTokens ??
-    expectedGoogleThinkingBudget(reasoning);
-  return { includeThoughts: true, thinkingBudget };
-}
-
 function equalControl(actual: unknown, expected: unknown): boolean {
   if (Array.isArray(expected)) {
     return Array.isArray(actual) && actual.length === expected.length &&
@@ -161,6 +143,7 @@ function equalControl(actual: unknown, expected: unknown): boolean {
 function assertGoogleGenerationConfig(
   value: unknown,
   options: ExecutorModelDispatch["options"],
+  modelId: string | undefined,
 ): void {
   if (!isRecord(value)) refuseOverride();
   // Google replaces the entire object. Missing controls erase neutral input
@@ -173,7 +156,7 @@ function assertGoogleGenerationConfig(
     topK: options.topK,
     stopSequences: options.stopSequences?.length ? options.stopSequences : undefined,
     seed: options.seed,
-    thinkingConfig: expectedGoogleThinking(options.reasoning),
+    thinkingConfig: resolveGoogleThinkingConfig(options.reasoning, modelId),
   };
   for (const field of GOOGLE_CONTROL_FIELDS) {
     if (!equalControl(value[field], expected[field])) refuseOverride();

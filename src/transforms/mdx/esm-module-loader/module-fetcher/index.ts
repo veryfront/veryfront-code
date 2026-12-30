@@ -1,3 +1,4 @@
+import { isNumberedModuleSource } from "#veryfront/modules/environment-source.ts";
 import {
   getModuleFetcherReactRuntimeIdentity,
   getModuleFetcherRuntimeScope,
@@ -572,7 +573,7 @@ async function doFetchAndCacheModule(
     }
 
     const contentHash = hashString(sourceCode);
-    const transformCacheKey = contentSourceId
+    const transformCacheKey = contentSourceId && !isNumberedModuleSource(contentSourceId)
       ? getTransformCacheKey(
         projectId,
         contentSourceId,

@@ -84,6 +84,12 @@ const response = await ai.chat("google/gemini-2.5-pro", {
 });
 ```
 
+Explicit `reasoning: { enabled: false }` sends `thinkingBudget: 0` for
+`gemini-2.5-flash` and `thinkingLevel: "MINIMAL"` for `gemini-3.5-flash`.
+Gemini 3.5 Flash can still use some reasoning at MINIMAL. Omitting `reasoning`
+leaves the provider default. These off mappings cover the exact model IDs above;
+preview and version-suffixed IDs retain their existing behavior.
+
 Effort levels map to Gemini `thinkingConfig.thinkingBudget`:
 
 | Effort   | Budget Tokens |

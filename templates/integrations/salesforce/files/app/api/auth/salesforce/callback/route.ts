@@ -1,4 +1,8 @@
 import { createOAuthCallbackHandler, salesforceConfig } from "veryfront/oauth";
 import { tokenStore } from "../../../../../lib/token-store.ts";
+import { requireUserIdFromRequest } from "../../../../../lib/user-id.ts";
 
-export const GET = createOAuthCallbackHandler(salesforceConfig, { tokenStore });
+export const GET = createOAuthCallbackHandler(salesforceConfig, {
+  tokenStore,
+  getUserId: requireUserIdFromRequest,
+});

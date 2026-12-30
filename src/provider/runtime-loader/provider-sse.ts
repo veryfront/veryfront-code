@@ -57,7 +57,10 @@ function parseSseBlocks(chunk: string): {
   events: Array<unknown | "[DONE]">;
   remainder: string;
 } {
-  const blocks = chunk.split(/(?:\r\n|\r|\n)(?:\r\n|\r|\n)/);
+  // An event ends at a blank line: two line endings in a row. A CR counts as
+  // a line ending of its own only when no LF follows it, so a single CRLF is
+  // never read as CR plus LF (a blank line) and split one event in two.
+  const blocks = chunk.split(/(?:\r\n|\r(?!\n)|\n)(?:\r\n|\r(?!\n)|\n)/);
   const remainder = blocks.pop() ?? "";
   if (remainder.length > MAX_PROVIDER_SSE_BUFFER_CODE_UNITS) {
     throw new RangeError(

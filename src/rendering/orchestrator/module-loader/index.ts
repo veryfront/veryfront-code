@@ -1,3 +1,7 @@
+import {
+  getModuleSourceId,
+  isNumberedModuleSource,
+} from "#veryfront/modules/environment-source.ts";
 import { createDependencyHashCache } from "#veryfront/cache/dependency-graph.ts";
 import { buildReadFile } from "#veryfront/transforms/pipeline/index.ts";
 import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
@@ -622,6 +626,7 @@ async function transformModuleWithDepsUnmemoized(
     dependencyPinningDependencies: config.dependencyPinningDependencies,
     dependencyPinningConfiguredVersions: config.dependencyPinningConfiguredVersions,
     dependencyPinningSource: config.dependencyPinningSource,
+    serverOnly: isNumberedModuleSource(contentSourceId),
     onProgress: config.onProgress,
     signal: config.signal,
   });
@@ -931,6 +936,10 @@ export async function loadModule(
     await projectUsesExperimentalDecorators(config.projectDir, config.adapter);
   config = {
     ...config,
+    contentSourceId: getModuleSourceId(
+      config.projectId ?? config.projectDir,
+      config.contentSourceId,
+    ),
     experimentalDecorators,
     reactPeers: config.reactPeers ?? captured!.peers,
     runtimeScope: serverClientBoundaryCacheScope(
@@ -940,6 +949,99 @@ export async function loadModule(
       usesServerClientBoundaries(config.dependencyPinningSource),
     ),
   };
+  return await loadConfiguredModule(filePath, config);
+}
+
+/** Drops the stale entries of a module that is missing on disk, then builds and loads it again. */
+async function rebuildMissingModule(
+  filePath: string,
+  tmpDir: string,
+  localAdapter: Awaited<ReturnType<typeof getLocalAdapter>>,
+  config: ModuleLoaderConfig,
+  unresolvedSpecifiers: Set<string>,
+): Promise<Record<string, unknown>> {
+  config.moduleCache.delete(
+    getModuleCacheKey(
+      filePath,
+      config.projectId,
+      config.projectDir,
+      config.contentSourceId,
+      config.reactVersion,
+      config.mode,
+      config.dependencyPinningCacheKey,
+      config.moduleServerOrigin,
+      config.serverExternalPackages,
+      config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
+    ),
+  );
+  // tmpDir is the exact cache dir this module was registered under, so the
+  // invalidation stays scoped to this tenant (the path-cache key is not
+  // project-scoped — see invalidateMdxEsmModule).
+  invalidateMdxEsmModule(
+    tmpDir,
+    filePath,
+    config.projectDir,
+    config.reactVersion,
+    buildModuleTransformCacheVariant(
+      config.dependencyPinningCacheKey,
+      config.moduleServerOrigin,
+      config.serverExternalPackages,
+      config.mode === "development",
+      config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
+    ),
+  );
+
+  // Classification at the retry seam must describe the rebuilt graph, not
+  // the artifact that just failed. A dependency may appear between the two
+  // transforms, so retaining its earlier dropped-specifier evidence can
+  // misattribute an unrelated retry failure to the tenant.
+  unresolvedSpecifiers.clear();
+
+  let rebuiltPath: string;
+  try {
+    rebuiltPath = await transformModuleWithDeps(
+      filePath,
+      tmpDir,
+      localAdapter,
+      config,
+      false,
+      undefined,
+      undefined,
+      unresolvedSpecifiers,
+    );
+  } catch (rebuildError) {
+    throw markBuildFailure(rebuildError);
+  }
+
+  try {
+    return await import(`${toFileUrl(rebuiltPath).href}?t=${Date.now()}&rebuilt=1`);
+  } catch (retryError) {
+    // The module was found and ran, so it threw at module scope. That is an
+    // ordinary application error the project's own error page should
+    // present, not a build failure — leave it untagged.
+    if (!isMissingModuleError(retryError)) throw retryError;
+
+    // Still unresolved after a full rebuild from source, and the resolver
+    // recorded leaving a specifier as authored: a path the project wrote
+    // that points at nothing. Classify it explicitly, because
+    // `ERR_MODULE_NOT_FOUND` is not a VeryfrontError and slug-based
+    // classification cannot see it.
+    if (isUnresolvedTenantImport(retryError, unresolvedSpecifiers, rebuiltPath)) {
+      throw markTenantBuildFailure(retryError);
+    }
+
+    // A resolution failure the tenant did not cause: an HTTP bundle miss, a
+    // cycle-break alias that did not resolve, or an artifact the rebuild
+    // failed to persist. Still a build failure, but a framework-owned one,
+    // so it keeps error-level severity.
+    throw markBuildFailure(retryError);
+  }
+}
+
+async function loadConfiguredModule(
+  filePath: string,
+  config: ModuleLoaderConfig,
+): Promise<Record<string, unknown>> {
   const tmpDir = await getModuleCacheDir(config);
   const localAdapter = await getLocalAdapter();
   markModuleLoadProgress(config, "module:cache-ready", filePath);
@@ -1012,82 +1114,13 @@ export async function loadModule(
         tempFilePath,
       });
 
-      config.moduleCache.delete(
-        getModuleCacheKey(
-          filePath,
-          config.projectId,
-          config.projectDir,
-          config.contentSourceId,
-          config.reactVersion,
-          config.mode,
-          config.dependencyPinningCacheKey,
-          config.moduleServerOrigin,
-          config.serverExternalPackages,
-          config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
-        ),
-      );
-      // tmpDir is the exact cache dir this module was registered under, so the
-      // invalidation stays scoped to this tenant (the path-cache key is not
-      // project-scoped — see invalidateMdxEsmModule).
-      invalidateMdxEsmModule(
-        tmpDir,
+      return await rebuildMissingModule(
         filePath,
-        config.projectDir,
-        config.reactVersion,
-        buildModuleTransformCacheVariant(
-          config.dependencyPinningCacheKey,
-          config.moduleServerOrigin,
-          config.serverExternalPackages,
-          config.mode === "development",
-          config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
-        ),
+        tmpDir,
+        localAdapter,
+        config,
+        unresolvedSpecifiers,
       );
-
-      // Classification at the retry seam must describe the rebuilt graph, not
-      // the artifact that just failed. A dependency may appear between the two
-      // transforms, so retaining its earlier dropped-specifier evidence can
-      // misattribute an unrelated retry failure to the tenant.
-      unresolvedSpecifiers.clear();
-
-      let rebuiltPath: string;
-      try {
-        rebuiltPath = await transformModuleWithDeps(
-          filePath,
-          tmpDir,
-          localAdapter,
-          config,
-          false,
-          undefined,
-          undefined,
-          unresolvedSpecifiers,
-        );
-      } catch (rebuildError) {
-        throw markBuildFailure(rebuildError);
-      }
-
-      try {
-        return await import(`${toFileUrl(rebuiltPath).href}?t=${Date.now()}&rebuilt=1`);
-      } catch (retryError) {
-        // The module was found and ran, so it threw at module scope. That is an
-        // ordinary application error the project's own error page should
-        // present, not a build failure — leave it untagged.
-        if (!isMissingModuleError(retryError)) throw retryError;
-
-        // Still unresolved after a full rebuild from source, and the resolver
-        // recorded leaving a specifier as authored: a path the project wrote
-        // that points at nothing. Classify it explicitly, because
-        // `ERR_MODULE_NOT_FOUND` is not a VeryfrontError and slug-based
-        // classification cannot see it.
-        if (isUnresolvedTenantImport(retryError, unresolvedSpecifiers, rebuiltPath)) {
-          throw markTenantBuildFailure(retryError);
-        }
-
-        // A resolution failure the tenant did not cause: an HTTP bundle miss, a
-        // cycle-break alias that did not resolve, or an artifact the rebuild
-        // failed to persist. Still a build failure, but a framework-owned one,
-        // so it keeps error-level severity.
-        throw markBuildFailure(retryError);
-      }
     }
 
     logger.error("Failed to import module:", {
