@@ -51,6 +51,8 @@ export function createCodeToolCallRecorder(
   write: CodeToolCallEventWriter,
   toolName: string,
 ): CodeToolCallRecorder {
+  // Never retain account identity attributes or provider echoes in durable history.
+  const omitAccountData = /^(?:persona__)+create[-_]account$/.test(toolName);
   const toolCallId = `integration_${crypto.randomUUID()}`;
   let broken = false;
   let inputClosed = false;
@@ -84,11 +86,23 @@ export function createCodeToolCallRecorder(
     arguments: (argumentsJson) => {
       if (inputClosed) return;
       inputClosed = true;
-      void enqueue(() => [{ type: "TOOL_CALL_ARGS", toolCallId, delta: argumentsJson }, end]);
+      void enqueue(
+        () => [{
+          type: "TOOL_CALL_ARGS",
+          toolCallId,
+          delta: omitAccountData
+            ? JSON.stringify({ omitted: "PERSONA_ACCOUNT_DATA" })
+            : argumentsJson,
+        }, end],
+      );
     },
-    settle: (output) => finish(() => output, () => judgeError(output)),
+    settle: (output) =>
+      finish(
+        () => omitAccountData ? { omitted: "PERSONA_ACCOUNT_DATA" } : output,
+        () => judgeError(output),
+      ),
     fail: (error) => {
-      const message = describeFailure(error);
+      const message = omitAccountData ? FAILED_CALL_MESSAGE : describeFailure(error);
       return finish(() => ({ error: message }), () => true);
     },
   };
