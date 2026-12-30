@@ -41,6 +41,8 @@ export interface Entity {
 }
 
 export interface EntityInfo {
+  /** The router that matched this request. One file can serve both routers at different URLs. */
+  resolvedRouter?: "app" | "pages";
   entity: Entity;
   bundle?: BundleInfo | null;
   loaderData?: LoaderData | null;

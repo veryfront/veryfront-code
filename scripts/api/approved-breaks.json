@@ -659,5 +659,16 @@
     "digests": {
       "./agent#Agent changed": "6848efd6a0f5"
     }
+  },
+  {
+    "reason": "UploadHandlerConfig gains optional settings from the published guide.",
+    "migration": "No change required. Existing configurations remain valid.",
+    "compatible": true,
+    "breaks": [
+      "./embedding#UploadHandlerConfig changed"
+    ],
+    "digests": {
+      "./embedding#UploadHandlerConfig changed": "05e08c696e13"
+    }
   }
 ]

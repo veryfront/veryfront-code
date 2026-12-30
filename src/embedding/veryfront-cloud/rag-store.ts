@@ -13,8 +13,9 @@ import {
   documentTypeHasPageMarkers,
   type PositionedTextChunk,
 } from "../chunk.ts";
+import { currentRagStoreAbortSignal } from "../host-rag-store.ts";
 import { embedding } from "../embedding.ts";
-import { validateRagDocumentSize } from "../rag-document-size.ts";
+import { MAX_TEXT_LENGTH, validateRagDocumentSize } from "../rag-document-size.ts";
 import {
   activeDocumentPaths,
   buildChunkFilePaths,
@@ -37,7 +38,7 @@ import type {
 } from "../types.ts";
 
 const DEFAULT_TOP_K = 5;
-const MAX_TEXT_LENGTH = 5 * 1024 * 1024; // 5 MB text limit per document
+
 const MAX_API_EMBEDDING_BATCH = 100;
 const MAX_SEARCH_LIMIT = 100;
 const MAX_PART_READ_CONCURRENCY = 8;
@@ -710,6 +711,8 @@ async function writeDocumentContent(
     expectedRevision?: string;
   },
 ): Promise<string[]> {
+  const signal = currentRagStoreAbortSignal();
+  signal?.throwIfAborted();
   if (text.length > MAX_TEXT_LENGTH) {
     throw INVALID_ARGUMENT.create({
       detail: `Upload text exceeds ${MAX_TEXT_LENGTH / 1024 / 1024} MB limit`,
@@ -726,7 +729,7 @@ async function writeDocumentContent(
 
   const filePath = options?.filePath ?? buildDocumentFilePath(documentId, meta?.type);
   const embedder = createEmbedder(config);
-  const vectors = await embedder.embedMany(chunkTexts);
+  const vectors = await embedder.embedMany(chunkTexts, { signal });
   const dimension = toSupportedDimension(vectors[0]?.length ?? 0);
   const chunkInputs = buildDocumentChunks(chunkParts, {
     kind: "rag-document",
@@ -750,6 +753,7 @@ async function writeDocumentContent(
 
   try {
     const createdChunks = await upsertFileChunks(context, filePaths, chunkInputs);
+    signal?.throwIfAborted();
     const chunkIds = createdChunks.map((entry) => entry.id);
 
     if (chunkIds.length !== vectors.length) {
@@ -765,6 +769,7 @@ async function writeDocumentContent(
       vectors,
       normalizeEmbeddingModelDescriptor(config.model, dimension),
     );
+    signal?.throwIfAborted();
     metadataWriteAttempted = true;
     await writeRetrievalDocument(context, {
       id: documentId,
