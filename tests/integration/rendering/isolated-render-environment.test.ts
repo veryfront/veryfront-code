@@ -20,7 +20,11 @@ import {
   __resetPoolForTests,
   isSSRIsolationEnabled,
 } from "#veryfront/security/sandbox/worker-pool.ts";
-import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { markProjectEnvUnavailable } from "#veryfront/platform/compat/process/project-env-contract.ts";
+import {
+  getProjectEnvSnapshot,
+  runWithTrustedProjectEnv,
+} from "#veryfront/server/project-env/storage.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { prepareComponentModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { waitFor } from "#veryfront/testing/deno-compat.ts";
@@ -144,15 +148,16 @@ async function render(
   projectDir: string,
   slug: string,
   env: Record<string, string> | undefined,
+  shared?: Awaited<ReturnType<typeof createRenderer>>,
 ): Promise<string> {
   const url = new URL(`http://localhost/${slug}`);
   const renderPage = async () => {
-    const renderer = await createRenderer({ projectDir, mode: "production" });
+    const renderer = shared ?? await createRenderer({ projectDir, mode: "production" });
     const { html } = await renderer.renderPage(slug, {
       url,
       request: new Request(url),
-      skipCacheCheck: true,
-      skipCachePersist: true,
+      skipCacheCheck: shared === undefined,
+      skipCachePersist: shared === undefined,
     });
     const markup = /<main[^>]*>.*<\/body>/s.exec(html)?.[0];
     if (markup === undefined) throw new Error(`The page has no main element: ${html}`);
@@ -245,6 +250,69 @@ export default function Page() {
           'info: top {"password":[REDACTED]}',
         ]);
       }
+    });
+  });
+
+  it("puts what a suspended page prints in the log of its own request", async () => {
+    await inProject(async (projectDir) => {
+      await writeTextFile(
+        join(projectDir, "app/named/page.tsx"),
+        `import { Suspense, use } from "react";
+const waits = new Map();
+function wait(id) {
+  if (!waits.has(id)) waits.set(id, new Promise((resolve) => setTimeout(resolve, 20)));
+  return waits.get(id);
+}
+function Late({ id }) { use(wait(id)); console.log("late", id); return <p>{id}</p>; }
+export default function Page() {
+  const id = (globalThis.pageCount = (globalThis.pageCount ?? 0) + 1);
+  console.log("early", id);
+  return <Suspense fallback="wait"><Late id={id} /></Suspense>;
+}
+`,
+      );
+      await setIsolation(true);
+      // One worker renders all of them, the first one without a request log.
+      await render(projectDir, "named", { GREETING: "hello" });
+      const logs: string[][] = [[], [], []];
+      const renderInto = (lines: string[]) =>
+        runWithRequestContext(
+          { requestId: crypto.randomUUID(), projectId: "suspended", logger: collectPrinted(lines) },
+          () => render(projectDir, "named", { GREETING: "hello" }),
+        );
+      await renderInto(logs[0]!);
+      await Promise.all(logs.slice(1).map(renderInto));
+      for (const lines of logs) {
+        const id = /early (\d+)/.exec(lines[0] ?? "")?.[1];
+        assertEquals(lines, [`info: early ${id}`, `info: late ${id}`]);
+      }
+    });
+  });
+
+  it("keeps cached pages of different environments apart", async () => {
+    await inProject(async (projectDir) => {
+      await setIsolation(true);
+      const renderer = await createRenderer({ projectDir, mode: "production" });
+      const read = async (env: Record<string, string> | undefined, slug = "deno") =>
+        /<p[^>]*>(.*?)<\/p>/s.exec(await render(projectDir, slug, env, renderer))?.[1];
+      const one = { GREETING: "one" };
+      const two = { GREETING: "two" };
+      assertEquals(await read(one), "one");
+      assertEquals(await read(two), "two");
+      assertEquals(await read(one), "one");
+      assertEquals(await Promise.all([one, two, one].map((env) => read(env, "suspended"))), [
+        "one",
+        "two",
+        "one",
+      ]);
+      await assertRejects(() => read(undefined));
+      const refusal = await assertRejects(() =>
+        runWithTrustedProjectEnv({}, {}, () => {
+          markProjectEnvUnavailable(getProjectEnvSnapshot()!);
+          return render(projectDir, "deno", undefined, renderer);
+        })
+      );
+      assertStringIncludes(String(refusal), "project environment is unavailable");
     });
   });
 

@@ -57,6 +57,8 @@ import {
   urlHasUnkeyedQueryParams,
 } from "#veryfront/cache/request-cacheability.ts";
 import { getEnvNumber } from "#veryfront/compat/process.ts";
+import { isSSRIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import { environmentCacheSuffix } from "./environment-cache-suffix.ts";
 import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import {
@@ -442,7 +444,10 @@ export class Renderer {
           isRSCEnabled(ctx.config),
         );
         const releaseManifest = await this.resolveReleaseAssetManifest(ctx, options);
-        const effectiveCtx = this.withManifestCachePrefix(ctx, releaseManifest);
+        const effectiveCtx = this.withEnvironmentCachePrefix(
+          this.withManifestCachePrefix(ctx, releaseManifest),
+          await environmentCacheSuffix(),
+        );
         const dependencyPinningSource = options?.dependencyPinningSource ??
           createDependencyPinningSource({
             projectDir: effectiveCtx.projectDir,
@@ -611,6 +616,12 @@ export class Renderer {
     }
     if (options?.studioEmbed || ctx.environment !== "production") return null;
     return await getReleaseManifestForPage(ctx.releaseId, ctx);
+  }
+
+  private withEnvironmentCachePrefix(ctx: RenderContext, suffix: string): RenderContext {
+    // A page rendered ahead of time starts from a context that has it already.
+    if (ctx.cachePrefix.endsWith(suffix)) return ctx;
+    return { ...ctx, cachePrefix: ctx.cachePrefix + suffix };
   }
 
   private withManifestCachePrefix(
@@ -1532,7 +1543,8 @@ export class Renderer {
   }
 
   async clearCache(ctx: RenderContext, slug?: string): Promise<void> {
-    if (slug) {
+    // Each environment has its own copies of an isolated page, so all pages go.
+    if (slug && !isSSRIsolationEnabled()) {
       await this.cache.clearSlug(slug, ctx);
       return;
     }
