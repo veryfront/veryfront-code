@@ -142,7 +142,10 @@ export interface SourceCapabilityAnalysis {
    */
   readonly unresolvedComputedRead?: SourceLocation;
   /** Where the module first destructures with a key that is refused, such as `{ [key]: text }`. */
-  readonly refusedPatternKey?: Pick<SourceLocation, "line" | "column">;
+  readonly refusedPatternKey?: Pick<SourceLocation, "line" | "column"> & {
+    /** The pattern takes a runtime global apart, so the same read is refused too. */
+    readonly ofRuntimeGlobal: boolean;
+  };
   readonly workers: readonly WorkerUrlClassification[];
   readonly moduleSpecifiers: readonly string[];
   readonly hasUnconstrainedDynamicImport: boolean;
@@ -4930,7 +4933,7 @@ interface MutableSourceCapabilityAnalysis {
   computedImports?: ComputedImportSite[];
   readsVariableKey: boolean;
   unresolvedComputedRead?: ASTNode;
-  refusedPatternKey?: ASTNode;
+  refusedPatternKey?: SourceCapabilityAnalysis["refusedPatternKey"];
   workers: WorkerUrlClassification[];
   moduleSpecifiers: string[];
   hasUnconstrainedDynamicImport: boolean;
@@ -6046,17 +6049,19 @@ function applyObjectPatternCapability(
   const key = staticPropertyKey(node);
   if (!destructuredKeyMayExposeGenerator(key)) return;
   const source = objectPatternSource(node, parents);
-  if (source !== undefined && isGlobalObject(source, scope, nodeScopes)) {
-    analysis.hasDynamicCodeGeneration = true;
-    return;
-  }
+  const ofGlobalObject = source !== undefined && isGlobalObject(source, scope, nodeScopes);
   const mayReadConstructor = key === null || key === "constructor";
   if (
-    source !== undefined &&
+    source !== undefined && !ofGlobalObject &&
     (!mayReadConstructor || isPlainObjectValue(source, scope, nodeScopes))
   ) return;
   analysis.hasDynamicCodeGeneration = true;
-  if (key === null) analysis.refusedPatternKey ??= node;
+  if (key !== null) return;
+  analysis.refusedPatternKey ??= {
+    ...sourcePosition(node),
+    ofRuntimeGlobal: ofGlobalObject ||
+      source !== undefined && isRuntimeGlobal(source, scope, nodeScopes),
+  };
 }
 
 function destructuredKeyMayExposeGenerator(key: string | null): boolean {
@@ -6503,12 +6508,11 @@ function analyzeProgram(program: ASTNode): SourceCapabilityAnalysis {
 
   visit(program);
   const read = analysis.unresolvedComputedRead;
-  const patternKey = analysis.refusedPatternKey;
   return {
     hasDynamicCodeGeneration: analysis.hasDynamicCodeGeneration || analysis.readsVariableKey,
     onlyReadsVariableKeys: analysis.readsVariableKey && !analysis.hasDynamicCodeGeneration,
     ...(read ? { unresolvedComputedRead: sourceLocation(read) } : {}),
-    ...(patternKey ? { refusedPatternKey: sourcePosition(patternKey) } : {}),
+    refusedPatternKey: analysis.refusedPatternKey,
     workers: analysis.workers,
     moduleSpecifiers: analysis.moduleSpecifiers,
     ...(analysis.computedImports ? { computedImports: analysis.computedImports } : {}),

@@ -266,6 +266,22 @@ export function GET() { return new Response(read({ a: "b" }, "a")); }`,
     assertStringIncludes(shared, "Use a Map");
   });
 
+  it("does not suggest a read of a runtime global, which is refused too", () =>
+    withEnv(OWN_PROCESS, async () => {
+      for (const source of ["Deno", "globalThis", "globalThis.Deno"]) {
+        const adapter = project({
+          [ROUTE]: `((k) => { const { [k]: v } = ${source}; })("env");
+export function GET() { return new Response("ok"); }`,
+        });
+        const error = await assertRejects(() =>
+          prepareHandlerModule(options(adapter, ROUTE))
+        ) as Error;
+        assertStringIncludes(error.message, `${ROUTE}:1:19 destructures with a key`);
+        assertStringIncludes(error.message, "Use a Map");
+        assertEquals(error.message.includes("items[id]"), false);
+      }
+    }));
+
   it("marks a build for the project's process, and no other", async () => {
     const adapter = project({ [ROUTE]: `export function GET() { return new Response("ok"); }` });
     const mark = async () => (await prepareHandlerModule(options(adapter, ROUTE))).runsIn;

@@ -229,7 +229,7 @@ function dynamicCodeGenerationMessage(
   const { unresolvedComputedRead: read, refusedPatternKey: key } = analysis;
   // Where reads with a variable key are accepted, the pattern is what is refused.
   if (key && (!read || acceptVariableKeys === true)) {
-    const instead = acceptVariableKeys === true
+    const instead = acceptVariableKeys === true && !key.ofRuntimeGlobal
       ? "Read the value instead, such as items[id]."
       : `Use a Map, or read a literal key such as obj["name"].`;
     return `${GENERIC_DYNAMIC_CODE_MESSAGE} ${path ?? "The module"}:${key.line}:${key.column} ` +
