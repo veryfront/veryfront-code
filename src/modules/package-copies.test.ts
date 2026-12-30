@@ -7,7 +7,13 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it as test } from "#veryfront/testing/bdd.ts";
-import { makeTempDir, mkdir, writeFile, writeTextFile } from "#veryfront/testing/deno-compat.ts";
+import {
+  makeTempDir,
+  mkdir,
+  remove,
+  writeFile,
+  writeTextFile,
+} from "#veryfront/testing/deno-compat.ts";
 import { cacheNamespaceSegment } from "#veryfront/utils/hash-utils.ts";
 import {
   getHttpBundleCacheDir,
@@ -18,6 +24,7 @@ import { embedSourceUrl } from "#veryfront/transforms/esm/source-url-embed.ts";
 import { fromFileUrl, toFileUrl } from "#veryfront/compat/path/index.ts";
 import { isMissingModuleError } from "#veryfront/rendering/orchestrator/module-loader/index.ts";
 import nodeModule from "node:module";
+import { buildTmpDirPath } from "./react-loader/ssr-module-loader/tmp-paths.ts";
 import { setPackageCopy } from "./package-copies.ts";
 
 const cacheDir = `${await makeTempDir()}/ca~che [x]^|`;
@@ -46,14 +53,6 @@ async function load(
   const file = `${folder}/${files++}.mjs`;
   await writeTextFile(file, `export * from ${JSON.stringify(address)};`);
   return await import(toFileUrl(file).href);
-}
-
-/** Imports `address` at run time, in a page module of `project`. */
-async function loadLate(project: string, address: string) {
-  const file = `${getMdxEsmCacheDir()}/${project}/release-1/${files++}.mjs`;
-  await mkdir(file.replace(/[^/]*$/, ""), { recursive: true });
-  await writeTextFile(file, "export const load = (address) => import(address);");
-  return await (await import(toFileUrl(file).href)).load(address);
 }
 
 describe("modules/package-copies", () => {
@@ -121,14 +120,19 @@ describe("modules/package-copies", () => {
   it("keeps projects apart whatever their names are", async () => {
     const address = await writePackage("https://esm.sh/example@4.0.0/index.mjs");
     const states = new Set<object>();
+    // The last two have the folder names of `p` in the component loader.
     const projects = ["framework", "a~b", "a/b", "a%2Fb", "a b", "[a]^|", "ä", "a".repeat(150)];
+    projects.push("p", cacheNamespaceSegment("p"));
+    const release = (project: string) => project === "id-p" ? "id-release-1" : "release-1";
+    for (const project of projects) setPackageCopy(project, release(project), `names ${project}`);
     for (const project of projects) {
-      setPackageCopy(project, "release-1", `names ${project}`);
-      for (const encode of [encodeURIComponent, cacheNamespaceSegment]) {
-        states.add((await load(encode(project), address, encode("release-1"))).state);
-      }
+      const folder = encodeURIComponent(project);
+      states.add((await load(folder, address, release(project))).state);
+      const own = buildTmpDirPath("", project, release(project)).split("/").filter(Boolean);
+      states.add((await load(own.slice(0, 2).join("/"), address, own[2])).state);
     }
     assertEquals(states.size, projects.length);
+    await assertRejects(() => load("framework", address, "other"), Error, "no known project");
   });
 
   it("finds a package whichever way its address is escaped", async () => {
@@ -147,11 +151,13 @@ describe("modules/package-copies", () => {
   it("gives each project its own copy of a module that it imports by its address", async () => {
     start();
     const code = "export const state = { text: 'a%20b' };";
+    const encoded = btoa(`${code}// ${id}`);
     for (
       const address of [
         `data:text/javascript,${code}// ${id}`,
         `data:text/javascript,${code}#${id}`,
-        `data:text/javascript;base64,${btoa(`${code}// ${id}`)}`,
+        `data:text/javascript;base64,${encoded}`,
+        `data:text/javascript;BASE64,${encoded}`,
         `data:application/typescript,${code} type Id = "${id}";`,
       ]
     ) {
@@ -159,32 +165,6 @@ describe("modules/package-copies", () => {
       assertMatch(JSON.stringify(own.state), /a(?: |%20)b/);
       assertEquals((await load(first!, address)).state === own.state, true);
       assertEquals((await load(second!, address)).state === own.state, false);
-    }
-  });
-
-  it("gives each project its own copy of a file from another server", async () => {
-    start();
-    const asked: string[] = [];
-    const server = Deno.serve({ port: 0, onListen: () => {} }, ({ url }) => {
-      const { pathname } = new URL(url);
-      asked.push(pathname);
-      const code = pathname === "/a.js"
-        ? 'export * from "./b.js"; export const late = () => import("./c.js");'
-        : "export const state = {};";
-      return new Response(code, { headers: { "content-type": "text/javascript" } });
-    });
-    try {
-      const address = `http://localhost:${server.addr.port}/a.js#part`;
-      const open = async (project: string) => {
-        const module = await loadLate(project, address);
-        return [module.state, (await module.late()).state];
-      };
-      const states = [...await open(first!), ...await open(second!), ...await open(first!)];
-      assertEquals(new Set(states).size, 4);
-      assertEquals([...new Set(asked)].sort(), ["/a.js", "/b.js", "/c.js"]);
-      await assertRejects(() => loadLate(stranger!, address), Error, "no known project");
-    } finally {
-      await server.shutdown();
     }
   });
 
@@ -237,6 +217,25 @@ describe("modules/package-copies", () => {
     assertNotEquals(named.url, own.url);
     assertEquals(named.state === own.state, false);
     assertEquals((await load(first!, named.url!)).state === own.state, true);
+
+    const data = await load(
+      first!,
+      `data:text/javascript,export const url = import.meta.url;//${id}`,
+    );
+    assertMatch(data.url!, /^file:/);
+    await assertRejects(() => load(second!, data.url!), Error, "another project's packages");
+  });
+
+  it("refuses a copy's folder that leads elsewhere", async () => {
+    const start = () => setPackageCopy("elsewhere", "release-1", `elsewhere ${id}`);
+    start();
+    const own = await load("elsewhere", await writePackage("https://esm.sh/x@1/x.mjs", "url"));
+    const link = fromFileUrl(new URL(own.url!.replace(/\/http-[^/]*$/, "")));
+    await remove(link);
+    await mkdir(link, { recursive: true });
+    assertThrows(start, Error, "doesn't lead to the packages");
+    await remove(link);
+    start();
   });
 
   it("reports a missing package file as a missing module", async () => {

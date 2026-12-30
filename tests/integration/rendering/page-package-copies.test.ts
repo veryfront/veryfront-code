@@ -247,10 +247,10 @@ export default () => "value " + owner;`,
 export default function Page() { return <pre>{"value " + owner}</pre>; }`,
       };
       await withMockFetch(
-        (input, init) =>
-          String(input instanceof Request ? input.url : input).startsWith(remote)
-            ? mock(input, init)
-            : fetch(input, init),
+        (input, init) => {
+          const { url } = new Request(input, init);
+          return url.startsWith(remote) ? mock(input, init) : fetch(input, init);
+        },
         async () => {
           for (const name of ["named-a", "named-b"]) {
             assertEquals(await openSite(name, files), `value ${name}`);

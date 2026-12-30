@@ -8,7 +8,8 @@
  * of its address, and a `data:` module by a file. React and the framework stay one instance.
  * A package that can't be matched to a project fails to load.
  *
- * Packages that the runtime loads itself (`npm:` imports of server packages) stay shared.
+ * Only files that the server stores are covered, not a local project that it imports straight
+ * from its folder. Packages that the runtime loads itself (`npm:` imports of server packages) stay shared.
  * The log names each of them once.
  *
  * Off by default, and only for Deno: set `VERYFRONT_SEPARATE_PAGE_PACKAGES=1`.
@@ -37,9 +38,9 @@ import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { isEsmShUrl } from "#veryfront/transforms/shared/esm-sh-specifier.ts";
 import { extractSourceUrl } from "#veryfront/transforms/esm/source-url-embed.ts";
 import { getHttpBundleCacheDir, getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
+import { buildTmpDirPath } from "#veryfront/modules/react-loader/ssr-module-loader/tmp-paths.ts";
 import { rendererLogger } from "#veryfront/utils";
 import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
-import { cacheNamespaceSegment } from "#veryfront/utils/hash-utils.ts";
 
 interface Hooks {
   resolve(
@@ -66,11 +67,12 @@ const PACKAGE_FILE = /^http-[a-f0-9]+\.mjs$/;
 /** Addresses of the React packages on the package host, with or without a build version. */
 const REACT_PATH = /^\/(?:v\d+\/|stable\/)?(?:react|react-dom|scheduler)(?:@[^/]+)?(?:\/|$)/;
 const REMOTE = /^https?:/;
-const DATA = /^data:([^,]*?)(;base64)?,(.*)$/s;
+const DATA = /^data:([^,]*?)(;\s*base64\s*)?,(.*)$/is;
 const REMOTE_COPY = /#copy-(\d+)$/;
 
 /**
- * Names of copies by module folder and by group. They are numbers, so servers with one cache
+ * Names of copies by module folder, which the page loader and the component loader choose
+ * differently, and by group. They are numbers, so servers with one cache
  * folder use the same links, and none has to be removed.
  */
 const folders = new Map<string, string>();
@@ -172,11 +174,11 @@ function getOwner(address: string | undefined): Owner {
   if (folder) return { copy: folder };
   if (path?.startsWith(places.modules)) {
     const segments = path.slice(places.modules.length).split("/");
-    // The component loader's folders are below one for the framework version.
-    const copy = folders.get(segments.slice(0, 2).join("/")) ??
-      folders.get(segments.slice(1, 3).join("/"));
+    const copy = folders.get(segments.slice(0, 3).join("/")) ??
+      folders.get(segments.slice(0, 2).join("/"));
     if (copy) return { copy };
-    return segments[0] === "framework" ? "everyone" : "unknown";
+    // The framework's files are in this folder itself. A project with that name has folders.
+    return segments.length === 2 && segments[0] === "framework" ? "everyone" : "unknown";
   }
   return path?.startsWith(places.framework) ? "everyone" : "other";
 }
@@ -221,8 +223,8 @@ function placeData(address: string, copy: string): string {
     /(?:%[0-9a-f]{2})+/gi,
     (bytes) => Buffer.from(bytes.replaceAll("%", ""), "hex").toString(),
   );
-  const kind = /\b(json|typescript|wasm)\b/i.exec(type)?.[1]?.toLowerCase() ?? "javascript";
-  const ending = { json: "json", typescript: "mts", wasm: "wasm" }[kind] ?? "mjs";
+  const kind = /\b(json|typescript|jsx|tsx|wasm)\b/i.exec(type)?.[1]?.toLowerCase() ?? "javascript";
+  const ending = { javascript: "mjs", typescript: "mts" }[kind] ?? kind;
   const folder = `${places.copies}${copy}/data`;
   const file = `${folder}/${createHash("sha256").update(address).digest("hex")}.${ending}`;
   if (!existsSync(file)) {
@@ -237,6 +239,12 @@ function placeData(address: string, copy: string): string {
 
 /** The address for a file that isn't a stored package. */
 function placeOther(address: string, parent: string | undefined): string {
+  const named = getFolderCopy(toPath(address));
+  if (named) {
+    const owner = getOwner(parent);
+    if (typeof owner === "object" && owner.copy === named) return address;
+    return fail("A module was loaded from the folder of another project's packages");
+  }
   const isData = DATA.test(address);
   const isRemote = isData || (REMOTE.test(address) && !isReactAddress(address));
   if (!isRemote && !address.includes("/node_modules/")) return address;
@@ -286,20 +294,32 @@ function installHook(): void {
   installed = true;
 }
 
+function readLink(link: string): string | undefined {
+  try {
+    return toFolder(readlinkSync(link));
+  } catch (error) {
+    const { code } = error as { code?: string };
+    if (code === "ENOENT") return undefined;
+    // Something other than a link.
+    if (code === "EINVAL") return "";
+    throw error;
+  }
+}
+
 /** Links the folder of a copy to the shared packages, also after the cache was cleared. */
 function linkPackages(copy: string): void {
   const link = `${places.copies}${copy}${places.packageFolder}`.slice(0, -1);
-  if (existsSync(link)) return;
-  const packages = places.packages.slice(0, -1);
-  mkdirSync(packages, { recursive: true });
-  mkdirSync(dirname(link), { recursive: true });
-  try {
-    symlinkSync(packages, link, "junction");
-  } catch (error) {
-    // Another server can have made the link just now.
-    if ((error as { code?: string }).code !== "EEXIST") throw error;
+  if (!existsSync(places.packages)) mkdirSync(places.packages, { recursive: true });
+  if (readLink(link) === undefined) {
+    mkdirSync(dirname(link), { recursive: true });
+    try {
+      symlinkSync(places.packages.slice(0, -1), link, "junction");
+    } catch (error) {
+      // Another server can have made the link just now.
+      if ((error as { code?: string }).code !== "EEXIST") throw error;
+    }
   }
-  if (toFolder(readlinkSync(link)) !== places.packages) {
+  if (readLink(link) !== places.packages) {
     fail("The folder of a package copy doesn't lead to the packages");
   }
 }
@@ -316,13 +336,16 @@ export function setPackageCopy(projectId: string, sourceId: string, group: strin
     names.set(group, name);
   }
   linkPackages(name);
-  // The folders of the page loader and of the component loader.
-  for (const encode of [encodeURIComponent, cacheNamespaceSegment]) {
-    folders.set(`${encode(projectId)}/${encode(sourceId)}`, name);
-  }
+  folders.set(getFolderKey(getOwnModuleFolder(projectId, sourceId)), name);
+  folders.set(getFolderKey(buildTmpDirPath(getMdxEsmCacheDir(), projectId, sourceId)), name);
 }
 
-/** The folder whose modules get the copy of a content source. */
+/** The part of a module folder's path that tells its content source. */
+function getFolderKey(folder: string): string {
+  return toFolder(folder).slice(places.modules.length, -1);
+}
+
+/** The folder in which the page loader keeps the modules of a content source. */
 export function getOwnModuleFolder(projectId: string, sourceId: string): string {
   return `${toFolder(getMdxEsmCacheDir())}${encodeURIComponent(projectId)}/${
     encodeURIComponent(sourceId)
