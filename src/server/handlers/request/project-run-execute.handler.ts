@@ -474,6 +474,11 @@ interface WorkflowClientView {
   readonly statePersistence?: "durable" | "ephemeral";
   /** False when the durable backend cannot save event and delay waits. */
   readonly persistsEventWaits?: boolean;
+  /**
+   * No other dispatch can observe this run, so the one that executes it waits until it settles. The
+   * control plane ends the request, or the workflow its own timeout.
+   */
+  readonly staysAttached?: boolean;
   register(workflow: unknown): void;
   start(
     workflowId: string,
@@ -1339,6 +1344,7 @@ export async function createRuntimeWorkflowClient(
     return Object.assign(createWorkflowClient({ ...clientConfig, backend, debug: config?.debug }), {
       statePersistence: "durable" as const,
       persistsEventWaits: hasEventWaitSupport(backend),
+      staysAttached: true,
     });
   }
   const redisUrl = projectWorkflowRedisUrl(options.projectId, options);
@@ -1504,7 +1510,9 @@ async function waitForWorkflowResult(
   pollingStopped?: AbortSignal,
   cancelRun?: () => Promise<void>,
 ): Promise<WorkflowRunView> {
-  const deadline = deps.now() + DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS;
+  const deadline = client.staysAttached
+    ? Number.POSITIVE_INFINITY
+    : deps.now() + DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS;
   const polling: WorkflowWaitPollingState = {
     deadline,
     result: undefined,
@@ -2584,7 +2592,7 @@ async function runDiscoveredWorkflow(
         new Promise<{ timedOut: true }>((resolve) => {
           // Another dispatch would take the run away from this execution, so it stays attached
           // until the workflow settles or the control plane ends the request.
-          if (openProgressBackend) return;
+          if (client.staysAttached) return;
           timer = setTimeout(() => {
             signal.removeEventListener("abort", forwardCancellation);
             ReflectApply(TaskAbort, pollingStopped, []);

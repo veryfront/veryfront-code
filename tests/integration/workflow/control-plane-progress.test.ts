@@ -178,6 +178,18 @@ describe("a workflow run whose progress the control plane keeps", () => {
     assertEquals(calls, ["prepare", "finish"]);
   });
 
+  it("has no time limit of its own while the control plane keeps the request open", async () => {
+    const api = new FakeApi();
+    const calls: string[] = [];
+    // An hour passes on this clock with every look at it.
+    let now = 0;
+    const clock = { now: () => (now += 3_600_000) };
+    const slow = () => release(calls, () => delay(50));
+    assertEquals((await dispatch(api, slow(), {}, undefined, clock)).body.status, "waiting");
+    const finished = await dispatch(api, slow(), approve, undefined, clock);
+    assertEquals(finished.body.success, true, JSON.stringify(finished.body));
+  });
+
   it("ends a run that was left in the middle of a step", async () => {
     const api = new FakeApi();
     const calls: string[] = [];
