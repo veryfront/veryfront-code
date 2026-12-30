@@ -295,7 +295,7 @@ export function buildLayoutHeadScript(
     });
     if(node.tagName==="TITLE"&&!isLayoutTitle)title=node;
     var first=head.querySelector("title[${HEAD_REACT_MANAGED_ATTRIBUTE}]")||title;
-    if(isLayoutTitle&&first&&first.parentNode===head&&first!==head.querySelector("title"))head.insertBefore(first,head.querySelector("title"));
+    if(first&&first.parentNode===head&&first!==head.querySelector("title"))head.insertBefore(first,head.querySelector("title"));
   }
   function isStart(node){return usedByReact(node)&&!/^(stylesheet|preload|modulepreload|preconnect|dns-prefetch)$/.test(node.rel)}
   if(title)title.setAttribute("itemprop","");
