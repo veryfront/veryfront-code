@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
+import { cacheMiddleware } from "../middleware/cache/cache.ts";
 import { agent } from "../factory.ts";
 import { encodeConversationRunEvents } from "../conversation/run-events.ts";
 import {
@@ -105,6 +106,51 @@ describe("streamed assistant PII", () => {
       ["[EMAIL]", "[EMAIL]", "[EMAIL]"],
     ]);
   });
+
+  for (const disabled of [false, true]) {
+    it(`filters cached schema responses with security disabled=${disabled}`, async () => {
+      const model = scriptedModel([{
+        text: '{"timestamp":1700000000,"email":"user@example.org"}',
+      }]);
+      model.runtimeCapabilities = { structuredOutput: true };
+      const cache = cacheMiddleware({ strategy: "memory" });
+      try {
+        const runtime = new AgentRuntime("cached-schema", {
+          model: model.modelId,
+          system: "Answer.",
+          ...(disabled ? { security: false as const } : {}),
+          outputSchema: defineSchema((v) =>
+            v.object({ timestamp: v.number(), email: v.string() })
+          )(),
+          resolveModelTransport: async () => ({ model }),
+          middleware: [cache],
+        });
+        const generated = await runtime.generate([]);
+        assertEquals(generated.text.includes("user@example.org"), true);
+        const chunks: string[] = [];
+        const finished: AgentResponse[] = [];
+        const wire = await new Response(
+          await runtime.stream([], {}, {
+            onChunk: (chunk) => chunks.push(chunk),
+            onFinish: (response) => finished.push(response),
+          }),
+        ).text();
+        const expected = {
+          timestamp: 1700000000,
+          email: disabled ? "user@example.org" : "[EMAIL]",
+        };
+        assertEquals(model.callCount, 1);
+        assertEquals(wire.includes("user@example.org"), disabled);
+        assertEquals(finished.length, 1);
+        assertEquals(JSON.parse(chunks.join("")), expected);
+        assertEquals(JSON.parse(finished[0]!.text), expected);
+        assertEquals(finished[0]!.object, expected);
+        assertEquals(JSON.parse(reply(finished[0]!.messages)), expected);
+      } finally {
+        cache.destroy();
+      }
+    });
+  }
 
   for (const mode of ["factory", "legacy", "shadow", "active"] as const) {
     it(`${mode} keeps structured JSON valid while masking string values`, async () => {
