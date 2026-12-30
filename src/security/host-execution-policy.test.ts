@@ -270,9 +270,8 @@ describe("security/host-execution-policy hosted server", () => {
     ] as const
   ) {
     it(`${expected ? "recognizes" : "excludes"} ${name}`, async () => {
-      await withEnv({ ...env }, () => {
-        assertEquals(isHostedServer(), expected);
-      });
+      const hosted = await withEnv({ ...env }, () => Promise.resolve(isHostedServer()));
+      assertEquals(hosted, expected);
     });
   }
 });
