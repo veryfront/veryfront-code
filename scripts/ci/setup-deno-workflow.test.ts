@@ -12,6 +12,7 @@ import { describe, it } from "#std/testing/bdd";
 import { parse } from "#std/yaml/parse";
 import { planIntegrationShard, planSuiteFiles } from "../test/run-suite.ts";
 import { inlinePublicPoolJobs } from "./public-pool-jobs.ts";
+import { expandTaskChain } from "../lint/run-parallel-tasks.ts";
 
 const ACTION_PATH = ".github/actions/setup-deno/action.yml";
 const WORKFLOWS_DIR = ".github/workflows";
@@ -1124,7 +1125,7 @@ jobs:
         .tasks,
       "deno.json tasks",
     );
-    const lintChain = String(tasks["lint:ci"]).split(" && ");
+    const lintChain = expandTaskChain(String(tasks["lint:ci"]));
     const workflowTests = lintChain.find((command) =>
       command.includes("scripts/ci/setup-deno-workflow.test.ts")
     );
@@ -1209,7 +1210,7 @@ jobs:
         `the lint shard must run "${command}" once`,
       );
       assertEquals(
-        String(tasks["verify:quick"]).split(" && ").includes(command),
+        expandTaskChain(String(tasks["verify:quick"])).includes(command),
         true,
         `verify:quick must keep running "${command}"`,
       );
