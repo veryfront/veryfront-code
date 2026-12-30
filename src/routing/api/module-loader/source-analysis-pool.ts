@@ -49,6 +49,11 @@ export type SourceAnalysisWorkerResponse =
   | { readonly id: number; readonly ok: true; readonly importMeta: ImportMetaSites | null }
   | { readonly id: number; readonly ok: false; readonly error: string };
 
+/** Sent once by a worker that cannot limit the memory of its analyses. */
+export interface MemoryLimitNotice {
+  readonly memoryLimit: "unavailable";
+}
+
 /** One analysis worker. It serves one request at a time. */
 export interface AnalysisWorker {
   analyze(source: string, options: SourceParseOptions): Promise<SourceCapabilityAnalysis | null>;
@@ -124,6 +129,20 @@ function workerEntryUrl(): URL {
   return new URL(`./source-analysis-worker-entry${extension}`, import.meta.url);
 }
 
+let memoryLimitWarned = false;
+
+/** Warn the first time a worker of this process has no memory limit. */
+export function warnOnceWithoutMemoryLimit(warn: (message: string) => void): void {
+  if (memoryLimitWarned) return;
+  memoryLimitWarned = true;
+  warn("API route source analysis runs without its memory limit");
+}
+
+/** @internal Let the warning appear again in tests. */
+export function __resetMemoryLimitWarningForTests(): void {
+  memoryLimitWarned = false;
+}
+
 /**
  * A Deno worker running the analysis entry. It runs only Veryfront's own
  * analyzer, which reads project source as text and never executes it. The
@@ -148,8 +167,12 @@ export function createDenoAnalysisWorker(): AnalysisWorker {
     pending = undefined;
     current?.reject(new SourceAnalysisWorkerError(reason));
   };
-  worker.addEventListener("message", (event: MessageEvent<SourceAnalysisWorkerResponse>) => {
+  type WorkerMessage = SourceAnalysisWorkerResponse | MemoryLimitNotice;
+  worker.addEventListener("message", (event: MessageEvent<WorkerMessage>) => {
     const response = event.data;
+    if ("memoryLimit" in response) {
+      return warnOnceWithoutMemoryLimit((message) => logger.warn(message));
+    }
     if (pending?.id === undefined || response?.id !== pending.id) return;
     const current = pending;
     pending = undefined;

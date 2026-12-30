@@ -4,9 +4,12 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { validateHTTPImports } from "./http-validator.ts";
 import {
+  __resetMemoryLimitWarningForTests,
   type AnalysisWorker,
+  createDenoAnalysisWorker,
   ProjectBuildLimiter,
   ProjectBuildLimitError,
+  warnOnceWithoutMemoryLimit,
 } from "./source-analysis-pool.ts";
 import {
   type ImportMetaSites,
@@ -138,6 +141,33 @@ describe("ProjectBuildLimiter", () => {
       await Promise.all(builds);
     } finally {
       limiter.close();
+    }
+  });
+
+  it("warns once when workers have no memory limit", () => {
+    __resetMemoryLimitWarningForTests();
+    const warnings: string[] = [];
+    try {
+      warnOnceWithoutMemoryLimit((message) => warnings.push(message));
+      warnOnceWithoutMemoryLimit((message) => warnings.push(message));
+      assertEquals(warnings.length, 1);
+    } finally {
+      __resetMemoryLimitWarningForTests();
+    }
+  });
+
+  it("limits the memory of a real worker", { ignore: !isDeno }, async () => {
+    __resetMemoryLimitWarningForTests();
+    const worker = createDenoAnalysisWorker();
+    try {
+      assert(await worker.analyze("export const GET = () => 1;", {}));
+      // A worker without the limit would have used up the only warning.
+      const warnings: string[] = [];
+      warnOnceWithoutMemoryLimit((message) => warnings.push(message));
+      assertEquals(warnings.length, 1);
+    } finally {
+      worker.terminate();
+      __resetMemoryLimitWarningForTests();
     }
   });
 

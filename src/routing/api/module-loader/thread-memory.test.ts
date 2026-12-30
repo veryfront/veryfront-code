@@ -36,5 +36,13 @@ describe("openThreadMemory", () => {
   it("offers nothing when the runtime does not", () => {
     const memory = openThreadMemory({ expose: () => {}, read: () => undefined, hide: () => {} });
     assertEquals(memory, undefined);
+    const unsupported = openThreadMemory({
+      expose: () => {
+        throw new Error("not supported");
+      },
+      read: () => undefined,
+      hide: () => {},
+    });
+    assertEquals(unsupported, undefined);
   });
 });

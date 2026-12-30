@@ -34,12 +34,14 @@ const ENGINE: CollectorAccess = {
  */
 export function openThreadMemory(access: CollectorAccess = ENGINE): ThreadMemory | undefined {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    access.expose();
     let collect: unknown;
     try {
+      access.expose();
       collect = access.read();
-    } finally {
       access.hide();
+    } catch {
+      // The runtime does not support this. The caller reports the missing limit.
+      return undefined;
     }
     if (typeof collect !== "function") continue;
     const collectGarbage = collect as () => void;

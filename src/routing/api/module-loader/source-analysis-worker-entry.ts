@@ -15,13 +15,14 @@ import { analyzeSourceCapabilities, locateImportMetaSites } from "./source-capab
 import { openThreadMemory } from "./thread-memory.ts";
 import { setStopFlag, setThreadMemory } from "./value-resolution.ts";
 import type {
+  MemoryLimitNotice,
   SourceAnalysisWorkerRequest,
   SourceAnalysisWorkerResponse,
 } from "./source-analysis-pool.ts";
 
 interface WorkerScope {
   addEventListener(type: "message", listener: (event: MessageEvent<unknown>) => void): void;
-  postMessage(value: SourceAnalysisWorkerResponse): void;
+  postMessage(value: SourceAnalysisWorkerResponse | MemoryLimitNotice): void;
 }
 
 const parser = new BabelParseOnlyParser();
@@ -42,7 +43,9 @@ function isRequest(value: unknown): value is SourceAnalysisWorkerRequest {
 }
 
 function serve(scope: WorkerScope): void {
-  setThreadMemory(openThreadMemory());
+  const memory = openThreadMemory();
+  setThreadMemory(memory);
+  if (memory === undefined) scope.postMessage({ memoryLimit: "unavailable" });
   scope.addEventListener("message", (event) => {
     const request = event.data;
     if (!isRequest(request)) return;
