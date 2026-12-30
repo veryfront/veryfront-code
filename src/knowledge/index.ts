@@ -1809,9 +1809,11 @@ export function createSearchKnowledgeTool(
       "page_info.next is present only when more results exist: to continue, pass it as cursor. " +
       "Never write a cursor yourself."
     : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target.";
-  const quoteRule = "Copy every quote character for character from a single returned passage. " +
+  const quoteRule =
+    "Copy every quote character for character from a single returned passage or document. " +
     "Never edit or add brackets inside quotation marks, even to fix grammar. " +
     "Rephrase your own sentence around the quote or quote a shorter exact span. " +
+    "Prefer a span of at least six words when possible so it can be cited. " +
     "Keep paraphrases outside quotation marks.";
 
   return tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>({

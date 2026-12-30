@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
+  assertExists,
   assertInstanceOf,
   assertRejects,
   assertStringIncludes,
@@ -67,8 +68,11 @@ describe("hosted knowledge source binding", () => {
       });
       if (!source) throw new Error("knowledge source expected");
       const [tool] = await source.listTools();
+      assertExists(tool);
       assertEquals(tool.name, "veryfront__search_knowledge");
       assertStringIncludes(tool.description, "character for character");
+      assertStringIncludes(tool.description, "single returned passage or document");
+      assertStringIncludes(tool.description, "at least six words when possible");
       assertStringIncludes(tool.description, "Never edit or add brackets inside quotation marks");
       assertStringIncludes(tool.description, "Rephrase your own sentence around the quote");
     }
