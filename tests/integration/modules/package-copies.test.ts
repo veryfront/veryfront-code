@@ -159,6 +159,7 @@ describe("modules/package-copies", () => {
         `data:text/javascript;base64,${encoded}`,
         `data:text/javascript;name=x.json;BASE64,${encoded}`,
         `data:application/typescript,${code} type Id = "${id}";`,
+        `data:video/mp2t,${code} type Id = "${id}";`,
       ]
     ) {
       const own = await load(first!, address);
@@ -260,6 +261,22 @@ describe("modules/package-copies", () => {
     assertThrows(start, Error, "doesn't lead to the packages");
     await remove(link);
     start();
+  });
+
+  it("restores a copy's folder for an import after the cache was cleared", async () => {
+    start();
+    const address = await writePackage("https://esm.sh/late@1/x.mjs", "url");
+    const own = await load(first!, address);
+    const link = fromFileUrl(new URL(own.url!.replace(/\/http-[^/]*$/, "")));
+    const other = await writePackage("https://esm.sh/late@2/x.mjs");
+    await remove(link);
+    assertNotEquals((await load(first!, other)).state, undefined);
+  });
+
+  it("refuses a second cache folder in one process", async () => {
+    start();
+    const folder = await makeTempDir();
+    runWithCacheDir(folder, () => assertThrows(start, Error, "one cache folder per process"));
   });
 
   it("reports a missing package file as a missing module", async () => {

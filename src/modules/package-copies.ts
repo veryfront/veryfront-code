@@ -68,6 +68,13 @@ const PACKAGE_FILE = /^http-[a-f0-9]+\.mjs$/;
 const REACT_PATH = /^\/(?:v\d+\/|stable\/)?(?:react|react-dom|scheduler)(?:@[^/]+)?(?:\/|$)/;
 const REMOTE = /^https?:/;
 const DATA = /^data:([^,]*?)(;\s*base64\s*)?,(.*)$/is;
+/** File endings for kinds of modules. The last two types are what `.ts` files can have. */
+const TYPE_ENDINGS: Record<string, string> = {
+  javascript: "mjs",
+  typescript: "mts",
+  mp2t: "mts",
+  "mpeg-tts": "mts",
+};
 const REMOTE_COPY = /#copy-(\d+)$/;
 
 /**
@@ -162,6 +169,16 @@ function isReactFile(file: string): boolean | undefined {
   return isReact;
 }
 
+/** The owner of a file that one of the loaders stored. */
+function getModuleOwner(path: string): Owner {
+  const segments = path.slice(places.modules.length).split("/");
+  const copy = folders.get(segments.slice(0, 3).join("/")) ??
+    folders.get(segments.slice(0, 2).join("/"));
+  if (copy) return { copy };
+  // The framework's files are in this folder itself. A project with that name has folders.
+  return segments.length === 2 && segments[0] === "framework" ? "everyone" : "unknown";
+}
+
 function getOwner(address: string | undefined): Owner {
   if (!address) return "other";
   const remote = REMOTE.test(address) && REMOTE_COPY.exec(address)?.[1];
@@ -174,14 +191,7 @@ function getOwner(address: string | undefined): Owner {
   const path = toPath(address);
   const folder = getFolderCopy(path);
   if (folder) return { copy: folder };
-  if (path?.startsWith(places.modules)) {
-    const segments = path.slice(places.modules.length).split("/");
-    const copy = folders.get(segments.slice(0, 3).join("/")) ??
-      folders.get(segments.slice(0, 2).join("/"));
-    if (copy) return { copy };
-    // The framework's files are in this folder itself. A project with that name has folders.
-    return segments.length === 2 && segments[0] === "framework" ? "everyone" : "unknown";
-  }
+  if (path?.startsWith(places.modules)) return getModuleOwner(path);
   if (path && pageFiles.has(path)) return "unknown";
   return path?.startsWith(places.framework) ? "everyone" : "other";
 }
@@ -213,6 +223,7 @@ function placePackage(address: string, target: PackageFile, parent: string | und
   }
   if (copy !== undefined) countCopy(copy);
   if (copy === target.copy) return address;
+  if (copy !== undefined) linkPackages(copy);
   const folder = copy === undefined
     ? places.packages
     : `${places.copies}${copy}${places.packageFolder}`;
@@ -228,8 +239,8 @@ function placeData(address: string, copy: string): string {
     (_, byte: string) => String.fromCharCode(parseInt(byte, 16)),
   );
   const media = type.split(";")[0]!.toLowerCase();
-  const kind = /\b(json|typescript|jsx|tsx|wasm)\b/.exec(media)?.[1] ?? "javascript";
-  const ending = { javascript: "mjs", typescript: "mts" }[kind] ?? kind;
+  const kind = /\b(json|typescript|jsx|tsx|wasm|mp2t|mpeg-tts)\b/.exec(media)?.[1] ?? "javascript";
+  const ending = TYPE_ENDINGS[kind] ?? kind;
   const folder = `${places.copies}${copy}/data`;
   const file = `${folder}/${createHash("sha256").update(address).digest("hex")}.${ending}`;
   if (!existsSync(file)) {
@@ -283,6 +294,9 @@ function placeOther(address: string, parent: string | undefined): string {
  */
 const hooks: Hooks = {
   resolve(specifier, context, next) {
+    // A late import can come after the cache was cleared.
+    const parentCopy = getFolderCopy(toPath(context.parentURL ?? ""));
+    if (parentCopy) linkPackages(parentCopy);
     const result = next(specifier, context);
     const target = parsePackage(result.url);
     const url = target
@@ -298,10 +312,13 @@ export function arePackagesSeparate(): boolean {
 
 /** Installs the hook once. While that fails, each page fails, too. */
 function installHook(): void {
-  if (installed) return;
+  const folder = getHttpBundleCacheDir();
+  if (installed) {
+    if (toFolder(folder) === places.packages) return;
+    return fail("Packages of projects can only be separated in one cache folder per process");
+  }
   const { registerHooks } = nodeModule as { registerHooks?: (hooks: Hooks) => void };
   if (!registerHooks) return fail("This runtime can't separate the packages of projects");
-  const folder = getHttpBundleCacheDir();
   places.packages = toFolder(folder);
   places.packageFolder = `/${basename(folder)}/`;
   places.copies = `${toFolder(dirname(folder))}copy-`;
