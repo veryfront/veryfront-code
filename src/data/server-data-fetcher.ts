@@ -104,6 +104,13 @@ function appendIdentityPart(parts: string[], value: string): void {
   parts.push(`${value.length}:${value}`);
 }
 
+function assertProjectEnvAvailable(projectEnv: ProjectEnvSnapshot | undefined): void {
+  if (!isProjectEnvUnavailable(projectEnv)) return;
+  throw PROJECT_EXECUTION_UNAVAILABLE.create({
+    detail: "The project environment is unavailable",
+  });
+}
+
 /**
  * The project worker a data fetch (or, with kind `"ssr"`, a page render) runs
  * in. Both kinds share one identity: the same project, source generation,
@@ -115,11 +122,7 @@ export async function resolveDataWorkerAdmission(
 ): Promise<DataWorkerAdmission> {
   const sourceIntegrationPolicy = requireActiveSourceIntegrationPolicy();
   const projectEnv = getTrustedProjectEnvSnapshot();
-  if (isProjectEnvUnavailable(projectEnv)) {
-    throw PROJECT_EXECUTION_UNAVAILABLE.create({
-      detail: "The project environment is unavailable",
-    });
-  }
+  assertProjectEnvAvailable(projectEnv);
   const skills = snapshotWorkerSkillCatalog();
   const hasScope = options.workerScope !== undefined;
   const hasGeneration = options.sourceGeneration !== undefined;
@@ -302,13 +305,15 @@ export class ServerDataFetcher {
     );
   }
 
-  private runGuarded(
+  private async runGuarded(
     context: DataContext,
     options: ServerDataFetchOptions | undefined,
     useIsolation: boolean,
     run: () => Promise<DataResult>,
     timeoutMs: number = DATA_FETCH_TIMEOUT_MS,
   ): Promise<DataResult> {
+    // Says nothing about the project's data, so it stays out of the breaker.
+    if (useIsolation) assertProjectEnvAvailable(getTrustedProjectEnvSnapshot());
     const pathname = context.url?.pathname ?? "unknown";
     // The breaker is per project. The host-owned scope comes first: the
     // application request a data function sees has its routing headers
@@ -325,7 +330,7 @@ export class ServerDataFetcher {
       successThreshold: 2,
     });
 
-    return withSpan(
+    return await withSpan(
       "data.fetch_server",
       async () => {
         const start = performance.now();
@@ -345,8 +350,6 @@ export class ServerDataFetcher {
           }, {
             isNeutralError: () =>
               options?.repeatsFailure === true ||
-              // Says nothing about the project's data.
-              useIsolation && isProjectEnvUnavailable(getTrustedProjectEnvSnapshot()) ||
               context.signal?.aborted === true && !(context.signal.reason instanceof TimeoutError),
           });
 
