@@ -48,14 +48,20 @@ export const SERVER_START_TIME: number = Date.now();
 
 export interface BuildVersion {
   framework: string;
+  /** Local restarts invalidate the document. Hosted replicas share zero. */
   serverStart: number;
+  projectRevision?: string;
   projectUpdated?: string;
 }
 
-export function createBuildVersion(projectUpdated?: string): BuildVersion {
+export function createBuildVersion(
+  projectUpdated?: string,
+  options?: { isLocalProject: boolean; projectRevision?: string },
+): BuildVersion {
   return {
     framework: RUNTIME_VERSION,
-    serverStart: SERVER_START_TIME,
+    serverStart: options?.isLocalProject === false ? 0 : SERVER_START_TIME,
+    projectRevision: options?.projectRevision,
     projectUpdated,
   };
 }
