@@ -69,6 +69,11 @@ process can receive requests. The executor must be ready before `render()`.
 A request whose grant expires during shared publication or readiness frees
 its slot at expiry. The launch continues for other waiters.
 
+After dispatch, a disconnected caller stops waiting for response headers.
+The pool still counts the render until execution fails, the response settles
+or the executor confirms shutdown. If headers arrive late, the renderer
+cancels the response body and waits for cancellation to finish.
+
 The supervisor supplies separate budgets for `prepare()` (`publicationTimeoutMs`)
 and `start()` (`launchTimeoutMs`). Each is a positive integer within the portable
 timer range. Each deadline starts once, even if all waiters leave. Later
