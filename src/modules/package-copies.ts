@@ -21,6 +21,8 @@ import { getHostEnv } from "#veryfront/platform/compat/process/env.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { extractSourceUrl } from "#veryfront/transforms/esm/source-url-embed.ts";
 import { getHttpBundleCacheDir, getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
+import { rendererLogger } from "#veryfront/utils";
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { cacheNamespaceSegment } from "#veryfront/utils/hash-utils.ts";
 
 interface Hooks {
@@ -36,6 +38,7 @@ interface Hooks {
   ): unknown;
 }
 
+const logger = rendererLogger.component("package-copies");
 const BUNDLE_NAME = /^http-[a-f0-9]+\.mjs$/;
 /** Addresses of the React packages on the package host, with or without a build version. */
 const REACT_PATH = /^\/(?:v\d+\/|stable\/)?(?:react|react-dom|scheduler)(?:@[^/]+)?(?:\/|$)/;
@@ -44,6 +47,8 @@ const REACT_PATH = /^\/(?:v\d+\/|stable\/)?(?:react|react-dom|scheduler)(?:@[^/]
 const folders = new Map<string, string>();
 const names = new Map<string, string>();
 const reactFiles = new Map<string, boolean>();
+/** The copies that have loaded a package. The runtime keeps them until the server stops. */
+const loaded = new Set<string>();
 let bundles: string | undefined;
 let modules: string | undefined;
 let framework: string | undefined;
@@ -96,6 +101,13 @@ function isReactFile(file: string): boolean | undefined {
   return isReact;
 }
 
+/** Logs the number of copies in this server, for no project in particular. */
+function countCopy(copy: string): void {
+  if (loaded.has(copy)) return;
+  loaded.add(copy);
+  runOutsideRequests(() => logger.info("Package copies in this server", { copies: loaded.size }));
+}
+
 /** The copy that a module of this parent gets, or undefined for the framework's own. */
 function getCopyFor(parentAddress: string | undefined): string | undefined {
   if (!parentAddress) return fail("A package was loaded without a module that names a project");
@@ -123,6 +135,7 @@ const hooks: Hooks = {
     const isReact = isReactFile(target.file);
     // The parent decides, so naming the address of another copy gives the parent's own.
     const copy = isReact ? undefined : getCopyFor(context.parentURL);
+    if (copy !== undefined) countCopy(copy);
     if (copy === target.copy) return result;
     return {
       ...result,

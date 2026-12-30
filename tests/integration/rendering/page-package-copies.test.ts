@@ -3,6 +3,7 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { withStoredSite } from "../routing/stored-site.test-helpers.ts";
 
 const FLAG = "VERYFRONT_SEPARATE_PAGE_PACKAGES";
@@ -125,6 +126,37 @@ export default function Page() { return <pre>value late</pre>; }`,
         const shown = await openSite("variables", files, path, "pages", "production", value);
         assertEquals(shown, `value ${value} ${value} true`);
       }
+    }));
+
+  it("gives each project and set of variables its own files from another server", () =>
+    separately(async () => {
+      const id = crypto.randomUUID();
+      const remote = `https://files.example.com/${id}/`;
+      const code: Record<string, string> = {
+        [`${remote}helper.js`]: `export { helper } from "./deep.js";`,
+        [`${remote}deep.js`]: `export const helper = String(process.env.NAME);`,
+      };
+      const { fetch } = globalThis;
+      const mock: typeof fetch = (input, init) => {
+        const found = code[String(input instanceof Request ? input.url : input).split("?")[0]!];
+        const headers = { "content-type": "application/javascript" };
+        return found ? Promise.resolve(new Response(found, { headers })) : fetch(input, init);
+      };
+      const files = {
+        "pages/shop/index.tsx": `import { helper } from "${remote}helper.js";
+export default function Page() { return <pre>{"value " + helper}</pre>; }`,
+      };
+      await withMockFetch(mock, async () => {
+        const visits = [["remote-a", "one"], ["remote-b", "two"], ["remote-a", "three"], [
+          "remote-a",
+          "one",
+        ]];
+        for (const [visit, [name, value]] of visits.entries()) {
+          const path = `/shop?visit=${visit}`;
+          const shown = await openSite(name!, files, path, "pages", "production", value);
+          assertEquals(shown, `value ${value}`);
+        }
+      });
     }));
 
   it("keeps common packages working on component, data and MDX pages", () =>
