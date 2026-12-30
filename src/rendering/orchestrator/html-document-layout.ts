@@ -256,8 +256,8 @@ export function findOverriddenLayoutTags(
  *   attributes and has no effect, as long as the page has another such tag.
  *
  * The last two go on after the start, because a layout's tags may arrive late.
- * A tag that React uses always stays. The script has to be the last element of
- * the head.
+ * A tag that React uses always stays. The script ignores its own changes, and it
+ * has to be the last element of the head.
  */
 export function buildLayoutHeadScript(
   layout: Pick<LayoutDocument, "titles">,
@@ -299,10 +299,11 @@ export function buildLayoutHeadScript(
   }
   function isStart(node){return usedByReact(node)&&!/^(stylesheet|preload|modulepreload|preconnect|dns-prefetch)$/.test(node.rel)}
   if(title)title.setAttribute("itemprop","");
-  new MutationObserver(function(records){
+  new MutationObserver(function(records,observer){
     var starts=false;
     records.forEach(function(r){r.addedNodes.forEach(function(node){starts=isStart(node)||starts;added(node)})});
     started=started||starts;
+    observer.takeRecords();
   }).observe(head,{childList:true});
 })();
 </script>`;

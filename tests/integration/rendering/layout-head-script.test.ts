@@ -217,6 +217,21 @@ describe("the head of a layout that also runs in the browser", () => {
     }
   });
 
+  it("comes to rest when the page has two titles", async () => {
+    const title = (text: string) => React.createElement("title", { key: text }, text);
+    await render([TAGS[1], title("Tab 1")]);
+    let changes = 0;
+    const observer = new dom.window.MutationObserver(() => {
+      // Ends a loop, so that the test fails instead of never ending.
+      if (++changes === 20) dom.window.document.head.replaceChildren();
+    });
+    observer.observe(dom.window.document.head, { childList: true });
+    await render([TAGS[1], title("Tab 1"), title("Layout"), title("Other")]);
+    observer.disconnect();
+    assertEquals(changes < 5, true, `${changes} changes`);
+    assertEquals(dom.window.document.title, "Other");
+  });
+
   it("shows a new title of the page that is the same as a layout's", async () => {
     const title = (text: string) => React.createElement("title", { key: text }, text);
     await render([TAGS[1], title("Tab 1")]);
