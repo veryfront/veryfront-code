@@ -1,0 +1,133 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  __resetPatternCheckWarningForTests,
+  type SourceAnalyzer,
+  validateHTTPImports,
+} from "./http-validator.ts";
+import { analyzePatterns } from "./pattern-check.ts";
+import type { SourceCapabilityAnalysis } from "./source-capability-analyzer.ts";
+import { __setStepLimitForTests } from "./value-resolution.ts";
+
+const ACCEPTED: SourceCapabilityAnalysis = {
+  hasDynamicCodeGeneration: false,
+  onlyReadsVariableKeys: false,
+  workers: [],
+  moduleSpecifiers: ["./a.ts"],
+  hasUnconstrainedDynamicImport: false,
+  hasDynamicImport: false,
+  usesImportMeta: false,
+  usesJsx: false,
+};
+
+const REFUSED: Record<string, SourceCapabilityAnalysis> = {
+  "generated code": { ...ACCEPTED, hasDynamicCodeGeneration: true },
+  "a remote import": { ...ACCEPTED, moduleSpecifiers: ["https://blocked.example/a.js"] },
+  "a runtime module": { ...ACCEPTED, moduleSpecifiers: ["node:vm"] },
+  "a worker": { ...ACCEPTED, workers: [{ kind: "dynamic" }] },
+  "a dynamic import": { ...ACCEPTED, hasUnconstrainedDynamicImport: true },
+  "a complex module": { ...ACCEPTED, tooComplex: true },
+};
+
+type SecondCheck = () => Promise<SourceCapabilityAnalysis | null>;
+
+const SECOND: Record<string, SecondCheck> = {
+  "accepts": () => Promise.resolve(ACCEPTED),
+  "has nothing to add": () => Promise.resolve(null),
+  "reaches a limit": () => Promise.resolve({ ...REFUSED["generated code"]!, tooComplex: true }),
+  "fails": () => Promise.reject(new TypeError("secret source text")),
+  "throws": () => {
+    throw new TypeError("secret source text");
+  },
+  "refuses": () => Promise.resolve(REFUSED["generated code"]!),
+};
+
+async function answer(
+  first: SourceCapabilityAnalysis | null,
+  analyzeSecond: SecondCheck,
+): Promise<{ answer: string; asked: number }> {
+  let asked = 0;
+  const analyze: SourceAnalyzer = Object.assign(() => Promise.resolve(first), {
+    analyzePatterns: () => {
+      asked++;
+      return analyzeSecond();
+    },
+  });
+  try {
+    const scan = await validateHTTPImports("export {};", [], { analyze, path: "route.ts" });
+    return { answer: JSON.stringify(scan), asked };
+  } catch (error) {
+    return { answer: error instanceof Error ? error.message : "", asked };
+  }
+}
+
+describe("routing/api/module-loader the second source check", () => {
+  for (const [name, first] of Object.entries({ ...REFUSED, "an unreadable module": null })) {
+    it(`never changes the first check's refusal of ${name}`, async () => {
+      const alone = await answer(first, SECOND["has nothing to add"]!);
+      assertEquals(alone.answer.includes("handler build failed"), true);
+      for (const second of Object.values(SECOND)) {
+        assertEquals(await answer(first, second), { answer: alone.answer, asked: 0 });
+      }
+    });
+  }
+
+  it("can only refuse a module that the first check accepts", async () => {
+    const alone = await answer(ACCEPTED, SECOND["has nothing to add"]!);
+    assertEquals(JSON.parse(alone.answer).specifiers, ["./a.ts"]);
+    for (const [name, second] of Object.entries(SECOND)) {
+      const both = await answer(ACCEPTED, second);
+      if (name === "refuses") {
+        assertEquals(both.answer.includes("dynamic code generation"), true);
+      } else assertEquals(both, alone, name);
+    }
+    for (const refusal of Object.values(REFUSED)) {
+      const both = await answer(ACCEPTED, () => Promise.resolve(refusal));
+      if (refusal.tooComplex) assertEquals(both, alone);
+      else assertEquals(both.answer, (await answer(refusal, SECOND["accepts"]!)).answer);
+    }
+  });
+
+  it("does not run for a module without patterns", async () => {
+    const first = { ...ACCEPTED, hasPatterns: false };
+    assertEquals((await answer(first, SECOND["refuses"]!)).asked, 0);
+  });
+
+  it("logs a failure once, without the module's text", async () => {
+    const warnings: string[] = [];
+    const original = console.warn;
+    console.warn = (...values: unknown[]) => warnings.push(values.map(String).join(" "));
+    __resetPatternCheckWarningForTests();
+    try {
+      await answer(ACCEPTED, SECOND["fails"]!);
+      await answer(ACCEPTED, SECOND["throws"]!);
+    } finally {
+      console.warn = original;
+    }
+    assertEquals(warnings.length, 1);
+    assertEquals(warnings[0]!.includes("TypeError"), true);
+    assertEquals(warnings[0]!.includes("secret"), false);
+  });
+
+  it("has nothing to add at its step limit", async () => {
+    const source = "const { a: { b } } = { a: { b: require } }; export { b };";
+    assertEquals((await analyzePatterns(source, {}))?.hasDynamicCodeGeneration, true);
+    __setStepLimitForTests(3);
+    try {
+      assertEquals(await analyzePatterns(source, {}), null);
+    } finally {
+      __setStepLimitForTests();
+    }
+    assertEquals(await analyzePatterns("export const { a } = 1, b = 2;", {}) === null, false);
+    assertEquals(await analyzePatterns("export const b = 2;", {}), null);
+  });
+
+  it("names the place in the module and none of its own names", async () => {
+    const read = (await analyzePatterns(
+      "export const f = (o, k) => {\n  const { a: { [k]: v } = o } = o;\n  return v;\n};",
+      {},
+    ))?.unresolvedComputedRead;
+    assertEquals([read?.line, read?.expression], [2, "…[k]"]);
+  });
+});

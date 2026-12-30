@@ -1,0 +1,408 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { validateHTTPImports } from "./http-validator.ts";
+
+/**
+ * Each form takes `VALUE` out with a pattern, next to the same code written
+ * with property reads. `v` holds the value in both.
+ */
+const FORMS: Record<string, readonly [pattern: string, reads: string]> = {
+  "a property": ["const { a: v } = { a: VALUE }; USE", "const v = ({ a: VALUE }).a; USE"],
+  "a quoted property": [
+    "const { 'a': v } = { a: VALUE }; USE",
+    "const v = ({ a: VALUE })['a']; USE",
+  ],
+  "a template property": [
+    "const { [`a`]: v } = { a: VALUE }; USE",
+    "const v = ({ a: VALUE })[`a`]; USE",
+  ],
+  "a nested property": [
+    "const { a: { b: v } } = { a: { b: VALUE } }; USE",
+    "const v = ({ a: { b: VALUE } }).a.b; USE",
+  ],
+  "a default value": ["const { a: v = VALUE } = o; USE", "const v = o.a ?? (VALUE); USE"],
+  "a nested default value": [
+    "const { a: { b: v = VALUE } } = o; USE",
+    "const v = o.a.b ?? (VALUE); USE",
+  ],
+  "a default object": [
+    "const { a: { b: v } = { b: VALUE } } = o; USE",
+    "const t = o.a ?? { b: VALUE }; const v = t.b; USE",
+  ],
+  "a default in the rest of the parameters": [
+    "((...[v = VALUE]) => { USE })(o)",
+    "((...p) => { const v = p[0] ?? (VALUE); USE })(o)",
+  ],
+  "a list item": ["const [v] = [VALUE]; USE", "const v = [VALUE][0]; USE"],
+  "a list item's default": ["const [v = VALUE] = o; USE", "const v = o[0] ?? (VALUE); USE"],
+  "the rest of a list": ["const [...[v]] = [VALUE]; USE", "const v = [...[VALUE]][0]; USE"],
+  "a later rest of a list": [
+    "const [...r] = [0, VALUE]; const v = r[1]; USE",
+    "const r = [...[0, VALUE]]; const v = r[1]; USE",
+  ],
+  "a property of a list item": [
+    "const [{ a: v }] = [{ a: VALUE }]; USE",
+    "const v = [{ a: VALUE }][0].a; USE",
+  ],
+  "a list item of a property": [
+    "const { a: [v] } = { a: [VALUE] }; USE",
+    "const v = ({ a: [VALUE] }).a[0]; USE",
+  ],
+  "the rest of an object": [
+    "const { ...r } = { a: VALUE }; const v = r.a; USE",
+    "const r = { ...{ a: VALUE } }; const v = r.a; USE",
+  ],
+  "a repeated declaration": [
+    "var v = {}; var { a: v } = { a: VALUE }; USE",
+    "var v = {}; var v = ({ a: VALUE }).a; USE",
+  ],
+  "an assignment": [
+    "let v = {}; ({ a: v } = { a: VALUE }); USE",
+    "let v = {}; v = ({ a: VALUE }).a; USE",
+  ],
+  "an assignment with a type": [
+    "let v: any = {}; ({ a: (v as any) } = { a: VALUE }); USE",
+    "let v: any = {}; (v as any) = ({ a: VALUE }).a; USE",
+  ],
+  "a nested assignment": [
+    "let v = {}; ({ a: { b: v } } = { a: { b: VALUE } }); USE",
+    "let v = {}; v = ({ a: { b: VALUE } }).a.b; USE",
+  ],
+  "an assignment's default": [
+    "let v = {}; ({ a: v = VALUE } = o); USE",
+    "let v = {}; v = o.a ?? (VALUE); USE",
+  ],
+  "a list assignment": ["let v = {}; [v] = [VALUE]; USE", "let v = {}; v = [VALUE][0]; USE"],
+  "an assignment in an inner block": [
+    "let v = {}; { const s = { a: VALUE }; ({ a: v } = s); } USE",
+    "let v = {}; { const s = { a: VALUE }; v = s.a; } USE",
+  ],
+  "an assignment to a property": [
+    "const t = {}; ({ a: t.p } = { a: VALUE }); const v = t.p; USE",
+    "const t = {}; t.p = ({ a: VALUE }).a; const v = t.p; USE",
+  ],
+  "a parameter's default": [
+    "return (({ a: v = VALUE }) => { USE })(o);",
+    "return ((p) => { const v = p.a ?? (VALUE); USE })(o);",
+  ],
+  "a nested parameter's default": [
+    "return (({ a: { b: v } = { b: VALUE } }) => { USE })(o);",
+    "return ((p) => { const t = p.a ?? { b: VALUE }; const v = t.b; USE })(o);",
+  ],
+  "a whole parameter's default": [
+    "return (({ a: v } = { a: VALUE }) => { USE })();",
+    "return ((p) => { const t = p ?? { a: VALUE }; const v = t.a; USE })();",
+  ],
+  "a caught error": [
+    "try { o(); } catch ({ a: v = VALUE }) { USE }",
+    "try { o(); } catch (e) { const v = e.a ?? (VALUE); USE }",
+  ],
+  "a loop": [
+    "for (const { a: v } of [{ a: VALUE }]) { USE }",
+    "for (const i of [0]) { const v = [{ a: VALUE }][0].a; USE }",
+  ],
+  "a loop's default": [
+    "for (const { a: v = VALUE } of o) { USE }",
+    "for (const i of o) { const v = i.a ?? (VALUE); USE }",
+  ],
+  "a loop that assigns": [
+    "let v = {}; for ({ a: v = VALUE } of o) { USE }",
+    "let v = {}; for (const i of o) { v = i.a ?? (VALUE); USE }",
+  ],
+  "a variable key": [
+    "const { [k]: v } = { a: VALUE }; USE",
+    "const v = ({ a: VALUE })[k]; USE",
+  ],
+  "a nested variable key": [
+    "const { a: { [k]: v } } = { a: { b: VALUE } }; USE",
+    "const v = ({ a: { b: VALUE } }).a[k]; USE",
+  ],
+};
+
+const VALUES = [
+  "require",
+  "process",
+  "process.getBuiltinModule",
+  "Deno",
+  "Object.assign",
+  "Object.getOwnPropertyDescriptor",
+  "Object.setPrototypeOf",
+  "Reflect",
+  "Reflect.get",
+  "globalThis",
+  "Worker",
+  "() => 1",
+  "{ x: 1 }",
+  "[1]",
+  "'text'",
+  "1",
+];
+
+const USES = [
+  "return v;",
+  "return v.x;",
+  "return v[k];",
+  "return v[0];",
+  "return v('node:path');",
+  "return v.constructor;",
+  "return new v.Command('ls');",
+  "return new v(k);",
+  "return v(k, 'constructor');",
+  "return v.get(k, 'constructor');",
+  "return v.getBuiltinModule('path');",
+  "return n[v];",
+];
+
+function moduleSource(form: string, value: string, use: string): string {
+  const body = form.replaceAll("VALUE", () => value).replaceAll("USE", () => use);
+  return `export const read = (o, k, n) => { ${body} };`;
+}
+
+async function isAccepted(source: string, acceptVariableKeys: boolean): Promise<boolean> {
+  try {
+    await validateHTTPImports(source, [], { acceptVariableKeys });
+    return true;
+  } catch (error) {
+    // Only a refusal is an answer: a module that does not parse proves nothing.
+    assert(error instanceof Error && !error.message.includes("could not parse"), source);
+    return false;
+  }
+}
+
+describe("routing/api/module-loader values taken out by a pattern", () => {
+  for (const [name, [pattern, reads]] of Object.entries(FORMS)) {
+    it(`treats ${name} like the same property read`, async () => {
+      const differences: string[] = [];
+      for (const value of VALUES) {
+        for (const use of USES) {
+          for (const acceptVariableKeys of [false, true]) {
+            const source = moduleSource(pattern, value, use);
+            const accepted = await isAccepted(source, acceptVariableKeys);
+            if (!accepted) continue;
+            const same = await isAccepted(moduleSource(reads, value, use), acceptVariableKeys);
+            if (!same) differences.push(source);
+          }
+        }
+      }
+      assertEquals(differences, []);
+    });
+  }
+
+  const EXPORTS: Record<string, readonly [pattern: string, reads: string]> = {
+    "a property": ["export const { a: v } = { a: VALUE };", "export const v = ({ a: VALUE }).a;"],
+    "a default value": [
+      "const o = {}; export const { a: v = VALUE } = o;",
+      "const o = {}; export const v = o.a ?? (VALUE);",
+    ],
+    "a nested default value": [
+      "const o = {}; export const { a: { b: v } = { b: VALUE } } = o;",
+      "const o = {}; const t = o.a ?? { b: VALUE }; export const v = t.b;",
+    ],
+    "a list item's default": [
+      "const o = []; export const [v = VALUE] = o;",
+      "const o = []; export const v = o[0] ?? (VALUE);",
+    ],
+    "a name declared before": [
+      "const { a: { b: v } } = { a: { b: VALUE } }; export { v };",
+      "const v = ({ a: { b: VALUE } }).a.b; export { v };",
+    ],
+  };
+  for (const [name, [pattern, reads]] of Object.entries(EXPORTS)) {
+    it(`treats ${name} in an export like the same property read`, async () => {
+      const differences: string[] = [];
+      for (const value of VALUES) {
+        const source = pattern.replaceAll("VALUE", () => value);
+        if (
+          await isAccepted(source, false) &&
+          !await isAccepted(reads.replaceAll("VALUE", () => value), false)
+        ) differences.push(source);
+      }
+      assertEquals(differences, []);
+    });
+  }
+
+  const REFUSED: Record<string, readonly string[]> = {
+    "a class given to a variable that holds an object": [
+      "let o = { run: require }; ({ a: o = class {} } = {}); o.run('q');",
+      "export const f = (o = class {}) => { o = { run: require }; o.run('q'); };",
+    ],
+    "two values of one variable from one object": [
+      "const o = { b: require }; let v; ({ a: v } = o); v = o.b; v('q');",
+      "const o = { b: require }; var { a: v } = o; var v = o.b; v('q');",
+      "const o = { b: require }; export const f = (v = o.a) => { v = o.b; v('q'); };",
+      "const o = { b: eval }; let v; ({ a: v } = o); v = o.b; v('q');",
+    ],
+    "a default from the same object": [
+      "const o = { b: require }; const { a: v = o.b } = o; v('q');",
+      "const o = { b: require }; let v; ({ a: v = o.b } = o); v('q');",
+      "const o = [0, require]; const [v = o[1]] = o; v('q');",
+      "const o = { b: require }; const { a: { z: v = o.b } } = o; v('q');",
+    ],
+    "a write inside a pattern": [
+      "const o = { b: require }; const { b: v, a = (o.b = 1) } = o; v('q');",
+      "const o = { b: require }; const { x = (o.b = 1) } = { x: 2 }; o.b('q');",
+      "const o = { b: require }; const { b: v, [(o.b = 1, 'c')]: w } = o; v('q');",
+      "const o = { b: require }; const [x = (o.b = 1)] = [2]; o.b('q');",
+      "const o = { b: require }; let x; ({ x = (o.b = 1) } = { x: 2 }); o.b('q');",
+      "const o = { b: require }; export const f = ({ x = (o.b = 1) }) => o.b('q');",
+      "const o = { b: require }; const { x = Object.defineProperty(o, 'b', { value: 1 }) } = { x: 2 }; o.b('q');",
+    ],
+    "the extensions of require": [
+      "const { extensions: e } = require; e['.js'] = 1;",
+      "const { a: { extensions: e } } = { a: require }; e['.js'] = 1;",
+      "const { a: { extensions: e } = require } = {}; e['.js'] = 1;",
+      "export const f = ({ extensions: e } = require) => { e['.js'] = 1; };",
+      "let e; ({ extensions: e } = require); e['.js'] = 1;",
+    ],
+    "a method that defines accessors": [
+      "const i = {}; const { __defineGetter__: d } = i; d.call(i, 'constructor', () => 1); i.constructor('q');",
+      "const i = {}; const { a: { __defineSetter__: d } } = { a: i }; d.call(i, 'constructor', () => 1); i.constructor('q');",
+    ],
+  };
+  for (const [name, sources] of Object.entries(REFUSED)) {
+    it(`follows ${name}`, async () => {
+      const accepted: string[] = [];
+      for (const source of sources) if (await isAccepted(source, false)) accepted.push(source);
+      assertEquals(accepted, []);
+    });
+  }
+
+  const ORDINARY: Record<string, string> = {
+    "named properties":
+      `export const f = ({ a, b: { c = 1 } = {}, ...rest }) => ({ a, c, d: rest.d });`,
+    "a list": `export const f = (o) => { const [first, ...others] = o; return [first, others]; };`,
+    "entries in a loop":
+      `export const f = (o) => { const out = []; for (const [k, v] of Object.entries(o)) out.push(k + v); return out; };`,
+    "swapped variables": `export const f = (a, b) => { [a, b] = [b, a]; return a.x + b.x; };`,
+    "a callback's default": `export const f = ({ onDone = () => {} } = {}) => { onDone(); };`,
+    "a number from a list":
+      `export const f = (items) => { let [i, n] = [0, items.length]; for (; i < n; i++) items.at(i); return i; };`,
+    "exported names": `const o = { a: 1, b: { c: 2 } }; export const { a, b: { c = 3 } } = o;`,
+    "a variable named like a parameter":
+      `export const f = ({ n = 1 }, i = 0) => { var n = n + 1; var i; for (i = 0; i < n; i++) n--; return n; };`,
+    "a default next to other extensions":
+      `export const f = ({ extensions = [".ts"] }) => extensions.map((e) => e.slice(1));`,
+    "the rest merged into a new object":
+      `export const f = (r) => { let { end = {}, ...target } = r || {}; target = { ...target, ...end }; const out = []; for (const key in target) out.push(target[key]); return out; };`,
+    "a parameter with a fallback": `export const f = (o, k) => { if (!o) o = {}; return o[k]; };`,
+    "a parameter copied into itself":
+      `export const f = async (o, names) => { if (names.some((n) => !o[n])) { o = { ...o, a: 1 }; } return o; };`,
+    "a parameter's property with a new value":
+      `export const f = ({ x }, k) => { x = {}; return x[k]; };`,
+    "a default parameter with a new value":
+      `export const f = (o = {}, k) => { o = { ...o }; return o[k]; };`,
+    "a parameter's nested default with a new value":
+      `export const f = ({ a: { x = {} } = {} }, k) => { x = {}; return x[k]; };`,
+    "a default that reads a replaced property":
+      `const o = { b: Object }; o.b = 1; const { x = o.b } = {}; const [y = o.b] = []; export { x, y };`,
+    "a variable that starts as its parameter":
+      `export const f = (o = {}, k) => { var o; o = {}; return o[k]; };`,
+    "a variable that replaces its parameter":
+      `export const f = (o = {}, k) => { var o = {}; return o[k]; };`,
+    "a caught property with a new value":
+      `export const f = (k) => { try { k(); } catch ({ x }) { x = {}; return x[k]; } };`,
+    "a loop variable with a new value":
+      `export const f = (l, k) => { for (let x of l) { x = {}; return x[k]; } };`,
+    "the rest without a removed property":
+      `const { meta: _, ...data } = { meta: Object, count: 1 }; export { data };`,
+    "the rest without a removed item": `const [_, ...data] = [Object, 1]; export { data };`,
+    "a removed property": `export const f = (o) => { const { id: _, ...rest } = o; return rest; };`,
+  };
+  for (const [name, source] of Object.entries(ORDINARY)) {
+    it(`accepts ${name}`, async () => {
+      assertEquals(await isAccepted(source, false), true);
+    });
+  }
+
+  it("finds a value behind functions that return each other", async () => {
+    const source = (last: string) =>
+      `function a() { return [b, a, c]; } function b() { return [a, c]; } function c() { return [b, a, ${last}]; } export { a, b, c };`;
+    assertEquals(await isAccepted(source("1"), false), true);
+    assertEquals(await isAccepted(source("Reflect"), false), false);
+  });
+
+  it("looks at a shared result once, however many functions return it", async () => {
+    const steps = Array.from(
+      { length: 40 },
+      (_, i) =>
+        `function f${i}(e) { let { x: v, p } = f${i + 1}(e); if (p) { let { x: w } = f${
+          i + 1
+        }(e); v = { l: v, r: w }; } return { x: v, p }; }`,
+    );
+    const chain = `${steps.join("\n")}\nfunction f40(e) { return { x: e.x, p: e.p }; }`;
+    const started = performance.now();
+    assertEquals(await isAccepted(`${chain}\nexport { f0 };`, false), true);
+    assert(performance.now() - started < 5_000);
+  });
+
+  it("proves nothing about the rest of an unknown value", async () => {
+    for (
+      const source of [
+        `export const f = (o, k) => { const { a, ...r } = o; return r[k]; };`,
+        `export const f = (o) => { const { a, ...r } = o; return r.constructor("x"); };`,
+        `export const f = (o, k) => { const [a, ...r] = o; return r[k]; };`,
+        `export const f = (o) => { const [a, ...r] = o; return r.constructor("x"); };`,
+        `export const f = (o, k) => { let [a, ...r] = o; r = []; return r[k]; };`,
+      ]
+    ) assertEquals(await isAccepted(source, false), false, source);
+  });
+
+  it("follows what a default writes to a parameter that the body declares again", async () => {
+    for (
+      const source of [
+        `export const f = (k, v, g = (v = () => 1)) => { var v; const c = v.constructor(k); v = {}; return c(); };`,
+        `export const f = (k, v, g = () => { v = () => 1; }) => { var v; g(); const c = v.constructor(k); v = {}; return c(); };`,
+        `export const f = (k, v, { a } = (v = () => 1)) => { var v; const { constructor: c } = v; v = {}; return c(k); };`,
+        `export const f = (k, S, g = (S = () => "constructor")) => { const c = (() => 1)[S()](k); var S = Symbol; return c(); };`,
+      ]
+    ) assertEquals(await isAccepted(source, false), false, source);
+  });
+
+  it("judges the rest written to a variable like a copy written to it", async () => {
+    for (
+      const [declared, use] of [
+        ["let r = [];", "r.constructor(k)()"],
+        ["let r = 0;", "k[r]"],
+      ] as const
+    ) {
+      for (const write of ["({ ...r } = o);", "r = { ...o };"]) {
+        const source = `export const f = (k, o) => { ${declared} ${write} return ${use}; };`;
+        assertEquals(await isAccepted(source, false), false, source);
+      }
+    }
+  });
+
+  it("lets a default see what the pattern's source writes", async () => {
+    for (
+      const source of [
+        `const o = {}; o.b = 1; let x; ({ x = o.b } = (o.b = require, {})); x("q");`,
+        `const o = {}; o.b = 1; const { x = o.b, y } = { y: (o.b = require) }; x("q");`,
+        `const o = {}; o.b = 1; const [x = o.b, y] = [, (o.b = require)]; x("q");`,
+        `const o = {}; o.b = 1; const { a: { x = o.b } = (o.b = require, {}) } = {}; x("q");`,
+        `const o = {}; o.b = 1; let x; for ({ x = o.b } of [{}, {}]) { o.b = require; } x("q");`,
+        `const o = {}; const { x = (o.b = require, o.b("q")) } = { y: o.b = 1 };`,
+        `const o = {}; const { y = (o.b = require), x = o.b("q") } = (o.b = 1, {});`,
+        `const o = {}; const [y = (o.b = require), x = o.b] = (o.b = 1, []); x("q");`,
+        `const o = {}; const { a: { x = o.b("q") } = (o.b = require, {}) } = (o.b = 1, {});`,
+      ]
+    ) assertEquals(await isAccepted(source, false), false, source);
+  });
+
+  it("finds a value in the rest of a list that a spread moved", async () => {
+    const source = (list: string) => `const [_, ...data] = ${list}; export { data };`;
+    assertEquals(await isAccepted(source("[...[1, 2], Object]"), false), false);
+    assertEquals(await isAccepted(source("[1, ...[Object]]"), false), false);
+  });
+
+  it("reads nested defaults once per level", async () => {
+    let pattern = "{ a: v = 1 }";
+    for (let depth = 0; depth < 24; depth++) pattern = `{ a: ${pattern} = {} }`;
+    const started = performance.now();
+    assertEquals(
+      await isAccepted(`export const f = (${pattern}) => v;`, false),
+      true,
+    );
+    assert(performance.now() - started < 5_000);
+  });
+});

@@ -882,6 +882,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       { buildBudgetMs: 20 },
       () => ({
         analyze: () => new Promise(() => {}),
+        analyzePatterns: () => new Promise(() => {}),
         locateImportMeta: () => new Promise(() => {}),
         terminate() {},
       }),
@@ -915,6 +916,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     const located: string[] = [];
     const counting = new ProjectBuildLimiter({}, () => ({
       analyze: (source, options) => analyzeSourceCapabilities(source, options),
+      analyzePatterns: () => Promise.resolve(null),
       locateImportMeta: (source) => {
         located.push(source);
         return locateImportMetaSites(source);

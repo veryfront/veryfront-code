@@ -22,7 +22,8 @@ import { SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
 import { computeHash, serverLogger } from "#veryfront/utils";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { unrefTimer } from "#veryfront/platform/compat/process/lifecycle.ts";
-import type { SourceAnalyzer } from "./http-validator.ts";
+import type { PatternAnalyzer, SourceAnalyzer } from "./http-validator.ts";
+import { analyzePatterns } from "./pattern-check.ts";
 import {
   analyzeSourceCapabilities,
   type ImportMetaLocator,
@@ -39,7 +40,7 @@ export interface SourceAnalysisWorkerRequest {
   readonly source: string;
   readonly commonJS?: boolean;
   /** Absent runs the capability analysis. */
-  readonly task?: "import-meta";
+  readonly task?: "import-meta" | "patterns";
   /** Not zero once the host has given up on this worker. */
   readonly stop?: Int32Array;
 }
@@ -57,6 +58,11 @@ export interface MemoryLimitNotice {
 /** One analysis worker. It serves one request at a time. */
 export interface AnalysisWorker {
   analyze(source: string, options: SourceParseOptions): Promise<SourceCapabilityAnalysis | null>;
+  /** The second check of a module that {@linkcode analyze} has analyzed. */
+  analyzePatterns(
+    source: string,
+    options: SourceParseOptions,
+  ): Promise<SourceCapabilityAnalysis | null>;
   /** Parse a module and list its `import.meta` reads. */
   locateImportMeta(source: string): Promise<ImportMetaSites | null>;
   terminate(): void;
@@ -72,6 +78,9 @@ export interface ProjectBuildLimits {
   readonly maxWorkers: number;
   readonly maxWorkersPerProject: number;
   readonly idleWorkerTtlMs: number;
+  /** Time one second check may take, and all of a build's together. */
+  readonly patternCheckMs: number;
+  readonly patternChecksPerBuildMs: number;
 }
 
 export const DEFAULT_PROJECT_BUILD_LIMITS: ProjectBuildLimits = Object.freeze({
@@ -81,6 +90,8 @@ export const DEFAULT_PROJECT_BUILD_LIMITS: ProjectBuildLimits = Object.freeze({
   maxWorkers: 2,
   maxWorkersPerProject: 1,
   idleWorkerTtlMs: 30_000,
+  patternCheckMs: 2_000,
+  patternChecksPerBuildMs: 10_000,
 });
 
 /** What a build receives: its analyzer and its budget signal. */
@@ -196,15 +207,20 @@ export function createDenoAnalysisWorker(): AnalysisWorker {
     });
   };
 
+  const analyze = async (source: string, options: SourceParseOptions, task?: "patterns") => {
+    const response = await send({
+      source,
+      ...(options.commonJS === undefined ? {} : { commonJS: options.commonJS }),
+      ...(task === undefined ? {} : { task }),
+    });
+    // A reply to the other task is not an analysis: refuse it.
+    if (!("analysis" in response)) throw new SourceAnalysisWorkerError("unexpected reply");
+    return response.analysis;
+  };
+
   return {
-    async analyze(source, options) {
-      const response = await send(
-        options.commonJS === undefined ? { source } : { source, commonJS: options.commonJS },
-      );
-      // A reply to the other task is not an analysis: refuse it.
-      if (!("analysis" in response)) throw new SourceAnalysisWorkerError("unexpected reply");
-      return response.analysis;
-    },
+    analyze: (source, options) => analyze(source, options),
+    analyzePatterns: (source, options) => analyze(source, options, "patterns"),
     async locateImportMeta(source) {
       const response = await send({ source, task: "import-meta" });
       if (!("importMeta" in response)) throw new SourceAnalysisWorkerError("unexpected reply");
@@ -240,6 +256,47 @@ interface ProjectBuildState {
 interface IdleWorker {
   readonly worker: AnalysisWorker;
   readonly timer: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * The wall-clock budget of one build. The time its second checks take is added
+ * to it, so that they never cost a build the time it needs for anything else.
+ */
+class BuildBudget {
+  /** Time the build's second checks have taken. */
+  patternChecksMs = 0;
+  private deadline: number;
+  private timer: ReturnType<typeof setTimeout>;
+
+  constructor(budgetMs: number, private readonly expire: () => void) {
+    this.deadline = performance.now() + budgetMs;
+    this.timer = setTimeout(this.check, budgetMs);
+  }
+
+  private readonly check = (): void => {
+    const left = this.deadline - performance.now();
+    // Timers can fire a little early.
+    if (left <= 1) this.expire();
+    else this.timer = setTimeout(this.check, left);
+  };
+
+  /** Add at most `limitMs` for a second check. The result ends it. */
+  startPatternCheck(limitMs: number): () => void {
+    const started = performance.now();
+    let ended = false;
+    this.deadline += limitMs;
+    return () => {
+      if (ended) return;
+      ended = true;
+      const taken = performance.now() - started;
+      this.patternChecksMs += taken;
+      this.deadline -= Math.max(0, limitMs - taken);
+    };
+  }
+
+  end(): void {
+    clearTimeout(this.timer);
+  }
 }
 
 /** The length from which a source counts as large. */
@@ -282,13 +339,13 @@ export class ProjectBuildLimiter {
    */
   async run<T>(projectKey: string, build: (scope: ProjectBuild) => Promise<T>): Promise<T> {
     const controller = new AbortController();
-    const budget = setTimeout(() => {
+    const budget = new BuildBudget(this.limits.buildBudgetMs, () => {
       controller.abort(
         new ProjectBuildLimitError(
           `API route build exceeded its ${this.limits.buildBudgetMs} ms budget`,
         ),
       );
-    }, this.limits.buildBudgetMs);
+    });
     try {
       await this.admit(projectKey, controller.signal);
       // The slot frees when the build settles or its budget runs out. A build
@@ -311,14 +368,14 @@ export class ProjectBuildLimiter {
       // rejection, so every failure path releases the slot below.
       const work = Promise.resolve().then(() =>
         build({
-          analyze: this.analyzerFor(projectKey, controller.signal),
+          analyze: this.analyzerFor(projectKey, controller.signal, budget),
           signal: controller.signal,
         })
       );
       work.then(release, release);
       return await raceAbort(work, controller.signal);
     } finally {
-      clearTimeout(budget);
+      budget.end();
     }
   }
 
@@ -413,7 +470,55 @@ export class ProjectBuildLimiter {
     );
   }
 
-  private analyzerFor(projectKey: string, signal: AbortSignal): SourceAnalyzer {
+  /**
+   * The second check of one module, within its own limits. Null when a limit
+   * or the end of the build stops it: the first check's answer then stands.
+   */
+  private async checkPatterns(
+    projectKey: string,
+    signal: AbortSignal,
+    budget: BuildBudget,
+    source: string,
+    options: SourceParseOptions,
+  ): Promise<SourceCapabilityAnalysis | null> {
+    const stopped = new AbortController();
+    const limited = async (check: () => Promise<SourceCapabilityAnalysis | null>) => {
+      const left = this.limits.patternChecksPerBuildMs - budget.patternChecksMs;
+      if (left < 1) return null;
+      const limitMs = Math.min(left, this.limits.patternCheckMs);
+      const end = budget.startPatternCheck(limitMs);
+      const timer = setTimeout(() => {
+        // Count it now: a check that is stopped may never settle.
+        end();
+        stopped.abort();
+      }, limitMs);
+      try {
+        return await check();
+      } finally {
+        clearTimeout(timer);
+        end();
+      }
+    };
+    const either = AbortSignal.any([signal, stopped.signal]);
+    try {
+      return await this.submit(
+        projectKey,
+        source.length >= LARGE_SOURCE_LENGTH,
+        either,
+        (worker) => limited(() => worker.analyzePatterns(source, options)),
+        () => limited(() => analyzePatterns(source, options)),
+      );
+    } catch (error) {
+      if (either.aborted) return null;
+      throw error;
+    }
+  }
+
+  private analyzerFor(
+    projectKey: string,
+    signal: AbortSignal,
+    budget: BuildBudget,
+  ): SourceAnalyzer {
     const locateImportMeta: ImportMetaLocator = (source) =>
       this.locateImportMeta(projectKey, signal, source);
     const analyze: SourceAnalyzer = async (source, options) => {
@@ -432,7 +537,9 @@ export class ProjectBuildLimiter {
       if (analysis?.tooComplex === true) this.rememberRefusal(await key(), analysis);
       return analysis;
     };
-    return Object.assign(analyze, { locateImportMeta });
+    const checkPatterns: PatternAnalyzer = (source, options) =>
+      this.checkPatterns(projectKey, signal, budget, source, options);
+    return Object.assign(analyze, { locateImportMeta, analyzePatterns: checkPatterns });
   }
 
   private rememberRefusal(key: string, refusal: SourceCapabilityAnalysis): void {

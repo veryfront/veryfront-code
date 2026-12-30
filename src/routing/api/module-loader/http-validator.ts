@@ -11,6 +11,8 @@
  */
 import { createApiImportRejection } from "#veryfront/errors/api-import-rejection.ts";
 import { createError, toError } from "#veryfront/errors";
+import { serverLogger } from "#veryfront/utils";
+import { analyzePatterns } from "./pattern-check.ts";
 import {
   analyzeSourceCapabilities,
   describeSourceParseFailure,
@@ -184,7 +186,18 @@ export type SourceAnalyzer =
      * parses on the calling thread.
      */
     readonly locateImportMeta?: ImportMetaLocator;
+    /**
+     * The second check of a module this analyzer has analyzed, see
+     * `pattern-check.ts`. Absent runs it on the calling thread.
+     */
+    readonly analyzePatterns?: PatternAnalyzer;
   };
+
+/** Null says that the second check has nothing to add. */
+export type PatternAnalyzer = (
+  source: string,
+  options: SourceParseOptions,
+) => Promise<SourceCapabilityAnalysis | null>;
 
 export interface HTTPImportValidationOptions extends SourceParseOptions {
   /** The module's path or URL, named in a rejection so the reader can find it. */
@@ -218,6 +231,47 @@ function dynamicCodeGenerationMessage(
     `reads \`${read.expression}\` with a key Veryfront cannot resolve. The key could be ` +
     `"constructor", which reaches Function and can run code the allow-list never sees. ` +
     `Use a Map, or a literal key such as obj["name"].`;
+}
+
+const logger = serverLogger.component("api");
+
+let patternCheckFailureLogged = false;
+
+/** @internal Let the warning appear again in tests. */
+export function __resetPatternCheckWarningForTests(): void {
+  patternCheckFailureLogged = false;
+}
+
+/**
+ * Refuse an accepted module whose patterns, written as property reads, would
+ * be refused. A check that fails or stops at a limit changes nothing.
+ */
+async function assertPatternsAllowed(
+  source: string,
+  allowedHosts: string[],
+  options: HTTPImportValidationOptions,
+  parseOptions: SourceParseOptions,
+): Promise<void> {
+  let analysis: SourceCapabilityAnalysis | null;
+  try {
+    analysis = await (options.analyze?.analyzePatterns ?? analyzePatterns)(source, parseOptions);
+  } catch (error) {
+    if (patternCheckFailureLogged) return;
+    patternCheckFailureLogged = true;
+    // The name only: a message could quote project source.
+    logger.warn("API route source analysis could not check a module's patterns", {
+      reason: error instanceof Error ? error.name : typeof error,
+    });
+    return;
+  }
+  if (analysis === null || analysis.tooComplex === true) return;
+  const found = analysis;
+  await validateHTTPImports(source, allowedHosts, {
+    ...options,
+    analyze: Object.assign(() => Promise.resolve(found), {
+      analyzePatterns: () => Promise.resolve(null),
+    }),
+  });
 }
 
 /**
@@ -279,6 +333,9 @@ export async function validateHTTPImports(
     throw createApiImportRejection(
       "[API] handler build failed: unconstrained dynamic import cannot be allow-listed statically.",
     );
+  }
+  if (analysis.hasPatterns !== false) {
+    await assertPatternsAllowed(source, allowedHosts, options, parseOptions);
   }
 
   return {
