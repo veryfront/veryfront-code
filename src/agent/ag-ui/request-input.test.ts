@@ -46,11 +46,12 @@ describe("agent request input", () => {
           memory: mode === "conversation" ? { type: mode } : undefined,
           resolveModelTransport: () => Promise.resolve({ model }),
         });
-        const handle = route === "runtime"
-          ? createAgUiRuntimeHandler({ agent })
-          : route === "ag-ui"
-          ? createAgUiHandler({ agent })
-          : agent.respond;
+        const handlers = {
+          "ag-ui": createAgUiHandler({ agent }),
+          runtime: createAgUiRuntimeHandler({ agent }),
+          respond: agent.respond,
+        };
+        const handle = handlers[route];
         const threadId = crypto.randomUUID();
         const send = (text: string) =>
           handle(
