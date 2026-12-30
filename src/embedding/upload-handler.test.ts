@@ -1246,9 +1246,19 @@ describe("createUploadHandler", () => {
     });
     const { POST } = createUploadHandler(store, EXPLICIT_UNAUTHENTICATED);
 
-    const request = multipartRequest("<>", "hello world");
-
-    const response = await POST(request);
+    // Bun ignores a part's declared media type and infers it from the
+    // filename extension, so an extensionless name arrives untyped. Keep this
+    // sanitizer regression at the formData seam the handler reparses through.
+    const formData = new FormData();
+    formData.append("file", new File(["hello world"], "<>", { type: "text/plain" }));
+    const originalFormData = Response.prototype.formData;
+    Response.prototype.formData = () => Promise.resolve(formData);
+    let response: Response;
+    try {
+      response = await POST(multipartRequest("<>", "hello world"));
+    } finally {
+      Response.prototype.formData = originalFormData;
+    }
 
     assertEquals(response.status, 200);
     assertEquals(
