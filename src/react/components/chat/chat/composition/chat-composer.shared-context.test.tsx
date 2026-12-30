@@ -9,7 +9,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import type { ChangeEvent, FormEvent } from "react";
-import { JSDOM } from "#veryfront/testing/jsdom.ts";
+import { createTestDom } from "#veryfront/testing/jsdom.ts";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -47,7 +47,14 @@ function makeChat(overrides: Partial<UseChatResult> = {}): UseChatResult {
   };
 }
 
-function installDomGlobals(dom: JSDOM): () => void {
+function createComposerDom() {
+  return createTestDom(
+    '<!doctype html><html><body><div id="root"></div></body></html>',
+    { url: "https://example.com/" },
+  );
+}
+
+function installDomGlobals(dom: Awaited<ReturnType<typeof createComposerDom>>): () => void {
   const window = dom.window;
   const previous = {
     window: globalThis.window,
@@ -98,10 +105,7 @@ describe("react/components/chat/chat/composition/chat-composer shared context", 
   });
 
   it("a propless ChatInput.Submit dispatches through the shared session", async () => {
-    const dom = new JSDOM(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
-      { url: "https://example.com/" },
-    );
+    const dom = await createComposerDom();
     const restore = installDomGlobals(dom);
     let sessionSubmits = 0;
     const chat = makeChat({
@@ -141,10 +145,7 @@ describe("react/components/chat/chat/composition/chat-composer shared context", 
   });
 
   it("submits context attachments through the shared session", async () => {
-    const dom = new JSDOM(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
-      { url: "https://example.com/" },
-    );
+    const dom = await createComposerDom();
     const restore = installDomGlobals(dom);
     let submitted: Parameters<UseChatResult["sendMessage"]>[0] | undefined;
     let textOnlySubmits = 0;
@@ -252,10 +253,7 @@ describe("react/components/chat/chat/composition/chat-composer shared context", 
   });
 
   it("submits the resolved flat input instead of the session draft", async () => {
-    const dom = new JSDOM(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
-      { url: "https://example.com/" },
-    );
+    const dom = await createComposerDom();
     const restore = installDomGlobals(dom);
     let submitted: Parameters<UseChatResult["sendMessage"]>[0] | undefined;
     let textOnlySubmits = 0;
@@ -476,10 +474,7 @@ describe("react/components/chat/chat/composition/chat-composer shared context", 
       "the context input must not leak past an explicit prop",
     );
 
-    const dom = new JSDOM(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
-      { url: "https://example.com/" },
-    );
+    const dom = await createComposerDom();
     const restore = installDomGlobals(dom);
     let sessionSubmits = 0;
     let explicitSubmits = 0;
@@ -579,10 +574,7 @@ describe("react/components/chat/chat/composition/chat-composer shared context", 
     );
     assertStringIncludes(html, "standalone draft", "standalone composer keeps its explicit input");
 
-    const dom = new JSDOM(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
-      { url: "https://example.com/" },
-    );
+    const dom = await createComposerDom();
     const restore = installDomGlobals(dom);
     let submits = 0;
     let root: Root | undefined;
@@ -684,10 +676,7 @@ describe("react/components/chat/chat/composition/chat-composer shared context", 
   });
 
   it("restores field focus after selecting an attachment inherited from Chat.Root", async () => {
-    const dom = new JSDOM(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
-      { url: "https://example.com/" },
-    );
+    const dom = await createComposerDom();
     const restore = installDomGlobals(dom);
     let attachCalls = 0;
     let root: Root | undefined;
