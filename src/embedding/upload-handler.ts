@@ -6,9 +6,14 @@ import { CONFIG_INVALID } from "#veryfront/errors";
 import { VeryfrontCloudBlobStorage } from "#veryfront/workflow/blob/veryfront-cloud-storage.ts";
 import { serverLogger } from "#veryfront/utils";
 import type { RagDocumentMeta, RagStore } from "./types.ts";
-import { loadUpload } from "./upload-loader.ts";
+import { extractUploadText, UploadTextTooLarge } from "./upload-loader.ts";
 import * as nodeBuffer from "node:buffer";
 import { resolveValidatedRequest } from "#veryfront/security/input-validation/handler.ts";
+import {
+  isRequestBodyTooLargeError,
+  readBodyBytesWithLimit,
+} from "#veryfront/security/input-validation/limits.ts";
+import { isSafeBlobId } from "#veryfront/workflow/blob/blob-id.ts";
 
 const FileCtor = globalThis.File ??
   (nodeBuffer as typeof nodeBuffer & { File: typeof File }).File;
@@ -107,10 +112,48 @@ export type UploadHandlerAuthConfig =
 
 export interface UploadHandlerConfig {
   maxFileSize?: number;
+  maxBodySize?: number;
+  maxExtractedTextBytes?: number;
+  maxListItems?: number;
   auth: UploadHandlerAuthConfig;
 }
 
 const MAX_CONCURRENT_URL_LOOKUPS = 5;
+
+function validateUploadLimit(name: string, value: number, maximum = Number.MAX_SAFE_INTEGER): void {
+  if (!Number.isSafeInteger(value) || value <= 0 || value > maximum) {
+    throw CONFIG_INVALID.create({ detail: `Invalid createUploadHandler ${name}` });
+  }
+}
+
+function isUpload(document: RagDocumentMeta): boolean {
+  return document.source.startsWith("upload:");
+}
+
+function pageNumber(value: string | null, fallback: number): number {
+  if (value === null) return fallback;
+  const parsed = Number(value);
+  return /^\d+$/.test(value) && Number.isSafeInteger(parsed) ? parsed : -1;
+}
+
+async function readUploadForm(request: Request, maxBodySize: number): Promise<FormData | Response> {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!/^multipart\/form-data\s*;/i.test(contentType)) {
+    return Response.json({ error: "Expected multipart form data" }, { status: 415 });
+  }
+  try {
+    const bytes = await readBodyBytesWithLimit(request, maxBodySize);
+    return await new Response(new Uint8Array(bytes), {
+      headers: { "content-type": contentType },
+    }).formData();
+  } catch (error) {
+    request.signal.throwIfAborted();
+    if (isRequestBodyTooLargeError(error)) {
+      return Response.json({ error: "Upload body too large" }, { status: 413 });
+    }
+    return Response.json({ error: "Invalid multipart form data" }, { status: 400 });
+  }
+}
 
 function resolveUploadAuthorize(
   auth: UploadHandlerAuthConfig | undefined,
@@ -160,14 +203,11 @@ async function enrichUploadsWithSourceUrls(
   const sourceBlobStorage = getSourceBlobStorage();
   if (!sourceBlobStorage) return uploads;
 
-  const cloudUploads = uploads.filter((u) => u.source.startsWith("upload:"));
-  if (cloudUploads.length === 0) return uploads;
-
   // Resolve signed URLs with bounded concurrency to avoid thundering herd
   // against the uploads API when the document list is large.
   const urlMap = new Map<string, string>();
-  for (let i = 0; i < cloudUploads.length; i += MAX_CONCURRENT_URL_LOOKUPS) {
-    const batch = cloudUploads.slice(i, i + MAX_CONCURRENT_URL_LOOKUPS);
+  for (let i = 0; i < uploads.length; i += MAX_CONCURRENT_URL_LOOKUPS) {
+    const batch = uploads.slice(i, i + MAX_CONCURRENT_URL_LOOKUPS);
     const results = await Promise.allSettled(
       batch.map(async (upload) => {
         const blob = await sourceBlobStorage.stat(upload.id);
@@ -293,23 +333,33 @@ export function createUploadHandler(
   // Keep the runtime guard even though TypeScript requires the config: plain
   // JavaScript consumers must fail with the same actionable configuration error.
   const authorize = resolveUploadAuthorize(config?.auth);
-  const maxSize = config.maxFileSize ?? MAX_FILE_SIZE;
+  const {
+    maxFileSize = MAX_FILE_SIZE,
+    maxBodySize = maxFileSize + 64 * 1024,
+    maxExtractedTextBytes = 5 * 1024 * 1024,
+    maxListItems = 100,
+  } = config;
+  validateUploadLimit("maxFileSize", maxFileSize);
+  validateUploadLimit("maxBodySize", maxBodySize);
+  validateUploadLimit("maxExtractedTextBytes", maxExtractedTextBytes);
+  validateUploadLimit("maxListItems", maxListItems, 1000);
 
   async function POST(request: Request): Promise<Response> {
     try {
       const unauthorized = await authorizeUploadRequest(request, authorize);
       if (unauthorized) return unauthorized;
 
-      const formData = await request.formData();
+      const formData = await readUploadForm(request, maxBodySize);
+      if (formData instanceof Response) return formData;
       const file = formData.get("file");
 
       if (!file || !(file instanceof FileCtor)) {
         return Response.json({ error: "No file provided" }, { status: 400 });
       }
 
-      if (file.size > maxSize) {
+      if (file.size > maxFileSize) {
         return Response.json(
-          { error: `File exceeds ${Math.round(maxSize / 1024 / 1024)} MB limit` },
+          { error: `File exceeds ${Math.round(maxFileSize / 1024 / 1024)} MB limit` },
           { status: 400 },
         );
       }
@@ -323,7 +373,13 @@ export function createUploadHandler(
       }
 
       const buffer = await file.arrayBuffer();
-      const text = await loadUpload(buffer, typeToMime(fileType));
+      const text = await extractUploadText(
+        buffer,
+        typeToMime(fileType),
+        maxExtractedTextBytes,
+        request.signal,
+      );
+      request.signal.throwIfAborted();
       if (!text.trim()) {
         return Response.json(
           { error: "No text could be extracted from file" },
@@ -340,11 +396,12 @@ export function createUploadHandler(
         source: `upload:${safeName}`,
         type: fileType,
         size: file.size,
-      });
+      }, { signal: request.signal });
 
-      const sourceBlobStorage = getSourceBlobStorage();
-      if (sourceBlobStorage) {
-        try {
+      try {
+        request.signal.throwIfAborted();
+        const sourceBlobStorage = getSourceBlobStorage();
+        if (sourceBlobStorage) {
           await sourceBlobStorage.put(file, {
             id,
             mimeType: mediaType,
@@ -355,17 +412,14 @@ export function createUploadHandler(
               type: fileType,
             },
           });
-        } catch (error) {
-          try {
-            await store.removeDocument(id);
-          } catch (cleanupError) {
-            serverLogger.warn(
-              "Upload rollback failed after source persistence error:",
-              cleanupError,
-            );
-          }
-          throw error;
         }
+      } catch (error) {
+        try {
+          await store.removeDocument(id);
+        } catch (cleanupError) {
+          serverLogger.warn("Upload rollback failed:", cleanupError);
+        }
+        throw error;
       }
 
       return Response.json({
@@ -375,8 +429,13 @@ export function createUploadHandler(
         size: file.size,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Upload failed";
-      return Response.json({ error: message }, { status: 500 });
+      if (request.signal.aborted) {
+        return Response.json({ error: "Upload cancelled" }, { status: 499 });
+      }
+      if (error instanceof UploadTextTooLarge) {
+        return Response.json({ error: "Extracted text too large" }, { status: 413 });
+      }
+      return Response.json({ error: "Upload failed" }, { status: 500 });
     }
   }
 
@@ -385,8 +444,22 @@ export function createUploadHandler(
       const unauthorized = await authorizeUploadRequest(request, authorize);
       if (unauthorized) return unauthorized;
 
-      const uploads = await enrichUploadsWithSourceUrls(await store.listDocuments());
-      return Response.json({ items: uploads.map(toUploadRegistryItem) });
+      const params = request ? new URL(request.url).searchParams : new URLSearchParams();
+      const limit = pageNumber(params.get("limit"), maxListItems);
+      const offset = pageNumber(params.get("offset"), 0);
+      if (limit < 1 || limit > maxListItems || offset < 0) {
+        return Response.json({ error: "Invalid upload page" }, { status: 400 });
+      }
+      const uploads = (await store.listDocuments()).filter(isUpload)
+        .sort((a, b) => b.createdAt - a.createdAt);
+      const page = await enrichUploadsWithSourceUrls(uploads.slice(offset, offset + limit));
+      return Response.json({
+        items: page.map(toUploadRegistryItem),
+        total: uploads.length,
+        offset,
+        limit,
+        hasMore: offset + limit < uploads.length,
+      });
     } catch (error) {
       serverLogger.error("Upload list failed:", error);
       return Response.json({ error: "Failed to list uploads" }, { status: 500 });
@@ -406,14 +479,22 @@ export function createUploadHandler(
         return Response.json({ error: "Missing upload ID" }, { status: 400 });
       }
 
-      await store.removeDocument(id);
-
+      const document = (await store.listDocuments()).find((item) => item.id === id);
       const sourceBlobStorage = getSourceBlobStorage();
+      // A retry can find only the source left in the dedicated upload prefix.
+      const found = document
+        ? isUpload(document)
+        : isSafeBlobId(id) && await sourceBlobStorage?.exists(id);
+      if (!found) {
+        return Response.json({ error: "Upload not found" }, { status: 404 });
+      }
+      if (document) await store.removeDocument(id);
       if (sourceBlobStorage) {
         try {
           await sourceBlobStorage.delete(id);
         } catch (error) {
           serverLogger.warn("Upload source blob cleanup failed:", error);
+          return Response.json({ error: "Upload cleanup incomplete" }, { status: 502 });
         }
       }
 

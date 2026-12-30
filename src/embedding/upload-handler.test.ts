@@ -33,6 +33,31 @@ function clearCloudEnv(): void {
   }
 }
 
+const upload = {
+  id: "doc-123",
+  title: "guide.txt",
+  source: "upload:guide.txt",
+  type: "txt",
+  createdAt: 1,
+};
+
+function multipartRequest(name: string, text: string, signal?: AbortSignal): Request {
+  return new Request("http://test/uploads", {
+    method: "POST",
+    headers: { "content-type": "multipart/form-data; boundary=example" },
+    body: [
+      "--example",
+      `Content-Disposition: form-data; name="file"; filename="${name}"`,
+      "Content-Type: text/plain",
+      "",
+      text,
+      "--example--",
+      "",
+    ].join("\r\n"),
+    signal,
+  });
+}
+
 function createStubStore(overrides: Partial<RagStore> = {}): RagStore {
   return {
     async ingest(): Promise<string> {
@@ -45,7 +70,7 @@ function createStubStore(overrides: Partial<RagStore> = {}): RagStore {
       return [];
     },
     async listDocuments() {
-      return [];
+      return [upload];
     },
     async refreshDocument(_id: string, _text: string): Promise<void> {},
     async removeDocument(_id: string): Promise<void> {},
@@ -57,6 +82,182 @@ function createStubStore(overrides: Partial<RagStore> = {}): RagStore {
 describe("createUploadHandler", () => {
   afterEach(() => {
     clearCloudEnv();
+  });
+
+  it("handles a streamed request", async () => {
+    let chunks = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (++chunks === 20) controller.close();
+        else controller.enqueue(new Uint8Array(8192));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { POST } = createUploadHandler(createStubStore(), {
+      ...EXPLICIT_UNAUTHENTICATED,
+      maxFileSize: 1,
+    });
+    const response = await POST(
+      new Request(
+        "http://test/uploads",
+        {
+          method: "POST",
+          headers: { "content-type": "multipart/form-data; boundary=test" },
+          body,
+          duplex: "half",
+        } as RequestInit & { duplex: "half" },
+      ),
+    );
+    assertEquals(response.status, 413);
+    assert(cancelled);
+    assert(chunks < 20);
+  });
+
+  it("honors the request lifecycle", async () => {
+    const controller = new AbortController();
+    const removed: string[] = [];
+    let observed = false;
+    const { POST } = createUploadHandler(
+      createStubStore({
+        async ingest(_name, _text, _meta, options) {
+          controller.abort();
+          observed = options?.signal?.aborted === true;
+          return upload.id;
+        },
+        async removeDocument(id) {
+          removed.push(id);
+        },
+      }),
+      EXPLICIT_UNAUTHENTICATED,
+    );
+    const response = await POST(multipartRequest("file.txt", "test", controller.signal));
+    assertEquals(response.status, 499);
+    assert(observed);
+    assertEquals(removed, [upload.id]);
+  });
+
+  it("reads a complete multipart form", async () => {
+    const { POST } = createUploadHandler(createStubStore(), {
+      ...EXPLICIT_UNAUTHENTICATED,
+      maxFileSize: 8,
+      maxBodySize: 32,
+    });
+    const request = multipartRequest("file.txt", "test");
+    request.headers.set("content-length", "33");
+    assertEquals((await POST(request)).status, 413);
+    assertEquals((await POST(multipartRequest("file.txt", "test"))).status, 413);
+  });
+
+  it("returns the registry snapshot", async () => {
+    const store = createStubStore({
+      async listDocuments() {
+        return [
+          { ...upload, id: "older" },
+          { ...upload, source: "guide.md", createdAt: 3 },
+          { ...upload, id: "recent", createdAt: 2 },
+        ];
+      },
+    });
+    const { GET } = createUploadHandler(store, EXPLICIT_UNAUTHENTICATED);
+    const first = await GET(new Request("http://test/uploads?limit=1"));
+    assertEquals(await first.json(), {
+      items: [{ id: "recent", name: "guide.txt", mediaType: "text/plain", size: 0 }],
+      offset: 0,
+      limit: 1,
+      total: 2,
+      hasMore: true,
+    });
+    const last = await GET(new Request("http://test/uploads?limit=1&offset=1"));
+    assertEquals(await last.json(), {
+      items: [{ id: "older", name: "guide.txt", mediaType: "text/plain", size: 0 }],
+      offset: 1,
+      limit: 1,
+      total: 2,
+      hasMore: false,
+    });
+  });
+
+  it("resolves registry identifiers", async () => {
+    const removed: string[] = [];
+    const { DELETE } = createUploadHandler(
+      createStubStore({
+        async listDocuments() {
+          return [{ ...upload, source: "guide.md" }, { ...upload, id: "other" }];
+        },
+        async removeDocument(id) {
+          removed.push(id);
+        },
+      }),
+      EXPLICIT_UNAUTHENTICATED,
+    );
+    for (const id of ["doc-123", "missing"]) {
+      const result = await DELETE(
+        new Request(`http://test/uploads?id=${id}`, { method: "DELETE" }),
+      );
+      assertEquals(result.status, 404);
+    }
+    assertEquals(removed, []);
+  });
+
+  it("applies the configured route options", async () => {
+    for (
+      const options of [
+        { maxFileSize: -1 },
+        { maxBodySize: Infinity },
+        { maxExtractedTextBytes: 0 },
+        { maxListItems: 1001 },
+        { maxListItems: 1.5 },
+      ]
+    ) {
+      assertThrows(() =>
+        createUploadHandler(createStubStore(), {
+          ...EXPLICIT_UNAUTHENTICATED,
+          ...options,
+        })
+      );
+    }
+    const { GET } = createUploadHandler(createStubStore(), {
+      ...EXPLICIT_UNAUTHENTICATED,
+      maxListItems: 2,
+    });
+    assertEquals((await (await GET()).json()).limit, 2);
+    for (
+      const query of ["limit=0", "limit=3", "offset=-1", "offset=1.5", "offset=9007199254740992"]
+    ) {
+      assertEquals((await GET(new Request(`http://test/uploads?${query}`))).status, 400);
+    }
+  });
+
+  it("processes text and tabular files", async () => {
+    const ingested: string[] = [];
+    const { POST } = createUploadHandler(
+      createStubStore({
+        async ingest(_name, text) {
+          ingested.push(text);
+          return upload.id;
+        },
+      }),
+      { ...EXPLICIT_UNAUTHENTICATED, maxExtractedTextBytes: 4 },
+    );
+    for (
+      const [type, text, status] of [
+        ["text/plain", "éé", 200],
+        ["text/plain", "ééa", 413],
+        ["text/csv", "H\na\nb", 413],
+      ] as const
+    ) {
+      const form = new FormData();
+      form.append(
+        "file",
+        new File([text], type === "text/csv" ? "guide.csv" : "guide.txt", { type }),
+      );
+      const result = await POST(new Request("http://test/uploads", { method: "POST", body: form }));
+      assertEquals(result.status, status);
+    }
+    assertEquals(ingested, ["éé"]);
   });
 
   it("treats a pages-router context exactly like the equivalent Request", async () => {
@@ -86,6 +287,9 @@ describe("createUploadHandler", () => {
     // check alone still passes if `?id=` stops being read.
     const removed: string[] = [];
     const deleteStore = createStubStore({
+      async listDocuments() {
+        return [upload, { ...upload, id: "doc-456" }];
+      },
       removeDocument: (id: string) => {
         removed.push(id);
         return Promise.resolve();
@@ -253,9 +457,6 @@ describe("createUploadHandler", () => {
     const methods: string[] = [];
     const removed: string[] = [];
     const store = createStubStore({
-      async listDocuments() {
-        return [];
-      },
       async removeDocument(id: string): Promise<void> {
         removed.push(id);
       },
@@ -528,6 +729,7 @@ describe("createUploadHandler", () => {
       );
 
       assertEquals(response.status, 500);
+      assertEquals(await response.json(), { error: "Upload failed" });
       assertEquals(removed, ["doc-123"]);
     });
   });
@@ -732,13 +934,13 @@ describe("createUploadHandler", () => {
       const items = payload.items as Array<Record<string, unknown>>;
       assertEquals(items.length, 2, "every listed upload must survive a failed lookup");
       assertEquals(
-        items[0]?.url,
+        items[1]?.url,
         `${TEST_PUBLIC_STORAGE_ORIGIN}/demo-project/.veryfront%2Frag%2Fuploads%2Fdoc-123.blob`,
         "the upload whose lookup succeeded must carry its signed blob url",
       );
-      assertEquals(items[1]?.id, "doc-456", "the failed upload must still be listed");
+      assertEquals(items[0]?.id, "doc-456", "the failed upload must still be listed");
       assertEquals(
-        items[1]?.url,
+        items[0]?.url,
         undefined,
         "the upload whose lookup failed must be listed without a url",
       );
@@ -752,14 +954,39 @@ describe("createUploadHandler", () => {
 
     const removed: string[] = [];
     const store = createStubStore({
+      async listDocuments() {
+        return removed.length ? [] : [upload];
+      },
       async removeDocument(id: string): Promise<void> {
         removed.push(id);
       },
     });
     const { DELETE } = createUploadHandler(store, EXPLICIT_UNAUTHENTICATED);
 
+    let retry = false;
+    const retried: string[] = [];
     await withMockFetch(async (input: string | URL | Request, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
+      if (retry && request.method === "GET") {
+        if (request.url.endsWith("/url")) return new Response(null, { status: 404 });
+        return Response.json({
+          id: "doc-123",
+          path: ".veryfront/rag/uploads/doc-123.blob",
+          size_bytes: 11,
+          file_name: "doc-123.blob",
+          status: "active",
+          visibility: "project",
+          url: null,
+          content_type: "text/plain",
+          created_at: "2026-03-09T12:00:00.000Z",
+          updated_at: "2026-03-09T12:00:00.000Z",
+          deleted_at: null,
+        });
+      }
+      if (retry && request.method === "DELETE") {
+        retried.push(request.url);
+        return new Response(null, { status: 204 });
+      }
       if (request.method === "DELETE") {
         return new Response("boom", { status: 500 });
       }
@@ -771,8 +998,14 @@ describe("createUploadHandler", () => {
         { params: { id: "doc-123" } },
       );
 
-      // Document is removed even though blob cleanup failed (best-effort)
-      assertEquals(response.status, 200);
+      assertEquals(response.status, 502);
+      assertEquals(removed, ["doc-123"]);
+      retry = true;
+      const result = await DELETE(
+        new Request("http://test/uploads?id=doc-123", { method: "DELETE" }),
+      );
+      assertEquals(result.status, 200);
+      assertEquals(retried.length, 2);
       assertEquals(removed, ["doc-123"]);
     });
   });
@@ -973,18 +1206,7 @@ describe("createUploadHandler", () => {
     });
     const { POST } = createUploadHandler(store, EXPLICIT_UNAUTHENTICATED);
 
-    // Filename of only stripped characters (no extension)
-    const formData = new FormData();
-    formData.append(
-      "file",
-      new File(["hello world"], "<>", { type: "text/plain" }),
-    );
-    // Bun drops the declared media type when it reparses an extensionless
-    // multipart filename, so keep this sanitizer regression at the formData seam.
-    const request = new Request("http://test/uploads", { method: "POST", body: formData });
-    Object.defineProperty(request, "formData", {
-      value: () => Promise.resolve(formData),
-    });
+    const request = multipartRequest("<>", "hello world");
 
     const response = await POST(request);
 

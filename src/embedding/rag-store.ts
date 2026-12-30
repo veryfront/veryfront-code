@@ -26,6 +26,7 @@ import { createVeryfrontCloudRagStore } from "./veryfront-cloud/rag-store.ts";
 import { resolveConfiguredEmbeddingModel } from "./model-resolution.ts";
 import { validateRagDocumentSize } from "./rag-document-size.ts";
 import type {
+  EmbeddingCallOptions,
   RagChunk,
   RagDocumentMeta,
   RagRefreshOptions,
@@ -253,9 +254,10 @@ export function ragStore(config: RagStoreConfig): RagStore {
   }
 
   return {
-    async ingest(title, text, meta) {
+    async ingest(title, text, meta, options) {
+      options?.signal?.throwIfAborted();
       validateRagDocumentSize(meta?.size);
-      return await getStore().ingest(title, text, meta);
+      return await getStore().ingest(title, text, meta, options);
     },
     refreshDocument(id, text, meta) {
       const store = getStore();
@@ -719,8 +721,10 @@ export function createLocalJsonRagStore(
       title: string,
       text: string,
       meta?: { source?: string; type?: string; size?: number },
+      options?: EmbeddingCallOptions,
     ): Promise<string> {
       return withLock(async (lease) => {
+        options?.signal?.throwIfAborted();
         const loaded = await load();
         const data = loaded.data;
         const documentId = crypto.randomUUID();
@@ -756,6 +760,7 @@ export function createLocalJsonRagStore(
           index: i,
         }));
 
+        options?.signal?.throwIfAborted();
         data.documents.push(doc);
         data.chunks.push(...chunkRecords);
         await save(data, loaded.sourceBytes, lease);

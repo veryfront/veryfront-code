@@ -166,6 +166,7 @@ export interface RagStore {
     title: string,
     text: string,
     meta?: { source?: string; type?: string; size?: number },
+    options?: EmbeddingCallOptions,
   ): Promise<string>;
   refreshDocument?(id: string, text: string, meta?: RagRefreshOptions): Promise<void>;
   search(query: string, options?: RagSearchOptions): Promise<RagSearchResult[]>;

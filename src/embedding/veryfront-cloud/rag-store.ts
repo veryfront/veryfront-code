@@ -27,6 +27,7 @@ import {
   retireDocumentParts,
 } from "./document-parts.ts";
 import type {
+  EmbeddingCallOptions,
   RagDocumentMeta,
   RagDocumentScope,
   RagRefreshOptions,
@@ -607,10 +608,13 @@ async function ingestDocument(
   title: string,
   text: string,
   meta?: { source?: string; type?: string; size?: number },
+  options?: EmbeddingCallOptions,
 ): Promise<string> {
   validateRagDocumentSize(meta?.size);
   const documentId = crypto.randomUUID();
-  await writeDocumentContent(context, config, documentId, title, text, meta);
+  await writeDocumentContent(context, config, documentId, title, text, meta, {
+    signal: options?.signal,
+  });
   return documentId;
 }
 
@@ -703,13 +707,14 @@ async function writeDocumentContent(
   title: string,
   text: string,
   meta?: { source?: string; type?: string; size?: number },
-  options?: {
+  options?: EmbeddingCallOptions & {
     filePath?: string;
     previousFilePaths?: string[];
     inheritedCleanupPaths?: string[];
     expectedRevision?: string;
   },
 ): Promise<string[]> {
+  options?.signal?.throwIfAborted();
   if (text.length > MAX_TEXT_LENGTH) {
     throw INVALID_ARGUMENT.create({
       detail: `Upload text exceeds ${MAX_TEXT_LENGTH / 1024 / 1024} MB limit`,
@@ -726,7 +731,7 @@ async function writeDocumentContent(
 
   const filePath = options?.filePath ?? buildDocumentFilePath(documentId, meta?.type);
   const embedder = createEmbedder(config);
-  const vectors = await embedder.embedMany(chunkTexts);
+  const vectors = await embedder.embedMany(chunkTexts, { signal: options?.signal });
   const dimension = toSupportedDimension(vectors[0]?.length ?? 0);
   const chunkInputs = buildDocumentChunks(chunkParts, {
     kind: "rag-document",
@@ -750,6 +755,7 @@ async function writeDocumentContent(
 
   try {
     const createdChunks = await upsertFileChunks(context, filePaths, chunkInputs);
+    options?.signal?.throwIfAborted();
     const chunkIds = createdChunks.map((entry) => entry.id);
 
     if (chunkIds.length !== vectors.length) {
@@ -765,6 +771,7 @@ async function writeDocumentContent(
       vectors,
       normalizeEmbeddingModelDescriptor(config.model, dimension),
     );
+    options?.signal?.throwIfAborted();
     metadataWriteAttempted = true;
     await writeRetrievalDocument(context, {
       id: documentId,
@@ -989,9 +996,10 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
       title: string,
       text: string,
       meta?: { source?: string; type?: string; size?: number },
+      options?: EmbeddingCallOptions,
     ): Promise<string> {
       const context = getCloudStoreContext(config);
-      return ingestDocument(context, config, title, text, meta);
+      return ingestDocument(context, config, title, text, meta, options);
     },
 
     async refreshDocument(
