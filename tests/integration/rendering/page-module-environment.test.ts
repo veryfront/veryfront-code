@@ -179,7 +179,7 @@ export default function Page() { return <p>Data</p>; }`,
           );
           const text = /error-message">([^<]*)/.exec(await response.text())?.[1] ?? "";
           // Compiled files have a hash of their content in the name.
-          texts.push(text.replaceAll(/\b[0-9a-f]{8}\b/g, "hash"));
+          texts.push(text.replaceAll(/(?<=\.|v=)[0-9a-f]+(?=\.mjs|:)/g, "hash"));
         }
         assertStringIncludes(texts[0]!, "none");
         assertEquals(texts[1], texts[0]);
