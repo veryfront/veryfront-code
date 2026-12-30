@@ -26,6 +26,7 @@ export interface StoredSite {
   name: string;
   /** Left out to let the files decide. */
   router?: "app" | "pages";
+  app?: string | false;
   environment: "production" | "preview";
   files: Record<string, string>;
   /** Whether React Server Components are enabled. They are by default here. */
@@ -57,6 +58,7 @@ export async function withStoredSite(
   {
     name,
     router,
+    app,
     environment,
     files,
     rsc = true,
@@ -142,7 +144,7 @@ export async function withStoredSite(
     projectId,
     adapter: { ...await runtime.get(), fs: wrapFSAdapter(adapter) },
     securityConfig: null,
-    config: { router, directories, experimental: { rsc }, middleware: { normalizeUrl } },
+    config: { router, app, directories, experimental: { rsc }, middleware: { normalizeUrl } },
     isLocalProject: false,
     allowHostProjectCodeExecution: true,
     resolvedEnvironment: environment,

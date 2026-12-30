@@ -3349,6 +3349,175 @@ jobs:
           path: ${{ runner.temp }}/registry-npm-cache
           key: ${{ steps.registry-npm-cache.outputs.cache-primary-key }}
 
+  # Open the next development line immediately after a stable publication.
+  # The App key stays on a fresh runner: repository files are data, never code.
+  prepare-next-rc:
+    needs: [version-check, release, publish-public-release]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' && inputs.maintenance_release_number == '' && needs.version-check.outputs.is_stable == 'true' && needs.version-check.outputs.stable_release_requested == 'true' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    environment: pull-request-auto-merge
+    permissions: {}
+    concurrency:
+      group: prepare-next-rc
+      cancel-in-progress: false
+    steps:
+      - name: Create repository auto-merge App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.VERYFRONT_AUTO_MERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.VERYFRONT_AUTO_MERGE_APP_PRIVATE_KEY }}
+          owner: veryfront
+          repositories: veryfront-code
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open next RC preparation pull request
+        id: prepare
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          STABLE_VERSION: ${{ needs.release.outputs.version }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          retries: 0
+          script: |
+            const { owner, repo } = context.repo;
+            const stable = process.env.STABLE_VERSION;
+            const match = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.exec(stable ?? "");
+            if (!match) throw new Error("Expected a stable version from the successful publisher");
+            const next = `${match[1]}.${match[2]}.${BigInt(match[3]) + 1n}-rc`;
+            const title = `chore(release): prepare ${next}`;
+            const branch = `release/prepare-${next}`;
+            const read = async (path, ref) => {
+              const { data: file } = await github.rest.repos.getContent({ owner, repo, path, ref });
+              if (file.type !== "file" || file.encoding !== "base64" || typeof file.content !== "string") {
+                throw new Error(`Cannot read ${path} as a version file`);
+              }
+              return Buffer.from(file.content, "base64").toString("utf8");
+            };
+            const open = await github.paginate(github.rest.pulls.list, {
+              owner, repo, base: "main", state: "open", per_page: 100,
+            });
+            const isOwned = (pr) => pr.user?.login === "veryfront-code-auto-merge[bot]" &&
+              pr.head?.repo?.full_name === `${owner}/${repo}` && pr.head.ref === branch;
+            const existingPr = open.find(isOwned) ?? open.find((pr) => pr.title === title &&
+              pr.head?.repo?.full_name === `${owner}/${repo}`);
+            if (existingPr) {
+              // Resume only automation this job owns. Explicit holds remain authoritative.
+              if (isOwned(existingPr) && !existingPr.draft && !existingPr.auto_merge &&
+                  !existingPr.labels?.some((label) => label.name === "blocked")) {
+                core.setOutput("pr_url", existingPr.html_url);
+              }
+              core.info(`${title} already has an open pull request; no new branch needed.`);
+              return;
+            }
+            for (const pr of open) {
+              // Forks cannot reserve the release line. An unrelated unreadable head
+              // must not prevent the stable publisher from preparing the next RC.
+              if (pr.head?.repo?.full_name !== `${owner}/${repo}`) continue;
+              try {
+                const manifest = JSON.parse(await read("deno.json", pr.head.sha));
+                if (manifest.name === "veryfront" && manifest.version === next) {
+                  core.info(`Pull request #${pr.number} already prepares ${next}; nothing to do.`);
+                  return;
+                }
+              } catch {
+                core.warning(`Cannot inspect version data for pull request #${pr.number}; continuing.`);
+              }
+            }
+            const merged = await github.paginate(github.rest.search.issuesAndPullRequests, {
+              q: `repo:${owner}/${repo} is:pr is:merged base:main in:title "${next}"`, per_page: 100,
+            });
+            if (merged.some((pr) => pr.title === title)) {
+              core.info(`${title} already merged; nothing to do.`);
+              return;
+            }
+            const { data: main } = await github.rest.git.getRef({ owner, repo, ref: "heads/main" });
+            const manifest = JSON.parse(await read("deno.json", main.object.sha));
+            if (manifest.name !== "veryfront") throw new Error("Unexpected framework package name");
+            if (manifest.version !== stable) {
+              core.info(`Main is already on ${manifest.version}; not changing its release line.`);
+              return;
+            }
+            let existing;
+            let orphanCommit;
+            try {
+              existing = (await github.rest.git.getRef({ owner, repo, ref: `heads/${branch}` })).data;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            let sha = main.object.sha;
+            if (existing) {
+              orphanCommit = (await github.rest.git.getCommit({ owner, repo, commit_sha: existing.object.sha })).data;
+              if (orphanCommit.parents.length !== 1) throw new Error("Prepared branch must have one parent");
+              sha = orphanCommit.parents[0].sha;
+            }
+            // Validate recovery against the original parent, even if unrelated changes
+            // have reached main since branch creation. Never rewrite an existing branch.
+            const manifestSource = await read("deno.json", sha);
+            const sourceManifest = JSON.parse(manifestSource);
+            if (sourceManifest.name !== "veryfront" || sourceManifest.version !== stable) {
+              throw new Error("Prepared branch parent must be on the stable release line");
+            }
+            const replaceOne = (source, pattern, replacement, path) => {
+              if ([...source.matchAll(pattern)].length !== 1) {
+                throw new Error(`${path} must contain exactly one matching version`);
+              }
+              return source.replace(pattern, replacement);
+            };
+            const lockSource = await read("scripts/deno.lock", sha);
+            const lock = JSON.parse(lockSource);
+            const oldKey = `jsr:veryfront@${stable}`;
+            const newKey = `jsr:veryfront@${next}`;
+            if (lock.version !== "5" || !Object.hasOwn(lock.workspace?.links ?? {}, oldKey) ||
+                Object.hasOwn(lock.workspace.links, newKey)) {
+              throw new Error("scripts/deno.lock must contain the stable workspace member only");
+            }
+            // These fixed text replacements preserve every dependency and generated byte
+            // except the version declarations. No generation or repository code runs here.
+            const escaped = stable.replaceAll(".", "\\.");
+            const constantPath = "src/utils/version-constant.ts";
+            const runtimePath = "src/html/hydration-script-builder/hydration-runtime.generated.ts";
+            const changes = {
+              "deno.json": replaceOne(manifestSource,
+                new RegExp(`^(\\s*"version"\\s*:\\s*)"${escaped}"`, "gm"), `$1"${next}"`, "deno.json"),
+              "scripts/deno.lock": replaceOne(lockSource,
+                new RegExp(`"jsr:veryfront@${escaped}"(?=\\s*:)`, "g"), `"${newKey}"`, "scripts/deno.lock"),
+              [constantPath]: replaceOne(await read(constantPath, sha),
+                new RegExp(`^export const VERSION = "${escaped}";$`, "gm"), `export const VERSION = "${next}";`, constantPath),
+              [runtimePath]: replaceOne(await read(runtimePath, sha),
+                new RegExp(`var VERSION = "${escaped}";`, "g"), `var VERSION = "${next}";`, runtimePath),
+            };
+            const { data: parent } = await github.rest.git.getCommit({ owner, repo, commit_sha: sha });
+            const { data: tree } = await github.rest.git.createTree({
+              owner, repo, base_tree: parent.tree.sha,
+              tree: Object.entries(changes).map(([path, content]) => ({ path, mode: "100644", type: "blob", content })),
+            });
+            if (existing) {
+              if (orphanCommit.tree.sha !== tree.sha) throw new Error(`${branch} already exists with different content`);
+            } else {
+              const { data: commit } = await github.rest.git.createCommit({
+                owner, repo, tree: tree.sha, parents: [sha],
+                message: `Resume RC publication after stable ${stable}\n\nPrepare the ${next} development line.\n\nConstraint: Normal PR checks and the merge queue remain required\nConfidence: high\nScope-risk: narrow\nTested: Exact four-file version rewrite before commit creation`,
+              });
+              await github.rest.git.createRef({ owner, repo, ref: `refs/heads/${branch}`, sha: commit.sha });
+            }
+            const { data: pr } = await github.rest.pulls.create({
+              owner, repo, base: "main", head: branch, title,
+              body: `Resume RC publication after stable ${stable}. Updates only deno.json, the scripts workspace lock, the shared version constant and the embedded hydration version. Normal CI, automated review and merge-queue checks remain required.\n\nRefs veryfront/veryfront-issue-inbox#6686\n\nStable publication: https://github.com/${owner}/${repo}/actions/runs/${context.runId}\n`,
+            });
+            core.setOutput("pr_url", pr.html_url);
+            core.info(`Opened ${pr.html_url}`);
+
+      # Bot-authored PRs are not armed by pull-request-auto-merge.yml.
+      - name: Enable normal auto-merge
+        if: ${{ steps.prepare.outputs.pr_url != '' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_URL: ${{ steps.prepare.outputs.pr_url }}
+        run: gh pr merge "$PR_URL" --repo "$GITHUB_REPOSITORY" --auto
+
   quality-gate-registry:
     # Serialize dispatches; the current RC tag check rejects superseded releases.
     concurrency:

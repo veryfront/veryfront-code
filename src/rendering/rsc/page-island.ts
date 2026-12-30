@@ -35,6 +35,13 @@ export interface ClientPageIslandPlanOptions {
   strategy: ClientModuleStrategy;
   /** Whether a layout or App component is around the page. Without it, the page counts as wrapped. */
   isWrapped?: () => Promise<boolean>;
+  /**
+   * Of a Pages Router page's layouts and App component, the files the browser can load. A file
+   * missing from the answer stays as the server sent it. Without this, none of them runs there.
+   */
+  loadableInBrowser?: (paths: readonly string[]) => Promise<ReadonlySet<string>>;
+  /** The path of the App component, when the project has one. */
+  appComponent?: () => Promise<string | undefined>;
 }
 
 const SCRIPT_EXTENSION_PATTERN = /\.(?:tsx?|jsx?)$/i;
@@ -266,6 +273,27 @@ export async function clientErrorBoundaryProps(
 }
 
 /**
+ * How many of the outer layouts of a Pages Router page stay as the server sent them: those up
+ * to the innermost one the browser cannot load, because a browser layout cannot sit inside a
+ * server layout's output. Null when the layouts and the App component can all load there.
+ * Without a way to tell, they all stay.
+ */
+async function splitPagesRouterWrappers(
+  options: ClientPageIslandPlanOptions,
+): Promise<{ serverCount: number } | null> {
+  const { layouts, loadableInBrowser, appComponent } = options;
+  if (!loadableInBrowser) return { serverCount: layouts.length };
+  const app = await appComponent?.();
+  const loadable = await loadableInBrowser([
+    ...layouts.map((layout) => layout.path),
+    ...(app === undefined ? [] : [app]),
+  ]);
+  const blocked = layouts.findLastIndex((layout) => !loadable.has(layout.path));
+  if (blocked === -1 && (app === undefined || loadable.has(app))) return null;
+  return { serverCount: blocked + 1 };
+}
+
+/**
  * Split App Router layouts around the single legal server-to-client boundary.
  * Read failures remain on the server side so an uncertain layout is never
  * promoted into browser code.
@@ -284,6 +312,18 @@ export async function planClientPageIsland(
   }
   const isPagesRouterPage = !isAppRouterPath(pagePath, projectDir, appDir);
   if (isPagesRouterPage && await options.isWrapped?.() === false) return null;
+
+  if (isPagesRouterPage) {
+    const split = await splitPagesRouterWrappers(options);
+    // Everything around the page can load in the browser: it starts as with any folder name.
+    if (split === null) return null;
+    const { serverCount } = split;
+    return {
+      serverLayouts: layouts.slice(0, serverCount),
+      clientLayouts: layouts.slice(serverCount),
+      loadsDocument: true,
+    };
+  }
 
   const serverLayouts: ClientPageIslandLayout[] = [];
   const clientLayouts: ClientPageIslandLayout[] = [];

@@ -326,6 +326,9 @@ const ResponsePrototypeJson = Response.prototype.json;
 
 const DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS = 100;
 const DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS = 15 * 60 * 1_000;
+// The API's request ceiling starts before runtime dispatch. Return a durable
+// continuation with five minutes left for setup, transport and client cleanup.
+const DEFAULT_WORKFLOW_RESUME_TIMEOUT_MS = 10 * 60 * 1_000;
 /** How long a durable run may read `waiting` on no record before a backend without event waits is blamed. */
 const WORKFLOW_UNPERSISTED_WAIT_GRACE_MS = 5_000;
 /**
@@ -2494,7 +2497,7 @@ async function runDiscoveredWorkflow(
             signal.removeEventListener("abort", forwardCancellation);
             ReflectApply(TaskAbort, pollingStopped, []);
             resolve({ timedOut: true });
-          }, deps.workflowResumeTimeoutMs ?? DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS);
+          }, deps.workflowResumeTimeoutMs ?? DEFAULT_WORKFLOW_RESUME_TIMEOUT_MS);
         }),
       ]).finally(() => {
         clearTimeout(timer);
