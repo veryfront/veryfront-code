@@ -10,6 +10,12 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { resolveModuleFile } from "./file-finder.ts";
 
+import { API_CLIENT_ERROR } from "#veryfront/errors";
+import type { VeryfrontApiClient } from "#veryfront/platform/adapters/veryfront-api-client/index.ts";
+import { FileCache } from "#veryfront/platform/adapters/fs/cache/file-cache.ts";
+import { PathNormalizer } from "#veryfront/platform/adapters/fs/veryfront/path-normalizer.ts";
+import { ReadOperations } from "#veryfront/platform/adapters/fs/veryfront/read-operations.ts";
+
 const mockAdapter = createMockAdapter();
 
 function createResolveFileTrackingAdapter(): {
@@ -67,6 +73,66 @@ async function assertResolvedModuleFile(
 }
 
 describe("resolveModuleFile", () => {
+  for (const [extension, sibling] of [[".ts", ".tsx"], [".js", ".jsx"]]) {
+    it(`uses exact hosted published reads for ${extension} references`, async () => {
+      const source = `components/Counter${extension}`;
+      let present = true;
+      let fallbackCalls = 0;
+      const missing = () => API_CLIENT_ERROR.create({ detail: "not found", status: 404 });
+      const read = (path: string): Promise<string> =>
+        path === source && present ? Promise.resolve("client source") : Promise.reject(missing());
+      const client = {
+        getRequestBranch: () => "main",
+        getPublishedFileContent: read,
+        getPublishedFileContentBytesWithinLimit: async (path: string) =>
+          new TextEncoder().encode(await read(path)),
+        resolveFileWithExtension: () => {
+          fallbackCalls++;
+          return Promise.resolve({
+            path: `components/Counter${sibling}`,
+            content: "server sibling",
+          });
+        },
+      } as unknown as VeryfrontApiClient;
+      const reads = new ReadOperations(
+        client,
+        new FileCache({ enabled: false, ttl: 1000, maxSize: 10 }),
+        new PathNormalizer(),
+        {
+          isProductionMode: () => true,
+          getReleaseId: () => "test-release",
+          getContentContext: () => ({
+            sourceType: "release",
+            projectSlug: "test",
+            releaseId: "test-release",
+          }),
+          isPersistentCacheInvalidated: () => false,
+          isReleaseBeingInvalidated: () => false,
+        },
+      );
+      reads.setFileListReadyPromise(Promise.resolve());
+      const adapter = {
+        ...mockAdapter,
+        fs: {
+          ...mockAdapter.fs,
+          readFile: reads.readFile.bind(reads),
+          readFileBytesWithinLimit: reads.readFileBytesWithinLimit.bind(reads),
+          resolveFile: () => Promise.resolve(source),
+        },
+      };
+      const path = `_vf_modules/${source}.js?ssr=true`;
+      assertEquals((await resolveModuleFile(path, adapter))?.sourceCode, "client source");
+      present = false;
+      // Establish that the ordinary reader really does fall back in this fixture.
+      assertEquals(new TextDecoder().decode(await reads.readFile(source)), "server sibling");
+      fallbackCalls = 0;
+      assertEquals(await resolveModuleFile(path, adapter), null);
+      assertEquals(fallbackCalls, 0);
+      assertEquals(await resolveModuleFile("_vf_modules/components/Counter.js", adapter), null);
+      assertEquals(fallbackCalls, 0);
+    });
+  }
+
   for (const indexed of [true, false]) {
     for (const extension of [".ts", ".tsx", ".js", ".jsx", ".mjs", ".mdx"]) {
       it(`preserves exact project source ${extension} with indexed=${indexed}`, async () => {
@@ -101,6 +167,28 @@ describe("resolveModuleFile", () => {
       });
     }
   }
+
+  it("rejects source-qualified reads without an exact capability", async () => {
+    let unboundedCalls = 0;
+    const adapter = {
+      ...mockAdapter,
+      fs: {
+        ...mockAdapter.fs,
+        readFileBytesWithinLimit: undefined,
+        readFile: () => {
+          unboundedCalls++;
+          return Promise.resolve(new Uint8Array());
+        },
+        resolveFile: () => Promise.resolve("components/Counter.ts"),
+      },
+    };
+    await assertRejects(
+      () => resolveModuleFile("_vf_modules/components/Counter.ts.js", adapter),
+      TypeError,
+      "exact bounded byte reader",
+    );
+    assertEquals(unboundedCalls, 0);
+  });
 
   it("resolves source-qualified framework references without appending another ending", async () => {
     await assertResolvedModuleFile(
@@ -170,6 +258,7 @@ describe("resolveModuleFile", () => {
         ...mockAdapter.fs,
         resolveFile: () => Promise.resolve("/virtual/components/Button.tsx"),
         readFile: () => Promise.reject(permissionError),
+        readFileBytesWithinLimit: () => Promise.reject(permissionError),
       },
     };
 
