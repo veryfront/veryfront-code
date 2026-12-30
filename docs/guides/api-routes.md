@@ -184,10 +184,11 @@ On sites that Veryfront hosts, the 1 MiB default does not apply, and a route
 without `maxBodySize` can read `request.body` while the upload is running. An
 exported `maxBodySize` applies there when the route runs in the server process.
 
-Isolated workers keep their separate 10 MiB limit. For workflow requests,
-`createWorkflowHandler` also applies a 10 MiB default. To accept larger
-workflow inputs, set `maxBodySize` in the handler options and on the route
-that mounts it. The smaller limit applies.
+Isolated workers keep their separate 10 MiB limit. On a server you host
+yourself, `createWorkflowHandler` also applies a 10 MiB default. To accept
+workflow requests over 1 MiB there, export `maxBodySize` from the route that
+mounts the handler. Over 10 MiB, set it in the handler options too. The
+smaller limit applies.
 
 Routes that mount `createChatUploadHandler` or `createUploadHandler` also need
 this export. Set it to the factory's complete multipart budget, including
