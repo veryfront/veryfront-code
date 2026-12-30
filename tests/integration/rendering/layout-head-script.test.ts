@@ -595,7 +595,8 @@ describe("the head of a layout that also runs in the browser", () => {
   });
 
   /** The tags that have an effect. */
-  const NAMED = ["rel", "name", "property"].map((name) => `[${name}]:not([${name}=""])`).join();
+  const NAMED = ["rel", "name", "property"].map((name) => `[${name}]:not([${name}="vf-replaced"])`)
+    .join();
 
   it("knows a tag of the page that names its kind in another way", async () => {
     const tags: [string, Record<string, string>][] = [
@@ -658,7 +659,7 @@ describe("the head of a layout that also runs in the browser", () => {
     new MutationObserver((records: MutationRecord[]) => {
       for (const { target } of records) {
         const tag = target as Element;
-        if (tag.getAttribute("name")) changed.push(tag.getAttribute("content"));
+        if (tag.getAttribute("name") === "viewport") changed.push(tag.getAttribute("content"));
       }
     }).observe(document.head, { subtree: true, attributes: true });
     const viewport = React.createElement("meta", { key: "viewport", ...layoutTag });
@@ -669,6 +670,43 @@ describe("the head of a layout that also runs in the browser", () => {
     await render([viewport, React.createElement("meta", { key: "a", name: "a", content: "b" })]);
     await settle();
     assertEquals(changed, []);
+  });
+
+  it("follows a name that React adds or empties in a tag without effect", async () => {
+    await stop();
+    const layoutTag = { name: "og:title", content: "layout" };
+    await start("<title>Page</title>", [
+      { tagName: "meta", attributes: Object.entries(layoutTag) },
+    ]);
+    const page = React.createElement("meta", { key: "p", property: "og:title", content: "page" });
+    const layout = (names: Record<string, string> = {}) =>
+      React.createElement("meta", { ...layoutTag, ...names, key: "l" });
+    const named = () =>
+      [...dom.window.document.head.querySelectorAll('[name="og:title"], [property="og:title"]')]
+        .map((tag) => tag.getAttribute("content"));
+    await render([page, layout()]);
+    assertEquals(named(), ["page"]);
+    await render([page, layout({ property: "og:title" })]);
+    assertEquals(named(), ["page"]);
+    await render([page, layout()]);
+    await render([page, layout({ name: "" })]);
+    await render([layout({ name: "" })]);
+    assertEquals(named(), []);
+    await render([layout()]);
+    assertEquals(named(), ["layout"]);
+  });
+
+  it("leaves other tags alone when a tag loses its name", async () => {
+    await stop();
+    const layoutTag = { name: "description", content: "layout" };
+    await start('<meta charset="utf-8"><title>Page</title>', [
+      { tagName: "meta", attributes: Object.entries(layoutTag) },
+    ]);
+    const page = React.createElement("meta", { key: "p", name: "description", content: "page" });
+    await render([page, React.createElement("meta", { ...layoutTag, key: "l" })]);
+    await render([page, React.createElement("meta", { httpEquiv: "x-a", content: "1", key: "l" })]);
+    const charset = dom.window.document.head.querySelector("meta[charset]");
+    assertEquals(charset?.hasAttribute("content"), false);
   });
 
   it("does not bring back a name that React removed", async () => {

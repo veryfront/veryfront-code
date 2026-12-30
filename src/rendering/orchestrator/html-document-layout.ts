@@ -259,8 +259,8 @@ export function findOverriddenLayoutTags(
  *   take over a title in place, so the attribute that shows this is observed.
  * - Of the tags that name the same thing, such as the canonical address, one has
  *   an effect: the page's, or else the innermost layout's. In the others the
- *   attribute that names it is empty until that one goes away or names something
- *   else. A browser can apply a viewport or referrer tag as soon as it changes, so
+ *   attribute that names it has another value until that one goes away or names
+ *   something else. A browser can apply a viewport or referrer tag as soon as it changes, so
  *   the one that has an effect is applied again after that.
  *
  * The last two go on after the start, because a layout's tags may arrive late.
@@ -293,21 +293,25 @@ export function buildLayoutHeadScript(
       return plain(node).isEqualNode(e);
     });
     if(place<0)return false;
-    replaceable.push({node:node,place:place,names:[]});
+    replaceable.push({node:node,place:place,names:{}});
     return hasOther(kind(node),[node]);
   }
-  function isOff(t){return t.names.length>0}
-  function setNames(node,names){names.forEach(function(n){if(node.getAttribute(n[0])==="")node.setAttribute(n[0],n[1])})}
-  function restore(t){setNames(t.node,t.names);t.names=[]}
+  var OFF="vf-replaced",NAMES=["rel","name","property"];
+  function isOff(t){return Object.keys(t.names).length>0}
+  function setNames(node,names){NAMES.forEach(function(n){if(node.getAttribute(n)===OFF)node.setAttribute(n,names[n])})}
+  function restore(t){setNames(t.node,t.names);t.names={}}
   function turnOff(t){
-    t.names=["rel","name","property"].filter(function(n){return t.node.getAttribute(n)}).map(function(n){return [n,t.node.getAttribute(n)]});
-    t.names.forEach(function(n){t.node.setAttribute(n[0],"")});
+    NAMES.forEach(function(n){
+      var value=t.node.getAttribute(n);
+      if(value){t.names[n]=value;t.node.setAttribute(n,OFF)}
+    });
+    if(!isOff(t))return;
     [].forEach.call(head.children,function(e){if(e.tagName==="META"&&kind(e)===t.kind)e.setAttribute("content",e.getAttribute("content")||"")});
   }
   function chooseReplaceable(){
     replaceable=replaceable.filter(function(t){return t.node.parentNode===head}).sort(function(a,b){return a.place-b.place});
     replaceable.forEach(function(t){
-      if(t.names.some(function(n){return t.node.getAttribute(n[0])!==""}))restore(t);
+      if(isOff(t)&&NAMES.some(function(n){var value=t.node.getAttribute(n);return n in t.names?value!==OFF:value}))restore(t);
       var named=t.node.cloneNode(false);
       setNames(named,t.names);
       t.kind=kind(named);
