@@ -35,7 +35,8 @@ import {
   resolveWorkerGeneration,
   snapshotWorkerGenerationIdentity,
 } from "#veryfront/security/sandbox/worker-generation.ts";
-import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
+import { requireKnownProjectEnv } from "./project-env.ts";
+import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
 import type { ProjectEnvSnapshot } from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { INITIALIZATION_ERROR, PROJECT_EXECUTION_UNAVAILABLE } from "#veryfront/errors";
 import { readBodyBytesWithLimit } from "#veryfront/security/input-validation/limits.ts";
@@ -110,7 +111,7 @@ export async function resolveDataWorkerAdmission(
   kind: "data" | "ssr" = "data",
 ): Promise<DataWorkerAdmission> {
   const sourceIntegrationPolicy = requireActiveSourceIntegrationPolicy();
-  const projectEnv = getTrustedProjectEnvSnapshot();
+  const projectEnv = requireKnownProjectEnv();
   const skills = snapshotWorkerSkillCatalog();
   const hasScope = options.workerScope !== undefined;
   const hasGeneration = options.sourceGeneration !== undefined;
@@ -136,6 +137,8 @@ export async function resolveDataWorkerAdmission(
   appendIdentityPart(semanticParts, sourceIntegrationPolicy.mode);
   appendIdentityPart(semanticParts, JSON.stringify(sourceIntegrationPolicy));
   if (projectEnv) {
+    // A module sees an empty environment and none at all differently.
+    appendIdentityPart(semanticParts, "env");
     for (const key of Object.keys(projectEnv).sort(compareStrings)) {
       appendIdentityPart(semanticParts, key);
       appendIdentityPart(semanticParts, projectEnv[key]!);
@@ -291,13 +294,15 @@ export class ServerDataFetcher {
     );
   }
 
-  private runGuarded(
+  private async runGuarded(
     context: DataContext,
     options: ServerDataFetchOptions | undefined,
     useIsolation: boolean,
     run: () => Promise<DataResult>,
     timeoutMs: number = DATA_FETCH_TIMEOUT_MS,
   ): Promise<DataResult> {
+    // Says nothing about the project's data, so it stays out of the breaker.
+    if (useIsolation) requireKnownProjectEnv();
     const pathname = context.url?.pathname ?? "unknown";
     // The breaker is per project. The host-owned scope comes first: the
     // application request a data function sees has its routing headers
@@ -314,7 +319,7 @@ export class ServerDataFetcher {
       successThreshold: 2,
     });
 
-    return withSpan(
+    return await withSpan(
       "data.fetch_server",
       async () => {
         const start = performance.now();
@@ -437,7 +442,7 @@ export class ServerDataFetcher {
               : snapshotApplicationIdentity(applicationIdentity),
           },
           sourceIntegrationPolicy: admission.sourceIntegrationPolicy,
-          projectEnv: admission.projectEnv,
+          projectEnv: admission.projectEnv && withoutServerOnlyVariables(admission.projectEnv),
           ...(admission.skills ? { skills: admission.skills } : {}),
         },
         // The host-owned worker scope names the project; a hosted runtime's
