@@ -13,15 +13,14 @@ import {
   __setStepLimitForTests,
   type BindingIdentity,
   BindingPath,
-  closeLookup,
   countResolutionSteps,
   enterExpression,
   forgetResolvedValues,
   leaveExpression,
   MAX_RESOLUTION_STEPS,
-  openLookup,
   remainingResolutionSteps,
   ResolutionLimitError,
+  resolveLookup,
   type ScopeIdentity,
   startValueResolution,
 } from "./value-resolution.ts";
@@ -139,6 +138,29 @@ describe("values recorded while the analysis reads them", () => {
   });
 });
 
+describe("deeply nested code", () => {
+  const lines = (count: number, line: (index: number) => string) =>
+    Array.from({ length: count }, (_, index) => line(index)).join("\n");
+
+  it("follows long chains of variables and functions", async () => {
+    const variables = (value: string) =>
+      `const v0 = ${value}; ${lines(1_000, (i) => `const v${i + 1} = v${i};`)} v1000("x");`;
+    const functions = `function f0(value) { return value; }
+      ${lines(1_000, (i) => `function f${i + 1}(value) { return f${i}(value); }`)}
+      f1000(1).done();`;
+    for (
+      const [source, expected] of [
+        [variables("eval"), true],
+        [functions, false],
+      ] as const
+    ) {
+      const analysis = await analyzeSourceCapabilities(source);
+      assertEquals(analysis?.tooComplex, undefined);
+      assertEquals(analysis?.hasDynamicCodeGeneration, expected);
+    }
+  });
+});
+
 describe("the step limit", () => {
   beforeEach(() => __setStepLimitForTests(1_000_000));
   afterEach(() => __setStepLimitForTests());
@@ -205,17 +227,6 @@ describe("the step limit", () => {
   });
 });
 
-function resolveOnce<T>(
-  question: string,
-  node: ASTNode,
-  scope: ScopeIdentity,
-  path: BindingPath,
-  resolve: () => T,
-): T {
-  const lookup = openLookup<T>(question, node, scope, path);
-  return lookup.answered ? lookup.value as T : closeLookup(lookup, resolve());
-}
-
 describe("lookups", () => {
   const scope: ScopeIdentity = { kind: "program" };
   const newNode = (): ASTNode => ({ type: "Identifier" });
@@ -230,19 +241,20 @@ describe("lookups", () => {
     startValueResolution();
     const node = newNode(), answer = counted("value");
     for (let i = 0; i < 3; i++) {
-      assertEquals(resolveOnce("q", node, scope, new BindingPath(), answer.resolve), "value");
+      assertEquals(resolveLookup("q", node, scope, new BindingPath(), answer.resolve), "value");
     }
     assertEquals(answer.calls(), 1);
-    resolveOnce("other", node, scope, new BindingPath(), answer.resolve);
-    resolveOnce("q", newNode(), scope, new BindingPath(), answer.resolve);
-    resolveOnce("q", node, { kind: "block" }, new BindingPath(), answer.resolve);
+    resolveLookup("other", node, scope, new BindingPath(), answer.resolve);
+    resolveLookup("q", newNode(), scope, new BindingPath(), answer.resolve);
+    resolveLookup("q", node, { kind: "block" }, new BindingPath(), answer.resolve);
     assertEquals(answer.calls(), 4);
   });
 
   it("asks again when a binding it looked for is on the path", () => {
     startValueResolution();
     const node = newNode(), binding = newBinding(), unrelated = newBinding();
-    const ask = (path: BindingPath) => resolveOnce("q", node, scope, path, () => path.has(binding));
+    const ask = (path: BindingPath) =>
+      resolveLookup("q", node, scope, path, () => path.has(binding));
     assertEquals(ask(new BindingPath()), false);
     const followed = new BindingPath();
     followed.add(binding);
@@ -257,7 +269,7 @@ describe("lookups", () => {
     const node = newNode(), binding = newBinding();
     for (let i = 0; i < 2; i++) {
       const path = new BindingPath();
-      resolveOnce("q", node, scope, path, () => path.add(binding));
+      resolveLookup("q", node, scope, path, () => path.add(binding));
       assertEquals(path.has(binding), true);
     }
   });
@@ -266,7 +278,7 @@ describe("lookups", () => {
     startValueResolution();
     const node = newNode(), expression = newNode();
     const ask = () =>
-      resolveOnce("q", node, scope, new BindingPath(), () => {
+      resolveLookup("q", node, scope, new BindingPath(), () => {
         const entered = enterExpression("lookup", "", expression);
         if (entered) leaveExpression("lookup", "", expression);
         return entered;
@@ -282,15 +294,15 @@ describe("lookups", () => {
     startValueResolution();
     const inner = newNode(), outer = newNode(), binding = newBinding();
     const ask = (path: BindingPath) =>
-      resolveOnce(
+      resolveLookup(
         "outer",
         outer,
         scope,
         path,
-        () => resolveOnce("inner", inner, scope, new BindingPath(path), () => path.has(binding)),
+        () => resolveLookup("inner", inner, scope, new BindingPath(path), () => path.has(binding)),
       );
     // The inner answer is known before the outer question is first asked.
-    resolveOnce("inner", inner, scope, new BindingPath(), () => false);
+    resolveLookup("inner", inner, scope, new BindingPath(), () => false);
     assertEquals(ask(new BindingPath()), false);
     const followed = new BindingPath();
     followed.add(binding);
@@ -302,9 +314,9 @@ describe("lookups", () => {
   it("asks again after a binding changed", () => {
     startValueResolution();
     const node = newNode(), answer = counted(1);
-    resolveOnce("q", node, scope, new BindingPath(), answer.resolve);
+    resolveLookup("q", node, scope, new BindingPath(), answer.resolve);
     forgetResolvedValues();
-    resolveOnce("q", node, scope, new BindingPath(), answer.resolve);
+    resolveLookup("q", node, scope, new BindingPath(), answer.resolve);
     assertEquals(answer.calls(), 2);
   });
 
@@ -313,5 +325,41 @@ describe("lookups", () => {
     countResolutionSteps(3);
     assertThrows(() => countResolutionSteps(), ResolutionLimitError);
     startValueResolution();
+  });
+
+  it("resolves lookups that nest deeper than the stack allows", () => {
+    startValueResolution();
+    const nodes = Array.from({ length: 5_000 }, newNode);
+    const visited = nodes.map(newBinding);
+    const ask = (depth: number, path: BindingPath): number =>
+      resolveLookup("q", nodes[depth]!, scope, path, (own) => {
+        own.add(visited[depth]!);
+        return depth + 1 === nodes.length ? own.size : ask(depth + 1, own);
+      });
+    const path = new BindingPath();
+    assertEquals(ask(0, path), nodes.length);
+    assertEquals(path.size, nodes.length);
+  });
+
+  it("keeps expressions in progress for a lookup it resolves on its own", () => {
+    startValueResolution();
+    const nodes = Array.from({ length: 500 }, newNode);
+    let entered = 0;
+    const ask = (depth: number, path: BindingPath): boolean =>
+      resolveLookup("q", nodes[depth]!, scope, path, (own) => {
+        if (depth + 1 === nodes.length) return enterExpression("e", "", nodes[0]!);
+        if (!enterExpression("e", "", nodes[depth]!)) return true;
+        entered++;
+        try {
+          return ask(depth + 1, own);
+        } finally {
+          leaveExpression("e", "", nodes[depth]!);
+        }
+      });
+    assertEquals(ask(0, new BindingPath()), false);
+    assert(entered >= nodes.length - 1);
+    // Nothing is left in progress.
+    assertEquals(enterExpression("e", "", nodes[0]!), true);
+    leaveExpression("e", "", nodes[0]!);
   });
 });

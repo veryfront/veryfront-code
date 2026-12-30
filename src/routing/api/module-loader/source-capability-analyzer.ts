@@ -3,15 +3,14 @@ import { importFirstPartyExtensionModule } from "#veryfront/extensions/first-par
 import * as pathHelper from "#veryfront/compat/path";
 import {
   BindingPath,
-  closeLookup,
   countRecordedEntry,
   countResolutionSteps,
   enterExpression,
   finishRecordingBindings,
   forgetResolvedValues,
   leaveExpression,
-  openLookup,
   ResolutionLimitError,
+  resolveLookup,
   startValueResolution,
 } from "./value-resolution.ts";
 
@@ -2465,9 +2464,13 @@ function resolvesToGlobalIntrinsic(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen = new BindingPath(),
 ): boolean {
-  const lookup = openLookup<boolean>(`resolvesToGlobalIntrinsic:${name}`, node, scope, seen);
-  if (lookup.answered) return lookup.value as boolean;
-  return closeLookup(lookup, followsToGlobalIntrinsic(node, name, scope, nodeScopes, seen));
+  return resolveLookup(
+    `resolvesToGlobalIntrinsic:${name}`,
+    node,
+    scope,
+    seen,
+    (path) => followsToGlobalIntrinsic(node, name, scope, nodeScopes, path),
+  );
 }
 
 function followsToGlobalIntrinsic(
@@ -2574,9 +2577,13 @@ function localFunctionValues(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen: BindingPath,
 ): readonly ASTNode[] {
-  const lookup = openLookup<readonly ASTNode[]>("localFunctionValues", node, scope, seen);
-  if (lookup.answered) return lookup.value as readonly ASTNode[];
-  return closeLookup(lookup, followFunctionValues(node, scope, nodeScopes, seen));
+  return resolveLookup(
+    "localFunctionValues",
+    node,
+    scope,
+    seen,
+    (path) => followFunctionValues(node, scope, nodeScopes, path),
+  );
 }
 
 function followFunctionValues(
@@ -2697,9 +2704,13 @@ function localClassObjects(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen: BindingPath,
 ): readonly LocalClassObject[] {
-  const lookup = openLookup<readonly LocalClassObject[]>("localClassObjects", node, scope, seen);
-  if (lookup.answered) return lookup.value as readonly LocalClassObject[];
-  return closeLookup(lookup, followClassObjects(node, scope, nodeScopes, seen));
+  return resolveLookup(
+    "localClassObjects",
+    node,
+    scope,
+    seen,
+    (path) => followClassObjects(node, scope, nodeScopes, path),
+  );
 }
 
 function followClassObjects(
@@ -2785,16 +2796,13 @@ function resolvesToGlobalIntrinsicMember(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen = new BindingPath(),
 ): boolean {
-  const lookup = openLookup<boolean>(
+  return resolveLookup(
     `resolvesToGlobalIntrinsicMember:${objectName}.${propertyName}`,
     node,
     scope,
     seen,
-  );
-  if (lookup.answered) return lookup.value as boolean;
-  return closeLookup(
-    lookup,
-    followsToGlobalIntrinsicMember(node, objectName, propertyName, scope, nodeScopes, seen),
+    (path) =>
+      followsToGlobalIntrinsicMember(node, objectName, propertyName, scope, nodeScopes, path),
   );
 }
 
@@ -2938,9 +2946,13 @@ function resolvesToMemberNamed(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen = new BindingPath(),
 ): boolean {
-  const lookup = openLookup<boolean>(`resolvesToMemberNamed:${propertyName}`, node, scope, seen);
-  if (lookup.answered) return lookup.value as boolean;
-  return closeLookup(lookup, followsToMemberNamed(node, propertyName, scope, nodeScopes, seen));
+  return resolveLookup(
+    `resolvesToMemberNamed:${propertyName}`,
+    node,
+    scope,
+    seen,
+    (path) => followsToMemberNamed(node, propertyName, scope, nodeScopes, path),
+  );
 }
 
 function followsToMemberNamed(
@@ -3016,9 +3028,13 @@ function resolvesToUnboundIdentifier(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen = new BindingPath(),
 ): boolean {
-  const lookup = openLookup<boolean>(`resolvesToUnboundIdentifier:${name}`, node, scope, seen);
-  if (lookup.answered) return lookup.value as boolean;
-  return closeLookup(lookup, followsToUnboundIdentifier(node, name, scope, nodeScopes, seen));
+  return resolveLookup(
+    `resolvesToUnboundIdentifier:${name}`,
+    node,
+    scope,
+    seen,
+    (path) => followsToUnboundIdentifier(node, name, scope, nodeScopes, path),
+  );
 }
 
 function followsToUnboundIdentifier(
@@ -3123,14 +3139,13 @@ function objectPropertyValues(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen: BindingPath,
 ): readonly ASTNode[] {
-  const lookup = openLookup<readonly ASTNode[]>(
+  return resolveLookup(
     `objectPropertyValues:${propertyName === null ? "*" : `=${propertyName}`}`,
     node,
     scope,
     seen,
+    (path) => followPropertyValues(node, propertyName, scope, nodeScopes, path),
   );
-  if (lookup.answered) return lookup.value as readonly ASTNode[];
-  return closeLookup(lookup, followPropertyValues(node, propertyName, scope, nodeScopes, seen));
 }
 
 function followPropertyValues(
@@ -4187,9 +4202,13 @@ function isGlobalObject(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen = new BindingPath(),
 ): boolean {
-  const lookup = openLookup<boolean>("isGlobalObject", node, scope, seen);
-  if (lookup.answered) return lookup.value as boolean;
-  return closeLookup(lookup, followsToGlobalObject(node, scope, nodeScopes, seen));
+  return resolveLookup(
+    "isGlobalObject",
+    node,
+    scope,
+    seen,
+    (path) => followsToGlobalObject(node, scope, nodeScopes, path),
+  );
 }
 
 function followsToGlobalObject(
@@ -4266,9 +4285,13 @@ function isGlobalWorkerConstructor(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen = new BindingPath(),
 ): boolean {
-  const lookup = openLookup<boolean>("isGlobalWorkerConstructor", node, scope, seen);
-  if (lookup.answered) return lookup.value as boolean;
-  return closeLookup(lookup, followsToGlobalWorkerConstructor(node, scope, nodeScopes, seen));
+  return resolveLookup(
+    "isGlobalWorkerConstructor",
+    node,
+    scope,
+    seen,
+    (path) => followsToGlobalWorkerConstructor(node, scope, nodeScopes, path),
+  );
 }
 
 function followsToGlobalWorkerConstructor(
@@ -5628,9 +5651,13 @@ function resolvesToProcessExecve(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen = new BindingPath(),
 ): boolean {
-  const lookup = openLookup<boolean>("resolvesToProcessExecve", node, scope, seen);
-  if (lookup.answered) return lookup.value as boolean;
-  return closeLookup(lookup, followsToProcessExecve(node, scope, nodeScopes, seen));
+  return resolveLookup(
+    "resolvesToProcessExecve",
+    node,
+    scope,
+    seen,
+    (path) => followsToProcessExecve(node, scope, nodeScopes, path),
+  );
 }
 
 function followsToProcessExecve(
@@ -5716,9 +5743,13 @@ function resolvesToProcessInternalBinding(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen = new BindingPath(),
 ): boolean {
-  const lookup = openLookup<boolean>("resolvesToProcessInternalBinding", node, scope, seen);
-  if (lookup.answered) return lookup.value as boolean;
-  return closeLookup(lookup, followsToProcessInternalBinding(node, scope, nodeScopes, seen));
+  return resolveLookup(
+    "resolvesToProcessInternalBinding",
+    node,
+    scope,
+    seen,
+    (path) => followsToProcessInternalBinding(node, scope, nodeScopes, path),
+  );
 }
 
 function followsToProcessInternalBinding(
@@ -5803,9 +5834,13 @@ function resolvesToProcessObject(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen = new BindingPath(),
 ): boolean {
-  const lookup = openLookup<boolean>("resolvesToProcessObject", node, scope, seen);
-  if (lookup.answered) return lookup.value as boolean;
-  return closeLookup(lookup, followsToProcessObject(node, scope, nodeScopes, seen));
+  return resolveLookup(
+    "resolvesToProcessObject",
+    node,
+    scope,
+    seen,
+    (path) => followsToProcessObject(node, scope, nodeScopes, path),
+  );
 }
 
 function followsToProcessObject(

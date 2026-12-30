@@ -29,13 +29,13 @@ export interface BindingIdentity {
  * The most steps one module may take. Ordinary modules, including large
  * bundled packages, need far less.
  */
-export const MAX_RESOLUTION_STEPS = 150_000_000;
+export const MAX_RESOLUTION_STEPS = 100_000_000;
 
 /**
  * Answers kept for one question, newest first: neighbouring lookups follow
  * similar paths, so the newest answers are the most likely to hold again.
  */
-const MAX_ANSWERS_PER_QUESTION = 64;
+const MAX_ANSWERS_PER_QUESTION = 16;
 
 /**
  * Entries one generation of answers may hold together. The previous generation
@@ -83,18 +83,32 @@ interface AskedExpressions {
   readonly idle: readonly ASTNode[];
 }
 
-/** A lookup that is either answered already or still has to be resolved. */
-export interface Lookup<T> {
-  readonly answered: boolean;
-  readonly value: T | undefined;
-  readonly recording: Recording | undefined;
+/** A lookup to resolve, with everything its answer can depend on. */
+interface PendingLookup {
+  readonly question: string;
+  readonly node: ASTNode;
+  readonly scope: ScopeIdentity;
+  readonly path: BindingPath;
+  readonly inProgress: readonly InProgressExpression[];
+  readonly resolve: (path: BindingPath) => unknown;
 }
 
+interface InProgressExpression {
+  readonly active: ActiveExpressions;
+  readonly expression: ASTNode;
+  readonly startedAt: number;
+}
+
+/** Lookups nest too deep here: resolve `lookup` on its own first. */
+class DeeperLookupError extends Error {
+  constructor(readonly lookup: PendingLookup) {
+    super("source analysis lookup nests too deep");
+    this.name = "DeeperLookupError";
+  }
+}
+
+/** What the lookup being resolved asked for so far. */
 interface Recording {
-  readonly parent: Recording | null;
-  readonly node: ASTNode;
-  readonly question: string;
-  readonly scope: ScopeIdentity;
   readonly path: BindingPath;
   readonly pathSize: number;
   readonly startedAt: number;
@@ -105,6 +119,13 @@ interface Recording {
 /** Expressions one kind of lookup is resolving now, with the time each started. */
 type ActiveExpressions = Map<ASTNode, number>;
 
+/**
+ * Lookups that may nest before the next one is resolved on its own. Lookups
+ * nest as deep as the code does, so without this the stack would decide which
+ * modules can be checked.
+ */
+const MAX_NESTED_LOOKUPS = 50;
+
 /** Steps between two looks at the stop flag. */
 const STEPS_PER_CHECK = 1 << 16;
 
@@ -114,6 +135,7 @@ let nextCheck = 0;
 let stopFlag: Int32Array | undefined;
 let clock = 0;
 let recording: Recording | null = null;
+let nestedLookups = 0;
 type Answers = WeakMap<ASTNode, Map<string, Answer[]>>;
 let answers: Answers = new WeakMap();
 let previousAnswers: Answers = new WeakMap();
@@ -127,6 +149,7 @@ export function startValueResolution(steps: number = stepLimit): void {
   nextCheck = steps;
   clock = 0;
   recording = null;
+  nestedLookups = 0;
   recordingBindings = true;
   activeExpressions = new Map();
   forgetResolvedValues();
@@ -223,6 +246,11 @@ export class BindingPath {
   /** @internal The bindings added since the path had `size` of them. */
   addedSince(size: number): BindingIdentity[] {
     return size === this.positions.size ? [] : [...this.positions.keys()].slice(size);
+  }
+
+  /** @internal Forget the bindings added since the path had `size` of them. */
+  returnTo(size: number): void {
+    for (const binding of this.addedSince(size)) this.positions.delete(binding);
   }
 }
 
@@ -357,17 +385,17 @@ function keepAnswer(question: string, node: ASTNode, answer: Answer): void {
 
 /**
  * Ask a question about `node`, reusing an earlier answer where it still holds.
- * `question` names the lookup and its other arguments. Unless the result is
- * answered, resolve it and pass the value to {@linkcode closeLookup}. The two
- * calls leave no frame between a lookup and the next one, because lookups nest
- * as deep as the code does.
+ * `question` names the lookup and its other arguments. `resolve` finds the
+ * answer. It must follow the path it receives and change nothing else, because
+ * it can run again.
  */
-export function openLookup<T>(
+export function resolveLookup<T>(
   question: string,
   node: ASTNode,
   scope: ScopeIdentity,
   path: BindingPath,
-): Lookup<T> {
+  resolve: (path: BindingPath) => T,
+): T {
   countResolutionSteps();
   let answer = findAnswer(answers, question, node, scope, path);
   if (answer === undefined) {
@@ -378,26 +406,74 @@ export function openLookup<T>(
     noteDependencies(answer);
     for (const binding of answer.added) path.add(binding);
     countValues(answer.value);
-    return { answered: true, value: answer.value as T, recording: undefined };
+    return answer.value as T;
   }
-  recording = {
-    parent: recording,
-    node,
-    question,
-    scope,
-    path,
-    pathSize: path.size,
-    startedAt: clock,
-    bindings: new Map(),
-    expressions: new Map(),
-  };
-  return { answered: false, value: undefined, recording };
+  if (recording === null) {
+    return resolveDeepestFirst({ question, node, scope, path, inProgress: [], resolve }) as T;
+  }
+  if (nestedLookups === MAX_NESTED_LOOKUPS) {
+    throw new DeeperLookupError({
+      question,
+      node,
+      scope,
+      path: new BindingPath(path),
+      inProgress: expressionsInProgress(),
+      resolve,
+    });
+  }
+  return recordAnswer({ question, node, scope, path, resolve }) as T;
 }
 
-/** Keep the value a lookup resolved to, and return it. */
-export function closeLookup<T>(lookup: Lookup<T>, resolved: T): T {
-  if (lookup.recording === undefined) return resolved;
-  const { bindings, expressions, node, parent, path, pathSize, question, scope } = lookup.recording;
+/**
+ * Resolve an outermost lookup. When lookups nest too deep, the deepest one is
+ * resolved first, in the state it was asked in, and the one before it starts
+ * again and finds that answer.
+ */
+function resolveDeepestFirst(outermost: PendingLookup): unknown {
+  const pending = [outermost];
+  while (true) {
+    const lookup = pending[pending.length - 1] as PendingLookup;
+    const pathSize = lookup.path.size;
+    const resumed = lookup.inProgress.filter(({ active, expression }) => !active.has(expression));
+    for (const { active, expression, startedAt } of resumed) active.set(expression, startedAt);
+    try {
+      const value = recordAnswer(lookup);
+      pending.pop();
+      if (pending.length === 0) return value;
+    } catch (error) {
+      if (!(error instanceof DeeperLookupError)) throw error;
+      recording = null;
+      nestedLookups = 0;
+      lookup.path.returnTo(pathSize);
+      pending.push(error.lookup);
+    } finally {
+      for (const { active, expression } of resumed) active.delete(expression);
+    }
+  }
+}
+
+function expressionsInProgress(): InProgressExpression[] {
+  countResolutionSteps(activeExpressions.size);
+  const inProgress: InProgressExpression[] = [];
+  for (const active of activeExpressions.values()) {
+    for (const [expression, startedAt] of active) {
+      inProgress.push({ active, expression, startedAt });
+    }
+  }
+  countResolutionSteps(inProgress.length);
+  return inProgress;
+}
+
+/** Resolve a lookup and keep its answer with everything it depended on. */
+function recordAnswer(lookup: Omit<PendingLookup, "inProgress">): unknown {
+  const { node, path, question, scope } = lookup;
+  const parent = recording;
+  const pathSize = path.size;
+  const bindings = new Map<BindingIdentity, boolean>();
+  const expressions = new Map<ActiveExpressions, Map<ASTNode, boolean>>();
+  recording = { path, pathSize, startedAt: clock, bindings, expressions };
+  nestedLookups++;
+  const resolved = lookup.resolve(path);
   countValues(resolved);
   const answer: Answer = {
     scope,
@@ -412,7 +488,8 @@ export function closeLookup<T>(lookup: Lookup<T>, resolved: T): T {
     added: path.addedSince(pathSize),
   };
   recording = parent;
+  nestedLookups--;
   noteDependencies(answer);
   keepAnswer(question, node, answer);
-  return answer.value as T;
+  return answer.value;
 }
