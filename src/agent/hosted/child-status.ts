@@ -107,7 +107,11 @@ export function resolveHostedChildTerminalErrorCode(
   }
 }
 
-async function waitForHostedChildStatusPoll(ms: number, abortSignal?: AbortSignal): Promise<void> {
+/** Wait for the next child status poll, waking promptly on cancellation. */
+export async function waitForHostedChildStatusPoll(
+  ms: number,
+  abortSignal?: AbortSignal,
+): Promise<void> {
   if (ms <= 0 || abortSignal?.aborted) {
     return;
   }

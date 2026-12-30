@@ -1432,11 +1432,29 @@ it("invoke_agent runs the starter assistant with its project calculator", async 
   };
   const apiUrl = "https://api.example.com";
   let output: unknown;
+  let metadata: unknown;
+  let deleted = false;
+  let interrupted = false;
+  const childrenPath = "/runs/" + parentId + "/child-runs";
   const calls: string[] = [];
   const send: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     calls.push(url.pathname);
+    if (url.pathname === childrenPath) {
+      return Response.json({
+        data: deleted
+          ? [{
+            ...run,
+            output,
+            metadata,
+            status: interrupted ? "waiting" : "completed",
+            trigger: { type: "agent", id: "veryfront", tool_call_id: "calculate" },
+          }]
+          : [],
+        page_info: { next: null },
+      });
+    }
     if (url.pathname === "/projects/" + projectId + "/tools") {
       assertEquals(url.searchParams.get("target_branch_id"), branchId);
       return Response.json({ data: [{ id: "calculator" }] });
@@ -1453,49 +1471,58 @@ it("invoke_agent runs the starter assistant with its project calculator", async 
       assertEquals(body.config.conversation_mode, "create_new");
       assertEquals(body.config.forwarded_props.runtimeOverrides.maxSteps, 20);
       assertStringIncludes(body.input, "Multiply 6 by 7");
+      metadata = body.metadata;
       output = await runStarterAssistant(body.input);
       return Response.json({ ...run, status: "pending" }, { status: 202 });
     }
     if (url.pathname === "/runs/" + run.id + "/stream") {
       return new Response("data: {}\n\n", { headers: { "Content-Type": "text/event-stream" } });
     }
+    if (interrupted) return new Response(null, { status: 403 });
     assertEquals(url.pathname, "/runs/" + run.id);
     return Response.json({ ...run, status: "completed", output });
   };
-  const capability = createHostedRunEventWriterCapability({
-    apiUrl,
-    runId: parentRunId,
-    canonicalRunId: parentId,
-    runEventAppendToken: "test-parent",
-    inheritedAdmitter: hostedInheritedRunAdmitter(parent, { apiUrl, fetch: send }),
-  });
+  const capability = () =>
+    createHostedRunEventWriterCapability({
+      apiUrl,
+      runId: parentRunId,
+      canonicalRunId: parentId,
+      runEventAppendToken: "test-parent",
+      inheritedAdmitter: hostedInheritedRunAdmitter(parent, { apiUrl, fetch: send }),
+    });
   const statuses: string[] = [];
-  const tool = createDefaultHostedInvokeAgentTool(createTestOptions({
-    context: {
-      ...INCOMPLETE_PARENT_CONTEXT,
-      publishParentRunEvents(events) {
-        for (const event of events) {
-          if (event.type === "CUSTOM" && event.name === "veryfront.invoke_agent.lifecycle") {
-            statuses.push((event.value as { status: string }).status);
+  const createTool = () =>
+    createDefaultHostedInvokeAgentTool(createTestOptions({
+      context: {
+        ...INCOMPLETE_PARENT_CONTEXT,
+        publishParentRunEvents(events) {
+          for (const event of events) {
+            if (event.type === "CUSTOM" && event.name === "veryfront.invoke_agent.lifecycle") {
+              statuses.push((event.value as { status: string }).status);
+            }
           }
-        }
+        },
+        projectId,
+        branchId,
+        agentId: "veryfront",
+        runtimeTargetKind: "preview_branch",
+        parentRunId,
+        parentMessageId: "parent-message",
       },
-      projectId,
-      branchId,
-      agentId: "veryfront",
-      runtimeTargetKind: "preview_branch",
-      parentRunId,
-      parentMessageId: "parent-message",
-    },
-    options: {
-      runEventWriterCapability: capability,
-      resolveChildAgentExecutionConfig: () =>
-        Promise.resolve({ system: "Use calculator", toolNames: ["calculator"], maxSteps: 20 }),
-      startRuntime: () => {
-        throw new Error("Caller must not execute project code");
+      options: {
+        runEventWriterCapability: capability(),
+        resolveChildAgentExecutionConfig: () =>
+          deleted ? Promise.reject(new Error("Deleted")) : Promise.resolve({
+            system: "Use calculator",
+            toolNames: ["calculator"],
+            maxSteps: 20,
+          }),
+        startRuntime: () => {
+          throw new Error("Caller must not execute project code");
+        },
       },
-    },
-  }));
+    }));
+  const tool = createTool();
   const result = await tool.execute({
     agent_id: "assistant",
     prompt: "Multiply 6 by 7",
@@ -1512,12 +1539,40 @@ it("invoke_agent runs the starter assistant with its project calculator", async 
   }, { toolCallId: "calculate" });
   assertEquals(replay, result);
   assertEquals(statuses, ["pending", "completed"]);
+  deleted = true;
+  const restarted = await createTool().execute({
+    agent_id: "assistant",
+    prompt: "Multiply 6 by 7",
+    max_steps: 1,
+    context: {},
+  }, { toolCallId: "calculate" });
+  assertEquals(restarted, result);
   assertEquals(calls, [
+    childrenPath,
     "/projects/" + projectId + "/tools",
     "/runs",
     "/runs/" + run.id + "/stream",
     "/runs/" + run.id,
+    childrenPath,
   ]);
+
+  // A bound credential may be denied direct child mutations. Preserve the
+  // admitted IDs and report the interruption without claiming cancellation.
+  interrupted = true;
+  const failed = await createTool().execute({
+    agent_id: "assistant",
+    prompt: "Multiply 6 by 7",
+    max_steps: 1,
+    context: {},
+  }, { toolCallId: "calculate" });
+  assertEquals("childCanonicalRunId" in failed && failed.childCanonicalRunId, run.id);
+  assertEquals("childRunId" in failed && failed.childRunId, run.run_id);
+  assertEquals(
+    "terminalErrorCode" in failed && failed.terminalErrorCode,
+    "PROJECT_CHILD_OBSERVATION_FAILED",
+  );
+  assertEquals(calls.filter((path) => path.endsWith("/cancel")), ["/runs/" + run.id + "/cancel"]);
+  assertEquals(calls.filter((path) => path === "/runs"), ["/runs"]);
 });
 
 it("durable invoke admits the child before resolving its mutable saved definition", async () => {

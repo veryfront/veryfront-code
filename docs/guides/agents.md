@@ -395,9 +395,12 @@ storage.
 When the Veryfront Agent calls a saved agent that uses a tool from the same
 project's `tools/` directory, the project runtime runs the child on the selected
 branch. The parent receives the child run ID, lifecycle updates and final result.
-The project runtime owns the child transcript. Omit the `temperature` override
-for these calls. If a tool is missing, check its ID and source on that branch
-before changing the saved agent.
+The project runtime owns the child transcript. A retry of the same invocation
+recovers the original run, even if the agent or its tools have since changed.
+If cancellation is unconfirmed, check that run before starting another one.
+
+Omit the `temperature` override for these calls. If a tool is missing, check its
+ID and source on that branch before changing the saved agent.
 
 ### Bound large tool results
 
