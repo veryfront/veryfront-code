@@ -651,6 +651,17 @@
     }
   },
   {
+    "reason": "UploadHandlerConfig gains optional settings from the published guide.",
+    "migration": "No change required. Existing configurations remain valid.",
+    "compatible": true,
+    "breaks": [
+      "./embedding#UploadHandlerConfig changed"
+    ],
+    "digests": {
+      "./embedding#UploadHandlerConfig changed": "05e08c696e13"
+    }
+  },
+  {
     "reason": "Agent.respond takes optional route options. The one-argument form remains available, but how routes supply context changes.",
     "migration": "Pass route context with agent.respond(request, { context }). Keep system instructions on the agent.",
     "breaks": [
@@ -658,20 +669,6 @@
     ],
     "digests": {
       "./agent#Agent changed": "6848efd6a0f5"
-    }
-  },
-  {
-    "reason": "Agent.respond takes optional route options, and AgentConfig.allowedModels now applies to generate() and stream(). Existing one-argument calls keep working. WorkflowBackend is re-approved because its declaration digest moved with the merged main; this change does not edit it.",
-    "migration": "Pass route context with agent.respond(request, { context }). Pass only listed models when allowedModels is set.",
-    "breaks": [
-      "./agent#Agent changed",
-      "./agent#AgentConfig changed",
-      "./workflow#WorkflowBackend changed"
-    ],
-    "digests": {
-      "./agent#Agent changed": "592eec00bf65",
-      "./agent#AgentConfig changed": "d55026c458ca",
-      "./workflow#WorkflowBackend changed": "60be0535e301"
     }
   }
 ]
