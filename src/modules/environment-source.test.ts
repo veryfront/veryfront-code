@@ -2,9 +2,11 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { markProjectEnvUnavailable } from "#veryfront/platform/compat/process/project-env-contract.ts";
+import { cacheNamespaceSegment } from "#veryfront/utils/hash-utils.ts";
+import { toFileUrl } from "#veryfront/compat/path/index.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
-import { getModuleSourceId } from "./environment-source.ts";
+import { getModuleSourceId, nameNoCopy } from "./environment-source.ts";
 
 function sourceFor(project: string, source: string, env?: Record<string, string>): string {
   const get = () => getModuleSourceId(project, source);
@@ -54,6 +56,34 @@ describe("modules/environment-source", () => {
     sourceFor("named", "preview-main", { A: "1" });
     const second = sourceFor("named", "preview-main", { A: "2" });
     assertNotEquals(sourceFor("named", second, { A: "1" }), second);
+  });
+
+  it("names the plain source in an error, whichever copy it comes from", () => {
+    const folders = [cacheNamespaceSegment, encodeURIComponent];
+    for (const source of ["many-main", "many-feature/example", "many-main.env-2"]) {
+      sourceFor("errors", source, { A: "first" });
+      for (let copy = 2; copy < 22; copy++) {
+        const place = sourceFor("errors", source, { A: String(copy) });
+        for (const folder of folders) {
+          const onDisk = (name: string) => `/cache/${folder(name)}/a.mjs`;
+          for (const address of [onDisk, (name: string) => toFileUrl(onDisk(name)).href]) {
+            const cause = new TypeError(`'${address(place)}' failed`);
+            nameNoCopy(new Error("Page failed", { cause }));
+            assertEquals(cause.message, `'${address(source)}' failed`);
+          }
+        }
+      }
+    }
+  });
+
+  it("changes no other text of an error", () => {
+    sourceFor("others", "text-main", { A: "1" });
+    assertEquals(sourceFor("others", "text-main", { A: "2" }), "text-main.env-2");
+    for (const text of ["Missing .env-2", "see /text-main.env-20/a", "/text-main.env-2x/a", ""]) {
+      const error = new Error(text);
+      nameNoCopy(error);
+      assertEquals(error.message, text);
+    }
   });
 
   it("keeps projects and sources apart, and passes on a missing source", () => {

@@ -1,3 +1,4 @@
+import { nameNoCopy } from "#veryfront/modules/environment-source.ts";
 import { relative } from "#veryfront/compat/path/index.ts";
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import {
@@ -366,6 +367,7 @@ export class RenderHandler {
   }
 
   private createErrorResponse(error: unknown): Response {
+    nameNoCopy(error);
     logger.error("Render error:", contentSourceDiagnostic(error) ?? error);
 
     const message = getErrorMessage(error);

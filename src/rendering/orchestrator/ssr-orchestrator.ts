@@ -1,3 +1,4 @@
+import { nameNoCopy } from "#veryfront/modules/environment-source.ts";
 import { rendererLogger } from "#veryfront/utils";
 import type * as React from "react";
 import { createError, toError } from "#veryfront/errors";
@@ -273,6 +274,7 @@ export class SSROrchestrator {
     } | null
   > {
     const err = renderError instanceof Error ? renderError : new Error(String(renderError));
+    nameNoCopy(err);
     const errorInfo = await this.config.htmlGenerator.resolveErrorComponent(
       { ...generationContext, html: "", ssrHash: "" } as HTMLGenerationContext,
       err,

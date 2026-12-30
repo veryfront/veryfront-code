@@ -1,3 +1,4 @@
+import { nameNoCopy } from "#veryfront/modules/environment-source.ts";
 import {
   serverClientBoundaryCacheScope,
   serverClientBoundaryScope,
@@ -2353,6 +2354,7 @@ export class RenderPipeline {
       ) {
         throw error;
       }
+      nameNoCopy(error);
       const errorMessage = error instanceof Error ? error.message : String(error);
       // Surface CSS generation failures instead of silently swallowing them.
       // This allows clients to show a warning or fall back gracefully.
