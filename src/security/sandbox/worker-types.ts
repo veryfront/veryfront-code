@@ -180,6 +180,8 @@ export interface ExecutePagesRouteRequest {
 }
 
 export interface InspectApiRouteMethodsRequest {
+  /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
+  consoleLevelMask?: number;
   type: "inspect-api-route-methods";
   id: string;
   module: PreparedWorkerModule;
@@ -214,6 +216,8 @@ export type DataFunctionSelection =
 export type DataFunctionKind = "server" | "static" | "none";
 
 export interface FetchDataRequest {
+  /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
+  consoleLevelMask?: number;
   type: "fetch-data";
   id: string;
   /**
@@ -619,7 +623,7 @@ export interface WorkerErrorResponse {
   type: "error";
   id: string;
   error: SerializedError;
-  /** The module of a work request failed to load, and this worker keeps that failure. */
+  /** A prepared module failed to load. Retire this worker once its other calls finish. */
   moduleFailed?: boolean;
 }
 

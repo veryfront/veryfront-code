@@ -61,7 +61,10 @@ import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts"
 import { COMPILATION_ERROR, isVeryfrontError, SERVER_ONLY_IN_CLIENT } from "#veryfront/errors";
 import { getErrorCollector } from "#veryfront/observability/error-collector.ts";
 import { getLoaderFromPath, isGeneratedContentOutput } from "../../esm/transform-utils.ts";
-import { isParserSourceDiagnostic } from "../../shared/source-diagnostics.ts";
+import {
+  isParserSourceDiagnostic,
+  recordProjectSourceDiagnostic,
+} from "../../shared/source-diagnostics.ts";
 import { isTypeScript } from "../context.ts";
 import type { TransformContext, TransformPlugin } from "../types.ts";
 import { TransformStage } from "../types.ts";
@@ -84,6 +87,7 @@ export interface StripServerOnlyExportsOptions {
    * compilation error shape as the compiler stage.
    */
   classifySourceParseErrors?: boolean;
+  projectDir?: string;
   /**
    * Accept module-scope destructuring that only a hook reads, where the default
    * is to reject the module. Everything that runs code when the module is
@@ -2814,7 +2818,12 @@ async function parseModule(
   } catch (error) {
     if (options.classifySourceParseErrors === true && isParserSourceDiagnostic(error)) {
       getErrorCollector().addCompileError(errorMessage(error), filePath);
-      throw createSourceParseCompilationError(filePath, error);
+      throw recordProjectSourceDiagnostic(
+        createSourceParseCompilationError(filePath, error),
+        error,
+        filePath,
+        options.projectDir,
+      );
     }
     throw new ServerExportStripError(filePath, errorMessage(error), syntaxErrorReason(error));
   }
@@ -3132,6 +3141,7 @@ export const browserServerExportsStripPlugin: TransformPlugin = {
   transform: (ctx: TransformContext) =>
     stripServerOnlyExports(ctx.code, ctx.filePath, {
       classifySourceParseErrors: true,
+      projectDir: ctx.projectDir,
       preserveUnownedUnusedImports: isTypeScript(ctx),
     }),
 };

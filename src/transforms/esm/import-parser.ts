@@ -22,7 +22,11 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
 import { isCrossProjectImport, parseCrossProjectImport } from "./path-resolver.ts";
 import { parseMaskedImports } from "./lexer.ts";
-import { getLoaderFromPath } from "./transform-utils.ts";
+import { ESBUILD_SUPPORTED_FEATURES, getLoaderFromPath } from "./transform-utils.ts";
+import {
+  isEsbuildSourceDiagnostic,
+  recordProjectSourceDiagnostic,
+} from "../shared/source-diagnostics.ts";
 import { hasJsonTypeImportAttribute, upgradeImportAssertions } from "./import-attributes.ts";
 import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { isNativeErrorWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
@@ -299,7 +303,6 @@ export async function parseLocalImports(
   if (regExpTest(/\.mdx$/i, filePath)) {
     parseSource = await compileMdxForParsing(code, filePath, projectDir);
   }
-  parseSource = await upgradeImportAssertions(parseSource);
 
   const esbuild = await getEsbuild();
   const experimentalDecorators = await usesExperimentalDecorators(
@@ -316,15 +319,27 @@ export async function parseLocalImports(
     loader: getLoaderFromPath(filePath),
     format: "esm",
     target: "esnext",
+    supported: ESBUILD_SUPPORTED_FEATURES,
     jsx: "automatic",
     jsxImportSource: "react",
     minify: false,
     sourcemap: false,
     treeShaking: false,
     keepNames: true,
+  }).catch((error: unknown) => {
+    if (
+      error instanceof Error && isEsbuildSourceDiagnostic(error) && !isFrameworkSourcePath(filePath)
+    ) {
+      recordProjectSourceDiagnostic(error, error, filePath, projectDir);
+    }
+    throw error;
   });
 
-  const { masked, imports, unmask } = await parseMaskedImports(result.code);
+  // The module lexer accepts JavaScript, so normalize legacy assertions only
+  // after esbuild has parsed the original TS/JSX source.
+  const { masked, imports, unmask } = await parseMaskedImports(
+    await upgradeImportAssertions(result.code),
+  );
   const localImports: LocalImport[] = [];
   const cssImports: LocalImport[] = [];
   const crossProjectImports: CrossProjectImport[] = [];

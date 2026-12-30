@@ -30,7 +30,8 @@ const CONTENT_STOP_WORDS = new Set(
 );
 
 // A leading `---` block up to the next `---` line, whether or not its YAML parses.
-const FRONTMATTER_BLOCK = /^\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
+const FRONTMATTER_OPENING = /^\uFEFF?---[ \t]*\r?\n/;
+const FRONTMATTER_CLOSING = /(?:^|\n)---[ \t]*(?:\r?\n|$)/;
 
 // The end of a sentence: a full stop, question or exclamation mark, any closing quotes or brackets, then a space.
 const SENTENCE_END = /[.!?]["'\u2019\u201d)\]]*(?=\s|$)/g;
@@ -56,7 +57,13 @@ type PassageMatch = { text: string; phrase: boolean; hits: number; page: number 
 
 /** Returns the document text without its leading frontmatter block. */
 export function stripFrontmatter(text: string): string {
-  return text.replace(FRONTMATTER_BLOCK, "");
+  const opening = FRONTMATTER_OPENING.exec(text);
+  if (!opening) return text;
+
+  // An empty header closes immediately, before any Markdown dividers in the body.
+  const remainder = text.slice(opening[0].length);
+  const closing = FRONTMATTER_CLOSING.exec(remainder);
+  return closing ? remainder.slice(closing.index + closing[0].length) : text;
 }
 
 /**

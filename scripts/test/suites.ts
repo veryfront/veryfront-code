@@ -257,6 +257,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   // These drive the real pool and hold a worker busy for seconds, so a peer's allocation in
   // that window is attributed to the worker and breaches its 512 MiB budget.
   "tests/integration/rendering/isolated-error-pages.test.ts",
+  "tests/integration/data/isolated-data-environment.test.ts",
   "tests/integration/rendering/isolated-app-router.test.ts",
   "tests/integration/rendering/isolated-client-pages.test.ts",
   "tests/integration/rendering/isolated-content-pages.test.ts",
@@ -272,6 +273,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/security/isolated-rag-store-api-route.test.ts",
   "tests/integration/security/isolated-route-agent-handoff.test.ts",
   "tests/integration/security/isolated-streaming-api-route.test.ts",
+  "tests/integration/security/project-worker-environment.test.ts",
   "tests/integration/security/isolated-eval-runs.test.ts",
   "tests/integration/security/isolated-task-runs.test.ts",
   "tests/integration/security/isolated-workflow-runs.test.ts",

@@ -83,6 +83,7 @@ import {
 import { types as nodeUtilTypes } from "node:util";
 import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
 import {
+  isProjectEnvUnavailable,
   PROJECT_ENV_SNAPSHOT_LIMITS,
   type ProjectEnvSnapshot,
 } from "#veryfront/platform/compat/process/project-env-contract.ts";
@@ -364,7 +365,13 @@ function snapshotProjectEnvRecordForWorker(
 }
 
 function snapshotProjectEnvForWorker(): ProjectEnvSnapshot | undefined {
-  return snapshotProjectEnvRecordForWorker(getProjectEnvSnapshot());
+  const snapshot = getProjectEnvSnapshot();
+  if (isProjectEnvUnavailable(snapshot)) {
+    throw PROJECT_EXECUTION_UNAVAILABLE.create({
+      detail: "The project environment is unavailable",
+    });
+  }
+  return snapshotProjectEnvRecordForWorker(snapshot);
 }
 
 /** @internal Captured-primordial project env snapshot regression hook. */
