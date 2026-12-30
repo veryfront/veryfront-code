@@ -84,6 +84,9 @@ const FACE_PITCH = 4.64;
 const FACE_DOT_RADIUS = 1.71;
 const FACE_RAISE = 0.67;
 
+// Inline, so a parent's descendant `svg` size selector cannot override it.
+const FILL_BOX: React.CSSProperties = { width: "100%", height: "100%", display: "block" };
+
 /** Props accepted by agent face. */
 export interface AgentFaceProps {
   name: string;
@@ -102,6 +105,7 @@ export function AgentFace({ name, className }: AgentFaceProps): React.ReactEleme
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
+      style={FILL_BOX}
     >
       <circle cx="16" cy="16" r="16" fill={color} />
       {shape.rows.flatMap((dots, row) =>

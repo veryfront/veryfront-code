@@ -24,7 +24,10 @@ export interface AgentAvatarProps {
 export function AgentAvatar(
   { name, avatarUrl, model, className }: AgentAvatarProps,
 ): React.ReactElement {
-  const [failed, setFailed] = React.useState(false);
+  // Remember which picture failed, not just that one did, so a new URL is
+  // tried again without a remount.
+  const [failedUrl, setFailedUrl] = React.useState<string>();
+  const failed = avatarUrl !== undefined && avatarUrl === failedUrl;
   // `cn` does not merge Tailwind classes, so a caller's size replaces the default
   // rather than competing with it.
   const base = cn(
@@ -40,15 +43,20 @@ export function AgentAvatar(
         alt=""
         aria-hidden="true"
         className={cn(base, "object-cover")}
-        onError={() => setFailed(true)}
+        onError={() => setFailedUrl(avatarUrl)}
       />
     );
   }
 
   // An agent without a picture wears its dot face, as in Studio: never a
-  // person's initial.
+  // person's initial. The size sits on a wrapper the face fills, so a parent's
+  // `[&_svg]:size-*` (Pill, CommandItem) cannot shrink it below a picture.
   if (name?.trim()) {
-    return <AgentFace name={name} className={base} />;
+    return (
+      <span className={base}>
+        <AgentFace name={name} />
+      </span>
+    );
   }
 
   return <ModelAvatar model={model} className={className} />;
