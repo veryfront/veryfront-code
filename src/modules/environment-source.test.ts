@@ -65,10 +65,11 @@ describe("modules/environment-source", () => {
       for (let copy = 2; copy < 22; copy++) {
         const place = sourceFor("errors", source, { A: String(copy) });
         for (const folder of folders) {
-          for (const address of [(path: string) => path, (path: string) => toFileUrl(path).href]) {
-            const cause = new TypeError(`'${address(`/cache/${folder(place)}/a.mjs`)}' failed`);
+          const onDisk = (name: string) => `/cache/${folder(name)}/a.mjs`;
+          for (const address of [onDisk, (name: string) => toFileUrl(onDisk(name)).href]) {
+            const cause = new TypeError(`'${address(place)}' failed`);
             nameNoCopy(new Error("Page failed", { cause }));
-            assertEquals(cause.message, `'${address(`/cache/${folder(source)}/a.mjs`)}' failed`);
+            assertEquals(cause.message, `'${address(source)}' failed`);
           }
         }
       }
