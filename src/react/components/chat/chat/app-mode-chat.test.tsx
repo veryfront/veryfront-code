@@ -21,6 +21,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { JSDOM } from "npm:jsdom@28.0.0";
+import { Buffer } from "node:buffer";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import type * as React from "react";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
@@ -479,7 +480,10 @@ describe("ConversationBoundChat — app agent resolution", () => {
       'import { MarkdownRenderer } from "./markdown-renderer.tsx";',
       "const MarkdownRenderer = () => null;",
     );
-    const module = await import(`data:text/tsx,${encodeURIComponent(source)}`);
+    // Base64 keeps source dots out of the URL path, so Bun does not infer an
+    // asset loader from the encoded page's contents.
+    const module = await import(`data:text/tsx;base64,${Buffer.from(source).toString("base64")}`);
+    assertEquals(typeof module.default, "function", "the generated page loads as a component");
     return module.default;
   }
 
