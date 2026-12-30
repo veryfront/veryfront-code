@@ -212,6 +212,35 @@ describe("the head of a layout that also runs in the browser", () => {
     assertEquals(dom.window.document.title, "Page");
   });
 
+  it("shows the inner layout's title when React adds the titles of both again", async () => {
+    const title = (text: string, key = text) => React.createElement("title", { key }, text);
+    for (
+      const [head, first] of [
+        ["<title>Layout</title><title>Outer</title>", [title("Outer"), title("Layout")]],
+        ["<title>Page</title>", [title("Tab 1")]],
+      ] as const
+    ) {
+      await stop();
+      await start(head);
+      await render([TAGS[1], ...first]);
+      await render([TAGS[1], title("Outer", "o2"), title("Layout", "l2")]);
+      assertEquals(dom.window.document.title, "Layout");
+    }
+  });
+
+  it("shows the inner layout's title once it follows the outer one's", async () => {
+    await stop();
+    await start("<title>Layout</title><title>Outer</title>");
+    const title = (text: string) => React.createElement("title", { key: text }, text);
+    const { part, show } = latePart(title("Layout"));
+    await render([TAGS[1], title("Loading")]);
+    assertEquals(dom.window.document.title, "Loading");
+    await render([TAGS[1], title("Outer"), part]);
+    show();
+    await settle();
+    assertEquals(dom.window.document.title, "Layout");
+  });
+
   it("shows the page's title that React adds together with a layout's", async () => {
     const other = React.createElement("title", { key: "page" }, "Other");
     for (const titles of [[TAGS[0], other], [other, TAGS[0]]]) {

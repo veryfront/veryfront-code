@@ -252,7 +252,7 @@ export function findOverriddenLayoutTags(
  *   first title it finds, except into one with an itemprop attribute, as on the
  *   titles that `Head` manages. A title that React adds for the page later is
  *   the page's title for as long as it is there. A title that takes its place at
- *   once is the page's too, whatever its text.
+ *   once is the page's too, whatever its text, until an inner layout's arrives.
  * - React's copy of a tag that the page or an inner layout replaced loses its
  *   attributes and has no effect, as long as the page has another such tag.
  *
@@ -267,7 +267,7 @@ export function buildLayoutHeadScript(
 ): string {
   return `<script${buildNonceAttribute(nonce)}>
 (function(){
-  var head=document.head,own=[].slice.call(head.children),titles=[].slice.call(head.querySelectorAll("title"),0,1),started=false,layoutTitles=${
+  var head=document.head,own=[].slice.call(head.children),titles=[].slice.call(head.querySelectorAll("title"),0,1),started=false,taken=null,layoutTitles=${
     jsonForInlineScript(layout.titles)
   },overridden=${jsonForInlineScript(overridden)};
   function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");c.removeAttribute("itemprop");return c}
@@ -284,6 +284,11 @@ export function buildLayoutHeadScript(
   })&&[].some.call(head.children,function(e){
     return e!==node&&kind(e)===kind(node);
   })}
+  function takesPlace(node){
+    if(!titles[0])return false;
+    if(titles[0].parentNode!==head)return true;
+    return titles[0]===taken&&layoutTitles.indexOf(node.text)>=layoutTitles.indexOf(taken.text);
+  }
   function added(node){
     if(node.parentNode!==head||!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||!usedByReact(node))return;
     if(isOverridden(node)){[].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});return}
@@ -294,7 +299,7 @@ export function buildLayoutHeadScript(
       titles=titles.map(function(t){return t===e?node:t});
       return false;
     });
-    if(node.tagName==="TITLE"&&(!isLayoutTitle||titles[0]&&titles[0].parentNode!==head))titles.unshift(node);
+    if(node.tagName==="TITLE"&&(!isLayoutTitle||takesPlace(node))){titles.unshift(node);taken=isLayoutTitle?node:null}
     var first=head.querySelector("title[${HEAD_REACT_MANAGED_ATTRIBUTE}]")||titles[0];
     if(first&&first.parentNode===head&&first!==head.querySelector("title"))head.insertBefore(first,head.querySelector("title"));
   }
