@@ -1333,7 +1333,10 @@ export function processStreamInternal(
   const requiredFinishPolicy = callbacks?.streamRequiresFinish
     ? resolveRuntimeLifecyclePolicy(callbacks)
     : undefined;
-  const requiredFinishDeadline = requiredFinishPolicy
+  // The budget runs from the provider's last part, not from the stream start: a
+  // healthy call that keeps streaming past it must not be cut off and failed
+  // while the gateway completes it. A stream that goes quiet still fails.
+  let requiredFinishDeadline = requiredFinishPolicy
     ? requiredFinishPolicy.clock.nowMs() + requiredFinishPolicy.attemptTimeoutMs
     : undefined;
   const result = isRuntimeStreamSource(resultOrSource)
@@ -1821,6 +1824,10 @@ export function processStreamInternal(
 
         const part = next.value;
         throwIfAborted(abortSignal);
+        if (requiredFinishPolicy) {
+          requiredFinishDeadline = requiredFinishPolicy.clock.nowMs() +
+            requiredFinishPolicy.attemptTimeoutMs;
+        }
         try {
           shadowLifecycle?.observePart(part);
         } catch {

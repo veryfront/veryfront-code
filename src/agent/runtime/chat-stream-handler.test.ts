@@ -1732,6 +1732,116 @@ describe("chat-stream-handler", () => {
       assertEquals(error.name, "RuntimeProviderStreamFailure");
       assertEquals(reads, 0);
       assertEquals(state.finishReason, null);
+      // The log names the deadline instead of redacting the cause's message.
+      assertEquals(summarizeErrorCausesForLog(error), [
+        { name: "Error", message: "Provider stream exceeded required finish deadline" },
+      ]);
+    });
+
+    it("keeps a required-finish stream that streams past the attempt budget", async () => {
+      // A long healthy call: every part arrives well inside the budget, but the
+      // whole call takes twice as long as it. The gateway completes it, so the
+      // run must not fail with "Provider stream exceeded required finish deadline".
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      let now = 0;
+      const result = {
+        fullStream: {
+          async *[Symbol.asyncIterator]() {
+            for (let index = 0; index < 5; index++) {
+              now += 400;
+              yield { type: "text-delta", text: `chunk ${index} ` };
+            }
+            now += 400;
+            yield {
+              type: "finish",
+              finishReason: "stop",
+              totalUsage: { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
+            };
+          },
+        },
+        textStream: emptyAsyncIterable(),
+      };
+      await processStream(result, state, controller, encoder, "t", {
+        streamRequiresFinish: true,
+        streamLifecyclePolicy: {
+          attemptTimeoutMs: 1_000,
+          clock: {
+            nowMs: () => now,
+            waitUntil: () => new Promise<"deadline">(() => {}),
+          },
+        },
+      });
+      assertEquals(now, 2_400);
+      assertEquals(state.finishReason, "stop");
+      assertEquals(state.usage?.totalTokens, 8);
+    });
+
+    it("still fails a required-finish stream that goes quiet after progress", async () => {
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      const pending = Promise.withResolvers<IteratorResult<unknown>>();
+      let now = 0;
+      let reads = 0;
+      const delays: number[] = [];
+      let fireDeadline: (() => void) | undefined;
+      const processing = processStream(
+        {
+          fullStream: {
+            [Symbol.asyncIterator]() {
+              return {
+                next: () => {
+                  reads++;
+                  if (reads === 1) {
+                    now = 400;
+                    return Promise.resolve({
+                      done: false,
+                      value: { type: "text-delta", text: "partial " },
+                    });
+                  }
+                  return pending.promise;
+                },
+                return: () => Promise.resolve({ done: true, value: undefined }),
+              };
+            },
+          },
+          textStream: emptyAsyncIterable(),
+        },
+        state,
+        controller,
+        encoder,
+        "t",
+        {
+          streamRequiresFinish: true,
+          streamLifecyclePolicy: {
+            attemptTimeoutMs: 1_000,
+            clock: {
+              nowMs: () => now,
+              waitUntil: () => new Promise<"deadline">(() => {}),
+            },
+          },
+          setTimeoutFn: ((callback: () => void, delay: number) => {
+            delays.push(delay);
+            fireDeadline = callback;
+            return delays.length;
+          }) as typeof setTimeout,
+          clearTimeoutFn: (() => {}) as typeof clearTimeout,
+        },
+      );
+      processing.catch(() => {});
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        // The quiet read gets the whole budget from the last part, not what was
+        // left of a budget that started with the stream.
+        assertEquals(delays, [1_000, 1_000]);
+        fireDeadline!();
+        const error = await assertRejects(() => processing) as Error;
+        assertEquals(error.name, "RuntimeProviderStreamFailure");
+        assertEquals(state.finishReason, null);
+      } finally {
+        pending.resolve({ done: false, value: { type: "finish", finishReason: "stop" } });
+        await processing.catch(() => {});
+      }
     });
 
     it("accepts a required provider stream finish and preserves its usage", async () => {
