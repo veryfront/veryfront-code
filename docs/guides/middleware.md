@@ -247,12 +247,17 @@ Root middleware has the same ordering and short-circuit contract in local develo
 
 On hosted sites, `c.request.url` uses the public scheme and host, including your custom domain or Preview address. Use `new URL("/about", c.request.url)` to build a redirect that stays on the same site. API routes and page data functions receive the same public origin.
 
-### Caching files and pages
+### Caching responses passed through middleware
 
-When root middleware calls `next()`, files and pages use `Cache-Control: private, no-cache` by default.
+When matching root middleware calls `next()`, downstream responses use `Cache-Control: private, no-cache`
+by default. This includes files, pages, API routes and content-hashed assets.
 Browsers revalidate the response before reuse, so middleware runs again.
 Files keep their ETags, and a `304 Not Modified` response carries the same cache policy.
-Existing `no-store` policies still apply.
+Existing `no-store` policies and `no-transform` directives still apply.
+Unless the response uses `no-store`, the default replaces downstream freshness directives,
+including `max-age`, `s-maxage` and `immutable`.
+The server also removes downstream cache overrides such as `CDN-Cache-Control` and `Surrogate-Control`.
+Content-hashed assets therefore revalidate on reuse, which adds a request through middleware.
 
 Projects without root middleware keep their usual cache headers. The same applies
 when no handler in a scoped pipeline matches the request. To set your own policy,

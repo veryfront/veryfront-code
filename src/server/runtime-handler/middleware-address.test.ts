@@ -349,6 +349,7 @@ for (const [place, run] of [["server", inServer], ["worker", inWorker]] as const
     const headers = {
       "content-type": "text/plain",
       "cache-control": "public, max-age=3600",
+      "cdn-cache-control": "max-age=7200",
       etag: '"file-v1"',
     };
     const allow: MiddlewareHandler = (_c, next) => next();
@@ -363,6 +364,7 @@ for (const [place, run] of [["server", inServer], ["worker", inWorker]] as const
             );
             assertEquals(response?.status, status);
             assertEquals(response?.headers.get("cache-control"), "private, no-cache");
+            assertEquals(response?.headers.has("cdn-cache-control"), false);
             assertEquals(response?.headers.get("etag"), headers.etag);
           });
         }
@@ -415,13 +417,101 @@ for (const [place, run] of [["server", inServer], ["worker", inWorker]] as const
       assertEquals(second?.status, 403);
       assertEquals(calls, 2);
     });
+    it("retains stream transformation directives while requiring revalidation", async () => {
+      const response = await run(
+        allow,
+        new Request(`${SITE}/api/events`),
+        () =>
+          Promise.resolve(
+            new Response("data: hello\n\n", {
+              headers: {
+                "content-type": "text/event-stream",
+                "cache-control": "no-cache, no-transform",
+              },
+            }),
+          ),
+      );
+      assertEquals(response?.headers.get("cache-control"), "private, no-cache, no-transform");
+      assertEquals(await response?.text(), "data: hello\n\n");
+    });
+    it("revalidates API responses with downstream shared-cache policies", async () => {
+      const response = await run(
+        allow,
+        new Request(`${SITE}/api/items`),
+        () =>
+          Promise.resolve(
+            new Response("[]", {
+              headers: { "cache-control": "public, s-maxage=600, no-transform" },
+            }),
+          ),
+      );
+      assertEquals(response?.headers.get("cache-control"), "private, no-cache, no-transform");
+      assertEquals(await response?.text(), "[]");
+    });
+    it("keeps an explicit middleware policy on page data", async () => {
+      const response = await run(
+        async (_c, next) => {
+          const response = await next();
+          response?.headers.set("cache-control", "public, max-age=10");
+          return response;
+        },
+        new Request(`${SITE}/guide`),
+        () =>
+          Promise.resolve(
+            new Response("{}", {
+              headers: { "cache-control": "public, max-age=3600" },
+            }),
+          ),
+      );
+      const data = toPageDataAnswer(
+        response,
+        true,
+        new Request(`${SITE}/_veryfront/page-data/guide.json`),
+        `${SITE}/guide`,
+      );
+      assertEquals(data?.headers.get("cache-control"), "public, max-age=10");
+      assertEquals(await data?.text(), "{}");
+    });
+    it("revalidates hashed assets even when a CDN has its own freshness policy", async () => {
+      const response = await run(
+        allow,
+        new Request(`${SITE}/app.ea52b8.js`),
+        () =>
+          Promise.resolve(
+            new Response(null, {
+              headers: {
+                "cache-control": "private, max-age=31536000, immutable",
+                "example-cdn-cache-control": "max-age=600",
+                "surrogate-control": "max-age=600",
+              },
+            }),
+          ),
+      );
+      assertEquals(response?.headers.get("cache-control"), "private, no-cache");
+      assertEquals(response?.headers.has("example-cdn-cache-control"), false);
+      assertEquals(response?.headers.has("surrogate-control"), false);
+    });
+    it("keeps the location and status of responses with immutable headers", async () => {
+      const response = await run(
+        allow,
+        new Request(`${SITE}/old`),
+        () => Promise.resolve(Response.redirect(`${SITE}/new`, 307)),
+      );
+      assertEquals(response?.status, 307);
+      assertEquals(response?.headers.get("location"), `${SITE}/new`);
+      assertEquals(response?.headers.get("cache-control"), "private, no-cache");
+    });
     it("retains no-store downstream policies", async () => {
       const response = await run(
         allow,
         new Request(`${SITE}/file.txt`),
-        () => Promise.resolve(new Response("file", { headers: { "cache-control": "no-store" } })),
+        () =>
+          Promise.resolve(
+            new Response("file", { headers: { ...headers, "cache-control": "no-store" } }),
+          ),
       );
       assertEquals(response?.headers.get("cache-control"), "no-store");
+      assertEquals(response?.headers.has("cdn-cache-control"), false);
     });
   });
 }
