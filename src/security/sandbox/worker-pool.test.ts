@@ -1407,6 +1407,70 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     });
   }
 
+  for (const kind of ["api", "data"]) {
+    it(`evicts an idle worker for a healthy ${kind} successor in a full pool`, async () => {
+      const controlled = createControlledPool({
+        maxPoolSize: 2,
+        maxConcurrentRequestsPerWorker: 2,
+        maxWorkerThreadsPerProject: 2,
+      });
+      pool = controlled.pool;
+      const idle = pool.getOrCreateWorker("scope-b", ["/tmp"]);
+      const run = (id: string) =>
+        pool.execute("scope-a", ["/tmp"], kind === "api" ? makeRequest(id) : makeDataRequest(id));
+      const long = run("long");
+      const broken = run("broken");
+      const original = latestWorker(controlled.workers, "scope-a");
+      original.failModule("broken");
+      await broken;
+      const healthy = run("healthy");
+      assertEquals((idle as unknown as ControlledWorker).terminateCalls, 1);
+      const successor = [...controlled.workers.values()][2]![0]!;
+      assertEquals(successor.requests.map(({ id }) => id), ["healthy"]);
+      successor.complete("healthy");
+      await healthy;
+      assertEquals(original.terminateCalls, 0);
+      original.complete("long");
+      await long;
+      assertEquals(original.terminateCalls, 1);
+    });
+
+    it(`bounds overlapping ${kind} traffic on a failed worker by its request limit`, async () => {
+      const controlled = createControlledPool({
+        maxConcurrentRequestsPerWorker: 3,
+        maxWorkerThreadsPerProject: 1,
+        maxRequestsPerWorker: 4,
+        maxQueuedRequestsPerProject: 2,
+      });
+      pool = controlled.pool;
+      const run = (id: string) =>
+        pool.execute("scope-a", ["/tmp"], kind === "api" ? makeRequest(id) : makeDataRequest(id));
+      const long = run("long");
+      const broken = run("broken");
+      const original = latestWorker(controlled.workers, "scope-a");
+      original.failModule("broken");
+      await broken;
+      const first = run("first");
+      const second = run("second");
+      original.complete("first");
+      await first;
+      const fresh = run("fresh");
+      assertEquals(pool.getMetrics().queuedRequests, 1);
+      assertEquals(original.requests.length, 4);
+      original.complete("long");
+      await long;
+      assertEquals(original.terminateCalls, 0);
+      original.complete("second");
+      await second;
+      await waitForWorkerGeneration(controlled.workers, "scope-a", 2);
+      const replacement = latestWorker(controlled.workers, "scope-a");
+      assertEquals(original.terminateCalls, 1);
+      assertEquals(replacement.requests.map(({ id }) => id), ["fresh"]);
+      replacement.complete("fresh");
+      await fresh;
+    });
+  }
+
   it("shares the draining thread if another generation takes the idle successor's budget", async () => {
     const controlled = createControlledPool({
       maxConcurrentRequestsPerWorker: 2,

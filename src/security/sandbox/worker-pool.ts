@@ -1485,6 +1485,7 @@ export class WorkerPool {
    * Prefer a fresh worker after a failed import. A busy API or data worker
    * still costs a thread, even while its stream waits for I/O. If there is
    * no spare thread or slot, multiplex on that worker until it goes idle.
+   * Request-count and age limits bound admission even under continuous traffic.
    * Normal admission still checks permissions, lifecycle and request limits.
    */
   private requestWorkerKey(callerKey: string, kind: WorkerWorkKind): string {
@@ -1499,8 +1500,13 @@ export class WorkerPool {
     }
     if (current) return current.workerKey;
     if (
-      free && this.countWorkers("other", project) < this.config.maxWorkersPerProject &&
-      this.countWorkers("other") < this.config.maxPoolSize
+      free &&
+      (this.countWorkers("other", project) < this.config.maxWorkersPerProject ||
+        this.findIdleVictim((entry) =>
+          entry.projectKey === project && slotsOf(entry.kind) === "other"
+        )) &&
+      (this.countWorkers("other") < this.config.maxPoolSize ||
+        this.findIdleVictim((entry) => slotsOf(entry.kind) === "other"))
     ) return free;
     return draining.workerKey;
   }
