@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ImportSpecifierInfo, RewriteContext } from "../types.ts";
 import { relativeStrategy } from "./relative-strategy.ts";
@@ -30,6 +30,23 @@ function makeInfo(specifier: string): ImportSpecifierInfo {
 }
 
 describe("RelativeStrategy", () => {
+  it("rejects relative imports outside the project before creating module URLs", () => {
+    for (const target of ["browser", "ssr"] as const) {
+      for (const path of ["../../helper.ts", "../%2e%2e/helper.ts"]) {
+        assertThrows(
+          () => relativeStrategy.rewrite(makeInfo(path), makeCtx({ target })),
+          Error,
+          "outside the project",
+        );
+      }
+      assertEquals(
+        relativeStrategy.rewrite(makeInfo("../helper.ts?path=/../../x"), makeCtx({ target }))
+          .specifier,
+        "http://localhost:3000/_vf_modules/helper.ts.js?path=/../../x",
+      );
+    }
+  });
+
   it("keeps query and fragment after the transport suffix", () => {
     const result = relativeStrategy.rewrite(
       makeInfo("./helper.tsx?raw#part"),

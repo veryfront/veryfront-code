@@ -15,7 +15,6 @@ const arrayJoin = Array.prototype.join;
 const mapConstructor = Map;
 const mapForEach = Map.prototype.forEach;
 const mapGet = Map.prototype.get;
-const mapHas = Map.prototype.has;
 const mapSet = Map.prototype.set;
 const regexpTest = RegExp.prototype.test;
 const stringEndsWith = String.prototype.endsWith;
@@ -56,25 +55,16 @@ function setMapValue(map: Map<string, string>, key: string, value: string): void
   reflectApply(mapSet, map, [key, value]);
 }
 
-/**
- * Rewrite a cross-project import specifier to use a local temp path.
- */
-export async function rewriteCrossProjectImport(
+// Cross-project SSR imports retain their authored spelling. Resolve them
+// together so that an earlier compatibility alias cannot consume a later import.
+export function rewriteCrossProjectImports(
   transformed: string,
-  specifier: string,
-  tempPath: string,
+  paths: Map<string, string>,
 ): Promise<string> {
-  const jsSpecifier = toJsExtension(specifier);
-  const replacement = `file://${tempPath}`;
-  const replacements = new mapConstructor<string, string>();
-  setMapValue(replacements, specifier, replacement);
-  setMapValue(replacements, jsSpecifier, replacement);
-  setMapValue(replacements, sourceModulePath(specifier), replacement);
-
-  return await replaceSpecifiers(
-    transformed,
-    (importSpecifier) => getMapValue(replacements, importSpecifier) ?? null,
-  );
+  return rewriteMaterializedImports(transformed, paths, (specifier) => ({
+    exact: [specifier],
+    aliases: [toJsExtension(specifier)],
+  }));
 }
 
 /**
@@ -94,105 +84,110 @@ export async function rewriteLocalImports(
     ? substringString(fromFileDir, normalizedProjectDir.length + 1)
     : fromFileDir;
 
+  return await rewriteMaterializedImports(
+    transformed,
+    localImportPaths,
+    (path) => buildImportPatterns(path, fromRelativeDir, normalizedProjectDir),
+  );
+}
+
+interface ImportPatterns {
+  exact: string[];
+  aliases: string[];
+}
+
+// An empty value records an ambiguous spelling. Diagnose it only when the
+// transformed code uses that spelling and has no stronger match.
+function recordPath(paths: Map<string, string>, key: string, value: string): void {
+  const prior = getMapValue(paths, key);
+  setMapValue(paths, key, prior === undefined || prior === value ? value : "");
+}
+
+async function rewriteMaterializedImports(
+  transformed: string,
+  paths: Map<string, string>,
+  patterns: (path: string) => ImportPatterns,
+): Promise<string> {
   const replacements = new mapConstructor<string, string>();
-  let replacementCount = 0;
-
-  reflectApply(mapForEach, localImportPaths, [
-    (tempPath: string, specifierOrPath: string) => {
-      const patterns = buildImportPatterns(specifierOrPath, fromRelativeDir, normalizedProjectDir);
-
-      for (let index = 0; index < patterns.length; index++) {
-        const pattern = patterns[index]!;
-        if (!(reflectApply(mapHas, replacements, [pattern]) as boolean)) {
-          setMapValue(replacements, pattern, `file://${tempPath}`);
-          replacementCount++;
-        }
+  const legacy = new mapConstructor<string, string>();
+  let hasImports = false;
+  reflectApply(mapForEach, paths, [
+    (tempPath: string, path: string) => {
+      const { exact, aliases } = patterns(path);
+      const replacement = `file://${tempPath}`;
+      for (let i = 0; i < exact.length; i++) {
+        recordPath(replacements, exact[i]!, replacement);
+        hasImports = true;
+      }
+      for (let i = 0; i < aliases.length; i++) {
+        const alias = aliases[i]!;
+        // A qualified address belongs exclusively to the named source.
+        if (sourceModulePath(alias) === alias) recordPath(legacy, alias, replacement);
       }
     },
   ]);
 
-  if (replacementCount === 0) return transformed;
-
-  return await replaceSpecifiers(
-    transformed,
-    (importSpecifier) => getMapValue(replacements, importSpecifier) ?? null,
-  );
+  if (!hasImports) return transformed;
+  return await replaceSpecifiers(transformed, (specifier) => {
+    const match = getMapValue(replacements, specifier) ?? getMapValue(legacy, specifier);
+    if (match === "") throw new Error("Ambiguous module import during SSR");
+    return match;
+  });
 }
 
-/**
- * Build import patterns for a given specifier to match in transformed code.
- */
 function buildImportPatterns(
   specifierOrPath: string,
   fromRelativeDir: string,
   projectDir: string,
-): string[] {
+): ImportPatterns {
   if (startsWithString(specifierOrPath, "file://")) {
-    return [specifierOrPath];
+    return { exact: [specifierOrPath], aliases: [] };
   }
 
   if (startsWithString(specifierOrPath, "@/")) {
     return buildAliasImportPatterns(specifierOrPath, fromRelativeDir);
   }
 
+  let relativePath = specifierOrPath;
   if (startsWithString(specifierOrPath, "/") || startsWithString(specifierOrPath, projectDir)) {
-    return buildAbsoluteImportPatterns(specifierOrPath, fromRelativeDir, projectDir);
+    const path = startsWithString(specifierOrPath, projectDir)
+      ? substringString(specifierOrPath, projectDir.length + 1)
+      : substringString(specifierOrPath, 1);
+    const lastSlash = reflectApply(stringLastIndexOf, path, ["/"]) as number;
+    relativePath = computeRelativePath(
+      fromRelativeDir,
+      substringString(path, 0, lastSlash),
+      substringString(path, lastSlash + 1),
+    );
+  } else if (
+    !startsWithString(specifierOrPath, "./") && !startsWithString(specifierOrPath, "../")
+  ) {
+    return { exact: [], aliases: [] };
   }
 
-  if (startsWithString(specifierOrPath, "./") || startsWithString(specifierOrPath, "../")) {
-    return buildRelativeImportPatterns(specifierOrPath);
+  const jsPath = toJsExtension(relativePath);
+  const aliases = [jsPath];
+  if (!(reflectApply(stringEndsWith, jsPath, [".js"]) as boolean)) {
+    aliases[aliases.length] = `${jsPath}.js`;
   }
-
-  return [];
+  return { exact: [sourceModulePath(relativePath)], aliases };
 }
 
-function buildAliasImportPatterns(specifier: string, fromRelativeDir: string): string[] {
-  const aliasPath = substringString(specifier, 2); // Remove @/
+function buildAliasImportPatterns(specifier: string, fromRelativeDir: string): ImportPatterns {
+  const aliasPath = substringString(specifier, 2);
   const depth = splitNonEmpty(fromRelativeDir).length;
   const relativePrefix = depth === 0 ? "./" : reflectApply(stringRepeat, "../", [depth]) as string;
+  const paths = (path: string) => [
+    `${relativePrefix}${path}`,
+    `/_vf_modules/${path}`,
+    `_vf_modules/${path}`,
+  ];
+  const exact = paths(sourceModulePath(aliasPath));
+  exact[exact.length] = specifier;
   const compiledAliasPath = reflectApply(regexpTest, /\.(tsx?|jsx|mdx)$/, [aliasPath]) as boolean
     ? toJsExtension(aliasPath)
-    : reflectApply(regexpTest, /\.(mjs|cjs|css)$/, [aliasPath]) as boolean
-    ? aliasPath
     : `${aliasPath}.js`;
-  const patterns = [
-    specifier,
-    `${relativePrefix}${sourceModulePath(aliasPath)}`,
-    `/_vf_modules/${sourceModulePath(aliasPath)}`,
-    `_vf_modules/${sourceModulePath(aliasPath)}`,
-    `${relativePrefix}${compiledAliasPath}`,
-    `/_vf_modules/${compiledAliasPath}`,
-    `_vf_modules/${compiledAliasPath}`,
-  ];
-  return patterns;
-}
-
-function buildAbsoluteImportPatterns(
-  absolutePath: string,
-  fromRelativeDir: string,
-  projectDir: string,
-): string[] {
-  const depRelativePath = startsWithString(absolutePath, projectDir)
-    ? substringString(absolutePath, projectDir.length + 1)
-    : substringString(absolutePath, 1);
-
-  const lastSlash = reflectApply(stringLastIndexOf, depRelativePath, ["/"]) as number;
-  const depDir = substringString(depRelativePath, 0, lastSlash);
-  const depFile = substringString(depRelativePath, lastSlash + 1);
-
-  const relativePath = computeRelativePath(fromRelativeDir, depDir, depFile);
-  return [sourceModulePath(relativePath), toJsExtension(relativePath)];
-}
-
-function buildRelativeImportPatterns(specifier: string): string[] {
-  const jsPath = toJsExtension(specifier);
-  const patterns = [sourceModulePath(specifier), jsPath];
-
-  if (!(reflectApply(stringEndsWith, jsPath, [".js"]) as boolean)) {
-    patterns[patterns.length] = `${jsPath}.js`;
-  }
-
-  return patterns;
+  return { exact, aliases: paths(compiledAliasPath) };
 }
 
 /**

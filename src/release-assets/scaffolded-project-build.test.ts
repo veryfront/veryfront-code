@@ -753,6 +753,36 @@ describe("release assets: scaffolded project build", () => {
     );
   });
 
+  it("rejects relative imports outside the project instead of publishing a root sibling", async () => {
+    const sources = [
+      {
+        path: "pages/index.tsx",
+        content: 'import Helper from "../../helper.ts"; export default Helper;',
+      },
+      { path: "helper.ts", content: 'export default () => "root-sibling-marker";' },
+    ];
+    const rec: Recorded = { uploads: [], manifest: null, states: [] };
+    const result = await runReleaseAssetBuild({
+      projectReference: "relative-imports",
+      projectId: "proj-uuid",
+      releaseId: "rel-uuid",
+      releaseVersion: 1,
+      releaseVersionRef: "rel-uuid",
+      adapter: fsAdapter,
+      dependencyMode: "source",
+      loadConfig: () => Promise.resolve({} as VeryfrontConfig),
+      client: makeClient(sources, rec, "relative-imports"),
+      transform: transformToESM,
+    }, await tmp());
+    assertEquals(result.state, "failed");
+    assertStringIncludes(result.error ?? "", "pages/index.tsx");
+    assert(
+      rec.uploads.every((upload) =>
+        !new TextDecoder().decode(upload.bytes).includes("root-sibling-marker")
+      ),
+    );
+  });
+
   for (const ending of ["ts", "tsx", "jsx", "mdx", "ts.js"]) {
     for (const sibling of [false, true]) {
       it(`publishes transformed relative and alias ${ending} imports with sibling=${sibling}`, async () => {

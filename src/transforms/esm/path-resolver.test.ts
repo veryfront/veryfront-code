@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   isCrossProjectImport,
@@ -169,6 +169,20 @@ describe("transforms/esm/path-resolver", () => {
         result.includes('"https://modules.example.com/src/foo.js"'),
         true,
         "the specifier resolves against the importing file's directory",
+      );
+    });
+
+    it("rejects relative imports outside the project before creating module URLs", async () => {
+      await assertRejects(
+        () =>
+          resolveRelativeImports(
+            'import "../../helper.ts";',
+            "/project/pages/index.tsx",
+            "/project",
+            "/_vf_modules",
+          ),
+        Error,
+        "outside the project",
       );
     });
 

@@ -1,9 +1,36 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { rewriteCrossProjectImport, rewriteLocalImports } from "./import-rewriter.ts";
+import { rewriteCrossProjectImports, rewriteLocalImports } from "./import-rewriter.ts";
 
-describe("rewriteCrossProjectImport", () => {
+describe("rewriteCrossProjectImports", () => {
+  function rewriteCrossProjectImport(code: string, specifier: string, path: string) {
+    return rewriteCrossProjectImports(code, new Map([[specifier, path]]));
+  }
+
+  it("preserves exact cross-project JavaScript imports alongside typed imports", async () => {
+    const paths = new Map([
+      ["demo/@/helper.ts", "/cache/typed.mjs"],
+      ["demo/@/helper.js", "/cache/script.mjs"],
+    ]);
+    const code = 'import "demo/@/helper.ts"; import "demo/@/helper.js";';
+    for (const order of [paths, new Map([...paths].reverse())]) {
+      assertEquals(
+        await rewriteCrossProjectImports(code, order),
+        'import "file:///cache/typed.mjs"; import "file:///cache/script.mjs";',
+      );
+    }
+  });
+
+  it("keeps an authored cross-project double ending separate", async () => {
+    const specifier = "demo/@/helper.ts";
+    const code = `import "${specifier}"; import "${specifier}.js";`;
+    assertEquals(
+      await rewriteCrossProjectImport(code, specifier, "/cache/first.mjs"),
+      `import "file:///cache/first.mjs"; import "${specifier}.js";`,
+    );
+  });
+
   it("rewrites .tsx specifier to file:// path", async () => {
     const code = `import { Foo } from "@acme/ui@1.0.0/@/components/Button.tsx";`;
     const result = await rewriteCrossProjectImport(
@@ -53,6 +80,42 @@ describe("rewriteCrossProjectImport", () => {
 });
 
 describe("rewriteLocalImports", () => {
+  for (
+    const [prefix, address] of [
+      ["./", "./"],
+      ["/project/pages/", "./"],
+      ["@/pages/", "/_vf_modules/pages/"],
+    ] as const
+  ) {
+    it(`keeps materialized source identities distinct for ${prefix}`, async () => {
+      for (const [first, second] of [["ts", "ts.js"], ["tsx", "js"], ["ts", "js.ts"]]) {
+        const paths: [string, string][] = [
+          [`${prefix}helper.${first}`, "/cache/first.mjs"],
+          [`${prefix}helper.${second}`, "/cache/second.mjs"],
+        ];
+        const secondAddress = second === "js" ? "js" : `${second}.js`;
+        const code =
+          `import "${address}helper.${first}.js"; import "${address}helper.${secondAddress}";`;
+        for (const order of [paths, [...paths].reverse()]) {
+          assertEquals(
+            await rewriteLocalImports(code, new Map(order), "/project/pages/page.tsx", "/project"),
+            'import "file:///cache/first.mjs"; import "file:///cache/second.mjs";',
+            code,
+          );
+        }
+      }
+    });
+  }
+
+  it("rejects ambiguous legacy aliases without an exact import", async () => {
+    const paths = new Map([["./helper.ts", "/cache/a.mjs"], ["./helper.tsx", "/cache/b.mjs"]]);
+    await assertRejects(
+      () => rewriteLocalImports('import "./helper.js";', paths, "/project/page.tsx", "/project"),
+      Error,
+      "Ambiguous module import",
+    );
+  });
+
   it("maps exact source transport addresses to their materialized files", async () => {
     for (const specifier of ["./helper.tsx", "@/lib/helper.tsx", "/project/lib/helper.tsx"]) {
       let address = "./helper.tsx.js";

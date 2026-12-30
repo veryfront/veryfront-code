@@ -1,3 +1,4 @@
+import { resolveProjectModulePath } from "#veryfront/transforms/shared/alias-containment.ts";
 import type {
   ImportRewriteStrategy,
   ImportSpecifierInfo,
@@ -33,7 +34,7 @@ export class RelativeStrategy implements ImportRewriteStrategy {
       const relativeFilePath = getProjectRelativePath(ctx.filePath, ctx.projectDir);
       const separatorIndex = relativeFilePath.lastIndexOf("/");
       const fileDir = separatorIndex === -1 ? "" : relativeFilePath.slice(0, separatorIndex);
-      const resolvedPath = this.resolveRelativePath(fileDir, rewrittenSpecifier);
+      const resolvedPath = resolveProjectModulePath(fileDir, rewrittenSpecifier);
       const moduleUrl = buildModuleServerUrl(ctx.moduleServerUrl, resolvedPath);
       return {
         specifier: ctx.target === "browser"
@@ -63,17 +64,6 @@ export class RelativeStrategy implements ImportRewriteStrategy {
     }
 
     return { specifier: null };
-  }
-
-  private resolveRelativePath(currentDir: string, importPath: string): string {
-    const resolvedParts = currentDir.split("/").filter(Boolean);
-
-    for (const part of importPath.split("/").filter(Boolean)) {
-      if (part === "..") resolvedParts.pop();
-      else if (part !== ".") resolvedParts.push(part);
-    }
-
-    return resolvedParts.join("/");
   }
 }
 
