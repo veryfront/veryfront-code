@@ -49,6 +49,7 @@ const names = new Map<string, string>();
 const reactFiles = new Map<string, boolean>();
 /** The copies that have loaded a package. The runtime keeps them until the server stops. */
 const loaded = new Set<string>();
+let installed = false;
 let bundles: string | undefined;
 let modules: string | undefined;
 let framework: string | undefined;
@@ -156,7 +157,7 @@ export function arePackagesSeparate(): boolean {
 }
 
 function installHooks(): void {
-  if (bundles !== undefined) return;
+  if (installed) return;
   const { registerHooks } = nodeModule as { registerHooks?: (hooks: Hooks) => void };
   if (!registerHooks) return fail("This runtime can't separate the packages of projects");
   const folder = getHttpBundleCacheDir();
@@ -166,6 +167,7 @@ function installHooks(): void {
   copyStart = `${toFolderAddress(dirname(folder))}copy-`;
   copyEnd = bundles.slice(toFolderAddress(dirname(folder)).length - 1);
   registerHooks(hooks);
+  installed = true;
 }
 
 /**
