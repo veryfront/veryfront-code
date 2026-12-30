@@ -36,63 +36,64 @@ async function readClick(request: SiteRequest, address: string, file: string) {
 
 describe("a project folder with the name of the app folder", () => {
   // Projects on a shared server are stored below `/app`.
-  for (const project of ["app", "site"]) {
-    for (const environment of ["production", "preview"] as const) {
-      for (const isRouterSet of [true, false]) {
-        const site = (router: "app" | "pages", rsc: boolean) => ({
-          name: "folder-name",
-          project,
-          source: `${project}-${router}-${environment}-${isRouterSet}-${rsc}`,
-          router: isRouterSet ? router : undefined,
-          environment,
-          rsc,
-          files: FILES[router],
-        });
-        const label = `/${project}, ${environment}, router ${isRouterSet ? "set" : "detected"}`;
+  const setups = ["app", "site"].flatMap((project) =>
+    (["production", "preview"] as const).flatMap((environment) =>
+      [true, false].map((isRouterSet) => ({ project, environment, isRouterSet }))
+    )
+  );
+  for (const { project, environment, isRouterSet } of setups) {
+    const site = (router: "app" | "pages", rsc: boolean) => ({
+      name: "folder-name",
+      project,
+      source: `${project}-${router}-${environment}-${isRouterSet}-${rsc}`,
+      router: isRouterSet ? router : undefined,
+      environment,
+      rsc,
+      files: FILES[router],
+    });
+    const label = `/${project}, ${environment}, router ${isRouterSet ? "set" : "detected"}`;
 
-        for (const rsc of [true, false]) {
-          it(`opens pages of the Pages Router without a document load, ${label}, RSC ${rsc}`, async () => {
-            await withStoredSite(site("pages", rsc), async (request) => {
-              // With RSC on, a page without "use client" still loads its document in `/app`.
-              for (const name of rsc ? ["open"] : ["open", "plain"]) {
-                const file = `pages/${name}.tsx`;
-                assertEquals(await readClick(request, `/${name}`, file), {
-                  pagePath: file,
-                  isolatedClientPage: false,
-                  requiresFullDocumentNavigation: false,
-                  code: 404,
-                });
-              }
+    // With RSC on, a page without "use client" still loads its document in `/app`.
+    for (const [rsc, names] of [[true, ["open"]], [false, ["open", "plain"]]] as const) {
+      it(`opens pages of the Pages Router without a document load, ${label}, RSC ${rsc}`, async () => {
+        await withStoredSite(site("pages", rsc), async (request) => {
+          for (const name of names) {
+            const file = `pages/${name}.tsx`;
+            assertEquals(await readClick(request, `/${name}`, file), {
+              pagePath: file,
+              isolatedClientPage: false,
+              requiresFullDocumentNavigation: false,
+              code: 404,
             });
+          }
+        });
+      });
+    }
+
+    it(`recognizes the pages of the App Router, ${label}`, async () => {
+      await withStoredSite(site("app", true), async (request) => {
+        for (
+          const [address, file] of [
+            ["/open", "app/open/page.tsx"],
+            ["/pages/open", "app/pages/open/page.tsx"],
+            ["/app", "app/app/page.tsx"],
+          ] as const
+        ) {
+          assertEquals(await readClick(request, address, file), {
+            pagePath: file,
+            isolatedClientPage: true,
+            requiresFullDocumentNavigation: true,
+            code: 200,
           });
         }
-
-        it(`recognizes the pages of the App Router, ${label}`, async () => {
-          await withStoredSite(site("app", true), async (request) => {
-            for (
-              const [address, file] of [
-                ["/open", "app/open/page.tsx"],
-                ["/pages/open", "app/pages/open/page.tsx"],
-                ["/app", "app/app/page.tsx"],
-              ] as const
-            ) {
-              assertEquals(await readClick(request, address, file), {
-                pagePath: file,
-                isolatedClientPage: true,
-                requiresFullDocumentNavigation: true,
-                code: 200,
-              });
-            }
-            const { isolatedClientPage, requiresFullDocumentNavigation } = await readClick(
-              request,
-              "/plain",
-              "app/plain/page.tsx",
-            );
-            assertEquals([isolatedClientPage, requiresFullDocumentNavigation], [false, true]);
-          });
-        });
-      }
-    }
+        const { isolatedClientPage, requiresFullDocumentNavigation } = await readClick(
+          request,
+          "/plain",
+          "app/plain/page.tsx",
+        );
+        assertEquals([isolatedClientPage, requiresFullDocumentNavigation], [false, true]);
+      });
+    });
   }
 
   // The page starts alone, inside what the server sent around it.
