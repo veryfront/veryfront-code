@@ -544,17 +544,18 @@ export async function executeTerminalRunTool(
   if (!control || !context) throw new Error("finalize requires an active runtime execution");
   const bareName = name.replace(/^veryfront__/, "");
   const action = bareName === "finalize_run" ? "finalize" : bareName;
-  // The contract takes the outcome in `input`; the flat top-level fields are the
-  // deprecated shape. Either is accepted, and the contract shape is always sent.
+  // Accept both caller shapes while older clients still wrap the outcome in input.
   const envelope = Object.hasOwn(input, "input");
   if (envelope) validateTerminalEnvelope(action, input);
-  const request = (envelope ? input.input : input) as Record<string, unknown>;
-  if (envelope || action !== "finalize") validateIdempotencyKey(action, input.idempotency_key);
+  validateIdempotencyKey(action, input.idempotency_key);
+  // The key travels beside the outcome, never inside it, in either shape.
+  const { idempotency_key: _key, ...flat } = input;
+  const request = (envelope ? input.input : flat) as Record<string, unknown>;
+  // The caller sees the validated outcome in the arguments it passed.
+  const callerOutcome = (envelope ? request : input) as Record<string, unknown>;
   if (action === "succeed_run" || action === "fail_run") {
     const field = action === "succeed_run" ? "output" : "error";
-    if (
-      Object.keys(request).some((key) => key !== field && (envelope || key !== "idempotency_key"))
-    ) {
+    if (Object.keys(request).some((key) => key !== field)) {
       throw new Error(`${action} accepts only ${field}, without a run ID or status`);
     }
     const terminalInput: Record<string, unknown> = {
@@ -563,11 +564,21 @@ export async function executeTerminalRunTool(
     };
     return control.fail(terminalInput, context, () => {
       // Output schema validation and JSON snapshotting happen before transport.
-      request[field] = terminalInput[field];
+      callerOutcome[field] = terminalInput[field];
       return execute(terminalArguments(input, { [field]: terminalInput[field] }));
     });
   }
-  return control.fail(request, context, () => execute(terminalArguments(input, request)));
+  return control.fail(request, context, () => {
+    // Only the old finalize alias needs the envelope. Send just the validated outcome
+    // fields so caller properties cannot become top-level run selectors.
+    const outcome = request.status === "completed"
+      ? { status: request.status, output: request.output }
+      : { status: request.status, error: request.error };
+    Object.assign(callerOutcome, outcome);
+    return execute(
+      terminalArguments(input, bareName === "finalize" ? { input: outcome } : outcome),
+    );
+  });
 }
 
 function validateTerminalEnvelope(action: string, input: Record<string, unknown>): void {
@@ -589,14 +600,14 @@ function validateIdempotencyKey(action: string, key: unknown): void {
   }
 }
 
-/** The contract arguments: the validated outcome in `input`, beside an optional idempotency key. */
+/** Keep the optional idempotency key beside the outcome fields. */
 function terminalArguments(
   args: Record<string, unknown>,
   request: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
     ...(args.idempotency_key === undefined ? {} : { idempotency_key: args.idempotency_key }),
-    input: { ...request },
+    ...request,
   };
 }
 

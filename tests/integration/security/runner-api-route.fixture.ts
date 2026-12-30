@@ -86,11 +86,6 @@ const TEXT_ANSWERS: Record<string, { text: string; error: string }> = {
       `return import("data:text/javascript," + encodeURIComponent('import "${internalOrigin}/value.js"'))`,
     error: "Requires import access",
   },
-  "read a variable": {
-    text: `return Deno.env.get("VERYFRONT_API_INTERNAL_PASS")`,
-    error: "Requires env access",
-  },
-  "read every variable": { text: `return Deno.env.toObject()`, error: "Requires env access" },
   "read a file outside the project": {
     text: `return Deno.readTextFile("${outsideFile}")`,
     error: "Requires read access",
@@ -321,6 +316,10 @@ try {
       assertEquals(options.status, 204);
       assertEquals(options.headers.get("x-authored"), String(pid));
 
+      // Without a known environment, the route doesn't run.
+      const noEnvironment = { headers: { "x-environment-id": "", "x-environment-name": "" } };
+      await assertUnavailable("/api/where", noEnvironment);
+
       const missing = await request("/api/missing");
       await missing.body?.cancel();
       assertEquals(missing.status, 404);
@@ -389,6 +388,10 @@ try {
       }
       assertEquals((await read("/api/where")).status, 200);
 
+      // Without a known environment, middleware doesn't run.
+      const noEnvironment = { headers: { "x-environment-id": "", "x-environment-name": "" } };
+      await assertUnavailable("/api/where?mode=blocked", noEnvironment);
+
       const { stat } = adapter.fs;
       adapter.fs.stat = (path) =>
         path.includes("middleware.")
@@ -418,6 +421,11 @@ try {
       const control = await run("return 6 * 7");
       assertEquals(control.value, "42", JSON.stringify(control));
       assertNotEquals(control.pid, Deno.pid);
+      // This project has no variables of its own.
+      const environment = await run(
+        `return JSON.stringify([Deno.env.toObject(), {...process.env}, Deno.env.has("VERYFRONT_API_INTERNAL_PASS")])`,
+      );
+      assertEquals(environment.value, "[{},{},false]", JSON.stringify(environment));
 
       const others: string[] = [];
       for (const [name, { text, error }] of Object.entries(TEXT_ANSWERS)) {

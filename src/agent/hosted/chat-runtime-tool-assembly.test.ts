@@ -3838,3 +3838,45 @@ it("scope hints leave explicit deferred maps and discovery capacity intact", asy
   const capped = await scopedChatTools("project-1", undefined, 125);
   assertEquals(capped.modelVisibleToolNames, ["common", "veryfront__tool_search"]);
 });
+
+it("a broad proxy default preserves explicit selection, authored loading and denials", async () => {
+  const invoke = "veryfront__invoke_agent";
+  const controls = ["veryfront__tool_call", "veryfront__tool_search"];
+  const hostToolPolicy = { allow: [invoke], broadToolLoading: "proxy" as const };
+  const prepare = (options: {
+    allowedToolNames?: string[];
+    deniedToolNames?: string[];
+    toolLoading?: "deferred" | "proxy" | "eager";
+  }) =>
+    prepareHostedChatRuntimeToolAssembly({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      taskContext: { authToken: "token", model: "openai/gpt-4.1" },
+      instructions: "Base",
+      localTools: markTrustedHostToolSet({ [invoke]: localTool("Delegate") }),
+      hostToolPolicy,
+      apiUrl: "https://api.example.com",
+      apiMcpUrl: "https://api.example.com/mcp",
+      mcpServers: [],
+      preloadLatestConversationUserText: false,
+      ...options,
+    });
+  const selected = await prepare({ allowedToolNames: [invoke] });
+  assertEquals(selected.toolLoadingMode, "eager");
+  assertEquals(selected.modelVisibleToolNames, [invoke]);
+  assertEquals((await prepare({ allowedToolNames: [] })).modelVisibleToolNames, []);
+  assertEquals((await prepare({ toolLoading: "eager" })).modelVisibleToolNames, [invoke]);
+  assertEquals((await prepare({ toolLoading: "deferred" })).modelVisibleToolNames, [
+    "veryfront__tool_search",
+  ]);
+  assertEquals(
+    (await prepare({ allowedToolNames: [invoke], toolLoading: "proxy" })).modelVisibleToolNames,
+    controls,
+  );
+  for (const denied of controls) {
+    assertEquals((await prepare({ deniedToolNames: [denied] })).modelVisibleToolNames, [invoke]);
+  }
+  const broad = await prepare({});
+  assertEquals(broad.toolLoadingMode, "proxy");
+  assertEquals(broad.modelVisibleToolNames, controls);
+  assertEquals(broad.availableToolNames, [invoke]);
+});

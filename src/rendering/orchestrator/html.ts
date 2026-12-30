@@ -31,7 +31,7 @@ import {
   clientErrorBoundaryProps,
   getLocalIslandTag,
   hasUseClientDirective,
-  isAppRouterPath,
+  startsAsAppRouterPage,
 } from "#veryfront/rendering/rsc/page-island.ts";
 import type { RenderEnvironment } from "#veryfront/rendering/context/render-context.ts";
 import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
@@ -487,7 +487,7 @@ export class HTMLGenerator {
     // so providers in the root layout share the page's React tree.
     const localDocumentIsland = !hasPageIsland && this.config.mode === "development" &&
       this.config.isLocalProject === true && isClientPage && context.nestedLayouts.length > 0 &&
-      isAppRouterPath(
+      startsAsAppRouterPage(
         pagePath,
         this.config.projectDir,
         this.config.config.directories?.app ?? "app",
@@ -646,7 +646,7 @@ export class HTMLGenerator {
     if (!htmlOptions.nestedLayouts?.length) return false;
     const { projectDir, adapter, config } = this.config;
     const pagePath = context.pageInfo.entity.path;
-    if (!isAppRouterPath(pagePath, projectDir, config.directories?.app ?? "app")) return true;
+    if (!startsAsAppRouterPage(pagePath, projectDir, config.directories?.app ?? "app")) return true;
 
     const startsLayout = htmlOptions.isolatedClientPage
       ? layoutDocument.isIsland

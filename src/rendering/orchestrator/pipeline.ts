@@ -147,10 +147,11 @@ import {
 import {
   type ClientPageIslandPlan,
   hasUseClientDirective,
-  isAppRouterPath,
   isClientLayout,
   planClientPageIsland,
+  startsAsAppRouterPage,
 } from "#veryfront/rendering/rsc/page-island.ts";
+import { mayHaveWrapper } from "../layouts/utils/discovery.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
 
 // Extracted modules
@@ -433,7 +434,7 @@ function throwFetchedDataError(error: Error, responseMetadata: DataResponseMetad
  * head as a direct visit does.
  */
 function requiresDocument(plan: ClientPageIslandPlan | null, clientBoundaries: boolean): boolean {
-  return Boolean(plan?.serverLayouts.length) || clientBoundaries || isLayoutDocumentsEnabled();
+  return Boolean(plan?.loadsDocument) || clientBoundaries || isLayoutDocumentsEnabled();
 }
 
 function buildClientPageIslandOptions(pageIslandPlan: ClientPageIslandPlan | null) {
@@ -523,7 +524,7 @@ export class RenderPipeline {
     nestedLayouts: LayoutItem[],
   ): Promise<boolean> {
     const serverPage = isRSCEnabled(this.config.config) &&
-      isAppRouterPath(
+      startsAsAppRouterPage(
         pageInfo.entity.path,
         this.config.projectDir,
         this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
@@ -574,6 +575,9 @@ export class RenderPipeline {
         isLocalProject: this.config.isLocalProject,
         environment: options?.environment,
       }),
+      isWrapped: async () =>
+        nestedLayouts.length > 0 || Boolean(this.config.config?.app) ||
+        await mayHaveWrapper(pageInfo.entity.path, this.config.projectDir, this.config.adapter),
     });
   }
 
@@ -857,7 +861,12 @@ export class RenderPipeline {
         pagePath,
       });
 
-      const extracted = extractRouteParamsShared(pagePath, slug, this.config.directories);
+      const extracted = extractRouteParamsShared(
+        pagePath,
+        slug,
+        this.config.directories,
+        this.config.projectDir,
+      );
       if (extracted.matched) {
         params = extracted.params;
         renderPageLog.debug("Extracted route params", { slug, params });
@@ -877,7 +886,11 @@ export class RenderPipeline {
 
     const fileExtension = getExtensionName(pagePath);
     const isComponentPage = ["tsx", "jsx", "ts", "js"].includes(fileExtension);
-    const routerPath = extractRouterBasePath(pagePath, this.config.directories);
+    const routerPath = extractRouterBasePath(
+      pagePath,
+      this.config.directories,
+      this.config.projectDir,
+    );
 
     const modulesToLoad = collectModulesToLoad(
       pagePath,

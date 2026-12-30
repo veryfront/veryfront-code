@@ -382,6 +382,50 @@ describe("styles-builder CSS provider sessions", () => {
     assertEquals(withoutEngine === withEngine, false);
   });
 
+  it("keeps concurrent regeneration scoped to the requested project", async () => {
+    installProcessor(createProcessor("regeneration-scope"));
+    let optimizations = 0;
+    register(
+      CSSOptimizationEngineName,
+      {
+        cacheIdentity: "test-optimizer:source-path",
+        optimize(request) {
+          optimizations++;
+          return { css: `${request.sourcePath}|${request.css}` };
+        },
+      } satisfies CSSOptimizationEngine,
+    );
+    const stylesheet = "sheet";
+    const candidates = ["alpha"];
+
+    for (
+      const [first, second] of [
+        ["regeneration-a", "regeneration-b"],
+        ["regeneration-b", "regeneration-a"],
+      ] as const
+    ) {
+      const generated = await generateTailwindCSS(stylesheet, candidates, {
+        minify: true,
+        projectSlug: second,
+      });
+      const hash = hashCSS(generated.css);
+      await cacheCSSAsync(generated.css, hash, {
+        candidates,
+        stylesheet,
+        pipelineIdentity: generated.cacheIdentity,
+      });
+
+      optimizations = 0;
+      const results = await Promise.all([
+        regenerateCSSByHash(hash, first),
+        regenerateCSSByHash(hash, second),
+        regenerateCSSByHash(hash, second),
+      ]);
+      assertEquals(results, [undefined, generated.css, generated.css]);
+      assertEquals(optimizations, 2);
+    }
+  });
+
   it("regenerates a cached stylesheet unminified when no optimizer exists", async () => {
     // regenerateCSSByHash serves /_vf/css/<hash>.css on a cold cache, so it is
     // the path a second replica takes for a page another replica rendered. The

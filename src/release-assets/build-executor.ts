@@ -51,7 +51,15 @@ import {
   resolveBareSpecifier,
 } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import { extractSourceUrl } from "#veryfront/transforms/esm/source-url-embed.ts";
-import { parseImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
+import {
+  hasJsonTypeImportAttribute,
+  stripJsonImportAttributes,
+} from "#veryfront/transforms/esm/import-attributes.ts";
+import {
+  parseImports,
+  parseMaskedImports,
+  replaceSpecifiers,
+} from "#veryfront/transforms/esm/lexer.ts";
 import { parseLocalImports } from "#veryfront/transforms/esm/import-parser.ts";
 import {
   findDynamicImportSpans,
@@ -737,7 +745,16 @@ function resolveProjectModuleSpecifier(
 ): string | null {
   const normalized = normalizeProjectSpecifier(specifier, logicalPath);
   if (!normalized) return null;
-  return resolveKnownModulePath(normalized, knownPaths);
+  const resolved = resolveKnownModulePath(normalized, knownPaths);
+  if (resolved) return resolved;
+
+  // AliasStrategy adds a transport suffix to JSON imports. Resolve the
+  // source key just as the module server does, without shadowing real JS
+  // modules or making JSON a candidate for extensionless imports.
+  const { path } = splitSpecifierSuffix(normalized);
+  if (!path.endsWith(".json.js")) return null;
+  const source = resolveKnownModulePath(path.slice(0, -3), knownPaths);
+  return source?.endsWith(".json") ? source : null;
 }
 
 async function collectProjectModuleImports(
@@ -769,26 +786,42 @@ async function collectProjectModuleImports(
   return imports;
 }
 
-async function importsExternalStylesheetAlias(
+async function prepareBrowserImports(
   code: string,
+  logicalPath: string,
   projectImportAliases: ReadonlyMap<string, string>,
   knownPaths: Set<string>,
-): Promise<boolean> {
-  for (const imp of await parseImports(code)) {
+): Promise<{ code: string } | { error: string }> {
+  const { masked, imports, unmask } = await parseMaskedImports(code);
+  const jsonImports = new Set<string>();
+  for (const imp of imports) {
     if (!imp.n) continue;
+    const specifier = unmask(imp.n);
     const resolution = resolveProjectImportAlias(
-      imp.n,
+      specifier,
       projectImportAliases,
       knownPaths,
       resolveKnownModulePath,
     );
-    if (
-      resolution.external !== undefined && isExternalCssSpecifier(resolution.external)
-    ) {
-      return true;
+    if (resolution.external !== undefined && isExternalCssSpecifier(resolution.external)) {
+      return { error: "Browser import-map alias cannot target an external stylesheet" };
     }
+    const path = resolution.matched
+      ? resolution.path
+      : resolveProjectModuleSpecifier(specifier, logicalPath, knownPaths);
+    if (!path?.endsWith(".json")) continue;
+    if (!hasJsonTypeImportAttribute(masked, imp)) {
+      return { error: 'JSON imports require with { type: "json" }' };
+    }
+    jsonImports.add(specifier);
   }
-  return false;
+  // Release assets serve local JSON as JavaScript. Keep the attribute on
+  // remote imports and leave the original project source intact for SSR.
+  return {
+    code: jsonImports.size
+      ? await stripJsonImportAttributes(code, (specifier) => jsonImports.has(specifier))
+      : code,
+  };
 }
 
 function releaseLogicalPathFromMaterializedPath(
@@ -3376,7 +3409,9 @@ async function runBuildInner(
     if (transformedModules.has(logicalPath)) {
       return [];
     }
-    const browserTransformable = isTransformableBrowserModule(logicalPath);
+    const browserJson = logicalPath.endsWith(".json") && clientTrustedPaths.has(logicalPath) &&
+      browserModules.paths.has(logicalPath);
+    const browserTransformable = isTransformableBrowserModule(logicalPath) || browserJson;
     if (
       !browserTransformable &&
       !(serverReachedPaths.has(logicalPath) && isTraversableServerModule(logicalPath))
@@ -3393,6 +3428,22 @@ async function runBuildInner(
       isLocalProject: false,
     });
     const protectedSource = sourcePolicy.protectionReason !== null;
+    if (browserJson && !protectedSource) {
+      // JSON is a leaf, never a browser seed. Validate without echoing data
+      // in diagnostics. Parse the original text at runtime to preserve JSON
+      // semantics for keys such as "__proto__" and numbers such as -0.
+      const text = source.replace(/^\uFEFF/, "");
+      try {
+        JSON.parse(text);
+      } catch {
+        pushGap(moduleGaps, `module-transform-failed:${logicalPath}`);
+        recordFailureReason(failureReasons, logicalPath, new Error("Invalid JSON"));
+        return [];
+      }
+      const code = `export default JSON.parse(${JSON.stringify(text)});`;
+      transformedModules.set(logicalPath, { logicalPath, code, unvendoredCode: code });
+      return [];
+    }
     const hasClientDirective = hasUseClientDirective(source, logicalPath);
     const hasServerDirective = hasUseServerDirective(source);
     if (hasClientDirective && hasServerDirective) {
@@ -3557,14 +3608,22 @@ async function runBuildInner(
     }
 
     try {
-      if (await importsExternalStylesheetAlias(code, projectImportAliases, knownPaths)) {
+      const prepared = await prepareBrowserImports(
+        code,
+        logicalPath,
+        projectImportAliases,
+        knownPaths,
+      );
+      if ("error" in prepared) {
         pushGap(moduleGaps, `module-boundary-failed:${logicalPath}`);
+        recordFailureReason(failureReasons, logicalPath, prepared.error);
         logger.warn("Browser module boundary rejected during release asset build", {
           path: logicalPath,
-          error: "Browser import-map alias cannot target an external stylesheet",
+          error: prepared.error,
         });
         return [];
       }
+      code = prepared.code;
     } catch (error) {
       pushGap(moduleGaps, `module-import-parse-failed:${logicalPath}`);
       logger.warn("Module import parse failed during release asset build", {

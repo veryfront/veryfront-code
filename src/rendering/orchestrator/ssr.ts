@@ -166,7 +166,7 @@ export class VeryfrontRenderer {
       projectId: this.projectId,
       contentSourceId: this.contentSourceId,
       config,
-      directories: config.directories,
+      directories: { ...config.directories, router: config.router },
     });
   }
 

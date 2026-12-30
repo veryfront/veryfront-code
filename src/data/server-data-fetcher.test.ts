@@ -1,14 +1,21 @@
 import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { __resolveDataWorkerIdentityForTests, ServerDataFetcher } from "./server-data-fetcher.ts";
+import { DataFetcher } from "./data-fetcher.ts";
 import type { DataContext, DataResult, PageWithData } from "./types.ts";
 import { notFound, redirect } from "./helpers.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { join } from "node:path";
-import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { getProjectEnvSnapshot, runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { markProjectEnvUnavailable } from "#veryfront/platform/compat/process/project-env-contract.ts";
 import { DATA_FETCH_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
 import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
 import { FakeTime } from "#std/testing/time";
@@ -37,6 +44,31 @@ describe("ServerDataFetcher", () => {
       claims: { sub: "user-123" },
     };
   }
+
+  it("prepares no module while the project environment is unknown", async () => {
+    let prepared = 0;
+    const read = () =>
+      new DataFetcher().fetchModuleDataIsolated(createContext(), {
+        workerScope: "unknown-environment",
+        modulePath: "pages/page.tsx",
+        projectDir: "/project",
+        select: "server-preferred",
+        prepareModule: () => {
+          prepared++;
+          return Promise.reject(new Error("not needed"));
+        },
+      });
+    await runWithProjectEnv({}, async () => {
+      markProjectEnvUnavailable(getProjectEnvSnapshot()!);
+      const results = await Promise.allSettled(Array.from({ length: 8 }, read));
+      for (const result of results) {
+        assertStringIncludes(String(result.status === "rejected" && result.reason), "unavailable");
+      }
+    });
+    assertEquals(prepared, 0);
+    // The next request still reaches its module.
+    await runWithProjectEnv({}, () => assertRejects(read, Error, "not needed"));
+  });
 
   describe("constructor", () => {
     it("should create instance without adapter", () => {

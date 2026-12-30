@@ -6,7 +6,25 @@ versions are listed at
 
 ## Unreleased
 
-### Breaking: Page data requests use the address of the page
+## 0.1.1298 - 2026-12-30
+
+### Breaking
+
+#### Use one middleware address for a static `index.html`
+
+This affects only projects that set `middleware.normalizeUrl`. For a static
+`public/docs/index.html`, root middleware now gets `/docs` at both addresses that
+open the file, `/docs` and `/docs/index.html`. The file is served as before.
+
+- A middleware rule that names only `/docs/index.html` no longer matches. Write
+  it for `/docs`.
+- A redirect from `/docs` to `/docs/index.html` repeats without end if it looks at
+  the normal address. Remove it, or look at the requested address.
+- On macOS and Windows, a static HTML file opens only at its name as written,
+  letter case included. `/Docs` answers `404` for `public/docs/index.html`.
+- The address that the visitor requested is still in `c.get("originalUrl")`.
+
+#### Page data requests use the address of the page
 
 When a visitor clicks a link, the browser can request the page's data instead
 of its HTML. In a project with root middleware, that request now uses the
@@ -26,7 +44,7 @@ The query parameter `__vf_page_data` is reserved in every project. Rename it if
 your project uses it. Projects without root middleware need no other changes.
 See the page data section of the middleware guide.
 
-### Breaking: Handle proxy tool loading in exhaustive mode checks
+#### Handle proxy tool loading in exhaustive mode checks
 
 `AgentConfig.toolLoading` accepts `"proxy"` alongside `"eager"` and `"deferred"`.
 If you exhaustively match the loading mode, add a `"proxy"` case. Existing eager
@@ -41,7 +59,7 @@ Affected exports
 
 - `./agent#AgentConfig changed`
 
-### Breaking: Reject uncompilable agent output schemas
+#### Reject uncompilable agent output schemas
 
 Agents now reject a raw `outputSchema` before calling the model when the registered
 validator has no JSON Schema compiler or compilation throws. The error code is
