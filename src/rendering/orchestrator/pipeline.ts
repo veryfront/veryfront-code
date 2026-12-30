@@ -857,7 +857,12 @@ export class RenderPipeline {
         pagePath,
       });
 
-      const extracted = extractRouteParamsShared(pagePath, slug, this.config.directories);
+      const extracted = extractRouteParamsShared(
+        pagePath,
+        slug,
+        this.config.directories,
+        this.config.projectDir,
+      );
       if (extracted.matched) {
         params = extracted.params;
         renderPageLog.debug("Extracted route params", { slug, params });
@@ -877,7 +882,11 @@ export class RenderPipeline {
 
     const fileExtension = getExtensionName(pagePath);
     const isComponentPage = ["tsx", "jsx", "ts", "js"].includes(fileExtension);
-    const routerPath = extractRouterBasePath(pagePath, this.config.directories);
+    const routerPath = extractRouterBasePath(
+      pagePath,
+      this.config.directories,
+      this.config.projectDir,
+    );
 
     const modulesToLoad = collectModulesToLoad(
       pagePath,
