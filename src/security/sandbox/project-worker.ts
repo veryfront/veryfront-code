@@ -16,7 +16,12 @@ import {
 import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
-import { type ProjectNotice, writeProjectNotice } from "#veryfront/utils/logger/project-notice.ts";
+import {
+  getProjectNoticeLevel,
+  parseProjectNotice,
+  type ProjectNotice,
+  writeProjectNotice,
+} from "#veryfront/utils/logger/project-notice.ts";
 import {
   getLoggedLevel,
   getWorkerConsoleLevelMask,
@@ -76,7 +81,6 @@ import {
 
 const consoleBudget = new WorkerConsoleBudget();
 const MAX_RECENT_CONSOLES = 1_000;
-const MAX_NOTICE_SERVICE_ID_CHARS = 128;
 const logger = serverLogger.component("project-worker");
 const textEncoder = new TextEncoder();
 const NativeMessageChannel = MessageChannel;
@@ -480,15 +484,14 @@ function readOwnDataProperty(value: object, key: string): unknown {
 function readProjectNotice(
   notice: unknown,
   level: WorkerConsoleLevel,
-  message: string,
 ): ProjectNotice | null | undefined {
   if (notice === undefined) return undefined;
   if (typeof notice !== "object" || notice === null) return null;
-  if (level !== "warn" && level !== "error") return null;
-  const serviceId = readOwnDataProperty(notice, "serviceId");
-  if (serviceId === undefined) return { level, message };
-  if (typeof serviceId !== "string" || serviceId.length > MAX_NOTICE_SERVICE_ID_CHARS) return null;
-  return { level, message, serviceId };
+  const known = parseProjectNotice(
+    readOwnDataProperty(notice, "kind"),
+    readOwnDataProperty(notice, "serviceId"),
+  );
+  return known && getProjectNoticeLevel(known.kind) === level ? known : null;
 }
 
 const HEAD_COMMIT_TOKEN_PATTERN = /^[a-f0-9]{48}$/;
@@ -1529,7 +1532,7 @@ export class ProjectWorker {
       const limited = readOwnDataProperty(data, "limited");
       if (limited !== undefined && limited !== true) return;
       if (limited && (level !== "warn" || message !== WORKER_CONSOLE_LIMIT_MESSAGE)) return;
-      const notice = readProjectNotice(readOwnDataProperty(data, "notice"), level, message);
+      const notice = readProjectNotice(readOwnDataProperty(data, "notice"), level);
       if (notice === null) return;
       const isLogged = isWorkerConsoleLevelEnabled(level);
       // Other workers of the project share this budget.

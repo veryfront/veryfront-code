@@ -1002,10 +1002,18 @@ testSuite("ProjectWorker - route console forwarding", () => {
         { ...message, message: {} },
         { ...message, message: "x".repeat(9000) },
         { ...message, id: 1 },
-        { ...message, notice: {} },
         { ...message, level: "warn", notice: "text" },
-        { ...message, level: "warn", notice: { serviceId: 1 } },
-        { ...message, level: "warn", notice: { serviceId: "x".repeat(129) } },
+        { ...message, level: "warn", notice: {} },
+        { ...message, level: "warn", notice: { kind: "toString" } },
+        { ...message, level: "warn", notice: { kind: "unknown" } },
+        { ...message, level: "error", notice: { kind: "oauth-user-mismatch" } },
+        { ...message, level: "warn", notice: { kind: "oauth-user-mismatch", serviceId: 1 } },
+        { ...message, level: "warn", notice: { kind: "oauth-user-mismatch", serviceId: "a b" } },
+        {
+          ...message,
+          level: "warn",
+          notice: { kind: "oauth-user-mismatch", serviceId: "x".repeat(129) },
+        },
       ]
     ) internals.handleMessage(invalid);
     assertEquals(records.length, 0);
@@ -1129,6 +1137,47 @@ testSuite("ProjectWorker - route console forwarding", () => {
 });
 
 testSuite("ProjectWorker - framework notices", () => {
+  it("writes its own text for a notice and never the worker's", () => {
+    const worker = new ProjectWorker({
+      projectId: "notice-text",
+      permissions: TEST_PERMISSIONS,
+      requestTimeoutMs: 10_000,
+      allowInternalEgress: false,
+    });
+    const internals = worker as unknown as {
+      handleMessage(message: unknown): void;
+      pending: Map<string, { consoleLogger: Logger }>;
+    };
+    internals.pending.set("active", { consoleLogger: getBaseLogger("SERVER") });
+    const entries: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+    try {
+      internals.handleMessage({
+        type: "route-console",
+        id: "active",
+        level: "warn",
+        message: "project text",
+        notice: { kind: "oauth-user-mismatch", serviceId: "fixture", extra: "project text" },
+      });
+    } finally {
+      unsubscribe();
+    }
+    assertEquals(
+      entries.map(({ level, message, context, project_id }) => ({
+        level,
+        message,
+        context,
+        project_id,
+      })),
+      [{
+        level: "warn",
+        message: "OAuth callback current user does not match the initiating user",
+        context: { serviceId: "fixture" },
+        project_id: "notice-text",
+      }],
+    );
+  });
+
   it("names the project when an OAuth callback refuses a connection", async () => {
     const projectDir = await makeTempDir();
     const modulePath = join(projectDir, "callback.mjs");

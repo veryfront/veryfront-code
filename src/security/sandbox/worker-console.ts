@@ -11,7 +11,11 @@ import {
   isLogLevelEnabled,
   LogLevel,
 } from "#veryfront/utils/logger/logger.ts";
-import { installProjectNoticeSink } from "#veryfront/utils/logger/project-notice.ts";
+import {
+  getProjectNoticeLevel,
+  installProjectNoticeSink,
+  type ProjectNotice,
+} from "#veryfront/utils/logger/project-notice.ts";
 
 export const WORKER_CONSOLE_LIMIT = 100;
 /** Lines at a level that the host doesn't log leave this much room for the others. */
@@ -28,8 +32,8 @@ export interface WorkerConsoleMessage {
   level: WorkerConsoleLevel;
   message: string;
   limited?: boolean;
-  /** Written by the framework, for the operator instead of the request's log. */
-  notice?: { serviceId?: string };
+  /** For the operator instead of the request's log. The host writes its text, not `message`. */
+  notice?: ProjectNotice;
 }
 
 interface RequestConsole {
@@ -164,7 +168,7 @@ export function installWorkerConsole(send: (message: WorkerConsoleMessage) => vo
   function forward(
     request: RequestConsole,
     { level, args }: PrintedLine,
-    notice?: WorkerConsoleMessage["notice"],
+    notice?: ProjectNotice,
   ): void {
     const id = request.id;
     const isLogged = (request.levelMask & levelBits[level]) !== 0;
@@ -190,10 +194,10 @@ export function installWorkerConsole(send: (message: WorkerConsoleMessage) => vo
     });
   }
 
-  installProjectNoticeSink(({ level, message, serviceId }) => {
+  installProjectNoticeSink((notice) => {
     const request = scope.getStore();
     if (!request?.levelMask) return false;
-    forward(request, { level, args: [message] }, serviceId === undefined ? {} : { serviceId });
+    forward(request, { level: getProjectNoticeLevel(notice.kind), args: [] }, notice);
     return true;
   });
 

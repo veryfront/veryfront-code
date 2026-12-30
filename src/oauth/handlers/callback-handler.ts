@@ -235,8 +235,7 @@ function createOAuthCallbackRuntime(
 
   function rejectTransaction(): Promise<Response> {
     reportProjectNotice({
-      level: "warn",
-      message: "OAuth callback transaction cookie missing or unmatched",
+      kind: "oauth-transaction-unmatched",
       serviceId: defaultErrorServiceId,
     });
     return handleError("invalid_state", defaultErrorServiceId);
@@ -334,14 +333,13 @@ function createOAuthCallbackRuntime(
     try {
       if (getUserId !== undefined && await getUserId(request) !== storedState.userId) {
         reportProjectNotice({
-          level: "warn",
-          message: "OAuth callback current user does not match the initiating user",
+          kind: "oauth-user-mismatch",
           serviceId,
         });
         return handleError("invalid_state", serviceId);
       }
     } catch {
-      reportProjectNotice({ level: "error", message: "OAuth user lookup failed", serviceId });
+      reportProjectNotice({ kind: "oauth-user-lookup-failed", serviceId });
       return handleError("callback_error", serviceId);
     }
 
