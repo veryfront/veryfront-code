@@ -1,5 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { createEmptyDiscoveryResult } from "#veryfront/discovery";
+import { createEphemeralAgent } from "#veryfront/agent/factory.ts";
+import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
 import type { Agent, AgentMessage as Message, AgentResponse } from "#veryfront/agent";
 import { VeryfrontError } from "#veryfront/errors";
 import { createError, toError } from "#veryfront/errors/veryfront-error.ts";
@@ -614,6 +616,45 @@ describe("channels/invoke", () => {
   });
 
   describe("executeChannelInvoke", () => {
+    it("uses the supplied history for generation", async () => {
+      const prompts: string[][] = [];
+      const model: ModelRuntime<ModelRuntimeCallOptions> = {
+        provider: "anthropic",
+        modelId: "claude-sonnet-4-6",
+        doGenerate: ({ prompt }) => {
+          prompts.push(prompt.map((message) => message.role));
+          return Promise.resolve({
+            content: [{ type: "text", text: "ok" }],
+            finishReason: "stop",
+          });
+        },
+        doStream: () => {
+          throw new Error("Expected generation");
+        },
+      };
+      const agent = createEphemeralAgent({
+        id: "agent-1",
+        system: "Answer briefly.",
+        model: "anthropic/claude-sonnet-4-6",
+        memory: { type: "conversation" },
+        resolveModelTransport: () => Promise.resolve({ model }),
+      });
+      const saved: Message = {
+        id: "saved",
+        role: "user",
+        parts: [{ type: "text", text: "Saved" }],
+      };
+      await agent.getMemory().add(saved);
+      const response = await executeChannelInvoke(createPayload(), createHandlerContext(), {
+        ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
+        getAgent: () => agent,
+        getAllAgentIds: () => [agent.id],
+      });
+      assertEquals(response.responseParts, [{ type: "text", text: "ok" }]);
+      assertEquals(prompts.map((roles) => roles.filter((role) => role === "user")), [["user"]]);
+      assertEquals(await agent.getMemory().getMessages(), [saved]);
+    });
+
     it("forwards maxResponseTokens to the runtime agent and returns normalized parts", async () => {
       let discoveryCalls = 0;
       let clearMemoryCalls = 0;

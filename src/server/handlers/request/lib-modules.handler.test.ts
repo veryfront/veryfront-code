@@ -352,6 +352,14 @@ describe("LibModulesHandler", () => {
       assertEquals(response.headers.get("cache-control")?.includes("immutable"), true);
     });
 
+    it("applies project settings to a pinned response", async () => {
+      const { ctx, query } = await createPinnedFixture();
+      ctx.securityConfig = { auth: { bearer: { token: "test" } } };
+      const response = await requestChat(ctx, query, "HEAD");
+      assertEquals(response.status, 200);
+      assertEquals(response.headers.get("cache-control"), "private, max-age=31536000, immutable");
+    });
+
     it("isolates equal project paths across content sources", async () => {
       setEnv(DEPENDENCY_PINNING_ENV_FLAG, "1");
       const adapterA = createAdapter("0.1.10", "0.1.10");

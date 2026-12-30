@@ -423,7 +423,7 @@ describe("HMR Handler Tests", { sanitizeOps: false, sanitizeResources: false }, 
 
       const body = await result.response.json();
       assertEquals(body.status, "ok");
-      assertEquals(body.clients, 0);
+      assertEquals(Object.keys(body).sort(), ["message", "status"]);
       assert(body.message.includes("WebSocket"));
     });
 

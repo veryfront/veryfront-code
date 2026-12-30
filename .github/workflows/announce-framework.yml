@@ -1,0 +1,70 @@
+name: Announce framework release
+
+on:
+  workflow_call:
+    secrets:
+      VERYFRONT_RELEASE_APP_PRIVATE_KEY:
+        required: true
+    inputs:
+      mode:
+        type: string
+        default: publish
+      version:
+        description: Validated release candidate or stable version
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published version to announce immediately
+        required: true
+        type: string
+  schedule:
+    # Offset from the busy start of the hour. Publication also checks the batch.
+    - cron: '17 * * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  announce:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    name: Announce one version to every service
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    concurrency:
+      # Serializes the selection, every dispatch and the receipt with record writes.
+      group: veryfront-current-release
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create release GitHub App token
+        id: release-app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}
+          owner: veryfront
+          repositories: |
+            veryfront-server
+            veryfront-job-runner
+            veryfront-sandbox
+            veryfront-api
+            veryfront-studio
+            veryfront-agent
+            veryfront-operator
+            veryfront-e2e
+          permission-contents: write
+      - name: Select and announce release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DISPATCH_TOKEN: ${{ steps.release-app-token.outputs.token }}
+          MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'schedule' || 'manual') }}
+          VERSION: ${{ inputs.version }}
+        run: node scripts/ci/release-announcement.mjs
