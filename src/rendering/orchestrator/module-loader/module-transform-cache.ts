@@ -27,6 +27,7 @@ import {
   getOrComputeTransform,
   initializeTransformCache,
   setCachedTransformAsync,
+  toServerTransformKey,
   type TransformCachedEntryValidator,
 } from "#veryfront/transforms/esm/transform-cache.ts";
 import { validateCachedBundlesByManifestOrCode } from "#veryfront/transforms/esm/cached-bundle-validation.ts";
@@ -175,6 +176,8 @@ export interface TransformModuleCodeWithCacheInput {
   dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
   dependencyPinningSource?: DependencyPinningSourceInput;
   ttlSeconds?: number;
+  /** Whether the code belongs to this server only, so that no other one gets it. */
+  serverOnly?: boolean;
   onProgress?: TransformProgressListener;
   signal?: AbortSignal;
   deps?: ModuleTransformCacheDeps;
@@ -271,13 +274,14 @@ export async function transformModuleCodeWithCache(
   const configHash = hashCodeHex(JSON.stringify(
     cacheVariant ? [...extendedConfig, cacheVariant] : extendedConfig,
   ));
-  const cacheKey = generateTransformCacheKey(
+  const sharedKey = generateTransformCacheKey(
     scopedPath,
     contentHash,
     true,
     false,
     { configHash },
   );
+  const cacheKey = input.serverOnly ? toServerTransformKey(sharedKey) : sharedKey;
   const dependencyResolutionObservations = new Map<
     string,
     DependencyResolutionObservation

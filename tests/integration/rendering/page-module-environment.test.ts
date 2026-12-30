@@ -7,7 +7,8 @@ import { withStoredSite } from "../routing/stored-site.test-helpers.ts";
 const TOP = `const top = String(process.env.GREETING);`;
 const HELPERS = {
   "lib/deep.ts": `export const deep = String(process.env.GREETING);`,
-  "lib/helper.ts": `import { deep } from "./deep.ts"; export const helper = deep;`,
+  "lib/helper.ts": `import { deep } from "./deep.ts"; export const helper = deep;
+    (globalThis.__moduleLoads ??= []).push(deep);`,
 };
 const page = (helper: string) =>
   `import { helper } from "${helper}"; ${TOP}
@@ -81,5 +82,58 @@ describe("page modules follow the project environment", () => {
         });
       });
     }
+  }
+
+  it("loads one copy for first visits at the same time", async () => {
+    const loads: string[] = [];
+    Object.assign(globalThis, { __moduleLoads: loads });
+    try {
+      await withStoredSite({
+        name: "module-env-once",
+        router: "pages",
+        environment: "production",
+        files: SITES.pages,
+      }, async (request) => {
+        const open = async (path: string, greeting: string) => {
+          const response = await runWithProjectEnv({ GREETING: greeting }, () => request(path));
+          assertEquals(shown(await response.text()), [greeting]);
+        };
+        const count = (greeting: string) => loads.filter((value) => value === greeting).length;
+        await open("/tsx?visit=0", "one");
+        await open("/tsx?visit=1", "after");
+        const visits = Array.from({ length: 8 }, (_, visit) => `/tsx?visit=${visit + 2}`);
+        await Promise.all(visits.map((path) => open(path, "together")));
+        assertEquals(count("together"), count("after"));
+      });
+    } finally {
+      Reflect.deleteProperty(globalThis, "__moduleLoads");
+    }
+  });
+
+  for (const environment of ["production", "preview"] as const) {
+    it(`names no copy on an error page, ${environment}`, async () => {
+      await withStoredSite({
+        name: "module-env-error",
+        router: "pages",
+        environment,
+        files: {
+          "pages/index.tsx": `export default function Page() { return <p>Home</p>; }`,
+          "pages/missing.tsx": `import { x } from "../lib/none.ts";
+export default function Page() { return <p>{x}</p>; }`,
+          "pages/throws.tsx": `throw new Error("at " + import.meta.url);`,
+        },
+      }, async (request) => {
+        for (const greeting of ["first", "second"]) {
+          for (const path of ["/", "/missing", "/throws"]) {
+            const response = await runWithProjectEnv(
+              { GREETING: greeting },
+              () => request(`${path}?visit=${greeting}`),
+            );
+            const html = await response.text();
+            assertEquals(html.includes(".env-"), false, `${path} ${response.status} ${html}`);
+          }
+        }
+      });
+    });
   }
 });

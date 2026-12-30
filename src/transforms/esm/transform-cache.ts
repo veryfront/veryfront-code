@@ -435,10 +435,21 @@ export function readRawTransformCache(
   return read.promise;
 }
 
+const SERVER_KEY_PREFIX = "server:";
+
+/** A key whose entry stays in the memory of this server, not in a cache that servers share. */
+export function toServerTransformKey(key: string): string {
+  return `${SERVER_KEY_PREFIX}${key}`;
+}
+
+function getCacheGatewayFor(key: string): ReturnType<typeof getEffectiveCacheGateway> {
+  return key.startsWith(SERVER_KEY_PREFIX) ? null : getEffectiveCacheGateway();
+}
+
 export async function getCachedTransformAsync(
   key: string,
 ): Promise<TransformCacheEntry | undefined> {
-  const gateway = getEffectiveCacheGateway();
+  const gateway = getCacheGatewayFor(key);
 
   if (gateway) {
     try {
@@ -496,7 +507,7 @@ export async function setCachedTransformAsync(
       ),
     }),
   };
-  const gateway = getEffectiveCacheGateway();
+  const gateway = getCacheGatewayFor(key);
 
   if (gateway) {
     try {

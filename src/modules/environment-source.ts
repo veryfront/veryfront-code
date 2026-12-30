@@ -38,32 +38,43 @@ function hasSameVariables(a: Variables, b: Variables): boolean {
     names.every((name) => Object.hasOwn(b, name) && a[name] === b[name]);
 }
 
+function readVariables(snapshot: ProjectEnvSnapshot | undefined): Variables {
+  if (snapshot === undefined) return "host";
+  return isProjectEnvUnavailable(snapshot) ? "unknown" : withoutServerOnlyVariables(snapshot);
+}
+
 function getCopy(projectId: string, sourceId: string): number {
   const key = JSON.stringify([projectId, sourceId]);
   let source = sources.get(key);
-  if (!source) sources.set(key, source = { copies: [], known: new WeakMap() });
+  if (!source) {
+    source = { copies: [], known: new WeakMap() };
+    sources.set(key, source);
+  }
   const snapshot = getTrustedProjectEnvSnapshot();
   const known = snapshot && source.known.get(snapshot);
   if (known !== undefined) return known;
 
-  const variables = snapshot === undefined
-    ? "host"
-    : isProjectEnvUnavailable(snapshot)
-    ? "unknown"
-    : withoutServerOnlyVariables(snapshot);
+  const variables = readVariables(snapshot);
   let copy = source.copies.findIndex((other) => hasSameVariables(other, variables)) + 1;
   if (copy === 0) {
     copy = source.copies.push(variables);
     if (copy >= MANY_COPIES) {
       logger.warn("Project modules are loaded for many environments", {
         projectId,
-        contentSourceId: sourceId,
         copies: copy,
       });
     }
   }
   if (snapshot) source.known.set(snapshot, copy);
   return copy;
+}
+
+/**
+ * Whether a content source has a number. Each server counts on its own, so a numbered
+ * source never goes into a cache that servers share.
+ */
+export function isNumberedModuleSource(sourceId: string | undefined): boolean {
+  return sourceId?.includes(SEPARATOR) === true;
 }
 
 /**

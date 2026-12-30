@@ -1,4 +1,7 @@
-import { getModuleSourceId } from "#veryfront/modules/environment-source.ts";
+import {
+  getModuleSourceId,
+  isNumberedModuleSource,
+} from "#veryfront/modules/environment-source.ts";
 import { createDependencyHashCache } from "#veryfront/cache/dependency-graph.ts";
 import { buildReadFile } from "#veryfront/transforms/pipeline/index.ts";
 import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
@@ -623,6 +626,7 @@ async function transformModuleWithDepsUnmemoized(
     dependencyPinningDependencies: config.dependencyPinningDependencies,
     dependencyPinningConfiguredVersions: config.dependencyPinningConfiguredVersions,
     dependencyPinningSource: config.dependencyPinningSource,
+    serverOnly: isNumberedModuleSource(contentSourceId),
     onProgress: config.onProgress,
     signal: config.signal,
   });
