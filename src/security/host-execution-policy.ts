@@ -85,6 +85,23 @@ export function isHostDedicatedProjectConfigured(
   return value !== undefined;
 }
 
+/**
+ * Whether this process serves projects for others. The project execution setting
+ * does not matter here. `veryfront start` also uses proxy mode, on the
+ * developer's own computer, and does not count.
+ */
+export function isHostedServer(): boolean {
+  // A process that the platform starts for one project's work has its own marker,
+  // because it never runs in proxy mode.
+  if (
+    isHostDedicatedProjectConfigured() ||
+    getHostEnvExcludingEnvFile("VERYFRONT_EXECUTOR_ALLOCATION_ID") !== undefined
+  ) return true;
+  const proxyMode = normalizeHostSetting(getHostEnv("PROXY_MODE") ?? "");
+  if (proxyMode === "" || proxyMode === "0" || proxyMode === "false") return false;
+  return getHostEnvExcludingEnvFile("VERYFRONT_CLI_LOCAL_PROXY_MODE") !== "1";
+}
+
 export const HOST_ASSIGNED_PROJECTS_ONLY_ENV = "VERYFRONT_HOST_ASSIGNED_PROJECTS_ONLY";
 /** Comma-separated environments the operator linked to this server. */
 export const HOST_LINKED_ENVIRONMENTS_ENV = "ENVIRONMENT_IDS";

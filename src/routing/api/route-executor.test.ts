@@ -36,6 +36,7 @@ import { runWithRequestContext } from "#veryfront/utils/logger/request-context.t
 import { createChatUploadHandler } from "#veryfront/chat/upload-handler.ts";
 import { createUploadHandler } from "#veryfront/embedding/upload-handler.ts";
 import type { BlobStorage } from "#veryfront/workflow/blob/types.ts";
+import { withEnv } from "#veryfront/testing";
 import type { RagStore } from "#veryfront/embedding/types.ts";
 
 function makeAdapter(mode = "development"): RuntimeAdapter {
@@ -254,6 +255,52 @@ describe("routing/api/route-executor", () => {
       assertEquals(calls, 0);
     });
 
+    it(`passes the ${router} request on unread on a hosted server`, async () => {
+      let pulls = 0;
+      let pullsBeforeHandler = -1;
+      const chunk = new Uint8Array(1024 * 1024);
+      const run = () =>
+        execute(
+          {
+            POST: async (input: Request | APIContext) => {
+              pullsBeforeHandler = pulls;
+              const request = input instanceof Request ? input : input.request;
+              return Response.json((await request.arrayBuffer()).byteLength);
+            },
+          },
+          new Request("http://localhost/api/test", {
+            method: "POST",
+            body: new ReadableStream<Uint8Array>({
+              pull(controller) {
+                pulls++;
+                controller.enqueue(chunk);
+                if (pulls === 2) controller.close();
+              },
+            }, { highWaterMark: 0 }),
+            duplex: "half",
+          } as RequestInit),
+          makeMatch(),
+          "/api/test",
+          makeAdapter(),
+        );
+      const response = await withEnv({ PROXY_MODE: "1" }, run);
+      assertEquals(response.status, 200);
+      assertEquals(await response.json(), 2 * 1024 * 1024);
+      assertEquals(pullsBeforeHandler, 0);
+    });
+
+    it(`applies the ${router} route setting on a hosted server`, async () => {
+      const response = await withEnv({ PROXY_MODE: "1" }, () =>
+        execute(
+          { maxBodySize: 2, POST: () => new Response() },
+          new Request("http://localhost/api/test", { method: "POST", body: "abc" }),
+          makeMatch(),
+          "/api/test",
+          makeAdapter(),
+        ));
+      assertEquals(response.status, 413);
+    });
+
     it(`handles multiple chunks in the ${router} router`, async () => {
       let chunks = 0;
       let cancelled = false;
@@ -350,6 +397,14 @@ describe("routing/api/route-executor", () => {
       );
       assertEquals(defaultResponse.status, 413);
       assertEquals(storedSize, 0);
+      const hostedResponse = await withEnv(
+        { PROXY_MODE: "1" },
+        () => executeAppRoute({ POST }, request(), makeMatch(), "/api/test", makeAdapter()),
+      );
+      assertEquals(hostedResponse.status, 200);
+      await hostedResponse.body?.cancel();
+      assertEquals(storedSize, size);
+      storedSize = 0;
       const response = await executeAppRoute(
         { POST, maxBodySize: size + 64 * 1024 },
         request(),

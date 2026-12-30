@@ -215,10 +215,22 @@ describe("createWorkflowHandler", () => {
 
   it("uses the workflow handler defaults for starts", async () => {
     const response = await handlers.POST(
-      postRaw("/api/workflows/pipeline/start", " ".repeat(1024 * 1024 + 1)),
+      postRaw("/api/workflows/pipeline/start", " ".repeat(10 * 1024 * 1024 + 1)),
     );
     assertEquals(response.status, 413);
     assertEquals(await client.listRuns({ workflowId: "pipeline" }), []);
+  });
+
+  it("starts a workflow with a 2 MiB body by default", async () => {
+    const response = await handlers.POST(
+      postRaw("/api/workflows/pipeline/start", " ".repeat(2 * 1024 * 1024) + '{"input":{}}'),
+    );
+    assertEquals(response.status, 200);
+    const { runId } = await response.json() as { runId: string };
+    await until(
+      async () => (await client.getRun(runId))?.status === "completed",
+      `run ${runId} to finish`,
+    );
   });
 
   it("uses the configured workflow handler settings across operations", async () => {

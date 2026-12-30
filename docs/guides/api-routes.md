@@ -180,8 +180,12 @@ export async function POST(request: Request) {
 }
 ```
 
+On sites that Veryfront hosts, the 1 MiB default does not apply, and a route
+without `maxBodySize` can read `request.body` while the upload is running. An
+exported `maxBodySize` applies there when the route runs in the server process.
+
 Isolated workers keep their separate 10 MiB limit. For workflow requests,
-`createWorkflowHandler` also applies a 1 MiB default. To accept larger
+`createWorkflowHandler` also applies a 10 MiB default. To accept larger
 workflow inputs, set `maxBodySize` in the handler options and on the route
 that mounts it. The smaller limit applies.
 

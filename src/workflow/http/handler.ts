@@ -44,6 +44,12 @@ import type { ApprovalDecision, RunFilter } from "#veryfront/workflow/types.ts";
 import { DEFAULT_WORKFLOW_RUN_LIST_LIMIT } from "#veryfront/workflow/limits.ts";
 import { projectWorkflowRunSummary } from "#veryfront/workflow/http/run-summary.ts";
 
+/**
+ * The limit for routes in isolated workers, so the handler accepts what the
+ * route accepts there.
+ */
+const DEFAULT_WORKFLOW_BODY_BYTES = 10 * 1024 * 1024;
+
 /** Options for {@linkcode createWorkflowHandler}. */
 export interface WorkflowHandlerOptions {
   /**
@@ -55,7 +61,7 @@ export interface WorkflowHandlerOptions {
    * to read every run summary and approval payload visible to this client.
    */
   authorize: (request: Request) => string | null | Promise<string | null>;
-  /** Maximum POST body size in bytes. Defaults to 1 MiB. */
+  /** Maximum POST body size in bytes. Defaults to 10 MiB. */
   maxBodySize?: number;
   /** Maximum number of active event streams for this handler instance. */
   maxEventStreams?: number;
@@ -399,7 +405,9 @@ export function createWorkflowHandler(
   options: WorkflowHandlerOptions,
 ): WorkflowHandlers {
   const basePath = (options.basePath ?? DEFAULT_BASE_PATH).replace(/(?<!\/)\/+$/, "") || "/";
-  const { maxBodySize } = resolveRequestLimits({ maxBodySize: options.maxBodySize });
+  const { maxBodySize } = resolveRequestLimits({
+    maxBodySize: options.maxBodySize ?? DEFAULT_WORKFLOW_BODY_BYTES,
+  });
   const maxEventStreams = readPositiveLimit(
     options.maxEventStreams,
     DEFAULT_MAX_EVENT_STREAMS,
