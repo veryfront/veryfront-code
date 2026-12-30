@@ -320,6 +320,19 @@ class ControlledWorker {
     pending.reject(error);
   }
 
+  failModule(id: string): void {
+    const pending = this.pending.get(id);
+    assertExists(pending);
+    this.pending.delete(id);
+    this.updateIdle();
+    pending.resolve({
+      type: "error",
+      id,
+      moduleFailed: true,
+      error: { name: "Error", message: "import failed" },
+    });
+  }
+
   reachPreparedModuleCapacity(id: string): void {
     const pending = this.pending.get(id);
     assertExists(pending, `request "${id}" must be pending`);
@@ -1356,6 +1369,72 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     const replacement = pool.getOrCreateWorker("scope-a", ["/tmp"]);
     assert(replacement !== (workerA as unknown as ProjectWorker));
     assertEquals(controlled.workers.get("scope-a")?.length, 2);
+  });
+
+  for (const kind of ["api", "data"]) {
+    it(`admits queued ${kind} calls on a successor while counting the failed worker`, async () => {
+      const controlled = createControlledPool({
+        maxConcurrentRequestsPerWorker: 2,
+        maxQueuedRequestsPerProject: 2,
+        maxWorkerThreadsPerProject: 2,
+      });
+      pool = controlled.pool;
+      const run = (id: string, key = "scope-a") =>
+        pool.execute(key, ["/tmp"], kind === "api" ? makeRequest(id) : makeDataRequest(id));
+      const first = run("long");
+      const broken = run("broken");
+      const queued = run("healthy");
+      assertEquals(pool.getMetrics().queuedRequests, 1);
+      const original = latestWorker(controlled.workers, "scope-a");
+      original.failModule("broken");
+      assertEquals((await broken).type, "error");
+      assertEquals(controlled.workers.size, 2);
+      const successor = [...controlled.workers.values()][1]![0]!;
+      assertEquals(successor.requests.map(({ id }) => id), ["healthy"]);
+      const other = run("other", "scope-b");
+      assertEquals(pool.getMetrics().queuedRequests, 1);
+      original.complete("long");
+      await first;
+      assertEquals(original.terminateCalls, 1);
+      latestWorker(controlled.workers, "scope-b").complete("other");
+      await other;
+      const later = run("later");
+      successor.complete("healthy");
+      successor.complete("later");
+      await Promise.all([queued, later]);
+      pool.evictWorker("scope-a");
+      assertEquals(successor.terminateCalls, 1);
+    });
+  }
+
+  it("shares the draining thread if another generation takes the idle successor's budget", async () => {
+    const controlled = createControlledPool({
+      maxConcurrentRequestsPerWorker: 2,
+      maxWorkerThreadsPerProject: 2,
+      maxQueuedRequestsPerProject: 2,
+    });
+    pool = controlled.pool;
+    const run = (id: string, key = "scope-a") => pool.execute(key, ["/tmp"], makeRequest(id));
+    const first = run("long");
+    const broken = run("broken");
+    const original = latestWorker(controlled.workers, "scope-a");
+    original.failModule("broken");
+    await broken;
+    const fresh = run("fresh");
+    const successor = [...controlled.workers.values()][1]![0]!;
+    successor.complete("fresh");
+    await fresh;
+
+    const other = run("other", "scope-b");
+    const healthy = run("healthy");
+    assertEquals(pool.getMetrics().queuedRequests, 0);
+    original.complete("healthy");
+    await healthy;
+    latestWorker(controlled.workers, "scope-b").complete("other");
+    await other;
+    original.complete("long");
+    await first;
+    assertEquals(original.terminateCalls, 1);
   });
 
   it("starts new work on a successor while a worker due for replacement finishes", async () => {

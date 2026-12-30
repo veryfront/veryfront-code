@@ -3993,6 +3993,7 @@ async function processSSRWorkerRequest(
         token: execution.token,
         sequence: execution.sequence,
         error: serializeError(failureError),
+        ...(preparedModuleFailureCause(error).failed ? { moduleFailed: true } : {}),
         ...(controlResult ? { controlResult } : {}),
       };
       sendControlMessage(failure);
