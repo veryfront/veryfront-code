@@ -211,7 +211,8 @@ export function isAppRouterPath(pagePath: string, projectDir: string, appDir: st
 
 /**
  * Whether the document of a page starts as one of the App Router. In a project folder
- * named `app`, documents of the Pages Router do too.
+ * named `app`, documents of the Pages Router do too. Keep this document classification
+ * until veryfront-issue-inbox#7769 fixes hydration for those wrapped Pages Router pages.
  */
 export function startsAsAppRouterPage(
   pagePath: string,
