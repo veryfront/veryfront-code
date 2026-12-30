@@ -1,8 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
+import * as React from "react";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, remove, waitFor } from "#veryfront/testing/deno-compat.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import type { RuntimeModuleReference } from "#veryfront/platform/adapters/base.ts";
 import {
+  __setServerModuleLoaderForTests,
   getProjectReact,
   getReactDOMServer,
   prefetchReactServerRuntime,
@@ -51,6 +55,29 @@ describe("React server runtime prefetch", () => {
       restoreCacheDir();
       restoreTransport();
       await remove(cacheDir, { recursive: true });
+    }
+  });
+
+  it("does not prefetch when a prepared runtime or another loader supplies React", async () => {
+    const requested: string[] = [];
+    const restoreTransport = installOfflineReactTransportForTests({
+      onRequest: (url) => requested.push(url.href),
+    });
+    try {
+      const adapter = createMockAdapter();
+      Object.defineProperty(adapter, "moduleLoader", {
+        value: { importModule: (_reference: RuntimeModuleReference) => Promise.resolve({}) },
+      });
+      prefetchReactServerRuntime(React.version, adapter);
+
+      __setServerModuleLoaderForTests(() => Promise.resolve({}));
+      prefetchReactServerRuntime(React.version);
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assertEquals(requested, []);
+    } finally {
+      __setServerModuleLoaderForTests(null);
+      restoreTransport();
     }
   });
 });

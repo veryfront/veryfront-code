@@ -14,8 +14,9 @@
  * there is no property there to assert even if the APIs existed. The dev-server
  * integration imports Deno-only extension discovery through its module graph,
  * which the source-file heuristic cannot see. The offline React transport test
- * exercises a Deno unit-preload fixture that resolves pinned `npm:` specifiers;
- * Bun and Node test the published runtime artifacts instead.
+ * exercises a Deno unit-preload fixture that resolves pinned `npm:` specifiers,
+ * and the React runtime prefetch test imports that same fixture; Bun and Node
+ * test the published runtime artifacts instead.
  *
  * The upstream WebSocket client test drives the native `WebSocketStream`, which
  * only Deno exposes (the proxy binary is compiled with `--unstable-net`); its
@@ -33,5 +34,6 @@ export const DENO_ONLY_TESTS = [
   "src/server/dev-server/handler-only.integration.test.ts",
   "src/testing/cwd-exclusion-*.test.ts",
   "src/testing/offline-react-transport.test.ts",
+  "tests/integration/rendering/react-runtime-prefetch.test.ts",
   "tests/integration/workflow/context-serialization-edge-host.test.ts",
 ];

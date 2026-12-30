@@ -11,12 +11,10 @@ import * as React from "react";
 import { VeryfrontError } from "#veryfront/errors";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { RuntimeModuleReference } from "#veryfront/platform/adapters/base.ts";
-import { installOfflineReactTransportForTests } from "#veryfront/testing/offline-react-transport.ts";
 import {
   __setServerModuleLoaderForTests,
   getProjectReact,
   getReactDOMServer,
-  prefetchReactServerRuntime,
   type ReactDOMServer,
   resetReactCache,
   resolveSSRRuntime,
@@ -226,28 +224,5 @@ describe("react/compat/ssr-adapter/server-loader", () => {
     assertEquals(typeof server19.renderToReadableStream, "function");
     assertStrictEquals(server17Again, server17);
     assertNotStrictEquals(server17, server19);
-  });
-
-  it("does not prefetch when a prepared runtime or another loader supplies React", async () => {
-    const requested: string[] = [];
-    const restoreTransport = installOfflineReactTransportForTests({
-      onRequest: (url) => requested.push(url.href),
-    });
-    try {
-      const adapter = createMockAdapter();
-      Object.defineProperty(adapter, "moduleLoader", {
-        value: { importModule: (_reference: RuntimeModuleReference) => Promise.resolve({}) },
-      });
-      prefetchReactServerRuntime(React.version, adapter);
-
-      __setServerModuleLoaderForTests(() => Promise.resolve({}));
-      prefetchReactServerRuntime(React.version);
-
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      assertEquals(requested, []);
-    } finally {
-      __setServerModuleLoaderForTests(null);
-      restoreTransport();
-    }
   });
 });
