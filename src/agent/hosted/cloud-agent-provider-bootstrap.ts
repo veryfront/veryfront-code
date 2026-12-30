@@ -30,7 +30,7 @@ import type { RunAgentServiceMainOptions } from "../service/bootstrap.ts";
 import { snapshotOwnDeploymentArtifactOption } from "../service/deployment-artifact.ts";
 import type { AgentServiceMcpServerConfig } from "../service/mcp-server-config.ts";
 import type { ProjectAgentRuntimeAgentSource } from "../project/agent-runtime.ts";
-import { snapshotScopedStartupTools } from "./scoped-startup-tools.ts";
+import { snapshotBroadToolLoading, snapshotScopedStartupTools } from "./scoped-startup-tools.ts";
 import type { HostedHostToolPolicy } from "./chat-runtime-tool-assembly.ts";
 import type { HostedProjectDefinitionBootstrapPolicy } from "./project-definition-bootstrap.ts";
 import {
@@ -222,8 +222,13 @@ export async function resolveNodeVeryfrontCloudAgentServiceOptions(
 ): Promise<ResolvedNodeVeryfrontCloudAgentServiceOptions> {
   const policy = options.hostToolPolicy;
   const optionalEagerToolsByScope = snapshotScopedStartupTools(policy);
-  const hostToolPolicy = policy && optionalEagerToolsByScope
-    ? { allow: policy.allow, optionalEagerToolsByScope }
+  const broadToolLoading = snapshotBroadToolLoading(policy);
+  const hostToolPolicy = policy && (optionalEagerToolsByScope || broadToolLoading)
+    ? {
+      allow: policy.allow,
+      ...(optionalEagerToolsByScope && { optionalEagerToolsByScope }),
+      ...(broadToolLoading && { broadToolLoading }),
+    }
     : policy;
   const deploymentArtifact = snapshotOwnDeploymentArtifactOption(options);
   const environment = resolveEnvironment(options);

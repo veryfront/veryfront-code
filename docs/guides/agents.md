@@ -373,7 +373,12 @@ Keep tools you need in both chats in the agent's `optionalEagerTools`.
 The service checks both lists at startup. Use only `account` and `project`
 as keys. Hosted child runs do not inherit the parent chat's selection.
 
-The runtime selects the list for deferred chats with `tools: true`
+Set `hostToolPolicy.broadToolLoading` to `"proxy"` to keep deferred schemas
+on the server for broad chats. The default is `"deferred"`. An agent's
+explicit `toolLoading` takes precedence. A request with an explicit tool
+list still loads its tools eagerly unless the agent sets a loading mode.
+
+The runtime selects the list for deferred and proxy chats with `tools: true`
 and no explicit tool list. It adds authorized tools after the shared startup
 tools and knowledge search, subject to the model's tool limit. A missing list
 adds no tools. The selection preserves the service and run permissions.
