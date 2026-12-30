@@ -2,9 +2,10 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { markProjectEnvUnavailable } from "#veryfront/platform/compat/process/project-env-contract.ts";
+import { cacheNamespaceSegment } from "#veryfront/utils/hash-utils.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { getTrustedProjectEnvSnapshot } from "#veryfront/platform/compat/process/env.ts";
-import { getModuleSourceId } from "./environment-source.ts";
+import { getModuleSourceId, nameNoCopy } from "./environment-source.ts";
 
 function sourceFor(project: string, source: string, env?: Record<string, string>): string {
   const get = () => getModuleSourceId(project, source);
@@ -54,6 +55,23 @@ describe("modules/environment-source", () => {
     sourceFor("named", "preview-main", { A: "1" });
     const second = sourceFor("named", "preview-main", { A: "2" });
     assertNotEquals(sourceFor("named", second, { A: "1" }), second);
+  });
+
+  it("names the plain source in an error, whichever copy it comes from", () => {
+    const places = Array.from(
+      { length: 21 },
+      (_, index) => sourceFor("errors", "many-main", { A: String(index) }),
+    );
+    for (const encode of [cacheNamespaceSegment, encodeURIComponent]) {
+      const texts = places.map((place) => {
+        const cause = new TypeError(`file:///cache/${encode(place)}/a.mjs has no export`);
+        const error = new Error("Page failed", { cause });
+        nameNoCopy(error);
+        return cause.message;
+      });
+      const plain = `file:///cache/${encode("many-main")}/a.mjs has no export`;
+      assertEquals(texts, places.map(() => plain));
+    }
   });
 
   it("keeps projects and sources apart, and passes on a missing source", () => {

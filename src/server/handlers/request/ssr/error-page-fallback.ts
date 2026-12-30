@@ -1,3 +1,4 @@
+import { nameNoCopy } from "#veryfront/modules/environment-source.ts";
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import {
   captureLocalReactPeers,
@@ -71,6 +72,7 @@ export async function tryErrorPageFallback(
   requestedDependencySnapshot?: DependencyPinningSnapshot,
 ): Promise<Response | null> {
   const { statusCode, error, pathname } = options;
+  nameNoCopy(error);
 
   try {
     const reactPeers = (isNode || isBun) && !getRuntimeModuleLoader(ctx.adapter)

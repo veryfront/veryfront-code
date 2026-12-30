@@ -16,6 +16,8 @@ import { rendererLogger } from "#veryfront/utils";
 import { cacheNamespaceSegment } from "#veryfront/utils/hash-utils.ts";
 
 const logger = rendererLogger.component("module-environment");
+// Taken before any project module can change them.
+const { hasOwn, keys } = Object;
 const SEPARATOR = ".env-";
 const MANY_COPIES = 10;
 
@@ -30,12 +32,18 @@ interface Source {
 
 // Never shortened: the runtime keeps the modules, too, so a place can't be given out again.
 const sources = new Map<string, Source>();
+/** Every numbered place that was given out. */
+const numbered = new Set<string>();
 
 function hasSameVariables(a: Variables, b: Variables): boolean {
   if (typeof a === "string" || typeof b === "string") return a === b;
-  const names = Object.keys(a);
-  return names.length === Object.keys(b).length &&
-    names.every((name) => Object.hasOwn(b, name) && a[name] === b[name]);
+  const names = keys(a);
+  if (names.length !== keys(b).length) return false;
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index]!;
+    if (!hasOwn(b, name) || a[name] !== b[name]) return false;
+  }
+  return true;
 }
 
 function readVariables(snapshot: ProjectEnvSnapshot | undefined): Variables {
@@ -55,9 +63,11 @@ function getCopy(projectId: string, sourceId: string): number {
   if (known !== undefined) return known;
 
   const variables = readVariables(snapshot);
-  let copy = source.copies.findIndex((other) => hasSameVariables(other, variables)) + 1;
-  if (copy === 0) {
-    copy = source.copies.push(variables);
+  const { copies } = source;
+  let copy = 1;
+  while (copy <= copies.length && !hasSameVariables(copies[copy - 1]!, variables)) copy++;
+  if (copy > copies.length) {
+    copies[copy - 1] = variables;
     if (copy >= MANY_COPIES) {
       logger.warn("Project modules are loaded for many environments", {
         projectId,
@@ -82,10 +92,20 @@ export function getPlainModuleSource(sourceId: string): string {
   return sourceId.replace(/\.env-\d+$/, "");
 }
 
+/** The text with the plain source in place of each numbered one. */
+function namePlainSources(text: string): string {
+  // Later places come first, because a longer number can start with a shorter one.
+  for (const place of [...numbered].reverse()) {
+    const plain = getPlainModuleSource(place);
+    for (const encode of [cacheNamespaceSegment, encodeURIComponent]) {
+      text = text.replaceAll(encode(place), encode(plain));
+    }
+  }
+  return text;
+}
+
 /** Removes the number of a copy from the texts of an error, which a page can show. */
-function nameNoCopy(error: unknown, sourceId: string): void {
-  const plain = getPlainModuleSource(sourceId);
-  const encodings = [cacheNamespaceSegment, encodeURIComponent];
+export function nameNoCopy(error: unknown): void {
   for (
     let part = error, depth = 0;
     part instanceof Error && depth < 8;
@@ -94,10 +114,7 @@ function nameNoCopy(error: unknown, sourceId: string): void {
     for (const field of ["message", "stack", "detail"]) {
       const text: unknown = Reflect.get(part, field);
       if (typeof text !== "string") continue;
-      const clean = encodings.reduce(
-        (result, encode) => result.replaceAll(encode(sourceId), encode(plain)),
-        text,
-      );
+      const clean = namePlainSources(text);
       if (clean !== text) Reflect.set(part, field, clean);
     }
   }
@@ -111,7 +128,7 @@ export async function loadFromModuleSource<T>(
   try {
     return await load();
   } catch (error) {
-    if (sourceId && isNumberedModuleSource(sourceId)) nameNoCopy(error, sourceId);
+    if (sourceId && isNumberedModuleSource(sourceId)) nameNoCopy(error);
     throw error;
   }
 }
@@ -124,8 +141,8 @@ export function getModuleSourceId<T extends string | undefined>(projectId: strin
   if (sourceId === undefined) return sourceId;
   const copy = getCopy(projectId, sourceId);
   // A source that has such an ending itself always gets a number, so no two share a place.
-  const place = copy === 1 && !sourceId.includes(SEPARATOR)
-    ? sourceId
-    : `${sourceId}${SEPARATOR}${copy}`;
+  if (copy === 1 && !sourceId.includes(SEPARATOR)) return sourceId;
+  const place = `${sourceId}${SEPARATOR}${copy}`;
+  numbered.add(place);
   return place as T;
 }

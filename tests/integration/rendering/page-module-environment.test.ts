@@ -159,6 +159,53 @@ export default function Page() { return <p>Data</p>; }`,
       });
     });
 
+    it(`names no copy in the error of a file that a page loads late, ${environment}`, async () => {
+      const lib = {
+        "lib/names.ts": `export const names = ["label"];`,
+        "lib/late.ts": `import { none } from "./names.ts";\nexport const late = none;`,
+      };
+      const data = `export async function getServerData() {
+  const { late } = await import("LIB/late.ts");
+  return { props: { late } };
+}
+export default function Page() { return <p>Page</p>; }`;
+      const shown =
+        `return <pre>{"shown " + String(error?.message) + String(error?.cause?.message)}</pre>;`;
+      const sites = {
+        pages: {
+          "pages/index.tsx": data.replace("LIB", "../lib"),
+          "pages/_error.tsx": `export default function Failed({ err, error = err }) { ${shown} }`,
+        },
+        app: {
+          "app/page.tsx": `export default async function Page() {
+  const { late } = await import("../lib/late.ts");
+  return <p>{late}</p>;
+}`,
+          "app/error.tsx": `"use client";\nexport default function Failed({ error }) { ${shown} }`,
+        },
+      };
+      for (const router of ["pages", "app"] as const) {
+        const files = { ...lib, ...sites[router] };
+        const name = `module-env-late-${router}`;
+        await withStoredSite({ name, router, environment, files }, async (request) => {
+          for (const greeting of ["first", "second"]) {
+            const response = await runWithProjectEnv(
+              { GREETING: greeting },
+              () => request(`/?visit=${greeting}`),
+            );
+            const html = await response.text();
+            assertStringIncludes(html, "shown ", `${router} ${response.status} ${html}`);
+            const segments = ["release-release-1", "preview-main"].map((source) =>
+              cacheNamespaceSegment(`${source}.env-2`)
+            );
+            for (const copy of [".env-", ...segments]) {
+              assertEquals(html.includes(copy), false, `${router} ${html}`);
+            }
+          }
+        });
+      }
+    });
+
     it(`names no copy in the error of a snippet, ${environment}`, async () => {
       await withStoredSite({
         name: "module-env-snippet",
