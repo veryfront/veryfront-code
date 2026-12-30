@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { announce, selectAnnouncement } from "./release-announcement.mjs";
+import { announce, selectAnnouncement } from "../../../scripts/ci/release-announcement.mjs";
 
 const now = Date.parse("2026-12-30T10:00:00Z");
 const rc = (n) => `1.2.3-rc.${n}`;
@@ -126,14 +126,25 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 function runMain(
-  { existing = false, fail = "", stableRace = false, manual = false, defer = false, tamper = false, newerPointer = false } = {},
+  {
+    existing = false,
+    fail = "",
+    stableRace = false,
+    manual = false,
+    defer = false,
+    tamper = false,
+    newerPointer = false,
+  } = {},
 ) {
   const directory = mkdtempSync(join(tmpdir(), "announcement-fixture-"));
   try {
     const state = join(directory, "state.json"), log = join(directory, "calls.jsonl");
     writeFileSync(
       state,
-      JSON.stringify({ receipt: existing ? receipt : null, current: { version: newerPointer ? "1.2.4-rc.2" : "1.2.3-rc.1" } }),
+      JSON.stringify({
+        receipt: existing ? receipt : null,
+        current: { version: newerPointer ? "1.2.4-rc.2" : "1.2.3-rc.1" },
+      }),
     );
     const executable = join(directory, "gh");
     writeFileSync(
@@ -170,14 +181,16 @@ if (args[0] === 'release' && args[1] === 'view') {
 `,
     );
     chmodSync(executable, 0o755);
+    let mode = stableRace || defer ? "publish" : "schedule";
+    if (manual) mode = "manual";
     const result = spawnSync(process.execPath, [
-      fileURLToPath(new URL("./release-announcement.mjs", import.meta.url)),
+      fileURLToPath(new URL("../../../scripts/ci/release-announcement.mjs", import.meta.url)),
     ], {
       encoding: "utf8",
       env: {
         ...process.env,
         PATH: `${directory}${delimiter}${process.env.PATH}`,
-        MODE: manual ? "manual" : stableRace || defer ? "publish" : "schedule",
+        MODE: mode,
         FIXTURE_TAMPER: tamper ? "1" : "",
         VERSION: stableRace ? "1.2.3" : "1.2.3-rc.2",
         FIXTURE_STABLE_RACE: stableRace ? "1" : "",

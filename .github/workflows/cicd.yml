@@ -3924,7 +3924,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Test announcement batching
-        run: node --test scripts/ci/release-announcement.test.mjs
+        run: node --test tests/integration/ci/release-announcement.test.mjs
       - name: Test read-only release witness
         run: python3 -m unittest discover -s scripts/ci -p 'test_publish_component.py'
 
