@@ -502,6 +502,7 @@ export class ProjectMiddlewareRuntime {
     const environment = resolvedEnvironment(ctx);
     const branch = resolvedBranch(ctx);
     const allowHostProjectCodeExecution = isHostProjectCodeExecutionAllowed(ctx);
+    const onMiddlewareMatch = () => markMiddlewareRequest(ctx);
     const executeWorkerMiddleware = async (): Promise<Response | undefined> => {
       try {
         const sourceFile = await this.#findWorkerFile(ctx, environment, branch, isSharedProxy);
@@ -522,7 +523,7 @@ export class ProjectMiddlewareRuntime {
               denyHeaders: ctx.applicationIdentityHeaderNames,
               identity: ctx.applicationIdentity ?? null,
               next: openPage,
-              onMiddlewareMatch: () => markMiddlewareRequest(ctx),
+              onMiddlewareMatch,
             }),
         );
       } catch (error) {
@@ -574,8 +575,10 @@ export class ProjectMiddlewareRuntime {
           ctx.applicationIdentity ?? null,
         );
         if (url !== undefined) middlewareContext.set(ORIGINAL_URL_KEY, requestedUrl);
-        return await runProjectMiddleware(middleware, middlewareContext, (matched) =>
-          openMiddlewareResponse(matched, openPage, () => markMiddlewareRequest(ctx))
+        return await runProjectMiddleware(
+          middleware,
+          middlewareContext,
+          (matched) => openMiddlewareResponse(matched, openPage, onMiddlewareMatch),
         );
       });
     };
