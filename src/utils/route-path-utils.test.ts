@@ -292,6 +292,7 @@ describe("route-path-utils", () => {
 
     it("finds the router by the place of the file in the project", () => {
       const src = { app: "src/app", pages: "src/pages" };
+      const nested = { app: "src", pages: "src/pages" };
       const cases: [string, string, typeof src | undefined, string | null, string | null][] = [
         ["/app/pages/[id].tsx", "/app", undefined, "pages", "[id].tsx"],
         ["/app/app/[id]/page.tsx", "/app", undefined, "app", "[id]/page.tsx"],
@@ -302,6 +303,11 @@ describe("route-path-utils", () => {
         ["/srv/app/pages/[id].tsx", "/srv/app", undefined, "pages", "[id].tsx"],
         ["C:\\app\\pages\\[id].tsx", "C:\\app", undefined, "pages", "[id].tsx"],
         ["/pages/[id].tsx", "/", undefined, "pages", "[id].tsx"],
+        // A pages folder inside the app folder.
+        ["/app/src/pages/page/[id].tsx", "/app", nested, "pages", "page/[id].tsx"],
+        ["src/pages/route/[id].tsx", "/app", nested, "pages", "route/[id].tsx"],
+        ["src/pages/[id]/page.tsx", "/app", nested, "app", "pages/[id]/page.tsx"],
+        ["src/blog/[id]/page.tsx", "/app", nested, "app", "blog/[id]/page.tsx"],
         // Below a relative project folder or another folder, the last match counts.
         ["app/pages/[id]/page.tsx", "app", undefined, "app", "pages/[id]/page.tsx"],
         ["pages/[id].tsx", ".", undefined, "pages", "[id].tsx"],

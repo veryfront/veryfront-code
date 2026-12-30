@@ -151,14 +151,20 @@ function findRouterBasePath(
     ? path.slice(project.length)
     : path.replace(/^\/+/, "");
 
-  for (const type of ["app", "pages"] as const) {
+  const findBelow = (type: "app" | "pages"): RouterBasePath | undefined => {
     const root = (directories[type] ?? type).replaceAll("\\", "/")
       .replace(/^\/+|(?<!\/)\/+$/g, "");
-    if (root && projectPath.startsWith(`${root}/`)) {
-      return { type, relativePath: projectPath.slice(root.length + 1) };
-    }
-  }
-  return undefined;
+    return root && projectPath.startsWith(`${root}/`)
+      ? { type, relativePath: projectPath.slice(root.length + 1) }
+      : undefined;
+  };
+  const app = findBelow("app");
+  const pages = findBelow("pages");
+  if (!app || !pages) return app ?? pages;
+  // With a pages folder inside the app folder, only page and route files are the App Router's.
+  const isPagesFile = pages.relativePath.length < app.relativePath.length &&
+    !/(?:^|\/)(?:page|route)\.[^/]+$/.test(projectPath);
+  return isPagesFile ? pages : app;
 }
 
 function extractPathBelowRoot(pageEntityId: string, root: string): string | null {
