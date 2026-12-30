@@ -281,8 +281,7 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       "class K { static r = require; } const { r: v } = K; v('q');",
       "let l; l = { a: require }; const { a: v } = l; v('q');",
     ],
-    "a function from elsewhere that is written into the pattern's source": [
-      "import { g } from './g.ts'; let v = {}; ({ a: v } = { a: g }); v.constructor('q')();",
+    "a named function that is written into the pattern's source": [
       "function g() {} let v = {}; ({ a: v } = { a: g }); v.constructor('q')();",
       "function g() {} const o = { a: g }; let v = {}; ({ a: v } = o); v.constructor('q')();",
       "function g() {} let v = {}; [v] = [g]; v.constructor('q')();",
@@ -413,6 +412,10 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       `class C { static o = { a: 1 }; run() {} } export function f(k) { let { o } = C; o = { ...o }; return o[k]; }`,
     "a property with a default that is assigned later":
       `const defaults = {}; defaults.o = {}; export function f(data, k) { let { o = defaults.o } = data; o = { ...o }; return o[k]; }`,
+    "a value from a call that is written into the source":
+      `import { g } from "./g.ts"; export function f(k) { let { o } = { o: g() }; o = { ...o }; return o[k]; }`,
+    "the versions of a process":
+      `export function f(k) { let { versions } = process; if (!versions) versions = {}; return versions[k]; }`,
     "a property with an imported default and a new value":
       `import { defaults } from "./d.ts"; export function f(data, k) { let { o = defaults } = data; o = { ...o, n: 1 }; return o[k]; }`,
     "an assigned property with a type and a new value":
@@ -432,6 +435,30 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
     "a constant property of process": "const { env } = process;",
     "a property of the global process": "let { env } = globalThis.process;",
     "a property of a named process": "const p = process; let { env } = p;",
+    "a property of a grouped process": "let { env } = (0, process);",
+    "a property of a process in an object": "const c = { process }; let { env } = c.process;",
+    "a property of a process in a nested object":
+      "const c = { a: { p: globalThis.process } }; let { env } = c.a.p;",
+    "a property of a chosen process":
+      "let { env } = typeof process === 'undefined' ? { env: {} } : process;",
+    "a property of a process that may be missing": "let { env } = globalThis.process ?? {};",
+    "a property taken out twice":
+      "const c = { process }; const { process: p } = c; let { env } = p;",
+    "a property taken out in one pattern": "let { process: { env } } = globalThis;",
+    "a property of an object that names it": "const c = { env: process.env }; let { env } = c;",
+    "a property of an object with more": "const c = { env: process.env, f() {} }; let { env } = c;",
+    "a property of a process that is chosen last":
+      "let { env } = typeof process !== 'undefined' ? process : { env: {} };",
+    "a property with a fallback in an object": "let { a: env } = { a: process.env || {} };",
+    "a property of a copied process": "let { env } = { ...process };",
+    "a property of defaults and options":
+      "const defaults = { env: process.env, log() {} }; let { env } = { ...defaults, ...globalThis.o };",
+    "a property next to a function":
+      "function run() {} let { env } = { env: process.env || {}, run, ...globalThis.o };",
+    "a property of an imported process":
+      "import process from 'node:process'; let { a: env } = { a: process.env };",
+    "imported variables": "import { env as e } from 'node:process'; let { a: env } = { a: e };",
+    "a named property in an object": "const { env: e } = process; let { a: env } = { a: e };",
     "a renamed property": "const { env: vars } = process; let env = vars;",
     "a renamed property of another name": "let { env: vars, argv } = process; let env = vars;",
     "a property with a default": "let { env = {} } = process;",
@@ -461,7 +488,9 @@ describe("routing/api/module-loader values taken out by a pattern", () => {
       for (const use of ENVIRONMENT_USES) {
         for (
           const source of [
-            `export function f(k) { ${declared} ${use} }`,
+            declared.startsWith("import")
+              ? declared.replace(/;(.*)$/, `; export function f(k) { $1 ${use} }`)
+              : `export function f(k) { ${declared} ${use} }`,
             `${declared} export function f(k) { ${use} }`,
           ]
         ) {

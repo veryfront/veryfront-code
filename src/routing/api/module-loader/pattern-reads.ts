@@ -141,7 +141,16 @@ export function hasTrackedPattern(program: ASTNode): boolean {
  */
 const MAX_ADDED_NODES = 200_000;
 
+/** Limits the search for what expressions hold, which the analysis cannot stop. */
+const MAX_LOOKED = 10_000_000;
+
 let addedNodes = 0;
+let looked = 0;
+
+function countLooked(count: number): void {
+  looked += count;
+  if (looked > MAX_LOOKED) throw new RangeError("too much behind the patterns");
+}
 
 function countAdded(count: number): void {
   addedNodes += count;
@@ -343,7 +352,9 @@ function literalBehind(
     else if (found.type === "MemberExpression") {
       const owner = literalBehind(found.object as ASTNode, literals, left - 1);
       const name = propertyName({ ...found, key: found.property });
-      found = nodes(owner.properties).findLast((entry) =>
+      const entries = nodes(owner.properties);
+      countLooked(1 + entries.length);
+      found = entries.findLast((entry) =>
         entry.type === "ObjectProperty" && name !== null && propertyName(entry) === name
       )?.value as ASTNode | undefined;
     } else return found;
@@ -351,6 +362,7 @@ function literalBehind(
   return value;
 }
 
+/** Globals that lead to code, to the runtime or to other modules. */
 const GLOBAL_NAMES = new Set([
   "Bun",
   "Deno",
@@ -358,56 +370,21 @@ const GLOBAL_NAMES = new Set([
   "Object",
   "Reflect",
   "Worker",
-  "global",
-  "globalThis",
+  "eval",
   "module",
-  "process",
   "require",
-  "self",
-  "window",
 ]);
 
-/** What a name stands for, followed as far as the module says it. */
-function behindName(value: ASTNode, literals: Literals): ASTNode {
-  let node = unwrap(value);
-  for (let left = MAX_LITERAL_HOPS; node.type === "Identifier" && left > 0; left--) {
-    const written = literals.get(node.name as string);
-    if (!written) return node;
-    node = unwrap(written);
-  }
-  return node;
-}
+const HOST_NAMES = new Set(["global", "globalThis", "self", "window"]);
 
-/** Whether `value` is the global `name`, or reads it from the global object. */
-function isGlobal(value: ASTNode, names: readonly string[], literals: Literals): boolean {
-  const node = behindName(value, literals);
-  if (node.type === "Identifier") {
-    return names.includes(node.name as string) && !literals.has(node.name as string);
-  }
-  if (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") {
-    return names.includes(propertyName({ ...node, key: node.property }) ?? "") &&
-      isGlobal(node.object as ASTNode, ["globalThis", "global", "self", "window"], literals);
-  }
-  if (node.type !== "LogicalExpression") return false;
-  // A parameter's default, or a fallback: the other side must hold nothing else.
-  const sides = [node.left, node.right] as ASTNode[];
-  const others = sides.filter((side) => !isGlobal(side, names, literals));
-  return others.length < 2 && !others.some((side) => leadsToValue(side, literals));
-}
-
-/** Whether `value` is `process.env`, which holds nothing but text. */
-function isEnvironment(value: ASTNode, literals: Literals): boolean {
-  const node = behindName(value, literals);
-  return (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
-    propertyName({ ...node, key: node.property }) === "env" &&
-    isGlobal(node.object as ASTNode, ["process"], literals);
-}
-
-/** Whether `read` is `process.env` or a variable in it. */
-function readsEnvironment(read: ASTNode, literals: Literals): boolean {
-  return isEnvironment(read, literals) ||
-    (read.type === "MemberExpression" && isEnvironment(read.object as ASTNode, literals));
-}
+/** Properties of `process` that load code. Its others hold data. */
+const PROCESS_LOADERS = new Set([
+  "_linkedBinding",
+  "binding",
+  "dlopen",
+  "getBuiltinModule",
+  "mainModule",
+]);
 
 /** Names that every object has, and that lead further than its own properties. */
 const INHERITED_NAMES = new Set([
@@ -418,129 +395,215 @@ const INHERITED_NAMES = new Set([
   "prototype",
 ]);
 
-/** Answers of {@linkcode leadsToValue}. Every program has its own nodes. */
-const leading = new WeakMap<ASTNode, boolean>();
+const FUNCTION_NAMES = new Set(["apply", "bind", "call"]);
 
 /**
- * Whether the module itself puts something into `value` that is worth
- * following: a global, a function or a class. A parameter, an import, the
- * result of a call and plain data hold nothing of that kind.
+ * Something an expression can hold, as far as the module says it: what it
+ * writes there (an object, a list, a function or a class), or a global. A
+ * parameter, an import, the result of a call and plain values are left out.
  */
-function leadsToValue(value: unknown, literals: Literals): boolean {
-  if (!isNode(value)) return false;
-  const answer = leading.get(value);
-  if (answer !== undefined) return answer;
-  // Names that stand for each other lead nowhere.
-  leading.set(value, false);
-  const leads = partsOf(value, literals).some((part) =>
-    part === true || leadsToValue(part, literals)
-  );
-  leading.set(value, leads);
-  return leads;
-}
+type Held = ASTNode | "capability" | "environment" | "host" | "process";
 
-/** What the module writes into an object, a list, a class or a function. */
-function writtenEntries(owner: ASTNode): ASTNode[] | null {
-  if (owner.type === "ObjectExpression") return nodes(owner.properties);
-  if (FUNCTION_TYPES.has(owner.type)) return [];
-  if (!owner.type.startsWith("Class") || owner.superClass) return null;
-  return nodes((owner.body as ASTNode).body).filter((entry) => entry.static);
-}
+const NOTHING: ReadonlySet<Held> = new Set();
+const CAPABILITY: ReadonlySet<Held> = new Set(["capability"]);
 
-/** The parts of a property's value, without the properties next to it. */
-function partsOfProperty(read: ASTNode, literals: Literals): unknown[] {
-  if (isEnvironment(read, literals)) return [];
-  const name = propertyName({ ...read, key: read.property });
-  const entries = writtenEntries(literalBehind(read.object as ASTNode, literals));
-  if (name === null || INHERITED_NAMES.has(name) || entries === null) return [read.object];
-  const own = entries.filter((entry) => {
-    const key = entry.type === "SpreadElement" ? null : propertyName(entry);
-    return key === null || key === name;
-  });
-  return [
-    ...own.map((entry) => entry.type.endsWith("Property") ? entry.value : entry),
-    ...literals.assigned.get(name) ?? [],
-  ];
-}
+/** Works out what expressions hold, once for each of them. */
+class HeldValues {
+  private readonly known = new WeakMap<ASTNode, ReadonlySet<Held>>();
+  private readonly leading = new WeakMap<ASTNode, boolean>();
+  private readonly properties = new WeakMap<ASTNode, Map<string | null, ReadonlySet<Held>>>();
 
-/** What decides {@linkcode leadsToValue}: `true` for a value to follow, or its parts. */
-function partsOf(value: ASTNode, literals: Literals): unknown[] {
-  if (FUNCTION_TYPES.has(value.type) || value.type.startsWith("Class")) return [true];
-  switch (value.type) {
-    case "Identifier": {
-      const name = value.name as string;
-      return literals.has(name) ? [literals.get(name)] : [GLOBAL_NAMES.has(name)];
+  constructor(private readonly literals: Literals) {}
+
+  of(value: unknown): ReadonlySet<Held> {
+    if (!isNode(value)) return NOTHING;
+    const known = this.known.get(value);
+    if (known !== undefined) return known;
+    // Names that stand for each other hold nothing.
+    this.known.set(value, NOTHING);
+    const held = this.find(value);
+    this.known.set(value, held);
+    return held;
+  }
+
+  /** Whether `value` can hold a function, a class or a global that is worth following. */
+  leads(value: unknown): boolean {
+    for (const held of this.of(value)) {
+      if (typeof held === "string" ? held !== "environment" : this.contentLeads(held)) return true;
     }
-    case "StringLiteral":
-      return [INHERITED_NAMES.has(value.value as string)];
-    case "MemberExpression":
-    case "OptionalMemberExpression":
-      return partsOfProperty(value, literals);
-    case "LogicalExpression":
-      return [value.left, value.right];
-    case "ConditionalExpression":
-      return [value.consequent, value.alternate];
-    case "AssignmentExpression":
-      return [value.right];
-    case "SequenceExpression":
-      return nodes(value.expressions).slice(-1);
-    case "AwaitExpression":
-    case "SpreadElement":
-      return [value.argument];
-    case "ObjectExpression":
-      return nodes(value.properties).map((entry) =>
-        entry.type === "ObjectProperty" ? entry.value : entry
-      );
-    case "ArrayExpression":
-      return nodes(value.elements);
-    default:
-      return WRAPPER_TYPES.has(value.type) ? [value.expression] : [];
+    return false;
+  }
+
+  /** Whether `read` can be `process.env` or a variable in it. */
+  readsEnvironment(read: ASTNode): boolean {
+    return this.of(read).has("environment") ||
+      (read.type === "MemberExpression" && this.of(read.object).has("environment"));
+  }
+
+  private contentLeads(written: ASTNode): boolean {
+    if (written.type !== "ObjectExpression" && written.type !== "ArrayExpression") return true;
+    const known = this.leading.get(written);
+    if (known !== undefined) return known;
+    this.leading.set(written, false);
+    const leads = entriesOf(written).some((entry) => this.leads(contentOf(entry)));
+    this.leading.set(written, leads);
+    return leads;
+  }
+
+  private all(values: Iterable<unknown>): ReadonlySet<Held> {
+    const all = new Set<Held>();
+    for (const value of values) {
+      const held = this.of(value);
+      countLooked(1 + held.size);
+      for (const one of held) all.add(one);
+    }
+    return all;
+  }
+
+  private find(value: ASTNode): ReadonlySet<Held> {
+    countLooked(1);
+    if (
+      FUNCTION_TYPES.has(value.type) || value.type.startsWith("Class") ||
+      value.type === "ObjectExpression" || value.type === "ArrayExpression"
+    ) return new Set([value]);
+    switch (value.type) {
+      case "Identifier":
+        return this.behindName(value.name as string);
+      case "StringLiteral":
+        // It can be the key of a later read.
+        return INHERITED_NAMES.has(value.value as string) ? CAPABILITY : NOTHING;
+      case "MemberExpression":
+      case "OptionalMemberExpression":
+        return this.property(value.object, propertyName({ ...value, key: value.property }));
+      case "LogicalExpression":
+        return this.all([value.left, value.right]);
+      case "ConditionalExpression":
+        return this.all([value.consequent, value.alternate]);
+      case "AssignmentExpression":
+        return this.of(value.right);
+      case "SequenceExpression":
+        return this.of(nodes(value.expressions).at(-1));
+      case "AwaitExpression":
+        return this.of(value.argument);
+      default:
+        return WRAPPER_TYPES.has(value.type) ? this.of(value.expression) : NOTHING;
+    }
+  }
+
+  private behindName(name: string): ReadonlySet<Held> {
+    if (this.literals.has(name)) return this.of(this.literals.get(name));
+    if (name === "process") return new Set(["process"]);
+    if (HOST_NAMES.has(name)) return new Set(["host"]);
+    return GLOBAL_NAMES.has(name) ? CAPABILITY : NOTHING;
+  }
+
+  /** What the property `name` of `object` holds, without the properties next to it. */
+  private property(object: unknown, name: string | null): ReadonlySet<Held> {
+    const all = new Set<Held>();
+    for (const owner of this.of(object)) {
+      const held = typeof owner === "string"
+        ? this.globalProperty(owner, name)
+        : this.knownProperty(owner, name);
+      countLooked(1 + held.size);
+      for (const one of held) all.add(one);
+    }
+    return all;
+  }
+
+  private globalProperty(
+    owner: Exclude<Held, ASTNode>,
+    name: string | null,
+  ): ReadonlySet<Held> {
+    if (owner === "capability" || (name !== null && INHERITED_NAMES.has(name))) return CAPABILITY;
+    if (owner === "environment") return NOTHING;
+    if (name === null) return CAPABILITY;
+    if (owner === "host") {
+      if (name === "process") return new Set(["process"]);
+      if (HOST_NAMES.has(name)) return new Set(["host"]);
+      return GLOBAL_NAMES.has(name) ? CAPABILITY : NOTHING;
+    }
+    if (name === "env") return new Set(["environment"]);
+    return PROCESS_LOADERS.has(name) ? CAPABILITY : NOTHING;
+  }
+
+  private knownProperty(owner: ASTNode, name: string | null): ReadonlySet<Held> {
+    const answers = this.properties.get(owner) ?? new Map<string | null, ReadonlySet<Held>>();
+    this.properties.set(owner, answers);
+    const known = answers.get(name);
+    if (known !== undefined) return known;
+    answers.set(name, NOTHING);
+    const held = this.writtenProperty(owner, name);
+    answers.set(name, held);
+    return held;
+  }
+
+  private writtenProperty(owner: ASTNode, name: string | null): ReadonlySet<Held> {
+    const isData = owner.type === "ObjectExpression" || owner.type === "ArrayExpression";
+    if (name !== null && (INHERITED_NAMES.has(name) || (!isData && FUNCTION_NAMES.has(name)))) {
+      return CAPABILITY;
+    }
+    const entries = entriesOf(owner);
+    countLooked(entries.length);
+    const isList = owner.type === "ArrayExpression" &&
+      !entries.some((entry) => isNode(entry) && entry.type === "SpreadElement");
+    const own = isList && name !== null
+      ? [entries[Number(name)]]
+      : entries.filter((entry) => isList || mayBeNamed(entry, name));
+    const values = own.filter((entry) => !isSpread(entry)).map(contentOf);
+    if (name !== null) values.push(...this.literals.assigned.get(name) ?? []);
+    const all = new Set(this.all(values));
+    const spread = own.filter(isSpread).map((entry) => entry.argument);
+    for (const source of [...spread, owner.superClass]) {
+      for (const one of this.property(source, name)) all.add(one);
+    }
+    return all;
   }
 }
 
-const DATA_TYPES = new Set([
-  "ArrayExpression",
-  "BooleanLiteral",
-  "NullLiteral",
-  "NumericLiteral",
-  "ObjectExpression",
-  "StringLiteral",
-  "TemplateLiteral",
-]);
+function isSpread(entry: unknown): entry is ASTNode & { type: "SpreadElement" } {
+  return isNode(entry) && entry.type === "SpreadElement";
+}
 
-/** Whether the module writes out what `read` reads, and it is more than data. */
-function readsWrittenValue(read: ASTNode, literals: Literals): boolean {
-  const owner = literalBehind(read.object as ASTNode, literals);
-  const name = propertyName({ ...read, key: read.property });
-  const written = owner.type === "ArrayExpression"
-    ? (owner.elements as unknown[])[Number(name)]
-    : nodes(owner.properties).findLast((entry) => name !== null && propertyName(entry) === name)
-      ?.value;
-  return isNode(written) && !isEnvironment(written, literals) &&
-    !DATA_TYPES.has(literalBehind(written, literals).type);
+/** What the module writes into an object, a list, a class or a function. */
+function entriesOf(owner: ASTNode): unknown[] {
+  if (owner.type === "ObjectExpression") return nodes(owner.properties);
+  if (owner.type === "ArrayExpression") return owner.elements as unknown[];
+  return owner.type.startsWith("Class") && isNode(owner.body)
+    ? nodes(owner.body.body).filter((entry) => entry.static)
+    : [];
+}
+
+function mayBeNamed(entry: unknown, name: string | null): boolean {
+  if (!isNode(entry) || name === null || isSpread(entry)) return true;
+  // The items of a list with a spread can be anywhere in it.
+  if (!isNode(entry.key)) return true;
+  const own = propertyName(entry);
+  return own === null || own === name;
+}
+
+function contentOf(entry: unknown): unknown {
+  if (!isNode(entry)) return null;
+  if (isSpread(entry)) return entry.argument;
+  return entry.type.endsWith("Property") ? entry.value : entry;
 }
 
 /**
- * `{ a: target } = o` for a read `o.a` of a value the module says nothing
- * about, or that is plain data. The analysis judges it like any such pattern.
+ * `{ a: target } = o` for a read `o.a` that holds nothing worth following. The
+ * analysis judges it like any such pattern.
  */
-function unknownRead(target: ASTNode, value: ASTNode, literals: Literals): [ASTNode, ASTNode] {
-  const read = value.type === "LogicalExpression" && !leadsToValue(value.right, literals)
+function unknownRead(target: ASTNode, value: ASTNode, held: HeldValues): [ASTNode, ASTNode] {
+  const read = value.type === "LogicalExpression" && !held.leads(value.right)
     ? value.left as ASTNode
     : value;
   const name = unwrap(target);
   if (name.type !== "Identifier" || read.type !== "MemberExpression") return [target, value];
   const key = propertyName({ ...read, key: read.property });
-  if (key === null || INHERITED_NAMES.has(key)) return [target, value];
-  if (
-    !isEnvironment(read, literals) &&
-    (leadsToValue(read, literals) || readsWrittenValue(read, literals))
-  ) return [target, value];
+  if ((key !== null && INHERITED_NAMES.has(key)) || held.leads(read)) return [target, value];
   const property = make("ObjectProperty", target, {
     // The analysis knows an index only as text in a pattern.
-    key: make("StringLiteral", target, { value: key }),
+    key: key === null ? read.property : make("StringLiteral", target, { value: key }),
     value: name,
-    computed: false,
+    computed: key === null,
     shorthand: false,
   });
   return [make("ObjectPattern", target, { properties: [property] }), read.object as ASTNode];
@@ -667,9 +730,12 @@ function takeProperties(pattern: ASTNode, source: Source, reads: Reads): void {
 }
 
 class PatternWriter {
+  private readonly held: HeldValues;
   private names = 0;
 
-  constructor(private readonly literals: Literals) {}
+  constructor(private readonly literals: Literals) {
+    this.held = new HeldValues(literals);
+  }
 
   /** Names needed inside an expression, for each function around it. */
   private readonly hoisted: string[][] = [];
@@ -717,7 +783,7 @@ class PatternWriter {
           return identifier(name, value);
         },
         give: (target, value) => {
-          const expression = assign(...unknownRead(target, value, this.literals));
+          const expression = assign(...unknownRead(target, value, this.held));
           body.push(make("ExpressionStatement", target, { expression }));
         },
       });
@@ -765,10 +831,10 @@ class PatternWriter {
         return identifier(name, kept);
       },
       give: (target, read) => {
-        const [id, init] = kind === "const" && !readsEnvironment(read, this.literals)
+        const [id, init] = kind === "const" && !this.held.readsEnvironment(read)
           // A constant never gets another value, so its read can stay a read.
           ? [target, read]
-          : unknownRead(target, read, this.literals);
+          : unknownRead(target, read, this.held);
         list.push(make("VariableDeclarator", target, { id, init }));
       },
     });
@@ -787,8 +853,7 @@ class PatternWriter {
     takeOut(node.left as ASTNode, copy(result), {
       literals: this.literals,
       keep,
-      give: (target, value) =>
-        expressions.push(assign(...unknownRead(target, value, this.literals))),
+      give: (target, value) => expressions.push(assign(...unknownRead(target, value, this.held))),
     });
     return make("SequenceExpression", node, { expressions: [...expressions, result] });
   }
@@ -909,6 +974,7 @@ function renumber(node: ASTNode, position: { next: number }): void {
 /** Rewrite the tracked patterns of `program`, which this changes in place. */
 export function writePatternsAsReads(program: ASTNode): void {
   addedNodes = 0;
+  looked = 0;
   new PatternWriter(literalsOf(program)).write(program);
   renumber(program, { next: 0 });
 }

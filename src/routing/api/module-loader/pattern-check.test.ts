@@ -153,6 +153,25 @@ describe("routing/api/module-loader the second source check", () => {
     }
   });
 
+  it("looks behind names once", async () => {
+    const names = Array.from({ length: 60 }, (_, index) => index + 1);
+    const chains = [
+      names.map((n) => `export function z${n}() { const a${n} = a${n - 1} || a${n - 1}; }`),
+      names.map((n) => `export function z${n}() { const a${n} = { ...a${n - 1}, ...a${n - 1} }; }`),
+      names.map((n) =>
+        `export function z${n}() { const a${n} = { env: a${n - 1}.env || a${n - 1}.env }; }`
+      ),
+    ];
+    for (const chain of chains) {
+      const started = performance.now();
+      await analyzePatterns(
+        `${chain.join("\n")} export const f = () => { let { env } = a60; return env; };`,
+        {},
+      );
+      assertEquals(performance.now() - started < 5_000, true);
+    }
+  });
+
   it("does not stand in the way of a very long list", async () => {
     const source = `export const words = [${"1,".repeat(150_000)}];`;
     const analysis = await analyzeAndFindPatterns(source, {}, new BabelParseOnlyParser());
