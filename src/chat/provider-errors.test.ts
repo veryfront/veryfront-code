@@ -1399,7 +1399,7 @@ describe("chat/provider-errors", () => {
     }
 
     it("never presents provider spend as a wallet balance, even with generic error text", async () => {
-      const limit = { kind: "provider_spend" };
+      const limit = { kind: "provider_spend" } as const;
       const expected = {
         code: "AI_PROVIDER_SPEND_LIMIT_EXCEEDED",
         message:
