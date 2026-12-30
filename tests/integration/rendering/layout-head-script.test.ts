@@ -310,6 +310,35 @@ describe("the head of a layout that also runs in the browser", () => {
     assertEquals(canonicals.map((link) => link.getAttribute("href")), ["/inner"]);
   });
 
+  it("knows a tag of the page that names its kind in another way", async () => {
+    const tags: [string, Record<string, string>][] = [
+      ['<meta property="og:title" content="page">', { name: "og:title", content: "layout" }],
+      ['<meta name="DESCRIPTION" content="page">', { name: "description", content: "layout" }],
+      [
+        '<meta name="theme-color" media="print " content="page">',
+        { name: "theme-color", media: "print", content: "layout" },
+      ],
+    ];
+    for (const [pageTag, layoutTag] of tags) {
+      await stop();
+      await start(pageTag, [{ tagName: "meta", attributes: Object.entries(layoutTag) }]);
+      await render(React.createElement("meta", layoutTag));
+      const metas = [...dom.window.document.head.querySelectorAll("meta[content]")];
+      assertEquals(metas.map((meta) => meta.getAttribute("content")), ["page"], pageTag);
+    }
+  });
+
+  it("keeps a layout tag when the page has only a tag for another medium", async () => {
+    await stop();
+    const layoutTag = { name: "theme-color", media: "print", content: "layout" };
+    await start('<meta name="theme-color" media="screen" content="page">', [
+      { tagName: "meta", attributes: Object.entries(layoutTag) },
+    ]);
+    await render(React.createElement("meta", layoutTag));
+    const metas = [...dom.window.document.head.querySelectorAll("meta[content]")];
+    assertEquals(metas.map((meta) => meta.getAttribute("content")).sort(), ["layout", "page"]);
+  });
+
   it("shows the outer layout's tag again once the inner layout is gone", async () => {
     await stop();
     await start(`<link rel="canonical" href="/inner"><link rel="icon" href="/icon">`, [

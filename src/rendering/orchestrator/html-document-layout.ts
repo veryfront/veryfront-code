@@ -270,12 +270,17 @@ export function buildLayoutHeadScript(
   },overridden=${jsonForInlineScript(overridden)};
   function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");c.removeAttribute("itemprop");return c}
   function usedByReact(e){return Object.keys(e).some(function(key){return key.indexOf("__react")===0})}
+  function kind(e){
+    var property=e.getAttribute("property"),name=e.tagName==="LINK"?e.rel:property===null?e.getAttribute("name"):property;
+    name=(name||"").trim().toLowerCase();
+    return [e.tagName,name,name==="theme-color"?(e.getAttribute("media")||"").trim():""].join();
+  }
   function isOverridden(node){return overridden.some(function(o){
     var e=document.createElement(o.tagName);
     o.attributes.forEach(function(a){e.setAttribute(a[0],a[1])});
     return plain(node).isEqualNode(e);
   })&&[].some.call(head.children,function(e){
-    return e!==node&&["name","property","rel"].every(function(a){return e.getAttribute(a)===node.getAttribute(a)});
+    return e!==node&&kind(e)===kind(node);
   })}
   function added(node){
     if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||!usedByReact(node))return;
