@@ -472,15 +472,26 @@ export interface MemoryRunState {
   eventClaims: RunEventDeliveryClaim[];
 }
 
+interface MemoryRunStateAccess {
+  read(backend: MemoryBackend, runId: string): MemoryRunState | null;
+  load(backend: MemoryBackend, state: MemoryRunState): void;
+}
+let runStateAccess: MemoryRunStateAccess;
+
 /** @internal The live state of a run, or null when there is none. Do not change it. */
-export let readMemoryRunState: (backend: MemoryBackend, runId: string) => MemoryRunState | null;
+export function readMemoryRunState(backend: MemoryBackend, runId: string): MemoryRunState | null {
+  return runStateAccess.read(backend, runId);
+}
+
 /** @internal Put a run into a new backend. The backend takes over the given records. */
-export let loadMemoryRunState: (backend: MemoryBackend, state: MemoryRunState) => void;
+export function loadMemoryRunState(backend: MemoryBackend, state: MemoryRunState): void {
+  runStateAccess.load(backend, state);
+}
 
 /** Implement memory backend. */
 export class MemoryBackend implements WorkflowBackend {
   static {
-    readMemoryRunState = (backend, runId) => {
+    const read: MemoryRunStateAccess["read"] = (backend, runId) => {
       const run = backend.runs.get(runId);
       return run === undefined ? null : {
         run,
@@ -490,7 +501,10 @@ export class MemoryBackend implements WorkflowBackend {
         eventClaims: [...(backend.runEventClaims.get(runId)?.values() ?? [])],
       };
     };
-    loadMemoryRunState = (backend, { run, approvals, eventWaits, events, eventClaims }) => {
+    const load: MemoryRunStateAccess["load"] = (
+      backend,
+      { run, approvals, eventWaits, events, eventClaims },
+    ) => {
       backend.runs.set(run.id, run);
       backend.runRevisions.set(run.id, 0);
       backend.runRetentionRevisions.set(run.id, backend.nextRunRetentionGeneration++);
@@ -512,6 +526,7 @@ export class MemoryBackend implements WorkflowBackend {
         );
       }
     };
+    runStateAccess = { read, load };
   }
 
   /** updateRun patches merge context and node-state maps by key. */

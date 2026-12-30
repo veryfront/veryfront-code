@@ -155,10 +155,18 @@ describe("ControlPlaneWorkflowBackend", () => {
       id: "approval",
       steps: [
         step("prepare", {
-          tool: tool("prepare", () => (calls.push("prepare"), { total: 7 })),
+          tool: tool("prepare", () => {
+            calls.push("prepare");
+            return { total: 7 };
+          }),
         }),
         waitForApproval("review", { message: "Synthetic review", payload: { amount: 7 } }),
-        step("finish", { tool: tool("finish", () => (calls.push("finish"), "done")) }),
+        step("finish", {
+          tool: tool("finish", () => {
+            calls.push("finish");
+            return "done";
+          }),
+        }),
       ],
     });
     const first = await start(plane, definition);

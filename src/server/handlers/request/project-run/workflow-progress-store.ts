@@ -96,30 +96,36 @@ export function createWorkflowProgressStore(
   const now = config.now ?? Date.now;
   const base = `${config.apiUrl}/runs/${encodeURIComponent(config.runId)}/workflow-progress`;
 
+  /** One try: the parsed answer, or undefined when nothing usable came back. */
+  async function send(url: string, body?: string): Promise<{ answer: unknown } | undefined> {
+    let response: Response;
+    try {
+      response = await config.fetch(url, {
+        method: body === undefined ? "GET" : "POST",
+        redirect: "error",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${config.eventToken}`,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (response.ok) return { answer: await response.json() };
+    } catch {
+      return undefined;
+    }
+    if (!isRetryable(response.status)) throw await refusal(response);
+    await response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+
   /** Repeating is safe: a save carries its ID, and the control plane applies it once. */
   async function request(url: string, body?: string): Promise<unknown> {
     const deadline = now() + RETRY_WINDOW_MS;
     for (let wait = FIRST_RETRY_MS;; wait = Math.min(wait * 2, LONGEST_RETRY_MS)) {
-      let response: Response | undefined;
-      try {
-        response = await config.fetch(url, {
-          method: body === undefined ? "GET" : "POST",
-          redirect: "error",
-          headers: {
-            Accept: "application/json",
-            Authorization: `Bearer ${config.eventToken}`,
-            ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-          },
-          ...(body === undefined ? {} : { body }),
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        });
-        if (response.ok) return await response.json();
-      } catch {
-        // No answer, or one that broke off: the same request is sent again.
-        response = undefined;
-      }
-      if (response !== undefined && !isRetryable(response.status)) throw await refusal(response);
-      await response?.body?.cancel().catch(() => undefined);
+      const sent = await send(url, body);
+      if (sent) return sent.answer;
       if (now() + wait >= deadline) {
         throw ORCHESTRATION_ERROR.create({
           detail: "Workflow progress could not be saved or read: the control plane did not answer",
