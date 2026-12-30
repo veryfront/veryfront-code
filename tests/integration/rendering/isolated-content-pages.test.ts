@@ -454,7 +454,7 @@ read by {read.by}
               skipCacheCheck: true,
               skipCachePersist: true,
             });
-            htmls.push(html.match(/read by <!-- -->(\w+)/)?.[1]);
+            htmls.push(/read by <!-- -->(\w+)/.exec(html)?.[1]);
           }
           return htmls;
         });
