@@ -126,14 +126,14 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 function runMain(
-  { existing = false, fail = "", stableRace = false, defer = false, tamper = false } = {},
+  { existing = false, fail = "", stableRace = false, manual = false, defer = false, tamper = false, newerPointer = false } = {},
 ) {
   const directory = mkdtempSync(join(tmpdir(), "announcement-fixture-"));
   try {
     const state = join(directory, "state.json"), log = join(directory, "calls.jsonl");
     writeFileSync(
       state,
-      JSON.stringify({ receipt: existing ? receipt : null, current: { version: "1.2.3-rc.1" } }),
+      JSON.stringify({ receipt: existing ? receipt : null, current: { version: newerPointer ? "1.2.4-rc.2" : "1.2.3-rc.1" } }),
     );
     const executable = join(directory, "gh");
     writeFileSync(
@@ -177,7 +177,7 @@ if (args[0] === 'release' && args[1] === 'view') {
       env: {
         ...process.env,
         PATH: `${directory}${delimiter}${process.env.PATH}`,
-        MODE: stableRace || defer ? "publish" : "schedule",
+        MODE: manual ? "manual" : stableRace || defer ? "publish" : "schedule",
         FIXTURE_TAMPER: tamper ? "1" : "",
         VERSION: stableRace ? "1.2.3" : "1.2.3-rc.2",
         FIXTURE_STABLE_RACE: stableRace ? "1" : "",
@@ -235,12 +235,13 @@ test("real CLI partial failure sends no receipt write", () => {
 });
 
 test("real CLI stable publication still announces when current record advanced to a newer RC", () => {
-  const { result, calls, state } = runMain({ stableRace: true });
+  const { result, calls, state } = runMain({ stableRace: true, newerPointer: true });
   assert.equal(result.status, 0, result.stderr);
   const posts = calls.filter((call) => call.args[1]?.endsWith("/dispatches"));
   assert.equal(posts.length, 8);
   for (const post of posts) assert.equal(post.payload.client_payload.version, "1.2.3");
   assert.equal(state.receipt.version, "1.2.3");
+  assert.equal(state.current.version, "1.2.3");
 });
 
 test("deferred publication leaves the announced pointer unchanged", () => {
@@ -278,4 +279,13 @@ test("tampered historical provenance fails before pointer changes or dispatch", 
     !calls.some((call) => call.args[0] === "release" && ["create", "edit"].includes(call.args[1])),
   );
   assert(!calls.some((call) => call.args[1]?.endsWith("/dispatches")));
+});
+
+test("historical manual announcement aligns an already-newer pointer with every payload", () => {
+  const { result, calls, state } = runMain({ manual: true, newerPointer: true, existing: true });
+  assert.equal(result.status, 0, result.stderr);
+  const posts = calls.filter((call) => call.args[1]?.endsWith("/dispatches"));
+  assert.equal(posts.length, 8);
+  for (const post of posts) assert.equal(post.payload.client_payload.version, rc(2));
+  assert.equal(state.current.version, rc(2));
 });

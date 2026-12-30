@@ -267,9 +267,9 @@ export async function main() {
     ? current
     : historicalRecord(selection.version);
   const announced = record("current-release", true);
-  if (!announced || compareVersions(selectedRecord.version, announced.version) >= 0) {
-    writeRecord("current-release", selectedRecord, Boolean(announced));
-  }
+  // This pointer describes this announcement, including an explicit older release.
+  // Only announced-release is a monotonic cursor for automatic batching.
+  writeRecord("current-release", selectedRecord, Boolean(announced));
   await announce(selection, {
     dispatch(repository, payload) {
       gh(
