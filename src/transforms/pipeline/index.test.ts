@@ -38,7 +38,7 @@ import {
   _setClockForTest,
   _setDependencyResolutionPosterForTest,
 } from "../esm/npm-registry-client.ts";
-import { computeDepsHash } from "../../cache/dependency-graph.ts";
+import { computeDepsHash, createDependencyHashCache } from "../../cache/dependency-graph.ts";
 import { computeConfigHash } from "../../cache/config-hash.ts";
 import { computeShortContentHash } from "../esm/transform-utils.ts";
 import { FRAMEWORK_SRC_DIR } from "#veryfront/platform/compat/framework-source-resolver.ts";
@@ -149,6 +149,28 @@ describe(
       }
     });
 
+    it("hashes the planned source and still reads dependencies outside the plan", async () => {
+      const projectDir = "/project";
+      const page = "/project/page.tsx";
+      const card = "/project/card.tsx";
+      const reads: string[] = [];
+      const adapter = {
+        fs: {
+          symlinkSemantics: "none",
+          readFile: (path: string) => {
+            reads.push(path);
+            return Promise.resolve("export const Card = () => null;");
+          },
+        },
+      };
+      const planned = new Map([[page, 'import "./card.tsx"; export default () => <p>Hi</p>;']]);
+      const reader = pipelineInternals.buildReadFile(adapter, projectDir, planned);
+      const cache = createDependencyHashCache();
+      await computeDepsHash(page, reader, projectDir, cache);
+      assertEquals(cache.graph.getDirectDependencies(page), [card]);
+      assertEquals(reads, [card]);
+    });
+
     it("rejects a canonically escaping project path before reading it", async () => {
       const projectDir = await makeTempDir({ prefix: "vf-pipeline-canonical-" });
       const externalDir = await makeTempDir({ prefix: "vf-pipeline-canonical-ext-" });
@@ -157,16 +179,21 @@ describe(
       const readCalls: string[] = [];
 
       try {
-        const readFile = pipelineInternals.buildReadFile({
-          fs: {
-            readFile: (path: string): Promise<string> => {
-              readCalls.push(path);
-              return Promise.resolve("must-not-be-read");
+        const planned = new Map([[linkedPath, "planned source"]]);
+        const readFile = pipelineInternals.buildReadFile(
+          {
+            fs: {
+              readFile: (path: string): Promise<string> => {
+                readCalls.push(path);
+                return Promise.resolve("must-not-be-read");
+              },
+              realPath: (path: string): Promise<string> =>
+                Promise.resolve(path === linkedPath ? externalPath : path),
             },
-            realPath: (path: string): Promise<string> =>
-              Promise.resolve(path === linkedPath ? externalPath : path),
           },
-        }, projectDir);
+          projectDir,
+          planned,
+        );
 
         await assertRejects(() => readFile(linkedPath), Error, "outside project root");
         assertEquals(readCalls, []);

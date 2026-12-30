@@ -571,7 +571,11 @@ function hasSymlinkFreeSemantics(adapter: unknown): boolean {
  * source roots are the only native-read exception. Every other outside path
  * rejects before either filesystem can inspect it.
  */
-function buildReadFile(adapter: unknown, projectDir: string): (path: string) => Promise<string> {
+export function buildReadFile(
+  adapter: unknown,
+  projectDir: string,
+  plannedSources?: ReadonlyMap<string, string>,
+): (path: string) => Promise<string> {
   const adapterRead = extractReadFile(adapter);
   const adapterRealPath = extractRealPath(adapter);
   const adapterIsSymlinkFree = hasSymlinkFreeSemantics(adapter);
@@ -621,6 +625,10 @@ function buildReadFile(adapter: unknown, projectDir: string): (path: string) => 
       rejectOutsideProject();
     }
     const readPath = await canonicalizeProjectPath(candidatePath);
+    // Hash the same bytes the module loader resolved, but only after the
+    // dependency passes the same containment checks as a fresh read.
+    const planned = plannedSources?.get(candidatePath);
+    if (planned !== undefined) return planned;
     if (adapterRead) return adapterRead(adapterIsSymlinkFree ? normalizedPath : readPath);
     return fs.readTextFile(readPath);
   };
