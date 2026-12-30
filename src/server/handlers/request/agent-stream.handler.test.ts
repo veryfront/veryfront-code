@@ -448,8 +448,8 @@ describe("server/handlers/request/agent-stream.handler", () => {
         });
         assertEquals((executionIdentity as { projectId: string }).projectId, executionId);
         assertEquals((executionIdentity as { projectSlug: string }).projectSlug, "test-project");
-        assertEquals(executionToken, "execution-token");
-        assertEquals(executionEnvironmentToken, "execution-token");
+        assertEquals(executionToken, undefined);
+        assertEquals(executionEnvironmentToken, undefined);
         assertEquals(executionSourceToken, "source-read-token");
         assertEquals(cloudIdentity, { token: "execution-token", projectSlug: "test-project" });
         assertEquals(executionBranch, executionTarget.runtimeTargetBranchName ?? null);
@@ -1034,7 +1034,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     assertExists(result.response);
     assertEquals(result.response.status, 200);
     assertEquals(discoveryCalls, 1);
-    assertEquals(streamContext?.authToken, "run-scoped-token");
+    assertEquals(streamContext?.authToken, undefined);
     assertEquals(result.response.headers.get("content-type"), "text/event-stream");
     const runtimeIdentity = getServiceRuntimeIdentity();
     assertEquals(result.response.headers.get("x-veryfront-runtime-id"), runtimeIdentity.id);
@@ -4728,7 +4728,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     assertExists(result.response);
     assertEquals(result.response.status, 200);
     assertEquals(capturedEnv, {
-      VERYFRONT_API_TOKEN: "run-scoped-token",
+      VERYFRONT_API_TOKEN: undefined,
       VERYFRONT_API_URL: TEST_PUBLIC_API_ORIGIN,
       VERYFRONT_PROJECT_SLUG: "support-agent-fork",
       CUSTOM_PROJECT_ENV: "project-value",
@@ -5055,7 +5055,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     assertExists(result.response);
     assertEquals(result.response.status, 200);
     assertEquals(capturedEnv, {
-      VERYFRONT_API_TOKEN: "run-scoped-token",
+      VERYFRONT_API_TOKEN: undefined,
       VERYFRONT_API_URL: apiBaseUrl,
       VERYFRONT_PROJECT_SLUG: "base-url-agent-fork",
       CUSTOM_PROJECT_ENV: "project-value-from-base-url",
