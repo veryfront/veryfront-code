@@ -4382,7 +4382,11 @@ export default function Home() {
    */
   const TEMPLATE_API_REQUESTS: Record<string, { path: string; status: number; body: string }> = {
     "ai-agent": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
-    "docs-agent": { path: "/api/uploads", status: 200, body: '{"items":[]}' },
+    "docs-agent": {
+      path: "/api/uploads",
+      status: 200,
+      body: '{"items":[],"total":0,"offset":0,"limit":100,"hasMore":false}',
+    },
     "agentic-workflow": { path: "/api/workflows/runs", status: 200, body: '{"runs":[]}' },
     "multi-agent-system": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
     "coding-agent": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
