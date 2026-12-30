@@ -147,6 +147,15 @@ export function toPageDataAnswer(
   });
 }
 
+/** Whether a redirect leads to the address that the visitor requested. */
+export function leadsToRequest(response: Response | undefined, requestUrl: string): boolean {
+  const location = response?.headers.get("location");
+  if (!location || !isRedirect(response) || !URL.canParse(location, requestUrl)) return false;
+  const target = new URL(location, requestUrl);
+  target.hash = "";
+  return target.href === requestUrl;
+}
+
 /**
  * Whether a redirect leads to the page's own address plus a slash. Middleware sees the
  * same address again for that one, so the redirect repeats without end. A browser reads

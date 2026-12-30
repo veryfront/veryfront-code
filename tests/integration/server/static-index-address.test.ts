@@ -14,6 +14,7 @@ import { StaticHandler } from "#veryfront/server/handlers/request/static.handler
 import { ProjectMiddlewareRuntime } from "#veryfront/server/runtime-handler/project-middleware.ts";
 import { connectWorkerMiddleware } from "#veryfront/server/runtime-handler/worker-middleware.test-helpers.ts";
 import type { HandlerContext } from "#veryfront/types";
+import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
 
 const SITE = "https://example.com";
 const PROJECT = "/static-index";
@@ -153,6 +154,31 @@ for (const place of ["server", "worker"] as const) {
         ] as const
       ) {
         assertEquals(await (await open(place, address, show, adapter))?.text(), asked);
+      }
+    });
+
+    it("keeps the address of a file that isn't opened as a static file", async () => {
+      const adapter = createLooseAdapter(["public/_own/index.html"]);
+      const show: MiddlewareHandler = (c) => c.text(new URL(c.request.url).pathname);
+      const response = await open(place, "/_own/index.html", show, adapter);
+      assertEquals(await response?.text(), "/_own/index.html");
+    });
+
+    it("logs a redirect to the file that repeats without end", async () => {
+      const warnings: unknown[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+        if (entry.message.includes("redirect repeats")) warnings.push(entry.context?.path);
+      });
+      const redirectFrom = (requested: string): MiddlewareHandler => (c, next) =>
+        String(c.get("originalUrl")).endsWith(requested) ? c.redirect("/docs/index.html") : next();
+      try {
+        await open(place, "/docs/index.html", redirectFrom("/docs"));
+        await open(place, "/docs", redirectFrom("/docs"));
+        assertEquals(warnings, []);
+        await open(place, "/docs/index.html", redirectFrom("/docs/index.html"));
+        assertEquals(warnings, ["/docs/index.html"]);
+      } finally {
+        unsubscribe();
       }
     });
 

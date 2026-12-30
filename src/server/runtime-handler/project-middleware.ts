@@ -48,6 +48,7 @@ import { getStaticPageAddress } from "../handlers/request/static.handler.ts";
 import {
   addsSlash,
   getPageAddress,
+  leadsToRequest,
   refusePageData,
   sendToPageAddress,
   toPageDataAnswer,
@@ -206,7 +207,12 @@ async function readNormalAddress(
     return { url: getPageAddress(url.href), open: openPage };
   } catch (error) {
     // Middleware can still answer, but the file must not open without its own address.
-    return { url: unchanged, open: () => Promise.reject(error) };
+    return {
+      url: unchanged,
+      open: () => {
+        throw error;
+      },
+    };
   }
 }
 
@@ -374,6 +380,7 @@ export class ProjectMiddlewareRuntime {
     if (!isNormalized) return await ask(undefined, openPage);
     let pageLocation: string | null | undefined;
     const { url, open } = await readNormalAddress(ctx, request, openPage);
+    const isIndexFile = url !== getPageAddress(request.url);
     const answer = await ask(url, async () => {
       const response = await open();
       pageLocation = response?.headers.get("location");
@@ -381,7 +388,18 @@ export class ProjectMiddlewareRuntime {
     });
     const isFromPage = Boolean(pageLocation) && answer?.headers.get("location") === pageLocation;
     if (!isFromPage && addsSlash(answer, request.url)) {
-      this.#warnAboutRedirect(ctx, new URL(getPageAddress(request.url)).pathname);
+      this.#warnAboutRedirect(
+        ctx,
+        new URL(getPageAddress(request.url)).pathname,
+        "Middleware adds a slash that middleware.normalizeUrl leaves out, so the redirect repeats",
+      );
+    } else if (!isFromPage && isIndexFile && leadsToRequest(answer, request.url)) {
+      this.#warnAboutRedirect(
+        ctx,
+        new URL(request.url).pathname,
+        "Middleware redirects to a file that has its folder's address with " +
+          "middleware.normalizeUrl, so the redirect repeats",
+      );
     }
     return answer;
   }
@@ -569,14 +587,14 @@ export class ProjectMiddlewareRuntime {
   }
 
   /** Once for each project and path. The query can hold personal data, so it stays out. */
-  #warnAboutRedirect(ctx: HandlerContext, fullPath: string): void {
+  #warnAboutRedirect(ctx: HandlerContext, fullPath: string, message: string): void {
     const path = fullPath.slice(0, MAX_WARNING_PATH_LENGTH);
     const project = ctx.projectId ?? ctx.projectSlug ?? ctx.projectDir;
     const paths = this.#redirectWarnings.get(project) ?? new Set();
     if (paths.has(path) || paths.size >= MAX_WARNINGS_PER_PROJECT) return;
     this.#redirectWarnings.set(project, paths.add(path));
     logger.warn(
-      "Middleware adds a slash that middleware.normalizeUrl leaves out, so the redirect repeats",
+      message,
       {
         projectSlug: ctx.projectSlug,
         projectId: ctx.projectId,

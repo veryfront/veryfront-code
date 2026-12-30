@@ -48,6 +48,13 @@ function isDynamicBuildFallbackPath(pathname: string): boolean {
     pathname.startsWith("/_veryfront/data/");
 }
 
+/** Whether static files answer at an address. */
+function servesStaticFiles(pathname: string): boolean {
+  if (pathname.startsWith("/_") && !isProductionBuildAssetPath(pathname)) return false;
+  // Documents redirect a doubled slash to the file's own address.
+  return !pathname.includes("//");
+}
+
 function getStaticFileOptions(ctx: HandlerContext): StaticFileOptions {
   const isLocalProject = !!ctx.isLocalProject;
   return {
@@ -75,7 +82,10 @@ async function hasExactNames(
   let directory = filePath.slice(0, -opened.length);
   for (const name of names.split("/").filter(Boolean)) {
     let isListed = false;
-    for await (const entry of ctx.adapter.fs.readDir(directory)) isListed ||= entry.name === name;
+    for await (const entry of ctx.adapter.fs.readDir(directory)) {
+      isListed = entry.name === name;
+      if (isListed) break;
+    }
     if (!isListed) return false;
     directory += `/${name}`;
   }
@@ -91,6 +101,7 @@ export async function getStaticPageAddress(
   ctx: HandlerContext,
   pathname: string,
 ): Promise<string | null | undefined> {
+  if (!servesStaticFiles(pathname)) return undefined;
   const service = new StaticFileService();
   const folder = /^(.*)\/index\.html$/i.exec(pathname)?.[1];
   // A project that isn't on a disk is stored with exact names.
@@ -134,12 +145,7 @@ export class StaticHandler extends BaseHandler {
 
     const url = new URL(req.url);
     const { pathname } = url;
-    if (pathname.startsWith("/_") && !isProductionBuildAssetPath(pathname)) {
-      return Promise.resolve(this.continue());
-    }
-
-    // Documents redirect a doubled slash to the file's own address.
-    if (pathname.includes("//")) return Promise.resolve(this.continue());
+    if (!servesStaticFiles(pathname)) return Promise.resolve(this.continue());
 
     return this.withProxyContext(ctx, async () => {
       const response = await this.tryServeStatic(req, url, ctx);
