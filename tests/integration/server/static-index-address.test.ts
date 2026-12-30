@@ -33,10 +33,10 @@ const WORKER_ENV = {
 };
 
 /** A disk that finds a file by its name in any letter case, and lists the real names. */
-function createLooseAdapter(): RuntimeAdapter {
+function createLooseAdapter(paths = FILES): RuntimeAdapter {
   const adapter = createMockAdapter();
   const real = new Map<string, string>();
-  for (const file of FILES) {
+  for (const file of paths) {
     adapter.fs.files.set(`${PROJECT}/${file}`, `<p>${file}</p>`);
     const names = `${PROJECT}/${file}`.split("/");
     names.forEach((_, index) => {
@@ -87,17 +87,13 @@ async function open(
     }));
 }
 
-/** An adapter whose disk fails on the first read of a document. */
-function createFailingAdapter(): RuntimeAdapter {
-  const adapter = createLooseAdapter();
+/** Lets the disk fail at one read of a document. Returns the paths that were read. */
+function failAtRead(adapter: RuntimeAdapter, failing: number): string[] {
+  const reads: string[] = [];
   const read = adapter.fs.readFileBytes!;
-  let hasFailed = false;
-  adapter.fs.readFileBytes = (path) => {
-    if (hasFailed) return read(path);
-    hasFailed = true;
-    return Promise.reject(new Error("The disk failed"));
-  };
-  return adapter;
+  adapter.fs.readFileBytes = (path) =>
+    reads.push(path) === failing ? Promise.reject(new Error("The disk failed")) : read(path);
+  return reads;
 }
 
 const allow: MiddlewareHandler = (_c, next) => next();
@@ -185,11 +181,25 @@ for (const place of ["server", "worker"] as const) {
 
     it("lets middleware answer when the disk fails, and opens nothing", async () => {
       const own: MiddlewareHandler = (c) => c.text("own answer");
-      const answer = await open(place, "/docs/index.html", own, createFailingAdapter());
-      assertEquals(await answer?.text(), "own answer");
-      const page = await open(place, "/docs/index.html", allow, createFailingAdapter())
-        .catch(() => undefined);
-      assertEquals(page?.ok ?? false, false);
+      for (const middleware of [own, allow]) {
+        const adapter = createLooseAdapter();
+        const reads = failAtRead(adapter, 1);
+        const response = await open(place, "/docs/index.html", middleware, adapter)
+          .catch(() => undefined);
+        assertEquals(response?.ok ?? false, middleware === own);
+        assertEquals(reads.length, 1);
+      }
     });
   });
 }
+
+describe("static index.html in the build output and in public", () => {
+  it("doesn't open when the disk fails while the two are compared", async () => {
+    const adapter = createLooseAdapter(["dist/docs/Index.html", "public/docs/index.html"]);
+    const reads = failAtRead(adapter, 2);
+    const response = await open("worker", "/docs/Index.html", allow, adapter)
+      .catch(() => undefined);
+    assertEquals(response?.ok ?? false, false);
+    assertEquals(reads.length, 3);
+  });
+});

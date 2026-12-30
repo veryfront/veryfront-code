@@ -99,7 +99,8 @@ export async function getStaticPageAddress(
   const mayBeLoose = hasLooseNames && (isHtmlName || service.shouldProbeIndexPage(pathname));
   if (folder === undefined && !mayBeLoose) return undefined;
 
-  const options = getStaticFileOptions(ctx);
+  // A file can't be told apart from another one after a failed read.
+  const options = { ...getStaticFileOptions(ctx), failOnAnyError: true };
   const file = await service.resolveFile(pathname, options);
   if (!file) return undefined;
   if (!isHtmlName && !isHtmlResponse(file.contentType)) return undefined;
