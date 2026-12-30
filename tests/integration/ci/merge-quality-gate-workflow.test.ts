@@ -438,6 +438,61 @@ exit 7
     }
   });
 
+  it("retries a dropped qlty download and never caches a bad archive", async () => {
+    const installer = await readRepoFile("scripts/ci/install-qlty.sh");
+    const version = /^QLTY_VERSION=(.+)$/m.exec(installer)?.[1];
+    assert(version);
+    const dir = await makeTempDir();
+    const asset = "qlty-aarch64-apple-darwin";
+    try {
+      await Deno.writeTextFile(`${dir}/install-qlty.sh`, installer);
+      const run = (curlExit: number, args: string[]) =>
+        new Deno.Command("bash", {
+          args: [
+            "-ec",
+            `
+              uname() { echo "Darwin arm64"; }
+              curl() {
+                echo "download" >&2
+                if [[ ! -e "$XDG_CACHE_HOME/attempted" ]]; then
+                  touch "$XDG_CACHE_HOME/attempted"
+                  return "$CURL_EXIT"
+                fi
+                echo "invalid archive" > "${asset}.tar.xz"
+              }
+              export -f uname curl
+              exec bash install-qlty.sh "$@"
+            `,
+            "bash",
+            ...args,
+          ],
+          cwd: dir,
+          env: { XDG_CACHE_HOME: dir, CURL_EXIT: String(curlExit) },
+        }).output();
+      const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
+      const refused = await run(22, ["--local"]);
+      assertEquals(refused.code, 22);
+      assertEquals(decode(refused.stderr), "download");
+      await Deno.remove(`${dir}/attempted`);
+
+      const reset = await run(56, ["--local"]);
+      assertEquals(reset.code, 1);
+      assertEquals(
+        decode(reset.stderr).split("\n").filter((line) => line === "download").length,
+        2,
+      );
+      assertStringIncludes(decode(reset.stdout), `${asset}.tar.xz: FAILED`);
+      const bin = `${dir}/veryfront/qlty/${version}/${asset}`;
+      assertEquals(Array.from(Deno.readDirSync(bin)), []);
+
+      const extra = await run(22, ["--local", "unexpected"]);
+      assertEquals(extra.code, 2);
+      assertStringIncludes(decode(extra.stderr), "Usage:");
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
   it("exposes one stable check name for branch protection", async () => {
     const gate = await readMergeGate();
 

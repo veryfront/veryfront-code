@@ -26,13 +26,13 @@ case "$platform" in
 esac
 
 mode="${1:-ci}"
-case "$mode" in
-  ci)
+case "$#:$mode" in
+  0:ci|1:ci)
     : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
     : "${GITHUB_PATH:?GITHUB_PATH is required}"
     bin="$(mktemp -d "$RUNNER_TEMP/qlty.XXXXXX")"
     ;;
-  --local|--check)
+  1:--local|1:--check)
     bin="${XDG_CACHE_HOME:-$HOME/.cache}/veryfront/qlty/$QLTY_VERSION/$asset"
     ;;
   *)
@@ -53,15 +53,27 @@ if [[ "$mode" == --check ]]; then
   fi
 fi
 
+download_archive() {
+  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+    --connect-timeout 10 --max-time 120 "$@" \
+    --output "$asset.tar.xz" \
+    "https://github.com/qltysh/qlty/releases/download/v$QLTY_VERSION/$asset.tar.xz"
+}
+
 install_qlty() (
   mkdir -p "$bin"
   workdir="$(mktemp -d "$bin/install.XXXXXX")"
   trap 'rm -rf "$workdir"' EXIT
   cd "$workdir"
-  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-    --retry 3 --connect-timeout 10 --max-time 120 \
-    --output "$asset.tar.xz" \
-    "https://github.com/qltysh/qlty/releases/download/v$QLTY_VERSION/$asset.tar.xz"
+  download_archive --retry 3 --retry-max-time 120 || {
+    status=$?
+    # curl's built-in retries omit dropped connections. Retry only the
+    # empty-reply and send/receive errors once, within the transfer timeout.
+    case "$status" in
+      52|55|56) download_archive --retry 0 ;;
+      *) exit "$status" ;;
+    esac
+  }
   if [[ "$platform" == "Darwin arm64" ]]; then
     printf '%s  %s\n' "$QLTY_SHA256" "$asset.tar.xz" | shasum -a 256 --check -
   else
