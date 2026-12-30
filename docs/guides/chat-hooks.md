@@ -83,7 +83,11 @@ export default function AgentPanel() {
         Analyze
       </button>
       <p>Status: {status}</p>
-      {messages.map((message, index) => <p key={index}>{message.content}</p>)}
+      {messages.map((message) => (
+        <p key={message.id}>
+          {message.parts.map((part) => part.type === "text" && "text" in part ? part.text : "")}
+        </p>
+      ))}
     </div>
   );
 }

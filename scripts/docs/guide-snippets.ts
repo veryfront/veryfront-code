@@ -420,6 +420,34 @@ export function rewritePublicImports(
   );
 }
 
+/**
+ * TypeScript errors that come from quoting part of a file: names, modules and
+ * parameter types that the omitted part defines, and one fence that shows two files.
+ */
+const EXCERPT_ERRORS = new Set([
+  "2300",
+  "2304",
+  "2307",
+  "2451",
+  "2552",
+  "7006",
+  "7031",
+  "18004",
+]);
+
+/**
+ * Return the errors in uncolored `deno check` output that make a guide example wrong.
+ * Output without any TypeScript error, such as a syntax error, is returned whole.
+ */
+export function findExampleErrors(output: string): string[] {
+  const errors = output.split(/\n(?=TS\d+ \[ERROR\])/)
+    .map((block) => ({ block, code: /^(?:.*\n)*?TS(\d+) \[ERROR\]/.exec(block)?.[1] }))
+    .filter(({ code }) => code !== undefined);
+  if (errors.length === 0) return [output.trim()];
+  return errors.filter(({ code }) => !EXCERPT_ERRORS.has(code!))
+    .map(({ block }) => block.replace(/\n+Found \d+ errors?\.[\s\S]*$/, "").trim());
+}
+
 /** The TypeScript first-call script and the Node commands the guide gives for it. */
 export interface NodeFirstCall {
   readonly script: string;

@@ -171,7 +171,7 @@ this agent's own short names before IDs. A boolean map grants matching skills
 and subtracts exclusions:
 
 ```ts
-skills: { "support-*": true, "support-internal": false }
+const skills = { "support-*": true, "support-internal": false };
 ```
 
 Exclusion-only maps grant nothing. The framework supplies `veryfront__load_skill` for an

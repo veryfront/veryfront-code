@@ -309,6 +309,7 @@ import { agent } from "veryfront/agent";
 
 export default agent({
   model: "openai/gpt-4.1",
+  system: "Search the web before you answer.",
   providerTools: ["web_search"],
 });
 ```

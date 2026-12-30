@@ -63,7 +63,8 @@ export default evalAgent({
   ]),
   metrics: [evalMetrics.answer.exactMatch().gate()],
   async check(ctx) {
-    const passed = ctx.record.output.text?.includes("Paris") === true;
+    const output = ctx.record.output as { text?: string };
+    const passed = output.text?.includes("Paris") === true;
 
     metrics.counter("vf_eval_result_total", 1, {
       eval_id: "support",

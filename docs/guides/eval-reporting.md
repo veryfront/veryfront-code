@@ -270,14 +270,14 @@ macro recall, macro F1, per-category counts, or confusion counts, extract safe
 labels inside the eval metric and place them in metric evidence:
 
 ```ts
-{
+const result = {
   name: "intent.classification",
   pass: true,
   evidence: {
     expectedCategory: "billing",
     predictedCategory: "billing",
   },
-}
+};
 ```
 
 Metric evidence is redacted by default. Opt in only when the evidence contains

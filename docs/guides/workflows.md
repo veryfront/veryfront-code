@@ -550,7 +550,7 @@ export default workflow({
     step("start-children", { tool: "start-release-checks" }),
     dependsOn(
       waitForRuns("release-checks", {
-        runIds: (ctx) => ctx["start-children"].runIds,
+        runIds: (ctx) => (ctx["start-children"] as { runIds: string[] }).runIds,
       }),
       "start-children",
     ),
