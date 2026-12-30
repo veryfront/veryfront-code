@@ -103,7 +103,8 @@ interface OperationScope {
 interface MappedBundleOptions {
   fileAccess: FileAccess;
   options: Record<string, unknown>;
-  activatePluginDisposals: () => void;
+  /** After the service was lost, esbuild itself schedules no callback. */
+  activatePluginDisposals: (isServiceLost?: boolean) => void;
   disposePluginGeneration: () => Promise<void>;
   shortLines: ShortLines;
   importPatterns: ImportPatterns;
@@ -303,7 +304,7 @@ function leaveStopBarrier(): void {
 
 function createPluginDisposalBarrier(scope: OperationScope): {
   wrap: (callback: () => unknown) => () => void;
-  activate: () => void;
+  activate: (isServiceLost?: boolean) => void;
   dispose: () => Promise<void>;
 } {
   const callbacks: Array<{
@@ -395,10 +396,13 @@ function createPluginDisposalBarrier(scope: OperationScope): {
         else state.scheduled = true;
       };
     },
-    activate() {
+    activate(isServiceLost = false) {
       if (activated) return;
       activated = true;
       if (callbacks.length === 0 || callbacks.every((callback) => callback.settled)) return;
+      if (isServiceLost) {
+        for (const callback of callbacks) callback.scheduled = true;
+      }
 
       holdingOperation = true;
       beginOperation();
@@ -935,6 +939,8 @@ async function runBuild(
       metafile: result.metafile as Metafile | undefined,
     };
   } catch (error) {
+    // A build that was cancelled fails with the reason of the caller.
+    if (!options.signal?.aborted) recordServiceLoss(error);
     await fileAccess.failure(error);
     const { errors, warnings } = error as Partial<BundleResult>;
     // A failure to print must not hide why the build failed.
@@ -985,17 +991,21 @@ async function retryAfterRefusedAnswer<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Record that the service is lost as soon as it is known, before the events of its process. */
+function recordServiceLoss(error?: unknown): void {
+  const service = esbuildService;
+  if (!service) return;
+  const isStopped = error instanceof Error &&
+    /^The service (?:was stopped|is no longer running)/.test(error.message);
+  if (!isStopped && isLiveService(service)) return;
+  const { exitCode, signalCode } = service.child;
+  recordUnexpectedManagedServiceLoss(service, exitCode, signalCode);
+}
+
 async function finalizePluginDisposals(mapped: MappedBundleOptions): Promise<void> {
   await mapped.importPatterns.dispose();
-  const service = esbuildService;
-  if (
-    esbuildServiceLost ||
-    (service && !service.expectedClose && !isLiveService(service))
-  ) {
-    await mapped.disposePluginGeneration();
-    return;
-  }
-  mapped.activatePluginDisposals();
+  recordServiceLoss();
+  mapped.activatePluginDisposals(esbuildServiceLost);
 }
 
 /**
@@ -1057,6 +1067,7 @@ export class EsbuildBundler implements Bundler {
         await prepareStdin(next);
         return await invokeEsbuild(() => current.context(next.options)).catch(
           async (error: unknown) => {
+            recordServiceLoss(error);
             await next.fileAccess.failure(error);
             throw error;
           },

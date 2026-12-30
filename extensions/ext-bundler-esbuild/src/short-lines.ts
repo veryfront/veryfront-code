@@ -8,7 +8,7 @@
  */
 
 import type { BundleOptions, OnLoadArgs, OnLoadResult } from "veryfront/extensions/bundler";
-import { REFUSED_SETTINGS } from "./file-access.ts";
+import { REFUSED_SETTINGS, withoutMapReferences } from "./file-access.ts";
 import { Buffer } from "node:buffer";
 import { access, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -200,6 +200,7 @@ export class ShortLines {
         if (!settings || await this.#mayRead(settings)) throw error;
         throw new SourceCheckError(REFUSED_SETTINGS, file.path);
       });
+    if (this.#settings.sourcemap && STYLES.has(loader)) contents = withOwnReference(contents);
     // A TypeScript file stays a module when all it imports and exports are types.
     if (
       loader.startsWith("ts") && MODULE_SYNTAX.test(code) && !MODULE_SYNTAX.test(contents) &&
@@ -330,6 +331,16 @@ function moveSources(printed: string, from: string, to: string): string {
   );
   const encoded = Buffer.from(JSON.stringify({ ...map, sources })).toString("base64");
   return printed.slice(0, start) + encoded + printed.slice(end);
+}
+
+/**
+ * Keep only the map that was added to a printed style. Printing leaves out comments between the
+ * parts of a value, so the parts can form a new reference.
+ */
+function withOwnReference(printed: string): string {
+  const start = printed.lastIndexOf("\n/*# sourceMappingURL=data:application/json;base64,");
+  if (start === -1) return withoutMapReferences(printed);
+  return withoutMapReferences(printed.slice(0, start)) + printed.slice(start);
 }
 
 function isCode(loader: string | undefined): loader is string {

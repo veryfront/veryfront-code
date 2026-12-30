@@ -114,6 +114,14 @@ function isCode(loader: string): boolean {
 }
 
 /**
+ * Change the references to source maps in a style. Each of them starts a comment. The escape has
+ * the same value in a text.
+ */
+export function withoutMapReferences(style: string): string {
+  return style.replace(/(\/\*[#@]\s*sourceMappingURL)=/g, "$1\\3d ");
+}
+
+/**
  * Leave out a source map that is not complete by itself. A build that writes source maps reads
  * the maps of its files, and the sources they name, without asking a plugin.
  */
@@ -122,9 +130,8 @@ function withOwnMap(code: string, loader: string): string {
   const reference = mapReference(code);
   // The last reference counts. It cannot be part of anything else in a valid script.
   if (SCRIPTS.has(loader)) return `${code}\n//# ${reference}\n`;
-  // An invalid style can end inside a text or a comment, so its references are changed. The
-  // escape has the same value in a text, and makes no reference in a comment.
-  const style = code.replace(/([#@]\s*sourceMappingURL)=/g, "$1\\3d ");
+  // An invalid style can end inside a text or a comment, so its references are changed.
+  const style = withoutMapReferences(code);
   return reference === NO_SOURCE_MAP ? style : `${style}\n/*# ${reference} */\n`;
 }
 
