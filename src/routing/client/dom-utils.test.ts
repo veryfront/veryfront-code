@@ -151,6 +151,17 @@ describe("DOM Utils", () => {
       assertEquals(isInternalLink(anchor), false, "Should recognize mailto link");
     });
 
+    it("leaves links with another scheme or host to the browser", () => {
+      const hrefs = ["tel:+123", "sms:+123", "TEL:+123", " blob:x", "//cdn.example.com/a"];
+      for (const href of hrefs) {
+        assertEquals(isInternalLink(createMockAnchor(href)), false, href);
+      }
+      // A colon after the first slash belongs to the path.
+      for (const href of ["/a:b", "./a:b", "?at=10:30", "httpd"]) {
+        assertEquals(isInternalLink(createMockAnchor(href)), true, href);
+      }
+    });
+
     it("should return false for hash links", () => {
       const anchor = createMockAnchor("#section");
       assertEquals(isInternalLink(anchor), false, "Should recognize hash link");

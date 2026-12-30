@@ -443,7 +443,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     if (!response.ok) {
       perfEnd("fetch:" + path);
       // The visitor may no longer see the page, so the next click asks the server again.
-      if (isPageAddressUsed && response.status === 403) {
+      if (response.status === 401 || response.status === 403) {
         pageDataCache.delete(pageDataCacheIdentity(path));
       }
       if (recordRouteTiming) {
@@ -479,7 +479,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     }
 
     // A stopped navigation leaves nothing behind for the next one.
-    if (isPageAddressUsed && signal?.aborted) throw createAbortError();
+    if (signal?.aborted) throw createAbortError();
 
     if (triggerReloadOnVersionMismatch) {
       const checkedData = handlePageDataVersionMismatch(path, data);
@@ -487,7 +487,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     }
 
     // The next click has to ask the server again where the page leads.
-    if (isPageAddressUsed && data.redirect) pageDataCache.delete(pageDataCacheIdentity(path));
+    if (data.redirect) pageDataCache.delete(pageDataCacheIdentity(path));
     else setCachedPageData(path, data);
     return data;
   }
@@ -520,7 +520,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     if (options.trackPending !== false) {
       pendingPageDataFetches.set(cacheIdentity, request);
       // Nobody else may wait for a request that was stopped.
-      signal?.addEventListener("abort", () => isPageAddressUsed && forget(), { once: true });
+      signal?.addEventListener("abort", forget, { once: true });
     }
     return request;
   }
@@ -566,9 +566,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       log("Reusing pending page data fetch for navigation:", path);
       const data = await pending;
       emitRouteTiming("page-data", path, startedAt, { source: "deduped" });
-      return isPageAddressUsed && signal?.aborted
-        ? data
-        : handlePageDataVersionMismatch(path, data);
+      return signal?.aborted ? data : handlePageDataVersionMismatch(path, data);
     }
 
     return startPageDataFetch(path, signal, {
@@ -609,9 +607,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   /** A response that never ends must not hold up the next navigation. */
   function untilAborted<T>(result: Promise<T>, signal: AbortSignal): Promise<T> {
     return new Promise((resolve, reject) => {
-      const stop = () => {
-        if (isPageAddressUsed) reject(createAbortError());
-      };
+      const stop = () => reject(createAbortError());
       if (signal.aborted) stop();
       signal.addEventListener("abort", stop, { once: true });
       result.then(resolve, reject);
@@ -638,7 +634,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     // The second half of a double click asks for the page that is already on its way.
     const navigation = `${historyMode} ${restoreScroll ? window.location.href : requestedHref}`;
     const isOnItsWay = isNavigating && !currentAbortController?.signal.aborted;
-    if (isPageAddressUsed && isOnItsWay && navigation === pendingNavigation) return;
+    if (isOnItsWay && navigation === pendingNavigation) return;
     const navigationId = ++navigationCount;
     currentAbortController?.abort();
 
@@ -671,8 +667,8 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       const fetchTarget = (): Promise<PageDataPayload> => {
         const kept = restoreScroll && anchorPageData.get(window.location.href);
         if (isPageAddressUsed && kept) return Promise.resolve(kept);
-        // Middleware is asked about the whole address of the history entry.
-        if (isPageAddressUsed && restoreScroll) href = targetPath = path + window.location.search;
+        // The page is asked for at the whole address of the history entry.
+        if (restoreScroll) href = targetPath = path + window.location.search;
         return untilAborted(fetchPageDataForNavigation(targetPath, signal), signal);
       };
       let pageData = await fetchTarget().catch((error: unknown) => {
@@ -696,7 +692,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       if (signal.aborted) return;
 
       // The browser is already at this address, and the server redirects from there.
-      if (isPageAddressUsed && restoreScroll && pageData.redirect) {
+      if (restoreScroll && pageData.redirect) {
         window.location.reload();
         return;
       }
@@ -759,7 +755,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       router.params = normalizeRouteParams(pageData.params);
 
       perfStart("nav:render:" + href);
-      const isCurrent = () => !isPageAddressUsed || !signal.aborted;
+      const isCurrent = () => !signal.aborted;
       await untilAborted(renderPageFromData(pageData, targetPath, isCurrent), signal);
       perfEnd("nav:render:" + href);
 
@@ -789,7 +785,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     } catch (error) {
       hideNavigationProgress();
 
-      if ((isPageAddressUsed && signal.aborted) || (error as Error).name === "AbortError") {
+      if (signal.aborted || (error as Error).name === "AbortError") {
         log("Navigation aborted");
         return;
       }
@@ -804,12 +800,12 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
         logError("Page not found:", href);
       }
 
-      if (isPageAddressUsed && restoreScroll) window.location.reload();
+      if (restoreScroll) window.location.reload();
       else navigateDocument(href);
     } finally {
       isNavigating = false;
       currentAbortController = null;
-      const startNext = isPageAddressUsed ? startNextNavigation : undefined;
+      const startNext = startNextNavigation;
       startNextNavigation = undefined;
       if (startNext) void startNext();
       else processPageDataPrefetchQueue();
@@ -1317,9 +1313,9 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
 
     // This page is shown at once, so an unfinished navigation must not replace it.
     const navigation = ++navigationCount;
-    const isCurrent = () => !isPageAddressUsed || navigation === navigationCount;
+    const isCurrent = () => navigation === navigationCount;
     startNextNavigation = undefined;
-    if (isPageAddressUsed) currentAbortController?.abort();
+    currentAbortController?.abort();
     showNavigationProgress();
     try {
       // Update the router snapshot before rendering so RouterProvider reads

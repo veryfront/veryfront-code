@@ -25,11 +25,16 @@ import {
 
 const logger = rendererLogger.component("veryfront");
 
+/** Whether a link can lead to a page of this site: not another scheme, host or a hash. */
+export function isPageHref(href: string): boolean {
+  return !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href.trim());
+}
+
 export function isInternalLink(target: HTMLAnchorElement): boolean {
   const href = target.getAttribute("href");
   if (!href) return false;
 
-  if (href.startsWith("http") || href.startsWith("mailto:") || href.startsWith("#")) return false;
+  if (!isPageHref(href)) return false;
 
   const linkTarget = target.getAttribute("target");
   if (linkTarget === "_blank" || target.hasAttribute("download")) return false;

@@ -390,7 +390,8 @@ export class VeryfrontRouter {
    */
   private openDocument(path: string): boolean {
     const { history, location } = globalThis;
-    if (!this.pageLoader.opensDocuments) {
+    // With a hash, the browser would only look for it in this document.
+    if (!this.pageLoader.opensDocuments && !path.includes("#")) {
       location.assign(path);
       return true;
     }
