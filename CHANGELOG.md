@@ -6,6 +6,19 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Agent memory lasts for one request, tool call or workflow step
+
+If you set `memory` on an agent, send the full conversation with each request to
+`createAgUiHandler`, `createAgUiRuntimeHandler` or `agent.respond()`. Each request
+starts with fresh memory. The same applies to channel invocations.
+
+Each agent tool call, workflow step and loop iteration also starts fresh. Pass
+earlier output in the tool's input or the step's input or context. Supply the
+full input for each eval example, repetition and local agent trigger run.
+
+Direct calls to `agent.generate()` and `agent.stream()` keep their history
+on the instance as before.
+
 ### Breaking: Skill scripts take arguments, not environment variables
 
 `veryfront__execute_skill_script` no longer has an `env` input. This affects only

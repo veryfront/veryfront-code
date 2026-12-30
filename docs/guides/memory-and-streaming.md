@@ -8,8 +8,8 @@ Agents are stateless by default: each `stream()` / `generate()` call gets the
 messages the client sends, and nothing else. Because nothing is shared between
 calls, you can safely reuse one agent instance across concurrent runs. Fanning
 out per-item reviews or classifications over a shared instance keeps every run
-isolated. Configure `memory` on the agent to persist history across calls, and
-use `createAgUiHandler` to stream the response back.
+isolated. Configure `memory` to keep history across direct calls. For an HTTP
+route, use `createAgUiHandler` and send the full conversation with each request.
 
 Memory configuration is independent of model selection, so these examples omit
 `model` to use the Cloud default (`mistral/mistral-small-2503`) with hosted context,
@@ -25,10 +25,10 @@ or `openai/gpt-5.4-mini` with direct credentials.
 
 ## Choose a memory mode
 
-Configure memory on your agent to persist messages across calls. A configured
-agent accumulates **one shared conversation** on the instance, so reuse it
-sequentially (a single chat thread) rather than across concurrent independent
-runs. For per-item fan-out, create a fresh agent per run instead.
+With `memory` enabled, direct calls to `agent.stream()` and `agent.generate()`
+share **one conversation** on the instance. Use the same instance for successive
+turns in a single chat. For independent items processed in parallel with these
+methods, create a fresh agent per item or leave memory disabled.
 
 Request handlers work differently. `createAgUiHandler`, `createAgUiRuntimeHandler`
 and `agent.respond()` run every request on its own memory, seeded only with the
@@ -40,8 +40,14 @@ If your route calls `stream()` or `generate()` directly on one agent instance
 with memory enabled, all visitors share one conversation. To keep conversations
 separate, use a request handler or an agent without configured memory.
 
-Agent tools and workflow agent steps also use memory for one invocation. Pass
-all required instructions and context with each invocation.
+Each agent tool call, workflow step, loop iteration, eval example, eval repetition
+and local agent trigger run starts with fresh memory. Pass all required instructions
+with each call. If a step needs earlier output, include it in the step's input or
+context.
+
+For agents created with `agent()`, these framework calls use the runtime configured
+at creation. Replacing `generate` or `stream` on the instance affects direct calls
+only. Use agent middleware to customize behavior across both kinds of calls.
 
 To keep the
 stateless default explicitly (for a single-shot agent that should never persist

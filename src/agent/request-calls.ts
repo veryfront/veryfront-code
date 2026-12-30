@@ -24,6 +24,15 @@ export function getAgentRequestGenerate(agent: Agent): AgentRequestCalls["genera
   return requestCalls.get(agent)?.generate;
 }
 
+/** @internal Run one self-contained input, preserving custom agents' own dispatch. */
+export function generateAgentInvocation(
+  agent: Agent,
+  input: AgentGenerateInput,
+): Promise<AgentResponse> {
+  const generate = getAgentRequestGenerate(agent);
+  return generate ? generate(input) : agent.generate(input);
+}
+
 /** @internal External agents retain their own invocation contract. */
 export function getAgentRequestStream(agent: Agent): AgentRequestCalls["stream"] | undefined {
   return requestCalls.get(agent)?.stream;
