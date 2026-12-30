@@ -2947,6 +2947,16 @@ describe("agent/hosted/delegated-user-tools agent sharing tools", () => {
     const tools = createHostedDelegatedUserTools(client, fakeClock());
     const cases: Array<[Record<string, unknown>, string, string]> = [
       [
+        { view: "shared_agents", q: "Payments", limit: 10, cursor: "c1" },
+        `/accounts/${ACCOUNT_ID}/agents`,
+        "?limit=10&cursor=c1&q=Payments",
+      ],
+      [
+        { view: "shared_agent", publication_id: PUBLICATION_ID },
+        `/accounts/${ACCOUNT_ID}/agents/${PUBLICATION_ID}`,
+        "",
+      ],
+      [
         { view: "project_publications", project_reference: "bright-mountain", limit: 10 },
         `/accounts/${ACCOUNT_ID}/projects/bright-mountain/agent-publications`,
         "?limit=10",
@@ -2985,6 +2995,12 @@ describe("agent/hosted/delegated-user-tools agent sharing tools", () => {
     const tools = createHostedDelegatedUserTools(client, fakeClock());
     for (
       const input of [
+        { view: "shared_agents", publication_id: PUBLICATION_ID },
+        { view: "shared_agents", project_reference: "p" },
+        { view: "shared_agent" },
+        { view: "shared_agent", publication_id: PUBLICATION_ID, q: "Payments" },
+        { view: "shared_agent", publication_id: PUBLICATION_ID, cursor: "c1" },
+        { view: "shared_agent", publication_id: PUBLICATION_ID, project_reference: "p" },
         { view: "project_publications" },
         { view: "project_publications", project_reference: "p", publication_id: PUBLICATION_ID },
         { view: "project_publications", project_reference: "p", q: "ada" },
