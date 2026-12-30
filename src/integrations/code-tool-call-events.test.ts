@@ -33,7 +33,7 @@ describe("Persona account creation history", () => {
           "TOOL_CALL_END",
           "TOOL_CALL_RESULT",
         ]);
-        assertEquals(events[3].isError, outcome !== "success");
+        assertEquals(events[3]?.isError, outcome !== "success");
       });
     }
   }
@@ -45,7 +45,7 @@ describe("Persona account creation history", () => {
     }, "slack__send_message");
     recorder.arguments('{"text":"hello"}');
     await recorder.settle({ ok: true });
-    assertEquals(events[1].delta, '{"text":"hello"}');
-    assertEquals(events[3].content, { ok: true });
+    assertEquals(events[1]?.delta, '{"text":"hello"}');
+    assertEquals(events[3]?.content, { ok: true });
   });
 });
