@@ -1885,9 +1885,6 @@ export async function createRuntimeAgentStreamResponse(
       ...(deps.runIdBindsToolAuthorization === true && deps.projectAgentSandbox?.projectId
         ? { runIdBindsToolAuthorization: true }
         : {}),
-      ...(deps.projectAgentSandbox?.authToken
-        ? { authToken: deps.projectAgentSandbox.authToken }
-        : {}),
       ...(requestToolApproval ? { requestToolApproval } : {}),
       ...(deps.projectAgentSandbox === undefined
         ? {}
