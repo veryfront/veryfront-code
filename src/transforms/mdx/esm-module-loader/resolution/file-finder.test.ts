@@ -115,7 +115,7 @@ describe("resolveModuleFile", () => {
         ...mockAdapter,
         fs: {
           ...mockAdapter.fs,
-          readFile: reads.readFile.bind(reads),
+          readFile: async (path: string) => new TextDecoder().decode(await reads.readFile(path)),
           readFileBytesWithinLimit: reads.readFileBytesWithinLimit.bind(reads),
           resolveFile: () => Promise.resolve(source),
         },
@@ -177,7 +177,7 @@ describe("resolveModuleFile", () => {
         readFileBytesWithinLimit: undefined,
         readFile: () => {
           unboundedCalls++;
-          return Promise.resolve(new Uint8Array());
+          return Promise.resolve("");
         },
         resolveFile: () => Promise.resolve("components/Counter.ts"),
       },
