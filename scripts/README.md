@@ -60,8 +60,10 @@ report, run `npm run --silent metrics:dead-code -- --reporter json`.
 
 `scripts/metrics/knip.mjs` extends `knip.json` with exports and local aliases from
 the Deno workspace manifests. Knip follows imports from the CLI router and
-command entry modules to their helpers. Add entry points loaded by name to
-`knip.json`.
+command entry modules to their helpers. The entry list also covers the
+specialized loaders in [the module guide](../src/modules/README.md) and
+the public import paths enforced by `scripts/lint/ban-deep-imports.ts`.
+Add entry points loaded by name to `knip.json`.
 
 The dependency count covers the root `package.json`, which currently declares
 no dependencies. Run `deno task audit` to check the Deno workspace and
