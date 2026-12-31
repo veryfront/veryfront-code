@@ -93,6 +93,14 @@ describe("worker-page-render", () => {
         assertEquals(values[index]!.query, query);
         assertEquals(composed.tookQuery(), true);
         assertEquals(Deno.inspect(values[index]).includes("Getter"), false);
+        const other = { page: "3" };
+        const assign = () => {
+          values[index]!.query = other;
+        };
+        // The router can't be changed.
+        if (index === 0) assertThrows(assign, TypeError);
+        else assign();
+        assertEquals(values[index]!.query, index === 0 ? query : other);
       }
     } finally {
       contexts.forEach((key, index) => {

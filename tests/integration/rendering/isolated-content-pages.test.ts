@@ -414,6 +414,27 @@ export function generateMetadata() {
     });
   });
 
+  for (
+    const [name, metadata, ignores] of [
+      ["constant metadata", `metadata = { title: "Own" }`, true],
+      [
+        "metadata that takes the query",
+        `metadata = { get title() { return useRouter().query.a ?? "none"; } }`,
+        false,
+      ],
+      ["generateMetadata", `generateMetadata = () => ({ title: "Own" })`, false],
+    ] as const
+  ) {
+    it(`${ignores ? "shares" : "does not share"} an MDX page with ${name}`, async () => {
+      const source = `import { useRouter } from "veryfront/router";
+export const ${metadata};\n\n# Page\n`;
+      await inProject({ "pages/guide.mdx": source }, async (projectDir) => {
+        const { ignoresLeftOutParams } = await pageData(projectDir, "guide", true);
+        assertEquals(ignoresLeftOutParams === true, ignores);
+      });
+    });
+  }
+
   it("reads the metadata once per render", async () => {
     await inProject({
       "app/layout.tsx": ROOT_LAYOUT,

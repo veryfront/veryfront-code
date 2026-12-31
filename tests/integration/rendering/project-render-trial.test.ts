@@ -218,38 +218,44 @@ export default function Page({ value }) {
         'return <p>shown {usePageContext().query.utm_source ?? "none"}</p>;',
         'import { usePageContext } from "veryfront/context";\n',
       ),
-      "pages/words.mdx": 'export const metadata = { title: "Own" };\n\nshown\n',
-      "pages/made.mdx":
-        'export const generateMetadata = ({ query }) => ({ title: query.utm_source ?? "none" });\n\nshown\n',
+      // The worker has no router until this page renders in it.
+      "pages/late.tsx": 'import { lazy } from "react";\n' +
+        'const Late = lazy(() => import("../ui/late.tsx"));\n' +
+        plain("return <Late />;"),
+      "ui/late.tsx": 'import { useRouter } from "veryfront/router";\n' +
+        "export default function Late() {\n  const { pathname, query } = useRouter();\n" +
+        '  return <p>{`shown ${pathname} `}<b>{query.utm_source ?? "none"}</b></p>;\n}\n',
       "pages/data.tsx": "export const getServerData = () => ({ props: {} });\n" +
         plain("return <p>shown</p>;"),
     };
     await inStage("trial-query", "trial", files, async ({ visit, outcomes }) => {
       const pool = getWorkerPool();
       const execute = pool.execute.bind(pool);
-      let renders = 0;
+      const rendered: string[] = [];
       using _count = stub(pool, "execute", (...args: Parameters<typeof execute>) => {
-        if (args[2].type === "render-ssr") renders++;
+        const request = args[2];
+        if (request.type === "render-ssr") rendered.push(request.pageModulePath);
         return execute(...args);
       });
       const seen: Record<string, boolean> = {};
-      for (const name of ["plain", "path", "query", "context", "words", "made", "data"]) {
-        await assertShown(await visit(`/${name}`, { cookie: "" }), "shown");
-        renders = 0;
+      for (const name of ["late", "plain", "path", "query", "context", "data"]) {
+        const text = name === "late" ? "shown /late <" : "shown";
+        await assertShown(await visit(`/${name}`, { cookie: "" }), text);
+        rendered.length = 0;
         const html = await assertShown(
           await visit(`/${name}?utm_source=ad`, { cookie: "" }),
           "shown",
         );
-        seen[name] = renders === 0;
+        // Other pages can render in the background.
+        seen[name] = !rendered.some((path) => path.endsWith(`/pages/${name}.tsx`));
         assertEquals(html.includes(">none<"), false, name);
       }
       assertEquals(seen, {
+        late: false,
         plain: true,
         path: true,
         query: false,
         context: false,
-        words: true,
-        made: false,
         data: false,
       });
       assertEquals(outcomes.filter((outcome) => !outcome.endsWith(" rendered")), []);

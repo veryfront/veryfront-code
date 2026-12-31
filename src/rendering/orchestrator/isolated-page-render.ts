@@ -436,11 +436,15 @@ export function renderPageInProjectWorker(
 
     // Before the page renders, as on the host: when it fails, so does the
     // request, and the route's error component does not present it.
+    let metadataHasQuery = false;
     const readMetadata = async () => {
       const props = { [ISOLATED_METADATA_KEY]: metadataContext(input) };
       try {
-        const { html } = await render(pagePath, prepared, props, new Map());
-        return readIsolatedPageMetadata(html);
+        const { html, ignoresQuery } = await render(pagePath, prepared, props, new Map());
+        const read = readIsolatedPageMetadata(html);
+        // Only a `generateMetadata` ties the page to its entry, and it gets the query.
+        metadataHasQuery ||= !ignoresQuery || read.entryId !== undefined;
+        return read;
       } catch (error) {
         const refusal = unsupportedImportRefusal(error);
         if (refusal || !(error instanceof ProjectRenderError)) throw refusal ?? error;
@@ -451,7 +455,6 @@ export function renderPageInProjectWorker(
       }
     };
     let collectedMetadata: Record<string, unknown> = {};
-    let metadataHasQuery = false;
     const renderPage = async () => {
       const props = pageProps(input);
       if (!contentBundle) return await render(pagePath, prepared, props, input.layoutDataMap);
@@ -466,8 +469,6 @@ export function renderPageInProjectWorker(
       for (let attempt = 0; attempt < MAX_METADATA_ATTEMPTS; attempt++) {
         const { entryId, metadata } = await readMetadata();
         collectedMetadata = metadata;
-        // Only a `generateMetadata` ties the page to its entry, and it gets the query.
-        metadataHasQuery ||= entryId !== undefined;
         try {
           const pagePropsWithEntry = {
             ...props,

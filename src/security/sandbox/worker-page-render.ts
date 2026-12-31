@@ -28,6 +28,8 @@ const SERVER_RENDER_CONTEXT_REGISTRY_KEY = "veryfront.react.server-render-contex
 /** Must equal the key in `react/runtime/core.ts`, whose own reads of the query are not noted. */
 const WATCHED_QUERY_KEY = "veryfront.router.watchedQuery";
 
+const CONTEXT_KEYS = [ROUTER_CONTEXT_KEY, PAGE_CONTEXT_KEY, SERVER_RENDER_CONTEXT_REGISTRY_KEY];
+
 const symbolFor = Symbol.for;
 const defineProperty = Object.defineProperty;
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -67,6 +69,10 @@ export function publishWorkerRenderReact(react: unknown): void {
   });
 }
 
+function hasContext(key: string): boolean {
+  return (globalThis as Record<symbol, unknown>)[symbolFor(key)] !== undefined;
+}
+
 function contextProvider(key: string): unknown {
   const context = (globalThis as Record<symbol, unknown>)[symbolFor(key)] as
     | { Provider?: unknown }
@@ -100,13 +106,14 @@ function watchQuery<T extends { query?: unknown }>(value: T, onTaken: () => void
       return watched.query;
     },
     set: (next: unknown) => {
-      watched.query = next;
+      // The router is frozen, so this throws there and its query stays.
       defineProperty(value, "query", {
         value: next,
         writable: true,
         enumerable: true,
         configurable: true,
       });
+      watched.query = next;
     },
     enumerable: true,
     configurable: true,
@@ -121,6 +128,12 @@ export interface ComposedIsolatedPage {
   readonly element: unknown;
   /** Whether a component took the query from a framework context so far. */
   readonly tookQuery: () => boolean;
+  /**
+   * Whether a framework context was created after the element was composed, by a
+   * module that loaded while it rendered. Its consumers got no value, so the
+   * page has to be composed and rendered again.
+   */
+  readonly missesContext: () => boolean;
   /** The `<Head>` payloads registered while the element rendered. */
   readonly headRegistrations: () => IsolatedHeadRegistration[];
 }
@@ -136,6 +149,7 @@ export function composeIsolatedPage(
   layoutProps: readonly Record<string, unknown>[],
   render: IsolatedPageRenderContext,
 ): ComposedIsolatedPage {
+  const missing = CONTEXT_KEYS.filter((key) => !hasContext(key));
   let element = react.createElement(page, pageProps);
   for (let index = 0; index < layouts.length; index++) {
     element = react.createElement(layouts[index], layoutProps[index] ?? {}, element);
@@ -197,6 +211,7 @@ export function composeIsolatedPage(
   return {
     element,
     tookQuery: () => queryTaken,
+    missesContext: () => missing.some(hasContext),
     headRegistrations: () => {
       const entries: IsolatedHeadRegistration[] = [];
       for (const [payload, token] of registrations) entries.push({ token, payload });
