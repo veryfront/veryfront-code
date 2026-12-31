@@ -389,9 +389,14 @@ describe("project agent definition document fields", () => {
     ['agent({ ["security"]: SECURITY })', "warn"],
     ["const config = { security: SECURITY }; agent(config)", "warn"],
     ["config.security = SECURITY; agent(config)", "warn"],
+    // A quote or comment sign inside a regular expression or template hides nothing.
+    ["const quote = /[\"'`]|\\/*/; agent({ system: `a ${`b`} c`, security: SECURITY })", "warn"],
+    ["agent({ tools: [{ a: 1 }], security: null } satisfies Config)", "own"],
+    ["agent({ security: SECURITY ", "warn"],
+    ["agent({ tools: ", "inherit"],
   ];
   sourceCases.forEach(([source, setting], index) => {
-    it(`reads the security of code ${JSON.stringify(source)} as ${setting}`, () => {
+    it(`reads the security of code ${JSON.stringify(source)} as ${setting}`, async () => {
       const warnings: string[] = [];
       __registerLogRecordEmitter((entry) => {
         if (entry.level === "warn") warnings.push(entry.message);
@@ -399,17 +404,27 @@ describe("project agent definition document fields", () => {
       try {
         const id = `source-security-${index}`;
         const read = (projectId: string) =>
-          toRuntimeAgentDefinitionFromAgentDocument(
-            { ...DOCS.tool_ids_typescript, id, source, source_path: "agents/a.ts" },
-            id,
+          fetchHostedProjectAgentDefinition({
+            apiUrl: "https://api.example.com",
+            authToken: "token-1",
             projectId,
-          );
-        const definition = read("project-a");
-        read("project-a");
+            agentId: id,
+            fetch: stubFetch(
+              Response.json({
+                ...DOCS.tool_ids_typescript,
+                id,
+                source,
+                source_path: "agents/a.ts",
+              }),
+              [],
+            ),
+          });
+        const definition = await read("project-a");
+        await read("project-a");
         assertEquals(definition.security, undefined);
         assertEquals(definition.inheritSecurity, setting === "own" ? undefined : true);
         assertEquals(warnings.length, setting === "warn" ? 1 : 0);
-        read("project-b");
+        await read("project-b");
         assertEquals(warnings.length, setting === "warn" ? 2 : 0);
       } finally {
         __resetLogRecordEmitterForTests();

@@ -141,6 +141,9 @@ export const COMMON_BLOCKED_PATTERNS = {
   ],
 };
 
+const COLON = 58;
+const SLASH = 47;
+
 const CARD_NUMBER_REPLACEMENTS = cardNumberReplacements();
 
 /**
@@ -268,6 +271,8 @@ const TRUSTED_WORD_PATTERN = String.raw`\w`;
 const hasOwn = Object.hasOwn;
 const isArray = Array.isArray;
 const objectEntries = Object.entries;
+const numberToText = String;
+const absoluteNumber = Math.abs;
 const regexpExec = RegExp.prototype.exec;
 const regexpReplace = RegExp.prototype[Symbol.replace];
 const applyRegExp = Reflect.apply;
@@ -587,8 +592,8 @@ function defineFilteredProperty(
  * more often a timestamp in microseconds.
  */
 function assertNoCardNumber(value: unknown): void {
-  if (typeof value !== "number" && typeof value !== "bigint") return;
-  const text = `${value < 0 ? -value : value}`;
+  if (typeof value !== "number") return;
+  const text = numberToText(absoluteNumber(value));
   const first = privateTextCharCodeAt(text, 0) - 48;
   if (first < 2 || first > 6) return;
   for (let index = 0; index < CARD_NUMBER_REPLACEMENTS.length; index++) {
@@ -625,9 +630,15 @@ export function createStreamingPIIFilter(json = false) {
       },
     };
   }
-  // Test the character before the lookbehind, so that only `:` and `/` look back.
-  const boundary =
-    /[^A-Z0-9_@.%+()\s:/-]|[:/](?<!\d[:/]|\bssh:\/{0,2}|\bgit@[A-Z0-9.-]+[:/])|(?<![0-9)])\s/gi;
+  const boundary = /[^A-Z0-9_@.%+()\s-]|(?<![0-9)])\s/gi;
+  // Checked only after `:` and `/`, so that no other character looks back.
+  const heldPrefix = /(?<=\d[:/]|\bssh:\/{0,2}|\bgit@[A-Z0-9.-]+[:/])/iy;
+  function isHeld(end: number): boolean {
+    const code = privateTextCharCodeAt(pending, end - 1);
+    if (code !== COLON && code !== SLASH) return false;
+    heldPrefix.lastIndex = end;
+    return applyRegExp(regexpExec, heldPrefix, [pending]) !== null;
+  }
   function take(end: number): string {
     if (!end) return "";
     const text = privateTextSlice(pending, 0, end);
@@ -640,7 +651,9 @@ export function createStreamingPIIFilter(json = false) {
       pending += delta;
       boundary.lastIndex = previous;
       let end = 0;
-      while (applyRegExp(regexpExec, boundary, [pending])) end = boundary.lastIndex;
+      while (applyRegExp(regexpExec, boundary, [pending])) {
+        if (!isHeld(boundary.lastIndex)) end = boundary.lastIndex;
+      }
       // Preserve a single provider chunk when possible. A following delta
       // or the end of the segment settles its last token.
       if (!previous && end < pending.length) return "";

@@ -247,38 +247,28 @@ function parseMarkdownSourceDefinition(
   return definition;
 }
 
+function hasMarkdownSource(document: Record<string, unknown>): boolean {
+  return readString(document, "source_path")?.toLowerCase().endsWith(".md") === true;
+}
+
 /**
  * Read the authored `security` setting. Code cannot be evaluated here, so an
  * agent whose code names the streaming option is masked, whatever its value.
- * Where the code can set the option without naming it, the child uses the
- * setting of the agent that starts it.
  */
 function readSourceSecurity(
   document: Record<string, unknown>,
   agentId: string,
   projectId: string | undefined,
-): Pick<HostedProjectAgentDefinition, "security" | "inheritSecurity"> {
+): RuntimeAgentMarkdownDefinition["security"] {
   const source = readOwn(document, "source");
-  if (typeof source !== "string") return { inheritSecurity: true };
-  if (!readString(document, "source_path")?.toLowerCase().endsWith(".md")) {
-    if (source.includes("filterStreamedPII")) {
-      return { security: { output: { filterStreamedPII: true } } };
-    }
-    const setting = readAgentSourceSecurity(source);
-    if (setting === "unreadable") {
-      warnAboutAgentSecurityOnce(
-        agentId,
-        'sets "security" to a value that cannot be read from its code. As a child agent it uses ' +
-          "the streaming masking of the agent that starts it. To set its own, write " +
-          "security: { output: { filterStreamedPII: true } } in the agent definition.",
-        projectId,
-      );
-    }
-    return setting === "unreadable" || setting === "unknown" ? { inheritSecurity: true } : {};
+  if (typeof source !== "string") return undefined;
+  if (!hasMarkdownSource(document)) {
+    return source.includes("filterStreamedPII")
+      ? { output: { filterStreamedPII: true } }
+      : undefined;
   }
   try {
-    const security = parseRuntimeAgentMarkdownSecurity(agentId, source, projectId);
-    return security === undefined ? {} : { security };
+    return parseRuntimeAgentMarkdownSecurity(agentId, source, projectId);
   } catch (error) {
     throw unsupportedSource(
       agentId,
@@ -288,6 +278,32 @@ function readSourceSecurity(
       }).`,
     );
   }
+}
+
+/**
+ * Whether the agent can set `security` in a way that its document does not
+ * show. The child then uses the setting of the agent that starts it.
+ */
+async function inheritsSecurity(
+  document: unknown,
+  agentId: string,
+  projectId: string,
+): Promise<boolean> {
+  if (!isRecord(document)) return false;
+  const source = readOwn(document, "source");
+  if (typeof source !== "string") return true;
+  if (hasMarkdownSource(document)) return false;
+  const setting = await readAgentSourceSecurity(source, readString(document, "source_path"));
+  if (setting === "unreadable") {
+    warnAboutAgentSecurityOnce(
+      agentId,
+      'sets "security" to a value that cannot be read from its code. As a child agent it uses ' +
+        "the streaming masking of the agent that starts it. To set its own, write " +
+        "security: { output: { filterStreamedPII: true } } in the agent definition.",
+      projectId,
+    );
+  }
+  return setting === "unreadable" || setting === "unknown";
 }
 
 /**
@@ -323,6 +339,8 @@ export function toRuntimeAgentDefinitionFromAgentDocument(
   const maxSteps = readNumber(document, "max_steps");
   const parallelToolCalls = readOwn(document, "parallel_tool_calls");
 
+  const security = readSourceSecurity(document, expectedAgentId, projectId);
+
   return {
     id: expectedAgentId,
     name: readString(document, "name") ?? expectedAgentId,
@@ -332,7 +350,7 @@ export function toRuntimeAgentDefinitionFromAgentDocument(
     ...(temperature === undefined ? {} : { temperature }),
     ...(maxSteps === undefined ? {} : { maxSteps }),
     ...(typeof parallelToolCalls === "boolean" ? { parallelToolCalls } : {}),
-    ...readSourceSecurity(document, expectedAgentId, projectId),
+    ...(security === undefined ? {} : { security }),
     ...(isRecord(thinking) && typeof thinking.enabled === "boolean"
       ? {
         thinking: {
@@ -483,7 +501,14 @@ export async function fetchHostedProjectAgentDefinition(
         }`,
       );
     }
-    return toRuntimeAgentDefinitionFromAgentDocument(document, input.agentId, input.projectId);
+    const definition = toRuntimeAgentDefinitionFromAgentDocument(
+      document,
+      input.agentId,
+      input.projectId,
+    );
+    if (definition.security !== undefined) return definition;
+    const inheritSecurity = await inheritsSecurity(document, input.agentId, input.projectId);
+    return inheritSecurity ? { ...definition, inheritSecurity } : definition;
   } finally {
     clearTimeout(timer);
     input.abortSignal?.removeEventListener("abort", abortFromParent);
