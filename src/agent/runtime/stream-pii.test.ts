@@ -1,10 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import {
   __registerLogRecordEmitter,
   __resetLogRecordEmitterForTests,
+  getBaseLogger,
 } from "#veryfront/utils/logger/logger.ts";
 import { cacheMiddleware } from "../middleware/cache/cache.ts";
 import { agent } from "../factory.ts";
@@ -64,10 +66,14 @@ describe("streamed assistant PII", () => {
       "1766789012",
       "https://shop.example/item/1234567890",
       "3.1415926535",
-      "+3.1415926535",
       "const id = 5551234567;",
       "const next = x+1234567890;",
       "Order 1766789012 shipped at 1766789013.",
+      "555.1234567",
+      "f(555.1234567, 1766789012)",
+      "id-1766789012",
+      "2026-12-31 1766789012",
+      "12:30 1766789012",
     ].map((text): [string, string] => [text, text]),
     // The user@host part of an SSH remote is not an email address.
     ...[
@@ -75,6 +81,8 @@ describe("streamed assistant PII", () => {
       "git clone git@github.com:org/repo.git now",
       "git clone ssh://git@github.com/org/repo.git",
       "git clone ssh://git@git.example.com:2222/org/repo.git",
+      "git@example.com:~/repo.git git@example.com:/srv/repo.git git@example.com:../repo.git",
+      "git@example.com:.dotfiles",
     ].map((text): [string, string] => [text, text]),
     ["+1 555 123 4567", "[PHONE]"],
     ["+15551234567", "[PHONE]"],
@@ -90,6 +98,24 @@ describe("streamed assistant PII", () => {
     ["555 123 4567", "[PHONE]"],
     ["Call (555-123-4567) or +15551234567, ok?", "Call ([PHONE]) or [PHONE], ok?"],
     ["[Call](tel:+15551234567) 1766789012", "[Call](tel:[PHONE]) 1766789012"],
+    ["555-1234567", "[PHONE]"],
+    ["555 1234567", "[PHONE]"],
+    ["555123-4567", "[PHONE]"],
+    ["(555)1234567", "[PHONE]"],
+    ["555) 123-4567", "[PHONE]"],
+    ["1-5551234567", "1-[PHONE]"],
+    ["1 5551234567", "1 [PHONE]"],
+    ["1.555.1234567", "1.[PHONE]"],
+    ["+1.5551234567", "[PHONE]"],
+    ["a+1 5551234567", "a[PHONE]"],
+    ["a+15551234567", "a[PHONE]"],
+    ["+5551234567", "[PHONE]"],
+    ["+555.1234567", "[PHONE]"],
+    // Only ssh:// makes the slash form a remote, and a path follows the colon directly.
+    ["https://git@example.com/org/repo", "https://[EMAIL]/org/repo"],
+    ["git@example.com/org/repo", "[EMAIL]/org/repo"],
+    ["ssh://git@example.com:", "ssh://[EMAIL]:"],
+    ["git@example.com:... or git@example.com:-", "[EMAIL]:... or [EMAIL]:-"],
     ["Mail support@example.com: open", "Mail [EMAIL]: open"],
     ["Mail git@example.com: open", "Mail [EMAIL]: open"],
     ["Mail git@example.com:", "Mail [EMAIL]:"],
@@ -130,6 +156,78 @@ describe("streamed assistant PII", () => {
       (await new OutputFilter({ filterPII: true }).filter(partial, true)).filtered,
       expected,
     );
+  });
+
+  const structuredCases: Array<[json: string, expected: string | Error]> = [
+    ['{"user@example.org":1}', '{"[EMAIL]":1}'],
+    [
+      '{"a":[{"user@example.org":{"b":"user@example.org"}}]}',
+      '{"a":[{"[EMAIL]":{"b":"[EMAIL]"}}]}',
+    ],
+    ['{"a@example.org":1,"b@example.org":2}', new Error("same after masking")],
+    ['{"[EMAIL]":1,"b@example.org":2}', new Error("same after masking")],
+    ['{"card":4242424242424242}', new Error("contains a card number")],
+    ['{"card":[-4242424242424242]}', new Error("contains a card number")],
+    ['{"card":4.242424242424242e15}', new Error("contains a card number")],
+    ['{"card":378282246310005}', new Error("contains a card number")],
+    ['{"card":"4242424242424242"}', '{"card":"[CREDIT_CARD]"}'],
+    ...[
+      '{"card":4242424242424241}',
+      '{"seconds":1766789012,"ms":1766789012345,"us":1766789012345674}',
+      '{"phone":15551234567,"ratio":0.4242424242424242,"n":-1.5,"ok":true,"none":null}',
+    ].map((json): [string, string] => [json, json]),
+  ];
+  for (const [json, expected] of structuredCases) {
+    it(`masks structured output everywhere: ${json}`, async () => {
+      const complete = async () =>
+        (await new OutputFilter({ filterPII: true }).filter(json, true)).filtered;
+      const streamed = (size: number) => {
+        const filter = createStreamingPIIFilter(true);
+        for (let start = 0; start < json.length; start += size) {
+          assertEquals(filter.push(json.slice(start, start + size)), "");
+        }
+        return filter.flush();
+      };
+      const run = async (stream: boolean) => {
+        const model = scriptedModel([{ text: json }]);
+        Object.defineProperty(model, "runtimeCapabilities", { value: { structuredOutput: true } });
+        const assistant = agent({
+          model: model.modelId,
+          system: "Answer.",
+          tools: false,
+          skills: false,
+          security: MASK_STREAMS,
+          outputSchema: defineSchema((v) => v.record(v.string(), v.unknown()))(),
+          resolveModelTransport: async () => ({ model }),
+        });
+        if (!stream) return (await assistant.generate({ input: "Data?" })).text;
+        const wire = await (await assistant.stream({ messages: [] })).toDataStreamResponse().text();
+        return wire;
+      };
+      if (typeof expected === "string") {
+        assertEquals(await complete(), expected);
+        for (const size of [1, 7, json.length]) assertEquals(streamed(size), expected);
+        assertEquals(await run(false), expected);
+        assertEquals((await run(true)).includes(JSON.stringify(expected).slice(1, -1)), true);
+        return;
+      }
+      await assertRejects(complete, Error, expected.message);
+      for (const size of [1, 7, json.length]) {
+        assertThrows(() => streamed(size), Error, expected.message);
+      }
+      await assertRejects(() => run(false), Error, expected.message);
+      const wire = await run(true);
+      assertEquals(wire.includes('"type":"error"'), true);
+      assertEquals(wire.includes("text-delta"), false);
+      assertEquals(/424242424|82246310005|example\.org/.test(wire), false);
+    });
+  }
+
+  it("filters custom blocked patterns without PII masking and leaves numbers alone", async () => {
+    const { filtered, violations } = await new OutputFilter({ blockedPatterns: [/secret/] })
+      .filter('{"secret":4242424242424242,"user@example.org":1}', true);
+    assertEquals(filtered, '{"[REDACTED]":4242424242424242,"user@example.org":1}');
+    assertEquals(violations.length, 1);
   });
 
   it("masks text and structured output when a hosted response has no provider stream", async () => {
@@ -418,6 +516,15 @@ describe("streamed assistant PII", () => {
         [{ filterStreamedPII: true }, "security.filterStreamedPII"],
         [{ output: "mask" }, "security.output"],
         [{ output: { filterStreamedPii: true } }, "security.output.filterStreamedPii"],
+        [Object.create(MASK_STREAMS), "security.output"],
+        [
+          Object.defineProperty({}, "output", { get: () => MASK_STREAMS.output }),
+          "security.output",
+        ],
+        [{ output: new Map([["filterStreamedPII", true]]) }, "security.output"],
+        [new Map([["output", MASK_STREAMS.output]]), "security"],
+        [{ output: Object.create(MASK_STREAMS.output) }, "security.output.filterStreamedPII"],
+        [{ output: { filterStreamedPII: undefined } }, "security.output.filterStreamedPII"],
         [
           { extra: 1, output: { ...MASK_STREAMS.output, other: 1 } },
           "security.extra, security.output.other",
@@ -435,13 +542,25 @@ describe("streamed assistant PII", () => {
           `Agent "${id}" has security settings that have no effect: ${named}. ` +
           "To mask streamed answers, set security.output.filterStreamedPII to true.",
         ]);
-        assertEquals(assistant.config.security, index === 5 ? MASK_STREAMS : undefined);
+        assertEquals(
+          assistant.config.security,
+          index === cases.length - 1 ? MASK_STREAMS : undefined,
+        );
       });
       warnings.length = 0;
       for (const security of [undefined, false, {}, { output: {} }, MASK_STREAMS] as const) {
         agent({ id: "valid-security", system: "Answer.", security });
       }
       assertEquals(warnings, []);
+
+      // Two projects can use the same agent ID.
+      for (const projectId of ["project-a", "project-b", "project-a"]) {
+        runWithRequestContext(
+          { logger: getBaseLogger("AGENT"), requestId: "request", projectId },
+          () => agent({ id: "shared-security", system: "Answer.", security: true as never }),
+        );
+      }
+      assertEquals(warnings.length, 2);
     } finally {
       __resetLogRecordEmitterForTests();
     }

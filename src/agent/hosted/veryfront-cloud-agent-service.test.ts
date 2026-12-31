@@ -2306,6 +2306,51 @@ Deno.test("hosted child execution config reads a same-ID agent in another projec
   assert(!systemIncludes(config.system, "LOCAL DEPLOYMENT INSTRUCTIONS"));
 });
 
+Deno.test("a saved child uses its caller's security when its code cannot be read", async () => {
+  const masked = { output: { filterStreamedPII: true } };
+  const unmasked = { output: { filterStreamedPII: false } };
+  const document = API_AGENT_SOURCE_DOCUMENTS.tool_ids_typescript;
+  for (
+    const [source, caller, expected] of [
+      ["agent({ security: SECURITY })", masked, masked],
+      ["agent({ security: SECURITY })", undefined, undefined],
+      ["agent({ security: SECURITY })", unmasked, unmasked],
+      [null, masked, masked],
+      ["agent({ security: false })", masked, undefined],
+      ["agent({})", masked, undefined],
+      ["agent({ security: { output: { filterStreamedPII: on } } })", undefined, masked],
+    ] as const
+  ) {
+    const config = await withMockFetch(
+      () => Promise.resolve(Response.json({ ...document, source, source_path: "agents/a.ts" })),
+      () =>
+        veryfrontCloudAgentServiceInternals.resolveHostedChildAgentExecutionConfig(
+          {
+            options: { mcpServers: [] },
+            infrastructure: { getConfig: () => ({ VERYFRONT_API_URL: "https://api.example.com" }) },
+            discoveryResult: { agents: new Map() },
+            projectSteeringByAgentId: new Map([[document.id, {
+              getProjectInstructions: () => Promise.resolve(""),
+              getSkillsConfig: () => Promise.resolve([]),
+            }]]),
+            trace: (_name: string, operation: () => unknown) => operation(),
+          } as never,
+          {
+            authToken: "token-1",
+            projectId: "target-project",
+            branchId: null,
+            agentId: "veryfront",
+          },
+          document.id,
+          "target-project",
+          undefined,
+          caller,
+        ),
+    );
+    assertEquals(config?.security, expected, `${source} with ${JSON.stringify(caller)}`);
+  }
+});
+
 for (
   const [security, expected] of [
     [undefined, "Contact user@example.org"],

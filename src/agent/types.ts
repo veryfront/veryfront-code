@@ -456,7 +456,8 @@ export interface AgentConfig<TOutput = any> {
   /**
    * Default protections: prompt injection blocking, and masking of personal data
    * in complete answers. Set to `false` to disable them. Streamed answers are
-   * masked only with `{ output: { filterStreamedPII: true } }`.
+   * masked only with `{ output: { filterStreamedPII: true } }`. Reasoning text
+   * is never masked.
    */
   security?: false | AgentSecurityConfig;
 }

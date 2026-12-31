@@ -211,7 +211,11 @@ import { repairToolCall } from "./repair-tool-call.ts";
 import { createSensitiveToolInputs, type SensitiveToolInputs } from "./sensitive-tool-inputs.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import { readSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
-import { filterOutputPII, securityMiddleware } from "../middleware/security/validator.ts";
+import {
+  filterOutputPII,
+  filterStructuredPII,
+  securityMiddleware,
+} from "../middleware/security/validator.ts";
 import { MiddlewareChain } from "../middleware/chain.ts";
 import {
   getTurnInputValidator,
@@ -5250,8 +5254,13 @@ export class AgentRuntime {
               )
               : result;
             if (this.#filterStreamedPII && (terminalCompleted || !streamedResponseText)) {
+              const structured = readStructuredAgentOutput(response);
+              const data = structured?.data === undefined
+                ? undefined
+                : filterStructuredPII(structured.data);
               response = copyOutputSchemaParser(response, {
                 ...response,
+                ...(data === undefined ? {} : { data, object: data }),
                 messages: mapPrivateArray(response.messages, (message) => {
                   if (message.role !== "assistant" || existingMessageIds.has(message.id)) {
                     return message;

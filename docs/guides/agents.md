@@ -829,24 +829,31 @@ security:
 ```
 
 A child agent that has no definition of its own uses the setting of the agent
-that starts it.
+that starts it. In hosted runs, so does a saved child agent whose code sets
+`security` to a value that cannot be read, such as an imported constant. The
+agent logs a warning. Write the setting out in the agent definition to avoid this.
 
 `filterStreamedPII` must be `true` or `false`, otherwise creating the agent
 throws an error. Any other unknown `security` value or setting has no effect.
 The agent keeps its default protections and logs a warning that names the setting.
 
-| Data                      | Label           | What the agent masks                                                                                                                                                                                                                             |
-| ------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Email address             | `[EMAIL]`       | Addresses such as `user@example.com`. An SSH remote such as `git@example.com:org/repo.git` stays as it is.                                                                                                                                       |
-| Phone number              | `[PHONE]`       | Numbers with a leading `+` and 10 to 15 digits, such as `+15551234567`. Also 10-digit numbers in groups of 3, 3 and 4, such as `(555) 123-4567`, `555-123-4567`, `555.123.4567` and `555 123 4567`, with or without a country code such as `+1`. |
-| US Social Security number | `[SSN]`         | Numbers written as `123-45-6789`.                                                                                                                                                                                                                |
-| Card number               | `[CREDIT_CARD]` | 16-digit numbers, and 15-digit numbers that start with 34 or 37, that pass the card checksum.                                                                                                                                                    |
+| Data                      | Label           | What the agent masks                                                                                                                                                                                                                |
+| ------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Email address             | `[EMAIL]`       | Addresses such as `user@example.com`. An SSH remote such as `git@example.com:org/repo.git` stays as it is.                                                                                                                          |
+| Phone number              | `[PHONE]`       | 10-digit numbers with at least one separator, such as `(555) 123-4567`, `555-123-4567` and `555 1234567`, with or without a country code such as `+1`. Also numbers with a leading `+` and 10 to 15 digits, such as `+15551234567`. |
+| US Social Security number | `[SSN]`         | Numbers written as `123-45-6789`.                                                                                                                                                                                                   |
+| Card number               | `[CREDIT_CARD]` | 16-digit numbers, and 15-digit numbers that start with 34 or 37, that pass the card checksum.                                                                                                                                       |
 
-Digits without a leading `+` or separators, such as `1766789012`, are not
-masked as phone numbers. This keeps unformatted timestamps, order numbers, IDs
-in URLs and decimals readable. A number with phone separators is masked
-wherever it appears, including in a URL. International numbers with other
-groupings, such as `+44 20 7946 0958`, are not masked.
+Two kinds of 10-digit numbers are not masked as phone numbers:
+
+- **10 digits without a separator or a leading `+`**, such as `1766789012`. These
+  are often timestamps, order numbers or IDs in URLs.
+- **A single dot after the first 3 digits**, such as `555.1234567`. This looks like
+  a decimal number.
+
+Any other number with phone separators is masked wherever it appears, including
+in a URL. International numbers with other groupings, such as
+`+44 20 7946 0958`, are not masked.
 
 With streaming masking on, the agent holds text that could be part of a
 match, even if the provider splits an address across chunks. The stream,
@@ -854,9 +861,16 @@ match, even if the provider splits an address across chunks. The stream,
 text. Chunk boundaries can differ from the provider's. The filter applies
 to each text segment separately. It does not scan tool inputs or results.
 
+Reasoning text is not masked, even with `filterStreamedPII: true`. If a model
+returns reasoning, do not show or store it where personal data must not appear.
+
 If you also set `outputSchema`, the agent holds each complete JSON text
-segment before sending it. It masks string values and preserves keys, numbers and booleans,
-so numeric fields such as timestamps stay valid for their schema.
+segment before sending it. In structured output, streamed or complete, the agent
+masks strings and object keys. Numbers and booleans stay as they are, so fields
+such as timestamps stay valid for their schema. Two cases fail with an error:
+
+- A number that is a valid card number. Use a string for that field.
+- Two keys that are the same after masking. Return this data as a list.
 
 Set `security: false` in code to keep the original text everywhere. This also
 disables the default prompt injection check. Use it only with trusted input.

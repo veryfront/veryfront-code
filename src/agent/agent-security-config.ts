@@ -1,5 +1,7 @@
 import { CONFIG_INVALID } from "#veryfront/errors";
+import { tryGetCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
+import { getRequestContext } from "#veryfront/utils/logger/request-context.ts";
 
 /** Default protections an agent can adjust. */
 export interface AgentSecurityConfig {
@@ -7,7 +9,8 @@ export interface AgentSecurityConfig {
   output?: {
     /**
      * Mask personal data in streamed answers before they are delivered and saved.
-     * Complete answers from `generate()` are masked either way.
+     * Complete answers from `generate()` are masked either way. Reasoning text
+     * is never masked.
      *
      * @default false
      */
@@ -15,6 +18,8 @@ export interface AgentSecurityConfig {
   };
 }
 
+const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const getPrototypeOf = Object.getPrototypeOf;
 const objectHasOwn = Object.hasOwn;
 const objectKeys = Object.keys;
 const isArray = Array.isArray;
@@ -23,8 +28,14 @@ const MAX_REMEMBERED_WARNINGS = 1_000;
 /** Runtimes are often rebuilt per request, so remember what was reported. */
 const reportedWarnings = new Set<string>();
 
-function isSettings(value: unknown): value is Record<string, unknown> {
+function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !isArray(value);
+}
+
+/** An object literal, unlike a Map or a class instance. */
+function isPlainObject(value: Record<string, unknown>): boolean {
+  const prototype = getPrototypeOf(value);
+  return prototype === null || getPrototypeOf(prototype) === null;
 }
 
 function unknownKeys(value: Record<string, unknown>, path: string, known: string): string[] {
@@ -45,22 +56,58 @@ export function readAgentSecurityConfig(
   security: unknown,
 ): { config: false | AgentSecurityConfig | undefined; ignored: string[] } {
   if (security === undefined || security === false) return { config: security, ignored: [] };
-  if (!isSettings(security)) return { config: undefined, ignored: ["security"] };
+  if (!isObject(security)) return { config: undefined, ignored: ["security"] };
   const ignored = unknownKeys(security, "security", "output");
-  const output = objectHasOwn(security, "output") ? security.output : undefined;
+  const descriptor = getOwnPropertyDescriptor(security, "output");
+  if (!descriptor) {
+    // An inherited setting has no effect. Neither has a Map entry.
+    if ("output" in security) ignored.push("security.output");
+    else if (!isPlainObject(security) && ignored.length === 0) ignored.push("security");
+    return { config: undefined, ignored };
+  }
+  // A getter is not read: it could answer differently the next time.
+  if (!objectHasOwn(descriptor, "value")) {
+    return { config: undefined, ignored: [...ignored, "security.output"] };
+  }
+  const output: unknown = descriptor.value;
   if (output === undefined) return { config: undefined, ignored };
-  if (!isSettings(output)) return { config: undefined, ignored: [...ignored, "security.output"] };
+  if (!isObject(output)) return { config: undefined, ignored: [...ignored, "security.output"] };
   ignored.push(...unknownKeys(output, "security.output", "filterStreamedPII"));
-  const filterStreamedPII = objectHasOwn(output, "filterStreamedPII")
-    ? output.filterStreamedPII
-    : undefined;
-  if (filterStreamedPII === undefined) return { config: undefined, ignored };
+  const setting = getOwnPropertyDescriptor(output, "filterStreamedPII");
+  if (!setting) {
+    if ("filterStreamedPII" in output) ignored.push("security.output.filterStreamedPII");
+    else if (!isPlainObject(output) && ignored.length === 0) ignored.push("security.output");
+    return { config: undefined, ignored };
+  }
+  const filterStreamedPII: unknown = setting.value;
+  if (objectHasOwn(setting, "value") && filterStreamedPII === undefined) {
+    return { config: undefined, ignored: [...ignored, "security.output.filterStreamedPII"] };
+  }
   if (typeof filterStreamedPII !== "boolean") {
     throw CONFIG_INVALID.create({
       detail: 'Agent "security.output.filterStreamedPII" must be true or false.',
     });
   }
   return { config: { output: { filterStreamedPII } }, ignored };
+}
+
+function activeProject(): string | undefined {
+  const request = getRequestContext();
+  return request?.projectId ?? request?.projectSlug ?? tryGetCacheKeyContext()?.projectId;
+}
+
+/** Log a warning about an agent once per project. */
+export function warnAboutAgentSecurityOnce(
+  agentId: string,
+  detail: string,
+  projectId: string | undefined = activeProject(),
+): void {
+  const warning = `Agent "${agentId}" ${detail}`;
+  const key = JSON.stringify([projectId ?? null, warning]);
+  if (reportedWarnings.has(key)) return;
+  if (reportedWarnings.size >= MAX_REMEMBERED_WARNINGS) reportedWarnings.clear();
+  reportedWarnings.add(key);
+  agentLogger.warn(warning, projectId === undefined ? undefined : { project_id: projectId });
 }
 
 /**
@@ -70,17 +117,16 @@ export function readAgentSecurityConfig(
 export function normalizeAgentSecurityConfig(
   security: unknown,
   agentId: string,
+  projectId?: string,
 ): false | AgentSecurityConfig | undefined {
   const { config, ignored } = readAgentSecurityConfig(security);
   if (ignored.length > 0) {
-    const warning =
-      `Agent "${agentId}" has security settings that have no effect: ${ignored.join(", ")}. ` +
-      "To mask streamed answers, set security.output.filterStreamedPII to true.";
-    if (!reportedWarnings.has(warning)) {
-      if (reportedWarnings.size >= MAX_REMEMBERED_WARNINGS) reportedWarnings.clear();
-      reportedWarnings.add(warning);
-      agentLogger.warn(warning);
-    }
+    warnAboutAgentSecurityOnce(
+      agentId,
+      `has security settings that have no effect: ${ignored.join(", ")}. ` +
+        "To mask streamed answers, set security.output.filterStreamedPII to true.",
+      projectId,
+    );
   }
   return config;
 }

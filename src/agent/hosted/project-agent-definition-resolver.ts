@@ -36,6 +36,8 @@
  * on behalf of an environment-target run fails closed instead of reading the
  * project's current source.
  */
+import { warnAboutAgentSecurityOnce } from "#veryfront/agent/agent-security-config.ts";
+import { readAgentSourceSecurity } from "./agent-source-security.ts";
 import {
   parseRuntimeAgentMarkdownDefinition,
   parseRuntimeAgentMarkdownSecurity,
@@ -94,6 +96,8 @@ export type FetchHostedProjectAgentDefinitionInput = {
 export type HostedProjectAgentDefinition = RuntimeAgentMarkdownDefinition & {
   /** Models an `invoke_agent.model` override may select; empty or absent allows any. */
   allowedModels?: string[];
+  /** The code may set `security` in a way that cannot be read, so use the caller's. */
+  inheritSecurity?: boolean;
 };
 
 /** Fetches a saved project agent definition, or throws {@link HostedChildAgentResolutionError}. */
@@ -246,20 +250,35 @@ function parseMarkdownSourceDefinition(
 /**
  * Read the authored `security` setting. Code cannot be evaluated here, so an
  * agent whose code names the streaming option is masked, whatever its value.
+ * Where the code can set the option without naming it, the child uses the
+ * setting of the agent that starts it.
  */
 function readSourceSecurity(
   document: Record<string, unknown>,
   agentId: string,
-): RuntimeAgentMarkdownDefinition["security"] {
+  projectId: string | undefined,
+): Pick<HostedProjectAgentDefinition, "security" | "inheritSecurity"> {
   const source = readOwn(document, "source");
-  if (typeof source !== "string") return undefined;
+  if (typeof source !== "string") return { inheritSecurity: true };
   if (!readString(document, "source_path")?.toLowerCase().endsWith(".md")) {
-    return source.includes("filterStreamedPII")
-      ? { output: { filterStreamedPII: true } }
-      : undefined;
+    if (source.includes("filterStreamedPII")) {
+      return { security: { output: { filterStreamedPII: true } } };
+    }
+    const setting = readAgentSourceSecurity(source);
+    if (setting === "unreadable") {
+      warnAboutAgentSecurityOnce(
+        agentId,
+        'sets "security" to a value that cannot be read from its code. As a child agent it uses ' +
+          "the streaming masking of the agent that starts it. To set its own, write " +
+          "security: { output: { filterStreamedPII: true } } in the agent definition.",
+        projectId,
+      );
+    }
+    return setting === "unreadable" || setting === "unknown" ? { inheritSecurity: true } : {};
   }
   try {
-    return parseRuntimeAgentMarkdownSecurity(agentId, source);
+    const security = parseRuntimeAgentMarkdownSecurity(agentId, source, projectId);
+    return security === undefined ? {} : { security };
   } catch (error) {
     throw unsupportedSource(
       agentId,
@@ -279,6 +298,7 @@ function readSourceSecurity(
 export function toRuntimeAgentDefinitionFromAgentDocument(
   document: unknown,
   expectedAgentId: string,
+  projectId?: string,
 ): HostedProjectAgentDefinition {
   if (!isRecord(document) || readString(document, "id") !== expectedAgentId) {
     throw new HostedChildAgentResolutionError(
@@ -302,7 +322,6 @@ export function toRuntimeAgentDefinitionFromAgentDocument(
   const temperature = readNumber(document, "temperature");
   const maxSteps = readNumber(document, "max_steps");
   const parallelToolCalls = readOwn(document, "parallel_tool_calls");
-  const security = readSourceSecurity(document, expectedAgentId);
 
   return {
     id: expectedAgentId,
@@ -313,7 +332,7 @@ export function toRuntimeAgentDefinitionFromAgentDocument(
     ...(temperature === undefined ? {} : { temperature }),
     ...(maxSteps === undefined ? {} : { maxSteps }),
     ...(typeof parallelToolCalls === "boolean" ? { parallelToolCalls } : {}),
-    ...(security === undefined ? {} : { security }),
+    ...readSourceSecurity(document, expectedAgentId, projectId),
     ...(isRecord(thinking) && typeof thinking.enabled === "boolean"
       ? {
         thinking: {
@@ -464,7 +483,7 @@ export async function fetchHostedProjectAgentDefinition(
         }`,
       );
     }
-    return toRuntimeAgentDefinitionFromAgentDocument(document, input.agentId);
+    return toRuntimeAgentDefinitionFromAgentDocument(document, input.agentId, input.projectId);
   } finally {
     clearTimeout(timer);
     input.abortSignal?.removeEventListener("abort", abortFromParent);

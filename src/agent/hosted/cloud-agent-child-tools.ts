@@ -485,6 +485,7 @@ export async function resolveHostedChildAgentExecutionConfig(
   childAgentId: string,
   projectId: string,
   abortSignal?: AbortSignal,
+  inheritedSecurity?: AgentSecurityConfig,
 ): Promise<DefaultHostedChildAgentExecutionConfig | undefined> {
   const branchId = projectId === taskContext.projectId ? taskContext.branchId : null;
   // A locally discovered agent ships with this deployment, so its tools are
@@ -555,6 +556,7 @@ export async function resolveHostedChildAgentExecutionConfig(
     ? agentConfig.deniedTools?.some(isLoadSkillToolName) !== true
     : toolNames.some(isLoadSkillToolName);
   const thinking = agentConfig.thinking?.enabled === false ? 0 : agentConfig.thinking?.budgetTokens;
+  const security = agentConfig.inheritSecurity ? inheritedSecurity : agentConfig.security;
 
   return {
     system: buildVeryfrontCloudRuntimeInstructions({
@@ -572,7 +574,7 @@ export async function resolveHostedChildAgentExecutionConfig(
     ...(agentConfig.parallelToolCalls === undefined
       ? {}
       : { parallelToolCalls: agentConfig.parallelToolCalls }),
-    ...(agentConfig.security === undefined ? {} : { security: agentConfig.security }),
+    ...(security === undefined ? {} : { security }),
     ...(agentConfig.maxSteps === undefined ? {} : { maxSteps: agentConfig.maxSteps }),
     ...(thinking === undefined ? {} : { thinking }),
     ...(toolNames === undefined ? {} : { toolNames }),
@@ -646,6 +648,7 @@ export function createInvokeAgentTool(
         childAgentId,
         projectId,
         lookup?.abortSignal,
+        options?.inheritedSecurity,
       ),
     refreshProjectSkillIds: (projectSkillContext) =>
       refreshProjectSkillIds(context, projectSkillContext),

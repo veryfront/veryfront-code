@@ -1,3 +1,7 @@
+import {
+  __registerLogRecordEmitter,
+  __resetLogRecordEmitterForTests,
+} from "#veryfront/utils/logger/logger.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -364,6 +368,53 @@ describe("project agent definition document fields", () => {
       HostedChildAgentResolutionError,
       "filterStreamedPII",
     );
+  });
+
+  const sourceCases: Array<[source: string | null, setting: "own" | "inherit" | "warn"]> = [
+    ['agent({ system: "Set security: mask" }) // security: SEC', "own"],
+    ["agent({ security: false })", "own"],
+    ["agent({ security: {} , system: `a` })", "own"],
+    ['agent({ "security": { output: {} } as const })', "own"],
+    ["agent({ tools: { scan: tool({ security: level }) } })", "own"],
+    [null, "inherit"],
+    ["agent({ ...shared })", "inherit"],
+    ["agent(config)", "inherit"],
+    ["createSupport()", "inherit"],
+    ["agent({ security: SECURITY })", "warn"],
+    ["agent<Output>({ security })", "warn"],
+    ["agent({ security: on ? false : undefined })", "warn"],
+    ["agent({ security: { output } })", "warn"],
+    ["agent({ security: { ...shared } })", "warn"],
+    ["agent({ get security() { return shared; } })", "warn"],
+    ['agent({ ["security"]: SECURITY })', "warn"],
+    ["const config = { security: SECURITY }; agent(config)", "warn"],
+    ["config.security = SECURITY; agent(config)", "warn"],
+  ];
+  sourceCases.forEach(([source, setting], index) => {
+    it(`reads the security of code ${JSON.stringify(source)} as ${setting}`, () => {
+      const warnings: string[] = [];
+      __registerLogRecordEmitter((entry) => {
+        if (entry.level === "warn") warnings.push(entry.message);
+      });
+      try {
+        const id = `source-security-${index}`;
+        const read = (projectId: string) =>
+          toRuntimeAgentDefinitionFromAgentDocument(
+            { ...DOCS.tool_ids_typescript, id, source, source_path: "agents/a.ts" },
+            id,
+            projectId,
+          );
+        const definition = read("project-a");
+        read("project-a");
+        assertEquals(definition.security, undefined);
+        assertEquals(definition.inheritSecurity, setting === "own" ? undefined : true);
+        assertEquals(warnings.length, setting === "warn" ? 1 : 0);
+        read("project-b");
+        assertEquals(warnings.length, setting === "warn" ? 2 : 0);
+      } finally {
+        __resetLogRecordEmitterForTests();
+      }
+    });
   });
 
   it("maps parallel_tool_calls and rejects a non-boolean value", () => {

@@ -11,7 +11,7 @@ versions are listed at
 Streamed answers are not masked by default. This covers `stream()`, AG-UI, run
 events, `onChunk` and the saved conversation. Complete answers from `generate()`
 and the final `text` that `agent()` passes to `onFinish` are still masked by
-default.
+default. Reasoning text is never masked.
 
 To mask email addresses, phone numbers, US Social Security numbers and card
 numbers in streamed answers, set this on the agent:
@@ -29,11 +29,19 @@ that has no effect, such as a misspelled name, now logs a warning.
 
 ### Fixed: Phone masking leaves plain numbers unchanged
 
-Masked answers no longer show `[PHONE]` in place of a 10-digit number without a
-leading `+` or separators, such as a timestamp, an ID in a URL or a decimal.
-SSH remotes such as `git@example.com:org/repo.git` also stay unchanged. Numbers
+Masked answers no longer show `[PHONE]` in place of 10 digits without a leading
+`+` or separators, such as a timestamp or an ID in a URL, or in place of a decimal
+such as `555.1234567`. SSH remotes such as `git@example.com:org/repo.git` and
+`ssh://git@example.com/org/repo.git` also stay unchanged. Numbers
 such as `+15551234567` and `(555) 123-4567` are now masked in full. Do not
 rely on this rule to mask phone numbers written as 10 digits without formatting.
+
+### Fixed: Masking keeps structured output valid
+
+With an `outputSchema`, masked answers stay valid JSON and numbers such as
+timestamps are unchanged. Strings and object keys are masked. An answer fails with
+an error if a number is a valid card number, or if two keys are the same after
+masking.
 
 ### Fixed: MDX providers apply to runtime pages
 

@@ -34,7 +34,7 @@ import type {
   Message,
   MessagePart,
 } from "#veryfront/agent/types.ts";
-import { createError, toError } from "#veryfront/errors";
+import { AGENT_ERROR, createError, toError } from "#veryfront/errors";
 import {
   copyOutputSchemaParser,
   getOutputSchemaParser,
@@ -141,6 +141,8 @@ export const COMMON_BLOCKED_PATTERNS = {
   ],
 };
 
+const CARD_NUMBER_REPLACEMENTS = cardNumberReplacements();
+
 /**
  * PII patterns with replacement labels
  */
@@ -151,39 +153,69 @@ const PII_REPLACEMENTS: Array<{
   accept?: (match: string) => boolean;
 }> = [
   {
-    // `git@host:path` and `git@host/path` are SSH remotes, not addresses.
-    pattern:
-      /\b(?!git@[A-Z0-9.-]+\.[A-Z]{2,}[:/][\w~./-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
+    pattern: emailPattern(),
     label: "[EMAIL]",
   },
   { pattern: phoneNumberPattern(), label: "[PHONE]" },
   { pattern: /\b\d{3}-\d{2}-\d{4}\b/g, label: "[SSN]" },
-  ...cardNumberReplacements(),
+  ...CARD_NUMBER_REPLACEMENTS,
 ];
 
 /**
- * Phone number shapes. A number needs a leading `+` or separators between its
- * groups: a bare digit run is more often a timestamp, an ID or a decimal.
+ * Phone number shapes: 10 digits with at least one separator or a leading `+`,
+ * with or without a country code.
+ *
+ * Two shapes are more often something else and stay as they are: 10 bare
+ * digits, such as a timestamp or an ID, and a single dot after 3 digits, which
+ * looks like a decimal.
  *
  * Every quantifier is bounded, so matching stays linear. The streaming filter
- * cuts text only after characters that these shapes cannot contain, or after
- * whitespace that cannot join two groups. Keep both in step.
+ * cuts text only after characters that cannot change a match. Keep both in step.
  */
 function phoneNumberPattern(): RegExp {
   const gap = String.raw`[-.\s]`;
-  // `555-123-4567`, `(555) 123-4567`
-  const groups = String.raw`(?:\(\d{3}\)${gap}?\d{3}${gap}?|\d{3}${gap}\d{3}${gap})\d{4}`;
-  const plus = String.raw`(?<!\w)\+`;
+  const digits = String.raw`\d{3}${gap}?\d{4}`;
+  const anyNumber = String.raw`(?:\(\d{3}\)|\(?\d{3}\)?)${gap}?${digits}`;
+  // A country code stands alone: `1-5551234567`, but not `2026-12-31 1766789012`.
+  const countryCode = String.raw`(?<![\w.-])(?<!\d[:/])\d{1,3}`;
   const shapes = [
-    // `+15551234567`
-    String.raw`${plus}\d{10,15}`,
-    // `+1 555 123 4567`, `+1 (555) 123-4567`, `+1.555.123.4567`
-    String.raw`${plus}\d{1,3}${gap}?${groups}`,
-    // `+1 5551234567`. A dot here would also match a signed decimal.
-    String.raw`${plus}\d{1,3}[-\s]\d{3}${gap}?\d{3}${gap}?\d{4}`,
-    String.raw`(?:\b|(?=\())${groups}`,
+    // `+1 555 123 4567`, `+15551234567`, `a+1 5551234567`
+    String.raw`\+\d{1,3}${gap}?${anyNumber}`,
+    // `+442079460958`, `+5551234567`
+    String.raw`(?<!\w)\+\d{10,15}`,
+    // `+555-123-4567`
+    String.raw`(?<!\w)\+${anyNumber}`,
+    // `(555) 123-4567`, `(555)1234567`, `555) 123-4567`
+    String.raw`(?:\(|\b)\d{3}\)${gap}?${digits}`,
+    // `555-123-4567`, `555 1234567`
+    String.raw`\b\d{3}[-\s]${digits}`,
+    // `555.123.4567`
+    String.raw`\b\d{3}\.\d{3}${gap}\d{4}`,
+    // `555123-4567`
+    String.raw`\b\d{6}${gap}\d{4}`,
+    // `1-5551234567`
+    String.raw`(?<=${countryCode}[- ])\d{10}`,
+    // `1-555.1234567`
+    String.raw`(?<=${countryCode}${gap})\d{3}\.\d{7}`,
   ];
   return new RegExp(`(?:${joinPrivateArray(shapes, "|")})\\b`, "g");
+}
+
+/**
+ * Email addresses, except the `git@host` part of an SSH remote. That is
+ * `git@host:path`, where the path starts right after the colon, or
+ * `ssh://git@host/path`.
+ */
+function emailPattern(): RegExp {
+  const host = String.raw`[A-Z0-9.-]+\.[A-Z]{2,}`;
+  const remotes = [
+    String.raw`git@${host}:(?:[\w~/]|\.\w|\.{1,2}/)`,
+    String.raw`(?<=\bssh://)git@${host}/[\w~.-]`,
+  ];
+  return new RegExp(
+    String.raw`\b(?!${joinPrivateArray(remotes, "|")})[A-Z0-9._%+-]+@${host}\b`,
+    "gi",
+  );
 }
 
 /**
@@ -442,7 +474,7 @@ export class OutputFilter {
         // Step-budget exits can return partial prose with outputSchemaError.
         return this.filter(output);
       }
-      const result = await filterStructuredOutputValue(value, this);
+      const result = await filterStructuredOutputValue(value, this, true);
       return { filtered: privateJsonStringify(result.value), violations: result.violations };
     }
     const violations: SecurityViolation[] = [];
@@ -474,6 +506,11 @@ export class OutputFilter {
 
     return { filtered, violations };
   }
+
+  /** A number cannot be replaced by a label, so refuse the answer instead. */
+  assertNumberAllowed(value: unknown): void {
+    if (this.config.filterPII) assertNoCardNumber(value);
+  }
 }
 
 /** Shared by the completed response and the runtime's streaming text sink. */
@@ -481,15 +518,12 @@ export function filterOutputPII(output: string, json = false): string {
   if (json && output) {
     let value: unknown;
     try {
-      value = privateJsonParse(
-        output,
-        (_key, value) => typeof value === "string" ? filterOutputPII(value) : value,
-      );
+      value = privateJsonParse(output);
     } catch {
       // Preserve partial-output delivery; schema validation owns its verdict.
       return filterOutputPII(output);
     }
-    return privateJsonStringify(value);
+    return privateJsonStringify(filterStructuredPII(value));
   }
   let filtered = output;
   for (let index = 0; index < PII_REPLACEMENTS.length; index++) {
@@ -504,11 +538,77 @@ export function filterOutputPII(output: string, json = false): string {
 }
 
 /**
+ * Mask the strings and keys of a structured answer. Other values stay as they
+ * are, except that a number which is a card number refuses the answer.
+ */
+export function filterStructuredPII(value: unknown): unknown {
+  if (typeof value === "string") return filterOutputPII(value);
+  if (isArray(value)) {
+    const items: unknown[] = [];
+    for (let index = 0; index < value.length; index++) {
+      pushPrivateArray(items, hasOwn(value, index) ? filterStructuredPII(value[index]) : undefined);
+    }
+    return items;
+  }
+  if (isRecord(value)) {
+    const filtered: Record<string, unknown> = {};
+    const entries = objectEntries(value);
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]!;
+      defineFilteredProperty(filtered, filterOutputPII(entry[0]), filterStructuredPII(entry[1]));
+    }
+    return filtered;
+  }
+  assertNoCardNumber(value);
+  return value;
+}
+
+/** Two keys can get the same label. Dropping one of them would lose data. */
+function defineFilteredProperty(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  if (hasOwn(target, key)) {
+    throw AGENT_ERROR.create({
+      detail: "The structured answer has keys that are the same after masking. " +
+        "Return this data as values instead of keys, for example as a list.",
+    });
+  }
+  defineOwnDataProperty(target, key, value, {
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+/**
+ * Card networks number their cards from 2 to 6. A number that starts with 1 is
+ * more often a timestamp in microseconds.
+ */
+function assertNoCardNumber(value: unknown): void {
+  if (typeof value !== "number" && typeof value !== "bigint") return;
+  const text = `${value < 0 ? -value : value}`;
+  const first = privateTextCharCodeAt(text, 0) - 48;
+  if (first < 2 || first > 6) return;
+  for (let index = 0; index < CARD_NUMBER_REPLACEMENTS.length; index++) {
+    const { pattern, accept } = CARD_NUMBER_REPLACEMENTS[index]!;
+    if (testBlockedPattern(pattern, text) && accept(text)) {
+      throw AGENT_ERROR.create({
+        detail: "The structured answer contains a card number as a number, which cannot be " +
+          "masked. Use a string for this field in the outputSchema.",
+      });
+    }
+  }
+}
+
+/**
  * A provider can split a match anywhere, even before the @ of an email.
  * Keep the unfinished token. Spaces after digits or a closing parenthesis
  * can join groups of a phone or card number, so keep those groups together.
- * What follows `git@host:` or `git@host/` decides whether it is an SSH remote,
- * so do not cut there either.
+ * What follows `git@host:` or `ssh://git@host/` decides whether it is an SSH
+ * remote, and `12:30 1766789012` is a time, not a country code. So do not cut
+ * inside any of those.
  */
 export function createStreamingPIIFilter(json = false) {
   let pending = "";
@@ -526,7 +626,8 @@ export function createStreamingPIIFilter(json = false) {
     };
   }
   // Test the character before the lookbehind, so that only `:` and `/` look back.
-  const boundary = /[^A-Z0-9_@.%+()\s:/-]|[:/](?<!\bgit@[A-Z0-9.-]+[:/])|(?<![0-9)])\s/gi;
+  const boundary =
+    /[^A-Z0-9_@.%+()\s:/-]|[:/](?<!\d[:/]|\bssh:\/{0,2}|\bgit@[A-Z0-9.-]+[:/])|(?<![0-9)])\s/gi;
   function take(end: number): string {
     if (!end) return "";
     const text = privateTextSlice(pending, 0, end);
@@ -565,6 +666,8 @@ function reportViolations(
 async function filterStructuredOutputValue(
   value: unknown,
   outputFilter: OutputFilter,
+  /** Also filter keys and numbers, as in the text of a structured answer. */
+  complete = false,
 ): Promise<{
   value: unknown;
   violations: SecurityViolation[];
@@ -579,7 +682,7 @@ async function filterStructuredOutputValue(
     const violations: SecurityViolation[] = [];
     for (let itemIndex = 0; itemIndex < value.length; itemIndex++) {
       const item = hasOwn(value, itemIndex) ? value[itemIndex] : undefined;
-      const result = await filterStructuredOutputValue(item, outputFilter);
+      const result = await filterStructuredOutputValue(item, outputFilter, complete);
       pushPrivateArray(filteredItems, result.value);
       appendPrivateArray(violations, result.violations);
     }
@@ -591,19 +694,21 @@ async function filterStructuredOutputValue(
     const violations: SecurityViolation[] = [];
     const entries = objectEntries(value);
     for (let index = 0; index < entries.length; index++) {
-      const key = entries[index]![0];
+      let key = entries[index]![0];
       const item = entries[index]![1];
-      const result = await filterStructuredOutputValue(item, outputFilter);
-      defineOwnDataProperty(filteredObject, key, result.value, {
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
+      if (complete) {
+        const filteredKey = await outputFilter.filter(key);
+        key = filteredKey.filtered;
+        appendPrivateArray(violations, filteredKey.violations);
+      }
+      const result = await filterStructuredOutputValue(item, outputFilter, complete);
+      defineFilteredProperty(filteredObject, key, result.value);
       appendPrivateArray(violations, result.violations);
     }
     return { value: filteredObject, violations };
   }
 
+  if (complete) outputFilter.assertNumberAllowed(value);
   return { value, violations: [] };
 }
 

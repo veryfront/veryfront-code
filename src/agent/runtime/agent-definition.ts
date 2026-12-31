@@ -382,6 +382,7 @@ function parseMcpServers(value: unknown): RuntimeAgentMcpServerConfig[] {
 export function parseRuntimeAgentMarkdownSecurity(
   agentId: string,
   content: string,
+  projectId?: string,
 ): RuntimeAgentMarkdownDefinition["security"] {
   if (!hasFrontmatter(content)) return undefined;
   let attrs: Record<string, unknown> | undefined;
@@ -393,7 +394,7 @@ export function parseRuntimeAgentMarkdownSecurity(
       ? { output: { filterStreamedPII: true } }
       : undefined;
   }
-  return normalizeAgentSecurityConfig(attrs?.security, agentId) || undefined;
+  return normalizeAgentSecurityConfig(attrs?.security, agentId, projectId) || undefined;
 }
 
 /** Definition for parse runtime agent markdown. */
