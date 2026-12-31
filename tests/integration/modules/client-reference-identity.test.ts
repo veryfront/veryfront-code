@@ -339,6 +339,29 @@ it("retains an extensionless hosted mjs import without a file listing", async ()
   }
 });
 
+const OLDER_SOURCE_LOOKUP_POLICIES = [
+  VERSION,
+  `${VERSION}:source-filenames-v1`,
+  `${VERSION}:source-filenames-v1:hosted`,
+];
+
+function rememberStaleResponsesUnderOlderPolicies(
+  key: Omit<Parameters<typeof buildReleaseModuleResponseCacheKey>[0], "runtimeVersion">,
+): Promise<void[]> {
+  return Promise.all(
+    OLDER_SOURCE_LOOKUP_POLICIES.map((runtimeVersion) =>
+      rememberReleaseModuleResponse(
+        buildReleaseModuleResponseCacheKey({ ...key, runtimeVersion }),
+        {
+          status: 200,
+          headers: [["Content-Type", "application/javascript"]],
+          body: 'export const stale = "sibling-marker";',
+        },
+      )
+    ),
+  );
+}
+
 it("does not reuse responses cached under the older source lookup policy", async () => {
   const dir = await makeTempDir();
   const releaseId = `rel-policy-${crypto.randomUUID()}`;
@@ -361,25 +384,17 @@ it("does not reuse responses cached under the older source lookup policy", async
       mode: "production",
       reactVersion: REACT_DEFAULT_VERSION,
     };
-    await rememberReleaseModuleResponse(
-      buildReleaseModuleResponseCacheKey({
-        projectIdentity: options.projectId,
-        projectDir: dir,
-        projectSlug: null,
-        branch: null,
-        releaseId,
-        runtimeVersion: VERSION,
-        reactVersion: REACT_DEFAULT_VERSION,
-        moduleServerOrigin: "http://localhost",
-        releaseDependencyManifestVersion: null,
-        modulePath: "components/counter.js",
-      }),
-      {
-        status: 200,
-        headers: [["Content-Type", "application/javascript"]],
-        body: 'export const stale = "sibling-marker";',
-      },
-    );
+    await rememberStaleResponsesUnderOlderPolicies({
+      projectIdentity: options.projectId,
+      projectDir: dir,
+      projectSlug: null,
+      branch: null,
+      releaseId,
+      reactVersion: REACT_DEFAULT_VERSION,
+      moduleServerOrigin: "http://localhost",
+      releaseDependencyManifestVersion: null,
+      modulePath: "components/counter.js",
+    });
     const response = await serveModule(request, options);
     assertEquals(response.status, 200);
     const body = await response.text();
@@ -387,5 +402,108 @@ it("does not reuse responses cached under the older source lookup policy", async
     assertStringIncludes(body, "client-marker");
   } finally {
     await Deno.remove(dir, { recursive: true });
+  }
+});
+
+it("does not reuse hosted release responses cached under the older source lookup policy", async () => {
+  await registerBuildExtensions();
+  const release = await buildRelease({
+    config: { experimental: { rsc: true } } as VeryfrontConfig,
+    files: {
+      "app/page.tsx":
+        'import { Counter } from "../components/counter.ts"; export default () => <Counter/>;',
+      "components/counter.ts":
+        '"use client"; export function Counter() { return "client-marker"; }',
+    },
+  });
+  const hosted = createHostedAdapter({
+    projectDir: release.dir,
+    veryfront: {
+      apiBaseUrl: "https://api.example.test",
+      apiToken: "test-token",
+      projectSlug: release.projectId,
+      cache: { enabled: true },
+    },
+  });
+  try {
+    const files = Object.entries(release.project.files).map(([path, content]) => ({
+      id: path,
+      path,
+      content,
+      size: content.length,
+      type: "file",
+      updated_at: "2026-01-01T00:00:00.000Z",
+    }));
+    const read = (path: string) => {
+      const content = release.project.files[path.replace(/^\/+/, "")];
+      return content === undefined
+        ? Promise.reject(new Error(`404 Not Found: ${path}`))
+        : Promise.resolve(content);
+    };
+    Object.assign((hosted as unknown as { client: object }).client, {
+      initialize: () => Promise.resolve(),
+      getProjectSlug: () => release.projectId,
+      getProjectId: () => release.projectId,
+      getCachedProject: () => ({ provider: "veryfront", layout: "default" }),
+      getReleaseAssetManifest: () =>
+        Promise.resolve({ state: "ready", manifest_version: 1, manifest: release.manifest }),
+      listAllFiles: () => Promise.resolve(files),
+      listPublishedFiles: () => Promise.resolve(files),
+      searchFiles: (path: string) => Promise.resolve(files.filter((file) => file.path === path)),
+      getFileContent: read,
+      getPublishedFileContent: read,
+      getFileContentBytesWithinLimit: async (path: string) =>
+        new TextEncoder().encode(await read(path)),
+      getPublishedFileContentBytesWithinLimit: async (path: string) =>
+        new TextEncoder().encode(await read(path)),
+    });
+    hosted.setContentContext({
+      sourceType: "release",
+      projectSlug: release.projectId,
+      releaseId: release.releaseId,
+    });
+    const options = {
+      projectId: release.projectId,
+      projectDir: release.dir,
+      adapter: { ...denoAdapter, fs: wrapFSAdapter(hosted) },
+      mode: "production" as const,
+      releaseId: release.releaseId,
+      isLocalProject: false,
+      isProxyMode: true,
+      config: release.project.config,
+    };
+    await rememberStaleResponsesUnderOlderPolicies({
+      projectIdentity: release.projectId,
+      projectDir: release.dir,
+      projectSlug: null,
+      branch: null,
+      releaseId: release.releaseId,
+      reactVersion: REACT_DEFAULT_VERSION,
+      moduleServerOrigin: "http://localhost",
+      releaseDependencyManifestVersion: null,
+      modulePath: "components/counter.js",
+    });
+    const response = await runWithRequestContext({
+      projectSlug: release.projectId,
+      projectId: release.projectId,
+      token: "test-token",
+      productionMode: true,
+      branch: null,
+    }, async () => {
+      await hosted.initialize();
+      return await serveModule(
+        new Request(
+          `http://localhost/_vf_modules/components/counter.js?vf_release=${release.releaseId}&vf_runtime=${VERSION}`,
+        ),
+        options,
+      );
+    });
+    assertEquals(response.status, 200);
+    const body = await response.text();
+    assertEquals(body.includes("sibling-marker"), false);
+    assertStringIncludes(body, "client-marker");
+  } finally {
+    hosted.dispose();
+    await release.dispose();
   }
 });
