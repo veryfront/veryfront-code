@@ -1,4 +1,6 @@
 /**
+ * Upstream WebSocket client for the proxy bridge to the renderer.
+ *
  * `WebSocketStream` accepts the project identity headers required by the
  * renderer. `new WebSocket(url)` cannot set headers, and the renderer must
  * never trust identity from a browser-controlled query string.
