@@ -223,18 +223,7 @@ describe("hosted-agent-run-lifecycle", () => {
     assertEquals(span.finished, 1);
   });
 
-  // The hosted run span reported token counts
-  // and no spend, on every status.
-  //
-  // Driven through the production entry point -- dispatchConversationHostedTerminalState
-  // over the REAL conversation terminal adapter -- because that adapter's projection
-  // (toConversationHostedTerminalState) is where the cost fields were being dropped.
-  // A stand-in adapter that copies metadata through would keep this test green while
-  // production reported nothing, which is exactly how the gap survived review.
-  //
-  // `operationName` is the value chat-execution-runtime.ts actually passes, so the
-  // span name asserted below is the name production emits.
-  it("reports run cost, not only tokens, on the hosted agent run span", async () => {
+  it("forwards credits and internal provider costs to the hosted run span", async () => {
     const span = new RecordingSpan();
     let spanName: string | undefined;
     const controller = createHostedAgentRunSpanController({
@@ -261,7 +250,24 @@ describe("hosted-agent-run-lifecycle", () => {
       durableRootRun: null,
       durableRunMirror: null,
       resolveProvider: (modelId) => modelId.split("/")[1] ?? "unknown",
-      agentRunSpan: controller,
+      agentRunSpan: {
+        finalize(state) {
+          assertEquals(state.usage, {
+            inputTokens: 120,
+            outputTokens: 40,
+            billableInputTokens: 118,
+            billableOutputTokens: 40,
+            providerInputCostUsd: 0.021,
+            providerOutputCostUsd: 0.01,
+            providerCostUsd: 0.031,
+            costCredits: 34.8974,
+            costSource: "gateway",
+            billingMode: "deferred",
+            usageCaptureStatus: "complete",
+          });
+          controller.finalize(state);
+        },
+      },
     });
 
     await dispatchConversationHostedTerminalState(adapter, {
