@@ -1606,8 +1606,8 @@ describe("transforms/esm/import-parser", () => {
         assertEquals(result.missing, [{
           specifier: "demo@1.0/@/components/Button",
           fromFile: filePath,
-          reason: `Cross-project import "demo@1.0/@/components/Button" in ${filePath} is not ` +
-            "supported. Copy the module into this project or install it as a package.",
+          reason: 'Cross-project import "demo@1.0/@/components/Button" is not supported. ' +
+            "Copy the module into this project or install it as a package.",
         }]);
         assertEquals(result.unresolvedSpecifiers, []);
       },

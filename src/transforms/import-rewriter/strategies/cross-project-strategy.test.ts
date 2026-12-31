@@ -79,7 +79,8 @@ describe("transforms/import-rewriter/strategies/cross-project-strategy", () => {
           ) as VeryfrontError;
           assertEquals(error.slug, "invalid-import");
           assertStringIncludes(error.message, `Cross-project import "${specifier}"`);
-          assertStringIncludes(error.message, "app/page.tsx");
+          assertEquals(error.message.includes("/project"), false);
+          assertEquals(error.message.includes("page.tsx"), false);
         });
       }
     }

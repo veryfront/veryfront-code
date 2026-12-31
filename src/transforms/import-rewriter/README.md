@@ -102,7 +102,7 @@ form `{project-slug}/@/{path}` or `{project-slug}@{version}/@/{path}` fails the
 browser transform and SSR load with one `invalid-import` error:
 
 ```
-Cross-project import "acme-ui@1.0.0/@/components/Button" in app/page.tsx is not supported.
+Cross-project import "acme-ui@1.0.0/@/components/Button" is not supported.
 Copy the module into this project or install it as a package.
 ```
 

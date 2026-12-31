@@ -44,18 +44,15 @@ describe("transforms/shared/cross-project-import", () => {
   });
 
   describe("unsupportedCrossProjectImportError", () => {
-    it("names the specifier, the file and what to do instead", () => {
-      const error = unsupportedCrossProjectImportError(
-        "my-project@1.0.0/@/components/Button",
-        "app/page.tsx",
-      );
+    it("names the specifier and what to do instead", () => {
+      const error = unsupportedCrossProjectImportError("my-project@1.0.0/@/components/Button");
 
       assertEquals(error.slug, "invalid-import");
       assertEquals(error.status, 400);
       assertEquals(
         error.message,
-        'Cross-project import "my-project@1.0.0/@/components/Button" in app/page.tsx is not ' +
-          "supported. Copy the module into this project or install it as a package.",
+        'Cross-project import "my-project@1.0.0/@/components/Button" is not supported. ' +
+          "Copy the module into this project or install it as a package.",
       );
     });
   });

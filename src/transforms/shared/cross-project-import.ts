@@ -8,18 +8,19 @@ export function isCrossProjectImport(specifier: string): boolean {
   return CROSS_PROJECT_IMPORT_PATTERN.test(specifier);
 }
 
-/** Why a cross-project import cannot load, shared by the browser and SSR paths. */
-export function describeUnsupportedCrossProjectImport(specifier: string, fromFile: string): string {
-  return `Cross-project import "${specifier}" in ${fromFile} is not supported. ` +
+/**
+ * Why a cross-project import cannot load, shared by the browser and SSR paths.
+ * It names only the authored specifier: browser responses can carry this text,
+ * so it must not include server filesystem paths.
+ */
+export function describeUnsupportedCrossProjectImport(specifier: string): string {
+  return `Cross-project import "${specifier}" is not supported. ` +
     "Copy the module into this project or install it as a package.";
 }
 
-export function unsupportedCrossProjectImportError(
-  specifier: string,
-  fromFile: string,
-): VeryfrontError {
+export function unsupportedCrossProjectImportError(specifier: string): VeryfrontError {
   return INVALID_IMPORT.create({
-    message: describeUnsupportedCrossProjectImport(specifier, fromFile),
-    context: { specifier, fromFile },
+    message: describeUnsupportedCrossProjectImport(specifier),
+    context: { specifier },
   });
 }

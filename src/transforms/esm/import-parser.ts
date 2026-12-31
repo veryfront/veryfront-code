@@ -476,7 +476,7 @@ export async function parseLocalImports(
       arrayPush(missingImports, {
         specifier,
         fromFile: filePath,
-        reason: describeUnsupportedCrossProjectImport(specifier, filePath),
+        reason: describeUnsupportedCrossProjectImport(specifier),
       });
       continue;
     }

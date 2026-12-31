@@ -864,8 +864,8 @@ describe("SSRDependencyValidator", () => {
     assertEquals(validator.missingDependencies, [{
       specifier: "acme-ui@1.2.3/@/components/Button.tsx",
       fromFile: "/project/page.tsx",
-      reason: 'Cross-project import "acme-ui@1.2.3/@/components/Button.tsx" in /project/page.tsx ' +
-        "is not supported. Copy the module into this project or install it as a package.",
+      reason: 'Cross-project import "acme-ui@1.2.3/@/components/Button.tsx" is not supported. ' +
+        "Copy the module into this project or install it as a package.",
     }]);
   });
 });

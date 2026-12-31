@@ -2067,7 +2067,7 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
       assert(error instanceof Error);
       assertStringIncludes(
         error.message,
-        `Cross-project import "${specifier}" in ${filePath} is not supported. ` +
+        `Cross-project import "${specifier}" is not supported. ` +
           "Copy the module into this project or install it as a package.",
       );
       assertEquals(fetched, []);

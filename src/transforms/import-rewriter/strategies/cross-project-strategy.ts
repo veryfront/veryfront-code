@@ -29,8 +29,8 @@ export class CrossProjectStrategy implements ImportRewriteStrategy {
     return isCrossProjectImport(specifier);
   }
 
-  rewrite(info: ImportSpecifierInfo, ctx: RewriteContext): RewriteResult {
-    throw unsupportedCrossProjectImportError(info.specifier, ctx.filePath);
+  rewrite(info: ImportSpecifierInfo, _ctx: RewriteContext): RewriteResult {
+    throw unsupportedCrossProjectImportError(info.specifier);
   }
 }
 
