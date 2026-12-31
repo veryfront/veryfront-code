@@ -16,8 +16,18 @@ import {
   HttpModuleBodyTooLargeError,
   readHttpModuleText,
 } from "#veryfront/transforms/shared/http-module-response.ts";
-import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
-import { HTTP_MODULE_FETCH_TIMEOUT_MS } from "#veryfront/utils/constants/http.ts";
+import {
+  recordRemoteFetchFailure,
+  remoteFetchMessage,
+} from "#veryfront/errors/api-import-rejection.ts";
+import {
+  guardedOutboundFetch,
+  OutboundRequestBlockedError,
+} from "#veryfront/security/http/outbound-fetch.ts";
+import {
+  HTTP_MODULE_FETCH_TIMEOUT_MS,
+  HTTP_NETWORK_CONNECT_TIMEOUT,
+} from "#veryfront/utils/constants/http.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
 import {
   type ImportMetaLocator,
@@ -115,15 +125,26 @@ function isRetryable(status: number): boolean {
   return status === 429 || status >= 500;
 }
 
+class RegistryRequestError extends Error {
+  constructor(cause: unknown) {
+    super("Registry request failed", { cause });
+    this.name = cause instanceof Error ? cause.name : typeof cause;
+  }
+}
+
 async function fetchOnce(url: string): Promise<RegistryResponse> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), HTTP_MODULE_FETCH_TIMEOUT_MS);
+  let dispatched = false;
   try {
     const response = await guardedOutboundFetch(url, {
       headers: { "user-agent": "Mozilla/5.0 Veryfront/1.0" },
       signal: controller.signal,
       redirect: "follow",
     }, {
+      onRequestDispatched() {
+        dispatched = true;
+      },
       authorizeUrl(target: URL): void {
         if (target.origin !== ESM_SH_ORIGIN) {
           throw dependencyUnavailableError("Dependency source redirected to another host");
@@ -139,6 +160,12 @@ async function fetchOnce(url: string): Promise<RegistryResponse> {
       buildPath: response.headers.get("x-esm-path"),
       text: await readHttpModuleText(response, MAX_BUNDLE_CHUNK_SIZE_BYTES, controller.signal),
     };
+  } catch (error) {
+    if (
+      !dispatched || error instanceof OutboundRequestBlockedError ||
+      error instanceof HttpModuleBodyError || isDependencyUnavailableError(error)
+    ) throw error;
+    throw new RegistryRequestError(error);
   } finally {
     clearTimeout(timeout);
   }
@@ -231,19 +258,19 @@ export function createEsmShDependencySource(
           `Dependency ${label} has a module that is not valid UTF-8 text`,
         );
       }
-      throw dependencyUnavailableError(
+      const failure = dependencyUnavailableError(
         `Dependency ${label} is not in the dependency store and its build source is ` +
           `unreachable (${error instanceof Error ? error.name : typeof error})`,
       );
-    }
-    if (response.status === 404) {
-      throw dependencyUnavailableError(`Dependency ${label} was not found (404)`);
+      throw error instanceof RegistryRequestError
+        ? recordRemoteFetchFailure(failure, url, HTTP_NETWORK_CONNECT_TIMEOUT)
+        : failure;
     }
     if (response.status < 200 || response.status >= 300) {
-      throw dependencyUnavailableError(
-        `Dependency ${label} is not in the dependency store and its build source ` +
-          `answered ${response.status}`,
-      );
+      const message = response.status === 404
+        ? `Dependency ${label} was not found (404)`
+        : `Dependency ${label} is not in the dependency store and its build source answered ${response.status}`;
+      throw recordRemoteFetchFailure(dependencyUnavailableError(message), url, response.status);
     }
     return response;
   }
@@ -309,7 +336,8 @@ export function createEsmShDependencySource(
             }
             return { contents: located, loader: "js" };
           } catch (error) {
-            return { errors: [{ text: error instanceof Error ? error.message : String(error) }] };
+            const text = error instanceof Error ? error.message : String(error);
+            return { errors: [{ text, detail: remoteFetchMessage(error) ? error : undefined }] };
           }
         });
       },
@@ -357,7 +385,11 @@ export function createEsmShDependencySource(
         return code;
       } catch (error) {
         if (isDependencyUnavailableError(error)) throw error;
-        const first = (error as { errors?: Array<{ text?: string }> }).errors?.[0]?.text;
+        const errors = (error as { errors?: Array<{ text?: string; detail?: unknown }> }).errors;
+        if (errors?.length && errors.every(({ detail }) => remoteFetchMessage(detail))) {
+          throw errors[0]!.detail;
+        }
+        const first = errors?.[0]?.text;
         throw dependencyUnavailableError(
           first ??
             `Dependency ${describeDependency(request)} could not be bundled: ${

@@ -1,6 +1,10 @@
 // @veryfront-test runtime-guarded-deno
 import "#veryfront/schemas/_test-setup.ts";
 import { recordDefaultImports } from "#veryfront/config/import-map-provenance.ts";
+import {
+  isApiImportRejection,
+  remoteFetchMessage,
+} from "#veryfront/errors/api-import-rejection.ts";
 import { validateHTTPImports } from "./http-validator.ts";
 import { prepareProjectWork } from "#veryfront/server/handlers/request/api/project-work-runner.ts";
 import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
@@ -1617,8 +1621,9 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
                 : Promise.reject(new DOMException(failure, failure));
             },
             async () => {
-              await assertRejects(build);
+              const error = await assertRejects(build);
               assert(downloads > 0);
+              assert(isApiImportRejection(error), String(error));
               recovered = true;
               assertMatch((await build()).source, /downloaded/);
               const afterRecovery = reads(modulePath);
@@ -6864,6 +6869,90 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
   // the suite's sanitizer settings and its pool/bundler teardown rather than
   // adding opt-outs of their own.
   describe("isolated module rejection reporting", () => {
+    it("reports an unavailable build source for a package the server resolves", async () => {
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "page.tsx");
+      try {
+        await fs.writeTextFile(
+          modulePath,
+          `import { label } from "vf-bare-${crypto.randomUUID()}@1.0.0";\nexport const getServerData = () => label;`,
+        );
+        await withMockFetch(
+          () => Promise.resolve(new Response("unavailable", { status: 503 })),
+          async () => {
+            const error = await assertRejects(
+              () => prepareDataModule({ projectDir, modulePath, adapter, config: undefined }),
+              Error,
+              "build source answered 503",
+            );
+            assertEquals(isApiImportRejection(error), false);
+            assertEquals(remoteFetchMessage(error), undefined);
+          },
+        );
+      } finally {
+        await fs.remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("keeps a page remote import failure out of application error capture", async () => {
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "page.tsx");
+      const url = `https://example.com/${crypto.randomUUID()}.js`;
+      const config = { security: { remoteHosts: ["https://example.com"] } };
+      const build = () => prepareDataModule({ projectDir, modulePath, adapter, config });
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush: () => Promise.resolve(true),
+      });
+      try {
+        await fs.writeTextFile(
+          modulePath,
+          `import { label } from "${url}";\nexport const getServerData = () => label;`,
+        );
+        await withMockFetch(
+          () => Promise.resolve(new Response("unavailable", { status: 503 })),
+          async () => {
+            const error = await assertRejects(
+              build,
+              Error,
+              "Failed to fetch https://example.com: 503",
+            );
+            assert(isApiImportRejection(error));
+            assertEquals(remoteFetchMessage(error), "Failed to fetch https://example.com: 503");
+            captureApplicationError(error, { boundary: "ssr.render" });
+            assertEquals(captures, []);
+          },
+        );
+        await withMockFetch(
+          () => Promise.reject(new TypeError("fetch failed")),
+          async () => {
+            const error = await assertRejects(build, Error, "Failed to fetch https://example.com");
+            assert(isApiImportRejection(error));
+            captureApplicationError(error, { boundary: "ssr.render" });
+            assertEquals(captures, []);
+          },
+        );
+        await withMockFetch(
+          () => {
+            throw new Error("transport setup unavailable");
+          },
+          async () => {
+            const fault = await assertRejects(build, Error, "Failed to fetch");
+            assertEquals(isApiImportRejection(fault), false);
+            captureApplicationError(fault, { boundary: "ssr.render" });
+            assert(captures.includes(fault));
+          },
+        );
+      } finally {
+        setApplicationErrorReporter(undefined);
+        await fs.remove(projectDir, { recursive: true });
+      }
+    });
+
     it("captures parser failures and generic or mixed diagnostics despite rejection-like text", async () => {
       const captures: unknown[] = [];
       setApplicationErrorReporter({
@@ -7169,6 +7258,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
             Error,
             "could not parse this module",
           );
+          assert(isApiImportRejection(error));
           captureApplicationError(error, { boundary: "api.modulePath" });
           assertEquals(captures, [], "invalid project syntax must not become a server event");
         } finally {
