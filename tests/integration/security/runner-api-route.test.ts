@@ -18,6 +18,11 @@ const RUNNER_SETTINGS = {
 
 const SCENARIOS: Array<{ name: string; scenario: string; env: Record<string, string> }> = [
   {
+    name: "lists and reads published Pages files from the requested release in a runner",
+    scenario: "runner-files",
+    env: RUNNER_SETTINGS,
+  },
+  {
     name: "answers from a runner process and evaluates no project file in the server",
     scenario: "runner",
     env: RUNNER_SETTINGS,
