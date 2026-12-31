@@ -892,6 +892,8 @@ only for metadata keys the destination is allowed to receive.
 
 A built-in check's failure reason can quote expected text or source names. To
 export it, set both `includeMetricExplanations` and `includeMetricEvidence`.
+Reasons from `answer.exactMatch` and `answer.jsonMatch` can quote the case's
+reference, so they also need `includeReferences`.
 Explanations from judges and custom metrics need only
 `includeMetricExplanations`.
 

@@ -47,7 +47,7 @@ export interface EvalReportExportRedaction {
   /**
    * Include metric/check explanations. Defaults to false. Applies to record results and to the
    * summary gate failures that copy them. A built-in check's reason can quote expected values, so
-   * it also requires `includeMetricEvidence`.
+   * it also requires `includeMetricEvidence`, and `includeReferences` when it quotes the reference.
    */
   includeMetricExplanations?: boolean;
   /**

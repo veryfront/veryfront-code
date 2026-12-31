@@ -575,6 +575,31 @@ describe("EvalReportExporterRegistry", () => {
     assertEquals(both.summary.gateFailures?.[0]?.explanation, failing.explanation);
   });
 
+  it("needs reference access to export a reason that quotes the reference", () => {
+    const report = createReport();
+    const record = report.records[0];
+    assert(record);
+    record.metrics = [{
+      name: "answer.exactMatch",
+      family: "answer",
+      severity: "gate",
+      score: 0,
+      pass: false,
+      explanation: 'Expected the answer to be exactly "secret reference".',
+    }];
+    const allowed = { includeMetricExplanations: true, includeMetricEvidence: true };
+
+    assertEquals(
+      redactEvalReportForExport(report, allowed).records[0]?.metrics?.[0]?.explanation,
+      undefined,
+    );
+    assertEquals(
+      redactEvalReportForExport(report, { ...allowed, includeReferences: true })
+        .records[0]?.metrics?.[0]?.explanation,
+      'Expected the answer to be exactly "secret reference".',
+    );
+  });
+
   it("keeps full record fields only when export redaction explicitly allows them", () => {
     const redacted = redactEvalReportForExport(createReport(), {
       includeInputs: true,

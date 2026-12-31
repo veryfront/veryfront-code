@@ -15,7 +15,7 @@ import type {
   EvalReport,
   EvalReportExportRedaction,
 } from "#veryfront/eval/types.ts";
-import { reasonQuotesEvidence } from "#veryfront/eval/metric-reasons.ts";
+import { reasonQuotesEvidence, reasonQuotesReference } from "#veryfront/eval/metric-reasons.ts";
 import { assertRegistrationMethod, captureRegistrationId } from "../runtime-validation.ts";
 import { describeThrownValue } from "../safe-value.ts";
 
@@ -155,15 +155,17 @@ function redactRecord(
 
 /**
  * A built-in check's failure reason can quote expected text, references, or source names. That is
- * the same class of detail as `evidence`, so allowing explanations alone does not export it.
+ * the same class of detail as `evidence`, so allowing explanations alone does not export it. A
+ * reason that quotes the case's reference also needs `includeReferences`.
  */
 function keepsExplanation(
   result: Pick<EvalMetricResult, "name" | "pass" | "explanation">,
   redaction: EvalReportExportRedaction,
 ): boolean {
   if (!redaction.includeMetricExplanations) return false;
-  return redaction.includeMetricEvidence === true || result.pass !== false ||
-    !reasonQuotesEvidence(result);
+  if (result.pass !== false) return true;
+  if (reasonQuotesReference(result) && !redaction.includeReferences) return false;
+  return redaction.includeMetricEvidence === true || !reasonQuotesEvidence(result);
 }
 
 function redactMetricResults(

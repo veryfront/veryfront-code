@@ -102,3 +102,8 @@ export function reasonQuotesEvidence(
 ): boolean {
   return result.explanation !== NO_CITATIONS_REASON && QUOTING_CHECKS.has(result.name);
 }
+
+/** Whether a failed result's explanation is a built-in reason that can quote the case's reference. */
+export function reasonQuotesReference(result: Pick<EvalMetricResult, "name">): boolean {
+  return result.name === "answer.exactMatch" || result.name === "answer.jsonMatch";
+}
