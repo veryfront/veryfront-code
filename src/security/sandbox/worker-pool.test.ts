@@ -1,5 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
 import {
+  getCurrentRequestContext,
+  runWithRequestContext as runWithProject,
+} from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import {
   assert,
   assertEquals,
   assertExists,
@@ -4984,6 +4988,73 @@ testSuite("WorkerPool - provisional renders", () => {
         await startsOne(2);
         assertEquals(provisionalWorkers()[0]!.terminateCalls, 1);
       } finally {
+        await pool.shutdown();
+      }
+    });
+
+    it("tell that it crashed while it started", async () => {
+      const { pool, execute, workers } = start(0);
+      const original = ControlledWorker.prototype.isHealthy;
+      try {
+        ControlledWorker.prototype.isHealthy = function (this: ControlledWorker) {
+          this.becomeTerminal("crashed");
+          return Promise.resolve(false);
+        };
+        const error = await assertRejects(
+          () => execute("early", needsStarted()).result,
+          WorkerStartingError,
+        );
+        assertEquals(await (error as WorkerStartingError).started, false);
+        assertEquals(workers.get("site#provisional")!.length, 1);
+      } finally {
+        ControlledWorker.prototype.isHealthy = original;
+        await pool.shutdown();
+      }
+    });
+
+    it("count as a busy thread while one starts, and give it to other requests", async () => {
+      const answer = Promise.withResolvers<boolean>();
+      const { pool, workers } = start(0, { maxWorkerThreadsPerProject: 1 });
+      const original = ControlledWorker.prototype.isHealthy;
+      const execute = (id: string, key: string, provisional?: ProvisionalRender) =>
+        pool.execute(key, ["/tmp"], makeSSRRequest(id, { delivery: "string" }), {
+          provisional,
+          projectKey: "site",
+        });
+      try {
+        ControlledWorker.prototype.isHealthy = () => answer.promise;
+        await assertRejects(() => execute("a", "one", needsStarted()), WorkerStartingError);
+        await assertRejects(() => execute("b", "two", needsStarted()), WorkerPoolLimitError);
+        assertEquals(workers.has("two#provisional"), false);
+
+        const visit = execute("visit", "one");
+        await settleTurns();
+        assertEquals(latestWorker(workers, "one#provisional").terminateCalls, 1);
+        latestWorker(workers, "one").complete("visit");
+        assertEquals((await visit).type, "result");
+      } finally {
+        answer.resolve(false);
+        ControlledWorker.prototype.isHealthy = original;
+        await pool.shutdown();
+      }
+    });
+
+    it("keep no files of the first visit while one starts", async () => {
+      const { pool, execute } = start(0);
+      const original = ControlledWorker.prototype.isHealthy;
+      let files: number | undefined;
+      try {
+        ControlledWorker.prototype.isHealthy = () => {
+          files = getCurrentRequestContext()?.fileCache?.size;
+          return Promise.resolve(true);
+        };
+        await runWithProject({ projectSlug: "site", token: "token" }, async () => {
+          getCurrentRequestContext()?.fileCache?.set("a", "text");
+          await assertRejects(() => execute("early", needsStarted()).result, WorkerStartingError);
+        });
+        assertEquals(files, 0);
+      } finally {
+        ControlledWorker.prototype.isHealthy = original;
         await pool.shutdown();
       }
     });

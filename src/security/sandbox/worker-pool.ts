@@ -108,6 +108,7 @@ import {
   runOutsideRequests,
 } from "#veryfront/utils/logger/request-context.ts";
 import { getHeapStats } from "#veryfront/utils/memory/index.ts";
+import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-context-access.ts";
 import { getHostEnv, memoryUsage, unrefTimer } from "#veryfront/platform/compat/process.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -467,6 +468,14 @@ const nativeRealPathSync = typeof Deno !== "undefined" &&
     typeof Deno.realPathSync === "function"
   ? Deno.realPathSync.bind(Deno)
   : undefined;
+
+/** Why a worker that starts ends by itself. Everything else ends it for others. */
+const START_FAILURES: ReadonlySet<string | undefined> = new Set([
+  "terminal",
+  "not_ready",
+  "memory_budget",
+  "cpu_budget",
+]);
 
 /** Separates a worker key from the number of the worker that succeeds it. */
 const SUCCESSOR_KEY_SEPARATOR = "#successor=";
@@ -1630,6 +1639,13 @@ export class WorkerPool {
     const workerKey = this.requestWorkerKey(callerKey, kind);
     let entry = this.pool.get(workerKey);
     if (!entry || !this.canReuseFor(entry, readPaths, renderer)) {
+      const threadLimit = this.config.maxWorkerThreadsPerProject;
+      if (this.countProjectBusyThreads(projectKey, kind) >= threadLimit) {
+        throw new WorkerPoolLimitError(
+          "project_thread_limit",
+          `Project busy worker thread limit reached (${threadLimit})`,
+        );
+      }
       this.getOrCreateWorkerForAdmission(
         workerKey,
         readPaths,
@@ -1640,7 +1656,11 @@ export class WorkerPool {
         true,
       );
       entry = this.pool.get(workerKey);
-      if (entry) entry.starting = this.finishStart(entry);
+      if (entry) {
+        const started = entry;
+        // The visitor who came first may be gone before it answers.
+        entry.starting = runWithoutRequestScopedFileCache(() => this.finishStart(started));
+      }
     }
     if (entry?.starting) throw new WorkerStartingError(entry.starting);
   }
@@ -1649,12 +1669,10 @@ export class WorkerPool {
   private async finishStart(entry: PoolEntry): Promise<boolean> {
     const answers = await this.waitForAnswer(entry);
     entry.starting = undefined;
-    if (this.pool.get(entry.workerKey) !== entry) return true;
-    const isEnded = entry.retirementRequested;
-    if (isEnded) this.tryFinalizeRetirement(entry.workerKey, entry);
+    if (entry.retirementRequested) this.tryFinalizeRetirement(entry.workerKey, entry);
     else if (!answers) this.requestRetirement(entry.workerKey, entry, "not_ready");
     this.pumpQueue();
-    return answers || isEnded;
+    return answers || !START_FAILURES.has(entry.retirementReason);
   }
 
   /** Whether a new worker answers. A process can start slowly on a busy server. */
@@ -2490,7 +2508,7 @@ export class WorkerPool {
     // A copy, as the loop ends workers.
     for (const [workerKey, entry] of Array.from(this.pool)) {
       if (
-        entry.givesWay && !isEnding(entry) && entry.activeRequests > 0 &&
+        entry.givesWay && !isEnding(entry) && (entry.activeRequests > 0 || entry.starting) &&
         entry.projectKey === projectKey && entry.kind === kind
       ) this.breachWorker(workerKey, entry, gaveWay());
     }
@@ -2552,6 +2570,7 @@ export class WorkerPool {
    * Busy worker threads a project holds for one kind of work. A worker that
    * only finishes work its successor no longer takes is left out, or the
    * successor could not start. So is a successor while the old worker serves.
+   * One that starts for later provisional renders is busy with that.
    */
   private countProjectBusyThreads(
     projectKey: string,
@@ -2563,7 +2582,8 @@ export class WorkerPool {
       if (entry.givesWay && (!withGivingWay || isEnding(entry))) continue;
       if (isProjectWorkKind(entry.kind) && entry.retirementRequested) continue;
       if (this.isBesideSlots(entry)) continue;
-      if (entry.projectKey === projectKey && entry.kind === kind && entry.activeRequests > 0) {
+      if (entry.projectKey !== projectKey || entry.kind !== kind) continue;
+      if (entry.activeRequests > 0 || entry.starting) {
         count++;
       }
     }

@@ -29,6 +29,7 @@ import {
 } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { rendererLogger } from "#veryfront/utils";
+import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-context-access.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { LASTING_BUILD_MS } from "#veryfront/routing/api/module-loader/loader.ts";
@@ -319,11 +320,13 @@ export class RenderTrial {
   /** The worker takes the page's later visits, unless it can't start. */
   #awaitStart({ started }: WorkerStartingError): void {
     this.#failure = { outcome: "not-started", reason: "starting" };
-    void started.then((isStarted) => {
-      if (isStarted || Date.now() < this.record.pausedUntil) return;
+    const pauseOnFailure = async () => {
+      if (await started || Date.now() < this.record.pausedUntil) return;
       this.record.pausedUntil = Date.now() + PAUSE_MS;
       this.#log("not-started", "start-failed");
-    });
+    };
+    // It can take longer than the visit, and must not keep the files that the visit has read.
+    void runWithoutRequestScopedFileCache(pauseOnFailure);
   }
 
   #classify(error: unknown, provisional: ProvisionalRender): void {

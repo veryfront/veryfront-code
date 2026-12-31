@@ -1,3 +1,7 @@
+import {
+  getCurrentRequestContext,
+  runWithRequestContext,
+} from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { ProjectIsolationManager } from "#veryfront/server/runtime-handler/project-isolation.ts";
 import { FakeTime } from "#std/testing/time";
@@ -625,6 +629,23 @@ describe("rendering/project-render-trial", () => {
     assertEquals(startRenderTrial(PAGE), undefined);
     await time.tickAsync(30_000);
     assert(startRenderTrial(PAGE));
+  });
+
+  it("keeps no files of a visit until the worker has started", async () => {
+    const files: (number | undefined)[] = [];
+    __setRenderTrialSinkForTests(() => {
+      files.push(getCurrentRequestContext()?.fileCache?.size);
+    });
+    const started = Promise.withResolvers<boolean>();
+    await runWithRequestContext({ projectSlug: "one", token: "token" }, async () => {
+      getCurrentRequestContext()?.fileCache?.set("a", "text");
+      await startRenderTrial(PAGE)!.run(() =>
+        Promise.reject(new WorkerStartingError(started.promise))
+      );
+    });
+    started.resolve(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertEquals(files, [0]);
   });
 
   it("keeps a page here that the worker does not support", async () => {
