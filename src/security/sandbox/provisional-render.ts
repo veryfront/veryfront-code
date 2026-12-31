@@ -129,8 +129,10 @@ export class ProvisionalRenderGate {
   admitsRequest(method: string, mark: string | null): boolean {
     const render = mark === null ? undefined : this.#renders.get(mark);
     if (method === "GET" || method === "HEAD") {
-      // Nobody waits for a render that was thrown away, and accepted ones may need the room.
-      return render?.state !== "discarded" && render?.state !== "refused";
+      if (render?.state !== "discarded" && render?.state !== "refused") return true;
+      // Nobody waits for it, and accepted renders may need the room. An undecided one can
+      // still wait for something that it began, and must not be accepted without that.
+      return this.#undecided().length > 0;
     }
     if (render?.state === "accepted") return true;
     return this.#admits(render);

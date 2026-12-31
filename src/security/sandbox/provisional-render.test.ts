@@ -84,6 +84,8 @@ describe("ProvisionalRenderGate", () => {
     const [discarded, accepted, undecided] = [start(), start(), start()];
     accepted.accept();
     discarded.discard();
+    // The undecided one can wait for what the discarded one began to load.
+    assert(gate.admitsRequest("GET", discarded.mark));
     assertEquals(gate.admitsRequest("POST", discarded.mark), false);
     assertEquals(undecided.accept(), false);
     assert(undecided.refusedForOther);
