@@ -38,6 +38,29 @@ Body text`;
       assertEquals(result.frontmatter.author, "Test");
     });
 
+    for (
+      const html of [
+        "<pre>\n```\n</pre>",
+        "<!--\n~~~\n-->",
+        "<!--\n~~~\n--!>",
+        "<!-- same-line --!>",
+        "<script>\n```\n</script>",
+        "<?instruction\n```\n?>",
+        "<!DECLARATION\n```\n>",
+        "<![CDATA[\n```\n]]>",
+        "<div>\n```\n</div>",
+        '<custom-tag name="value">\n```\n</custom-tag>',
+      ]
+    ) {
+      it(`recognizes fences only outside Markdown HTML blocks: ${html}`, () => {
+        const source =
+          `${html}\n\nexport const title = "Page";\n\n\`\`\`js\nexport const sample = "Example";\n\`\`\``;
+        const result = extractFrontmatter(source, undefined, "markdown");
+        assertEquals(result.frontmatter, { title: "Page" });
+        assertEquals(result.body, source.replace('export const title = "Page";', ""));
+      });
+    }
+
     it("should extract export const strings", () => {
       const content = `export const title = "My Title";
 export const draft = true;
@@ -58,6 +81,33 @@ Body`;
       assertEquals(result.frontmatter.rating, 4.5);
     });
 
+    for (const tag of ["<x>", "</x>", '<x attr="value">']) {
+      it(`does not let type-7 HTML interrupt a paragraph: ${tag}`, () => {
+        const content = `Paragraph\n${tag}\n\`\`\`\n\n\`\`\`\n\nexport const title = "Page";`;
+        const result = extractFrontmatter(content, undefined, "markdown");
+        assertEquals(result.frontmatter, { title: "Page" });
+        assertEquals(result.body, content.replace('export const title = "Page";', ""));
+      });
+    }
+
+    for (
+      const prefix of ["", "Paragraph\n\n", "# Heading\n", "***\n", "Heading\n===\n", "```\n```\n"]
+    ) {
+      it(`recognizes a type-7 HTML block after a paragraph boundary: ${prefix}`, () => {
+        const content = `${prefix}<x>\n\`\`\`\n</x>\n\nexport const title = "Page";`;
+        assertEquals(extractFrontmatter(content, undefined, "markdown").frontmatter, {
+          title: "Page",
+        });
+      });
+    }
+
+    it("allows a type-6 HTML block to interrupt a paragraph", () => {
+      const content = 'Paragraph\n<div>\n```\n</div>\n\nexport const title = "Page";';
+      assertEquals(extractFrontmatter(content, undefined, "markdown").frontmatter, {
+        title: "Page",
+      });
+    });
+
     it("should extract export const false", () => {
       const content = `export const published = false;
 Body`;
@@ -74,14 +124,99 @@ Body`;
       assertEquals(result.frontmatter.category, null);
     });
 
-    it("should remove extracted export lines from body", () => {
+    it("should preserve extracted export declarations in the body", () => {
       const content = `export const title = "Test";
 # Heading`;
       const result = extractFrontmatter(content);
 
-      assertEquals(result.body.includes("export const title"), false);
+      assertEquals(result.body, content);
       assertEquals(result.body.includes("# Heading"), true);
     });
+
+    it("leaves nonliteral exports in the module and out of metadata", () => {
+      const content = "export const title = someImport;\nexport const count = data.count;";
+      const result = extractFrontmatter(content, undefined, "mdx");
+      assertEquals(result.body, content);
+      assertEquals(result.frontmatter, {});
+      assertEquals(result.exportBindings, []);
+    });
+
+    it("keeps metadata from declarations with multiline whitespace", () => {
+      const content = 'export const title =\n  "Page";\n\n# {title}';
+      const result = extractFrontmatter(content);
+
+      assertEquals(result.frontmatter, { title: "Page" });
+      assertEquals(result.body, content);
+    });
+
+    for (const [opening, prefix] of [["- ```js", "  "], ["> ```js", "> "], ["1. ```js", "   "]]) {
+      it(`recognizes container fences starting with ${JSON.stringify(opening)}`, () => {
+        const content = [
+          opening,
+          `${prefix}const example = 1;`,
+          `${prefix}\`\`\``,
+          "",
+          'export const title = "Page";',
+        ].join("\n");
+        const result = extractFrontmatter(content);
+
+        assertEquals(result.frontmatter, { title: "Page" });
+        assertEquals(result.body, content);
+      });
+    }
+
+    for (
+      const [opening, closing] of [
+        ["100. ```js", "     ```"],
+        ["- 100. ~~~js", "       ~~~"],
+        ["> 100. ```js", ">      ```"],
+        ["    ```js", "    ```"],
+      ]
+    ) {
+      for (const mode of ["preserve", "mdx", "markdown"] as const) {
+        it(`extracts metadata after ${opening} in ${mode} mode`, () => {
+          const example = [opening, "", closing].join("\n");
+          const declaration = 'export const title = "Page";';
+          const content = `${example}\n\n${declaration}\n\n# Heading`;
+          const result = extractFrontmatter(content, undefined, mode);
+
+          assertEquals(result.frontmatter, { title: "Page" });
+          assertEquals(result.body.includes(example), true);
+          assertEquals(result.body.includes(declaration), mode !== "markdown");
+        });
+      }
+    }
+
+    it("keeps code in an unclosed fence through the end of the document", () => {
+      const content = '~~~~ts\n~~~\nexport const title = "Example";';
+      const result = extractFrontmatter(content, undefined, "markdown");
+      assertEquals(result.body, content);
+      assertEquals(result.frontmatter, {});
+    });
+
+    it("ends an unclosed list fence when the declaration is outside the list", () => {
+      const content = '- Item\n\n  ```js\n  const sample = 1;\n\nexport const title = "Page";';
+      const result = extractFrontmatter(content);
+      assertEquals(result.frontmatter, { title: "Page" });
+    });
+
+    for (const fence of ["```", "~~~~", "  ```"]) {
+      it(`preserves literal exports inside ${JSON.stringify(fence)} code fences`, () => {
+        const content = [
+          fence + "js",
+          'export const title = "Example";',
+          fence.trim().length > 3 ? "```" : "~~~",
+          "export const draft = true;",
+          fence.trim(),
+          "",
+          'export const title = "Page";',
+        ].join("\n");
+        const result = extractFrontmatter(content);
+
+        assertEquals(result.body, content);
+        assertEquals(result.frontmatter, { title: "Page" });
+      });
+    }
 
     it("should handle content with both YAML and export constants", () => {
       const content = `---
