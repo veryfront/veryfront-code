@@ -51,6 +51,9 @@ describe("React server runtime prefetch", () => {
       assertEquals(server.version, version);
       assertEquals(react.version, version);
       assertEquals(requested.length, new Set(requested).size);
+    } catch (error) {
+      console.error("React runtime prefetch failed", error, { requested });
+      throw error;
     } finally {
       restoreCacheDir();
       restoreTransport();
