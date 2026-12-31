@@ -71,6 +71,7 @@ import {
 import { loadSecurityConfig } from "./security-config.ts";
 import {
   getProjectBuildLimiter,
+  ModuleNotBuiltError,
   ProjectBuildLimitError,
   projectBuildLimitRefusalCount,
 } from "./source-analysis-pool.ts";
@@ -253,6 +254,8 @@ export interface RenderModuleOptions extends LoadModuleOptions {
   dependencies?: Readonly<Record<string, string>>;
   /** No request needs the build: it takes none of the turns that those have. */
   background?: boolean;
+  /** Take only a finished build, and reject with a `ModuleNotBuiltError` without one. */
+  finishedOnly?: boolean;
 }
 
 /**
@@ -280,6 +283,7 @@ export function prepareRenderModule(
   const stylesheets: CSSImportReference[] = [];
   return prepareWorkerModule(options, "render", {
     background: options.background,
+    finishedOnly: options.finishedOnly,
     renderLayoutPaths: options.layoutPaths ?? [],
     renderContent: options.content,
     renderStylesheets: stylesheets,
@@ -347,6 +351,7 @@ const PREPARED_MODULE_SPANS = {
 /** What only a build for a page render takes. */
 interface RenderBuildOptions {
   background?: boolean;
+  finishedOnly?: boolean;
   renderLayoutPaths?: readonly string[];
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
@@ -414,9 +419,10 @@ function prepareWorkerModule(
           ...(acceptVariableKeys ? { runsIn: "project-process" as const } : {}),
         });
       } catch (error: unknown) {
-        if (error instanceof ProjectBuildLimitError || error instanceof PreparedHandlerSizeError) {
-          throw error;
-        }
+        if (
+          error instanceof ProjectBuildLimitError || error instanceof PreparedHandlerSizeError ||
+          error instanceof ModuleNotBuiltError
+        ) throw error;
         const errorMsg = redactedErrorMessage(error);
         logger.error(
           `Failed to prepare isolated ${label} ${
@@ -3218,16 +3224,20 @@ async function reuseTranspiledModuleSource(
   sources: LRUCache<string, BuiltModule>,
   runBuild: RunModuleBuild,
   build: ModuleBuild,
+  finishedOnly = false,
 ): Promise<BuiltModule> {
-  if (scope === undefined) return await runBuild(build);
+  if (scope === undefined) {
+    if (finishedOnly) throw new ModuleNotBuiltError();
+    return await runBuild(build);
+  }
   const startedAt = performance.now();
   const limiter = getProjectBuildLimiter();
   while (true) {
     const key = await currentTranspiledModuleSourceKey(adapter, scope, startedAt);
-    if (key === undefined) return await runBuild(build, startedAt);
-
-    const reused = sources.get(key);
+    const reused = key === undefined ? undefined : sources.get(key);
     if (reused !== undefined) return reused;
+    if (finishedOnly) throw new ModuleNotBuiltError();
+    if (key === undefined) return await runBuild(build, startedAt);
 
     const failed = transpiledModuleSourceFailures.get(key);
     if (failed !== undefined) throw failed.error;
@@ -3408,7 +3418,7 @@ function suppliedDependenciesKey(
 async function buildTranspiledModuleSource(
   options:
     & Omit<Parameters<typeof buildTranspiledModuleSourceUncached>[0], "analyze">
-    & { background?: boolean },
+    & { background?: boolean; finishedOnly?: boolean },
   runBuild: RunModuleBuild,
 ): Promise<string> {
   const isPage = options.renderStylesheets !== undefined;
@@ -3467,6 +3477,7 @@ async function buildTranspiledModuleSource(
     isPage ? transpiledPageSources : transpiledModuleSources,
     runBuild,
     build,
+    options.finishedOnly,
   );
   for (const { contents, ...stylesheet } of stylesheets) {
     options.renderStylesheets?.push({ ...stylesheet, read: () => Promise.resolve(contents) });

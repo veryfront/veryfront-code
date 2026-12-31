@@ -618,11 +618,12 @@ worker of the project (`rendering/project-render-trial.ts`), if workers run in
 processes of their own. The server decides whether the result counts. Until then
 code of the page can only send requests that can be repeated (GET and HEAD). If
 the render fails, sends anything else or takes longer than
-`WORKER_ISOLATION_SSR_TRIAL_TIMEOUT_MS` (default 5000, from 500 to 10000), the
+`WORKER_ISOLATION_SSR_TRIAL_TIMEOUT_MS` (default 3000, from 500 to 10000), the
 server renders the page itself with the data already loaded, and keeps doing so
 for the rest of the release in that process. A page whose render did not get to
 its code, for example because no worker was free, is tried again on a later
-visit. A trial neither replaces another project's worker nor waits for a place,
+visit. Nobody waits for the build of a page: without a finished one the server
+renders the page, and builds it for the worker afterwards. A trial neither replaces another project's worker nor waits for a place,
 and its worker ends when another request needs the place or the memory. If a check
 refuses to start the worker, the server renders the page, and the log says
 `start-refused`. Redirects, not-found results and refusals are answers and are not

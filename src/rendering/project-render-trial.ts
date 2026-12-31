@@ -6,6 +6,10 @@
  * data already loaded. Such a page then stays here for the rest of the
  * release. What the outcome was goes to the log, never to the visitor.
  *
+ * A try takes a finished build of the page. Without one this process renders the
+ * page at once, and the build follows for the next visit: nobody waits for it, and
+ * it takes no time from a render that a visitor waits for.
+ *
  * Everything is kept per server process and forgotten when it ends.
  *
  * @module rendering/project-render-trial
@@ -19,7 +23,10 @@ import {
   WORKER_ISOLATION_PROCESS_ENV,
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
-import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import {
+  ModuleNotBuiltError,
+  ProjectBuildLimitError,
+} from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { rendererLogger } from "#veryfront/utils";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
@@ -33,7 +40,7 @@ const logger = rendererLogger.component("project-render-trial");
 
 /** How long a page may take in the project's worker, in milliseconds. */
 export const RENDER_TRIAL_TIMEOUT_ENV = "WORKER_ISOLATION_SSR_TRIAL_TIMEOUT_MS";
-const DEFAULT_TIMEOUT_MS = 5_000;
+const DEFAULT_TIMEOUT_MS = 3_000;
 const MIN_TIMEOUT_MS = 500;
 /** Since rendering was asked for, waiting and data functions included. What follows is time to render it here. */
 const LATEST_END_MS = 10_000;
@@ -71,7 +78,7 @@ export type TrialPhase = "waiting" | "page-code";
 type TrialOutcome =
   /** The worker's document was the answer. */
   | "rendered"
-  /** The worker did not get to the page's code. The page can be tried again. */
+  /** There was no build, or the worker did not get to the page's code. The page can be tried again. */
   | "not-started"
   /** The page was not handed to a worker, because a check refused to start one. */
   | "start-refused"
@@ -118,6 +125,9 @@ export interface RenderTrialInput extends TrialRelease {
   readonly startedAt: number;
 }
 
+/** Builds that no request waits for. */
+const builds = new Set<Promise<void>>();
+
 /** What a render in the project's worker needs to be a try. */
 export interface TrialRenderOptions {
   readonly provisional: ProvisionalRender;
@@ -139,17 +149,20 @@ export function startRenderTrial(input: RenderTrialInput): RenderTrial | undefin
 
 export class RenderTrial {
   #failure: { outcome: TrialOutcome; reason: string } | undefined;
+  #build: (() => Promise<unknown>) | undefined;
 
   constructor(private readonly input: RenderTrialInput, private readonly record: ReleaseRecord) {}
 
   /**
    * Render in the project's worker. Resolves with `undefined` when this process
    * has to render the page. Rejects only with an answer that the page itself
-   * gave, such as a redirect, or when the visitor has left.
+   * gave, such as a redirect, or when the visitor has left. `build` makes what
+   * `render` needs, and runs after {@link renderedHere} when it was missing.
    */
   async run<T>(
     render: (options: TrialRenderOptions) => Promise<T>,
     abortSignal?: AbortSignal,
+    build?: () => Promise<unknown>,
   ): Promise<{ value: T } | undefined> {
     const limitMs = parseRenderTrialTimeout(getHostEnv(RENDER_TRIAL_TIMEOUT_ENV));
     const timeoutMs = Math.min(
@@ -184,8 +197,13 @@ export class RenderTrial {
         provisional.accept();
         throw error;
       }
-      if (isAnswer(error, provisional.dispatched) && provisional.accept()) throw error;
-      this.#classify(error, provisional);
+      if (error instanceof ModuleNotBuiltError) {
+        this.#failure = { outcome: "not-started", reason: "no-build" };
+        this.#build = build;
+      } else {
+        if (isAnswer(error, provisional.dispatched) && provisional.accept()) throw error;
+        this.#classify(error, provisional);
+      }
     }
     provisional.discard();
     cancel.abort(new DOMException("The render was thrown away", "AbortError"));
@@ -200,6 +218,16 @@ export class RenderTrial {
     const inBoth = failure.outcome === "failed" && error !== undefined &&
       !isSSRControlOutcome(error);
     this.#log(inBoth ? "failed-in-both" : failure.outcome, failure.reason);
+    if (this.#build) this.#startBuild(this.#build);
+  }
+
+  #startBuild(build: () => Promise<unknown>): void {
+    const work = build().then(() => {}, (error) => {
+      // Not again for every visitor.
+      this.record.pausedUntil = Date.now() + PAUSE_MS;
+      this.#log("not-started", `build: ${failureReason(error)}`);
+    }).finally(() => builds.delete(work));
+    builds.add(work);
   }
 
   #classify(error: unknown, provisional: ProvisionalRender): void {
@@ -287,6 +315,11 @@ function failureReason(error: unknown): string {
 /** Test seam: receive the outcomes instead of the log; `undefined` restores it. */
 export function __setRenderTrialSinkForTests(next: TrialSink | undefined): void {
   sink = next ?? logSink;
+}
+
+/** Test seam: settles when no build runs any more. */
+export async function __renderTrialBuildsForTests(): Promise<void> {
+  while (builds.size > 0) await Promise.all(builds);
 }
 
 /** Test seam: forget every release. */

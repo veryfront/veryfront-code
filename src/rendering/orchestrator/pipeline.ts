@@ -116,6 +116,7 @@ import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
 import { findAppRouterComponents } from "./isolated-app-router.ts";
 import {
   assertIsolatedRenderSupported,
+  prepareIsolatedPageModules,
   renderPageInProjectWorker,
 } from "./isolated-page-render.ts";
 import type {
@@ -1613,9 +1614,17 @@ export class RenderPipeline {
         );
       };
       const isolatedStart = performance.now();
-      const isolatedOutput = isolatedRender
-        ? { value: await renderIsolated() }
-        : await trial?.run(renderIsolated, options?.abortSignal);
+      const isolatedOutput = isolatedRender ? { value: await renderIsolated() } : await trial?.run(
+        renderIsolated,
+        options?.abortSignal,
+        // The visitor's request does not end this build.
+        () =>
+          prepareIsolatedPageModules({
+            ...isolatedRenderSupport,
+            pageRenderer: this.config.pageRenderer,
+            options: { ...mergedOptions, abortSignal: undefined },
+          }),
+      );
       if (isolatedOutput) {
         // The project's process gets the whole query and doesn't report what it read.
         queryReads.markDependent();

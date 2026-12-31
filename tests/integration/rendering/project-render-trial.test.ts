@@ -15,6 +15,7 @@ import {
 import { __setIsolatedRenderCheckSinkForTests } from "../../../src/rendering/orchestrator/isolated-page-check.ts";
 import { PROJECT_RENDER_STAGES_ENV } from "../../../src/rendering/project-render-stage.ts";
 import {
+  __renderTrialBuildsForTests,
   __resetRenderTrialsForTests,
   __setRenderTrialSinkForTests,
   RENDER_TRIAL_TIMEOUT_ENV,
@@ -43,6 +44,7 @@ interface Trial {
   visit: (address: string, headers?: Record<string, string>) => Promise<Response>;
   /** What the log says about each page: file, outcome and reason. */
   outcomes: string[];
+  build(...addresses: string[]): Promise<void>;
 }
 
 describe("rendering/project-render-trial", () => {
@@ -86,9 +88,21 @@ describe("rendering/project-render-trial", () => {
       environment: "production" as const,
       rsc: false,
       allHandlers: true,
-      files: { "pages/index.tsx": page("home"), "pages/layout.tsx": LAYOUT, ...files },
+      files: {
+        // Renders in the background too, so it doesn't note its runs.
+        "pages/index.tsx": "export default () => <p>shown</p>;\n",
+        "pages/layout.tsx": LAYOUT,
+        ...files,
+      },
     };
     await withStoredSite(site, async (request: SiteRequest) => {
+      /** Visit pages, so that later visits find them built. */
+      const build = async (...addresses: string[]) => {
+        for (const address of addresses) await (await visit(address)).body?.cancel();
+        await __renderTrialBuildsForTests();
+        takeRuns();
+        outcomes.length = 0;
+      };
       const visit = (address: string, headers: Record<string, string> = {}) =>
         runWithExactSourceIntegrationPolicy(
           { schemaVersion: 1, mode: "unrestricted" },
@@ -98,7 +112,9 @@ describe("rendering/project-render-trial", () => {
       assertStringIncludes(await (await visit("/")).text(), "shown");
       await checked.promise;
       takeRuns();
-      await test({ visit, outcomes });
+      await __renderTrialBuildsForTests();
+      outcomes.length = 0;
+      await test({ visit, build, outcomes });
     });
   }
 
@@ -129,13 +145,14 @@ export default () => <><Head><meta name="own" content="1" /></Head><p>named</p><
 export default () => <p>item {useRouter().params.id}</p>;\n`,
     };
     const addresses = ["/data", "/named", "/words", "/item/1?a=b"];
-    await inStage("trial-same", "check", files, async ({ visit, outcomes }) => {
+    await inStage("trial-same", "check", files, async ({ visit, build, outcomes }) => {
       const here = new Map<string, string>();
       for (const address of addresses) {
         here.set(address, lasting(await assertShown(await visit(address), "<main>")));
       }
       assertEquals([takeRuns(), outcomes], [["data"], []]);
       Deno.env.set(PROJECT_RENDER_STAGES_ENV, "trial-same-pages-production:trial");
+      await build(...addresses);
       for (const address of addresses) {
         assertEquals(
           lasting(await assertShown(await visit(address), "<main>")),
@@ -162,7 +179,8 @@ export default function Page({ value }) {
   return <p>{value}</p>;
 }\n`,
     };
-    await inStage("trial-fails", "trial", files, async ({ visit, outcomes }) => {
+    await inStage("trial-fails", "trial", files, async ({ visit, build, outcomes }) => {
+      await build("/fails");
       for (const _visit of [1, 2]) {
         await assertShown(await visit("/fails"), "loaded once");
         assertEquals(takeRuns(), ["data", "page"]);
@@ -182,7 +200,8 @@ export default function Page({ value }) {
   }`,
       ).replace("export", 'import * as React from "react";\nexport'),
     };
-    await inStage("trial-sends", "trial", files, async ({ visit, outcomes }) => {
+    await inStage("trial-sends", "trial", files, async ({ visit, build, outcomes }) => {
+      await build("/sends");
       for (const _visit of [1, 2]) await assertShown(await visit("/sends"), "sends");
       assertEquals(takeRuns(), ["sends", "sends"]);
       assertEquals(outcomes, ["pages/sends.tsx failed sends-while-rendering"]);
@@ -191,6 +210,7 @@ export default function Page({ value }) {
 
   it("renders a page here whose result may only be right for another address", async () => {
     await inStage("trial-shared", "trial", { "pages/a.tsx": page("a") }, async (trial) => {
+      await trial.build("/a");
       // The home page can render once more in the background.
       const tried = () => trial.outcomes.filter((outcome) => outcome.startsWith("pages/a"));
       // Without a cookie the address without the param renders first, for all visitors.
@@ -203,7 +223,8 @@ export default function Page({ value }) {
 
   it("answers as before when the page fails in both", async () => {
     const files = { "pages/broken.tsx": page("broken", 'throw new Error("always");') };
-    await inStage("trial-broken", "trial", files, async ({ visit, outcomes }) => {
+    await inStage("trial-broken", "trial", files, async ({ visit, build, outcomes }) => {
+      await build("/broken");
       assertEquals((await visit("/broken")).status, 500);
       assertEquals(outcomes, ["pages/broken.tsx failed-in-both page-error"]);
     });
@@ -221,7 +242,8 @@ throw result;`,
       "pages/moved.tsx": throwing('{ redirect: { destination: "/new", permanent: false } }'),
       "pages/gone.tsx": throwing("{ notFound: true }"),
     };
-    await inStage("trial-control", "trial", files, async ({ visit, outcomes }) => {
+    await inStage("trial-control", "trial", files, async ({ visit, build, outcomes }) => {
+      await build("/moved", "/gone");
       const moved = await visit("/moved");
       assertEquals([moved.status, moved.headers.get("location")], [302, "/new"]);
       assertEquals((await visit("/gone")).status, 404);
@@ -232,6 +254,7 @@ throw result;`,
 
   it("renders a page here while the project has no free worker, and tries it again", async () => {
     await inStage("trial-full", "trial", { "pages/a.tsx": page("a") }, async (trial) => {
+      await trial.build("/a");
       const full = stub(
         getWorkerPool(),
         "execute",
@@ -271,7 +294,8 @@ throw result;`,
       for (const name of names) files[`pages/${name}.tsx`] = page(name, failing);
       // Every hanging page takes this long, and a new worker has to start in it.
       if (kind === "hang") Deno.env.set(RENDER_TRIAL_TIMEOUT_ENV, "5000");
-      await inStage(`trial-${kind}`, "trial", files, async ({ visit, outcomes }) => {
+      await inStage(`trial-${kind}`, "trial", files, async ({ visit, build, outcomes }) => {
+        await build(...names.map((name) => `/${name}`), "/data");
         for (const name of names) await assertShown(await visit(`/${name}`), name);
         assertEquals(outcomes.length, names.length);
         assertEquals(await (await visit("/api/ping")).text(), "pong");
@@ -282,6 +306,17 @@ throw result;`,
       });
     });
   }
+
+  it("does not let a visitor wait for a build", async () => {
+    await inStage("trial-build", "trial", { "pages/a.tsx": page("a") }, async (trial) => {
+      const tried = () => trial.outcomes.filter((outcome) => outcome.startsWith("pages/a"));
+      await assertShown(await trial.visit("/a"), "shown");
+      assertEquals([takeRuns(), tried()], [["a"], ["pages/a.tsx not-started no-build"]]);
+      await __renderTrialBuildsForTests();
+      await assertShown(await trial.visit("/a"), "shown");
+      assertEquals([takeRuns(), tried().slice(1)], [[], ["pages/a.tsx rendered"]]);
+    });
+  });
 
   it("leaves a file that is no page to the server", async () => {
     const files = { "pages/text.ts": 'export default () => new Response("plain");\n' };

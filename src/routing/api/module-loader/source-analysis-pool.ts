@@ -130,6 +130,14 @@ export class ProjectBuildLimitError extends VeryfrontError {
   }
 }
 
+/** There is no finished build of a module, and the request did not want to start or await one. */
+export class ModuleNotBuiltError extends Error {
+  constructor() {
+    super("The module has no finished build");
+    this.name = "ModuleNotBuiltError";
+  }
+}
+
 export class SourceAnalysisWorkerError extends Error {
   constructor(reason: string) {
     super(`[API] handler build failed: source analysis failed (${reason})`);

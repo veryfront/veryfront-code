@@ -19,13 +19,17 @@ import {
   __resetPoolForTests,
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
-import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import {
+  ModuleNotBuiltError,
+  ProjectBuildLimitError,
+} from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import {
   isolatedRenderUnsupported,
   ProjectRenderError,
 } from "#veryfront/rendering/isolated-worker-render.ts";
 import { PROJECT_RENDER_STAGES_ENV } from "#veryfront/rendering/project-render-stage.ts";
 import {
+  __renderTrialBuildsForTests,
   __resetRenderTrialsForTests,
   __setRenderTrialSinkForTests,
   parseRenderTrialTimeout,
@@ -113,6 +117,32 @@ describe("rendering/project-render-trial", () => {
     Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
     assert(startRenderTrial(PAGE));
     deleteEnv(PROJECT_RENDER_STAGES_ENV);
+    assertEquals(startRenderTrial(PAGE), undefined);
+  });
+
+  it("builds a page after this process rendered it when there was no build", async () => {
+    const steps: string[] = [];
+    const visit = async (build: () => Promise<unknown>) => {
+      const trial = startRenderTrial(PAGE)!;
+      const notBuilt = () => Promise.reject(new ModuleNotBuiltError());
+      assertEquals(await trial.run(notBuilt, undefined, build), undefined);
+      steps.push("rendered here");
+      trial.renderedHere();
+      trial.renderedHere();
+      await __renderTrialBuildsForTests();
+    };
+    await visit(() => Promise.resolve(steps.push("built")));
+    assertEquals(steps, ["rendered here", "built"]);
+    // It says nothing about the project's worker.
+    assertEquals(recentRenderTrialFailure(PAGE.projectSlug, 60_000), undefined);
+    assert(startRenderTrial(PAGE));
+    await visit(() => Promise.reject(new ProjectBuildLimitError("too long")));
+    assertEquals(logged.map(({ outcome, reason }) => [outcome, reason]), [
+      ["not-started", "no-build"],
+      ["not-started", "no-build"],
+      ["not-started", "build: service-overloaded"],
+    ]);
+    // Not again for every visitor.
     assertEquals(startRenderTrial(PAGE), undefined);
   });
 
@@ -365,9 +395,9 @@ describe("rendering/project-render-trial", () => {
   it("reads the time limit and stays in its bounds", () => {
     const values = [undefined, "", "soon", "1", "2500.9", "60000", "-1"];
     assertEquals(values.map(parseRenderTrialTimeout), [
-      5_000,
-      5_000,
-      5_000,
+      3_000,
+      3_000,
+      3_000,
       500,
       2_500,
       10_000,
