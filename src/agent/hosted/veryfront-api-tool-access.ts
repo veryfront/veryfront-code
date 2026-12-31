@@ -366,11 +366,12 @@ export type CachedVeryfrontApiToolVisibility = {
   (input: ProfileRequest, prepareCatalog?: () => void): Promise<(name: string) => boolean>;
   /**
    * Start the profile request a listing will need, so it overlaps the catalog
-   * fetch. Does nothing while a fresh profile or a request for the same scope
-   * exists. A later call for another scope, such as a different profile tool
-   * name, fetches its own profile.
+   * fetch. The next resolution for the same scope uses its answer, including
+   * a failure, which fails that listing closed. A resolution for another
+   * scope, such as a different profile tool name, fetches its own profile.
+   * Call `drop` when the listing fails, after awaiting `settled`.
    */
-  prefetch(input: ProfileRequest): void;
+  prefetch(input: ProfileRequest): { settled: Promise<void>; drop(): void };
 };
 
 /**
@@ -472,14 +473,28 @@ export function createCachedVeryfrontApiToolVisibility(
     context: accessProfileExecutionContext(input.context),
   });
 
+  let prefetched:
+    | {
+      scope: VeryfrontApiToolAccessProfileScope;
+      promise: Promise<VeryfrontApiToolAccessProfile | null>;
+    }
+    | undefined;
+
   async function resolve(input: ProfileRequest, prepareCatalog?: () => void) {
     if (!input.projectId) {
       return () => true;
     }
     const request = profileRequest(input);
     const scope = profileScope({ ...input, projectId: input.projectId });
+    const early = prefetched && isSameVeryfrontApiToolAccessProfileScope(prefetched.scope, scope)
+      ? prefetched
+      : undefined;
     let profile: VeryfrontApiToolAccessProfile | null;
-    if (prepareCatalog && request.context && !cached && !inFlight) {
+    if (early) {
+      prefetched = undefined;
+      prepareCatalog?.();
+      profile = cachedProfile(scope, input.nowMs) ?? await early.promise;
+    } else if (prepareCatalog && request.context && !cached && !inFlight) {
       profile = await prepareDuringRemoteMcpRequest(
         request.context,
         () => loadProfile(request, scope),
@@ -497,13 +512,20 @@ export function createCachedVeryfrontApiToolVisibility(
     return (name: string) => shouldExposeVeryfrontApiTool(fresh, name, "closed");
   }
 
-  function prefetch(input: ProfileRequest): void {
-    if (!input.projectId) return;
+  function prefetch(input: ProfileRequest) {
+    const none = { settled: Promise.resolve(), drop() {} };
+    if (!input.projectId) return none;
     const scope = profileScope({ ...input, projectId: input.projectId });
-    if (cachedProfile(scope, input.nowMs)) return;
-    if (inFlight && isSameVeryfrontApiToolAccessProfileScope(inFlight.scope, scope)) return;
-    // loadProfile settles to null on failure; the listing that needs it fails closed.
-    void loadProfile(profileRequest(input), scope);
+    if (cachedProfile(scope, input.nowMs)) return none;
+    // loadProfile settles to null on failure and joins a request in flight.
+    const entry = { scope, promise: loadProfile(profileRequest(input), scope) };
+    prefetched = entry;
+    return {
+      settled: entry.promise.then(() => undefined),
+      drop() {
+        if (prefetched === entry) prefetched = undefined;
+      },
+    };
   }
 
   return Object.assign(resolve, { prefetch });

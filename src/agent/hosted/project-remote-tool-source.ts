@@ -817,15 +817,23 @@ function createHostedProjectRemoteToolSourceFromConfig(
           // run bound to this deployment's API knows the operation's name
           // before the listing, so the profile request overlaps it. A listing
           // that names another operation still fetches under that name.
-          if (context?.runIdBindsToolAuthorization === true) {
-            resolveVisibility?.prefetch({
+          const profile = context?.runIdBindsToolAuthorization === true
+            ? resolveVisibility?.prefetch({
               source,
               projectId: context.projectId ?? null,
               context,
               profileToolName: accessProfileToolName,
-            });
+            })
+            : undefined;
+          let definitions: ToolDefinition[];
+          try {
+            definitions = await listing;
+          } catch (error) {
+            // Discovery work never outlives the listing that started it.
+            await profile?.settled;
+            profile?.drop();
+            throw error;
           }
-          const definitions = await listing;
           accessProfileToolName = resolveVeryfrontApiToolAccessProfileToolName(definitions);
           return definitions;
         },

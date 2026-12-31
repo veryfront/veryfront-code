@@ -480,6 +480,20 @@ describe("createCachedVeryfrontApiToolVisibility", () => {
     ]);
   });
 
+  it("fails a listing closed on a failed prefetch without fetching again", async () => {
+    let failing = true;
+    const { source, fetches } = profileSource({ fail: () => failing });
+    const visibility = createCachedVeryfrontApiToolVisibility();
+    const input = { source, projectId: "project-1", context: { authToken: "a" } };
+
+    await visibility.prefetch(input).settled;
+    assertEquals((await visibility(input))("create_server"), false);
+    assertEquals(fetches(), 1);
+    failing = false;
+    assertEquals((await visibility(input))("create_server"), true);
+    assertEquals(fetches(), 2);
+  });
+
   it("refreshes a cached profile that expires during catalog validation", async () => {
     const { source, fetches } = profileSource();
     const visibility = createCachedVeryfrontApiToolVisibility();

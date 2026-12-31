@@ -29,6 +29,8 @@ type FakeServer = {
   unknownRunToolCalls: number;
   /** Held open until released, so concurrent listings overlap. */
   listGate?: Promise<void>;
+  /** Holds access profile answers open until released. */
+  profileGate?: Promise<void>;
 };
 
 function createFakeServer(): FakeServer {
@@ -72,6 +74,7 @@ function fakeFetch(server: FakeServer): typeof globalThis.fetch {
     }
 
     if (name === PROFILE_TOOL) {
+      await server.profileGate;
       return Response.json({
         jsonrpc: "2.0",
         id: body.id,
@@ -327,6 +330,30 @@ describe("hosted remote tool catalog per-run cache", () => {
     });
 
     assertEquals(server.count("tools/list"), 1);
+    assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
+  });
+
+  it("ends a failed listing only after its access profile request settles", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: null };
+    const sources = createRun(scope);
+    const context = { ...runContext(scope), runIdBindsToolAuthorization: true };
+    let release!: () => void;
+    server.profileGate = new Promise((resolve) => release = resolve);
+    server.failListings = 1;
+
+    await withMockFetch(fakeFetch(server), async () => {
+      let ended = false;
+      const step = prepareStep(sources, context).finally(() => ended = true);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assertEquals(server.count("tools/list"), 1);
+      assertEquals(ended, false);
+      release();
+      assertEquals(await step, []);
+      assertEquals(await prepareStep(sources, context), [RUN_TOOL]);
+    });
+
+    assertEquals(server.count("tools/list"), 2);
     assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
   });
 
