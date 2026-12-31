@@ -882,7 +882,8 @@ With streaming masking on, the agent holds text that could be part of a
 match, even if the provider splits an address across chunks. The stream,
 `onChunk`, run events and saved assistant message receive the same masked
 text. Chunk boundaries can differ from the provider's. The filter applies
-to each text segment separately. It does not scan tool inputs or results, except
+to each text and reasoning segment separately, and a tool call ends a segment.
+It does not scan tool inputs or results, except
 for the answer of a sub-agent that ran as its own project run.
 
 Reasoning text is masked the same way, in the stream, AG-UI, run events, the
