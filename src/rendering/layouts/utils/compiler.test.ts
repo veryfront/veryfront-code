@@ -1,7 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "../../../transforms/mdx/compiler/__tests__/content-processor-setup.ts";
+import { FakeTime } from "#std/testing/time";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { runInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { compileMDXLayouts } from "./compiler.ts";
 import type { LayoutItem, MdxBundle } from "#veryfront/types";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -141,6 +143,27 @@ describe("rendering/layouts/utils/compiler", () => {
       await compileMDXLayouts(layouts, compile, adapter);
       assertEquals(layouts[0].bundle, undefined);
       assertEquals(layouts[1].bundle?.compiledCode, "compiled:mdx content");
+    });
+
+    it("lets a background compile wait as long as it needs", async () => {
+      using time = new FakeTime();
+      const layouts = ["/a.mdx", "/b.mdx"].map((path) =>
+        ({ kind: "mdx", path }) as unknown as LayoutItem
+      );
+      const compile = createMockCompileMDX();
+      const visitors = Promise.withResolvers<void>();
+      let error: unknown;
+      const done = runInBackground(() =>
+        compileMDXLayouts(layouts, async (...args) => {
+          await visitors.promise;
+          return await compile(...args);
+        }, createMockAdapter({ "/a.mdx": "a", "/b.mdx": "b" }))
+      ).catch((reason) => error = reason);
+      await time.tickAsync(10 * 60_000);
+      visitors.resolve();
+      await done;
+      assertEquals(error, undefined);
+      assertEquals(layouts.map(({ bundle }) => bundle?.compiledCode), ["compiled:a", "compiled:b"]);
     });
   });
 });
