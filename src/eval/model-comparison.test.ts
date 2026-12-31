@@ -164,8 +164,8 @@ describe("eval/model-comparison", () => {
   it("recommends promotion when the candidate preserves quality and has a cheaper signal", () => {
     const comparison = compareEvalModelReports(
       [
-        createReport("anthropic/claude-opus-4-6", { totalTokens: 10_000, costUsd: 1 }),
-        createReport("moonshotai/kimi-k2.6", { totalTokens: 9_000, costUsd: 0.5 }),
+        createReport("anthropic/claude-opus-4-6", { totalTokens: 10_000, costCredits: 1 }),
+        createReport("moonshotai/kimi-k2.6", { totalTokens: 9_000, costCredits: 0.5 }),
       ],
       { baselineModel: "anthropic/claude-opus-4-6" },
     );
@@ -178,7 +178,7 @@ describe("eval/model-comparison", () => {
       reasons: [
         "candidate has no quality regressions",
         "groundedness is at or above 0.8",
-        "cost improved by 50%",
+        "Veryfront credits improved by 50%",
       ],
     });
   });
@@ -186,10 +186,10 @@ describe("eval/model-comparison", () => {
   it("keeps the baseline when the candidate groundedness falls below the gate", () => {
     const comparison = compareEvalModelReports(
       [
-        createReport("anthropic/claude-opus-4-6", { totalTokens: 10_000, costUsd: 1 }),
+        createReport("anthropic/claude-opus-4-6", { totalTokens: 10_000, costCredits: 1 }),
         createReport("moonshotai/kimi-k2.6", {
           totalTokens: 9_000,
-          costUsd: 0.5,
+          costCredits: 0.5,
           groundednessRecords: [0.2],
         }),
       ],
@@ -209,10 +209,10 @@ describe("eval/model-comparison", () => {
 
     const boundary = compareEvalModelReports(
       [
-        createReport("anthropic/claude-opus-4-6", { totalTokens: 10_000, costUsd: 1 }),
+        createReport("anthropic/claude-opus-4-6", { totalTokens: 10_000, costCredits: 1 }),
         createReport("moonshotai/kimi-k2.6", {
           totalTokens: 9_000,
-          costUsd: 0.5,
+          costCredits: 0.5,
           groundednessRecords: [0.8],
         }),
       ],
@@ -229,18 +229,18 @@ describe("eval/model-comparison", () => {
   it("keeps the baseline when a candidate violates absolute constraint bounds", () => {
     const aboveMax = compareEvalModelReports(
       [
-        createReport("anthropic/claude-opus-4-6", { totalTokens: 10_000, costUsd: 1 }),
-        createReport("moonshotai/kimi-k2.6", { totalTokens: 9_000, costUsd: 0.5 }),
+        createReport("anthropic/claude-opus-4-6", { totalTokens: 10_000, costCredits: 1 }),
+        createReport("moonshotai/kimi-k2.6", { totalTokens: 9_000, costCredits: 0.5 }),
       ],
       {
         baselineModel: "anthropic/claude-opus-4-6",
-        constraints: { costUsd: { max: 0.25 } },
+        constraints: { costCredits: { max: 0.25 } },
       },
     );
 
     assertEquals(
       aboveMax.candidates[0]?.constraintFailures,
-      ["costUsd 0.5 is above the allowed 0.25"],
+      ["costCredits 0.5 is above the allowed 0.25"],
       "an absolute max constraint is enforced",
     );
     assertEquals(
@@ -251,10 +251,10 @@ describe("eval/model-comparison", () => {
 
     const belowMin = compareEvalModelReports(
       [
-        createReport("anthropic/claude-opus-4-6", { totalTokens: 10_000, costUsd: 1 }),
+        createReport("anthropic/claude-opus-4-6", { totalTokens: 10_000, costCredits: 1 }),
         createReport("moonshotai/kimi-k2.6", {
           totalTokens: 9_000,
-          costUsd: 0.5,
+          costCredits: 0.5,
           groundednessRecords: [0.9],
         }),
       ],
@@ -280,12 +280,12 @@ describe("eval/model-comparison", () => {
         createReport("anthropic/claude-opus-4-6", {
           measureGroundedness: false,
           totalTokens: 10_000,
-          costUsd: 1,
+          costCredits: 1,
         }),
         createReport("moonshotai/kimi-k2.6", {
           measureGroundedness: false,
           totalTokens: 9_000,
-          costUsd: 0.5,
+          costCredits: 0.5,
         }),
       ],
       {
@@ -304,12 +304,12 @@ describe("eval/model-comparison", () => {
   it("keeps the baseline when a cheaper candidate introduces new failed examples", () => {
     const comparison = compareEvalModelReports(
       [
-        createReport("anthropic/claude-opus-4-6", { totalTokens: 10_000, costUsd: 1 }),
+        createReport("anthropic/claude-opus-4-6", { totalTokens: 10_000, costCredits: 1 }),
         createReport("moonshotai/kimi-k2.6", {
           passed: 3,
           failed: 1,
           totalTokens: 7_500,
-          costUsd: 0.4,
+          costCredits: 0.4,
           failedExamples: ["refund-escalation"],
         }),
       ],
@@ -358,63 +358,123 @@ describe("eval/model-comparison", () => {
     assertEquals(comparison.recommendation.decision, "promote-candidate");
   });
 
-  it("uses metered Veryfront cost before billed gateway cost for optimization decisions", () => {
-    const comparison = compareEvalModelReports(
-      [
-        createReport("anthropic/claude-sonnet-4-6", {
-          veryfrontChargeUsd: 0.14,
-          veryfrontBilledUsd: 0.4,
-          costCredits: 4,
-          costSource: "gateway",
-        }),
-        createReport("moonshotai/kimi-k2.6", {
-          veryfrontChargeUsd: 0.08,
-          veryfrontBilledUsd: 1.5,
-          costCredits: 15,
-          costSource: "gateway",
-        }),
-      ],
-      { baselineModel: "anthropic/claude-sonnet-4-6" },
-    );
-
-    assertEquals(comparison.candidates[0]?.decision, "promote-candidate");
-    assertEquals(comparison.candidates[0]?.costImprovementPct, 0.4285714285714286);
-    assertEquals(comparison.models[0]?.veryfrontBilledUsd, 0.4);
-    assertEquals(comparison.models[1]?.veryfrontBilledUsd, 1.5);
+  it("uses credits even when historical USD and internal provider costs fall", () => {
+    const reports = [
+      createReport("baseline", {
+        costUsd: 1,
+        veryfrontChargeUsd: 0.14,
+        veryfrontBilledUsd: 0.4,
+        providerCostUsd: 0.1,
+        costCredits: 4,
+        costSource: "gateway",
+      }),
+      createReport("candidate", {
+        costUsd: 0.5,
+        veryfrontChargeUsd: 0.08,
+        veryfrontBilledUsd: 0.2,
+        providerCostUsd: 0.05,
+        costCredits: 15,
+        costSource: "gateway",
+      }),
+    ];
+    const comparison = compareEvalModelReports(reports, { baselineModel: "baseline" });
+    assertEquals(comparison.candidates[0]?.decision, "needs-review");
+    assertEquals(comparison.candidates[0]?.costImprovementPct, -2.75);
     assertEquals(
-      comparison.candidates[0]?.reasons.includes("Veryfront metered cost improved by 43%"),
+      comparison.candidates[0]?.reasons.includes("Veryfront credits regressed by 275%"),
       true,
     );
+    assertEquals(comparison.models.map((row) => row.costCredits), [4, 15]);
+    for (const row of comparison.models) {
+      assertEquals(Object.keys(row).filter((key) => key.endsWith("Usd")), ["providerCostUsd"]);
+    }
+    const weighted = compareEvalModelReports(reports, {
+      baselineModel: "baseline",
+      objectives: { costCredits: { weight: 1, direction: "minimize" } },
+    });
+    assertEquals(weighted.candidates[0]?.objectiveScore, -2.75);
   });
 
-  it("uses metered gateway cost before credits when billed USD is omitted", () => {
-    const comparison = compareEvalModelReports(
-      [
-        createReport("anthropic/claude-sonnet-4-6", {
-          veryfrontChargeUsd: 0.14,
-          costCredits: 4,
-          costSource: "gateway",
-        }),
-        createReport("moonshotai/kimi-k2.6", {
-          veryfrontChargeUsd: 0.08,
-          costCredits: 16,
-          costSource: "gateway",
-        }),
-      ],
-      { baselineModel: "anthropic/claude-sonnet-4-6" },
-    );
-
-    assertEquals(comparison.candidates[0]?.decision, "promote-candidate");
-    assertEquals(comparison.candidates[0]?.costImprovementPct, 0.4285714285714286);
-    assertEquals(comparison.models[0]?.veryfrontBilledUsd, undefined);
-    assertEquals(comparison.models[1]?.veryfrontBilledUsd, undefined);
-    assertEquals(
-      comparison.candidates[0]?.reasons.includes("Veryfront metered cost improved by 43%"),
-      true,
-    );
+  it("requires review before trading unmeasured credits for fewer tokens or lower latency", () => {
+    for (
+      const [baseline, candidate] of [
+        [{ veryfrontBilledUsd: 0.4 }, { veryfrontBilledUsd: 1.5 }],
+        [{ providerCostUsd: 0.1 }, { providerCostUsd: 1 }],
+        [{ costUsd: 1 }, { costUsd: 0.1 }],
+        [{ veryfrontChargeUsd: 1 }, { veryfrontChargeUsd: 0.1 }],
+        [{}, { providerInputCostUsd: 0 }],
+        [{ providerOutputCostUsd: 1 }, {}],
+        [{}, { costCredits: 1 }],
+        [{ costCredits: 4 }, {}],
+        [{ costCredits: 4 }, { costUsd: 0.1 }],
+        [{ costCredits: 4 }, { providerCostUsd: 0.1 }],
+        [{ costCredits: 4 }, { veryfrontChargeUsd: 0.1 }],
+        [{ costCredits: 4 }, { costCredits: 1, costSource: "missing" }],
+        [{ costCredits: 4 }, { costCredits: -1 }],
+        [{ costCredits: 4 }, { costCredits: 15, costSource: "partial" }],
+        [{ costCredits: 4, costSource: "missing" }, { costCredits: 1 }],
+      ] as const
+    ) {
+      const comparison = compareEvalModelReports([
+        createReport("baseline", { totalTokens: 100, p95Ms: 200, ...baseline }),
+        createReport("candidate", { totalTokens: 50, p95Ms: 100, ...candidate }),
+      ], { baselineModel: "baseline" });
+      assertEquals(comparison.candidates[0]?.costImprovementPct, undefined);
+      assertEquals(comparison.recommendation.decision, "needs-review");
+      assertEquals(
+        comparison.recommendation.reasons.at(-1),
+        "Veryfront credits were not measured for both runs",
+      );
+    }
   });
 
-  it("uses gateway credits for comparison only when USD costs are omitted", () => {
+  it("checks for historical costs omitted from report totals", () => {
+    const candidate = createReport("candidate", { totalTokens: 50, groundednessRecords: [1] });
+    candidate.records[0]!.usage.veryfrontBilledUsd = 1;
+    const comparison = compareEvalModelReports([
+      createReport("baseline", { totalTokens: 100 }),
+      candidate,
+    ], { baselineModel: "baseline" });
+    assertEquals(comparison.recommendation.decision, "needs-review");
+  });
+
+  it("still promotes token or latency savings when neither run reports costs", () => {
+    for (const candidate of [{ totalTokens: 50 }, { p95Ms: 50 }]) {
+      const comparison = compareEvalModelReports([
+        createReport("baseline", { totalTokens: 100, p95Ms: 100 }),
+        createReport("candidate", candidate),
+      ], { baselineModel: "baseline" });
+      assertEquals(comparison.recommendation.decision, "promote-candidate");
+    }
+  });
+
+  it("flags increased credit use from a zero baseline without inventing a percentage", () => {
+    const comparison = compareEvalModelReports([
+      createReport("baseline", { costCredits: 0, totalTokens: 100 }),
+      createReport("candidate", { costCredits: 1, totalTokens: 50 }),
+    ], { baselineModel: "baseline" });
+    assertEquals(comparison.recommendation.decision, "needs-review");
+    assertEquals(comparison.recommendation.reasons.at(-1), "Veryfront credits increased from zero");
+    assertEquals(comparison.candidates[0]?.costImprovementPct, undefined);
+  });
+
+  it("keeps historical USD policies separate from credits and provider telemetry", () => {
+    const usage = { costUsd: 1, providerCostUsd: 1, veryfrontChargeUsd: 1, costCredits: 1 };
+    const reports = [createReport("baseline", usage), createReport("candidate", usage)];
+    const constrained = compareEvalModelReports(reports, {
+      baselineModel: "baseline",
+      constraints: { costUsd: { max: 2 } },
+    });
+    assertEquals(constrained.candidates[0]?.constraintFailures, ["costUsd was not measured"]);
+    const weighted = compareEvalModelReports(reports, {
+      baselineModel: "baseline",
+      objectives: { veryfrontChargeUsd: { weight: 1, direction: "minimize" } },
+    });
+    assertEquals(weighted.candidates[0]?.objectiveScore, undefined);
+    assertEquals(weighted.recommendation.decision, "needs-review");
+  });
+
+  it("compares gateway credits without USD measurements", () => {
     const comparison = compareEvalModelReports(
       [
         createReport("anthropic/claude-sonnet-4-6", {
@@ -436,7 +496,7 @@ describe("eval/model-comparison", () => {
     );
   });
 
-  it("does not promote token savings when metered Veryfront cost regresses", () => {
+  it("does not promote token savings when credit use rises", () => {
     const comparison = compareEvalModelReports(
       [
         createReport("anthropic/claude-sonnet-4-6", {
@@ -460,7 +520,7 @@ describe("eval/model-comparison", () => {
     assertEquals(comparison.candidates[0]?.decision, "needs-review");
     assertEquals(comparison.recommendation.decision, "needs-review");
     assertEquals(
-      comparison.candidates[0]?.reasons.includes("Veryfront metered cost regressed by 300%"),
+      comparison.candidates[0]?.reasons.includes("Veryfront credits regressed by 300%"),
       true,
     );
   });
@@ -530,19 +590,19 @@ describe("eval/model-comparison", () => {
     const comparison = compareEvalModelReports(
       [
         createReport("anthropic/claude-sonnet-4-6", {
-          veryfrontChargeUsd: 0.34,
+          costCredits: 34,
           p95Ms: 22_000,
           totalTokens: 33_000,
           costSource: "gateway",
         }),
         createReport("moonshotai/kimi-k2.6", {
-          veryfrontChargeUsd: 0.08,
+          costCredits: 8,
           p95Ms: 44_000,
           totalTokens: 21_000,
           costSource: "gateway",
         }),
         createReport("openai/gpt-5.4-nano", {
-          veryfrontChargeUsd: 0.02,
+          costCredits: 2,
           p95Ms: 8_000,
           totalTokens: 20_000,
           costSource: "gateway",
@@ -591,12 +651,12 @@ describe("eval/model-comparison", () => {
         createReport("anthropic/claude-opus-4-6", {
           measureGroundedness: false,
           totalTokens: 10_000,
-          costUsd: 1,
+          costCredits: 1,
         }),
         createReport("moonshotai/kimi-k2.6", {
           measureGroundedness: false,
           totalTokens: 9_000,
-          costUsd: 0.5,
+          costCredits: 0.5,
         }),
       ],
       { baselineModel: "anthropic/claude-opus-4-6" },
@@ -608,7 +668,7 @@ describe("eval/model-comparison", () => {
       reasons: [
         "candidate has no quality regressions",
         "groundedness was not measured",
-        "cost improved by 50%",
+        "Veryfront credits improved by 50%",
       ],
     });
   });
@@ -635,12 +695,12 @@ describe("eval/model-comparison", () => {
       [
         createReport("anthropic/claude-opus-4-6", {
           totalTokens: 10_000,
-          costUsd: 1,
+          costCredits: 1,
           p95Ms: 10_000,
         }),
         createReport("moonshotai/kimi-k2.6", {
           totalTokens: 9_000,
-          costUsd: 0.5,
+          costCredits: 0.5,
           p95Ms: 25_000,
         }),
       ],
@@ -664,6 +724,17 @@ describe("eval/model-comparison", () => {
     );
   });
 
+  it("preserves fractional credit differences in the model rows", () => {
+    const comparison = compareEvalModelReports([
+      createReport("baseline", { costCredits: 0.002 }),
+      createReport("candidate", { costCredits: 0.001 }),
+    ], { baselineModel: "baseline" });
+    assertEquals(comparison.candidates[0]?.costImprovementPct, 0.5);
+    const markdown = createEvalModelComparisonMarkdown(comparison);
+    assertEquals(markdown.includes("| 0.002 | not measured |"), true);
+    assertEquals(markdown.includes("| 0.001 | not measured |"), true);
+  });
+
   it("renders unmeasured cost cells explicitly", () => {
     const comparison = compareEvalModelReports(
       [
@@ -681,7 +752,7 @@ describe("eval/model-comparison", () => {
     );
   });
 
-  it("uses metered gateway cost for comparison and shows token/cost breakdowns", () => {
+  it("shows credits and labels the internal provider cost breakdown", () => {
     const comparison = compareEvalModelReports(
       [
         createReport("anthropic/claude-opus-4-6", {
@@ -730,27 +801,30 @@ describe("eval/model-comparison", () => {
       reasons: [
         "candidate has no quality regressions",
         "groundedness is at or above 0.8",
-        "Veryfront metered cost improved by 50%",
+        "Veryfront credits improved by 50%",
       ],
     });
 
     const markdown = createEvalModelComparisonMarkdown(comparison);
     assertEquals(
       markdown.includes(
-        "| Model | Role | Passed | Failed | Pass rate | Groundedness | Input tok | Output tok | Total tok | Billable in | Billable out | Provider in USD | Provider out USD | Provider USD | Metered in USD | Metered out USD | Metered USD | Billed USD | Credits | Cost source | Billing mode | p95 ms |",
+        "| Model | Role | Passed | Failed | Pass rate | Groundedness | Input tok | Output tok | Total tok | Billable in | Billable out | Credits | Internal provider input cost (USD) | Internal provider output cost (USD) | Internal provider cost (USD) | Cost source | Billing mode | p95 ms |",
       ),
       true,
     );
     assertEquals(markdown.includes("| moonshotai/kimi-k2.6 | candidate |"), true);
+    assertEquals(/Metered|Billed USD/.test(markdown), false);
+    const rows = markdown.split("\n").filter((line) => line.startsWith("|")).slice(0, 4);
+    assertEquals(rows.map((line) => line.split("|").length), [20, 20, 20, 20]);
     assertEquals(
       markdown.includes(
-        "Model optimization uses Metered USD by default: the token-metered Veryfront charge before billing minimums.",
+        "Model comparison uses credits by default.",
       ),
       true,
     );
     assertEquals(
       markdown.includes(
-        "| 7000 | 2000 | 9000 | 7000 | 2000 | 0.12 | 0.08 | 0.20 | 0.30 | 0.20 | 0.50 | 0.50 | 5.00 | gateway | deferred |",
+        "| 7000 | 2000 | 9000 | 7000 | 2000 | 5.00 | 0.12 | 0.08 | 0.20 | gateway | deferred |",
       ),
       true,
     );

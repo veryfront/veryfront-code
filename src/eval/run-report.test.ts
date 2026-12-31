@@ -165,7 +165,16 @@ function createModelReport(
     metadata: { provenance, model },
     summary: {
       ...createReport().summary,
-      usage: { totalTokens: model === "openai/gpt-5.2" ? 100 : 70, costUsd: 0.5 },
+      usage: {
+        totalTokens: model === "openai/gpt-5.2" ? 100 : 70,
+        costCredits: 3,
+        costUsd: 0.5,
+        veryfrontChargeUsd: 0.5,
+        veryfrontBilledUsd: 0.5,
+        providerInputCostUsd: 0.04,
+        providerOutputCostUsd: 0.06,
+        providerCostUsd: model === "openai/gpt-5.2" ? 0.1 : undefined,
+      },
     },
     ...overrides,
   });
@@ -1874,6 +1883,15 @@ describe("runEvalReport model comparison mode", () => {
         },
       ],
     );
+    const reports = writes.filter((write) => write.path.endsWith("/report.md"));
+    assertEquals(reports.length, 3);
+    assertStringIncludes(reports[0]!.content, "| Internal provider cost (USD) | `$0.10` |");
+    for (const report of reports) {
+      assertStringIncludes(report.content, "| Cost credits | 3 |");
+      assertStringIncludes(report.content, "| Internal provider input cost (USD) | `$0.04` |");
+      assertStringIncludes(report.content, "| Internal provider output cost (USD) | `$0.06` |");
+      assertEquals(report.content.includes("$0.50"), false);
+    }
     assertEquals(writes.at(-3)?.content, JSON.stringify(outcome.comparison, null, 2));
     assertEquals(writes.at(-2)?.content.startsWith("# Eval Model Comparison\n"), true);
     assertEquals(writes.at(-1)?.content, JSON.stringify(outcome.comparison, null, 2));
