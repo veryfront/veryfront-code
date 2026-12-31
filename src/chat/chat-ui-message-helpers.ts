@@ -193,6 +193,8 @@ function normalizeBillingMetadata(
     ...(isNonNegativeInteger(value.billableOutputTokens)
       ? { billableOutputTokens: value.billableOutputTokens }
       : {}),
+    // USD fields are internal provider cost (`costUsd` is a deprecated alias) and are
+    // kept for internal callers; `costCredits` below is the customer-facing charge.
     ...(isNonNegativeFiniteNumber(value.costUsd) ? { costUsd: value.costUsd } : {}),
     ...(isNonNegativeFiniteNumber(value.providerInputCostUsd)
       ? { providerInputCostUsd: value.providerInputCostUsd }
