@@ -1,14 +1,35 @@
 /** Read-only inspection of portable OKF documents and existing knowledge files. */
 import { parse } from "#std/yaml/parse";
+import { type OkfLifecycleWarning, readOkfLifecycle } from "./okf-lifecycle.ts";
+import { okfCompanionPaths, type OkfPathOptions, okfPathResolver } from "./okf-paths.ts";
 
 /** Immutable upstream revision used by this reader's conformance checks. */
-export const OKF_SPEC_REVISION = "ad30107c31c06aec8a7d5636e0d1058118604e6f";
+export const OKF_SPEC_REVISION = "527e81aff55992be21507e97004286789126f88c";
 /** Supported canonical OKF version. Existing documents are never migrated implicitly. */
-export const OKF_SPEC_VERSION = "0.2";
+export const OKF_SPEC_VERSION = "0.3";
 
-/** An actionable source defect, rather than a reason to discard document content. */
+const warnings: Record<OkfLifecycleWarning, string> = {
+  unknown_status: "Use draft, stable or deprecated for status.",
+  invalid_stale_after: "Set a valid stale_after date or timestamp. This concept counts as stale.",
+  invalid_timestamp: "Use a calendar date or an RFC 3339 timestamp with an offset.",
+  ignored_generated: "Include by in generated.",
+  ignored_verified_event: "Include by and a valid at timestamp in each verification.",
+  ignored_source: "Include a resource in each source.",
+  invalid_superseded_by: "Use a non-empty path or URI for superseded_by.",
+  superseded_by_without_deprecated: "Set status to deprecated when naming a replacement.",
+};
+
+/** An OKF or Veryfront error or warning for a knowledge file. */
 export interface OkfDocumentDiagnostic {
-  code: "missing_frontmatter" | "invalid_frontmatter" | "missing_type" | "invalid_type";
+  code:
+    | "missing_frontmatter"
+    | "invalid_frontmatter"
+    | "missing_type"
+    | "invalid_type"
+    | "invalid_log_heading"
+    | OkfLifecycleWarning;
+  severity: "error" | "warning";
+  rule: "okf" | "veryfront";
   message: string;
 }
 
@@ -21,6 +42,11 @@ export interface OkfDocumentInspection {
   kind: "concept" | "index" | "log";
   envelopeConforms: boolean;
   diagnostics: OkfDocumentDiagnostic[];
+  /** Local asset references resolved within the bundle. */
+  companionPaths: string[];
+  trust?: ReturnType<typeof readOkfLifecycle>["trust"];
+  lifecycle?: ReturnType<typeof readOkfLifecycle>["lifecycle"];
+  sources?: ReturnType<typeof readOkfLifecycle>["sources"];
 }
 
 export function isRuntimeCapabilityError(error: unknown): boolean {
@@ -37,7 +63,7 @@ export function isRuntimeCapabilityError(error: unknown): boolean {
 
 function getOkfDocumentKind(path: string): OkfDocumentInspection["kind"] {
   const normalizedPath = path.replaceAll("\\", "/");
-  const name = normalizedPath.slice(normalizedPath.lastIndexOf("/") + 1);
+  const name = normalizedPath.slice(normalizedPath.lastIndexOf("/") + 1).toLowerCase();
   if (name === "index.md") return "index";
   if (name === "log.md") return "log";
   return "concept";
@@ -79,102 +105,125 @@ function decodeOkfMetadata(frontMatter: string): Record<string, unknown> {
   return decoded as Record<string, unknown>;
 }
 
-function getOkfTypeDiagnostic(
-  metadata: Record<string, unknown>,
-): OkfDocumentDiagnostic | undefined {
-  const type = Object.getOwnPropertyDescriptor(metadata, "type")?.value;
-  if (type === undefined) {
-    return { code: "missing_type", message: "Add a non-empty type to the frontmatter." };
+const LOG_DATE_HEADING = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+/** OKF §9: each level-two heading of a log.md is a YYYY-MM-DD date. Fenced code is skipped. */
+function hasInvalidLogHeading(body: string): boolean {
+  let fence: string | null = null;
+  for (const line of body.split(/\r?\n/)) {
+    const opening = FENCE.exec(line);
+    if (opening) {
+      const marker = opening[1]!;
+      if (fence === null) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+      continue;
+    }
+    if (fence !== null) continue;
+    const heading = /^ {0,3}##[ \t]+(.*?)[ \t]*#*[ \t]*$/.exec(line);
+    if (heading && !LOG_DATE_HEADING.test(heading[1]!.trim())) return true;
   }
-  if (typeof type !== "string" || !type.trim()) {
-    return { code: "invalid_type", message: "Set type to a non-empty string." };
-  }
-  return undefined;
+  return false;
 }
 
 /**
- * Inspect the basic OKF document contract at the pinned revision.
+ * Inspect OKF metadata, trust, lifecycle and diagnostics without changing the source.
  *
- * Paths are bundle-relative by default. For canonical project paths returned by
- * lookup, supply the matching bundleRoot (for example, "knowledge").
- * Unknown types and metadata are accepted. Legacy files remain readable with
- * diagnostics. This checks the document envelope, not the complete optional
- * provenance or Attested Computation contracts, and does not resolve links.
+ * Paths are bundle-relative by default. Supply bundleRoot for project paths.
+ * Pass the root index's bundleVersion and the availablePaths to resolve legacy
+ * references. Omit now to compare stale_after with the current time.
  */
 export function inspectOkfDocument(
   path: string,
   source: string,
-  options: { bundleRoot?: string } = {},
+  options: OkfPathOptions & { now?: number } = {},
 ): OkfDocumentInspection {
   const normalizedPath = path.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
   const bundleRoot = options.bundleRoot?.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "")
-    .replace(/(?<!\/)\/+$/, "").replace(/^\.$/, "");
-  const rootIndexPath = bundleRoot ? `${bundleRoot}/index.md` : "index.md";
+    .replace(/(?<!\/)\/+$/, "").replace(/^\.$/, "") ?? "";
+  const relative = bundleRoot && normalizedPath.startsWith(bundleRoot + "/")
+    ? normalizedPath.slice(bundleRoot.length + 1)
+    : normalizedPath;
+  const hidden = relative.split("/").some((part) => part.startsWith("."));
   const kind = getOkfDocumentKind(path);
   const envelopeSource = source.startsWith("\uFEFF") ? source.slice(1) : source;
   const framed = readOkfEnvelope(envelopeSource);
   const diagnostics: OkfDocumentDiagnostic[] = [];
   let metadata: Record<string, unknown> = {};
 
-  function inspectMetadata(): void {
-    if (!framed) return;
+  function invalid(message: string) {
+    diagnostics.push({ code: "invalid_frontmatter", rule: "okf", severity: "error", message });
+  }
+  if (framed) {
     try {
       metadata = decodeOkfMetadata(framed.frontMatter);
-      if (kind === "index" && normalizedPath === rootIndexPath) {
-        const version = metadata.okf_version;
-        const declaresVersion = (typeof version === "string" && version.trim().length > 0) ||
-          (typeof version === "number" && Number.isFinite(version));
-        if (Object.keys(metadata).length !== 1 || !declaresVersion) {
-          diagnostics.push({
-            code: "invalid_frontmatter",
-            message:
-              "Bundle-root index.md frontmatter must contain only an okf_version declaration.",
-          });
-        }
-      }
-      const diagnostic = kind === "concept" ? getOkfTypeDiagnostic(metadata) : undefined;
-      if (diagnostic) diagnostics.push(diagnostic);
     } catch (error) {
       if (
         isRuntimeCapabilityError(error) ||
         !(error instanceof SyntaxError || error instanceof InvalidOkfMetadataError)
       ) throw error;
-      diagnostics.push({
-        code: "invalid_frontmatter",
-        message: "Use one valid YAML mapping between the frontmatter delimiters.",
-      });
+      invalid("Use one valid YAML mapping between the frontmatter delimiters.");
+    }
+  } else if (/^---\r?\n/.test(envelopeSource)) {
+    invalid("Close the leading YAML frontmatter with a line containing ---.");
+  }
+  if (diagnostics.length === 0) {
+    if (kind === "concept") {
+      const type = Object.getOwnPropertyDescriptor(metadata, "type")?.value;
+      if (!framed) {
+        diagnostics.push({
+          code: "missing_frontmatter",
+          rule: "veryfront",
+          severity: "error",
+          message: "Add leading YAML frontmatter containing a non-empty type.",
+        });
+      } else if (type === undefined) {
+        diagnostics.push({
+          code: "missing_type",
+          rule: "veryfront",
+          severity: "error",
+          message: "Add a non-empty type to the frontmatter.",
+        });
+      } else if (typeof type !== "string" || !type.trim()) {
+        diagnostics.push({
+          code: "invalid_type",
+          rule: "veryfront",
+          severity: "error",
+          message: "Set type to a non-empty string.",
+        });
+      }
+    } else if (framed && kind === "log") {
+      invalid("Remove frontmatter from log.md.");
+    } else if (framed && normalizedPath !== (bundleRoot ? bundleRoot + "/index.md" : "index.md")) {
+      invalid("Only the bundle-root index.md may contain frontmatter.");
     }
   }
-  if (!framed) {
-    if (/^---\r?\n/.test(envelopeSource)) {
-      diagnostics.push({
-        code: "invalid_frontmatter",
-        message: "Close the leading YAML frontmatter with a line containing ---.",
-      });
-    } else if (kind === "concept") {
-      diagnostics.push({
-        code: "missing_frontmatter",
-        message: "Add leading YAML frontmatter containing a non-empty type.",
-      });
-    }
-  } else {
-    if (kind === "index" && normalizedPath !== rootIndexPath) {
-      diagnostics.push({
-        code: "invalid_frontmatter",
-        message:
-          "Nested index.md files must not contain frontmatter; only the bundle-root index.md may declare okf_version.",
-      });
-    }
-    inspectMetadata();
+  const body = framed?.body ?? source;
+  if (kind === "log" && hasInvalidLogHeading(framed?.body ?? envelopeSource)) {
+    diagnostics.push({
+      code: "invalid_log_heading",
+      rule: "okf",
+      severity: "error",
+      message: "Use YYYY-MM-DD for each level-two heading in log.md.",
+    });
   }
-
+  if (hidden) diagnostics.length = 0;
+  const resolve = okfPathResolver(normalizedPath, { ...options, bundleRoot });
+  const fields = kind === "concept" && !hidden
+    ? readOkfLifecycle(metadata, resolve, options.now ?? Date.now())
+    : undefined;
+  for (const code of fields?.warnings ?? []) {
+    diagnostics.push({ code, rule: "okf", severity: "warning", message: warnings[code] });
+  }
   return {
     path,
     source,
-    body: framed?.body ?? source,
+    body,
     metadata,
     kind,
-    envelopeConforms: diagnostics.length === 0,
+    envelopeConforms: !diagnostics.some((d) => d.severity === "error"),
     diagnostics,
+    companionPaths: hidden ? [] : okfCompanionPaths(metadata, resolve),
+    ...(fields && { trust: fields.trust, lifecycle: fields.lifecycle, sources: fields.sources }),
   };
 }

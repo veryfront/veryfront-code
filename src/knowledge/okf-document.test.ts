@@ -45,8 +45,8 @@ describe("OKF document inspection", () => {
     });
     assertEquals(inspected.metadata.verified, { by: "human:reviewer" });
     assertEquals(inspected.metadata.sources, [{ id: "policy", resource: "/references/policy.md" }]);
-    assertEquals(OKF_SPEC_VERSION, "0.2");
-    assertEquals(OKF_SPEC_REVISION.length, 40);
+    assertEquals(OKF_SPEC_VERSION, "0.3");
+    assertEquals(OKF_SPEC_REVISION, "527e81aff55992be21507e97004286789126f88c");
   });
 
   it("keeps legacy metadata and body while reporting the missing required type", () => {
@@ -134,7 +134,7 @@ describe("OKF document inspection", () => {
       inspectOkfDocument("topic.md", "---\n---\nBody").diagnostics[0]?.code,
       "missing_type",
     );
-    assertEquals(inspectOkfDocument("index.md", "---\n---\nNavigation").envelopeConforms, false);
+    assertEquals(inspectOkfDocument("index.md", "---\n---\nNavigation").envelopeConforms, true);
     const duplicate = "---\ntype: First\ntype: Second\n---\nBody";
     assertEquals(
       inspectOkfDocument("topic.md", duplicate).diagnostics[0]?.code,
@@ -155,7 +155,11 @@ for (const [label, newline] of [["LF", "\n"], ["CRLF", "\r\n"]]) {
       assertEquals(inspected.source, source);
       assertEquals(
         inspected.diagnostics.map((diagnostic) => diagnostic.code),
-        path === "topic.md" ? ["missing_type"] : path === "index.md" ? ["invalid_frontmatter"] : [],
+        path === "topic.md"
+          ? ["missing_type"]
+          : path === "nested/log.md"
+          ? ["invalid_frontmatter"]
+          : [],
       );
     }
   });
@@ -275,11 +279,20 @@ it("recognizes a project-root bundle while preserving source and nested-index re
   }
 });
 
-it("accepts root index envelopes only when they declare the version", () => {
-  for (const yaml of ["{}", "type: Topic", "okf_version: 0.2\ntitle: Index", "okf_version: null"]) {
+it("preserves optional root metadata and extensions without requiring a version", () => {
+  for (
+    const yaml of [
+      "{}",
+      "title: Index",
+      "okf_version: 0.2\ntitle: Index",
+      "okf_version: 0.3\ndescription: Help\nlicense: MIT\nx-owner: docs",
+      "future: true",
+    ]
+  ) {
     const source = `---\n${yaml}\n---\nNavigation\n`;
     const value = inspectOkfDocument("index.md", source);
-    assertEquals(value.envelopeConforms, false);
+    assertEquals(value.envelopeConforms, true);
+    assertEquals(value.diagnostics, []);
     assertEquals(value.source, source);
     assertEquals(value.body, "Navigation\n");
   }
@@ -325,4 +338,118 @@ it("rejects non-finite YAML numbers at every nesting level without changing sour
     assertEquals(value.envelopeConforms, false);
     assertEquals(value.diagnostics.map((diagnostic) => diagnostic.code), ["invalid_frontmatter"]);
   }
+});
+
+describe("OKF 0.3 catalog diagnostics", () => {
+  it("distinguishes Veryfront concept requirements from OKF syntax and reserved files", () => {
+    for (
+      const [path, source, code, rule] of [
+        ["doc.md", "# Notes", "missing_frontmatter", "veryfront"],
+        ["doc.md", "---\ntitle: Notes\n---", "missing_type", "veryfront"],
+        ["doc.md", "---\ntype: []\n---", "invalid_type", "veryfront"],
+        ["doc.md", "---\ntype: [\n---", "invalid_frontmatter", "okf"],
+        ["nested/log.md", "---\ntitle: Log\n---", "invalid_frontmatter", "okf"],
+        ["log.md", "## Yesterday", "invalid_log_heading", "okf"],
+      ] as const
+    ) {
+      const result = inspectOkfDocument(path, source);
+      assertEquals(result.envelopeConforms, false);
+      assertEquals(result.diagnostics.map(({ code, rule, severity }) => [code, rule, severity]), [[
+        code,
+        rule,
+        "error",
+      ]]);
+    }
+    assertEquals(
+      inspectOkfDocument("log.md", "## 2026-02-01\n~~~md\n## Example\n~~~").diagnostics,
+      [],
+    );
+    assertEquals(inspectOkfDocument(".cache/doc.md", "# Notes").diagnostics, []);
+  });
+
+  it("counts only current checks and reads date-only times as midnight UTC", () => {
+    const source = [
+      "---",
+      "type: Metric",
+      "generated: {by: team:docs, at: 2026-02-01}",
+      "verified:",
+      "  - {by: human:old, at: 2026-02-01T00:30:00+01:00}",
+      "  - {by: bot:nightly, at: 2026-02-01}",
+      "status: deprecated",
+      "superseded_by: ../new%20name.md#intro",
+      "sources: {resource: /raw.csv, last_modified: 2024-02-29}",
+      "stale_after: 2026-02-01",
+      "---",
+    ].join("\n");
+    const result = inspectOkfDocument("knowledge/sub/old.md", source, {
+      bundleRoot: "knowledge",
+      now: Date.parse("2026-02-01T00:00:00Z"),
+    });
+    assertEquals(result.diagnostics, []);
+    assertEquals(result.trust?.tier, "machine_confirmed");
+    assertEquals(result.trust?.verified.map((event) => event.current), [true, false]);
+    assertEquals(result.lifecycle?.superseded_by_path, "knowledge/new name.md");
+    assertEquals(result.lifecycle?.stale, true);
+    assertEquals(result.sources?.items[0]?.resource_path, "knowledge/raw.csv");
+    assertEquals(result.sources?.items[0]?.last_modified, "2024-02-29T00:00:00.000Z");
+    assertEquals(
+      inspectOkfDocument("doc.md", source.replace("bot:", "human:")).trust?.tier,
+      "human_reviewed",
+    );
+  });
+
+  it("reports invalid optional fields without treating unknown status as current or bad dates as fresh", () => {
+    const result = inspectOkfDocument(
+      "doc.md",
+      [
+        "---",
+        "type: Note",
+        "generated: {}",
+        "verified: [{by: bot}, {at: 2025-01-01}]",
+        "status: custom",
+        "stale_after: 2025-02-29",
+        "superseded_by: next.md",
+        "sources: [{}]",
+        "---",
+      ].join("\n"),
+    );
+    assertEquals(result.envelopeConforms, true);
+    assertEquals(result.lifecycle?.status, "custom");
+    assertEquals(result.lifecycle?.current, false);
+    assertEquals(result.lifecycle?.stale, true);
+    assertEquals(result.trust?.tier, "unverified");
+    assertEquals(result.diagnostics.map((d) => d.code), [
+      "ignored_generated",
+      "ignored_verified_event",
+      "unknown_status",
+      "superseded_by_without_deprecated",
+      "invalid_stale_after",
+      "ignored_source",
+    ]);
+    assertEquals(
+      result.diagnostics.every((d) => d.severity === "warning" && d.rule === "okf"),
+      true,
+    );
+  });
+
+  it("uses root fallback only for missing legacy paths and never escapes the bundle", () => {
+    const source =
+      "---\ntype: Note\nstatus: deprecated\nsuperseded_by: new.md\nsources: [{resource: data.csv}, {resource: /ref.csv}, {resource: ../../secret}, {resource: https://example.com}]\n---";
+    const availablePaths = new Set(["new.md", "data.csv", "sub/data.csv"]);
+    for (
+      const [bundleVersion, replacement] of [[undefined, "new.md"], ["0.2", "new.md"], [
+        0.3,
+        "sub/new.md",
+      ], ["0.4", "sub/new.md"]] as const
+    ) {
+      const result = inspectOkfDocument("sub/old.md", source, { bundleVersion, availablePaths });
+      assertEquals(result.lifecycle?.superseded_by_path, replacement);
+      assertEquals(result.sources?.items.map((source) => source.resource_path), [
+        "sub/data.csv",
+        "ref.csv",
+        null,
+        null,
+      ]);
+    }
+  });
 });

@@ -10239,3 +10239,66 @@ describe("ingestResolvedSources obsolete part retirement", () => {
     }
   });
 });
+
+it("imports OKF 0.3 with catalog diagnostics and no legacy root fallback", async () => {
+  const root = await makeTempDir({ prefix: "okf-import-" });
+  const bundle = join(root, "bundle");
+  const files = {
+    "index.md": "---\nokf_version: '0.3'\ntitle: Sales\nlicense: MIT\nx-tag: abc\n---\n# Sales",
+    "metrics/revenue.md":
+      "---\ntype: Metric\nstatus: pending\nstale_after: never\ncomputation: root.sql\nsources: [{resource: /data.csv}, {resource: local%20file.sql}]\n---\nRevenue",
+    "log.md": "---\ntitle: Bad\n---\n## 2026-03-01",
+    "notes.md": "# Untyped",
+    "metrics/local file.sql": "select 1",
+    "data.csv": "value",
+    "root.sql": "select 2",
+  };
+  try {
+    await Deno.mkdir(join(bundle, "metrics"), { recursive: true });
+    for (const [path, content] of Object.entries(files)) {
+      await Deno.writeTextFile(join(bundle, path), content);
+    }
+    const options = createKnowledgeCommandArgs({ path: bundle, all: true, okfBundle: true });
+    const client = createMockClient();
+    const projectSlug = "my-project";
+    const collection = await collectKnowledgeSources(options, {
+      client,
+      projectSlug,
+      downloadUploads: async () => [],
+    });
+    assertEquals(collection.skipped.map((file) => file.source), [join(bundle, "root.sql")]);
+    const written = new Map<string, string>();
+    const result = await ingestResolvedSources(collection.sources, options, {
+      client,
+      projectSlug,
+      outputDir: join(root, "out"),
+      runParser: runKnowledgeParser,
+      indexKnowledgeDocument: async (input) => createIndexReceipt(input.published.path),
+      uploadKnowledgeFile: async (path, local) => {
+        written.set(path, await Deno.readTextFile(local));
+        return { path };
+      },
+    });
+    assertEquals([...written.keys()].sort(), [
+      "knowledge/data.csv",
+      "knowledge/index.md",
+      "knowledge/metrics/local file.sql",
+      "knowledge/metrics/revenue.md",
+    ]);
+    assertEquals(written.get("knowledge/metrics/revenue.md"), files["metrics/revenue.md"]);
+    const info = result.ingested.find((item) => item.documentKind === "okf_concept")?.okf;
+    assertEquals(info?.diagnostics.map((d) => [d.code, d.rule, d.severity]), [[
+      "unknown_status",
+      "okf",
+      "warning",
+    ], ["invalid_stale_after", "okf", "warning"]]);
+    assertEquals(info?.lifecycle?.stale, true);
+    assertEquals(
+      result.failed.map((file) => file.diagnostics?.map((d) => [d.code, d.rule, d.severity]))
+        .sort(),
+      [[["invalid_frontmatter", "okf", "error"]], [["missing_frontmatter", "veryfront", "error"]]],
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
