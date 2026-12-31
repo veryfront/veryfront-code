@@ -24,8 +24,13 @@ export interface ContentCompileInput {
 /** Longer frontmatter gives no key, so its page is built each time. */
 const MAX_KEY_FRONTMATTER_CHARS = 200_000;
 
+/** What a value counts for by itself; JSON also writes the gaps of a list. */
+function sizeOf(value: unknown): number {
+  return typeof value === "string" || Array.isArray(value) ? value.length + 1 : 1;
+}
+
 /** Whether `value` is an object literal, a list or a Date, without a JSON form of its own. */
-function isPlainObject(value: object): boolean {
+function isPlainObject(value: unknown): boolean {
   const prototype = Object.getPrototypeOf(value);
   if (prototype === Date.prototype) return Reflect.ownKeys(value).length === 0;
   return (prototype === null || prototype === Object.prototype || prototype === Array.prototype) &&
@@ -42,12 +47,10 @@ function isShortPlainData(frontmatter: Record<string, unknown>): boolean {
   const values: unknown[] = [frontmatter];
   while (values.length > 0) {
     const value = values.pop();
-    left -= typeof value === "string" ? value.length : 1;
+    left -= sizeOf(value);
     if (left < 0 || typeof value === "function") return false;
     if (typeof value !== "object" || value === null) continue;
     if (!isPlainObject(value)) return false;
-    // JSON also writes the gaps of a list.
-    if (Array.isArray(value)) left -= value.length;
     for (const key in value) {
       const property = Object.getOwnPropertyDescriptor(value, key);
       left -= key.length + 1;
