@@ -1207,9 +1207,10 @@ function namedLayoutPaths(name: string, paths: ReadonlySet<string>): string[] {
   });
 }
 
-function readFrontmatter(source: string): Record<string, unknown> {
+function readFrontmatter(source: string, path: string): Record<string, unknown> {
   try {
-    return extractFrontmatter(source).frontmatter;
+    return extractFrontmatter(source, undefined, path.endsWith(".md") ? "markdown" : "preserve")
+      .frontmatter;
   } catch (error) {
     // The page can't be rendered either.
     if (isFrontmatterSyntaxError(error)) return {};
@@ -1260,9 +1261,9 @@ function findJsonScripts(source: string): Addresses {
 }
 
 /** Find what the scripts load that a Markdown file adds to the head of a page. */
-function findFrontmatterScripts(source: string): Addresses {
+function findFrontmatterScripts(source: string, path: string): Addresses {
   if (!/\bscripts\b/.test(source)) return sortAddresses(source, []);
-  const { scripts, metadata } = readFrontmatter(source);
+  const { scripts, metadata } = readFrontmatter(source, path);
   const nested = metadata && typeof metadata === "object" && "scripts" in metadata
     ? metadata.scripts
     : [];
@@ -1274,7 +1275,7 @@ function findFrontmatterScripts(source: string): Addresses {
 async function readPageLayout(source: string, path: string): Promise<string | null> {
   if (!/\blayout\b/.test(source)) return null;
   if (/\.mdx?$/.test(path)) {
-    const { layout } = readFrontmatter(source);
+    const { layout } = readFrontmatter(source, path);
     return typeof layout === "string" ? layout.trim() : null;
   }
   const { extractTsxLayoutSignal } = await import(
@@ -1895,7 +1896,7 @@ class BrowserModuleCollector {
   async #follow(path: string, audience: Audience, folder: string): Promise<void> {
     const source = await this.#read(path);
     if (source === null) return;
-    if (/\.mdx?$/.test(path)) this.#addAddresses(findFrontmatterScripts(source));
+    if (/\.mdx?$/.test(path)) this.#addAddresses(findFrontmatterScripts(source, path));
     if (path.endsWith(".md")) return;
     if (path.endsWith(".json")) {
       this.#addAddresses(findJsonScripts(source));

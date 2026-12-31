@@ -1,55 +1,4 @@
-// Compile the browser barrels used by getDefaultImportMap. The runtime mapping
-// is tested separately because the repository import map reserves
-// veryfront/react for the server-capable development barrel.
-import {
-  Reasoning as ReactReasoning,
-  ToolCall as ReactToolCall,
-  useReasoning as useReactReasoning,
-  useToolCall as useReactToolCall,
-} from "./public.ts";
-import type {
-  ReasoningContextValue as ReactReasoningContextValue,
-  ReasoningProps as ReactReasoningProps,
-  ReasoningTriggerProps as ReactReasoningTriggerProps,
-  ToolCallContextValue as ReactToolCallContextValue,
-  ToolCallProps as ReactToolCallProps,
-  ToolCallTriggerProps as ReactToolCallTriggerProps,
-} from "./public.ts";
-import {
-  CONVERSATION_STORAGE_LIMITS as ReactConversationStorageLimits,
-  ConversationsContextProvider as ReactConversationsContextProvider,
-  ConversationsProvider as ReactConversationsProvider,
-  ConversationStoreError as ReactConversationStoreError,
-  localConversationStore as ReactLocalConversationStore,
-  memoryConversationStore as ReactMemoryConversationStore,
-  useConversation as ReactUseConversation,
-  useConversationChat as ReactUseConversationChat,
-  useConversations as ReactUseConversations,
-  useConversationsContext as ReactUseConversationsContext,
-  useConversationsContextOptional as ReactUseConversationsContextOptional,
-} from "./public.ts";
-import type {
-  ActiveConversationLoadFailure as ReactActiveConversationLoadFailure,
-  Conversation as ReactConversation,
-  ConversationPatch as ReactConversationPatch,
-  ConversationsContextValue as ReactConversationsContextValue,
-  ConversationsProviderProps as ReactConversationsProviderProps,
-  ConversationStorageLimits as ReactConversationStorageLimitsType,
-  ConversationStore as ReactConversationStore,
-  ConversationStoreOperation as ReactConversationStoreOperation,
-  ConversationSummary as ReactConversationSummary,
-  StorageLike as ReactStorageLike,
-  UseChatError as ReactUseChatError,
-  UseConversationChatOptions as ReactUseConversationChatOptions,
-  UseConversationChatResult as ReactUseConversationChatResult,
-  UseConversationOptions as ReactUseConversationOptions,
-  UseConversationPersistenceState as ReactUseConversationPersistenceState,
-  UseConversationResult as ReactUseConversationResult,
-  UseConversationsActiveLoadState as ReactUseConversationsActiveLoadState,
-  UseConversationsOptions as ReactUseConversationsOptions,
-  UseConversationsPersistenceState as ReactUseConversationsPersistenceState,
-  UseConversationsResult as ReactUseConversationsResult,
-} from "./public.ts";
+// Compile the chat barrels, so that their shared names stay in step.
 import {
   Reasoning as ChatReasoning,
   ToolCall as ChatToolCall,
@@ -100,25 +49,10 @@ import type {
 } from "./components/chat/index.ts";
 
 void [
-  ReactReasoning,
-  ReactToolCall,
-  useReactReasoning,
-  useReactToolCall,
   ChatReasoning,
   ChatToolCall,
   useChatReasoning,
   useChatToolCall,
-  ReactConversationStorageLimits,
-  ReactConversationsContextProvider,
-  ReactConversationsProvider,
-  ReactConversationStoreError,
-  ReactLocalConversationStore,
-  ReactMemoryConversationStore,
-  ReactUseConversation,
-  ReactUseConversationChat,
-  ReactUseConversations,
-  ReactUseConversationsContext,
-  ReactUseConversationsContextOptional,
   ChatConversationStorageLimits,
   ChatConversationsContextProvider,
   ChatConversationsProvider,
@@ -132,39 +66,13 @@ void [
   ChatUseConversationsContextOptional,
 ];
 
-export type ChatReactBarrelContracts = [
-  ReactReasoningContextValue,
-  ReactReasoningProps,
-  ReactReasoningTriggerProps,
-  ReactToolCallContextValue,
-  ReactToolCallProps,
-  ReactToolCallTriggerProps,
+export type ChatBarrelContracts = [
   ChatReasoningContextValue,
   ChatReasoningProps,
   ChatReasoningTriggerProps,
   ChatToolCallContextValue,
   ChatToolCallProps,
   ChatToolCallTriggerProps,
-  ReactActiveConversationLoadFailure,
-  ReactConversation,
-  ReactConversationPatch,
-  ReactConversationsContextValue,
-  ReactConversationsProviderProps,
-  ReactConversationStorageLimitsType,
-  ReactConversationStore,
-  ReactConversationStoreOperation,
-  ReactConversationSummary,
-  ReactStorageLike,
-  ReactUseChatError,
-  ReactUseConversationChatOptions,
-  ReactUseConversationChatResult,
-  ReactUseConversationOptions,
-  ReactUseConversationPersistenceState,
-  ReactUseConversationResult,
-  ReactUseConversationsOptions,
-  ReactUseConversationsActiveLoadState,
-  ReactUseConversationsPersistenceState,
-  ReactUseConversationsResult,
   ChatActiveConversationLoadFailure,
   ChatConversation,
   ChatConversationPatch,
@@ -223,13 +131,12 @@ type ContainsRuntimeExports<TModule, TName extends PropertyKey> =
   Exclude<TName, keyof TModule> extends never ? true : never;
 
 const compoundRuntimeParity: [
-  ContainsRuntimeExports<typeof import("./public.ts"), CompoundChatRuntimeExport>,
   ContainsRuntimeExports<
     typeof import("./components/chat/index.ts"),
     CompoundChatRuntimeExport
   >,
   ContainsRuntimeExports<typeof import("../chat/index.ts"), CompoundChatRuntimeExport>,
-] = [true, true, true];
+] = [true, true];
 
 void compoundRuntimeParity;
 
@@ -250,64 +157,11 @@ const legacyMixedSubmitRoot = {
 } satisfies import("../chat/index.ts").ChatInputRootProps;
 
 const additiveRootCompatibilityAcrossBarrels: [
-  import("./public.ts").ChatInputRootProps,
   import("./components/chat/index.ts").ChatInputRootProps,
   import("../chat/index.ts").ChatInputRootProps,
-] = [legacyOwnedRootWithoutSetter, legacyMixedSubmitRoot, legacyMixedSubmitRoot];
+] = [legacyOwnedRootWithoutSetter, legacyMixedSubmitRoot];
 
 void additiveRootCompatibilityAcrossBarrels;
-
-export type CompoundChatPublicTypeContracts = [
-  import("./public.ts").AgentAvatarProps,
-  import("./public.ts").AttachmentPillContextValue,
-  import("./public.ts").AttachmentsPanelActionProps,
-  import("./public.ts").AttachmentsPanelContextValue,
-  import("./public.ts").AttachmentsPanelEmptyProps,
-  import("./public.ts").AttachmentsPanelHeaderProps,
-  import("./public.ts").AttachmentsPanelItemProps,
-  import("./public.ts").AttachmentsPanelListProps,
-  import("./public.ts").AttachmentsPanelLoadingProps,
-  import("./public.ts").ChatEmptyStateAvatarProps,
-  import("./public.ts").ChatEmptyStateHeadingProps,
-  import("./public.ts").ChatEmptyStateRootProps,
-  import("./public.ts").ChatEmptyStateSuggestionProps,
-  import("./public.ts").ChatEmptyStateSuggestionsProps,
-  import("./public.ts").ChatMessagesSkeletonProps,
-  import("./public.ts").ChatInputActionProps,
-  import("./public.ts").ChatInputAttachProps,
-  import("./public.ts").ChatInputContextValue,
-  import("./public.ts").ChatInputExportProps,
-  import("./public.ts").ChatInputFieldProps,
-  import("./public.ts").ChatInputModelProps,
-  import("./public.ts").ChatInputProps,
-  import("./public.ts").ChatInputRootProps,
-  import("./public.ts").ChatInputSendProps,
-  import("./public.ts").ChatInputStopProps,
-  import("./public.ts").ChatInputSubmitProps,
-  import("./public.ts").ChatInputToolbarProps,
-  import("./public.ts").ChatInputVoiceProps,
-  import("./public.ts").ModelSelectorContentProps,
-  import("./public.ts").ModelSelectorContextValue,
-  import("./public.ts").ModelSelectorItemProps,
-  import("./public.ts").ModelSelectorTriggerProps,
-  import("./public.ts").SkillBadgeProps,
-  import("./public.ts").SourcePillProps,
-  import("./public.ts").SourcesContextValue,
-  import("./public.ts").SourcesListProps,
-  import("./public.ts").StepIndicatorContextValue,
-  import("./public.ts").UseAttachmentsOptions,
-  import("./public.ts").UseAttachmentsRequestState,
-  import("./public.ts").UseAttachmentsResult,
-  import("./public.ts").UseAttachmentsStorageState,
-  import("./public.ts").UseChatInputResult,
-  import("./public.ts").UseChatScrollOptions,
-  import("./public.ts").UseChatScrollResult<HTMLElement>,
-  import("./public.ts").UseMessageBranchesResult,
-  import("./public.ts").UseUploadOptions,
-  import("./public.ts").UseUploadResult,
-  import("./public.ts").UseAttachmentsOptions,
-  import("./public.ts").UseAttachmentsResult,
-];
 
 export type CompoundChatComponentTypeContracts = [
   import("./components/chat/index.ts").AgentAvatarProps,

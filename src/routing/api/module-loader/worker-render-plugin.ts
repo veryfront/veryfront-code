@@ -45,6 +45,11 @@ import {
 } from "./project-source-snapshot.ts";
 import { UNSUPPORTED_RENDER_PREFIX } from "./isolated-page-entry.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import { createApiImportRejection } from "#veryfront/errors/api-import-rejection.ts";
+import {
+  isUnexportedFrameworkImport,
+  unexportedFrameworkImportMessage,
+} from "#veryfront/transforms/shared/unexported-framework-import.ts";
 import { resolveFrameworkSourcePath } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import {
   environmentExportOf,
@@ -107,6 +112,14 @@ function unsupportedMessage(what: string): string {
 
 function unsupported(what: string): { errors: Array<{ text: string }> } {
   return { errors: [{ text: unsupportedMessage(what) }] };
+}
+
+/** Not a gap in the worker: no renderer can load this import, so the project must change it. */
+export function refuseUnexportedFrameworkImport(): {
+  errors: Array<{ text: string; detail: Error }>;
+} {
+  const text = unexportedFrameworkImportMessage();
+  return { errors: [{ text, detail: createApiImportRejection(text) }] };
 }
 
 /** The React entry points the renderer's React provides. */
@@ -513,6 +526,7 @@ export function createWorkerRenderPlugin(
         namespace: FRAMEWORK_NAMESPACE,
       }));
       build.onResolve({ filter: /^veryfront(?:\/|$)/ }, (args) => {
+        if (isUnexportedFrameworkImport(args.path)) return refuseUnexportedFrameworkImport();
         const key = renderedFrameworkKey(args.path);
         if (key === undefined) return unsupported(`the framework import "${args.path}"`);
         return { path: key, namespace: FRAMEWORK_NAMESPACE };

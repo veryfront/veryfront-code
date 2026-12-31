@@ -70,6 +70,7 @@ export async function compileMarkdown(
   const { body, frontmatter: extractedFrontmatter } = extractFrontmatter(
     content,
     providedFrontmatter,
+    "markdown",
   );
 
   const headings: ExtractedHeading[] = [];

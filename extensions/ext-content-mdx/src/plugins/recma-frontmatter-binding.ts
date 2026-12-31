@@ -85,7 +85,7 @@ function collectExportedNames(program: Program): Set<string> {
 }
 
 /** Names bound at the top level of the module, including imports. */
-function collectTopLevelBindings(program: Program): Set<string> {
+export function collectTopLevelBindings(program: Program): Set<string> {
   const names = new Set<string>();
   for (const node of program.body) {
     const statement = declaredStatement(node);
