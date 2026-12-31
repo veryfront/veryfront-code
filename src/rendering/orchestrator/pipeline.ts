@@ -32,12 +32,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
-import {
-  checkIsolatedPage,
-  type IsolatedPageCheckResult,
-  type IsolatedPageFindings,
-  pageProblems,
-} from "./isolated-page-check.ts";
+import { checkIsolatedPage, type IsolatedPageCheckResult } from "./isolated-page-check.ts";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
 import {
   listProjectPageFiles,
@@ -1960,14 +1955,14 @@ export class RenderPipeline {
     for (const file of files) {
       throwIfAborted(signal);
       try {
-        const findings = await this.checkPageFile(file, options);
-        if (findings) results.push({ path: file.path, ...findings });
+        const problems = await this.checkPageFile(file, options);
+        if (problems) results.push({ path: file.path, problems });
       } catch {
         // One page that cannot be read, such as a missing layout, does not end the check.
         throwIfAborted(signal);
         results.push({
           path: file.path,
-          ...pageProblems("layouts or packages that cannot be read"),
+          problems: ["layouts or packages that cannot be read"],
         });
       }
     }
@@ -1975,13 +1970,14 @@ export class RenderPipeline {
   }
 
   /**
-   * Whether the page of `file` can render in the project worker. `undefined`
-   * when the file is not a page. No project code runs. The slug may hold parameter names, such as `blog/[slug]`.
+   * What keeps the page of `file` out of the project worker, or `undefined`
+   * when the file is not a page. No project code runs. The slug may hold
+   * parameter names, such as `blog/[slug]`.
    */
   private async checkPageFile(
     file: ProjectPageFile,
     options: RenderOptions = {},
-  ): Promise<IsolatedPageFindings | undefined> {
+  ): Promise<string[] | undefined> {
     const { projectDir, adapter, config, pageRenderer, pageResolver } = this.config;
     const signal = options.abortSignal;
     let pageInfo: EntityInfo;
@@ -1990,10 +1986,10 @@ export class RenderPipeline {
     } catch (error) {
       throwIfAborted(signal);
       if (error instanceof VeryfrontError && error.slug === "file-not-found") return undefined;
-      return pageProblems("an address that does not lead to one page");
+      return ["an address that does not lead to one page"];
     }
     if (pathHelper.resolve(projectDir, pageInfo.entity.path) !== file.path) {
-      return pageProblems("an address that leads to another file");
+      return ["an address that leads to another file"];
     }
 
     const dependencyPinningSource = options.dependencyPinningSource ??
@@ -2022,6 +2018,17 @@ export class RenderPipeline {
       dependencyPinningDependencies: snapshot.dependencies,
       dependencyPinningConfiguredVersions: snapshot.configuredVersions,
     };
+    try {
+      await awaitAbortable(
+        this.planClientPageIsland(pageInfo, nestedLayouts, pageOptions),
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof VeryfrontError && error.slug === "client-boundary-violation") {
+        return ["a server layout below a client layout"];
+      }
+      throw error;
+    }
     const { directories } = this.config;
     const dataModules = this.collectDataModules(
       file.path,

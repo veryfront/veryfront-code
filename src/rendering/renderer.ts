@@ -93,6 +93,7 @@ import { HTMLGenerator } from "./orchestrator/html.ts";
 import { SSROrchestrator } from "./orchestrator/ssr-orchestrator.ts";
 import { RenderPipeline } from "./orchestrator/pipeline.ts";
 import { logIsolatedRenderCheck } from "./orchestrator/isolated-page-check.ts";
+import { ReleaseCheckQueue } from "./release-check-queue.ts";
 import { getProjectRenderStage } from "./project-render-stage.ts";
 import { createLayoutComponentCache } from "./layouts/utils/component-loader.ts";
 import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrator/types.ts";
@@ -149,6 +150,10 @@ const RENDER_PREWARM_CONTEXT_MAX_ENTRIES = 500;
 
 /** Pages whose shared render was no use lately: their requests render on their own. */
 const ownRenderPages = new LRUCache<string, true>({ maxEntries: 1_000, ttlMs: 60_000 });
+/** Total time allowed for checking the pages of one release in the background. */
+const RELEASE_CHECK_TIMEOUT_MS = 10 * 60_000;
+/** How many releases may wait for their check, each holding what a render needs. */
+const MAX_PENDING_RELEASE_CHECKS = 20;
 /** Total time allowed for one background prewarm resolver probe batch. */
 const RENDER_PREWARM_PROBE_BUDGET_MS = 5_000;
 /**
@@ -385,8 +390,10 @@ export class Renderer {
   /** Lets foreground followers recover when a background leader fails fast at capacity. */
   private readonly renderFlightAdmissions = new Map<string, { admission: RenderAdmission }>();
   private productionPrewarmContexts = new Map<string, Promise<void>>();
-  private readonly checkedReleases = new LRUCache<string, true>({ maxEntries: 1_000 });
-  private releaseCheck: Promise<void> = Promise.resolve();
+  private readonly releaseChecks = new ReleaseCheckQueue({
+    timeoutMs: RELEASE_CHECK_TIMEOUT_MS,
+    maxPending: MAX_PENDING_RELEASE_CHECKS,
+  });
   /** Clock captured before tenant modules can replace `Date.now`. */
   private prewarmNow = IntrinsicDateNow;
 
@@ -770,36 +777,37 @@ export class Renderer {
   }
 
   /**
-   * Check the pages of a chosen project's release once per process. One release
-   * is checked at a time. Nothing a visitor gets depends on the result.
+   * Check the pages of a chosen project's release in this process. Nothing a
+   * visitor gets depends on the result.
    */
   private scheduleIsolatedRenderCheck(ctx: RenderContext, options: RenderOptions): void {
     const { projectId, releaseId } = ctx;
     if (ctx.environment !== "production" || ctx.mode !== "production" || !releaseId) return;
     if (!getProjectRenderStage(projectId)) return;
 
-    const key = JSON.stringify([projectId, releaseId]);
-    if (this.checkedReleases.has(key)) return;
-    this.checkedReleases.set(key, true);
     const checkOptions: RenderOptions = {
+      projectId,
+      releaseId,
+      environment: ctx.environment,
       dependencyPinningSource: options.dependencyPinningSource,
       dependencyPinningCacheKey: options.dependencyPinningCacheKey,
       dependencyPinningDependencies: options.dependencyPinningDependencies,
       dependencyPinningConfiguredVersions: options.dependencyPinningConfiguredVersions,
     };
-    this.releaseCheck = this.releaseCheck.then(async () => {
-      try {
+    this.releaseChecks.add(
+      JSON.stringify([projectId, releaseId]),
+      async (abortSignal) => {
         const { pipeline } = this.createServicesForContext(ctx);
-        const pages = await pipeline.checkIsolatedRender(checkOptions);
+        const pages = await pipeline.checkIsolatedRender({ ...checkOptions, abortSignal });
         logIsolatedRenderCheck({ projectId, releaseId }, pages);
-      } catch (error) {
+      },
+      (error) =>
         logger.warn("Isolated render check failed", {
           projectId,
           releaseId,
           error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    });
+        }),
+    );
   }
 
   private shouldScheduleProductionPrewarm(

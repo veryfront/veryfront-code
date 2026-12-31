@@ -52,7 +52,24 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
     `export function generateMetadata() { return { title: "t" }; }\n\n# Meta\n`,
     "metadata in MDX that is not plain frontmatter",
   ],
+  "pages/limit.mdx": [
+    "---\nlimit: .inf\n---\n\n# Limit\n",
+    "frontmatter values other than plain data",
+  ],
+  "pages/absent.mdx": [
+    "# Absent\n\n<Nowhere />\n",
+    'the component "Nowhere" without an import in MDX',
+  ],
   "pages/script.ts": [`export default () => new Response("x");\n`, "script pages"],
+};
+
+/** A stored project: the pages above and some the check holds back. */
+const STORED: Record<string, string> = {
+  ...FILES,
+  "layouts/custom.tsx": `${mark("named")}export default ({ children }) => children;\n`,
+  "pages/broken.tsx": UNSUPPORTED["pages/broken.tsx"]![0],
+  "pages/lost.mdx": "---\nlayout: nowhere\n---\n\n# Lost\n",
+  "pages/named.mdx": "---\nlayout: custom\n---\n\n# Named\n",
 };
 
 async function inProject(
@@ -97,10 +114,12 @@ describe("rendering/isolated-page-check", () => {
     const sources = Object.entries(UNSUPPORTED).map(([path, [source]]) => [path, source]);
     await inProject({ ...FILES, ...Object.fromEntries(sources) }, async (projectDir, renderer) => {
       assertEquals(await check(projectDir, renderer), {
+        "pages/absent.mdx": [UNSUPPORTED["pages/absent.mdx"]![1]],
         "pages/broken.tsx": ["a module that does not build"],
         "pages/data.tsx": [],
         "pages/index.tsx": [],
         "pages/item/[id].tsx": [],
+        "pages/limit.mdx": [UNSUPPORTED["pages/limit.mdx"]![1]],
         "pages/loose.mdx": [UNSUPPORTED["pages/loose.mdx"]![1]],
         "pages/meta.mdx": [UNSUPPORTED["pages/meta.mdx"]![1]],
         "pages/note.mdx": [],
@@ -139,24 +158,16 @@ describe("rendering/isolated-page-check", () => {
 
   /** Visit a stored project's home page twice and return what was logged. */
   async function visitStoredProject(
-    { name, environment = "production", stage }: {
+    { name, environment = "production", stage, router = "pages", files = STORED }: {
       name: string;
       environment?: "production" | "preview";
       stage: string;
+      router?: "app" | "pages";
+      files?: Record<string, string>;
     },
     expected: number,
   ): Promise<Record<string, unknown>[]> {
-    const files = {
-      ...FILES,
-      "layouts/custom.tsx": `${mark("named")}export default ({ children }) => children;\n`,
-      "lib/send.ts": `export const send = () => fetch("/api", { method: "POST" });\n`,
-      "pages/broken.tsx": UNSUPPORTED["pages/broken.tsx"]![0],
-      "pages/lost.mdx": "---\nlayout: nowhere\n---\n\n# Lost\n",
-      "pages/named.mdx": "---\nlayout: custom\n---\n\n# Named\n",
-      "pages/send.tsx":
-        `import { send } from "../lib/send.ts";\nexport default async function Page() { await send(); return null; }\n`,
-    };
-    const project = `${name}-pages-${environment}`;
+    const project = `${name}-${router}-${environment}`;
     const logged: Record<string, unknown>[] = [];
     const done = Promise.withResolvers<void>();
     __setIsolatedRenderCheckSinkForTests((_message, context) => {
@@ -165,7 +176,7 @@ describe("rendering/isolated-page-check", () => {
     });
     Deno.env.set(PROJECT_RENDER_STAGES_ENV, `other:check,${project}:${stage}`);
     try {
-      await withStoredSite({ name, router: "pages", environment, files }, async (request) => {
+      await withStoredSite({ name, router, environment, files }, async (request) => {
         for (const _visit of [1, 2]) {
           const response = await request("/", "GET", { accept: "text/html" });
           assertStringIncludes(await response.text(), "shown");
@@ -186,11 +197,33 @@ describe("rendering/isolated-page-check", () => {
       page: `/page-check-pages-production/${path}`,
       problems: [problem],
     });
-    assertEquals(await visitStoredProject({ name: "page-check", stage: "check" }, 4), [
-      { ...release, pageCount: 8, readyCount: 6, repeatableCount: 5 },
+    assertEquals(await visitStoredProject({ name: "page-check", stage: "check" }, 3), [
+      { ...release, pageCount: 7, readyCount: 5 },
       page("pages/broken.tsx", "a module that does not build"),
       page("pages/lost.mdx", "layouts or packages that cannot be read"),
-      page("pages/send.tsx", "a render that may change something outside"),
+    ]);
+  });
+
+  it("finds a server layout inside a client layout", async () => {
+    const client = '"use client";\n';
+    const wrap = "export default ({ children }) => <div>{children}</div>;\n";
+    const files = {
+      "app/layout.tsx": "export default ({ children }) => <html><body>{children}</body></html>;\n",
+      "app/page.tsx": "export default () => <p>shown</p>;\n",
+      "app/outer/layout.tsx": client + wrap,
+      "app/outer/inner/layout.tsx": wrap,
+      "app/outer/inner/page.tsx": `${client}export default () => <p>inner</p>;\n`,
+      "app/outer/page.tsx": `${client}export default () => <p>outer</p>;\n`,
+    };
+    const site = { name: "page-check-layouts", router: "app", stage: "check", files } as const;
+    const logged = await visitStoredProject(site, 2);
+    assertEquals(logged.map(({ page, problems, readyCount }) => [page, problems, readyCount]), [
+      [undefined, undefined, 2],
+      [
+        "/page-check-layouts-app-production/app/outer/inner/page.tsx",
+        ["a server layout below a client layout"],
+        undefined,
+      ],
     ]);
   });
 

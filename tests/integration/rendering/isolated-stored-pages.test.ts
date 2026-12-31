@@ -28,7 +28,16 @@ export default ({ value }) => <p>{value}</p>;\n`,
   named: ["mdx", NAMED, 'data-layout="named"'],
   markdown: ["md", NAMED, 'data-layout="named"'],
   none: ["mdx", "---\nlayout: false\n---\n\n# Bare\n", "Bare"],
+  "given/item": ["mdx", "# Given\n\n<Card />\n", '<h1 data-own="yes">Given</h1>'],
 };
+/** Passes components to the page inside it, which does not import them. */
+const GIVING_LAYOUT = `import { cloneElement } from "react";
+const components = {
+  Card: () => <b>card</b>,
+  h1: ({ children }) => <h1 data-own="yes">{children}</h1>,
+};
+export default ({ children }) => <div>{cloneElement(children, { components })}</div>;
+`;
 const LAYOUTS = {
   tsx: `${
     mark("layout")
@@ -39,6 +48,7 @@ const LAYOUTS = {
 function siteFiles(router: "app" | "pages", layout: "tsx" | "mdx"): Record<string, string> {
   const files: Record<string, string> = {
     [`layouts/custom.${layout}`]: LAYOUTS[layout],
+    [`${router}/given/layout.tsx`]: GIVING_LAYOUT,
     [`${router}/layout.tsx`]: router === "app"
       ? "export default ({ children }) => <html><body>{children}</body></html>;\n"
       : 'export default ({ children }) => <div data-layout="folder">{children}</div>;\n',

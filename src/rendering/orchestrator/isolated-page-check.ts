@@ -20,7 +20,6 @@ import {
   mayExportMetadata,
   prepareIsolatedPageModules,
 } from "./isolated-page-render.ts";
-import { mayRepeatEffects } from "./render-repeat-check.ts";
 import type { IsolatedRenderSupportInput } from "./isolated-render-blockers/types.ts";
 
 export interface IsolatedPageCheckResult {
@@ -28,8 +27,6 @@ export interface IsolatedPageCheckResult {
   readonly path: string;
   /** What keeps the page out of the project worker. Empty when it can render there. */
   readonly problems: readonly string[];
-  /** Whether the page may render again after a failure: it only reads, as far as shown. */
-  readonly repeatable: boolean;
 }
 
 export interface IsolatedPageCheckInput extends IsolatedPageModulesInput {
@@ -39,41 +36,68 @@ export interface IsolatedPageCheckInput extends IsolatedPageModulesInput {
   prepareDataModule: (modulePath: string) => Promise<PreparedWorkerModule>;
 }
 
-/** What the check finds out about one page. */
-export type IsolatedPageFindings = Omit<IsolatedPageCheckResult, "path">;
+/** The limits a worker sets for the data of a render. */
+const MAX_DATA_DEPTH = 64;
+const MAX_DATA_NODES = 100_000;
 
-/** The page stays out of the project worker, for these reasons. */
-export function pageProblems(...problems: string[]): IsolatedPageFindings {
-  return { problems, repeatable: false };
+/** Whether a worker accepts `value` as render data. */
+function isRenderData(value: unknown): boolean {
+  let nodes = 0;
+  const accepts = (item: unknown, depth: number): boolean => {
+    if (depth > MAX_DATA_DEPTH || ++nodes > MAX_DATA_NODES) return false;
+    if (item === null || typeof item === "boolean" || typeof item === "string") return true;
+    if (typeof item === "number") return Number.isFinite(item);
+    if (Array.isArray(item)) return item.every((entry) => accepts(entry, depth + 1));
+    if (typeof item !== "object") return false;
+    const prototype = Object.getPrototypeOf(item);
+    if (prototype !== null && prototype !== Object.prototype) return false;
+    return Object.values(item).every((entry) => accepts(entry, depth + 1));
+  };
+  return accepts(value, 0);
+}
+
+/** A component name that compiled MDX neither imports nor defines. */
+function missingComponent(compiledModules: readonly (string | undefined)[]): string | undefined {
+  for (const code of compiledModules) {
+    const name = /_missingMdxReference\("([^"]+)"/.exec(code ?? "")?.[1];
+    if (name) return name;
+  }
+  return undefined;
 }
 
 /**
- * Whether the project worker can render this page, and if not why. Rejects
- * only when the check itself was cancelled.
+ * What keeps this page out of the project worker. Rejects only when the check
+ * itself was cancelled.
  */
 export async function checkIsolatedPage(
   input: IsolatedPageCheckInput,
-): Promise<IsolatedPageFindings> {
+): Promise<string[]> {
   const signal = input.options.abortSignal;
   try {
     const blockers = await allIsolatedRenderBlockers(input);
-    if (blockers.length > 0) return pageProblems(...blockers);
+    if (blockers.length > 0) return blockers;
     await ensureIsolatedSsrRendererProvider();
-    const sources = new Map<string, string>();
-    const { contentBundle, errorPath, build } = await prepareIsolatedPageModules({
-      ...input,
-      sources,
-    });
+    const { contentBundle, errorPath, build } = await prepareIsolatedPageModules(input);
     // Whether its value can leave the worker is only known once it has run.
     if (contentBundle && mayExportMetadata(contentBundle)) {
-      return pageProblems("metadata in MDX that is not plain frontmatter");
+      return ["metadata in MDX that is not plain frontmatter"];
     }
+    const { frontmatter } = input.pageInfo.entity;
+    if (!isRenderData({ ...frontmatter, ...contentBundle?.frontmatter })) {
+      return ["frontmatter values other than plain data"];
+    }
+    // A layout or an App component may still pass it, which only a render shows.
+    const missing = missingComponent([
+      contentBundle?.compiledCode,
+      ...input.nestedLayouts.map((layout) => layout.bundle?.compiledCode),
+    ]);
+    if (missing !== undefined) return [`the component "${missing}" without an import in MDX`];
     if (errorPath) await build(errorPath);
     for (const path of input.dataModulePaths) {
       throwIfAborted(signal);
       await input.prepareDataModule(path);
     }
-    return { problems: [], repeatable: !await mayRepeatEffects(sources) };
+    return [];
   } catch (error) {
     throwIfAborted(signal);
     const refusal = unsupportedImportRefusal(error) ?? error;
@@ -82,7 +106,7 @@ export async function checkIsolatedPage(
     const feature = detail === undefined
       ? "a module that does not build"
       : /does not support (.+) yet;/s.exec(detail)?.[1] ?? detail;
-    return pageProblems(feature);
+    return [feature];
   }
 }
 
@@ -100,15 +124,11 @@ export function logIsolatedRenderCheck(
     ...release,
     pageCount: pages.length,
     readyCount: ready.length,
-    repeatableCount: ready.filter(({ repeatable }) => repeatable).length,
   });
-  for (const { path, problems, repeatable } of pages) {
-    if (repeatable) continue;
-    sink("Isolated render check of a page", {
-      ...release,
-      page: path,
-      problems: problems.length > 0 ? problems : ["a render that may change something outside"],
-    });
+  for (const { path, problems } of pages) {
+    if (problems.length > 0) {
+      sink("Isolated render check of a page", { ...release, page: path, problems });
+    }
   }
 }
 
