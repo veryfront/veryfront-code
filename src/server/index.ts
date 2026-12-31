@@ -22,6 +22,8 @@
  * @see docs/security.md
  */
 
+import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { claimCacheSpaces, separateCacheStorage } from "#veryfront/security/cache-storage.ts";
 import {
   createIncomingRequest,
   createUpgradeId,
@@ -117,6 +119,8 @@ export type {
   StartProductionServerOptions,
 };
 import { ReloadNotifier } from "./reload-notifier.ts";
+
+const cacheSpaces = claimCacheSpaces();
 export { ReloadNotifier };
 export {
   HOSTED_HTTP_ISOLATION_ENV,
@@ -282,8 +286,16 @@ export async function createHandler(
     // This handler has no trusted proxy that states a request's project, so it
     // refuses to start when the operator limits the server to some projects.
     readHostProjectAssignment(false);
+    separateCacheStorage();
     const adapter = await runtime.get();
-    const bootstrap = await bootstrapProd(projectDir, adapter);
+    const bootstrap = await cacheSpaces.run(
+      { own: true },
+      () => bootstrapProd(projectDir, adapter),
+    );
+    if (
+      bootstrap.config.fs?.veryfront?.proxyMode === true ||
+      isSharedProjectRuntime({ adapter: bootstrap.adapter })
+    ) cacheSpaces.requireProject();
     const internalHandler = createVeryfrontHandler(projectDir, bootstrap.adapter, { projectDir });
     const handler = async (req: Request, info?: unknown) => {
       recordHandlerRequestPeer(req, info);
