@@ -211,6 +211,9 @@ export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
   "src/transforms/mdx/esm-module-loader/utils/source-spans.test.ts",
 ]);
 
+export const PROJECT_CODE_MARKER_TEST =
+  "tests/integration/security/project-code-marker.test.ts";
+
 /**
  * Files that need a process of their own.
  *
@@ -274,6 +277,9 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/security/isolated-rag-store-api-route.test.ts",
   "tests/integration/security/isolated-route-agent-handoff.test.ts",
   "tests/integration/security/isolated-streaming-api-route.test.ts",
+  // Each marker worker audits node_modules. Other source runners run deno
+  // cache, which can replace .bin links between enumeration and realPath.
+  PROJECT_CODE_MARKER_TEST,
   "tests/integration/security/project-worker-environment.test.ts",
   "tests/integration/security/isolated-eval-runs.test.ts",
   "tests/integration/security/isolated-task-runs.test.ts",
