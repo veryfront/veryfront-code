@@ -10,13 +10,15 @@
 /** File name of the generated config. */
 export const STARTER_CONFIG_FILE = "veryfront.config.ts";
 
-/** Contents of the generated config. It never names a project. */
-export const STARTER_CONFIG_SOURCE = `import { defineConfig } from "veryfront";
-
-export default defineConfig({
+/**
+ * Contents of the generated config. It never names a project, and imports
+ * nothing: Deno loads it directly, also when `veryfront` can't be resolved
+ * from the project.
+ */
+export const STARTER_CONFIG_SOURCE = `export default {
   // Give root middleware one address for each page, so a check on /admin also covers /admin/.
   middleware: { normalizeUrl: true },
-});
+};
 `;
 
 /** Whether a config is still the generated one, whatever line endings Git gave it. */

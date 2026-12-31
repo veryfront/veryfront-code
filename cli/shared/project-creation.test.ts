@@ -133,6 +133,28 @@ describe("createProject", () => {
     }
   });
 
+  it("creates a config that Deno loads without any installed package", async () => {
+    const parentDir = await makeTempDir({ prefix: "veryfront-create-bare-config-" });
+
+    try {
+      const { projectDir } = await createProject({ ...baseRequest(parentDir), runtime: "deno" });
+      await remove(join(projectDir, "package.json"));
+      const script = `const config = await import("./veryfront.config.ts");
+        console.log(JSON.stringify(config.default));`;
+      await Deno.writeTextFile(join(projectDir, "load.ts"), script);
+      const { code, stdout, stderr } = await new Deno.Command(Deno.execPath(), {
+        args: ["run", "--no-remote", "--no-npm", "load.ts"],
+        cwd: projectDir,
+      }).output();
+      assertEquals(code, 0, new TextDecoder().decode(stderr));
+      assertEquals(JSON.parse(new TextDecoder().decode(stdout)), {
+        middleware: { normalizeUrl: true },
+      });
+    } finally {
+      await remove(parentDir, { recursive: true }).catch(() => {});
+    }
+  });
+
   it("leaves an existing config as it is, also when it may overwrite files", async () => {
     const mine = `export default { title: "Mine" };\n`;
     for (const name of ["veryfront.config.ts", "veryfront.config.js", "veryfront.config.mjs"]) {
