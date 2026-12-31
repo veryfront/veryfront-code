@@ -111,8 +111,11 @@ const PROJECT_IMPORT_RULE = "Use a public Veryfront import or a project-relative
  * spaces, and every tab and newline, before it looks for a scheme.
  */
 export function urlParserForm(specifier: string): string {
-  // deno-lint-ignore no-control-regex
-  return specifier.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "").replace(/[\t\n\r]/g, "");
+  let start = 0;
+  let end = specifier.length;
+  while (start < end && specifier.charCodeAt(start) <= 0x20) start++;
+  while (end > start && specifier.charCodeAt(end - 1) <= 0x20) end--;
+  return specifier.slice(start, end).replace(/[\t\n\r]/g, "");
 }
 
 /**

@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { dirname, fromFileUrl } from "#veryfront/compat/path";
-import { validateHTTPImports } from "./http-validator.ts";
+import { urlParserForm, validateHTTPImports } from "./http-validator.ts";
 import {
   __setSourceCapabilityParserLoaderForTests,
   type ImportMetaLocator,
@@ -525,6 +525,12 @@ describe("routing/api/module-loader/http-validator", () => {
       assertEquals(scan.specifiers, [], source);
       assertEquals(scan.hasUnconstrainedDynamicImport, false, source);
     }
+  });
+
+  it("normalizes only the characters ignored by URL parsing", () => {
+    assertEquals(urlParserForm("\u0000 \u001f"), "");
+    assertEquals(urlParserForm("\u001f a\tb\nc\rd e \u0000"), "abcd e");
+    assertEquals(urlParserForm("\u00a0a\u001fb\u00a0"), "\u00a0a\u001fb\u00a0");
   });
 
   describe("validateHTTPImports", () => {
