@@ -44,6 +44,9 @@ export class MDXCompiler {
     return withSpan(
       SpanNames.MDX_COMPILE,
       async () => {
+        // Before the content is hashed, and before the shared compile, which
+        // someone without a limit may join.
+        assertContentLimit(content, frontmatter);
         const cachedBundle = await withSpan(
           SpanNames.MDX_CACHE_GET,
           () => this.config.mdxCacheAdapter.getCachedBundle(content, frontmatter, filePath),
@@ -51,8 +54,6 @@ export class MDXCompiler {
         );
 
         if (cachedBundle) return cachedBundle;
-        // Before the shared compile, which someone without a limit may join.
-        assertContentLimit(content, frontmatter);
 
         // Key includes projectDir and filePath because relative imports are
         // resolved against the file's location: identical source in two

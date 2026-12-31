@@ -263,7 +263,7 @@ export function prepareRenderModule(
     /** How the page's Markdown and MDX modules compile. */
     content?: ReadonlyMap<string, ContentCompileInput>;
     clientBoundaries?: boolean;
-    /** Receives the code of each of the project's own modules in the graph. */
+    /** Receives the code of the project's own modules and all content in the graph. */
     sources?: Map<string, string>;
   },
 ): Promise<PreparedRenderModule> {
@@ -2691,7 +2691,10 @@ function buildTranspiledModuleSourceUncached(options: {
       const prepareSource: PrepareProjectSource = async (filePath, contents) => {
         // JSON is parsed as data and cannot execute imports.
         if (isJSONModulePath(filePath)) return contents;
-        if (options.renderSources && await isProjectOwnFile(sourceSnapshot, filePath)) {
+        // Content of a dependency is compiled here like the project's own.
+        const isRenderSource = options.renderSources !== undefined &&
+          (/\.mdx?$/i.test(filePath) || await isProjectOwnFile(sourceSnapshot, filePath));
+        if (options.renderSources && isRenderSource) {
           options.renderSources.set(filePath, contents);
         }
         const path = projectModuleLabel(filePath, projectDir);

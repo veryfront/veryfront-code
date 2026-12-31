@@ -113,6 +113,10 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
     `import Body from "../lib/Capital.MD";\nexport default () => <Body />;\n`,
     'the component "Missing" without an import in MDX',
   ],
+  "pages/dependency.tsx": [
+    `import Body from "../node_modules/docs/body.mdx";\nexport default () => <Body />;\n`,
+    'the component "Missing" without an import in MDX',
+  ],
   "pages/folder/index.mdx": ["# Folder\n", "layouts or packages that cannot be read"],
   "pages/wide.mdx": [
     "---\nlayout: wide\n---\n\n# Wide\n",
@@ -190,6 +194,7 @@ describe("rendering/isolated-page-check", () => {
       "lib/aliases.md": ALIASES,
       "lib/together.md": LONG_TOGETHER,
       "lib/Capital.MDX": "# Capital\n\n<Missing />\n",
+      "node_modules/docs/body.mdx": "# Body\n\n<Missing />\n",
       "lib/Capital.MD": "# Capital\n\n<Missing />\n",
       "pages/folder/layout.mdx": ALIASES,
       "layouts/wide.md": LONG,
