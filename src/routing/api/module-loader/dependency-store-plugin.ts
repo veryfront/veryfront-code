@@ -367,7 +367,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     const declared = declaredDependencies.get(name);
     if (name === "zod" && options.linkZod && !inlineVersion && declared === undefined) {
       throw new Error(
-        'Declare "zod" in package.json dependencies with the version your route uses.',
+        'Declare "zod" in package.json dependencies to select the shared version for this import.',
       );
     }
     if (!inlineVersion && declared !== undefined && !isRegistryVersion(declared)) return null;

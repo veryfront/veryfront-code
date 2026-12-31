@@ -30,7 +30,7 @@ describe("hosted zod API imports", () => {
   });
 
   for (
-    const { version, mapped } of ["3.25.76", "4.1.12"].flatMap((version) =>
+    const { version, mapped } of ["3.25.76", "4.1.12", "^4.1.0"].flatMap((version) =>
       [false, true].map((mapped) => ({ version, mapped }))
     )
   ) {
@@ -72,7 +72,8 @@ export function GET() { return Response.json({ shared: schema === z, version: z.
             },
             source: {
               builderVersion: "test.1",
-              resolveVersion: (request) => Promise.resolve(request.version!),
+              resolveVersion: (request) =>
+                Promise.resolve(request.version === "^4.1.0" ? "4.1.12" : request.version!),
               build(request) {
                 requests.push(request);
                 return Promise.resolve(
@@ -93,10 +94,13 @@ export function GET() { return Response.json({ shared: schema === z, version: z.
             modulePath: join(projectDir, "app/api/schema/route.ts"),
           });
           const route = await import(`data:text/javascript;base64,${btoa(prepared.source)}`);
-          assertEquals(await route.GET().json(), { shared: true, version });
+          assertEquals(await route.GET().json(), {
+            shared: true,
+            version: version === "^4.1.0" ? "4.1.12" : version,
+          });
           assertEquals(
             requests.filter(({ name }) => name === "zod").map(({ version }) => version),
-            [version],
+            [version === "^4.1.0" ? "4.1.12" : version],
           );
           const helper = requests.find(({ name }) => name === "schema-helper")!;
           assertEquals(
@@ -108,6 +112,52 @@ export function GET() { return Response.json({ shared: schema === z, version: z.
         }
       }));
   }
+
+  it("explains the required shared version for a stored package's zod import", () =>
+    withTempDir(async (projectDir) => {
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(
+        join(projectDir, "package.json"),
+        JSON.stringify({ dependencies: { "schema-helper": "1.0.0" } }),
+      );
+      adapter.fs.files.set(
+        join(projectDir, "app/api/schema/route.ts"),
+        'import { schema } from "schema-helper"; export function GET() { return Response.json({ ok: !!schema }); }',
+      );
+      const values = new Map<string, string>();
+      __setDependencyStoreForTests(
+        new DependencyStore({
+          local: {
+            get: (key) => Promise.resolve(values.get(key) ?? null),
+            putIfAbsent(key, value) {
+              values.set(key, value);
+              return Promise.resolve(value);
+            },
+          },
+          source: {
+            builderVersion: "test.1",
+            resolveVersion: (request) => Promise.resolve(request.version!),
+            build: () => Promise.resolve('import { z } from "zod"; export const schema = z;'),
+          },
+          maxEntryBytes: 10000,
+          hash: computeHash,
+        }),
+      );
+      try {
+        await assertRejects(
+          () =>
+            prepareHandlerModule({
+              projectDir,
+              adapter,
+              modulePath: join(projectDir, "app/api/schema/route.ts"),
+            }),
+          Error,
+          'Declare "zod" in package.json dependencies to select the shared version for this import.',
+        );
+      } finally {
+        __setDependencyStoreForTests();
+      }
+    }));
 
   it("explains how to declare a missing zod version", () =>
     withTempDir(async (projectDir) => {
