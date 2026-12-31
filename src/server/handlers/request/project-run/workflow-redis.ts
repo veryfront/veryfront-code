@@ -8,7 +8,7 @@ import {
   getProjectEnv,
   getTrustedProjectEnvIdentity,
 } from "#veryfront/server/project-env/storage.ts";
-import { parseCanonicalProjectRunId } from "../project-run-configuration.ts";
+import { parseDispatchUuid } from "../project-run-configuration.ts";
 import { PROJECT_WORKFLOW_STORE_PREFIX } from "../workflow-run-retention.ts";
 import type { ProjectRunExecuteRequest } from "./contract.ts";
 
@@ -85,7 +85,7 @@ export function projectWorkflowRedisPrefix(
     `vf:workflow:project:${projectScope}:target:${targetKind}:environment:${environmentScope}:branch:${branchScope}:`;
   if (target.runtimeConfiguration === undefined) return prefix;
   const reference = snapshotRuntimeConfigurationReference(target.runtimeConfiguration);
-  const run = parseCanonicalProjectRunId(target.canonicalRunId);
+  const run = parseDispatchUuid(target.canonicalRunId, "canonicalRunId");
   if (
     !run || reference.projectId !== projectId || canonical.kind !== "environment" ||
     reference.environmentId !== canonical.environmentId || target.runtimeTargetBranchId != null

@@ -1824,6 +1824,14 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         body: { kind: "task", target: "task:echo-input", canonicalRunId: "run_not_uuid" },
         error: "Invalid canonicalRunId",
       },
+      {
+        body: { kind: "task", target: "task:eval", executionAttemptId: "not-a-uuid" },
+        error: "Invalid executionAttemptId",
+      },
+      {
+        body: { kind: "task", target: "task:eval", runCreatedByUserId: "not-a-uuid" },
+        error: "Invalid runCreatedByUserId",
+      },
       { body: { kind: "task", target: "echo-input" }, error: "Invalid task target" },
       { body: { kind: "workflow", target: "publish" }, error: "Invalid workflow target" },
       {
@@ -6838,15 +6846,24 @@ export default tool({
   }
 
   describe("task:eval tool targets", () => {
+    const creator = "a1562cd3-ce13-480c-aece-19c260177444";
     async function runToolEval(
       target: string,
       mapped = false,
       oversized: false | "output" | "error" = false,
       requiresKey = false,
       firstCall?: (signal: AbortSignal) => Promise<string>,
+      runCreatedByUserId?: string,
     ) {
       const discovery = createEmptyDiscoveryResult();
-      const calls: unknown[] = [];
+      const calls: {
+        text: string;
+        userId?: string;
+        runId?: string;
+        projectId?: string;
+        hasToken: boolean;
+        hasSignal: boolean;
+      }[] = [];
       const runId = "run_eval_shout";
       discovery.tools.set(
         "shout",
@@ -6862,6 +6879,7 @@ export default tool({
               text,
               runId: context?.runId,
               projectId: context?.projectId,
+              ...(context?.userId === undefined ? {} : { userId: context.userId }),
               hasToken: "authToken" in (context ?? {}),
               hasSignal: context?.abortSignal instanceof AbortSignal,
             });
@@ -6922,7 +6940,11 @@ export default tool({
           kind: "task",
           target: "task:eval",
           projectId: "proj-1",
-          config: { eval_id: "eval:shout-tool" },
+          runCreatedByUserId,
+          config: {
+            eval_id: "eval:shout-tool",
+            runCreatedByUserId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          },
         },
         { "x-token": "runtime-token" },
       );
@@ -6931,6 +6953,11 @@ export default tool({
       assertEquals(result.response.status, 200);
       return { payload: await result.response.json(), calls, reports, recordTimeoutMs };
     }
+
+    it("passes the signed run creator to every tool example", async () => {
+      const { calls } = await runToolEval("shout", false, false, false, undefined, creator);
+      assertEquals(calls.map((call) => call.userId), [creator, creator, creator]);
+    });
 
     it("bounds each hosted tool example independently of the task deadline", async () => {
       const { recordTimeoutMs } = await runToolEval("shout");
@@ -24748,6 +24775,31 @@ describe("project run tool target", () => {
       ...(approval === undefined ? {} : { approval }),
       execute: (input: { amount: number }) => Promise.resolve(execute(input)),
     });
+
+  it("passes only the signed run creator to durable tool calls", async () => {
+    const creator = "a1562cd3-ce13-480c-aece-19c260177444";
+    const handler = toolHandler({
+      caller: tool({
+        id: "caller",
+        description: "Report the caller",
+        inputSchema: defineSchema((v) => v.object({ userId: v.string() }))(),
+        execute: (_input, context) => Promise.resolve({ caller: context?.userId ?? null }),
+      }),
+    });
+    const body = {
+      kind: "tool",
+      target: "tool:caller",
+      input: { userId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
+      config: { runCreatedByUserId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
+    };
+    const legacy = await executeToolRun(handler, "run_no_creator", body);
+    assertEquals(legacy.result, { caller: null });
+    const signed = await executeToolRun(handler, "run_creator", {
+      ...body,
+      runCreatedByUserId: creator,
+    });
+    assertEquals(signed.result, { caller: creator });
+  });
 
   it("runs the named source tool once and answers with its output", async () => {
     const calls: unknown[] = [];

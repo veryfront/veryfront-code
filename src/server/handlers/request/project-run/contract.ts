@@ -18,6 +18,8 @@ export interface ProjectRunExecuteRequest {
   runId: string;
   /** Persisted Run UUID authenticated by the control-plane request signature. */
   canonicalRunId?: string;
+  /** Persisted creator from the signed dispatch, independent of tool arguments and eval config. */
+  runCreatedByUserId?: string;
   /** Current dispatch lease identity, included in the signed body for captured execution. */
   executionAttemptId?: string;
   kind: "task" | "workflow" | "tool";
