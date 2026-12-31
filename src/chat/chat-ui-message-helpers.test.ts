@@ -154,7 +154,7 @@ describe("chat/chat-ui-message-helpers", () => {
     assertEquals(getMessageMetadataSchema().parse(normalized), billing);
   });
 
-  it("preserves stored billing metadata and drops invalid enum members", () => {
+  it("drops deprecated Veryfront USD charges but keeps credits, source, and provider costs", () => {
     assertEquals(
       normalizeChatMessageMetadata({
         billableInputTokens: 10,
@@ -179,18 +179,15 @@ describe("chat/chat-ui-message-helpers", () => {
         providerInputCostUsd: 0.001,
         providerOutputCostUsd: 0.0005,
         providerCostUsd: 0.0015,
-        veryfrontInputChargeUsd: 0.0012,
-        veryfrontOutputChargeUsd: 0.0007,
-        veryfrontChargeUsd: 0.0019,
-        veryfrontBilledUsd: 0.002,
         costCredits: 19,
         costSource: "gateway",
         billingMode: "deferred",
         usageCaptureStatus: "complete",
       },
-      "stored messages retain deprecated USD fields alongside credits and provider costs",
     );
+  });
 
+  it("drops invalid billing enum members and token counts", () => {
     assertEquals(
       normalizeChatMessageMetadata({
         billingMode: "bogus",
@@ -232,6 +229,7 @@ describe("chat/chat-ui-message-helpers", () => {
             },
             costCredits: 0.123,
             costSource: "gateway",
+            veryfrontChargeUsd: 0.0019,
           },
         },
       }),
