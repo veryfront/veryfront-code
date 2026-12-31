@@ -408,6 +408,7 @@ export async function createRuntimeAgentDefinitionFromAgent(
       : { toolApproval: describeAgentToolApprovalRules(config.toolApproval, runtimeAgent.id) }),
     ...(deniedToolNames === undefined ? {} : { deniedTools: deniedToolNames }),
     ...(config.delegates === undefined ? {} : { delegates: config.delegates }),
+    ...(config.answers === undefined ? {} : { answers: [...config.answers] }),
     ...(mcpServers === undefined ? {} : { mcpServers }),
     ...(config.actsForPeople === undefined
       ? {}

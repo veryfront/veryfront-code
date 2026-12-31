@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { getRuntimeAgentRuntimeOverridesSchema } from "../runtime/agent-invocation-contract.ts";
 import { assertEquals, assertInstanceOf, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "#veryfront/errors";
@@ -783,5 +784,22 @@ it("authored parallel tool control does not alter allowed tool intersection", ()
     assertEquals(result.requestedParallelToolCalls, value);
     assertEquals(Object.hasOwn(result, "requestedParallelToolCalls"), value !== undefined);
     assertEquals(result.requestedAllowedTools, ["read_file"]);
+  }
+});
+
+it("accepts only a true stream masking override", () => {
+  assertEquals(
+    getForwardedHostedRuntimeOverrides({ runtimeOverrides: { filterStreamedPII: true } }),
+    { filterStreamedPII: true },
+  );
+  for (const value of [false, null, "true", 1]) {
+    assertEquals(
+      getRuntimeAgentRuntimeOverridesSchema().safeParse({ filterStreamedPII: value }).success,
+      false,
+    );
+    assertEquals(
+      getForwardedHostedRuntimeOverrides({ runtimeOverrides: { filterStreamedPII: value } }),
+      undefined,
+    );
   }
 });

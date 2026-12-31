@@ -366,6 +366,12 @@ export interface AgentConfig<TOutput = any> {
   actsForPeople?: ActsForPeopleDeclaration;
   maxSteps?: number;
   /**
+   * The answers a workflow step asks this agent for, such as `["Urgent", "Normal", "Low"]`. A step that runs the agent
+   * gets one of them as `object.answer`, which a later step or condition reads. Only workflow steps ask: the agent
+   * answers chat and API callers in its own words. Ignored when the agent declares an `outputSchema`.
+   */
+  answers?: readonly string[];
+  /**
    * Constrain every response to a schema, produced via `defineSchema((v) => …)`
    * (or any `SchemaValidator`-backed builder), or a raw JSON Schema object.
    *
@@ -457,8 +463,8 @@ export interface AgentConfig<TOutput = any> {
    * Default protections: prompt injection blocking, and masking of personal data
    * in complete answers. Set to `false` to disable them. Streamed answers are
    * masked only with `{ output: { filterStreamedPII: true } }`. Sub-agents that
-   * run inside this agent take that option over. A sub-agent that runs as its own
-   * project run needs its own. With the option on, reasoning text is masked too.
+   * have no own setting take that option over. Older frameworks running a separate
+   * project run need an explicit setting. With the option on, reasoning text is masked too.
    */
   security?: false | AgentSecurityConfig;
 }

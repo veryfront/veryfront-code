@@ -1,3 +1,4 @@
+import { withCallerStreamMasking } from "#veryfront/agent/agent-security-config.ts";
 import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import type { AgentConfig } from "../types.ts";
 import {
@@ -1048,6 +1049,10 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
               skillLoaderToolName: resolveHostedRuntimeSkillLoaderToolName(allowedToolNames),
             })
             : renderVeryfrontDocsOrigin(definition.system ?? definition.instructions));
+      const security = withCallerStreamMasking(
+        definition.security,
+        request.filterStreamedPII === true ? { output: { filterStreamedPII: true } } : undefined,
+      );
       const definitionToolOptions = () => ({
         ...(definition.toolLoading !== undefined ? { toolLoading: definition.toolLoading } : {}),
         ...(definition.bootstrapTools !== undefined
@@ -1066,7 +1071,7 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
         ...(definition.knowledgeSearchFirst !== undefined
           ? { knowledgeSearchFirst: definition.knowledgeSearchFirst }
           : {}),
-        ...(definition.security !== undefined ? { security: definition.security } : {}),
+        ...(security === undefined ? {} : { security }),
         ...(definition.toolApproval !== undefined
           ? { toolApproval: definition.toolApproval as AgentConfig["toolApproval"] }
           : {}),

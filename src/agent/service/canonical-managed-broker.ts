@@ -1,4 +1,7 @@
-import { getStudioRuntimeEnvironmentContext } from "../hosted/chat-request.ts";
+import {
+  getHostedChatRuntimeOverridesSchema,
+  getStudioRuntimeEnvironmentContext,
+} from "../hosted/chat-request.ts";
 import { executorNodeClock } from "../hosted/executor-node-deadline.ts";
 import type { HostedExecutorSessionClock } from "../hosted/executor-session.ts";
 import type { ReadBrokerCredential } from "./runtime-admission-transport.ts";
@@ -267,6 +270,10 @@ export function createCanonicalManagedBrokerHandler<T>(
         });
         const { serverResolvedResumeToolCall: _adapterResume, ...prepare } = start.prepare;
         const resume = ingress.executor.input.resumeToolCall;
+        const overrides = getHostedChatRuntimeOverridesSchema().safeParse(
+          ingress.executor.input.forwardedProps?.runtimeOverrides,
+        );
+
         return {
           messages: prepared.messages,
           executionSignal: prepared.executionSignal,
@@ -275,6 +282,9 @@ export function createCanonicalManagedBrokerHandler<T>(
             ...start,
             prepare: parseRuntimePreparationData(getExecutorRuntimePrepareRequestSchema(), {
               ...prepare,
+              ...(overrides.success && overrides.data.filterStreamedPII === true
+                ? { filterStreamedPII: true }
+                : {}),
               ...(resume ? { serverResolvedResumeToolCall: resume } : {}),
             }),
             installation: {

@@ -898,6 +898,7 @@ Deno.test("project agent settings survive code to hosted definition roundtrip", 
     knowledge: { "support/**": true, "support/private/**": false },
     toolLoading: "deferred" as const,
     toolResultContext: { maxInlineBytes: 8192, previewBytes: 2048 },
+    answers: ["Urgent", "Low"],
   };
   const codeAgent = agent({ id: "scoped-support", system: "Help users.", ...settings });
   const definition = await createRuntimeAgentDefinitionFromAgent(codeAgent);

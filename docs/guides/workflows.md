@@ -330,6 +330,58 @@ export default workflow({
 });
 ```
 
+### Branch on an agent's answers
+
+An agent can declare the answers a workflow asks it for with `answers`. A step
+that runs it gets one of them under `data.answer` (also `object.answer`). Only
+workflow steps ask for one: in chat and through the API the agent still
+answers in its own words. An agent with its own `outputSchema` ignores
+`answers`.
+
+```ts title="agents/triager.ts"
+import { agent } from "veryfront/agent";
+
+export default agent({
+  id: "triager",
+  model: "anthropic/claude-sonnet-4-6",
+  system: "Rate how urgent the support ticket is.",
+  answers: ["Urgent", "Normal", "Low"],
+});
+```
+
+A Markdown agent declares them in its frontmatter:
+
+```md title="agents/triager.md"
+---
+name: Triager
+answers:
+  - Urgent
+  - Normal
+  - Low
+---
+
+Rate how urgent the support ticket is.
+```
+
+```ts title="workflows/triage.ts"
+import { step, when, workflow } from "veryfront/workflow";
+
+export default workflow({
+  id: "triage",
+  steps: [
+    step("rate", { agent: "triager" }),
+    when("urgent", (ctx) => {
+      const result = ctx.rate;
+      const data = typeof result === "object" && result !== null && "data" in result
+        ? result.data
+        : undefined;
+      return typeof data === "object" && data !== null &&
+        "answer" in data && data.answer === "Urgent";
+    }, [step("page", { tool: "page-on-call" })]),
+  ],
+});
+```
+
 Shorthand helpers use the same flat node-output context. Top-level steps use their IDs; nested steps use paths such as `route/then/billing`. In this example, the
 `classify` agent's output schema contains a `sensitive` boolean, read from
 its output envelope's `data`. The `cache` tool step returns the raw boolean

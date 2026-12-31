@@ -98,6 +98,21 @@ function loadFromWorker(module: Record<string, unknown>) {
   });
 }
 
+describe("project worker agent answers", () => {
+  it("keeps the answers an agent declares for the workflow steps that run it", async () => {
+    const triage = agent({
+      id: "worker-answers-agent",
+      model: "test/model",
+      system: "Rate the ticket.",
+      answers: ["Urgent", "Normal", "Low"],
+    });
+    const loaded = await loadFromWorker({ triage });
+    const standIn = loaded.triage as Agent;
+    assertWorkerAgentSupported(standIn);
+    assertEquals(standIn.config.answers, ["Urgent", "Normal", "Low"]);
+  });
+});
+
 describe("project worker delegated declarations", () => {
   it("preserves a maximum-length audience scope across module discovery", async () => {
     const prefix = "https://example.com/";

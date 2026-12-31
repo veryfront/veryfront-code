@@ -329,3 +329,21 @@ Answer from the library.
   assertEquals(definition.knowledgeSearchFirst, false);
   assertEquals(runtimeAgent.config.knowledgeSearchFirst, false);
 });
+
+it("markdown agents keep the answers a workflow step asks them for", () => {
+  const definition = parseRuntimeAgentMarkdownDefinition({
+    id: "triager",
+    content: `---
+answers:
+  - Urgent
+  - Normal
+  - Low
+---
+Rate how urgent the ticket is.
+`,
+  });
+  const runtimeAgent = createRuntimeAgentFromMarkdownDefinition(definition);
+
+  assertEquals(definition.answers, ["Urgent", "Normal", "Low"]);
+  assertEquals(runtimeAgent.config.answers, ["Urgent", "Normal", "Low"]);
+});

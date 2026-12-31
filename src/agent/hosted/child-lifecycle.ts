@@ -65,6 +65,7 @@ export interface HostedChildLifecycleRunnerOptions<TResult> {
   ) =>
     | Promise<HostedChildLifecycleErrorState>
     | HostedChildLifecycleErrorState;
+  resolvePersistedErrorState?: (error: unknown) => HostedChildLifecycleErrorState;
   onLifecycleError?: (error: unknown) => Promise<void> | void;
 }
 
@@ -114,6 +115,8 @@ export interface HostedChildExecutionLifecycleOptions<
   execute: () => Promise<TLocalResult> | TLocalResult;
   getExecutionSnapshot: () => ChildRunExecutionSnapshot | null;
   onLifecycleError?: (error: unknown) => Promise<void> | void;
+  filterPersistedErrorMessage?: (message: string) => string;
+  filterReportedErrorMessage?: (message: string) => string;
   skipTerminalPersistence?: (terminalState: HostedChildLifecycleTerminalState) => boolean;
 }
 
@@ -182,7 +185,10 @@ export async function runHostedChildLifecycle<TResult>(
     const terminalState = await options.resolveErrorState(error);
 
     try {
-      await dispatchTerminalState(options.adapter, terminalState);
+      await dispatchTerminalState(
+        options.adapter,
+        options.resolvePersistedErrorState?.(error) ?? terminalState,
+      );
     } catch (lifecycleError) {
       if (options.onLifecycleError) {
         await options.onLifecycleError(lifecycleError);
@@ -292,6 +298,14 @@ const MAX_CANCELLED_CAUSE_LENGTH = 200;
  */
 const MAX_FAILURE_MESSAGE_LENGTH = 4_000;
 
+/** Identify persisted error excerpts whose last token may have been cut. */
+export function isTruncatedHostedChildErrorMessage(message: string): boolean {
+  return message.endsWith("...") &&
+    (message.length === MAX_FAILURE_MESSAGE_LENGTH ||
+      (message.startsWith(`${CANCELLED_TERMINAL_MESSAGE}: `) &&
+        message.length === CANCELLED_TERMINAL_MESSAGE.length + 2 + MAX_CANCELLED_CAUSE_LENGTH));
+}
+
 /**
  * Bound and sanitize error text on its way to a durable run record.
  *
@@ -305,8 +319,14 @@ const MAX_FAILURE_MESSAGE_LENGTH = 4_000;
  * text, so "everything written to terminalErrorMessage is sanitized and bounded"
  * holds as an invariant instead of a case-by-case argument.
  */
-function boundTerminalErrorText(value: string, maxLength: number): string {
-  const sanitized = sanitizeUrlCredentials(value);
+function boundTerminalErrorText(
+  value: string,
+  maxLength: number,
+  filterErrorMessage?: (message: string) => string,
+): string {
+  const cleaned = sanitizeUrlCredentials(value);
+  // A partial match is no longer recognizable after truncation.
+  const sanitized = filterErrorMessage?.(cleaned) ?? cleaned;
   return sanitized.length <= maxLength ? sanitized : `${sanitized.slice(0, maxLength - 3)}...`;
 }
 
@@ -324,7 +344,10 @@ function boundTerminalErrorText(value: string, maxLength: number): string {
  * Only the code is contractual here; `shouldBlockHostedChildSameTurnRetry`
  * matches on `terminalErrorCode` precisely because the message is not.
  */
-function resolveCancelledTerminalMessage(error: unknown): string {
+function resolveCancelledTerminalMessage(
+  error: unknown,
+  filterErrorMessage?: (message: string) => string,
+): string {
   if (isChildRunAbortError(error)) {
     return CANCELLED_TERMINAL_MESSAGE;
   }
@@ -332,6 +355,7 @@ function resolveCancelledTerminalMessage(error: unknown): string {
   const cause = boundTerminalErrorText(
     error instanceof Error ? error.message : String(error),
     MAX_CANCELLED_CAUSE_LENGTH,
+    filterErrorMessage,
   );
   return cause.length === 0
     ? CANCELLED_TERMINAL_MESSAGE
@@ -345,6 +369,7 @@ function resolveHostedChildExecutionErrorState(
     abortSignal?: AbortSignal | undefined;
     getExecutionSnapshot: () => ChildRunExecutionSnapshot | null;
   },
+  filterErrorMessage?: (message: string) => string,
 ): HostedChildLifecycleErrorState {
   if (error instanceof HostedChildTerminalStateError) {
     if (error.status === "completed") {
@@ -354,7 +379,11 @@ function resolveHostedChildExecutionErrorState(
     return {
       status: error.status,
       terminalErrorCode: resolveHostedChildTerminalErrorCode(error.status),
-      terminalErrorMessage: boundTerminalErrorText(error.message, MAX_FAILURE_MESSAGE_LENGTH),
+      terminalErrorMessage: boundTerminalErrorText(
+        error.message,
+        MAX_FAILURE_MESSAGE_LENGTH,
+        filterErrorMessage,
+      ),
     };
   }
 
@@ -369,6 +398,7 @@ function resolveHostedChildExecutionErrorState(
       terminalErrorMessage: boundTerminalErrorText(
         providerError?.message ?? error.message,
         MAX_FAILURE_MESSAGE_LENGTH,
+        filterErrorMessage,
       ),
       usage: toHostedChildLifecycleUsage(error.usage),
     };
@@ -378,7 +408,7 @@ function resolveHostedChildExecutionErrorState(
     return {
       status: "cancelled",
       terminalErrorCode: "CANCELLED",
-      terminalErrorMessage: resolveCancelledTerminalMessage(error),
+      terminalErrorMessage: resolveCancelledTerminalMessage(error, filterErrorMessage),
       usage: toHostedChildLifecycleUsage(getChildRunSnapshotUsage(input.getExecutionSnapshot())),
     };
   }
@@ -389,6 +419,7 @@ function resolveHostedChildExecutionErrorState(
     terminalErrorMessage: boundTerminalErrorText(
       error instanceof Error ? error.message : String(error),
       MAX_FAILURE_MESSAGE_LENGTH,
+      filterErrorMessage,
     ),
     usage: toHostedChildLifecycleUsage(getChildRunSnapshotUsage(input.getExecutionSnapshot())),
   };
@@ -404,6 +435,13 @@ export async function runHostedChildExecutionLifecycle<
     options.adapter,
     options.skipTerminalPersistence,
   );
+  const { filterPersistedErrorMessage, filterReportedErrorMessage } = options;
+  const resolveReportedErrorState = (error: unknown) =>
+    resolveHostedChildExecutionErrorState(error, options, filterReportedErrorMessage);
+  const resolvePersistedErrorState = filterReportedErrorMessage === filterPersistedErrorMessage
+    ? undefined
+    : (error: unknown) =>
+      resolveHostedChildExecutionErrorState(error, options, filterPersistedErrorMessage);
 
   try {
     const lifecycleResult = await runHostedChildLifecycle({
@@ -430,12 +468,8 @@ export async function runHostedChildExecutionLifecycle<
         output: snapshot.fullResultText,
         usage: toHostedChildLifecycleUsage(snapshot.usage),
       }),
-      resolveErrorState: (error) =>
-        resolveHostedChildExecutionErrorState(error, {
-          executionFailedCode: options.executionFailedCode,
-          abortSignal: options.abortSignal,
-          getExecutionSnapshot: options.getExecutionSnapshot,
-        }),
+      resolveErrorState: resolveReportedErrorState,
+      resolvePersistedErrorState,
       onLifecycleError: options.onLifecycleError,
     });
 
@@ -457,19 +491,15 @@ export async function runHostedChildExecutionLifecycle<
         terminalState: {
           status: error.status,
           terminalErrorCode: resolveHostedChildTerminalErrorCode(error.status),
-          terminalErrorMessage: error.message,
+          terminalErrorMessage: filterReportedErrorMessage?.(error.message) ?? error.message,
         },
       };
     }
 
-    const terminalState = resolveHostedChildExecutionErrorState(error, {
-      executionFailedCode: options.executionFailedCode,
-      abortSignal: options.abortSignal,
-      getExecutionSnapshot: options.getExecutionSnapshot,
-    });
+    const terminalState = resolveReportedErrorState(error);
 
     try {
-      await dispatchTerminalState(adapter, terminalState);
+      await dispatchTerminalState(adapter, resolvePersistedErrorState?.(error) ?? terminalState);
     } catch (lifecycleError) {
       await options.onLifecycleError?.(lifecycleError);
     }

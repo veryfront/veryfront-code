@@ -22,6 +22,7 @@ import {
   MAX_VERYFRONT_API_SUCCESS_BODY_BYTES,
   readVeryfrontApiProblem,
   type TransportRetryConfig,
+  withResponseHeaderObserver,
 } from "./veryfront-api-transport.ts";
 
 function rejectAbort(signal: AbortSignal, reject: (reason: Error) => void): void {
@@ -178,6 +179,45 @@ describe("Project API failure diagnostics", () => {
 });
 
 describe("Veryfront API transport retry boundaries", () => {
+  it("ignores an unrelated onResponseHeaders property on public request options", async () => {
+    const options = {
+      method: "GET",
+      onResponseHeaders() {
+        throw new Error("unrelated callback");
+      },
+    };
+    await withMockFetch(() => Promise.resolve(Response.json({ data: [] })), async () => {
+      const transport = createVeryfrontApiTransport({
+        ...baseConfig,
+        retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
+      });
+      assertEquals(await transport.request("/projects/p/releases/r/files", options), { data: [] });
+    });
+  });
+
+  it("does not resend a decoded response if its header observer fails", async () => {
+    let calls = 0;
+    await withMockFetch(() => {
+      calls++;
+      return Promise.resolve(Response.json({ data: [] }));
+    }, async () => {
+      const transport = createVeryfrontApiTransport({
+        ...baseConfig,
+        retry: { maxRetries: 1, initialDelay: 0, maxDelay: 0 },
+        shouldRetry: () => true,
+      });
+      const init = withResponseHeaderObserver({}, () => {
+        throw new Error("observer failed");
+      });
+      await assertRejects(
+        () => transport.request("/projects/p/releases/r/files", init),
+        Error,
+        "observer failed",
+      );
+      assertEquals(calls, 1);
+    });
+  });
+
   it("removes competing API keys when the host selects bearer authentication", async () => {
     await withMockFetch((_url, init) => {
       const headers = new Headers(observeFetchRequestInit(init).headers);

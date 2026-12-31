@@ -1193,3 +1193,59 @@ describe("StepExecutor tool context", () => {
     assertEquals(context.environmentName, "production");
   });
 });
+
+describe("StepExecutor agent answers", () => {
+  /** An agent with `config`, recording what each `generate()` asked for. */
+  function answeringAgent(config: Record<string, unknown>, calls: Record<string, unknown>[]) {
+    return {
+      id: "triage",
+      config,
+      generate: (request: Record<string, unknown>) => {
+        calls.push(request);
+        return Promise.resolve({
+          text: '{"answer":"Urgent"}',
+          object: { answer: "Urgent" },
+          status: "completed",
+        });
+      },
+      // deno-lint-ignore no-explicit-any
+    } as any;
+  }
+
+  it("asks an agent that declares answers for one of them, and keeps it as the step's object", async () => {
+    const calls: Record<string, unknown>[] = [];
+    const node = step("triage", {
+      agent: answeringAgent({ answers: ["Urgent", "Normal", "Low"] }, calls),
+    });
+
+    const result = await new StepExecutor({}).execute(node, makeContext());
+
+    assertEquals(calls[0]?.outputSchema, {
+      type: "object",
+      properties: { answer: { type: "string", enum: ["Urgent", "Normal", "Low"] } },
+      required: ["answer"],
+      additionalProperties: false,
+    });
+    assertEquals((result.output as { object?: unknown }).object, { answer: "Urgent" });
+  });
+
+  it("leaves the request alone for an agent with no answers, or with an outputSchema of its own", async () => {
+    for (
+      const config of [
+        {},
+        { answers: [] },
+        {
+          answers: ["Urgent"],
+          outputSchema: { type: "object", properties: { name: { type: "string" } } },
+        },
+      ]
+    ) {
+      const calls: Record<string, unknown>[] = [];
+      await new StepExecutor({}).execute(
+        step("triage", { agent: answeringAgent(config, calls) }),
+        makeContext(),
+      );
+      assertEquals("outputSchema" in (calls[0] ?? {}), false, JSON.stringify(config));
+    }
+  });
+});

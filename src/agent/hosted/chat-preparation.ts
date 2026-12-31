@@ -1,4 +1,7 @@
-import type { AgentSecurityConfig } from "#veryfront/agent/agent-security-config.ts";
+import {
+  type AgentSecurityConfig,
+  withCallerStreamMasking,
+} from "#veryfront/agent/agent-security-config.ts";
 import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { resolveProviderNativeToolProvider } from "../runtime/provider-native-tool-inventory.ts";
 import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
@@ -597,6 +600,12 @@ export async function prepareHostedChatRuntimeCreationOptions<
     availableToolNames: initialModelVisibleToolNames,
     skillLoaderToolName: resolveHostedRuntimeSkillLoaderToolName(initialModelVisibleToolNames),
   });
+  const security = withCallerStreamMasking(
+    input.agentConfig.security,
+    runtimeConfig.effectiveRuntimeOverrides?.filterStreamedPII === true
+      ? { output: { filterStreamedPII: true } }
+      : undefined,
+  );
   function createModelOptions() {
     return {
       ...(runtimeConfig.requestedModel ? { model: runtimeConfig.requestedModel } : {}),
@@ -645,7 +654,7 @@ export async function prepareHostedChatRuntimeCreationOptions<
       ...(input.agentConfig.knowledgeSearchFirst !== undefined
         ? { knowledgeSearchFirst: input.agentConfig.knowledgeSearchFirst }
         : {}),
-      ...(input.agentConfig.security !== undefined ? { security: input.agentConfig.security } : {}),
+      ...(security === undefined ? {} : { security }),
       ...(input.agentConfig.toolApproval !== undefined
         ? { toolApproval: input.agentConfig.toolApproval as AgentConfig["toolApproval"] }
         : {}),

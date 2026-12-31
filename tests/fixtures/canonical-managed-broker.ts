@@ -51,6 +51,7 @@ function recordBrokerCredentialPath(paths: string[], url: URL, init?: RequestIni
 }
 
 export async function fixture(input: {
+  forwardedProps?: Record<string, unknown>;
   readBrokerCredential?: (signal: AbortSignal) => Promise<string>;
   /** Record tool-call admissions, as person actions need. */
   toolCallAdmissions?: boolean;
@@ -115,6 +116,7 @@ export async function fixture(input: {
     },
     ...(input.sameProject ? {} : { sourceProject }),
     agentEntrypoint: { path: "agents/selected.ts" },
+    ...(input.forwardedProps ? { forwardedProps: input.forwardedProps } : {}),
     ...(input.resume
       ? { resumeToolCall: { id: "tool-1", name: "check", input: { approved: true } } }
       : {}),
