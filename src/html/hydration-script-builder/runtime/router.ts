@@ -68,8 +68,8 @@ class SentToPageAddressError extends Error {}
 interface NavigationOrigin {
   event: unknown;
   sequence: number;
-  /** Another navigation was still running, so this one had to wait. */
-  hasWaited?: boolean;
+  /** The router of a built project added an entry for a click that this one also stands for. */
+  hasSpareEntry?: boolean;
 }
 
 export type HistoryMode = "push" | "replace" | "none";
@@ -596,6 +596,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   let currentPath = window.location.pathname;
   let isNavigating = false;
   let pendingNavigation = "";
+  let pendingOrigin: NavigationOrigin | undefined;
   let navigationCount = 0;
   /** The newest navigation that arrived while another one was still running. */
   let startNextNavigation: (() => Promise<void>) | undefined;
@@ -636,17 +637,21 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     // The second half of a double click asks for the page that is already on its way.
     const navigation = `${historyMode} ${restoreScroll ? window.location.href : requestedHref}`;
     const isOnItsWay = isNavigating && !currentAbortController?.signal.aborted;
-    if (isOnItsWay && navigation === pendingNavigation) return;
+    if (isOnItsWay && navigation === pendingNavigation) {
+      if (pendingOrigin) pendingOrigin.hasSpareEntry = true;
+      return;
+    }
     const navigationId = ++navigationCount;
     currentAbortController?.abort();
 
     if (isNavigating) {
-      const waited = { ...origin, hasWaited: true };
+      const waited = { ...origin, hasSpareEntry: true };
       startNextNavigation = () => navigateSPA(requestedHref, historyMode, restoreScroll, waited);
       return;
     }
     isNavigating = true;
     pendingNavigation = navigation;
+    pendingOrigin = origin;
     const [navigationPath] = href.split("#");
     removeQueuedPrefetch(navigationPath || href);
     abortActiveSpeculativePrefetches();
@@ -739,8 +744,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
         return;
       }
 
-      // In a built project the other router has already added an entry for a click that waited.
-      const hasEntry = origin.hasWaited && window.veryFrontRouter !== undefined &&
+      const hasEntry = origin.hasSpareEntry && window.veryFrontRouter !== undefined &&
         new URL(href, window.location.href).href === window.location.href;
       if (historyMode === "push" && !hasEntry) {
         window.history.pushState({ pageData, scrollY: 0 }, "", href);

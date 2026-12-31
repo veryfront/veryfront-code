@@ -1400,7 +1400,7 @@ describe("hydration-script-builder/runtime/router", () => {
       }
     });
 
-    it("adds no second history entry for a click that waited while another router handled it", async () => {
+    it("adds no second history entry for a quick click that another router also handles", async () => {
       const harness = createRouterHarness({});
       harness.window.__veryfrontHydrationComplete?.();
       harness.window.veryFrontRouter = { navigationSequence: 1, isOpening: () => false };
@@ -1410,9 +1410,14 @@ describe("hydration-script-builder/runtime/router", () => {
       await first;
       for (let step = 0; step < 40; step++) await Promise.resolve();
       await harness.runtime.navigateSPA("/other");
+      harness.window.location.href = "https://veryfront.test/twice";
+      const twice = harness.runtime.navigateSPA("/twice");
+      await harness.runtime.navigateSPA("/twice");
+      await twice;
       assertEquals(harness.historyCalls, [
         { method: "replace", href: "/next" },
         { method: "push", href: "/other" },
+        { method: "replace", href: "/twice" },
       ]);
     });
 
