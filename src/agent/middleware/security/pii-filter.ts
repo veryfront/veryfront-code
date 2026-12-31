@@ -197,11 +197,12 @@ function compactPhonePattern(): RegExp {
     String.raw`(?<![\w+.-])([a-z][a-z\d+.-]*:\\?/\\?/)`,
     String
       .raw`(?<![\w+./-])(?<!\d:)(?!(?:24/7|\d{1,2}-\d{1,2})[ \t])\d+[-*/]\d+(?=[ \t])${additions}`,
-    String.raw`(?<![\w+./-])(?<!\d:)-?${operand}(?:[ \t]*\+${operand})+`,
-    String.raw`\([ \t]*\d+(?:[ \t]*[-+*/][ \t]*\d+)*[ \t]*\)(?=[ \t])${additions}`,
+    String.raw`\b(?:sum|total):?[ \t]*-?${operand}(?:[ \t]*\+[ \t]*${operand})+`,
+    String
+      .raw`\([ \t]*(?!(?:24/7|\d{1,2}-\d{1,2})[ \t]*\))\d+(?:[ \t]*[-+*/][ \t]*\d+)*[ \t]*\)(?=[ \t])${additions}`,
     String.raw`=[ \t]*\([ \t]*\w+(?:[ \t]*[-+*/][ \t]*\w+)*[ \t]*\)(?=[ \t])${additions}`,
-    String.raw`\b[a-z_]\w*\[\d+\](?=[ \t])${additions}`,
-    String.raw`${number}[ \t]*[*/][ \t]*${operand}[ \t]*=`,
+    String.raw`[,=][ \t]*[a-z_]\w*\[\d+\](?=[ \t])${additions}`,
+    String.raw`${number}[ \t]*(?:[*/][ \t]*|[-+][ \t]+)${operand}(?=[ \t]*(?:[;=\r\n]|$))`,
     String.raw`(?<![\w)\]+-])(${number})`,
   ];
   return new RegExp(joinPrivateArray(tokens, "|"), "gi");
@@ -239,17 +240,23 @@ const FENCE_END = /^[ \t\r]*$/;
 const CODE_DELIMITERS = privateMatcher(/\x60+/g);
 const DIFF_HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 const SUM_SUFFIX = String.raw`[ \t]+\+\d+`;
+const TERM = String.raw`\d+(?:\.\d+)?(?:[eE][+-]?\d+)?`;
 const PAREN_SUM = new RegExpConstructor(
-  String.raw`^[ \t]*\(\w+\)${SUM_SUFFIX}(?=,[ \t]*\w+\[\d+\][ \t]*[+*/-])`,
+  String
+    .raw`^[ \t]*(?:-?${TERM}(?:[ \t]*\+[ \t]*${TERM})+|\(\w+\)${SUM_SUFFIX}(?=,[ \t]*\w+\[\d+\][ \t]*[+*/-]))`,
 );
 const CALL_NAME = String.raw`(?:[\w$]+\.[\w$.]+|print|Number|parseInt)`;
-const CALL_ARGUMENTS = String.raw`\((?:[^();]|\([^();]*\))*\)`;
+const CALL_ARGUMENTS = String
+  .raw`\((?:[^();"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\([^();]*\))*\)`;
 const SOURCE_CALL = new RegExpConstructor(
-  String.raw`^\+?[ \t]*${CALL_NAME}${CALL_ARGUMENTS}[ \t]*(?:[;{]|$)`,
+  String.raw`^\+?[ \t]*(?:return[ \t]+)?${CALL_NAME}${CALL_ARGUMENTS}[ \t]*(?:[;{]|$)`,
 );
 const CONTROL_FLOW = /^\+?[ \t]*(?:if|while|switch)[ \t]*\([^;]*\)[ \t]*\{/;
-const TERMINATED_ASSIGNMENT = /^\+[ \t]*[A-Za-z_$][\w$]*[ \t]*=[^;]*;[ \t]*$/;
-const SOURCE_RETURN = /^\+?[ \t]*(?:return|throw|yield)[ \t]+\(?\+\d[\d \t().+*/-]*;/;
+const TERMINATED_ASSIGNMENT = /^\+[ \t]{2,}[A-Za-z_$][\w$]*[ \t]*=[^;]*;[ \t]*$/;
+const RETURN_VALUE = String.raw`(?:\(?\+\d[\d \t().+*/-]*|"\+\d+"|'\+\d+')`;
+const SOURCE_RETURN = new RegExpConstructor(
+  String.raw`^\+?[ \t]*(?:return|throw|yield)[ \t]+${RETURN_VALUE};`,
+);
 const BINDING = String.raw`[A-Za-z_$][\w$]*[ \t]*(?::[ \t]*[\w$.]+[ \t]*)?=`;
 const KEYWORD = String.raw`[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+`;
 const DECLARATION = new RegExpConstructor(String.raw`^${KEYWORD}${BINDING}`);
@@ -366,7 +373,7 @@ function declarationEnd(line: string): number {
     if (quote) {
       if (!escaped && char === quote) quote = "";
       escaped = !escaped && char === "\\";
-    } else if (char === ";" || char === "\\") {
+    } else if (char === ";" || char === "}" || char === "\\") {
       if (
         char === ";" && startsStatement(privateTextSlice(line, index + 1))
       ) continue;
@@ -800,9 +807,10 @@ export function createStreamingPIIFilter(json = false) {
       },
     };
   }
-  const boundary = /[^A-Z0-9_@.%+():/?=&[\]`\\\s-]|(?<![0-9)\]])\s/iy;
+  const boundary = /[^A-Z0-9_@.%+():/?=&[\]`\\\s-]|(?<![0-9+)\]])\s/iy;
   const declarationPrefix =
     /(?<=\b(?:export|const|let|var|return|throw|yield|if|while|switch)|=)[ \t]/y;
+  const mathPrefix = /(?<=\b(?:sum|total):?)[ \t]/iy;
   const urlPrefix = /:\\?\/\\?\/$/;
   const urlEnd = /[\s<>"`|{}^]/;
   let inUrl = false;
@@ -880,7 +888,11 @@ export function createStreamingPIIFilter(json = false) {
         }
         if (inUrl || holdLine || inline || parentheses) continue;
         declarationPrefix.lastIndex = index;
-        if (applyRegExp(regexpExec, declarationPrefix, [pending])) {
+        mathPrefix.lastIndex = index;
+        if (
+          applyRegExp(regexpExec, declarationPrefix, [pending]) ||
+          applyRegExp(regexpExec, mathPrefix, [pending])
+        ) {
           holdLine = true;
           continue;
         }
