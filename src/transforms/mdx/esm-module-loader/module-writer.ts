@@ -82,6 +82,7 @@ import {
   primordialArrayJoin,
   primordialArrayPush,
 } from "#veryfront/platform/compat/primordials/array.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 /** Singleflight for MDX module file writes to prevent race conditions */
 const mdxWriteFlight = new Singleflight<void>();
@@ -858,7 +859,7 @@ async function writeModuleESM(
 
     const mod = await withSpan(
       SpanNames.MDX_DYNAMIC_IMPORT,
-      () => import(importUrl),
+      () => withImportContextReset(importUrl, (address) => import(address)),
       { "mdx.file_path": pathBaseName(filePath) || filePath },
     ) as Record<string, unknown> & { __vfLayout?: React.ComponentType };
 

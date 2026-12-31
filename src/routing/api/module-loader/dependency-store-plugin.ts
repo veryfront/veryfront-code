@@ -24,6 +24,7 @@
 import {
   createApiImportRejection,
   isApiImportRejection,
+  remoteFetchMessage,
 } from "#veryfront/errors/api-import-rejection.ts";
 import type { Plugin } from "veryfront/extensions/bundler";
 import * as pathHelper from "#veryfront/compat/path";
@@ -428,13 +429,13 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     return { path, namespace: DEPENDENCY_NAMESPACE };
   }
 
-  function failure(error: unknown): { errors: Array<{ text: string; detail?: unknown }> } {
-    return {
-      errors: [{
-        text: error instanceof Error ? error.message : String(error),
-        detail: isApiImportRejection(error) ? error : undefined,
-      }],
-    };
+  function failure(error: unknown, specifier?: string) {
+    const text = error instanceof Error ? error.message : String(error);
+    // A package name leaves the choice of registry to the server.
+    if (specifier && ESM_SH_URL.test(specifier) && remoteFetchMessage(error)) {
+      return { errors: [{ text, detail: createApiImportRejection(text, error) }] };
+    }
+    return { errors: [{ text, detail: isApiImportRejection(error) ? error : undefined }] };
   }
 
   return {
@@ -485,7 +486,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
           if (!build.resolve) throw new Error(`Cannot link ${request.name} in this build`);
           return await build.resolve(source.specifier, { resolveDir: projectDir, kind: args.kind });
         } catch (error) {
-          return failure(error);
+          return failure(error, args.path);
         }
       });
 
@@ -513,7 +514,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
             : `export * from ${target};\n`;
           return { contents, loader: "js", resolveDir: projectDir };
         } catch (error) {
-          return failure(error);
+          return failure(error, args.path);
         }
       });
 

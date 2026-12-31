@@ -1,6 +1,7 @@
 import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { serverLogger } from "#veryfront/utils";
 import { getEnvNumber, unrefTimer } from "#veryfront/compat/process.ts";
+import { recentRenderTrialFailure } from "#veryfront/rendering/project-render-trial.ts";
 import {
   getWorkerPool,
   isWorkerIsolationEnabled,
@@ -173,6 +174,13 @@ export class ProjectIsolationManager {
       threshold: this.config.circuitBreakerThreshold,
       resetAfterMs: this.config.circuitResetTimeMs,
     });
+    this.logRenderTrial(projectSlug);
+  }
+
+  /** Tell an opening that a page's try in the project worker could be the reason for. */
+  private logRenderTrial(projectSlug: string): void {
+    const phase = recentRenderTrialFailure(projectSlug, this.config.failureWindowMs);
+    if (phase) logger.warn("Circuit opened during a render trial", { projectSlug, phase });
   }
 
   /**
@@ -213,6 +221,7 @@ export class ProjectIsolationManager {
       threshold: this.config.circuitBreakerThreshold,
       resetAfterMs: this.config.circuitResetTimeMs,
     });
+    this.logRenderTrial(projectSlug);
   }
 
   getStats(): Record<

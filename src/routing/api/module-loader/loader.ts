@@ -72,7 +72,9 @@ import {
 } from "./http-validator.ts";
 import { loadSecurityConfig } from "./security-config.ts";
 import {
+  backgroundBuildKey,
   getProjectBuildLimiter,
+  ModuleNotBuiltError,
   ProjectBuildLimitError,
   projectBuildLimitRefusalCount,
 } from "./source-analysis-pool.ts";
@@ -128,6 +130,7 @@ import {
   ContentCompileError,
   type ContentCompileInput,
   contentInputsKey,
+  type TakeTurn,
   withCompiledContent,
 } from "./compiled-content-source.ts";
 import { tryGetRegistryScopeId } from "#veryfront/cache/cache-key-builder.ts";
@@ -135,6 +138,7 @@ import { registerLRUCache } from "#veryfront/cache/registry.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env/storage.ts";
 import { currentRequestContext } from "#veryfront/platform/request-context-access.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 export {
   generateCompiledBinaryRequireShim,
   getNodeExternalPackagesToResolve,
@@ -255,6 +259,12 @@ export interface RenderModuleOptions extends LoadModuleOptions {
   dependencies?: Readonly<Record<string, string>>;
   /** No request needs the build: it takes none of the turns that those have. */
   background?: boolean;
+  /** Take only a finished build, and reject with a `ModuleNotBuiltError` without one. */
+  finishedOnly?: boolean;
+  /** Keep the build for {@link LASTING_BUILD_MS}, for renders that take only finished ones. */
+  lasting?: boolean;
+  /** No request needs the build, so it calls this before each file and waits. */
+  giveWay?: (signal: AbortSignal) => Promise<void>;
 }
 
 /**
@@ -282,6 +292,9 @@ export function prepareRenderModule(
   const stylesheets: CSSImportReference[] = [];
   return prepareWorkerModule(options, "render", {
     background: options.background,
+    finishedOnly: options.finishedOnly,
+    lasting: options.lasting,
+    giveWay: options.giveWay,
     renderLayoutPaths: options.layoutPaths ?? [],
     renderContent: options.content,
     renderStylesheets: stylesheets,
@@ -349,6 +362,9 @@ const PREPARED_MODULE_SPANS = {
 /** What only a build for a page render takes. */
 interface RenderBuildOptions {
   background?: boolean;
+  finishedOnly?: boolean;
+  lasting?: boolean;
+  giveWay?: RenderModuleOptions["giveWay"];
   renderLayoutPaths?: readonly string[];
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
@@ -357,10 +373,41 @@ interface RenderBuildOptions {
   renderClientBoundaries?: boolean;
 }
 
+/** An analyzer that waits for `giveWay` before each file. */
+function withGiveWay(analyze: SourceAnalyzer, giveWay: () => Promise<void>): SourceAnalyzer {
+  return Object.assign(async (source: string, options: SourceParseOptions) => {
+    await giveWay();
+    return await analyze(source, options);
+  }, {
+    locateImportMeta: analyze.locateImportMeta,
+    analyzePatterns: analyze.analyzePatterns,
+  });
+}
+
+/** Does expensive work on one file at a time, each after waiting for `giveWay`. */
+function takeTurns(giveWay: () => Promise<void>): TakeTurn {
+  let last: Promise<unknown> = Promise.resolve();
+  return (work) => {
+    const turn = last.then(giveWay).then(work);
+    last = turn.catch(() => {});
+    return turn;
+  };
+}
+
+function buildGivingWay(
+  build: ModuleBuild,
+  analyze: SourceAnalyzer,
+  giveWay: (signal: AbortSignal) => Promise<void>,
+  signal: AbortSignal,
+): Promise<BuiltModule> {
+  const wait = () => giveWay(signal);
+  return build(withGiveWay(analyze, wait), takeTurns(wait));
+}
+
 function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
-  { background, ...render }: RenderBuildOptions = {},
+  { background, giveWay, ...render }: RenderBuildOptions = {},
   reportSizeError = false,
 ): Promise<PreparedWorkerModule> {
   return withSpan(
@@ -397,8 +444,9 @@ function prepareWorkerModule(
           ...render,
         }, (build, startedAt) =>
           getProjectBuildLimiter().run(
-            background ? `background:${projectKey}` : projectKey,
-            ({ analyze }) => build(analyze),
+            background || giveWay ? backgroundBuildKey(projectKey) : projectKey,
+            ({ analyze, signal }) =>
+              giveWay ? buildGivingWay(build, analyze, giveWay, signal) : build(analyze),
             startedAt,
           ));
         // Not part of the build: requests with and without an environment share one.
@@ -416,9 +464,10 @@ function prepareWorkerModule(
           ...(acceptVariableKeys ? { runsIn: "project-process" as const } : {}),
         });
       } catch (error: unknown) {
-        if (error instanceof ProjectBuildLimitError || error instanceof PreparedHandlerSizeError) {
-          throw error;
-        }
+        if (
+          error instanceof ProjectBuildLimitError || error instanceof PreparedHandlerSizeError ||
+          error instanceof ModuleNotBuiltError
+        ) throw error;
         const errorMsg = redactedErrorMessage(error);
         logger.error(
           `Failed to prepare isolated ${label} ${
@@ -716,12 +765,12 @@ function loadTSModuleDirect(modulePath: string, revision: string): Promise<APIRo
     : `file://${modulePath}${cacheBuster}`;
 
   logger.debug(`Direct import (Deno): ${pathHelper.basename(modulePath)}`);
-  return import(url);
+  return withImportContextReset(url, (address) => import(address));
 }
 
 /** Directly import a JavaScript route, keyed by revision so an edit is not served from the module cache. */
 function loadJSModule(modulePath: string, revision: string): Promise<APIRoute> {
-  return import(`file://${modulePath}?v=${revision}`);
+  return withImportContextReset(`file://${modulePath}?v=${revision}`, (address) => import(address));
 }
 
 /**
@@ -2560,7 +2609,7 @@ export function buildFailure(
         isApiImportRejection(error.detail) ||
         isProjectSourceDiagnostic(error, projectDir, workingDir)
       )
-    ? createApiImportRejection(message)
+    ? createApiImportRejection(message, errors[0]?.detail)
     : toError(createError({ type: "api", message }));
 }
 
@@ -2628,6 +2677,8 @@ function buildTranspiledModuleSourceUncached(options: {
    * read a variable key such as `texts[key]`. A host build refuses the option.
    */
   acceptVariableKeys?: boolean;
+  /** Runs the compiling of one file when no visitor waits. Without it, right away. */
+  takeTurn?: TakeTurn;
 }, projectSource: ProjectSourceSnapshot): Promise<string> {
   const {
     projectDir,
@@ -2641,6 +2692,7 @@ function buildTranspiledModuleSourceUncached(options: {
     workerRender = false,
     renderStylesheets = [],
     renderDependencies,
+    takeTurn = (work) => work(),
   } = options;
   const acceptVariableKeys = options.acceptVariableKeys === true;
   if (acceptVariableKeys && frameworkLinkage !== "worker") {
@@ -2659,7 +2711,7 @@ function buildTranspiledModuleSourceUncached(options: {
   const renderClientBoundaries = workerRender && options.renderClientBoundaries === true &&
     isRSCEnabled(config);
   const contentSource = workerRender
-    ? withCompiledContent(projectSource, projectDir, options.renderContent)
+    ? withCompiledContent(projectSource, projectDir, options.renderContent, takeTurn)
     : projectSource;
   const read = async (path: string) => {
     const file = await contentSource.read(path);
@@ -2675,7 +2727,9 @@ function buildTranspiledModuleSourceUncached(options: {
     if (!/\.(?:tsx?|jsx?|mjs)$/.test(file.logicalPath)) return file;
     return {
       ...file,
-      contents: await registerClientExports(file.contents, file.logicalPath, projectDir, "worker"),
+      contents: await takeTurn(() =>
+        registerClientExports(file.contents, file.logicalPath, projectDir, "worker")
+      ),
     };
   };
   const sourceSnapshot = renderClientBoundaries
@@ -3062,6 +3116,9 @@ const TRANSPILED_SOURCE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
  */
 const TRANSPILED_SOURCE_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** How long a lasting build is kept. Its page is built at most once in this time. */
+export const LASTING_BUILD_MS = 60 * 60 * 1000;
+
 /** Holds the text, not the build's reader, which keeps every file of the build. */
 interface BuiltStylesheet extends Omit<CSSImportReference, "read"> {
   readonly contents: string;
@@ -3110,7 +3167,7 @@ export function __clearTranspiledModuleSourceCacheForTests(): void {
   transpiledPageSources.clear();
   transpiledModuleSourceFailures.clear();
   transpiledModuleSourceBuilds.clear();
-  transpiledModuleSourceGeneration += 1;
+  keepableBuilds.clear();
 }
 
 const REUSE_KEY_SEPARATOR = "\u0000";
@@ -3163,7 +3220,7 @@ async function transpiledModuleSourceKey(
   return `${scope[0]}${REUSE_KEY_SEPARATOR}${digest}`;
 }
 
-type ModuleBuild = (analyze: SourceAnalyzer) => Promise<BuiltModule>;
+type ModuleBuild = (analyze: SourceAnalyzer, takeTurn?: TakeTurn) => Promise<BuiltModule>;
 /**
  * Runs a build in a place of its project, or refuses to start it. Its limit
  * counts from `startedAt`, when the request for the module began.
@@ -3181,8 +3238,8 @@ interface SharedBuild {
 
 /** Builds in progress, so concurrent requests for one module share a build. */
 const transpiledModuleSourceBuilds = new Map<string, SharedBuild>();
-/** Advanced by every invalidation, so a build that began before one is not kept. */
-let transpiledModuleSourceGeneration = 0;
+/** Keys of builds in progress. An invalidation of their project removes them, so they are not kept. */
+const keepableBuilds = new Set<{ readonly key: string }>();
 
 /**
  * Drop a project's reusable builds. A build also reads things the snapshot
@@ -3192,27 +3249,25 @@ let transpiledModuleSourceGeneration = 0;
 export function clearTranspiledModuleSourcesForProject(
   projectIdentities: readonly (string | undefined)[],
 ): void {
-  transpiledModuleSourceGeneration += 1;
-  const prefixes: string[] = [];
-  for (const identity of projectIdentities) {
-    if (identity) prefixes.push(`project:${identity}${REUSE_KEY_SEPARATOR}`);
+  const prefixes = projectIdentities.filter(Boolean).map((identity) =>
+    `project:${identity}${REUSE_KEY_SEPARATOR}`
+  );
+  // Without a name it can be any project's.
+  if (prefixes.length === 0) return keepableBuilds.clear();
+  const isTheirs = (key: string) => prefixes.some((prefix) => key.startsWith(prefix));
+  // Deleting the entry an iteration is on is safe for a Set and a Map.
+  for (const build of keepableBuilds) {
+    // A build outside of a named project can belong to any.
+    if (isTheirs(build.key) || !build.key.startsWith("project:")) keepableBuilds.delete(build);
   }
-  if (prefixes.length === 0) return;
-  for (const sources of [transpiledModuleSources, transpiledPageSources]) {
-    const stale: string[] = [];
-    for (const key of sources.keys()) {
-      if (prefixes.some((prefix) => key.startsWith(prefix))) stale.push(key);
-    }
-    for (const key of stale) sources.delete(key);
+  for (const builds of [transpiledModuleSources, transpiledPageSources]) {
+    for (const key of [...builds.keys()].filter(isTheirs)) builds.delete(key);
   }
-  const staleFailures: string[] = [];
-  for (const key of transpiledModuleSourceFailures.keys()) {
-    if (prefixes.some((prefix) => key.startsWith(prefix))) staleFailures.push(key);
+  for (const key of [...transpiledModuleSourceFailures.keys()].filter(isTheirs)) {
+    transpiledModuleSourceFailures.delete(key);
   }
-  for (const key of staleFailures) transpiledModuleSourceFailures.delete(key);
-  // Deleting the entry a Map iteration is on is safe.
   for (const key of transpiledModuleSourceBuilds.keys()) {
-    if (prefixes.some((prefix) => key.startsWith(prefix))) transpiledModuleSourceBuilds.delete(key);
+    if (isTheirs(key)) transpiledModuleSourceBuilds.delete(key);
   }
 }
 
@@ -3222,16 +3277,20 @@ async function reuseTranspiledModuleSource(
   sources: LRUCache<string, BuiltModule>,
   runBuild: RunModuleBuild,
   build: ModuleBuild,
+  { finishedOnly = false, lasting = false }: { finishedOnly?: boolean; lasting?: boolean } = {},
 ): Promise<BuiltModule> {
-  if (scope === undefined) return await runBuild(build);
+  if (scope === undefined) {
+    if (finishedOnly) throw new ModuleNotBuiltError(false);
+    return await runBuild(build);
+  }
   const startedAt = performance.now();
   const limiter = getProjectBuildLimiter();
   while (true) {
     const key = await currentTranspiledModuleSourceKey(adapter, scope, startedAt);
-    if (key === undefined) return await runBuild(build, startedAt);
-
-    const reused = sources.get(key);
+    const reused = key === undefined ? undefined : sources.get(key);
     if (reused !== undefined) return reused;
+    if (finishedOnly) throw new ModuleNotBuiltError(key !== undefined);
+    if (key === undefined) return await runBuild(build, startedAt);
 
     const failed = transpiledModuleSourceFailures.get(key);
     if (failed !== undefined) throw failed.error;
@@ -3246,6 +3305,7 @@ async function reuseTranspiledModuleSource(
         runBuild,
         build,
         startedAt,
+        lasting,
       });
     }
     try {
@@ -3269,15 +3329,17 @@ async function startSharedBuild(options: {
   runBuild: RunModuleBuild;
   build: ModuleBuild;
   startedAt: number;
+  lasting: boolean;
 }): Promise<BuiltModule> {
-  const { key, adapter, scope, sources, runBuild, build, startedAt } = options;
-  const generation = transpiledModuleSourceGeneration;
+  const { key, adapter, scope, sources, runBuild, build, startedAt, lasting } = options;
+  const keepable = { key };
+  keepableBuilds.add(keepable);
   // The source may have moved on while the build read it. Keep the outcome
   // only if the snapshot it started from is still the current one and no
   // invalidation arrived meanwhile.
   const stillCurrent = async () =>
     await currentTranspiledModuleSourceKey(adapter, scope) === key &&
-    generation === transpiledModuleSourceGeneration;
+    keepableBuilds.has(keepable);
   const refusalsBefore = projectBuildLimitRefusalCount();
   const { promise: built, resolve, reject } = Promise.withResolvers<BuiltModule>();
   const entry: SharedBuild = { built, limited: false, failed: false };
@@ -3291,7 +3353,7 @@ async function startSharedBuild(options: {
   const keep = async () => {
     try {
       const result = await built;
-      if (await stillCurrent()) sources.set(key, result);
+      if (await stillCurrent()) sources.set(key, result, lasting ? LASTING_BUILD_MS : undefined);
     } catch (error) {
       // A build refused for lack of capacity says nothing about the source.
       // The bundler reports a refusal inside the build as an ordinary build
@@ -3305,6 +3367,7 @@ async function startSharedBuild(options: {
         transpiledModuleSourceFailures.set(key, { error });
       }
     } finally {
+      keepableBuilds.delete(keepable);
       forget();
     }
   };
@@ -3313,9 +3376,9 @@ async function startSharedBuild(options: {
 
   let began = false;
   try {
-    const result = await runBuild((analyze) => {
+    const result = await runBuild((analyze, takeTurn) => {
       began = true;
-      const work = build(analyze);
+      const work = build(analyze, takeTurn);
       work.then(resolve, fail);
       return work;
     }, startedAt);
@@ -3330,6 +3393,28 @@ async function startSharedBuild(options: {
       fail(error);
     }
     throw error;
+  }
+}
+
+/** Build a page anew, and keep the build for later requests. */
+async function buildAndKeepPage(
+  adapter: RuntimeAdapter,
+  scope: readonly string[],
+  build: () => Promise<BuiltModule>,
+): Promise<BuiltModule> {
+  const key = await currentTranspiledModuleSourceKey(adapter, scope);
+  if (key === undefined) return await build();
+  const keepable = { key };
+  keepableBuilds.add(keepable);
+  try {
+    const result = await build();
+    if (
+      await currentTranspiledModuleSourceKey(adapter, scope) === key &&
+      keepableBuilds.has(keepable)
+    ) transpiledPageSources.set(key, result, LASTING_BUILD_MS);
+    return result;
+  } finally {
+    keepableBuilds.delete(keepable);
   }
 }
 
@@ -3404,45 +3489,53 @@ function suppliedDependenciesKey(
   );
 }
 
+type TranspiledModuleOptions =
+  & Omit<Parameters<typeof buildTranspiledModuleSourceUncached>[0], "analyze">
+  & { background?: boolean; finishedOnly?: boolean; lasting?: boolean };
+
+/** What tells one build from another, or `undefined` when that cannot be told. */
+function reusedBuildScope(options: TranspiledModuleOptions, isPage: boolean): string[] | undefined {
+  const contentKey = contentInputsKey(options.renderContent);
+  // Resolved decorator options come from outside the source snapshot, so the
+  // reuse key does not describe them.
+  if (options.resolvedDecoratorOptions !== undefined || contentKey === undefined) return undefined;
+  return [
+    buildProjectKey(options.projectDir),
+    pathHelper.resolve(options.projectDir),
+    pathHelper.resolve(options.modulePath),
+    options.frameworkLinkage,
+    reusedBuildKind(options),
+    options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
+    suppliedConfigKey(options.config),
+    options.workerRender && options.renderClientBoundaries && isRSCEnabled(options.config)
+      ? "rsc-boundaries"
+      : "plain-render",
+    suppliedDependenciesKey(options.renderDependencies),
+    options.acceptVariableKeys === true ? "variable-keys" : "checked-keys",
+    frameKeyParts((options.renderLayoutPaths ?? []).map((path) => pathHelper.resolve(path))),
+    contentKey,
+    // A request must not get the failure of a build that reads less.
+    ...(options.background && !isPage ? ["background"] : []),
+  ];
+}
+
 /**
  * Build a module, or reuse the build of the same module from the same source.
  * Only a build runs through `runBuild`, so requests that wait for the build of
  * another one take none of the project's places.
  */
 async function buildTranspiledModuleSource(
-  options:
-    & Omit<Parameters<typeof buildTranspiledModuleSourceUncached>[0], "analyze">
-    & { background?: boolean },
+  options: TranspiledModuleOptions,
   runBuild: RunModuleBuild,
 ): Promise<string> {
   const isPage = options.renderStylesheets !== undefined;
-  const contentKey = contentInputsKey(options.renderContent);
-  // Resolved decorator options come from outside the source snapshot, so the
-  // reuse key does not describe them. A caller that asks for the sources gets
-  // them only from a build. A page checked in the background is built once.
-  const reusable = options.resolvedDecoratorOptions === undefined && contentKey !== undefined &&
-    options.renderSources === undefined && !(isPage && options.background);
-  const scope = reusable
-    ? [
-      buildProjectKey(options.projectDir),
-      pathHelper.resolve(options.projectDir),
-      pathHelper.resolve(options.modulePath),
-      options.frameworkLinkage,
-      reusedBuildKind(options),
-      options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
-      suppliedConfigKey(options.config),
-      options.workerRender && options.renderClientBoundaries && isRSCEnabled(options.config)
-        ? "rsc-boundaries"
-        : "plain-render",
-      suppliedDependenciesKey(options.renderDependencies),
-      options.acceptVariableKeys === true ? "variable-keys" : "checked-keys",
-      frameKeyParts((options.renderLayoutPaths ?? []).map((path) => pathHelper.resolve(path))),
-      contentKey,
-      // A request must not get the failure of a build that reads less.
-      ...(options.background ? ["background"] : []),
-    ]
+  // A caller that asks for the sources gets them only from a build. A page
+  // checked in the background is built once.
+  const reusable = options.renderSources === undefined && !(isPage && options.background);
+  const scope = reusable || isPage && options.lasting
+    ? reusedBuildScope(options, isPage)
     : undefined;
-  const build = async (analyze: SourceAnalyzer) =>
+  const build = async (analyze: SourceAnalyzer, takeTurn?: TakeTurn) =>
     await buildFromSnapshot(
       await createProjectSourceSnapshot(options.projectDir, options.adapter, {
         maxFileBytes: options.background ? MAX_WORKER_MODULE_SOURCE_BYTES : undefined,
@@ -3450,7 +3543,7 @@ async function buildTranspiledModuleSource(
       async (sourceSnapshot) => {
         const stylesheets: CSSImportReference[] = [];
         const source = await buildTranspiledModuleSourceUncached(
-          { ...options, analyze, renderStylesheets: stylesheets },
+          { ...options, analyze, takeTurn, renderStylesheets: stylesheets },
           sourceSnapshot,
         );
         // A build can go on without a file, but then it may differ from a request's.
@@ -3465,13 +3558,17 @@ async function buildTranspiledModuleSource(
         return { source, stylesheets: built, length };
       },
     );
-  const { source, stylesheets } = await reuseTranspiledModuleSource(
-    options.adapter,
-    scope,
-    isPage ? transpiledPageSources : transpiledModuleSources,
-    runBuild,
-    build,
-  );
+  const store = isPage ? transpiledPageSources : transpiledModuleSources;
+  const { source, stylesheets } = reusable || !scope
+    ? await reuseTranspiledModuleSource(
+      options.adapter,
+      scope,
+      store,
+      runBuild,
+      build,
+      options,
+    )
+    : await buildAndKeepPage(options.adapter, scope, () => runBuild(build));
   for (const { contents, ...stylesheet } of stylesheets) {
     options.renderStylesheets?.push({ ...stylesheet, read: () => Promise.resolve(contents) });
   }
@@ -3690,7 +3787,10 @@ async function importModuleFromCode(
     }
 
     await fs.writeTextFile(tempFile, transformedCode);
-    return await import(`file://${tempFile}?v=${Date.now()}`);
+    return await withImportContextReset(
+      `file://${tempFile}?v=${Date.now()}`,
+      (address) => import(address),
+    );
   } catch (e: unknown) {
     // The message, not the stack: its frames name host-absolute paths.
     logger.error(`dynamic import failed: ${redactedErrorMessage(e)}`);
@@ -3756,7 +3856,8 @@ async function registerVfModules(specifiers: Iterable<string>): Promise<void> {
     }
 
     try {
-      modules[specifier] = await import(specifier) as Record<string, unknown>;
+      const module = await withImportContextReset(specifier, (address) => import(address));
+      modules[specifier] = module as Record<string, unknown>;
       logger.debug(`[API] Registered module ${specifier} on globalThis`);
     } catch (e) {
       logger.warn(`[API] Failed to register ${specifier}: ${e}`);

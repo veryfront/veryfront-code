@@ -70,6 +70,7 @@ import {
 } from "./module-cache-lookup.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 export { isBuildFailure } from "./build-failure.ts";
 
@@ -1014,7 +1015,10 @@ async function rebuildMissingModule(
   }
 
   try {
-    return await import(`${toFileUrl(rebuiltPath).href}?t=${Date.now()}&rebuilt=1`);
+    return await withImportContextReset(
+      `${toFileUrl(rebuiltPath).href}?t=${Date.now()}&rebuilt=1`,
+      (address) => import(address),
+    );
   } catch (retryError) {
     // The module was found and ran, so it threw at module scope. That is an
     // ordinary application error the project's own error page should
@@ -1073,7 +1077,7 @@ async function loadConfiguredModule(
   markModuleLoadProgress(config, "module:import-start", filePath);
 
   try {
-    const mod = await import(moduleUrl);
+    const mod = await withImportContextReset(moduleUrl, (address) => import(address));
     markModuleLoadProgress(config, "module:imported", filePath);
     return mod;
   } catch (error) {
@@ -1098,7 +1102,10 @@ async function loadConfiguredModule(
 
       if (recovered) {
         logger.info("HTTP bundle recovered, retrying import", { hash });
-        return await import(`${toFileUrl(tempFilePath).href}?t=${Date.now()}&retry=1`);
+        return await withImportContextReset(
+          `${toFileUrl(tempFilePath).href}?t=${Date.now()}&retry=1`,
+          (address) => import(address),
+        );
       }
     }
 

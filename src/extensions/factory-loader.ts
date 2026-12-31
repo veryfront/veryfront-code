@@ -16,6 +16,7 @@ import {
   revalidateBoundExtensionEntrypoint,
 } from "./entrypoint-identity.ts";
 import type { Extension, ExtensionFactory, ExtensionSource, ResolvedExtension } from "./types.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 type ImportMetaResolver = (specifier: string) => string;
 
@@ -133,7 +134,7 @@ export async function loadExtensionFactory(
 
   let mod: { default?: unknown };
   try {
-    mod = await import(specifier);
+    mod = await withImportContextReset(specifier, (address) => import(address));
   } catch (err) {
     throw EXTENSION_VALIDATION_ERROR.create({
       detail: `Failed to import extension at ${quoteDiagnosticString(path)}: ${

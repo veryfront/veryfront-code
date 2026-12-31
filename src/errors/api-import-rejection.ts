@@ -6,7 +6,7 @@ const getOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
 const hasOwn = Object.hasOwn;
 
 // Keep both the legacy API error and the egress guard's OutboundRequestBlockedError
-// intact. Only the validator's own refusals carry this non-enumerable marker.
+// intact. The marker distinguishes caller-facing diagnostics from host faults.
 const API_IMPORT_REJECTION = Symbol.for("veryfront.errors.apiImportRejection");
 
 export function isApiImportRejection(error: unknown): boolean {
@@ -26,13 +26,34 @@ export function markApiImportRejection<T extends Error>(error: T): T {
   return error;
 }
 
-export function createApiImportRejection(message: string): Error {
-  return markApiImportRejection(toError(createError({ type: "api", message })));
+// Only the remote origin and status are safe on a hosted error page. Keep them
+// separate from diagnostic text, which may contain paths or project source.
+const remoteFetchMessages = new WeakMap<Error, string>();
+
+export function recordRemoteFetchFailure<T extends Error>(
+  error: T,
+  url: string,
+  status: number,
+): T {
+  const origin = new URL(url).origin;
+  remoteFetchMessages.set(error, `Failed to fetch ${origin}: ${status}`);
+  return error;
+}
+
+export function remoteFetchMessage(error: unknown): string | undefined {
+  return remoteFetchMessages.get(error as Error);
+}
+
+export function createApiImportRejection(message: string, cause?: unknown): Error {
+  const error = markApiImportRejection(toError(createError({ type: "api", message })));
+  const diagnostic = remoteFetchMessage(cause);
+  if (diagnostic) remoteFetchMessages.set(error, diagnostic);
+  return error;
 }
 
 /** Preserve classification when a loader adds its existing user-facing context. */
 export function wrapApiBuildError(message: string, cause: unknown): Error {
   return isApiImportRejection(cause)
-    ? createApiImportRejection(message)
+    ? createApiImportRejection(message, cause)
     : toError(createError({ type: "api", message }));
 }

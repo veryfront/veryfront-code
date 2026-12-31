@@ -136,6 +136,11 @@ export const renderSemaphore = new Semaphore(RENDER_MAX_CONCURRENT, {
   maxQueueSize: RENDER_MAX_QUEUE_SIZE,
 });
 
+/** Whether any render holds or waits for a place. */
+export function isRendering(): boolean {
+  return renderSemaphore.available < RENDER_MAX_CONCURRENT || renderSemaphore.waiting > 0;
+}
+
 /**
  * Per-project active render counter. Prevents a single noisy tenant from
  * monopolizing the global semaphore and starving other projects.

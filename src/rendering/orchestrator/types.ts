@@ -98,6 +98,11 @@ export interface RenderOptions {
   queryReads?: QueryReads;
   /** Internal: the request joined a render that failed, so its own failure is no new one. */
   repeatsFailure?: boolean;
+  /**
+   * Internal: when rendering was asked for (`performance.now()`), if the page may be tried in the
+   * project's worker. Missing for a render whose result may not be the answer.
+   */
+  trialStartedAt?: number;
   /** Internal SSR module-tracking session id for first-response manifest preloads */
   renderSessionId?: string;
   /** Project-relative layout props serialized for browser reconstruction. */
