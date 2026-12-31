@@ -54,6 +54,15 @@ Deno.test("HostedChatRuntimeToUiMessageStreamOptions accepts finish metadata cal
       inputTokens: 3,
       outputTokens: 5,
       totalTokens: 8,
+      costUsd: 0.04,
+      providerInputCostUsd: 0.02,
+      providerOutputCostUsd: 0.01,
+      providerCostUsd: 0.03,
+      veryfrontInputChargeUsd: 0.025,
+      veryfrontOutputChargeUsd: 0.015,
+      veryfrontChargeUsd: 0.04,
+      veryfrontBilledUsd: 0.04,
+      costCredits: 40,
       reasoningTokens: 1,
       cachedInputTokens: 2,
       inputTokenDetails: { cacheReadTokens: 2 },
@@ -77,6 +86,8 @@ Deno.test("HostedChatRuntimeToUiMessageStreamOptions accepts finish metadata cal
     finishReason: "stop",
   });
 
+  assertEquals(finishPart.totalUsage.costCredits, 40);
+  assertEquals(finishPart.totalUsage.providerCostUsd, 0.03);
   assertEquals(metadata, { finishReason: "stop" });
   assertEquals(finishEvent?.responseMessage.id, "response");
 });

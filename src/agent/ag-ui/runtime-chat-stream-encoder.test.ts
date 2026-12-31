@@ -301,6 +301,14 @@ describe("agent/ag-ui-runtime-chat-stream-encoder", () => {
           cacheReadInputTokens: 3,
           cacheCreationInputTokens: 4,
           reasoningTokens: 2,
+          costUsd: 0.05,
+          providerInputCostUsd: 0.01,
+          providerOutputCostUsd: 0.02,
+          providerCostUsd: 0.03,
+          veryfrontInputChargeUsd: 0.02,
+          veryfrontOutputChargeUsd: 0.03,
+          veryfrontChargeUsd: 0.05,
+          veryfrontBilledUsd: 0.06,
           costCredits: 0.25,
         },
       }),
@@ -319,6 +327,9 @@ describe("agent/ag-ui-runtime-chat-stream-encoder", () => {
       outputTokenDetails: {
         reasoningTokens: 2,
       },
+      providerInputCostUsd: 0.01,
+      providerOutputCostUsd: 0.02,
+      providerCostUsd: 0.03,
       costCredits: 0.25,
     });
   });

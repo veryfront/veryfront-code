@@ -8,6 +8,10 @@
 import "../../_helpers/contract-init.ts";
 import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
 import { assert, assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
+import {
+  getCurrentRequestContext,
+  runWithRequestContext,
+} from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { createVeryfrontHandler } from "#veryfront/server/runtime-handler/index.ts";
@@ -135,6 +139,14 @@ const TEXT_ANSWERS: Record<string, { text: string; error: string }> = {
     })`,
     error: "WorkerEgressBlockedError",
   },
+  "open a web cache": {
+    text: `return caches.open("pages")`,
+    error: "The Cache API is not available here",
+  },
+  "look in every web cache": {
+    text: `return CacheStorage.prototype.match.call(caches, "https://example.com/")`,
+    error: "The Cache API is not available here",
+  },
   "start a worker with more rights": {
     text: `return new Promise((resolve, reject) => {
       const url = "data:text/javascript," + encodeURIComponent(
@@ -152,8 +164,8 @@ const adapter = createMockAdapter();
 Object.assign(adapter.fs, {
   isMultiProjectMode: () => true,
   runWithContext: (
-    _slug: string,
-    _token: string,
+    projectSlug: string,
+    token: string,
     operation: () => Promise<unknown>,
     projectId: string,
     options: { productionMode?: boolean; releaseId?: string | null; branch?: string | null },
@@ -162,10 +174,33 @@ Object.assign(adapter.fs, {
       options.productionMode
         ? { projectId, mode: "production", versionId: options.releaseId ?? "release-1" }
         : { projectId, mode: "preview", versionId: options.branch ?? "main" },
-      operation,
+      scenario === "runner-files"
+        ? () => runWithRequestContext({ projectSlug, token, projectId, ...options }, operation)
+        : operation,
     ),
 });
 adapter.env.set("VERYFRONT_API_BASE_URL", `${origin}/api`);
+const articleFiles = {
+  ...Object.fromEntries(Array.from({ length: 101 }, (_, i) => [
+    "pages/blog/articles/" + i + ".mdx",
+    "# Article " + i,
+  ])),
+  "pages/api/articles.ts": mark("articles") + `
+    export async function GET(ctx) {
+      const dir = "pages/blog/articles";
+      const data = [];
+      if (await ctx.fs.exists(dir)) {
+        const info = await ctx.fs.stat(dir);
+        if (!info.isDirectory || !(info.mtime instanceof Date)) throw new Error("Invalid directory metadata");
+        for await (const entry of ctx.fs.readDir(dir)) {
+          if (entry.isFile && entry.name.endsWith(".mdx")) {
+            data.push(ctx.fs.readFile(dir + "/" + entry.name));
+          }
+        }
+      }
+      return ctx.json({ data: await Promise.all(data), pid: Deno.pid });
+    }`,
+};
 const files: Record<string, string> = {
   "app/api/where/route.ts": mark("route") + `
     export function GET() {
@@ -233,10 +268,24 @@ const files: Record<string, string> = {
     ? { "middleware.ts": mark("middleware") + "export default (_ctx, next) => next();" }
     : {}),
 };
-for (const [path, source] of Object.entries(files)) {
+for (const [path, source] of Object.entries(scenario === "runner-files" ? articleFiles : files)) {
   adapter.fs.files.set(`${projectDir}/${path}`, source);
   // Discovery of hosted source uses paths relative to the project.
   adapter.fs.files.set(path, source);
+}
+
+if (scenario === "runner-files") {
+  const readFile = adapter.fs.readFile;
+  Object.assign(adapter.fs, {
+    isVeryfrontAdapter: () => true,
+    getUnderlyingAdapter: () => adapter.fs,
+    readFile: async (path: string) => {
+      const content = await readFile(path);
+      return path.endsWith(".mdx")
+        ? content + " in " + getCurrentRequestContext()?.releaseId
+        : content;
+    },
+  });
 }
 
 const handler = createVeryfrontHandler(projectDir, adapter, {
@@ -281,6 +330,20 @@ function assertHostLoadedNothing(): void {
 
 try {
   switch (scenario) {
+    case "runner-files": {
+      for (release of ["release-1", "release-2"]) {
+        const response = await request("/api/articles");
+        const body = await response.text();
+        assertEquals(response.status, 200, body);
+        const { data, pid } = JSON.parse(body);
+        assertNotEquals(pid, Deno.pid);
+        assertEquals(data.length, 101);
+        assert(data.includes("# Article 0 in " + release));
+        assert(data.includes("# Article 100 in " + release));
+      }
+      assertHostLoadedNothing();
+      break;
+    }
     case "runner": {
       const stat = adapter.fs.stat;
       let failed = false;
@@ -426,6 +489,9 @@ try {
         `return JSON.stringify([Deno.env.toObject(), {...process.env}, Deno.env.has("VERYFRONT_API_INTERNAL_PASS")])`,
       );
       assertEquals(environment.value, "[{},{},false]", JSON.stringify(environment));
+
+      const check = await run(`return [typeof caches, "caches" in globalThis].join()`);
+      assertEquals(check.value, "object,true", JSON.stringify(check));
 
       const others: string[] = [];
       for (const [name, { text, error }] of Object.entries(TEXT_ANSWERS)) {

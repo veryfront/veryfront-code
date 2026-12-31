@@ -29,13 +29,21 @@ const getUsageSchema = defineSchema((v) => {
     cacheCreation1hInputTokens: count,
     billableInputTokens: count,
     billableOutputTokens: count,
+    /** Internal provider cost in USD; use `costCredits` for customer charges. */
     costUsd: count,
+    /** Internal provider cost for input in USD. */
     providerInputCostUsd: count,
+    /** Internal provider cost for output in USD. */
     providerOutputCostUsd: count,
+    /** Total internal provider cost in USD. */
     providerCostUsd: count,
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontInputChargeUsd: count,
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontOutputChargeUsd: count,
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontChargeUsd: count,
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontBilledUsd: count,
     costCredits: count,
     inputTokenDetails: v.object({

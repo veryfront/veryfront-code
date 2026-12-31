@@ -278,13 +278,15 @@ export async function createProjectSourceSnapshot(
     const readPath = authorized ?? await resolveAuthorizedReadPath(logicalPath, roots);
     let contents = snapshots.get(readPath);
     if (!contents) {
+      let tooLong: RangeError | undefined;
       contents = recordFailure(async () => {
         if (maxFileBytes !== undefined && await sizeOf(readPath) > maxFileBytes) {
           refusedLongFile = true;
-          throw new RangeError("A source file is too long to read in the background");
+          tooLong = new RangeError("A source file is too long to read in the background");
+          throw tooLong;
         }
         return await adapter.fs.readFile(readPath);
-      });
+      }, (error) => tooLong !== undefined && error === tooLong);
       snapshots.set(readPath, contents);
     }
 
