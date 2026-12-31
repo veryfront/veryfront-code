@@ -320,7 +320,10 @@ let postControlPortMessage:
 let closeWorkerProcess: (() => void) | null = null;
 let workerWireGeneration: string | null = null;
 let unhandledWorkerFaultClosed = false;
-/** Set by the first work request. Only that work leaves faults to outlive its request. */
+/**
+ * Set by the first work request or page render. Such work may leave a fault that
+ * must not stop what else the worker runs.
+ */
 let survivesUnhandledFaults = false;
 
 interface SSRExecutionContext {

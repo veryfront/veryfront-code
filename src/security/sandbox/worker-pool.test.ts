@@ -2697,6 +2697,38 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals(worker.terminateCalls, 1);
   });
 
+  it("removes a retired successor when its streamed render ends", async () => {
+    const controlled = createControlledPool({
+      maxConcurrentRequestsPerWorker: 8,
+      maxWorkersPerProject: 2,
+      maxWorkerThreadsPerProject: 2,
+    });
+    pool = controlled.pool;
+    const render = (id: string) =>
+      pool!.execute("render-a", ["/tmp"], makeSSRRequest(id, { delivery: "string" }));
+    const broken = render("broken");
+    const running = render("running");
+    await settleTurns();
+    const first = latestWorker(controlled.workers, "render-a");
+    first.failModule("broken");
+    await broken;
+    const stream = pool.executeStream("render-a", ["/tmp"], makeSSRRequest("stream-1"));
+    assertEquals(pool.getStats().poolSize, 2);
+    pool.evictWorker("render-a");
+    const successor = [...controlled.workers.values()].flat().find((worker) =>
+      worker.requests.some(({ id }) => id === "stream-1")
+    );
+    assertExists(successor);
+    successor.completeStream("stream-1");
+    await new Response(stream).arrayBuffer();
+    await settleTurns();
+    assertEquals(pool.getStats().poolSize, 1);
+    first.complete("running");
+    await running;
+    await settleTurns();
+    assertEquals(pool.getStats().poolSize, 0);
+  });
+
   it("gives a streamed page render a worker of its own", async () => {
     const controlled = createControlledPool({
       maxConcurrentRequestsPerWorker: 8,

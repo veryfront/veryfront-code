@@ -1584,7 +1584,7 @@ export class WorkerPool {
     // durations the pool's budget fires first and the caller gets the typed
     // error.
     let overrun: WorkerPoolLimitError | undefined;
-    const wallTimeBudget = this.startWallTimeBudget(projectId, entry, (error) => {
+    const wallTimeBudget = this.startWallTimeBudget(entry.workerKey, entry, (error) => {
       overrun = error;
     });
 
@@ -1597,7 +1597,7 @@ export class WorkerPool {
       reader = source.getReader();
     } catch (error) {
       clearTimeout(wallTimeBudget);
-      this.completeRequest(projectId, entry);
+      this.completeRequest(entry.workerKey, entry);
       throw error;
     }
 
@@ -1610,7 +1610,7 @@ export class WorkerPool {
       admissionReleased = true;
       clearTimeout(wallTimeBudget);
       releaseIdleListener();
-      this.completeRequest(projectId, entry);
+      this.completeRequest(entry.workerKey, entry);
     };
     const releaseReader = () => {
       if (readerReleased) return;
