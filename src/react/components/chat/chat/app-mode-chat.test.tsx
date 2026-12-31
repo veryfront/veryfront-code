@@ -28,6 +28,7 @@ import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/a
 import { describe, it } from "#veryfront/testing/bdd";
 import {
   installMockFetch,
+  observeFetchRequestInit,
   restoreMockFetch,
   withMockFetch,
 } from "#veryfront/testing/mock-fetch.ts";
@@ -36,6 +37,11 @@ import { AGENT_CHECK_HEADER } from "#veryfront/agent/ag-ui/agent-check.ts";
 import { CsrfHandler } from "#veryfront/security/http/csrf/csrf-handler.ts";
 import { applyCsrfCookie } from "#veryfront/security/csrf/helpers.ts";
 import type { HandlerContext } from "#veryfront/types";
+import { waitFor } from "#veryfront/testing/deno-compat.ts";
+import { captureFormAnswer, formLifecyclePart } from "#veryfront/chat/form-answer.ts";
+import { useAppModeAgent } from "./hooks/use-app-mode-agent.ts";
+import { requestAgentCheck } from "./hooks/use-chat-agent.ts";
+import { VisitorForms } from "./components/visitor-forms.tsx";
 import { ConversationBoundChat } from "./app-mode-chat.tsx";
 
 const UNAVAILABLE = "This chat isn't available right now.";
@@ -369,6 +375,65 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
 });
 
 describe("ConversationBoundChat — app agent resolution", () => {
+  it("requests a cancellable route check without submitting a turn", async () => {
+    const controller = new AbortController();
+    await withMockFetch((url, options) => {
+      const init = observeFetchRequestInit(options);
+      assertEquals(String(url), "/support");
+      assertEquals(init.method, "POST");
+      assertEquals(new Headers(init.headers).get("x-agent-check"), "1");
+      assertEquals(init.body, undefined);
+      assertEquals(init.signal === controller.signal, true);
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }, async () => {
+      await requestAgentCheck("/support", controller.signal);
+    });
+  });
+
+  it("drops a confirmed identity while switching routes and cancels superseded checks", async () => {
+    function Label({ api }: { api: string }) {
+      const { agent, agentInitializing, unavailable } = useAppModeAgent(api, undefined);
+      return (
+        <span>{agentInitializing ? "loading" : unavailable ?? agent?.name ?? "anonymous"}</span>
+      );
+    }
+    const restore = installDom();
+    const host = document.getElementById("root")!;
+    const root = createRoot(host);
+    const show = (api: string) => flushSync(() => root.render(<Label api={api} />));
+    const pending = Promise.withResolvers<Response>();
+    let signal: AbortSignal | null | undefined;
+    try {
+      await withMockFetch((url, options) => {
+        if (String(url) === "/api/agents") {
+          return Promise.resolve(Response.json({ agents: [{ id: "a/b", name: "Support" }] }));
+        }
+        if (String(url) === "/pending") {
+          signal = observeFetchRequestInit(options).signal;
+          return pending.promise;
+        }
+        return Promise.resolve(
+          new Response(null, {
+            status: 204,
+            headers: { "x-agent-id": String(url) === "/support" ? "a%2Fb" : "other" },
+          }),
+        );
+      }, async () => {
+        show("/support");
+        await waitFor(() => host.textContent === "Support");
+        show("/pending");
+        assertEquals(host.textContent, "loading");
+        show("/other");
+        assertEquals(signal?.aborted, true);
+        pending.resolve(Response.json({ error: "Agent not found" }, { status: 404 }));
+        await waitFor(() => host.textContent === "anonymous");
+      });
+    } finally {
+      await unmountReactRoot(root);
+      restore();
+    }
+  });
+
   interface ListedAgent {
     id: string;
     name: string;
@@ -779,6 +844,77 @@ it("answers a live form through the configured chat route and retires it on upda
       assertEquals(element.querySelector("input[type=number]"), null);
       stream.close();
       await settle();
+    });
+  } finally {
+    await unmountReactRoot(root);
+    restore();
+  }
+});
+
+it("keeps edits after rejection and sends one corrected answer without exposing the response", async () => {
+  const restore = installDom();
+  const host = document.getElementById("root")!;
+  const root = createRoot(host);
+  const answers: unknown[] = [];
+  const data = captureFormAnswer({
+    action: "created",
+    inputRequest: {
+      id: "request",
+      runId: "run",
+      conversationId: "thread",
+      title: "Destination",
+      kind: "form",
+      status: "open",
+      requestedResponderType: "human",
+      answerToken: "fixture",
+      fields: [{
+        name: "city",
+        label: "City",
+        type: "select",
+        required: true,
+        allowOther: true,
+        options: [{ label: "Paris", value: "paris" }],
+      }],
+    },
+  });
+  const state: React.ComponentProps<typeof VisitorForms>["chat"] = {
+    messages: [{
+      id: "reply",
+      role: "assistant",
+      parts: [{ type: formLifecyclePart, data }],
+    }],
+    streamingMessageId: "reply",
+    isLoading: true,
+  };
+  try {
+    await withMockFetch((_url, init) => {
+      answers.push(JSON.parse(String(observeFetchRequestInit(init).body)).values);
+      return Promise.resolve(
+        Response.json({ accepted: answers.length === 2, detail: "private detail" }),
+      );
+    }, async () => {
+      flushSync(() => root.render(<VisitorForms api="/chat" chat={state} />));
+      const other = host.querySelector("input")!;
+      const form = host.querySelector("form")!;
+      const alert = () => host.querySelector('[role="alert"]')?.textContent;
+      other.value = "   ";
+      flushSync(() => form.requestSubmit());
+      assertEquals(alert(), "Complete the required fields.");
+      assertEquals(answers, []);
+      other.value = " York ";
+      form.requestSubmit();
+      form.requestSubmit();
+      await waitFor(() => alert()?.includes("Could not send") === true);
+      assertEquals(answers, [{ city: "York" }]);
+      assert(!host.textContent?.includes("private detail"));
+      assertEquals(other.value, " York ");
+      assert(!other.matches(":disabled"));
+      other.value = "New York";
+      form.requestSubmit();
+      await waitFor(() => host.querySelector("button")?.textContent === "Sent");
+      assertEquals(answers, [{ city: "York" }, { city: "New York" }]);
+      assert(other.matches(":disabled"));
+      assertEquals(alert(), undefined);
     });
   } finally {
     await unmountReactRoot(root);
