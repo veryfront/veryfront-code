@@ -1,7 +1,12 @@
 import React, { createContext, useContext, useMemo } from "react";
 import type { MDXComponents } from "#veryfront/types";
 
-const MDXContext = createContext<MDXComponents>({});
+const MDX_CONTEXT_KEY = Symbol.for("veryfront.react.mdx-context");
+const contextRegistry = globalThis as typeof globalThis & {
+  [MDX_CONTEXT_KEY]?: React.Context<MDXComponents>;
+};
+// Layout and page modules share the context across compiled module copies.
+const MDXContext = contextRegistry[MDX_CONTEXT_KEY] ??= createContext<MDXComponents>({});
 
 /** Props accepted by {@link MDXProvider}. */
 export interface MDXProviderProps {

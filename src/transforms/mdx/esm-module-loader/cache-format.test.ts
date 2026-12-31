@@ -27,6 +27,12 @@ describe("transforms/mdx/esm-module-loader/cache-format", () => {
       assertEquals(createCacheNamespace("mdx-esm", legacy) === MDX_ESM_CACHE_NAMESPACE, false);
     });
 
+    it("isolates artifacts compiled without the runtime MDX provider", () => {
+      const { mdxProviderImportSource, ...legacy } = buildMdxEsmCacheSchemaSample();
+      assertEquals(mdxProviderImportSource, "veryfront/mdx");
+      assertEquals(createCacheNamespace("mdx-esm", legacy) === MDX_ESM_CACHE_NAMESPACE, false);
+    });
+
     it("exposes non-empty, distinct cache namespaces", () => {
       assertEquals(typeof MDX_ESM_CACHE_NAMESPACE, "string");
       assertEquals(MDX_ESM_CACHE_NAMESPACE.length > 0, true);
