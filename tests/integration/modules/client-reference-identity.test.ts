@@ -339,53 +339,70 @@ it("retains an extensionless hosted mjs import without a file listing", async ()
   }
 });
 
-it("does not reuse responses cached under the older source lookup policy", async () => {
-  const dir = await makeTempDir();
-  const releaseId = `rel-policy-${crypto.randomUUID()}`;
-  try {
-    await Deno.mkdir(`${dir}/components`);
-    await Deno.writeTextFile(
-      `${dir}/components/counter.ts`,
-      'export const marker = "client-marker";',
-    );
-    const request = new Request(
-      `http://localhost/_vf_modules/components/counter.js?vf_release=${releaseId}&vf_runtime=${VERSION}`,
-    );
-    const options = {
-      projectId: "cache-policy",
-      projectDir: dir,
-      adapter: denoAdapter,
-      isLocalProject: true,
-      isProxyMode: false,
-      releaseId,
-      mode: "production",
-      reactVersion: REACT_DEFAULT_VERSION,
-    };
-    await rememberReleaseModuleResponse(
-      buildReleaseModuleResponseCacheKey({
-        projectIdentity: options.projectId,
-        projectDir: dir,
-        projectSlug: null,
-        branch: null,
-        releaseId,
-        runtimeVersion: VERSION,
-        reactVersion: REACT_DEFAULT_VERSION,
-        moduleServerOrigin: "http://localhost",
-        releaseDependencyManifestVersion: null,
-        modulePath: "components/counter.js",
-      }),
-      {
-        status: 200,
-        headers: [["Content-Type", "application/javascript"]],
-        body: 'export const stale = "sibling-marker";',
+// Every key a response was cached under before the step to the current policy.
+const OLDER_SOURCE_POLICY_VERSIONS = [
+  VERSION,
+  `${VERSION}:source-filenames-v1`,
+  `${VERSION}:source-filenames-v1:hosted`,
+];
+
+for (const hosted of [false, true]) {
+  it(`does not reuse responses cached under an older source lookup policy (hosted=${hosted})`, async () => {
+    await registerBuildExtensions();
+    const release = await buildRelease({
+      config: {} as VeryfrontConfig,
+      files: {
+        "pages/index.tsx":
+          'import { marker } from "../components/counter.ts"; export default () => marker;',
+        "components/counter.ts": 'export const marker = "client-marker";',
       },
-    );
-    const response = await serveModule(request, options);
-    assertEquals(response.status, 200);
-    const body = await response.text();
-    assertEquals(body.includes("sibling-marker"), false);
-    assertStringIncludes(body, "client-marker");
-  } finally {
-    await Deno.remove(dir, { recursive: true });
-  }
-});
+    });
+    try {
+      const options = {
+        projectId: release.projectId,
+        projectDir: release.dir,
+        adapter: denoAdapter,
+        isLocalProject: !hosted,
+        isProxyMode: hosted,
+        releaseId: release.releaseId,
+        mode: "production",
+        reactVersion: REACT_DEFAULT_VERSION,
+        config: release.project.config,
+      };
+      for (const runtimeVersion of OLDER_SOURCE_POLICY_VERSIONS) {
+        await rememberReleaseModuleResponse(
+          buildReleaseModuleResponseCacheKey({
+            projectIdentity: release.projectId,
+            projectDir: release.dir,
+            projectSlug: null,
+            branch: null,
+            releaseId: release.releaseId,
+            runtimeVersion,
+            reactVersion: REACT_DEFAULT_VERSION,
+            moduleServerOrigin: "http://localhost",
+            serverExternalPackages: release.project.config.build?.serverExternalPackages,
+            releaseDependencyManifestVersion: null,
+            modulePath: "components/counter.js",
+          }),
+          {
+            status: 200,
+            headers: [["Content-Type", "application/javascript"]],
+            body: 'export const stale = "sibling-marker";',
+          },
+        );
+      }
+      const response = await serveModule(
+        new Request(
+          `http://localhost/_vf_modules/components/counter.js?vf_release=${release.releaseId}&vf_runtime=${VERSION}`,
+        ),
+        options,
+      );
+      assertEquals(response.status, 200);
+      const body = await response.text();
+      assertEquals(body.includes("sibling-marker"), false);
+      assertStringIncludes(body, "client-marker");
+    } finally {
+      await release.dispose();
+    }
+  });
+}
