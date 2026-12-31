@@ -98,7 +98,7 @@ function listIndentation(line: string, indent: number, previous: number): number
 
 // CommonMark HTML blocks end at a delimiter (types 1-5) or a blank line
 // (types 6-7). Fence-like text inside them is literal HTML content.
-function htmlBlockEnd(line: string): RegExp | undefined {
+function htmlBlockEnd(line: string, paragraph: boolean): RegExp | undefined {
   const text = line.replace(/^ {0,3}/, "");
   const rawTag = /^<(script|pre|style|textarea)(?:\s|>|$)/i.exec(text);
   if (rawTag) return new RegExp(`</${rawTag[1]}>`, "i");
@@ -110,7 +110,7 @@ function htmlBlockEnd(line: string): RegExp | undefined {
   if (!tag) return undefined;
   if (HTML_BLOCK_TAGS.has(tag.toLowerCase())) return /^\s*$/;
   const attributes = text.slice(text.indexOf(tag) + tag.length);
-  return isCompleteTag(attributes) ? /^\s*$/ : undefined;
+  return !paragraph && isCompleteTag(attributes) ? /^\s*$/ : undefined;
 }
 
 const HTML_BLOCK_TAGS = new Set((
@@ -134,10 +134,20 @@ function isCompleteTag(source: string): boolean {
   return rest.length > 0;
 }
 
-function advanceHtml(line: string, current: RegExp | undefined): { end?: RegExp; active: boolean } {
+function advanceHtml(
+  line: string,
+  current: RegExp | undefined,
+  paragraph = false,
+): { end?: RegExp; active: boolean } {
   if (current) return { end: current.test(line) ? undefined : current, active: true };
-  const end = htmlBlockEnd(line);
+  const end = htmlBlockEnd(line, paragraph);
   return { end: end?.test(line) ? undefined : end, active: end !== undefined };
+}
+
+// Blank lines and leaf blocks end paragraphs; ordinary text and inline tags
+// continue them, preventing a type-7 HTML block on the next line.
+function isParagraphLine(line: string, fence: CodeFence | undefined): boolean {
+  return !fence && !/^ {0,3}(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$|[=-]+\s*$)/.test(line);
 }
 
 // Only declarations at column zero are metadata. A list fence ends at
@@ -148,24 +158,34 @@ function fencedRanges(body: string, markdown: boolean): Array<[number, number]> 
   let fence: CodeFence | undefined;
   let listIndent = 0;
   let htmlEnd: RegExp | undefined;
+  let paragraph = false;
   for (const { 0: line, index } of body.matchAll(/^.*$/gm)) {
     if (htmlEnd) {
       htmlEnd = advanceHtml(line, htmlEnd).end;
+      paragraph = false;
       continue;
     }
-    if (!line.trim()) continue;
+    if (!line.trim()) {
+      paragraph = false;
+      continue;
+    }
     const indent = line.length - line.trimStart().length;
     if (fence && indent >= fence.indent) {
       fence = finishFence(line, index, indent, fence, ranges);
+      paragraph = false;
       continue;
     }
     if (fence) ranges.push([fence.start, index]);
     fence = undefined;
-    const html = markdown ? advanceHtml(line, undefined) : undefined;
+    const html = markdown ? advanceHtml(line, undefined, paragraph) : undefined;
     htmlEnd = html?.end;
-    if (html?.active) continue;
+    if (html?.active) {
+      paragraph = false;
+      continue;
+    }
     listIndent = listIndentation(line, indent, listIndent);
     fence = openingFence(line, index, listIndent);
+    paragraph = isParagraphLine(line, fence);
   }
   if (fence) ranges.push([fence.start, body.length]);
   return ranges;

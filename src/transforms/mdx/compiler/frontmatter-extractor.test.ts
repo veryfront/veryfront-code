@@ -81,6 +81,33 @@ Body`;
       assertEquals(result.frontmatter.rating, 4.5);
     });
 
+    for (const tag of ["<x>", "</x>", '<x attr="value">']) {
+      it(`does not let type-7 HTML interrupt a paragraph: ${tag}`, () => {
+        const content = `Paragraph\n${tag}\n\`\`\`\n\n\`\`\`\n\nexport const title = "Page";`;
+        const result = extractFrontmatter(content, undefined, "markdown");
+        assertEquals(result.frontmatter, { title: "Page" });
+        assertEquals(result.body, content.replace('export const title = "Page";', ""));
+      });
+    }
+
+    for (
+      const prefix of ["", "Paragraph\n\n", "# Heading\n", "***\n", "Heading\n===\n", "```\n```\n"]
+    ) {
+      it(`recognizes a type-7 HTML block after a paragraph boundary: ${prefix}`, () => {
+        const content = `${prefix}<x>\n\`\`\`\n</x>\n\nexport const title = "Page";`;
+        assertEquals(extractFrontmatter(content, undefined, "markdown").frontmatter, {
+          title: "Page",
+        });
+      });
+    }
+
+    it("allows a type-6 HTML block to interrupt a paragraph", () => {
+      const content = 'Paragraph\n<div>\n```\n</div>\n\nexport const title = "Page";';
+      assertEquals(extractFrontmatter(content, undefined, "markdown").frontmatter, {
+        title: "Page",
+      });
+    });
+
     it("should extract export const false", () => {
       const content = `export const published = false;
 Body`;

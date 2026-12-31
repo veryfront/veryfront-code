@@ -79,6 +79,38 @@ describe("compileMdx frontmatter binding", () => {
     });
   });
 
+  for (const outputFormat of ["program", "function-body"] as const) {
+    it(`keeps authored headings separate from generated headings in ${outputFormat}`, async () => {
+      const result = await compileMdx({
+        mode: "production",
+        projectDir: "/tmp",
+        content:
+          'export const headings = "Overview";\nexport const _headings1 = "Local";\n\n# {frontmatter.headings}\n\n<p>{headings}/{_headings1}</p>',
+        outputFormat,
+      });
+      const runtime = await import(dataUrl(FAKE_JSX_RUNTIME));
+      const mod = outputFormat === "function-body"
+        ? new Function(result.compiledCode)({ ...runtime, baseUrl: "file:///tmp/" })
+        : await import(dataUrl(result.compiledCode.replace(
+          /(["'])react\/jsx-runtime\1/,
+          JSON.stringify(dataUrl(FAKE_JSX_RUNTIME)),
+        )));
+      assertEquals(collectText(mod.default({})), "Overview\nOverview/Local");
+      assertEquals(result.frontmatter, { headings: "Overview", _headings1: "Local" });
+      assertEquals(mod.headings, result.headings);
+    });
+  }
+
+  it("extracts Markdown metadata after inline HTML and a closed fence", async () => {
+    const result = await compileMarkdown({
+      mode: "production",
+      projectDir: "/tmp",
+      content: 'Paragraph\n<x>\n```\n\n```\n\nexport const title = "Page";',
+    });
+    assertEquals(result.frontmatter, { title: "Page" });
+    assertEquals(result.rawHtml?.includes("export const title"), false);
+  });
+
   it("keeps metadata bindings local in both output formats", async () => {
     const result = await compileMdx({
       mode: "production",

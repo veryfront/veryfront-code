@@ -14,6 +14,7 @@ import {
   type FrontmatterBinding,
   recmaFrontmatterBinding,
 } from "../plugins/recma-frontmatter-binding.ts";
+import { recmaHeadingsExport } from "../plugins/remark-headings.ts";
 import { recmaLayoutExport } from "../plugins/recma-layout-export.ts";
 import { recmaLocalDefaultExport } from "../plugins/recma-local-default-export.ts";
 
@@ -193,6 +194,7 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
     // The frontmatter binding is a plain `const`, so it is valid in both
     // output formats. The layout export only applies to ES modules.
     recmaPlugins: [
+      recmaHeadingsExport,
       [recmaFrontmatterBinding, {
         frontmatter: extractedFrontmatter,
         onBinding: (binding: FrontmatterBinding) => {
