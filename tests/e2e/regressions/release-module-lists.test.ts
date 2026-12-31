@@ -59,8 +59,8 @@ interface Site {
   /** The release that page data comes from, if another. */
   dataRelease?: string;
   lists: "own" | "full";
-  /** Asset answers wait for this. */
-  hold?: { asset: string; until: Promise<void> };
+  /** An asset whose answer waits until it is released. */
+  hold?: { asset: string; promise: Promise<void>; resolve: () => void };
   /** Requests for assets and for the module server. */
   requests: string[];
 }
@@ -120,7 +120,7 @@ function serve(site: Site): Deno.HttpServer<Deno.NetAddr> {
       if (pathname.startsWith("/_vf")) site.requests.push(pathname);
       const asset = /^\/_vf\/assets\/(.+)\.js$/.exec(pathname)?.[1];
       if (asset) {
-        if (site.hold?.asset === asset) await site.hold.until;
+        if (site.hold?.asset === asset) await site.hold.promise;
         return answer(assetSource(asset), "text/javascript");
       }
       const page = /^\/(\w)$/.exec(pathname);
@@ -148,6 +148,8 @@ async function inBrowser(
       [],
     );
   } finally {
+    // The server stops only after its last answer.
+    site.hold?.resolve();
     try {
       await closeChromium(browser);
     } finally {
@@ -175,27 +177,22 @@ const isSameDocument = async (page: Page) => await page.title() === "same docume
 describe("Browser: module lists of a release", () => {
   for (const lists of ["own", "full"] as const) {
     it(`keeps a loading page's layout when a link is prefetched (${lists} modules)`, async () => {
-      const { promise: until, resolve: release } = Promise.withResolvers<void>();
       const site: Site = {
         release: "one",
         lists,
-        hold: { asset: "one-page-a", until },
+        hold: { asset: "one-page-a", ...Promise.withResolvers<void>() },
         requests: [],
       };
-      try {
-        await inBrowser(site, async (page, origin) => {
-          // The router prefetches the links of a document by itself.
-          const prefetched = page.waitForResponse((answer) =>
-            answer.url().endsWith("one-layout-b.js")
-          );
-          await page.goto(`${origin}/a`, { waitUntil: "commit" });
-          await prefetched;
-          release();
-          await shows(page, "a", "one");
-        });
-      } finally {
-        release();
-      }
+      await inBrowser(site, async (page, origin) => {
+        // The router prefetches the links of a document by itself.
+        const prefetched = page.waitForResponse((answer) =>
+          answer.url().endsWith("one-layout-b.js")
+        );
+        await page.goto(`${origin}/a`, { waitUntil: "commit" });
+        await prefetched;
+        site.hold!.resolve();
+        await shows(page, "a", "one");
+      });
     });
 
     it(`keeps every page whole through quick clicks and Back (${lists} modules)`, async () => {
@@ -221,29 +218,22 @@ describe("Browser: module lists of a release", () => {
   }
 
   it("finishes a loading page with its own release when a newer one arrives", async () => {
-    const { promise: until, resolve: release } = Promise.withResolvers<void>();
     const site: Site = {
       release: "one",
       dataRelease: "two",
       lists: "own",
-      hold: { asset: "one-page-a", until },
+      hold: { asset: "one-page-a", ...Promise.withResolvers<void>() },
       requests: [],
     };
-    try {
-      await inBrowser(site, async (page, origin) => {
-        // The router prefetches the links of a document by itself.
-        const prefetched = page.waitForResponse((answer) =>
-          answer.url().endsWith("two-layout-b.js")
-        );
-        await page.goto(`${origin}/a`, { waitUntil: "commit" });
-        await prefetched;
-        release();
-        await shows(page, "a", "one");
-        await page.click("#to-b");
-        await shows(page, "b", "two");
-      });
-    } finally {
-      release();
-    }
+    await inBrowser(site, async (page, origin) => {
+      // The router prefetches the links of a document by itself.
+      const prefetched = page.waitForResponse((answer) => answer.url().endsWith("two-layout-b.js"));
+      await page.goto(`${origin}/a`, { waitUntil: "commit" });
+      await prefetched;
+      site.hold!.resolve();
+      await shows(page, "a", "one");
+      await page.click("#to-b");
+      await shows(page, "b", "two");
+    });
   });
 });

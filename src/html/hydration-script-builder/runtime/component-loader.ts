@@ -43,7 +43,7 @@ export interface ComponentLoader {
   setHMRRefreshTimestamp(timestamp: string | null): void;
 }
 
-/** Releases whose lists stay: the current one, and those before it that still load a page. */
+/** Releases whose lists and components stay: those that brought a list last. */
 const MAX_RELEASES = 3;
 
 export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoader {
@@ -126,6 +126,9 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     for (const oldest of modulesByRelease.keys()) {
       if (modulesByRelease.size <= MAX_RELEASES) break;
       modulesByRelease.delete(oldest);
+      for (const key of componentCache.keys()) {
+        if (key.endsWith("|vf_release|" + oldest)) componentCache.delete(key);
+      }
     }
     useReleaseAssetModules(modules);
   }

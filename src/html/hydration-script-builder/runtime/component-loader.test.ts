@@ -364,12 +364,13 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       assertEquals(loader.pathToModuleUrl("layouts/a.tsx", false, page), "/assets/layout1.js");
     });
 
-    it("keeps the lists of the latest releases only", () => {
-      const { loader } = createLoaderHarness();
+    it("keeps the lists and components of the latest releases only", async () => {
+      const { loader, importedUrls } = createLoaderHarness();
       const releases = ["1", "2", "3", "4"];
       for (const release of releases) {
         loader.setReleaseId(release);
         loader.setReleaseAssetModules({ "pages/a.tsx": `/assets/a${release}.js` });
+        await loader.loadComponent("pages/a.tsx", { releaseId: release });
       }
       const urls = releases.map((releaseId) =>
         loader.pathToModuleUrl("pages/a.tsx", false, { releaseId })
@@ -380,6 +381,8 @@ describe("hydration-script-builder/runtime/component-loader", () => {
         "/assets/a3.js",
         "/assets/a4.js",
       ]);
+      for (const releaseId of releases) await loader.loadComponent("pages/a.tsx", { releaseId });
+      assertEquals(importedUrls.slice(4), [address("pages/a.tsx", "1")]);
     });
 
     it("never adds up lists without a release id of their own", () => {
