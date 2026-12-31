@@ -27,8 +27,7 @@ describe("module-collection", () => {
     });
 
     it("falls back to the pathname when the slug is empty (index route)", () => {
-      // The index route's slug is "", which previously rendered a blank
-      // "Module loading for " label that named no route on a stalled load.
+      // An empty index slug needs a visible route label if module loading stalls.
       assertEquals(moduleLoadLabel("", "/"), "Module loading for /");
     });
 

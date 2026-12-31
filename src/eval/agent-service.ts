@@ -445,11 +445,9 @@ function applyToolCallStatusEvent(
     return false;
   }
 
-  // The native payload is the value itself: TOOL_CALL_STATUS_CHANGED replaced
-  // the Custom wrapper that used to nest it under `value`. The legacy CUSTOM
-  // shape stays reachable when the native builder rejects an incomplete
-  // payload (for example, a status update with no toolCallId), so both are
-  // read here.
+  // TOOL_CALL_STATUS_CHANGED carries the payload directly. Incomplete updates
+  // such as those without a toolCallId fall back to CUSTOM, which nests it
+  // under `value`.
   const value = isNative ? event : (event.value as Record<string, unknown>);
   const id = getAgUiSseStringField(value, "toolCallId");
   const name = getAgUiSseStringField(value, "toolCallName");

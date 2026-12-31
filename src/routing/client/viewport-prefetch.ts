@@ -1,4 +1,5 @@
 import { rendererLogger } from "#veryfront/utils";
+import { isPageHref } from "./dom-utils.ts";
 
 const logger = rendererLogger.component("veryfront");
 
@@ -57,7 +58,7 @@ export class ViewportPrefetch {
   private shouldObserveAnchor(anchor: HTMLAnchorElement, isViewportEnabled: boolean): boolean {
     const href = anchor.getAttribute("href");
     if (!href) return false;
-    if (href.startsWith("http") || href.startsWith("#")) return false;
+    if (!isPageHref(href)) return false;
     if (anchor.getAttribute("download")) return false;
 
     const prefetchAttribute = anchor.getAttribute("data-prefetch");

@@ -397,11 +397,9 @@ describe("agent/ag-ui-native-run-events", () => {
     // Regression guard: the API catalog's z.string().min(1).optional() for
     // title/filename/url accepts exactly two shapes -- a non-empty string,
     // or the key absent -- so a null or wrong-typed value fails its type
-    // check just as surely as an empty string fails its length check. A
-    // builder-level `readString(rest.title) ?? sourceId`-style normalization
-    // used to catch this incidentally; dropping only empty strings after
-    // that was removed did not, and let a payload the API rejects reach
-    // both shapes again.
+    // check just as surely as an empty string fails its length check.
+    // Dropping only empty strings is not enough to keep a payload the API
+    // rejects out of both shapes.
     function assertOptionalStringSchemaValid(
       payload: Record<string, unknown>,
       keys: readonly string[],

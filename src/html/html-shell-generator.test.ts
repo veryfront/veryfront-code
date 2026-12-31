@@ -590,9 +590,8 @@ describe("html-generation/html-shell-generator", () => {
     });
 
     it("should not emit /_vf/css/.css when CSS hash is empty", async () => {
-      // Bug regression: when Tailwind compilation fails, cssHash is ""
-      // and the old code emitted <link href="/_vf/css/.css"> which 404s.
-      // Trigger empty hash by using projectId "default" (skips CSS generation).
+      // Use the default project to simulate an empty hash after a failed compile.
+      // A link to `/_vf/css/.css` would return 404.
       const result = await wrapInHTMLShell(
         "<div>Content</div>",
         createMeta({ slug: "default" }),

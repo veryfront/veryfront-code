@@ -40,8 +40,7 @@ describe("hydration-script-builder/runtime/renderer", () => {
     });
 
     it("does not treat a link error as module-not-found", () => {
-      // This is the case that used to be retried at <route>/index.js, replacing
-      // a precise link error with a misleading 404.
+      // Retrying at <route>/index.js would mask the link error with a 404.
       assertEquals(
         isModuleNotFoundError(
           new SyntaxError(

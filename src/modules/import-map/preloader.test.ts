@@ -56,11 +56,8 @@ async function createRuntimeWorker(url: URL): Promise<RuntimeWorker> {
 /**
  * Budget for loads whose deadline must not fire during the test.
  *
- * Deliberately far larger than any test needs. A test that wants a deadline to
- * fire no longer shortens this value and waits for the host clock to catch up —
- * it injects `setTimer`/`cancelTimer` from `createInertTimers` and fires the
- * deadline explicitly. So no assertion here depends on how much wall time the
- * host took, and reaching this value means the test hung on its own logic.
+ * For deadline tests, inject createInertTimers and fire the timer explicitly
+ * so assertions do not depend on host scheduling.
  */
 const TIMEOUT_NOT_UNDER_TEST_MS = 600_000;
 

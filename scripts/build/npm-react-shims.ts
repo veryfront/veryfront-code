@@ -98,8 +98,8 @@ function patchRootNpmShim(
     entry.isFile && entry.name.startsWith(REACT_DOM_ROOT_PREFIX) &&
     isShimFile(entry.name)
   ) {
-    // The chat UI portals import `react-dom` (createPortal), so dnt now
-    // emits a top-level react-dom root file too — shim it like react's.
+    // Chat UI portals import createPortal from the react-dom root, which
+    // needs the same shim treatment as the React root.
     return writeNpmShim(
       `${root}/${entry.name}`,
       "react-dom",

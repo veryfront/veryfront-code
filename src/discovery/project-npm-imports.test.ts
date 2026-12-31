@@ -333,9 +333,8 @@ describe("rangeAdmitsVersion", () => {
   });
 
   it("reads a `>=` at zero as npm's any-release comparator", () => {
-    // npm rewrites it to the same empty comparator `*` becomes and drops it
-    // from any set that holds another, so the set's own pre-release rule
-    // decides -- it no longer vetoes what `>=0.0.0-alpha` admits.
+    // npm treats this as `*` and drops it alongside another comparator,
+    // leaving `>=0.0.0-alpha` to decide prerelease eligibility.
     for (const zero of [">=0.0.0", ">=0", ">=0.0", ">=0.x", ">=0.0.x", ">= 0.0.0"]) {
       assertEquals(rangeAdmitsVersion(`${zero} >=0.0.0-alpha`, "0.0.0-beta"), true, zero);
       assertEquals(rangeAdmitsVersion(zero, "1.0.0-alpha"), false, zero);

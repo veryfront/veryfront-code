@@ -97,8 +97,7 @@ await (async function () {
   });
 
   it("classifies a read in an inline single-line test callback as callback scope", () => {
-    // The old depth counter matched before updating the line's depth, so this
-    // was reported as a module-scope offender it never was.
+    // Classify the read after entering the callback scope on the same line.
     const source = `
 Deno.test("x", () => { Deno.readTextFileSync("deno.json"); });
 `;

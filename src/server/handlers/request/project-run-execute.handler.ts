@@ -351,9 +351,8 @@ const WORKFLOW_PAUSE_CHECK_BACKOFF_MS = 30_000;
 /** Overall decision deadline; unknown authority leaves a resumable hold. */
 const DEFAULT_WORKFLOW_PAUSE_DECISION_TIMEOUT_MS = 60_000;
 /**
- * A transient origin error (a rolling restart or node drain dropping the connection) used to fail
- * the whole run. The append carries an Idempotency-Key, so the same request is retried a bounded
- * number of times inside the append deadline before it fails as before.
+ * The Idempotency-Key makes it safe to retry a dropped connection without
+ * appending twice. Both the attempt count and the append deadline bound retries.
  */
 const PROJECT_RUN_OBSERVATION_APPEND_ATTEMPTS = 3;
 const PROJECT_RUN_OBSERVATION_APPEND_RETRY_BASE_MS = 250;

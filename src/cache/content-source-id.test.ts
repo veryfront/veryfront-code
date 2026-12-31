@@ -1,10 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 /**
- * P1-4: Cache Isolation — Content Source ID Tests
- *
- * Spec: specs/platform/proxy-renderer-contract.spec.md
- * Verifies: All 6 content source ID formats and uniqueness across environments.
- * Extends existing keys.test.ts with comprehensive isolation testing.
+ * Content source IDs must separate environments that share a cache.
+ * See specs/platform/proxy-renderer-contract.spec.md.
  */
 import { assertEquals, assertThrows } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";

@@ -192,7 +192,7 @@ describe("API Context Builder", () => {
       );
 
       assertEquals(context.identity, identity);
-      // Deployed projects still read these names, which the type no longer declares.
+      // Deployed projects read these runtime-only names.
       const earlier = context as unknown as LegacyRequestContext;
       assertEquals(earlier.applicationIdentity, identity);
       assertEquals(earlier.req, request);

@@ -80,8 +80,7 @@ export async function invalidateProjectCaches(
 
   if (projectId) {
     clearSSRModuleCacheForProject(projectId);
-    // Also clear the pod-level module cache (used by RenderPipeline)
-    // This was previously missed, causing stale renders despite SSR module cache clearing
+    // RenderPipeline also reads from a separate pod-level module cache.
     clearModuleCacheForProject(projectId);
   } else {
     clearSSRModuleCache();
@@ -104,10 +103,8 @@ export async function invalidateProjectCaches(
     };
     if (isProduction()) logger.error(message, context);
     else logger.debug(message, context);
-    // Previously called clearRendererCaches() which wiped ALL projects' caches on this pod.
-    // This was a multi-tenant blast radius risk: one preview deployment could nuke every tenant's cache.
-    // Now we skip the invalidation entirely. The stale cache will be naturally evicted by TTL
-    // or the next scoped invalidation that includes a projectId.
+    // Without a project identity, a renderer flush would evict every tenant's
+    // entries. Leave them to expire or wait for a scoped invalidation.
     return;
   }
 

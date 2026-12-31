@@ -4068,12 +4068,8 @@ async function runBuildInner(
     });
   }
 
-  // One unbuildable page must not take the site down. Module and route gaps
-  // only become fatal when they leave nothing to serve -- a project whose sole
-  // page is broken still fails closed, while a project with one bad page among
-  // many publishes the rest. Before this, a single unresolvable import failed
-  // the whole manifest, and the renderer then 503'd every module on every
-  // route because manifest admission had nothing to admit against.
+  // Publish healthy routes even when a page fails to build. Fail closed if
+  // module or route gaps leave nothing to serve.
   let hasServeableRoute = Object.keys(routes).length > 0;
   if (!hasServeableRoute) {
     // Named client pages are routed by the runtime rather than manifest.routes.

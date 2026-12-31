@@ -1762,10 +1762,8 @@ describe("provider-http", () => {
     });
 
     it("disposes the deadline when the stream wrapper throws at handoff", async () => {
-      // A throw from streamWithCleanup (getReader() on an unreadable body)
-      // used to skip deadline.dispose(): ownership had already transferred,
-      // but no stream existed to exercise it, so the abort listener registered
-      // on the caller's signal stayed attached for the signal's lifetime.
+      // If getReader() throws, no stream can release the deadline. The caller's
+      // abort listener must still be detached.
       const caller = new AbortController();
       const signal = caller.signal;
       let abortListenersAdded = 0;
@@ -2319,13 +2317,9 @@ describe("provider-http", () => {
       });
 
       it("ignores an override a project .env file put in the process environment", () => {
-        // `loadEnv` copies project `.env` entries into the real process
-        // environment, so the plain `getHostEnv` read this used to default to
-        // handed back a project-controlled value: a repository could ship
-        // `VERYFRONT_PROVIDER_STREAM_IDLE_TIMEOUT_MS=0` and switch off the
-        // host's safety bound, restoring the unbounded stalled stream this
-        // change exists to prevent. Only the excluding reader consults the
-        // provenance `loadEnv` recorded, so the default must stay that one.
+        // `loadEnv` copies project values into the process environment. Consult
+        // its provenance so a project cannot set the stream idle timeout to zero
+        // and disable the host's safety bound.
         setEnv(VERYFRONT_PROVIDER_STREAM_IDLE_TIMEOUT_ENV, "0");
         markEnvFileValue(VERYFRONT_PROVIDER_STREAM_IDLE_TIMEOUT_ENV);
         try {

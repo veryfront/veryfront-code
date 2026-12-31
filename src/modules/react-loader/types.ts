@@ -12,10 +12,8 @@ export interface LoadComponentOptions {
    * development semantics: no minification, no tree shaking, inline
    * sourcemaps, MDX development mode, and the dev-only SSR loader branches.
    *
-   * Required, not optional with a default, because an omitted flag used to
-   * resolve to `true` and hand a production render development semantics. A
-   * required field moves that failure from a silent runtime downgrade to a
-   * `deno task typecheck` failure in CI.
+   * Require an explicit mode so production renders cannot silently inherit
+   * development settings.
    */
   dev: boolean;
   moduleServerUrl?: string;

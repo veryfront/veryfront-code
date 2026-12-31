@@ -1989,11 +1989,8 @@ describe("Proxy Handler", () => {
     });
 
     it("returns 404 for a hosted environment root that names no project", async () => {
-      // staging.veryfront.com parses as an environment root: a veryfront domain
-      // with slug null. It used to be forwarded with x-project-slug: "", which
-      // the runtime answers 502 "Missing project context" — a config gap
-      // reported as an upstream failure. It is the same condition a custom
-      // domain answers 404 for.
+      // An environment root has no slug. Forwarding an empty `x-project-slug`
+      // would turn a missing project into an upstream 502.
       const { server, port } = createMockServer((req: Request) => {
         const { pathname } = new URL(req.url);
         if (pathname === "/auth/token") return createTokenResponse();
@@ -2121,10 +2118,8 @@ describe("Proxy Handler", () => {
       await handler.close();
     });
 
-    // Regression test for the ai-chatbot.veryfront.com incident (#1054): bare
-    // {slug}.veryfront.com is intentionally unsupported, so the handler treats it as a
-    // custom domain, the token mint returns "Project not found for domain", and the
-    // user previously saw a misleading 502. Must resolve to a clean 404.
+    // Bare {slug}.veryfront.com hosts use custom-domain lookup. A missing
+    // project there is a 404, even when token minting reports it (#1054).
     it("returns 404 when custom domain token mint reports no project for domain", async () => {
       const { server, port } = createMockServer((req: Request) => {
         const { pathname } = new URL(req.url);
@@ -4094,9 +4089,7 @@ describe("Proxy Handler", () => {
         return createNotFoundResponse();
       });
 
-      // Configure a real key, then present a JWS whose signature was NOT minted
-      // by the corresponding private key. Header presence must no longer grant
-      // the internal bypass.
+      // The signature must match the configured key. A header alone cannot grant the bypass.
       const { publicKeyPem } = await mintControlPlaneJws();
       const forged = await mintControlPlaneJws(); // different, unrelated keypair
       const previousKey = Deno.env.get("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY");

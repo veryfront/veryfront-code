@@ -156,8 +156,8 @@ function recordingDeployProject(
 }
 
 /**
- * A verified Preview whose URL shares no pattern with the preview hostname
- * `up` used to rebuild locally, so tests can tell the two apart.
+ * A verified Preview with a distinct URL so tests can distinguish the API's
+ * result from a locally constructed hostname.
  */
 const VERIFIED_RESULT: LiveSourceResult = {
   projectId: "project-verified",

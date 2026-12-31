@@ -9,11 +9,8 @@ import {
 } from "./cache-repository.ts";
 import type { RepositoryContext } from "../types.ts";
 
-// NOTE: basic MemoryCacheRepository behaviour (get/set, delete, deleteByPrefix,
-// stats/hitRate, has-expiry, buildScopedKey, memory factory) is already covered
-// by ../repositories.test.ts. This adjacent suite intentionally covers only the
-// gaps: MemoryCacheRepository TTL pruning + LRU eviction, and the entire
-// MultiTierCacheRepository (previously untested).
+// See ../repositories.test.ts for basic MemoryCacheRepository operations.
+// This suite covers TTL pruning, LRU eviction and MultiTierCacheRepository.
 const CTX: RepositoryContext = {
   projectId: "proj",
   environment: "production",

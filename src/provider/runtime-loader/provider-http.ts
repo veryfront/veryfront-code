@@ -475,18 +475,10 @@ interface ProviderErrorBodyContext extends ParsedProviderErrorBody {
 }
 
 /**
- * Google's canonical `google.rpc.Code` for a request the API rejected as
- * malformed. It arrives in `error.status`, where Anthropic and the
- * OpenAI-compatible providers put `invalid_request_error` in `error.type` --
- * the same meaning under a different key, and the reason a Google 400 used to
- * reach classification carrying neither its body nor its own wording.
- *
- * The classifier in `src/chat/provider-errors.ts` has to recognise the same
- * envelope for a preserved body to be worth anything. Preserving without
- * classifying, or classifying without preserving, leaves the provider exactly
- * as opaque as before, so the end-to-end tests in
- * `src/chat/provider-errors.test.ts` drive both halves through the real
- * `buildProviderError` and fail if they drift apart.
+ * Google reports malformed requests in `error.status`. Anthropic and
+ * OpenAI-compatible providers use `invalid_request_error` in `error.type`.
+ * Keep this body filter in sync with the classifier in `src/chat/provider-errors.ts`
+ * so the provider's explanation survives both stages.
  */
 const GOOGLE_INVALID_ARGUMENT_STATUS = "INVALID_ARGUMENT";
 

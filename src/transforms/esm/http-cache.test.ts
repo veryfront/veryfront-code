@@ -208,6 +208,54 @@ async function withIsolatedHttpCache<T>(
   }
 }
 
+describe("HTTP cache lookup handoff", () => {
+  it("reuses a bundle published during a concurrent cache miss", async () => {
+    const lookupMissed = Promise.withResolvers<void>();
+    const releaseLookup = Promise.withResolvers<void>();
+    const originalStat = Deno.stat;
+    let blocked = false;
+    let fetchCount = 0;
+    const mockFetch = (() => {
+      fetchCount++;
+      return Promise.resolve(
+        new Response("export const value = 1;", {
+          headers: { "content-type": "application/javascript" },
+        }),
+      );
+    }) as typeof fetch;
+    await withIsolatedHttpCache("vf-http-lookup-handoff-", mockFetch, async (cacheDir) => {
+      Deno.stat = async (path) => {
+        try {
+          return await originalStat(path);
+        } catch (error) {
+          if (
+            !blocked && String(path).startsWith(cacheDir) && String(path).endsWith(".mjs") &&
+            error instanceof Deno.errors.NotFound
+          ) {
+            blocked = true;
+            lookupMissed.resolve();
+            await releaseLookup.promise;
+          }
+          throw error;
+        }
+      };
+      const url = "https://esm.sh/shared-module";
+      const delayed = cacheModuleToLocal(url, cacheDir);
+      try {
+        await lookupMissed.promise;
+        const published = await cacheModuleToLocal(url, cacheDir);
+        releaseLookup.resolve();
+        assertEquals(await delayed, published);
+        assertEquals(fetchCount, 1);
+      } finally {
+        releaseLookup.resolve();
+        await Promise.allSettled([delayed]);
+        Deno.stat = originalStat;
+      }
+    });
+  });
+});
+
 describe("compact library HTTP graphs", () => {
   for (
     const specifier of [

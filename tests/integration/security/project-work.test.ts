@@ -151,6 +151,48 @@ workerSuite("project work in a project worker", () => {
     return JSON.parse(response.output).result;
   }
 
+  it("disposes each tool invocation before returning and leaves another worker alive", async () => {
+    const { pool, workers } = startPool();
+    const sibling = await pool.execute("sibling", ["/test/project-work"], callRequest("echo"));
+    assertEquals(sibling.type, "work-result");
+    const execute = pool.executeDisposable.bind(pool);
+    for (let index = 0; index < 2; index++) {
+      const answer = await execute("tool", ["/test/project-work"], callRequest("echo"));
+      assert(answer.type === "work-result");
+      assertEquals(JSON.parse(answer.output).result.calls, 1);
+      assertEquals(workers.at(-1)!.status, "terminated");
+      assertEquals(workers[0]!.status, "idle");
+    }
+  });
+
+  it("disposes a tool that reports an error", async () => {
+    const { pool, workers } = startPool();
+    const answer = await pool.executeDisposable(
+      "tool",
+      ["/test/project-work"],
+      callRequest("fails"),
+    );
+    assertEquals(answer.type, "error");
+    assertEquals(workers[0]!.status, "terminated");
+  });
+
+  it("stops a cancelled disposable tool before rejecting without stopping another worker", async () => {
+    const { pool, workers } = startPool();
+    await pool.execute("sibling", ["/test/project-work"], callRequest("echo"));
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const pending = pool.executeDisposable("tool", ["/test/project-work"], callRequest("slow"), {
+      signal: controller.signal,
+      hostServices: { "agent-tool-data-event": () => Promise.resolve(started.resolve()) },
+    });
+    pending.catch(() => {});
+    await started.promise;
+    controller.abort(new Error("cancelled"));
+    await assertRejects(() => pending);
+    assertEquals(workers.at(-1)!.status, "terminated");
+    assertEquals(workers[0]!.status, "idle");
+  });
+
   /** Runs a tool that never ends, and settles once its code has started. */
   async function startEndless(
     running: Pick<ProjectWorker, "execute">,
