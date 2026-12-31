@@ -6,7 +6,7 @@
  * process that evaluates it. The scenario is the first argument.
  */
 import "../../_helpers/contract-init.ts";
-import { Buffer } from "node:buffer";
+import { checkProjectProcess, fixtureCredential } from "./runner-inputs.fixture.ts";
 import {
   assert,
   assertEquals,
@@ -78,37 +78,10 @@ for (const [path, source] of Object.entries(files)) {
   adapter.fs.files.set(path, source);
 }
 
-// Observe the bytes the host writes to each runner, including bootstrap and binary
-// data. A credential in an unused field still reaches the project process.
-const streams: Buffer[][] = [];
-const listen = Deno.listen;
-Deno.listen = new Proxy(listen, {
-  apply(target, receiver, args) {
-    const listener: Deno.Listener = Reflect.apply(target, receiver, args);
-    if (listener.addr.transport !== "unix" || !listener.addr.path.endsWith("/control.sock")) {
-      return listener;
-    }
-    const accept = listener.accept.bind(listener);
-    listener.accept = async () => {
-      const connection = await accept();
-      const chunks: Buffer[] = [];
-      streams.push(chunks);
-      const write = connection.write.bind(connection);
-      connection.write = async (data) => {
-        const written = await write(data);
-        chunks.push(Buffer.from(data.subarray(0, written)));
-        return written;
-      };
-      return connection;
-    };
-    return listener;
-  },
-});
-
 const credentials = {
-  bearer: crypto.randomUUID(),
-  api: crypto.randomUUID(),
-  inference: crypto.randomUUID(),
+  bearer: fixtureCredential(),
+  api: fixtureCredential(),
+  inference: fixtureCredential(),
 };
 const taskId = `task-${crypto.randomUUID()}`;
 const evalId = `eval-${crypto.randomUUID()}`;
@@ -157,20 +130,13 @@ async function execute(
   return JSON.parse(text);
 }
 
-try {
+async function run() {
   const task = await execute(taskId, { target: "task:where" });
   const evaluation = await execute(evalId, {
     target: "task:eval",
     config: { eval_id: "eval:where" },
   });
   if (scenario === "runner") {
-    const messages = streams.map((chunks) => Buffer.concat(chunks));
-    for (const id of [taskId, evalId]) {
-      assert(messages.some((bytes) => bytes.includes(id)), "Missing run from captured traffic");
-    }
-    for (const [name, value] of Object.entries(credentials)) {
-      assert(!messages.some((bytes) => bytes.includes(value)), `${name} credential reached runner`);
-    }
     assertEquals(task.success, true, JSON.stringify(task));
     assertNotEquals((task.result as { pid: number }).pid, Deno.pid);
     // The report goes to an HTTPS endpoint only, which this fixture has not.
@@ -184,8 +150,12 @@ try {
     assertEquals(Object.keys(getWorkerPool().getStats().workers), []);
   }
   assertEquals(Reflect.get(globalThis, MARKER), undefined);
+}
+
+try {
+  if (scenario === "runner") await checkProjectProcess(credentials, [taskId, evalId], run);
+  else await run();
 } finally {
-  Deno.listen = listen;
   await getWorkerPool().shutdown();
   await app.shutdown();
   await control.shutdown();

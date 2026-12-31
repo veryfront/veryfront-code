@@ -9,6 +9,8 @@ import {
 import { DIRECTORY_PREFIXES, LOG_PREFIX_MDX_LOADER, MODULE_EXTENSIONS } from "../constants.ts";
 import { getLocalFs } from "../cache/index.ts";
 import { canonicalizeContainedModulePath } from "./module-path.ts";
+import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
+import { MAX_MDX_MODULE_CODE_BYTES, ModuleSourceLimitError } from "../module-fetcher/limits.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 
 const logger = rendererLogger.component("file-finder");
@@ -67,7 +69,40 @@ export async function resolveModuleFile(
   const rawPath = isFramework ? withoutVfModules.slice(FRAMEWORK_PREFIX.length) : withoutVfModules;
   const filePathWithoutJs = rawPath.replace(/\?.*$/s, "").replace(/\.js$/, "");
 
-  const hasKnownExt = MODULE_EXTENSIONS.some((ext) => filePathWithoutJs.endsWith(ext));
+  // Once a project source has been selected, filesystem extension fallback
+  // must not change its identity, including after an indexed lookup.
+  const readExactProjectFile = readers?.project ??
+    (async (path: string) => {
+      try {
+        return (await captureBoundedTextReader(adapter.fs).readUtf8(
+          path,
+          MAX_MDX_MODULE_CODE_BYTES,
+          "Project module",
+        )).content;
+      } catch (error) {
+        if (error instanceof TypeError && error.cause instanceof RangeError) {
+          throw new ModuleSourceLimitError(
+            normalizedPath,
+            MAX_MDX_MODULE_CODE_BYTES + 1,
+            MAX_MDX_MODULE_CODE_BYTES,
+          );
+        }
+        throw error;
+      }
+    });
+
+  const hasKnownExt = /\.(?:[cm]?[jt]sx?|mdx?)$/.test(filePathWithoutJs);
+  if (!isFramework && hasKnownExt) {
+    // Source-qualified addresses name one file. Index resolvers and directory
+    // fallbacks can substitute a sibling, so read that file directly.
+    const useLocalPath = projectDir !== undefined && !adapter.fs.resolveFile;
+    const path = useLocalPath
+      ? join(stripTrailingSlashes(projectDir), filePathWithoutJs)
+      : filePathWithoutJs;
+    const readProjectFile = readers?.project ??
+      (useLocalPath ? (path: string) => getLocalFs().readTextFile(path) : readExactProjectFile);
+    return await tryReadFile(path, readProjectFile);
+  }
   const filePathWithoutExt = hasKnownExt
     ? filePathWithoutJs.replace(/\.(tsx|ts|jsx|js|mdx)$/, "")
     : filePathWithoutJs;
@@ -79,7 +114,7 @@ export async function resolveModuleFile(
       if (!resolvedPath) continue;
 
       try {
-        const content = await (readers?.project(resolvedPath) ?? adapter.fs.readFile(resolvedPath));
+        const content = await readExactProjectFile(resolvedPath);
         logger.debug(`${LOG_PREFIX_MDX_LOADER} Found file via index`, {
           normalizedPath,
           basePath,
@@ -107,12 +142,6 @@ export async function resolveModuleFile(
     const readProjectFile = readers?.project ?? ((path: string) => localFs.readTextFile(path));
 
     for (const prefix of DIRECTORY_PREFIXES) {
-      if (hasKnownExt) {
-        const absolutePath = join(normalizedProjectDir, prefix + filePathWithoutJs);
-        const result = await tryReadFile(absolutePath, readProjectFile);
-        if (result) return result;
-      }
-
       for (const ext of MODULE_EXTENSIONS) {
         const absolutePath = join(normalizedProjectDir, prefix + filePathWithoutExt + ext);
         const result = await tryReadFile(absolutePath, readProjectFile);
@@ -149,7 +178,9 @@ export async function resolveModuleFile(
 
   const resolvedFrameworkPath = await resolveFrameworkSourcePath(filePathWithoutJs, {
     fileSystem: localFs,
-    extensions: [".tsx.src", ".ts.src", ".jsx.src", ".js.src", ".tsx", ".ts", ".jsx", ".js"],
+    extensions: hasKnownExt
+      ? ["", ".src"]
+      : [".tsx.src", ".ts.src", ".jsx.src", ".js.src", ".tsx", ".ts", ".jsx", ".js"],
     includeIndexFallback: false,
   });
   if (resolvedFrameworkPath) {

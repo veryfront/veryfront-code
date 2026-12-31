@@ -182,13 +182,15 @@ export function buildRSCActionUrl(
 }
 
 function normalizeReleaseAssetModulePath(path: string): string {
-  return path
-    .replace(/^\/+_vf_modules\//, "")
-    .replace(/^\/+/, "")
-    .replace(/\.js$/, "");
+  // Only module endpoint URLs add a transport suffix. In a logical
+  // reference such as /Counter.js, .js belongs to the source filename.
+  const key = path.replace(/^\/+/, "");
+  return key.startsWith("_vf_modules/")
+    ? key.slice("_vf_modules/".length).replace(/\.js$/, "")
+    : key;
 }
 
-const RELEASE_ASSET_SOURCE_EXTENSION = /\.(tsx|ts|jsx|mdx|js)$/;
+const RELEASE_ASSET_SOURCE_EXTENSION = /\.(tsx|ts|jsx|mdx|js|mjs)$/;
 
 function releaseAssetModuleCandidates(path: string): string[] {
   const normalized = normalizeReleaseAssetModulePath(path);
@@ -200,6 +202,7 @@ function releaseAssetModuleCandidates(path: string): string[] {
       `${normalized}.jsx`,
       `${normalized}.mdx`,
       `${normalized}.js`,
+      `${normalized}.mjs`,
     );
   }
   return Array.from(new Set(candidates));
@@ -211,12 +214,14 @@ export function resolveReleaseAssetModuleUrl(
 ): string | null {
   if (!releaseAssetModules) return null;
 
-  for (const candidate of releaseAssetModuleCandidates(path)) {
-    const url = releaseAssetModules[candidate];
-    if (url) return url;
-  }
-
-  return null;
+  const exact = releaseAssetModules[path];
+  if (exact) return exact;
+  const matches = releaseAssetModuleCandidates(path)
+    .map((candidate) => releaseAssetModules[candidate])
+    .filter((url): url is string => typeof url === "string" && url.length > 0);
+  // Older references omit the source ending. Leave ambiguous addresses to
+  // the module endpoint, which reports that no unique source can answer them.
+  return matches.length === 1 ? matches[0]! : null;
 }
 
 export function buildClientModuleUrl(options: ClientModuleUrlOptions): string | null {

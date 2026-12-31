@@ -47,6 +47,7 @@ export function resolveKnownModulePathWithExtensions(
   knownPaths: Set<string>,
   extensions: readonly string[],
 ): string | null {
+  const isModuleAddress = /^\/?_vf_modules\//.test(path);
   const normalized = normalizeLogicalPath(
     path
       .replace(/^\/?_vf_modules\//, "")
@@ -56,6 +57,14 @@ export function resolveKnownModulePathWithExtensions(
   if (!normalized) return null;
 
   if (normalized.startsWith("_veryfront/")) return null;
+  // Only module endpoint addresses carry a transport suffix. Authored filenames
+  // may themselves have multiple endings and must retain their exact identity.
+  // Generated addresses retain the source ending before the transport suffix.
+  // They must never fall back to another source with the same stem.
+  if (isModuleAddress && /\.(tsx?|jsx?|mjs|mdx)\.js$/.test(normalized)) {
+    const sourcePath = normalized.slice(0, -3);
+    return knownPaths.has(sourcePath) ? sourcePath : null;
+  }
   if (knownPaths.has(normalized)) return normalized;
 
   const existingExtension = extensions.find((ext) => normalized.endsWith(ext));

@@ -21,6 +21,12 @@ import { getMdxModuleCacheVariant } from "./module-fetcher/cache-keys.ts";
 
 describe("transforms/mdx/esm-module-loader/cache-format", () => {
   describe("namespaces", () => {
+    it("isolates path indexes written before source-qualified publication", () => {
+      const { sourcePath, ...legacy } = buildMdxEsmCacheSchemaSample();
+      assertEquals(sourcePath, "_vf_modules/__vf_sample__/project/Button.tsx.js");
+      assertEquals(createCacheNamespace("mdx-esm", legacy) === MDX_ESM_CACHE_NAMESPACE, false);
+    });
+
     it("exposes non-empty, distinct cache namespaces", () => {
       assertEquals(typeof MDX_ESM_CACHE_NAMESPACE, "string");
       assertEquals(MDX_ESM_CACHE_NAMESPACE.length > 0, true);

@@ -697,10 +697,13 @@ function toRequestUrl(input: RequestInfo | URL): URL {
 }
 
 /** Install the unit-suite-only React ESM transport until the returned cleanup runs. */
-export function installOfflineReactTransportForTests(): () => void {
+export function installOfflineReactTransportForTests(
+  options: { onRequest?: (url: URL) => void } = {},
+): () => void {
   const hostFetch = __getCapturedHostFetchForTests();
   const fetchWithOfflineReact: typeof globalThis.fetch = async (input, init) => {
     const url = toRequestUrl(input);
+    options.onRequest?.(url);
     return await createOfflineReactModuleResponseForTests(url) ?? await hostFetch(input, init);
   };
   return __installOutboundFetchTransportForTests({
