@@ -17,6 +17,10 @@ import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { isFrontmatterSyntaxError } from "./frontmatter-extractor.ts";
 
 const logger = rendererLogger.component("mdx-compiler");
+
+/** Compiled MDX reads the overrides of the nearest `MDXProvider` from here. */
+const MDX_PROVIDER_IMPORT_SOURCE = "veryfront/mdx";
+
 const ObjectPrototypeHasOwnProperty = Object.prototype.hasOwnProperty;
 const ReflectApply = Reflect.apply;
 const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
@@ -120,6 +124,7 @@ export function compileMDXRuntime(
           target,
           baseUrl,
           studioEmbed,
+          providerImportSource: MDX_PROVIDER_IMPORT_SOURCE,
           ...(preserveImports === undefined ? {} : { preserveImports }),
         });
       } catch (error) {

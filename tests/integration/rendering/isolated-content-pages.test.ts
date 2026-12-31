@@ -66,6 +66,17 @@ export default function ContextLayout({ children }) {
 }
 `;
 
+const PROVIDER_LAYOUT = `import { MDXProvider } from "veryfront/mdx";
+const components = {
+  h1: (props) => <h1 className="own" {...props} />,
+  Notice: ({ children }) => <aside>{children}</aside>,
+};
+export default function ProviderLayout({ children }) {
+  return <MDXProvider components={components}>{children}</MDXProvider>;
+}
+`;
+const PROVIDED = ['<h1 class="own" id="guide">Guide</h1>', "<aside>Read this</aside>"];
+
 async function setIsolation(on: boolean): Promise<void> {
   for (const flag of ISOLATION_FLAGS) {
     if (on) Deno.env.set(flag, "1");
@@ -139,7 +150,7 @@ describe("Markdown and MDX pages rendered in the project worker", () => {
     await setIsolation(false);
   });
 
-  const PAGES: Array<[string, string, Record<string, string>]> = [
+  const PAGES: Array<[string, string, Record<string, string>, string[]?]> = [
     ["a Markdown page", "guide", {
       "app/layout.tsx": ROOT_LAYOUT,
       "app/guide/page.md":
@@ -174,6 +185,15 @@ import { Card } from "../../ui/card.tsx";
     ["an MDX page whose name starts with a dot", "docs/.draft", {
       "pages/docs/.draft.mdx": "# Draft\n",
     }],
+    ["an MDX page inside an MDXProvider in the App Router", "guide", {
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/guide/layout.tsx": PROVIDER_LAYOUT,
+      "app/guide/page.mdx": "# Guide\n\n<Notice>Read this</Notice>\n",
+    }, PROVIDED],
+    ["an MDX page inside an MDXProvider in the Pages Router", "guide", {
+      "pages/layout.tsx": PROVIDER_LAYOUT,
+      "pages/guide.mdx": "# Guide\n\n<Notice>Read this</Notice>\n",
+    }, PROVIDED],
     ["nested MDX layouts", "docs/guide", {
       "app/layout.tsx": ROOT_LAYOUT,
       "app/docs/layout.mdx": `---
@@ -200,11 +220,12 @@ import { Card } from "../../ui/card.tsx";
     }],
   ];
 
-  for (const [name, slug, files] of PAGES) {
+  for (const [name, slug, files, shown = []] of PAGES) {
     it(`renders ${name} as the host does`, async () => {
       await inProject(files, async (projectDir) => {
         // The host keeps the modules it evaluates, so the worker goes first.
         const isolated = await render(projectDir, slug, true);
+        for (const markup of shown) assertStringIncludes(isolated, markup);
         const isolatedData = await pageData(projectDir, slug, true);
         assertEquals(takeEvaluatedOnHost(), []);
         assertEquals(isolated, await render(projectDir, slug, false));

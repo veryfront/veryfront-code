@@ -1,6 +1,7 @@
 import * as React from "react";
 import { serverLogger } from "#veryfront/utils";
 import { renderToStringAdapter } from "#veryfront/react";
+import { callComponentDirectly } from "#veryfront/react/direct-component-call.ts";
 import type { ReactServerRuntime } from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
 import type { ClientComponentMeta, RSCNode } from "../types.ts";
 import {
@@ -61,7 +62,7 @@ export async function renderTree<Props extends RSCComponentProps = RSCComponentP
   try {
     const element = Component.prototype?.render
       ? runtimeReact.createElement(Component as React.ComponentClass<Props>, props)
-      : await (Component as React.FC<Props>)(props);
+      : await callComponentDirectly(() => (Component as React.FC<Props>)(props));
 
     if (!element) return { type: "html", html: "" };
     if (runtimeReact.isValidElement(element)) {
@@ -245,9 +246,11 @@ async function renderBoundaryChild(
       };
     }
 
-    const rendered = Component.prototype?.render
-      ? new (Component as React.ComponentClass<RSCComponentProps>)(props).render()
-      : await (Component as React.FC<RSCComponentProps>)(props);
+    const rendered = await callComponentDirectly(() =>
+      Component.prototype?.render
+        ? new (Component as React.ComponentClass<RSCComponentProps>)(props).render()
+        : (Component as React.FC<RSCComponentProps>)(props)
+    );
     const renderedChildren = await renderBoundaryChildren(
       rendered,
       clientManifest,

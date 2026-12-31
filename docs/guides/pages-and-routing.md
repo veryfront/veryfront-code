@@ -256,6 +256,10 @@ export default function DocsLayout({ children }: { children: React.ReactNode }) 
 }
 ```
 
+An entry with another name supplies a component. With `components={{ Callout }}`,
+MDX inside the provider can use `<Callout />` without an import. MDX files that
+a page imports get the same entries. Markdown (`.md`) pages don't use them.
+
 Nested providers inherit entries from outer providers. A nearer provider wins
 for duplicate keys. Call `useMDXComponents(localOverrides)` when a component
 needs the effective map; local entries take final precedence.

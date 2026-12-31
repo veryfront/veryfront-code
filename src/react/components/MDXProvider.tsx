@@ -1,7 +1,26 @@
 import React, { createContext, useContext, useMemo } from "react";
+import { isDirectComponentCall } from "#veryfront/react/direct-component-call.ts";
 import type { MDXComponents } from "#veryfront/types";
 
-const MDXContext = createContext<MDXComponents>({});
+const MDX_CONTEXTS_SYMBOL = Symbol.for("veryfront.react.mdx-contexts");
+const globalMdxContexts = globalThis as typeof globalThis & {
+  [MDX_CONTEXTS_SYMBOL]?: WeakMap<typeof createContext, React.Context<MDXComponents>>;
+};
+
+// A layout and the MDX page inside it can load this module from different
+// addresses, and must still share one context. Each React copy keeps its own,
+// because React 18 and React 19 cannot render each other's providers.
+function getMdxContext(): React.Context<MDXComponents> {
+  const contexts = globalMdxContexts[MDX_CONTEXTS_SYMBOL] ??= new WeakMap();
+  let context = contexts.get(createContext);
+  if (!context) {
+    context = createContext<MDXComponents>({});
+    contexts.set(createContext, context);
+  }
+  return context;
+}
+
+const MDXContext = getMdxContext();
 
 /** Props accepted by {@link MDXProvider}. */
 export interface MDXProviderProps {
@@ -31,6 +50,8 @@ export function MDXProvider({
  * Optional local entries override the current provider without mutating it.
  */
 export function useMDXComponents(components?: MDXComponents): MDXComponents {
+  // No provider can be around a component that React does not render.
+  if (isDirectComponentCall()) return { ...components };
   const contextComponents = useContext(MDXContext);
   return useMemo(
     () => ({ ...contextComponents, ...(components ?? {}) }),

@@ -6,6 +6,13 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: `MDXProvider` applies to rendered MDX pages
+
+An `MDXProvider` in a layout or App component now replaces elements in the MDX
+pages it wraps, on the server and in the browser. Until now only `veryfront build`
+applied it. If a project has a provider with overrides you don't want to show,
+remove those entries before you upgrade. Pages without a provider don't change.
+
 ### Changed: Set eval budgets in credits
 
 Use `costCredits` for model comparison policies and recalculate your limits
