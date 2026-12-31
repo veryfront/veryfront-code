@@ -48,6 +48,8 @@ const MIN_TIMEOUT_MS = 500;
 const LATEST_END_MS = 10_000;
 /** How long a release waits after its worker did not get to the page's code in time. */
 const PAUSE_MS = 30_000;
+/** When a page gets another build after visitors took the time of the last one. */
+const GAVE_WAY_RETRY_MS = 10 * 60_000;
 
 export function parseRenderTrialTimeout(value: string | undefined): number {
   const timeoutMs = value?.trim() ? Number(value) : NaN;
@@ -69,6 +71,8 @@ interface ReleaseRecord {
   readonly kept: Set<string>;
   /** When a build of a page last began that no visitor waited for. */
   readonly builtAt: Map<string, number>;
+  /** Pages whose last try found no build, with the reason that was logged. */
+  readonly unbuilt: Map<string, string>;
   pausedUntil: number;
 }
 
@@ -94,7 +98,7 @@ type TrialOutcome =
   | "failed"
   /** Neither the worker nor this process could render the page. */
   | "failed-in-both"
-  /** The server had no room for the build that a page was to get after its visit. */
+  /** The server had no room, or not for long enough, for the build that a page was to get after its visit. */
   | "build-skipped"
   | "build-failed";
 
@@ -118,6 +122,7 @@ export function recordReadyPages(release: TrialRelease, paths: Iterable<string>)
       rendered: new Set(),
       kept: new Set(),
       builtAt: new Map(),
+      unbuilt: new Map(),
       pausedUntil: 0,
     });
   }
@@ -170,6 +175,11 @@ export class RenderTrial {
 
   constructor(private readonly input: RenderTrialInput, private readonly record: ReleaseRecord) {}
 
+  /** Whether this process will probably render the page, as the last try found no build. */
+  get isUnlikely(): boolean {
+    return this.record.unbuilt.has(this.input.path);
+  }
+
   /**
    * Render in the project's worker. Resolves with `undefined` when this process
    * has to render the page. Rejects only with an answer that the page itself
@@ -201,6 +211,7 @@ export class RenderTrial {
         "Render in the project worker",
       );
       if (provisional.accept()) {
+        this.record.unbuilt.delete(this.input.path);
         if (!this.record.rendered.has(this.input.path)) {
           this.record.rendered.add(this.input.path);
           this.#log("rendered");
@@ -230,19 +241,34 @@ export class RenderTrial {
     const inBoth = failure.outcome === "failed" && error !== undefined &&
       !isSSRControlOutcome(error);
     const reason = this.#build ? this.#startBuild(this.#build) : failure.reason;
+    if (failure.outcome === "not-built" && !this.#isNews(reason)) return;
     this.#log(inBoth ? "failed-in-both" : failure.outcome, reason);
+  }
+
+  /** Whether the page did not lack its build for the same reason before. A build that starts is always news. */
+  #isNews(reason: string): boolean {
+    const { unbuilt } = this.record;
+    const known = unbuilt.get(this.input.path) === reason;
+    unbuilt.set(this.input.path, reason);
+    return !known || reason === "build-follows";
   }
 
   /** Build the page for later visits, or say why not. */
   #startBuild(build: PageBuild): string {
-    const { builtAt } = this.record;
+    const { builtAt, unbuilt } = this.record;
     const { path } = this.input;
     if (Date.now() - (builtAt.get(path) ?? -Infinity) < LASTING_BUILD_MS) return "built-lately";
-    const started = startSpareBuild((giveWay) => {
+    const started = startSpareBuild(async (giveWay) => {
       builtAt.set(path, Date.now());
-      return build(giveWay);
+      await build(giveWay);
+      unbuilt.delete(path);
     }, {
-      skipped: (reason) => this.#log("build-skipped", reason),
+      skipped: (reason) => {
+        if (reason === "gave-way") {
+          builtAt.set(path, Date.now() - LASTING_BUILD_MS + GAVE_WAY_RETRY_MS);
+        }
+        this.#log("build-skipped", reason);
+      },
       failed: (error) => this.#log("build-failed", failureReason(error)),
     });
     return started ? "build-follows" : "other-build";

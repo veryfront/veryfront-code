@@ -295,7 +295,41 @@ describe("rendering/project-render-trial", () => {
       // The time limit of the build ends the wait too.
       cancel.abort(new ProjectBuildLimitError("too long"));
       await __spareBuildForTests();
-      assertEquals(outcomes().at(-1), "build-failed service-overloaded");
+      assertEquals(outcomes().at(-1), "build-skipped gave-way");
+    });
+
+    it("is built again sooner when visitors took the time of the last build", async () => {
+      const crowded = async (giveWay: GiveWay) => {
+        load.visitors = true;
+        await giveWay(AbortSignal.timeout(3_600_000));
+      };
+      await visit(crowded);
+      for (let second = 0; second < 92; second++) await time.tickAsync(1_000);
+      await __spareBuildForTests();
+      load.visitors = false;
+      assertEquals(outcomes(), ["not-built build-follows", "build-skipped gave-way"]);
+      await time.tickAsync(9 * 60_000);
+      await visit(() => Promise.resolve());
+      assertEquals(outcomes(), ["not-built built-lately"]);
+      await time.tickAsync(60_000);
+      await visit(() => Promise.resolve());
+      await __spareBuildForTests();
+      assertEquals(outcomes(), ["not-built build-follows"]);
+    });
+
+    it("is logged once for the same reason, and expected here until it has a build", async () => {
+      assertEquals(startRenderTrial(PAGE)?.isUnlikely, false);
+      await visit(() => Promise.reject(new Error("broken")));
+      await __spareBuildForTests();
+      outcomes();
+      for (const _visit of [1, 2, 3]) await visit(() => Promise.resolve());
+      assertEquals(outcomes(), ["not-built built-lately"]);
+      assertEquals(startRenderTrial(PAGE)?.isUnlikely, true);
+      await time.tickAsync(3_600_000);
+      await visit(() => Promise.resolve());
+      assertEquals(startRenderTrial(PAGE)?.isUnlikely, true);
+      await __spareBuildForTests();
+      assertEquals(startRenderTrial(PAGE)?.isUnlikely, false);
     });
 
     it("is not built when the build could not be used", async () => {
