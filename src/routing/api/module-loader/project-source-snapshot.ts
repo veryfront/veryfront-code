@@ -237,6 +237,27 @@ export async function createProjectSourceSnapshot(
     }
   }
 
+  /**
+   * The size of the file that reading `path` gives. A hosted read may take a
+   * file with another ending, which `stat` does not look for.
+   */
+  async function sizeOf(path: string): Promise<number> {
+    const { fs } = adapter;
+    const candidates = isExtendedFSAdapter(fs)
+      ? identityCandidates(path, stripKnownExtension(path, READ_OPERATION_EXTENSION_PRIORITY))
+      : [path];
+    for (const candidate of candidates) {
+      try {
+        const info = await fs.stat(candidate);
+        if (!info.isDirectory) return info.size;
+      } catch (error) {
+        if (!isUnusablePathError(error)) throw error;
+      }
+    }
+    // The read reports what is missing.
+    return 0;
+  }
+
   // A path is authorized once per build, so every use of it gets one file.
   function read(path: string): Promise<ProjectSourceFile> {
     const logicalPath = pathHelper.resolve(path);
@@ -256,7 +277,7 @@ export async function createProjectSourceSnapshot(
     let contents = snapshots.get(readPath);
     if (!contents) {
       contents = recordFailure(async () => {
-        if (maxFileBytes !== undefined && (await adapter.fs.stat(readPath)).size > maxFileBytes) {
+        if (maxFileBytes !== undefined && await sizeOf(readPath) > maxFileBytes) {
           refusedLongFile = true;
           throw new RangeError("A source file is too long to read in the background");
         }

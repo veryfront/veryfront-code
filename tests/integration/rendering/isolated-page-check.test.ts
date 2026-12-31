@@ -544,6 +544,20 @@ describe("rendering/isolated-page-check", () => {
     ]);
   });
 
+  it("reads the file that a request reads for an import without an ending", async () => {
+    const label = 'export const label = "shown";\n';
+    const files = {
+      "lib/label.ts": label,
+      "lib/label.tsx": `import "veryfront/schemas";\n${label}`,
+      "pages/index.tsx": PAGE.replace("label.ts", "label"),
+    };
+    const logged = await visitStoredProject(
+      { name: "page-check-ending", stage: "check", files },
+      2,
+    );
+    assertEquals(logged.at(-1)?.problems, ['the framework import "veryfront/schemas"']);
+  });
+
   it("checks no preview and no project without a known stage", async () => {
     const preview = { name: "page-check-preview", environment: "preview", stage: "check" } as const;
     assertEquals(await visitStoredProject(preview, 0), []);

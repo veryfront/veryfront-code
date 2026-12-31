@@ -162,6 +162,7 @@ export interface RuntimeWindow extends VeryfrontWindowGlobals {
   veryFrontRouter?: {
     /** Goes up with every navigation that it starts. */
     navigationSequence: number;
+    destroy?(): void;
     isOpening(href: string, origin: { event: unknown; sequence: number }): boolean;
   };
   /** The event that listeners are running for. */

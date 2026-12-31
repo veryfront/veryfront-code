@@ -17,7 +17,7 @@ import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suf
 import { hasControlCharacters } from "./string-validation.ts";
 
 /** Browser module source extensions eligible for transform. */
-export const BROWSER_MODULE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js", ".mdx"];
+export const BROWSER_MODULE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".mdx"];
 /** Runtime-loadable extensions eligible for server-only import traversal. */
 export const SERVER_MODULE_EXTENSIONS = [
   ".json",

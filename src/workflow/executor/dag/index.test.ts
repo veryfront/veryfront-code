@@ -5063,6 +5063,95 @@ describe("DAGExecutor", () => {
       assertEquals(boundaries, [["first"], [], ["second"], []]);
     });
 
+    describe("joining a settled batch with the next admission", () => {
+      const chain = (first: Record<string, unknown> = {}): WorkflowNode[] => [
+        { id: "first", dependsOn: [], config: { type: "step", ...first } as any },
+        { id: "second", dependsOn: ["first"], config: { type: "step" } as any },
+        { id: "third", dependsOn: ["second"], config: { type: "step" } as any },
+      ];
+      async function run(
+        nodes: WorkflowNode[],
+        canJoinSettledSave: () => boolean,
+        extra: Partial<ConstructorParameters<typeof DAGExecutor>[0]> = {},
+        signal?: AbortSignal,
+      ) {
+        const saves: Array<Record<string, string>> = [];
+        const result = await new DAGExecutor({
+          stepExecutor: createMockStepExecutor(),
+          onNodeStatesChanged: ({ nodeStatePatch }) => {
+            saves.push(
+              Object.fromEntries(
+                Object.entries(nodeStatePatch.set).map(([id, state]) => [id, state.status]),
+              ),
+            );
+          },
+          canJoinSettledSave,
+          ...extra,
+        }).execute(nodes, createTestRun(), undefined, signal).catch((error: unknown) => error);
+        return { saves, result };
+      }
+
+      it("saves the end of one step with the start of the next, before that one runs", async () => {
+        const order: string[] = [];
+        await run(chain(), () => true, {
+          stepExecutor: new MockStepExecutor(new Map(), (node) => {
+            order.push(`run ${node.id}`);
+            return { success: true, output: node.id, executionTime: 1 };
+          }),
+          onNodeStatesChanged: ({ nodeStatePatch }) => {
+            order.push(
+              Object.entries(nodeStatePatch.set).map(([id, state]) => `${id} ${state.status}`)
+                .join(", "),
+            );
+          },
+        });
+        assertEquals(order, [
+          "first running",
+          "run first",
+          "first completed, second running",
+          "run second",
+          "second completed, third running",
+          "run third",
+          "third completed",
+        ]);
+      });
+
+      it("saves a step on its own before it asks whether to pause", async () => {
+        const order: string[] = [];
+        const { result } = await run(chain(), () => false, {
+          onNodeStatesChanged: ({ nodeStates }) => {
+            order.push(`save ${nodeStates.first?.status}`);
+          },
+          shouldPause: () => {
+            order.push("ask");
+            return true;
+          },
+        });
+        assertEquals((result as { paused?: boolean }).paused, true);
+        assertEquals(order, ["save running", "save completed", "ask"]);
+      });
+
+      it("saves a step with a checkpoint on its own", async () => {
+        const { saves } = await run(chain({ checkpoint: true }), () => true);
+        assertEquals(saves[1], { first: "completed" });
+      });
+
+      it("saves a finished step when the run is stopped", async () => {
+        const controller = new AbortController();
+        const { saves } = await run(
+          chain(),
+          () => {
+            controller.abort();
+            return true;
+          },
+          {},
+          controller.signal,
+        );
+        assertEquals(saves.some((save) => save.second !== undefined), false);
+        assertEquals(saves.at(-1), { first: "completed" });
+      });
+    });
+
     it("keeps a parked wait in currentNodes when its batch settles", async () => {
       const boundaries: string[][] = [];
       const exec = new DAGExecutor({

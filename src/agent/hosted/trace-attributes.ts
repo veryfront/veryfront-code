@@ -11,13 +11,7 @@ export type AgentTraceAttributeValue =
 /** Public API contract for agent trace attributes. */
 export type AgentTraceAttributes = Record<string, AgentTraceAttributeValue>;
 
-/**
- * Public API contract for agent trace usage.
- *
- * Carries the billing fields as well as the token counts. The hosted path's run span
- * (named `invoke_agent <agentName>`, not `agent.run`) was reporting tokens and no
- * spend at all, so hosted runs carried no queryable cost on any status.
- */
+/** Token counts and billing details for hosted agent spans. */
 export type AgentTraceUsage = {
   inputTokens?: number;
   outputTokens?: number;
@@ -29,14 +23,10 @@ export type AgentTraceUsage = {
   reasoningTokens?: number;
   billableInputTokens?: number;
   billableOutputTokens?: number;
-  costUsd?: number;
+  // Internal provider costs in USD. Customer charges use credits.
   providerInputCostUsd?: number;
   providerOutputCostUsd?: number;
   providerCostUsd?: number;
-  veryfrontInputChargeUsd?: number;
-  veryfrontOutputChargeUsd?: number;
-  veryfrontChargeUsd?: number;
-  veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: "gateway" | "missing" | "partial";
   billingMode?: "direct" | "deferred";

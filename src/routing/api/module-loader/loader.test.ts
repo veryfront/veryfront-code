@@ -3859,6 +3859,35 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     );
   });
 
+  denoIt("preserves the working-directory helper of a bundled dependency", async () => {
+    const projectDir = await makeTempDir();
+    try {
+      const dependencyDir = join(projectDir, "node_modules", "vfile", "lib");
+      await fs.mkdir(dependencyDir, { recursive: true });
+      await fs.writeTextFile(
+        join(dependencyDir, "minproc.js"),
+        "export {default as minproc} from 'node:process'\n",
+      );
+
+      const modulePath = join(projectDir, "route.js");
+      await fs.writeTextFile(
+        modulePath,
+        [
+          'import { minproc } from "./node_modules/vfile/lib/minproc.js";',
+          "export const GET = () => new Response(String(minproc.cwd().length > 0));",
+        ].join("\n"),
+      );
+
+      const options = { projectDir, modulePath, adapter, config: undefined };
+      assertEquals(await getText(await loadHandlerModule(options)), "true");
+      const prepared = await prepareHandlerModule(options);
+      const route = await loadModuleFromCode(prepared.source, fs, projectDir);
+      assertEquals(await getText(route), "true");
+    } finally {
+      await fs.remove(projectDir, { recursive: true });
+    }
+  });
+
   it("rejects a route with an unconstrained dynamic remote import before request handling", async () => {
     const tmpDir = await makeTempDir();
     const modulePath = join(tmpDir, "dynamic-remote-route.ts");

@@ -1,3 +1,4 @@
+import { runPermissionlessWorker } from "../../_helpers/permissionless-worker.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 
@@ -100,32 +101,17 @@ describe("content analysis package boundary", () => {
         },
       });
     `;
-    const workerUrl = URL.createObjectURL(
-      new Blob([workerSource], { type: "text/javascript" }),
-    );
-    const workerOptions: WorkerOptions & {
-      deno: { permissions: "none" };
-    } = {
-      type: "module",
-      deno: { permissions: "none" },
-    };
-    const worker = new Worker(workerUrl, workerOptions);
-
-    try {
-      assertEquals(await receiveWorkerMessage(worker), {
-        results: ["document", "document"],
-        denied: {
-          env: true,
-          read: true,
-          net: true,
-          run: true,
-          ffi: true,
-        },
-      });
-    } finally {
-      worker.terminate();
-      URL.revokeObjectURL(workerUrl);
-    }
+    const result = await runPermissionlessWorker(workerSource, "content-analysis");
+    assertEquals(result, {
+      results: ["document", "document"],
+      denied: {
+        env: true,
+        read: true,
+        net: true,
+        run: true,
+        ffi: true,
+      },
+    });
   });
 });
 
@@ -175,20 +161,4 @@ function reachableNpmPackageNames(info: unknown): Set<string> {
     }
   }
   return names;
-}
-
-function receiveWorkerMessage(worker: Worker): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      reject(new Error("Permissionless content-analysis Worker timed out"));
-    }, 5_000);
-    worker.onmessage = (event) => {
-      clearTimeout(timeout);
-      resolve(event.data);
-    };
-    worker.onerror = (event) => {
-      clearTimeout(timeout);
-      reject(event.error ?? new Error(event.message));
-    };
-  });
 }

@@ -443,13 +443,21 @@ export const getMessageMetadataSchema = defineSchema((v) =>
     usage: getMessageMetadataUsageSchema().optional(),
     billableInputTokens: v.number().int().nonnegative().optional(),
     billableOutputTokens: v.number().int().nonnegative().optional(),
+    /** @deprecated Use `costCredits` for customer charges. */
     costUsd: v.number().nonnegative().optional(),
+    /** Internal provider cost for input in USD. */
     providerInputCostUsd: v.number().nonnegative().optional(),
+    /** Internal provider cost for output in USD. */
     providerOutputCostUsd: v.number().nonnegative().optional(),
+    /** Total internal provider cost in USD. */
     providerCostUsd: v.number().nonnegative().optional(),
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontInputChargeUsd: v.number().nonnegative().optional(),
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontOutputChargeUsd: v.number().nonnegative().optional(),
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontChargeUsd: v.number().nonnegative().optional(),
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontBilledUsd: v.number().nonnegative().optional(),
     costCredits: v.number().nonnegative().optional(),
     costSource: v.enum(["gateway", "missing", "partial"] as const).optional(),

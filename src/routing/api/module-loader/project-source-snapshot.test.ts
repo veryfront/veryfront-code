@@ -16,6 +16,27 @@ function snapshotOf(readFile: (path: string) => Promise<string>) {
 }
 
 describe("routing/api/module-loader/project-source-snapshot", () => {
+  it("measures the file that a hosted read takes for a name without an ending", async () => {
+    const path = `${PROJECT_DIR}/virtual-entry`;
+    const reads: string[] = [];
+    const missing = () => Promise.reject(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+    const fs = {
+      getUnderlyingAdapter: () => fs,
+      isVeryfrontAdapter: () => true,
+      isMultiProjectMode: () => false,
+      readFile: (file: string) => Promise.resolve(String(reads.push(file))),
+      stat: (file: string) =>
+        file === `${path}.tsx` ? Promise.resolve({ size: 11, isDirectory: false }) : missing(),
+    };
+    const adapter = { fs } as unknown as RuntimeAdapter;
+    const short = await createProjectSourceSnapshot(PROJECT_DIR, adapter, { maxFileBytes: 10 });
+    await assertRejects(() => short.readTextFile(path), RangeError);
+    assertEquals([short.hasRefusedLongFile(), reads], [true, []]);
+    const long = await createProjectSourceSnapshot(PROJECT_DIR, adapter, { maxFileBytes: 11 });
+    await long.readTextFile(path);
+    assertEquals([long.hasRefusedLongFile(), reads], [false, [path]]);
+  });
+
   it("tries the typed filename only after a missing JavaScript file", async () => {
     const stem = `${PROJECT_DIR}/virtual-entry`;
     for (const code of ["ENOENT", "EACCES"]) {

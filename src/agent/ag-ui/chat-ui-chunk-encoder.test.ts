@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { getMessageMetadataSchema } from "#veryfront/chat/types.ts";
 import type { ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
 import {
   createAgUiChatUiChunkEncoder,
@@ -9,6 +10,20 @@ import {
   getAgUiChatUiMessageUsageMetadata,
   normalizeChatUiMessageChunkToAgUiRuntimeEvent,
 } from "#veryfront/agent/ag-ui/chat-ui-chunk-encoder.ts";
+
+const customerUsd = {
+  costUsd: 0.0012,
+  veryfrontInputChargeUsd: 0.0001,
+  veryfrontOutputChargeUsd: 0.0002,
+  veryfrontChargeUsd: 0.0003,
+  veryfrontBilledUsd: 0.0012,
+};
+
+const providerCosts = {
+  providerInputCostUsd: 0.0004,
+  providerOutputCostUsd: 0.0005,
+  providerCostUsd: 0.0009,
+};
 
 describe("agent/ag-ui-chat-ui-chunk-encoder", () => {
   it("extracts usage and total token metadata", () => {
@@ -102,10 +117,8 @@ describe("agent/ag-ui-chat-ui-chunk-encoder", () => {
         },
         billableInputTokens: 2,
         billableOutputTokens: 3,
-        costUsd: 0.0012,
-        providerCostUsd: 0.0009,
-        veryfrontChargeUsd: 0.0003,
-        veryfrontBilledUsd: 0.0012,
+        ...customerUsd,
+        ...providerCosts,
         costCredits: 0.25,
         costSource: "gateway",
         billingMode: "deferred",
@@ -129,17 +142,59 @@ describe("agent/ag-ui-chat-ui-chunk-encoder", () => {
         reasoningTokens: 4,
         billableInputTokens: 2,
         billableOutputTokens: 3,
-        costUsd: 0.0012,
-        providerCostUsd: 0.0009,
-        veryfrontChargeUsd: 0.0003,
-        veryfrontBilledUsd: 0.0012,
+        ...providerCosts,
         costCredits: 0.25,
         costSource: "gateway",
         billingMode: "deferred",
         usageCaptureStatus: "complete",
         finishReason: "stop",
       },
-      "finish-chunk billing metadata must pass through to RunFinished unchanged",
+    );
+  });
+
+  it("ignores customer USD as the only metadata on an update", () => {
+    assertEquals(
+      getAgUiChatUiMessageChunkMetadata({ type: "message-metadata", messageMetadata: customerUsd }),
+      null,
+    );
+  });
+
+  it("keeps credits and internal provider costs on normalized chat events", () => {
+    const expected = { costCredits: 0, ...providerCosts };
+    const messageMetadata = { ...customerUsd, ...expected };
+    assertEquals(getMessageMetadataSchema().parse(messageMetadata), messageMetadata);
+    for (const type of ["start", "message-metadata", "finish"] as const) {
+      const event = normalizeChatUiMessageChunkToAgUiRuntimeEvent({ type, messageMetadata });
+      assertEquals(event.messageMetadata, expected);
+    }
+    assertEquals(messageMetadata, { ...customerUsd, ...expected });
+  });
+
+  it("excludes customer USD supplied by the completed response", () => {
+    const encoder = createAgUiChatUiChunkEncoder({ timing: { nowMs: null, epochMs: null } });
+    encoder.encode({ type: "text-delta", id: "msg-1", delta: "hello" });
+    const events = encoder.finalize({
+      text: "hello",
+      messages: [],
+      toolCalls: [],
+      status: "completed",
+      usage: { promptTokens: 2, completionTokens: 3, totalTokens: 5, ...customerUsd },
+      metadata: { ...customerUsd, ...providerCosts, costCredits: 0.25 },
+    });
+    assertEquals(
+      events.at(-1),
+      {
+        event: "RunFinished",
+        payload: {
+          metadata: {
+            inputTokens: 2,
+            outputTokens: 3,
+            totalTokens: 5,
+            ...providerCosts,
+            costCredits: 0.25,
+          },
+        },
+      },
     );
   });
 
@@ -347,6 +402,8 @@ describe("agent/ag-ui-chat-ui-chunk-encoder", () => {
                   cacheReadInputTokens: 1,
                   reasoningTokens: 4,
                 },
+                ...customerUsd,
+                ...providerCosts,
                 costCredits: 0.25,
               },
             };
@@ -363,6 +420,10 @@ describe("agent/ag-ui-chat-ui-chunk-encoder", () => {
     assertStringIncludes(text, '"model":"custom/model"');
     assertStringIncludes(text, '"provider":"custom-provider"');
     assertStringIncludes(text, '"costCredits":0.25');
+    for (const key of Object.keys(customerUsd)) {
+      assertEquals(text.includes(`"${key}"`), false, key);
+    }
+    assertStringIncludes(text, '"providerCostUsd":0.0009');
     assertStringIncludes(text, '"inputTokens":2');
     assertStringIncludes(text, '"outputTokens":3');
     assertStringIncludes(text, '"totalTokens":5');

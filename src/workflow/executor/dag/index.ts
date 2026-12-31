@@ -1912,6 +1912,8 @@ export class DAGExecutor {
       }
     }
 
+    // A settled batch whose result goes into the next batch's admission save.
+    let settledSavePending = false;
     while (ready.length > 0) {
       abortSignal?.throwIfAborted();
       const candidateBatch = ready.slice(0, this.config.maxConcurrency);
@@ -1984,6 +1986,16 @@ export class DAGExecutor {
         }
       }
       if (childCollision) {
+        if (settledSavePending) {
+          await this.publishNodeStates(
+            scope,
+            nodeStates,
+            publishedNodeStates,
+            context,
+            contextPatch,
+            [],
+          );
+        }
         const detail = `Concurrent nodes "${childCollision.firstNodeId}" and ` +
           `"${childCollision.secondNodeId}" both declare child id ` +
           `"${childCollision.childId}"`;
@@ -2037,6 +2049,7 @@ export class DAGExecutor {
           contextPatch,
           batch,
         );
+        settledSavePending = false;
         abortSignal?.throwIfAborted();
       } else if (scope.rootKeyspace && recoveredInBatch.length > 0) {
         // A recovered child of a shared-keyspace composite: its raised attempt
@@ -2235,6 +2248,32 @@ export class DAGExecutor {
         }
       }
 
+      // Merge freshly-unblocked nodes with any overflow nodes still queued in
+      // `ready` (the slice beyond maxConcurrency that has not run yet). Those
+      // overflow nodes have inDegree 0 and no recorded state, so
+      // getReadyNodes() would return them again. De-duplicate to avoid
+      // scheduling (and double-decrementing dependents for) a node that is
+      // already queued.
+      if (!outcome) {
+        const queued = new Set(ready);
+        for (const nodeId of getReadyNodes(inDegree, nodeStates)) {
+          if (queued.has(nodeId)) continue;
+          queued.add(nodeId);
+          ready.push(nodeId);
+        }
+      }
+
+      // The next batch's admission can carry this batch's result in the same
+      // save. Nothing is awaited between here and that save, so no stop, pause
+      // or abort can come between them, and nothing new starts before it.
+      if (
+        isDurableRun && !outcome && ready.length > 0 && checkpointNodes.length === 0 &&
+        this.config.canJoinSettledSave?.(run.id) === true && !abortSignal?.aborted
+      ) {
+        settledSavePending = true;
+        continue;
+      }
+
       if (isDurableRun) {
         // A node that completed or was skipped is no longer current. One still
         // recorded running is parked (a wait, or a composite enclosing one) and
@@ -2285,19 +2324,6 @@ export class DAGExecutor {
             ? describeInterruptedProjectCall(interruption, error)
             : outcome.errorCause,
         };
-      }
-
-      // Merge freshly-unblocked nodes with any overflow nodes still queued in
-      // `ready` (the slice beyond maxConcurrency that has not run yet). Those
-      // overflow nodes have inDegree 0 and no recorded state, so
-      // getReadyNodes() would return them again. De-duplicate to avoid
-      // scheduling (and double-decrementing dependents for) a node that is
-      // already queued.
-      const queued = new Set(ready);
-      for (const nodeId of getReadyNodes(inDegree, nodeStates)) {
-        if (queued.has(nodeId)) continue;
-        queued.add(nodeId);
-        ready.push(nodeId);
       }
 
       // The settled batch is persisted and checkpointed and nothing else has

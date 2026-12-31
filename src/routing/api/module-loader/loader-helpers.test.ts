@@ -4,6 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   FILE_EXTENSIONS,
   getLoaderForFile,
+  projectDependencySource,
   resolveExportEntry,
   validateModulePath,
 } from "./loader-helpers.ts";
@@ -31,6 +32,20 @@ describe("routing/api/module-loader helpers", () => {
     assertEquals(resolveExportEntry({ import: "./esm.js" }), "./esm.js");
     assertEquals(resolveExportEntry({ default: { default: "./nested.js" } }), "./nested.js");
     assertEquals(resolveExportEntry({ require: "./cjs.js" }), undefined);
+  });
+
+  it("adapts the pinned dependency helper and preserves other sources", () => {
+    const js = "export {default as minproc} from 'node:process'\n";
+    const declaration = 'export { default as minproc } from "node:process";\n' +
+      "//# sourceMappingURL=minproc.d.ts.map";
+    const path = "/project/node_modules/vfile/lib/minproc";
+    const replacement = 'import { cwd } from "node:process";\nexport const minproc = { cwd };\n';
+    assertEquals(projectDependencySource(`${path}.js`, js), replacement);
+    assertEquals(projectDependencySource(`${path}.d.ts`, declaration), replacement);
+    assertEquals(projectDependencySource("/project/lib/minproc.js", js), js);
+
+    const changedHelper = `${js}export const version = 1;\n`;
+    assertEquals(projectDependencySource(`${path}.js`, changedHelper), changedHelper);
   });
 
   it("returns the expected file loaders and extensions", () => {

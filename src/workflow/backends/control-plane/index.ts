@@ -8,6 +8,7 @@
  * @module workflow/backends/control-plane
  */
 
+import type { JoinsSettledSaves } from "../settled-save.ts";
 import { ORCHESTRATION_ERROR } from "#veryfront/errors";
 import type { Checkpoint, WorkflowChildRunWaitBoundary, WorkflowRun } from "../../types.ts";
 import { loadMemoryRunState, MemoryBackend, readMemoryRunState } from "../memory.ts";
@@ -80,8 +81,10 @@ function onlyHeartbeat(patch: WorkflowRunUpdate): boolean {
  * Backend for one dispatched run. It has no queue and no retention: the control plane dispatches
  * runs and deletes their progress.
  */
-export class ControlPlaneWorkflowBackend implements WorkflowBackend {
+export class ControlPlaneWorkflowBackend implements WorkflowBackend, JoinsSettledSaves {
   readonly supportsRunPatchKeyMerge = true;
+  /** Set by the owner of the execution, which knows when the run may stop at a boundary. */
+  canJoinSettledSave?: (runId: string) => boolean;
   readonly #config: ControlPlaneWorkflowBackendConfig;
   #memory: MemoryBackend;
   /** Last confirmed value of every entry. */

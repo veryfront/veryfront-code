@@ -2487,14 +2487,14 @@ async function runDiscoveredWorkflow(
   const continueInNextDispatchAfter = startedAt +
     (deps.workflowResumeTimeoutMs ?? DEFAULT_WORKFLOW_RESUME_TIMEOUT_MS);
   let continuesInNextDispatch = false;
+  const pauseCheckDue = () =>
+    lastPauseCheckAt === undefined ||
+    deps.now() - lastPauseCheckAt >= WORKFLOW_PAUSE_CHECK_INTERVAL_MS;
   const pauseRequested = async (
     acknowledge: NonNullable<typeof acknowledgePause>,
     runId: string,
   ): Promise<boolean> => {
-    const now = deps.now();
-    if (
-      lastPauseCheckAt !== undefined && now - lastPauseCheckAt < WORKFLOW_PAUSE_CHECK_INTERVAL_MS
-    ) return false;
+    if (!pauseCheckDue()) return false;
     const answer = await awaitRunPauseDecision(acknowledge, signal, deps, runId);
     lastPauseCheckAt = deps.now();
     return answer;
@@ -2509,6 +2509,16 @@ async function runDiscoveredWorkflow(
       deps.now() >= continueInNextDispatchAfter;
     return continuesInNextDispatch;
   };
+  // In the control plane every save is a request. Between two pause checks the run cannot stop at a
+  // boundary, so the end of one step and the start of the next go into one save.
+  const canJoinSettledSave = (runId: string): boolean =>
+    pauseChecksEnabled && runId === request.runId && !pauseCheckDue() &&
+    deps.now() < continueInNextDispatchAfter;
+  const openJoiningBackend = openProgressBackend && (async () => {
+    const backend = await openProgressBackend();
+    if (acknowledgePause) backend.canJoinSettledSave = canJoinSettledSave;
+    return backend;
+  });
   let client: WorkflowClientView;
   try {
     client = await deps.createWorkflowClient(
@@ -2524,7 +2534,7 @@ async function runDiscoveredWorkflow(
       }),
       {
         projectId: request.projectId,
-        ...(openProgressBackend ? { openProgressBackend } : {}),
+        ...(openJoiningBackend ? { openProgressBackend: openJoiningBackend } : {}),
         ...(request.runtimeConfiguration
           ? {
             runtimeConfiguration: request.runtimeConfiguration,
