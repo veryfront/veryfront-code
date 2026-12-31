@@ -247,9 +247,13 @@ function withDenoFailureOutput(fn: TestFn): TestFn {
     try {
       await fn();
     } catch (error) {
-      // Deno defers assertion details until every running suite exits.
-      // Print them while this step still owns its captured output.
-      console.error(error);
+      // Console guards must not replace the assertion or hide it until a
+      // blocked sibling exits. Write directly before rethrowing the same error.
+      try {
+        Deno.stdout.writeSync(new TextEncoder().encode(`${Deno.inspect(error)}\n`));
+      } catch {
+        // A closed output stream must not replace the original test failure.
+      }
       throw error;
     }
   };
