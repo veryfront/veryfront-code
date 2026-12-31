@@ -153,14 +153,10 @@ for (const [label, newline] of [["LF", "\n"], ["CRLF", "\r\n"]]) {
       assertEquals(inspected.body, body);
       assertEquals(inspected.metadata, {});
       assertEquals(inspected.source, source);
-      assertEquals(
-        inspected.diagnostics.map((diagnostic) => diagnostic.code),
-        path === "topic.md"
-          ? ["missing_type"]
-          : path === "nested/log.md"
-          ? ["invalid_frontmatter"]
-          : [],
-      );
+      const expected: string[] = [];
+      if (path === "topic.md") expected.push("missing_type");
+      else if (path === "nested/log.md") expected.push("invalid_frontmatter");
+      assertEquals(inspected.diagnostics.map((diagnostic) => diagnostic.code), expected);
     }
   });
 }
@@ -452,4 +448,21 @@ describe("OKF 0.3 catalog diagnostics", () => {
       ]);
     }
   });
+});
+
+it("keeps headings inside fences with invalid closing info strings", () => {
+  for (const marker of ["```", "~~~"]) {
+    const source = [
+      marker + "markdown",
+      marker + "example",
+      "## Sample heading",
+      marker,
+      "## 2026-03-01",
+    ].join("\n");
+    assertEquals(inspectOkfDocument("log.md", source).diagnostics, []);
+    assertEquals(
+      inspectOkfDocument("log.md", source + "\n## Invalid").diagnostics.map((d) => d.code),
+      ["invalid_log_heading"],
+    );
+  }
 });

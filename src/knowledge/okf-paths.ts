@@ -24,16 +24,22 @@ function resolveWithin(root: string, directory: string[], path: string): string 
 /** Resolve OKF §6 path fields without opening a file or following external references. */
 export function okfPathResolver(file: string, options: OkfPathOptions) {
   const { bundleRoot: root = "", bundleVersion, availablePaths } = options;
-  const legacy = bundleVersion == null || /^0\.[012]$/.test(String(bundleVersion).trim());
+  const legacy = bundleVersion == null || String(bundleVersion).trim() === "" ||
+    /^0\.[012]$/.test(String(bundleVersion).trim());
   const relative = root ? file.slice(root.length + 1) : file;
   const directory = relative.split("/").slice(0, -1);
   return (value: string): string | null => {
     if (root && !file.startsWith(root + "/")) return null;
     const raw = value.trim().split(/[?#]/, 1)[0];
-    if (!raw || /\s/.test(raw)) return null;
+    if (!raw || (!legacy && /\s/.test(raw))) return null;
+    const literalLocal = resolveWithin(root, raw.startsWith("/") ? [] : directory, raw);
+    const literalRoot = resolveWithin(root, [], raw);
+    const hasLiteralTarget = legacy && availablePaths &&
+      ((literalLocal !== null && availablePaths.has(literalLocal)) ||
+        (!raw.startsWith("/") && literalRoot !== null && availablePaths.has(literalRoot)));
     let path: string;
     try {
-      path = decodeURIComponent(raw);
+      path = hasLiteralTarget ? raw : decodeURIComponent(raw);
     } catch {
       return null;
     }

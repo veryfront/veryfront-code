@@ -116,7 +116,10 @@ function hasInvalidLogHeading(body: string): boolean {
     if (opening) {
       const marker = opening[1]!;
       if (fence === null) fence = marker;
-      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+      else if (
+        marker.startsWith(fence[0]!) && marker.length >= fence.length &&
+        /^[ \t]*$/.test(line.slice(opening[0].length))
+      ) fence = null;
       continue;
     }
     if (fence !== null) continue;

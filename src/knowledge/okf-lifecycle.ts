@@ -29,21 +29,21 @@ function validCalendarDay(year: number, month: number, day: number): boolean {
 
 /**
  * Parse one OKF timestamp (§5): an RFC 3339 date-time with an offset, or a date only (the start of that day in UTC).
- * @returns The instant as ISO 8601 UTC text, null when absent (null, empty string), or `invalid`.
+ * @returns The instant as ISO 8601 UTC text, null when absent (null, empty string), or undefined when invalid.
  */
-function parseOkfTimestamp(value: unknown): string | null | "invalid" {
+function parseOkfTimestamp(value: unknown): string | null | undefined {
   if (value === null || value === undefined || value === "") return null;
-  if (typeof value !== "string") return "invalid";
+  if (typeof value !== "string") return undefined;
   const text = value.trim();
   const date = DATE_ONLY.exec(text);
   if (date) {
     const [year, month, day] = [Number(date[1]), Number(date[2]), Number(date[3])];
     return validCalendarDay(year, month, day)
       ? `${date[1]}-${date[2]}-${date[3]}T00:00:00.000Z`
-      : "invalid";
+      : undefined;
   }
   const match = DATE_TIME.exec(text);
-  if (!match) return "invalid";
+  if (!match) return undefined;
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number) as [
     number,
     number,
@@ -54,15 +54,15 @@ function parseOkfTimestamp(value: unknown): string | null | "invalid" {
   ];
   const zone = match[8]!;
   if (!validCalendarDay(year, month, day) || hour > 23 || minute > 59 || second > 60) {
-    return "invalid";
+    return undefined;
   }
   if (zone.length > 1 && (Number(zone.slice(1, 3)) > 23 || Number(zone.slice(4, 6)) > 59)) {
-    return "invalid";
+    return undefined;
   }
   // A leap second reads as the next instant; Date does not represent second 60.
   const milliseconds = Date.parse(text.replace(/[t ]/, "T").replace(/:60(?=[.Zz+-])/, ":59")) +
     (second === 60 ? 1000 : 0);
-  return Number.isFinite(milliseconds) ? new Date(milliseconds).toISOString() : "invalid";
+  return Number.isFinite(milliseconds) ? new Date(milliseconds).toISOString() : undefined;
 }
 
 /** OKF §11.2: null, an empty string and an empty list read as absent; one item reads as a list of one. */
@@ -92,8 +92,8 @@ function readGenerated(value: unknown, warn: (code: OkfLifecycleWarning) => void
     return null;
   }
   const at = parseOkfTimestamp(value.at);
-  if (at === "invalid") warn("invalid_timestamp");
-  return { by, at: at === "invalid" ? null : at };
+  if (at === undefined) warn("invalid_timestamp");
+  return { by, at: at === undefined ? null : at };
 }
 
 function readVerified(value: unknown, warn: (code: OkfLifecycleWarning) => void) {
@@ -101,7 +101,7 @@ function readVerified(value: unknown, warn: (code: OkfLifecycleWarning) => void)
   for (const entry of asList(value)) {
     const by = isMapping(entry) ? nonEmptyString(entry.by) : null;
     const at = isMapping(entry) ? parseOkfTimestamp(entry.at) : null;
-    if (!by || at === null || at === "invalid") {
+    if (!by || at == null) {
       warn("ignored_verified_event");
       continue;
     }
@@ -125,7 +125,7 @@ function readSources(
     }
     total++;
     const lastModified = parseOkfTimestamp(entry.last_modified);
-    if (lastModified === "invalid") warn("invalid_timestamp");
+    if (lastModified === undefined) warn("invalid_timestamp");
     if (items.length >= MAX_OKF_RESPONSE_SOURCES) continue;
     const resourcePath = resolve(resource);
     items.push({
@@ -134,7 +134,7 @@ function readSources(
       id: nonEmptyString(entry.id),
       title: nonEmptyString(entry.title),
       author: nonEmptyString(entry.author),
-      last_modified: lastModified === "invalid" ? null : lastModified,
+      last_modified: lastModified === undefined ? null : lastModified,
     });
   }
   return { total, items };
@@ -168,11 +168,10 @@ export function readOkfLifecycle(
     }))
     .sort((left, right) => Date.parse(right.at) - Date.parse(left.at));
   const current = verified.filter((event) => event.current);
-  const tier: OkfTrustTier = current.length === 0
-    ? "unverified"
-    : current.some((event) => isHumanActor(event.by))
-    ? "human_reviewed"
-    : "machine_confirmed";
+  let tier: OkfTrustTier = "unverified";
+  if (current.length > 0) {
+    tier = current.some((event) => isHumanActor(event.by)) ? "human_reviewed" : "machine_confirmed";
+  }
 
   const status = readStatus(metadata.status, warn);
   let supersededBy: string | null = null;
@@ -184,7 +183,7 @@ export function readOkfLifecycle(
   }
 
   const staleAt = parseOkfTimestamp(metadata.stale_after);
-  if (staleAt === "invalid") warn("invalid_stale_after");
+  if (staleAt === undefined) warn("invalid_stale_after");
 
   return {
     trust: {
@@ -197,8 +196,8 @@ export function readOkfLifecycle(
       current: status === "stable",
       superseded_by: supersededBy,
       superseded_by_path: supersededBy ? resolve(supersededBy) : null,
-      stale: staleAt === "invalid" || (staleAt !== null && now >= Date.parse(staleAt)),
-      stale_after: staleAt === "invalid" ? null : staleAt,
+      stale: staleAt === undefined || (staleAt !== null && now >= Date.parse(staleAt)),
+      stale_after: staleAt === undefined ? null : staleAt,
     },
 
     sources: readSources(metadata.sources, resolve, warn),

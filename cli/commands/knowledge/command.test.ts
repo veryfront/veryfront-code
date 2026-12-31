@@ -10302,3 +10302,43 @@ it("imports OKF 0.3 with catalog diagnostics and no legacy root fallback", async
     await Deno.remove(root, { recursive: true });
   }
 });
+
+for (const version of [undefined, "", "0.2"]) {
+  it(`preserves literal legacy companion names for version ${version}`, async () => {
+    const root = await makeTempDir({ prefix: "okf-literal-" });
+    try {
+      await Deno.mkdir(join(root, "metrics"));
+      await Deno.writeTextFile(
+        join(root, "index.md"),
+        version === undefined ? "# Bundle" : `---\nokf_version: '${version}'\n---\n# Bundle`,
+      );
+      await Deno.writeTextFile(
+        join(root, "metrics/revenue.md"),
+        "---\ntype: Metric\ncomputation: my query.sql\nexecutor: {resource: literal%2e.sql}\nsources: [{resource: root query.sql}]\n---\nRevenue",
+      );
+      for (
+        const path of [
+          "metrics/my query.sql",
+          "metrics/literal%2e.sql",
+          "metrics/literal..sql",
+          "root query.sql",
+        ]
+      ) {
+        await Deno.writeTextFile(join(root, path), "select 1");
+      }
+      const collection = await collectKnowledgeSources(
+        createKnowledgeCommandArgs({ path: root, all: true, okfBundle: true }),
+        {
+          client: createMockClient(),
+          projectSlug: "my-project",
+          downloadUploads: async () => [],
+        },
+      );
+      assertEquals(collection.skipped.map((file) => file.source), [
+        join(root, "metrics/literal..sql"),
+      ]);
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+}
