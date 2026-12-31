@@ -180,6 +180,7 @@ export type HostedChatRuntimeCreationPreparationInput<TRuntimeAgentDefinition> =
   agentConfig: TRuntimeAgentDefinition & {
     id: string;
     model?: string;
+    security?: AgentConfig["security"];
     thinking?: RuntimeAgentThinkingConfig;
     maxSteps?: number;
     allowedRemoteTools?: unknown;
@@ -597,6 +598,9 @@ export async function prepareHostedChatRuntimeCreationOptions<
   });
   function createModelOptions() {
     return {
+      ...(typeof input.agentConfig.security === "object"
+        ? { security: { pii: input.agentConfig.security?.pii } }
+        : {}),
       ...(runtimeConfig.requestedModel ? { model: runtimeConfig.requestedModel } : {}),
       ...(runtimeConfig.requestedThinking ? { thinking: runtimeConfig.requestedThinking } : {}),
       ...(runtimeConfig.requestedTemperature !== undefined

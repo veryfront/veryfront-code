@@ -158,6 +158,7 @@ export type ExecuteHostedChildForkWithPreparedToolsInput<
   /** Whether the fork model runs through Veryfront Cloud. */
   hostedModel?: boolean;
   temperature?: number;
+  security?: { pii?: boolean };
   parallelToolCalls?: boolean;
   /** Canonical startup skill selected by the target configuration. */
   bootstrapSkill?: string;
@@ -463,6 +464,7 @@ async function executeHostedChildForkWithoutWriterAuthority<
         hostedModel: input.hostedModel,
         temperature: input.temperature,
         ...(input.bootstrapSkill === undefined ? {} : { bootstrapSkill: input.bootstrapSkill }),
+        ...(input.security === undefined ? {} : { security: input.security }),
         ...(input.parallelToolCalls === undefined
           ? {}
           : { parallelToolCalls: input.parallelToolCalls }),

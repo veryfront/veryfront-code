@@ -566,6 +566,9 @@ export async function resolveHostedChildAgentExecutionConfig(
     }),
     ...(bootstrapSkill === undefined ? {} : { bootstrapSkill }),
     ...(agentConfig.model ? { model: agentConfig.model } : {}),
+    ...(typeof agentConfig.security === "object"
+      ? { security: { pii: agentConfig.security?.pii } }
+      : {}),
     ...(agentConfig.temperature === undefined ? {} : { temperature: agentConfig.temperature }),
     ...(agentConfig.parallelToolCalls === undefined
       ? {}

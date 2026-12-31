@@ -373,6 +373,7 @@ export async function createRuntimeAgentDefinitionFromAgent(
     ...(readAgentAvatarUrl(config) ? { avatarUrl: readAgentAvatarUrl(config) } : {}),
     instructions: typeof system === "string" ? system : flattenSystemInstructions(system),
     ...(typeof system === "string" ? {} : { system }),
+    ...(typeof config.security === "object" ? { security: { pii: config.security?.pii } } : {}),
     model: config.model,
     ...(config.temperature === undefined ? {} : { temperature: config.temperature }),
     ...(config.parallelToolCalls === undefined

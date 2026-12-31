@@ -4725,3 +4725,18 @@ for (
     );
   });
 }
+
+Deno.test("hosted creation options retain the agent PII opt-in", async () => {
+  for (const pii of [true, false]) {
+    const result = await prepareHostedChatRuntimeCreationOptions({
+      request: createParsedHostedChatRequest(),
+      agentConfig: { id: "support", model: "test/model", security: { pii } },
+      projectId: "project",
+      authToken: "fixture-token",
+      resolveModelId: (modelId) => modelId,
+      fetchSteering: () => Promise.resolve({ instructions: "", skills: [] }),
+      buildInstructions: () => "Answer.",
+    });
+    assertEquals(result.creationOptions.security, { pii });
+  }
+});

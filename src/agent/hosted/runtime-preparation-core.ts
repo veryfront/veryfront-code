@@ -1096,6 +1096,9 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
           agentId: definition.id,
           model: modelId,
           instructions: resolveInstructions(),
+          ...(typeof definition.security === "object"
+            ? { security: { pii: definition.security?.pii } }
+            : {}),
           temperature: request.temperature ?? definition.temperature,
           ...(definition.parallelToolCalls === undefined
             ? {}

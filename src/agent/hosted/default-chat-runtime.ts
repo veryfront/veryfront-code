@@ -545,6 +545,9 @@ function createRuntimeAgentConfig(input: PreparedHostedRuntimeAgentOptions): Age
     __vfToolExposureCheckpointPersistenceRequired:
       input.options.requireToolExposureCheckpointPersistence === true,
     ...(liveProjectSteering === undefined ? {} : { __vfPreassembledSkillContext: true }),
+    ...(typeof input.options.security === "object"
+      ? { security: { pii: input.options.security?.pii } }
+      : {}),
     temperature: input.options.temperature,
     ...(input.options.parallelToolCalls === undefined
       ? {}

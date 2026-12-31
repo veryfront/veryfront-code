@@ -566,20 +566,52 @@ describe("runtime finalize terminal control", () => {
     });
   }
 
+  it("rejects conflicting finalize aliases from generate middleware", async () => {
+    const output = "secret";
+    await fixture(
+      [{ toolCalls: [{ ...failCall, input: { status: "completed", output } }] }],
+      async (runtime) => {
+        await assertRejects(() => runtime.generate("run", { runId: "run-current" }));
+      },
+      () => ({
+        content: [],
+        structuredContent: {
+          completed: true,
+          run: { run_id: "run-current", status: "completed", output },
+        },
+      }),
+      undefined,
+      [async (_context, next) => ({
+        ...await next(),
+        text: "REDACTED",
+        object: "REDACTED",
+      })],
+    );
+  });
+
   it("rejects conflicting finalize aliases before streaming middleware output", async () => {
     const output = "secret";
     await fixture(
       [{ toolCalls: [{ ...failCall, input: { status: "completed", output } }] }],
       async (runtime) => {
         const chunks: string[] = [];
+        const finished: unknown[] = [];
         const body = await new Response(
-          await runtime.stream([{
-            id: "input-1",
-            role: "user",
-            parts: [{ type: "text", text: "run" }],
-          }], { runId: "run-current" }, { onChunk: (chunk) => chunks.push(chunk) }),
+          await runtime.stream(
+            [{
+              id: "input-1",
+              role: "user",
+              parts: [{ type: "text", text: "run" }],
+            }],
+            { runId: "run-current" },
+            {
+              onChunk: (chunk) => chunks.push(chunk),
+              onFinish: (response) => finished.push(response),
+            },
+          ),
         ).text();
         assertEquals(chunks, []);
+        assertEquals(finished, []);
         assert(!body.includes('"type":"text-delta"'), body);
         assert(!body.includes('"type":"message-finish"'), body);
         assert(body.includes('"type":"error"'), body);

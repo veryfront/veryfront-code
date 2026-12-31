@@ -153,6 +153,7 @@ export type DefaultHostedChildAgentExecutionConfig = {
   bootstrapSkill?: string;
   model?: string;
   temperature?: number;
+  security?: { pii?: boolean };
   parallelToolCalls?: boolean;
   maxSteps?: number;
   thinking?: HostedChildForkToolInput["thinking"];
@@ -786,6 +787,9 @@ async function executeForkTask<TContext extends DefaultHostedInvokeAgentContext>
       ...(runtimeOptions.childConfig?.bootstrapSkill === undefined
         ? {}
         : { bootstrapSkill: runtimeOptions.childConfig.bootstrapSkill }),
+      ...(typeof runtimeOptions.childConfig?.security === "object"
+        ? { security: { pii: runtimeOptions.childConfig?.security?.pii } }
+        : {}),
       ...(runtimeOptions.childConfig?.parallelToolCalls === undefined
         ? {}
         : { parallelToolCalls: runtimeOptions.childConfig.parallelToolCalls }),

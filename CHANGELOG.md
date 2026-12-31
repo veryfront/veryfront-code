@@ -12,7 +12,7 @@ Agent `generate()`, `stream()`, and one-shot `generate` from `veryfront/llm`
 keep answer text unchanged by default. Enable personal-data masking with
 `security: { pii: true }`. Prompt-injection blocking remains enabled unless
 you set `security: false`. Projects that need masked answers must enable it
-before upgrading.
+when upgrading.
 
 ### Fixed: MDX providers apply to runtime pages
 

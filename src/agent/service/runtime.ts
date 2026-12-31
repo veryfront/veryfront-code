@@ -302,6 +302,9 @@ export function createAgentServiceRuntime<
       id: agentConfig.id,
       system: agentConfig.system ?? agentConfig.instructions,
       model: agentConfig.model,
+      ...(typeof agentConfig.security === "object"
+        ? { security: { pii: agentConfig.security?.pii } }
+        : {}),
       temperature: agentConfig.temperature,
       ...(agentConfig.parallelToolCalls === undefined
         ? {}

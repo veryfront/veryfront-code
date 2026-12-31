@@ -807,6 +807,14 @@ const assistant = agent({
 });
 ```
 
+Code-defined agents retain this setting in hosted runs and child agents.
+For a Markdown agent, set the same option in its front matter:
+
+```yaml
+security:
+  pii: true
+```
+
 When enabled, masking replaces recognized email addresses with `[EMAIL]`,
 phone numbers with `[PHONE]`, US Social Security numbers with `[SSN]`, and
 supported card numbers with `[CREDIT_CARD]`. It applies to both `generate()`

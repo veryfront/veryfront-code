@@ -4917,6 +4917,7 @@ export class AgentRuntime {
               }
             },
           );
+          readStructuredAgentOutput(response);
         } catch (error) {
           try {
             await turnPersistence.finalize();
@@ -5279,6 +5280,7 @@ export class AgentRuntime {
                 }),
               });
             }
+            readStructuredAgentOutput(response);
             const messages = await turnPersistence.persist();
             if (turnPersistence.validationState() === "pending") {
               await turnPersistence.validateProviderRequest(

@@ -156,6 +156,7 @@ export type StartAgentRuntimeForkInput = {
   projectId: string | null;
   model: string;
   temperature?: number;
+  security?: { pii?: boolean };
   parallelToolCalls?: boolean;
   /** Canonical startup skill configured by the target agent. */
   bootstrapSkill?: string;
@@ -272,6 +273,7 @@ export function startAgentRuntimeForkWithHostTools<
       projectId: input.projectId,
       model: input.forkModel,
       temperature: input.temperature,
+      ...(input.security === undefined ? {} : { security: input.security }),
       ...(input.parallelToolCalls === undefined
         ? {}
         : { parallelToolCalls: input.parallelToolCalls }),
@@ -346,6 +348,7 @@ export type RunAgentRuntimeForkStepInput = {
   projectId: string | null;
   model: string;
   temperature?: number;
+  security?: { pii?: boolean };
   parallelToolCalls?: boolean;
   /** Canonical startup skill configured by the target agent. */
   bootstrapSkill?: string;
@@ -391,6 +394,7 @@ function createForkRuntimeConfig(
   return {
     model: input.model,
     ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
+    ...(input.security === undefined ? {} : { security: input.security }),
     ...(input.parallelToolCalls === undefined
       ? {}
       : { parallelToolCalls: input.parallelToolCalls }),
@@ -714,6 +718,7 @@ function createForkRuntimeStepInput(
     model: input.model,
     resolveModelRuntime: input.createModelRuntimeResolver?.(),
     ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
+    ...(input.security === undefined ? {} : { security: input.security }),
     ...(input.parallelToolCalls === undefined
       ? {}
       : { parallelToolCalls: input.parallelToolCalls }),

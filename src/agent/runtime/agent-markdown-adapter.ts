@@ -54,6 +54,9 @@ export function createRuntimeAgentFromMarkdownDefinition(
     ...(definition.visibility === undefined ? {} : { visibility: definition.visibility }),
     ...(definition.listed === undefined ? {} : { listed: definition.listed }),
     ...(definition.avatarUrl ? { avatarUrl: definition.avatarUrl } : {}),
+    ...(typeof definition.security === "object"
+      ? { security: { pii: definition.security?.pii } }
+      : {}),
     system: definition.system ?? definition.instructions,
     ...(definition.model ? { model: definition.model } : {}),
     ...(definition.temperature === undefined ? {} : { temperature: definition.temperature }),
