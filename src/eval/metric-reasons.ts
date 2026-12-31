@@ -60,14 +60,36 @@ export function describeThresholdMiss(
   score: number,
   { min, max }: EvalMetricThreshold,
 ): string | undefined {
-  if (min !== undefined && !(score >= min)) {
+  if (min !== undefined && score < min) {
     return `Score ${formatReasonNumber(score, min)} is below the minimum of ${min}.`;
   }
-  if (max !== undefined && !(score <= max)) {
+  if (max !== undefined && score > max) {
     return `Score ${formatReasonNumber(score, max)} is above the maximum of ${max}.`;
   }
   return undefined;
 }
+
+/** Built-in checks whose failure reasons can quote expected values or source names. */
+const QUOTING_CHECKS = new Set([
+  "answer.exactMatch",
+  "answer.contains",
+  "answer.regex",
+  "answer.jsonMatch",
+  "agent.noFailedTools",
+  "agent.calledTool",
+  "agent.notCalledTool",
+  "agent.toolCallCount",
+  "knowledge.recallAtK",
+  "knowledge.precisionAtK",
+  "knowledge.mrr",
+  "knowledge.citationPrecision",
+  "knowledge.citationRecall",
+  "expect.outputContains",
+  "expect.noFailedTools",
+  "expect.calledTool",
+  "expect.notCalledTool",
+  "expect.toolCallCount",
+]);
 
 /**
  * Whether a failed result's explanation is a built-in reason that can quote expected values or
@@ -78,7 +100,5 @@ export function describeThresholdMiss(
 export function reasonQuotesEvidence(
   result: Pick<EvalMetricResult, "name" | "explanation">,
 ): boolean {
-  if (result.explanation === NO_CITATIONS_REASON) return false;
-  return /^(?:answer\.(?:exactMatch|contains|regex|jsonMatch)|agent\.(?:noFailedTools|calledTool|notCalledTool|toolCallCount)|knowledge\.(?:recallAtK|precisionAtK|mrr|citationPrecision|citationRecall)|expect\.(?:outputContains|noFailedTools|calledTool|notCalledTool|toolCallCount))$/
-    .test(result.name);
+  return result.explanation !== NO_CITATIONS_REASON && QUOTING_CHECKS.has(result.name);
 }

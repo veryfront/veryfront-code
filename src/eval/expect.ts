@@ -43,16 +43,14 @@ function createExpectation(
 export function createEvalExpect(record: EvalRecord, checks: EvalMetricResult[]): EvalExpect {
   return {
     completed() {
+      const explanation = record.error ??
+        (record.completed ? undefined : RECORD_INCOMPLETE_EXPLANATION);
       return createExpectation(checks, {
         name: "expect.completed",
         family: "check",
         score: record.completed ? 1 : 0,
         pass: record.completed,
-        ...(record.error
-          ? { explanation: record.error }
-          : record.completed
-          ? {}
-          : { explanation: RECORD_INCOMPLETE_EXPLANATION }),
+        ...(explanation ? { explanation } : {}),
       });
     },
 
