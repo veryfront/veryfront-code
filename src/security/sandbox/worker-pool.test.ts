@@ -5257,6 +5257,71 @@ testSuite("WorkerPool - provisional renders", () => {
     }
   });
 
+  it("ends for an ordinary render that needs its thread or its request", async () => {
+    for (const limit of [{ maxWorkerThreadsPerProject: 1 }, { maxActiveRequestsPerProject: 1 }]) {
+      const { pool, renders, worker, workers } = start(1, {
+        ...limit,
+        maxQueuedRequestsPerProject: 0,
+      });
+      try {
+        const request = makeSSRRequest("wanted", { delivery: "string" });
+        const wanted = pool.execute("site", ["/tmp"], request, { projectKey: "site" });
+        const error = await rejection(renders[0]!.result);
+        assertEquals([error.reason, worker.terminateCalls], ["pool_capacity", 1]);
+        await settleTurns();
+        latestWorker(workers, "site").complete("wanted");
+        assertEquals((await wanted).type, "result");
+      } finally {
+        await pool.shutdown();
+      }
+    }
+  });
+
+  it("ends before any idle worker when the host is short of memory", async () => {
+    let used = 0;
+    const { pool, workers, worker, renders } = start(1, {}, { getHeapUsedPercent: () => used });
+    try {
+      const idle = ordinary(pool, "idle");
+      latestWorker(workers, "idle-api").complete("idle-request");
+      await idle;
+      used = 75;
+      await runHealthCheck(pool);
+      assertEquals((await rejection(renders[0]!.result)).reason, "pool_capacity");
+      assertEquals([worker.terminateCalls, latestWorker(workers, "idle-api").terminateCalls], [
+        1,
+        0,
+      ]);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("leaves its place to a new worker for a project whose import failed", async () => {
+    const { pool, workers, worker, renders } = start(1, { maxPoolSize: 2 });
+    try {
+      const run = (id: string) =>
+        pool.execute("other", ["/tmp"], makeRequest(id), { projectKey: "other" });
+      const broken = run("broken");
+      const long = run("long");
+      const original = latestWorker(workers, "other");
+      original.failModule("broken");
+      await broken;
+      const next = run("next");
+      assertEquals((await rejection(renders[0]!.result)).reason, "pool_capacity");
+      await settleTurns();
+      assertEquals(worker.terminateCalls, 1);
+      const other = [...workers.values()].flat()
+        .find(({ requests }) => requests.some(({ id }) => id === "next"));
+      assert(other && other !== original);
+      other.complete("next");
+      await next;
+      original.complete("long");
+      await long;
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
   it("refuses instead of waiting for a free worker", async () => {
     const { pool, execute, finish } = start(1, { maxConcurrentRequestsPerWorker: 1 });
     try {

@@ -1,3 +1,5 @@
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
+import { ProjectIsolationManager } from "#veryfront/server/runtime-handler/project-isolation.ts";
 import { FakeTime } from "#std/testing/time";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -18,8 +20,11 @@ import {
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
-import { isolatedRenderUnsupported, ProjectRenderError } from "./isolated-worker-render.ts";
-import { PROJECT_RENDER_STAGES_ENV } from "./project-render-stage.ts";
+import {
+  isolatedRenderUnsupported,
+  ProjectRenderError,
+} from "#veryfront/rendering/isolated-worker-render.ts";
+import { PROJECT_RENDER_STAGES_ENV } from "#veryfront/rendering/project-render-stage.ts";
 import {
   __resetRenderTrialsForTests,
   __setRenderTrialSinkForTests,
@@ -29,8 +34,8 @@ import {
   RENDER_TRIAL_TIMEOUT_ENV,
   startRenderTrial,
   type TrialRenderOptions,
-} from "./project-render-trial.ts";
-import { TimeoutError } from "./utils/stream-utils.ts";
+} from "#veryfront/rendering/project-render-trial.ts";
+import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
 
 const RELEASE = { projectId: "one", releaseId: "release-1" };
 const PAGE = {
@@ -169,6 +174,16 @@ describe("rendering/project-render-trial", () => {
       reason: "service-overloaded (pool_capacity)",
       again: true,
     });
+    // The same before its code ran, but not when no worker had the page.
+    const early = startRenderTrial(PAGE)!;
+    const cost = new WorkerPoolLimitError("pool_capacity", "gave way");
+    assertEquals(await early.run(inWorker(fail(cost), false)), undefined);
+    early.renderedHere();
+    assertEquals(logged.at(-1)!.outcome, "interrupted");
+    const refused = startRenderTrial(PAGE)!;
+    assertEquals(await refused.run(() => Promise.reject(cost)), undefined);
+    refused.renderedHere();
+    assertEquals(logged.at(-1)!.outcome, "not-started");
     // The page itself could be the reason for these.
     for (const limit of ["memory_budget", "cpu_budget"] as const) {
       assertEquals(await tryWith(new WorkerPoolLimitError(limit, "over"), true), {
@@ -343,5 +358,28 @@ describe("rendering/project-render-trial", () => {
       10_000,
       500,
     ]);
+  });
+
+  it("tells an opened circuit whose project has pages that fail in its worker", async () => {
+    const entries: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+    const manager = new ProjectIsolationManager({ circuitBreakerThreshold: 1 });
+    try {
+      await startRenderTrial({ ...PAGE, projectSlug: "tried" })?.run(() =>
+        Promise.reject(new Error("failed"))
+      );
+      for (const slug of ["tried", "other"]) {
+        manager.startRequest(slug);
+        manager.completeRequest(slug, true);
+      }
+      assertEquals(
+        entries.filter(({ message }) => message.includes("render trial"))
+          .map(({ project_slug, context }) => [project_slug, context]),
+        [["tried", { phase: "waiting" }]],
+      );
+    } finally {
+      manager.shutdown();
+      unsubscribe();
+    }
   });
 });

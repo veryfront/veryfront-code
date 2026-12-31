@@ -209,7 +209,7 @@ export class RenderTrial {
       this.#fail("interrupted", "other-page-sends", phase);
     } else if (provisional.state === "refused") {
       this.#fail("failed", "sends-while-rendering", phase);
-    } else if (wasInterrupted(error, begun)) {
+    } else if (wasInterrupted(error, provisional.dispatched)) {
       this.#fail("interrupted", failureReason(error), phase);
     } else if (isRefusal(error) && !provisional.dispatched) {
       this.#fail("start-refused", failureReason(error), phase);
@@ -253,9 +253,9 @@ function isRefusal(error: unknown): boolean {
  * Whether the worker ended for another request, its own or one that needed its place. Memory and CPU time belong to
  * all of its requests, so this page could be the reason for those limits.
  */
-function wasInterrupted(error: unknown, begun: boolean): boolean {
+function wasInterrupted(error: unknown, dispatched: boolean): boolean {
   if (!(error instanceof WorkerPoolLimitError)) return false;
-  if (error.reason === "pool_capacity") return begun;
+  if (error.reason === "pool_capacity") return dispatched;
   if (error.slug !== "project-worker-restarted") return false;
   return error.reason !== "memory_budget" && error.reason !== "cpu_budget";
 }
