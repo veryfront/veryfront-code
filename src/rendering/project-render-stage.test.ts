@@ -12,7 +12,11 @@ describe("rendering/project-render-stage", () => {
   });
 
   it("reads each project's stage", () => {
-    assertEquals(stages("a:check, b : trial"), { a: "check", b: "trial" });
+    assertEquals(stages("a:check, b : trial,c:enforced"), {
+      a: "check",
+      b: "trial",
+      c: "enforced",
+    });
   });
 
   it("does not choose a project whose stage is missing, unknown or given twice", () => {

@@ -60,6 +60,7 @@ import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-loca
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   isHostPageRenderingRefused,
+  pageRenderTargetOf,
   projectExecutionUnavailableDetail,
 } from "#veryfront/rendering/ssr-isolation-gate.ts";
 import { appendDataResponseMetadata } from "#veryfront/data/response-metadata.ts";
@@ -640,7 +641,9 @@ export class SSRHandler extends BaseHandler {
         const overlayWins = failure.kind === "runtime" && isSSRBuildFailure(failure.error);
         if (overlayWins) return;
         // The error page would wait for the same worker pool that is out of room.
-        if (failure.kind === "overloaded" && isHostPageRenderingRefused()) return;
+        if (failure.kind === "overloaded" && isHostPageRenderingRefused(pageRenderTargetOf(ctx))) {
+          return;
+        }
         return (await this.tryCustomErrorFallback(
           applicationRequest,
           ctx,

@@ -6,7 +6,11 @@ import {
   preparedSourceGeneration,
   type RenderBudget,
 } from "#veryfront/rendering/isolated-worker-render.ts";
-import { projectExecutionUnavailableDetail } from "#veryfront/rendering/ssr-isolation-gate.ts";
+import {
+  assertOwnProcess,
+  pageRenderTargetOf,
+  projectExecutionUnavailableDetail,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
 import type { DependencyPinningSnapshot } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import { serverLogger } from "#veryfront/utils";
 import type { HandlerContext } from "../../types.ts";
@@ -92,6 +96,7 @@ export function createIsolatedFallbackRender(
   return async (modulePath, props, error) => {
     if (attempts.overloaded || req.signal.aborted) return null;
     try {
+      assertOwnProcess(pageRenderTargetOf(ctx));
       return await renderIsolatedComponent({
         modulePath,
         props,

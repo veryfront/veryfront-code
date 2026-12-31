@@ -4,7 +4,7 @@ import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import { getRendererForProject, type RendererAdapter } from "../../../shared/renderer-factory.ts";
-import { isCapacityError } from "#veryfront/rendering/capacity-error.ts";
+import { getWorkerOnlyLimit, isCapacityError } from "#veryfront/rendering/capacity-error.ts";
 import { environmentCacheSuffix } from "#veryfront/rendering/environment-cache-suffix.ts";
 import { isRequestFailure } from "#veryfront/rendering/query-reads.ts";
 import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
@@ -29,7 +29,10 @@ import {
   sanitizeQueryParamsForCacheKey,
 } from "#veryfront/cache/keys.ts";
 import type { PageDataResponse, RenderOptions } from "#veryfront/rendering/orchestrator/types.ts";
-import { projectExecutionUnavailableDetail } from "#veryfront/rendering/ssr-isolation-gate.ts";
+import {
+  pageRenderTargetOf,
+  projectExecutionUnavailableDetail,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
 import { PROJECT_EXECUTION_UNAVAILABLE } from "#veryfront/errors";
 import { resolveSSRControlOutcome } from "#veryfront/rendering/ssr-outcome.ts";
 import { isRedirectDestinationAllowed } from "#veryfront/utils/redirect-policy.ts";
@@ -227,7 +230,9 @@ export function handlePageDataEndpoint(
             ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
           )
           : null;
-        const environmentSuffix = canUsePageDataCache ? await environmentCacheSuffix() : "";
+        const environmentSuffix = canUsePageDataCache
+          ? await environmentCacheSuffix(pageRenderTargetOf(ctx))
+          : "";
         const entryKey = canUsePageDataCache
           ? buildPageDataCacheKey(
             ctx,
@@ -377,23 +382,27 @@ export function handlePageDataEndpoint(
 
         // The project's own code went past an execution limit: answer with
         // that error's status and title instead of a generic 500.
-        if (e instanceof WorkerPoolLimitError && e.budgetOutcome !== undefined) {
+        // A page that renders only in its worker answers so for every limit.
+        const limit = e instanceof WorkerPoolLimitError && e.budgetOutcome !== undefined
+          ? e
+          : getWorkerOnlyLimit(e, pageRenderTargetOf(ctx));
+        if (limit !== undefined) {
           serverLogger.warn("[page-data] Project code exceeded an execution limit", {
             pathname,
-            reason: e.reason,
-            status: e.status,
+            reason: limit.reason,
+            status: limit.status,
           });
           const limited = ResponseBuilder.json(
-            { error: e.title, status: e.status },
+            { error: limit.title, status: limit.status },
             req,
             {
               securityConfig: ctx.securityConfig,
               corsConfig: ctx.securityConfig?.cors,
-              status: e.status,
+              status: limit.status,
             },
           );
-          if (e.retryAfterSeconds !== undefined) {
-            limited.headers.set("retry-after", String(e.retryAfterSeconds));
+          if (limit.retryAfterSeconds !== undefined) {
+            limited.headers.set("retry-after", String(limit.retryAfterSeconds));
           }
           limited.headers.set("cache-control", "no-store");
           return respondPageData(limited);

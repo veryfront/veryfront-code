@@ -12,7 +12,10 @@ import {
 import { createHandlerDependencyPinningSource } from "#veryfront/server/handlers/utils/dependency-pinning-source.ts";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
 import { runWithHeadCollector } from "#veryfront/react/head-collector.ts";
-import { isHostPageRenderingRefused } from "#veryfront/rendering/ssr-isolation-gate.ts";
+import {
+  isHostPageRenderingRefused,
+  pageRenderTargetOf,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
 import { isNotFoundError } from "#veryfront/compat/fs.ts";
 import { createIsolatedFallbackRender } from "./isolated-fallback-render.ts";
 
@@ -100,7 +103,7 @@ export async function tryNotFoundFallback(
       tryLoadReservedInDirs;
 
     const dirs = await collectAncestorDirs(searchBase, appRoot);
-    if (isHostPageRenderingRefused()) {
+    if (isHostPageRenderingRefused(pageRenderTargetOf(ctx))) {
       const file = await findNotFoundFile(ctx, dirs);
       if (!file) return null;
       const markup = await createIsolatedFallbackRender(req, ctx, {

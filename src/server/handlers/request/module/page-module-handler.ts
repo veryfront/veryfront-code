@@ -12,7 +12,12 @@ import { getRendererForProject } from "../../../shared/renderer-factory.ts";
 import { shouldUseNoCacheHeadersFromHandler } from "../../../context/enriched-context.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { serverLogger } from "#veryfront/utils";
-import { VeryfrontError } from "#veryfront/errors";
+import { PROJECT_EXECUTION_UNAVAILABLE, VeryfrontError } from "#veryfront/errors";
+import { getWorkerOnlyLimit } from "#veryfront/rendering/capacity-error.ts";
+import {
+  pageRenderTargetOf,
+  projectExecutionUnavailableDetail,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
 import { createHandlerDependencyPinningSource } from "#veryfront/server/handlers/utils/dependency-pinning-source.ts";
 import {
   readSnapshotQuery,
@@ -141,6 +146,35 @@ export function handlePageModule(
               corsConfig: ctx.securityConfig?.cors,
             }),
           );
+        }
+
+        // The page itself is refused with the same detail.
+        const refusal = projectExecutionUnavailableDetail(error);
+        if (refusal !== undefined) {
+          serverLogger.warn("[page-module] Page module refused", { pathname, detail: refusal });
+          const refused = ResponseBuilder.error(
+            PROJECT_EXECUTION_UNAVAILABLE.status,
+            PROJECT_EXECUTION_UNAVAILABLE.title,
+            req,
+            { securityConfig: ctx.securityConfig, corsConfig: ctx.securityConfig?.cors },
+          );
+          refused.headers.set("cache-control", "no-store");
+          return respond(refused);
+        }
+
+        const limit = getWorkerOnlyLimit(error, pageRenderTargetOf(ctx));
+        if (limit !== undefined) {
+          const { title, status, reason, retryAfterSeconds } = limit;
+          serverLogger.warn("[page-module] Page module limited", { pathname, reason, status });
+          const limited = ResponseBuilder.error(status, title, req, {
+            securityConfig: ctx.securityConfig,
+            corsConfig: ctx.securityConfig?.cors,
+          });
+          if (retryAfterSeconds !== undefined) {
+            limited.headers.set("retry-after", String(retryAfterSeconds));
+          }
+          limited.headers.set("cache-control", "no-store");
+          return respond(limited);
         }
 
         // Log the full error server-side but return a generic message

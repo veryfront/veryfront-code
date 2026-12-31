@@ -635,6 +635,18 @@ repeated. Requests with GET or HEAD can be sent twice. The log line "Render
 trial" has each page's outcome. The server still runs the project's code, so a
 trial separates nothing.
 
+With `<project id>:enforced` every page of the project's releases renders only in
+a process of the project's own. Nothing is rendered in the server instead, nor in
+a worker inside its process. Previews still render in the server, so the project
+is not separated from it; the startup log line "Project render stage" says so.
+
+`trial` and `enforced` need `WORKER_ISOLATION_ENABLED=1`,
+`WORKER_ISOLATION_PROCESS=1` and a `WORKER_ISOLATION_PROCESS_LAUNCHER` that can be run.
+Without one of them, a trial tries no page (`not-tried`) and the server renders as
+before, while an enforced project's pages are refused with a 503. The startup log
+line then is an error and names the setting to fix. Other projects and the start
+of the server are not affected.
+
 `WORKER_ISOLATION_SSR=1` renders pages in the project's own worker
 (`rendering/orchestrator/isolated-page-render.ts`). The host keeps routing, page
 and layout resolution, the hydration bundle (a source transform), document

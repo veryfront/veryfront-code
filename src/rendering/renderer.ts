@@ -57,7 +57,6 @@ import {
   urlHasUnkeyedQueryParams,
 } from "#veryfront/cache/request-cacheability.ts";
 import { getEnvNumber } from "#veryfront/compat/process.ts";
-import { isSSRIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import { environmentCacheSuffix } from "./environment-cache-suffix.ts";
 import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -100,6 +99,7 @@ import {
 import { ReleaseCheckQueue } from "./release-check-queue.ts";
 import { getProjectRenderStage } from "./project-render-stage.ts";
 import { recordReadyPages } from "./project-render-trial.ts";
+import { rendersOnlyInWorker } from "./ssr-isolation-gate.ts";
 import { createLayoutComponentCache } from "./layouts/utils/component-loader.ts";
 import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrator/types.ts";
 import type { HandlerContext } from "#veryfront/types";
@@ -1605,7 +1605,7 @@ export class Renderer {
   async clearCache(ctx: RenderContext, slug?: string): Promise<void> {
     // Each environment has its own copies of an isolated page, whose names this
     // context doesn't know, so everything stored for the project goes.
-    if (isSSRIsolationEnabled() || getProjectRenderStage(ctx.projectId) === "trial") {
+    if (rendersOnlyInWorker(ctx) || getProjectRenderStage(ctx.projectId) === "trial") {
       await this.cache.clearForProject(ctx.projectId);
       return;
     }

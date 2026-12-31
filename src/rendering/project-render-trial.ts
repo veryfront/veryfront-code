@@ -17,12 +17,8 @@
 
 import { VeryfrontError } from "#veryfront/errors";
 import { ProvisionalRender } from "#veryfront/security/sandbox/provisional-render.ts";
-import {
-  getHostEnvBoolean,
-  getIsolationPosture,
-  WORKER_ISOLATION_PROCESS_ENV,
-  WorkerPoolLimitError,
-} from "#veryfront/security/sandbox/worker-pool.ts";
+import { findProjectProcessGap } from "#veryfront/security/project-execution.ts";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   ModuleNotBuiltError,
   ProjectBuildLimitError,
@@ -71,7 +67,7 @@ interface ReleaseRecord {
   readonly kept: Set<string>;
   /** When a build of a page last began that no visitor waited for. */
   readonly builtAt: Map<string, number>;
-  /** Pages whose last try found no build, with the reason that was logged. */
+  /** Pages whose last try had no build or no process, with the reason that was logged. */
   readonly unbuilt: Map<string, string>;
   pausedUntil: number;
 }
@@ -86,6 +82,8 @@ export type TrialPhase = "waiting" | "page-code";
 type TrialOutcome =
   /** The worker's document was the answer. */
   | "rendered"
+  /** This server starts no processes for projects, so it renders the page as before. */
+  | "not-tried"
   /** There was no finished build of the page. It can be tried again. */
   | "not-built"
   /** The worker did not get to the page's code. The page can be tried again. */
@@ -161,10 +159,17 @@ export interface TrialRenderOptions {
 export function startRenderTrial(input: RenderTrialInput): RenderTrial | undefined {
   if (input.environment !== "production" || !input.releaseId) return undefined;
   if (getProjectRenderStage(input.projectId) !== "trial") return undefined;
-  if (!getIsolationPosture().master) return undefined;
-  if (!getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false)) return undefined;
   const record = releases.get(releaseKey(input));
   if (!record?.ready.has(input.path) || record.kept.has(input.path)) return undefined;
+  const missing = findProjectProcessGap();
+  if (missing !== undefined) {
+    const reason = `no-process (${missing})`;
+    if (record.unbuilt.get(input.path) !== reason) {
+      record.unbuilt.set(input.path, reason);
+      logOutcome(input, record, "not-tried", reason);
+    }
+    return undefined;
+  }
   if (Date.now() < record.pausedUntil) return undefined;
   return new RenderTrial(input, record);
 }
@@ -314,18 +319,25 @@ export class RenderTrial {
   }
 
   #log(outcome: TrialOutcome, reason?: string): void {
-    const { projectId, releaseId, page } = this.input;
-    // How much of the release the worker has really rendered.
-    const pages = { rendered: this.record.rendered.size, ready: this.record.ready.size };
-    sink("Render trial", {
-      projectId,
-      releaseId,
-      page,
-      outcome,
-      ...(reason ? { reason } : {}),
-      ...(outcome === "rendered" ? { pages } : {}),
-    });
+    logOutcome(this.input, this.record, outcome, reason);
   }
+}
+
+function logOutcome(
+  { projectId, releaseId, page }: RenderTrialInput,
+  { rendered, ready }: ReleaseRecord,
+  outcome: TrialOutcome,
+  reason?: string,
+): void {
+  sink("Render trial", {
+    projectId,
+    releaseId,
+    page,
+    outcome,
+    ...(reason ? { reason } : {}),
+    // How much of the release the worker has really rendered.
+    ...(outcome === "rendered" ? { pages: { rendered: rendered.size, ready: ready.size } } : {}),
+  });
 }
 
 /**

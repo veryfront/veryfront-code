@@ -3,7 +3,7 @@
  * that fails.
  */
 import "../../_helpers/context.ts";
-import { stub } from "#std/testing/mock";
+import { spy, stub } from "#std/testing/mock";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
@@ -49,7 +49,9 @@ interface Trial {
 
 describe("rendering/project-render-trial", () => {
   afterEach(async () => {
-    for (const name of ["ENABLED", "API", "PROCESS"]) Deno.env.delete(`WORKER_ISOLATION_${name}`);
+    for (const name of ["ENABLED", "API", "PROCESS", "PROCESS_LAUNCHER"]) {
+      Deno.env.delete(`WORKER_ISOLATION_${name}`);
+    }
     Deno.env.delete(PROJECT_RENDER_STAGES_ENV);
     Deno.env.delete(RENDER_TRIAL_TIMEOUT_ENV);
     __setIsolatedRenderCheckSinkForTests(undefined);
@@ -64,7 +66,7 @@ describe("rendering/project-render-trial", () => {
   /** Serve a stored project in the given stage once the check of its release is done. */
   async function inStage(
     name: string,
-    stage: "trial" | "check",
+    stage: "trial" | "check" | "enforced",
     files: Record<string, string>,
     test: (trial: Trial) => Promise<void>,
   ): Promise<void> {
@@ -74,6 +76,7 @@ describe("rendering/project-render-trial", () => {
     Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
     Deno.env.set("WORKER_ISOLATION_API", "1");
     Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    Deno.env.set("WORKER_ISOLATION_PROCESS_LAUNCHER", "/usr/bin/env");
     // Builds on a busy machine take longer than visitors would wait.
     if (!Deno.env.get(RENDER_TRIAL_TIMEOUT_ENV)) Deno.env.set(RENDER_TRIAL_TIMEOUT_ENV, "10000");
     Deno.env.set(PROJECT_RENDER_STAGES_ENV, `${name}-pages-production:${stage}`);
@@ -383,6 +386,133 @@ throw result;`,
       });
     });
   }
+
+  it("renders an enforced project's pages only in its worker", async () => {
+    const files = {
+      "pages/data.tsx": `export const getServerData = () => { ${
+        run("data")
+      } return { props: { value: "loaded" } }; };
+export default function Page({ value }) { ${run("page")} return <p>{value}</p>; }\n`,
+      "pages/fails.tsx": page("fails", `if (!(${IN_SERVER})) throw new Error("only there");`),
+      "pages/500.tsx": page("error page"),
+      "pages/404.tsx": page("missing page"),
+      "components/Card.mdx": `# Card <>{${IN_SERVER} ? "server" : "worker"}</>\n`,
+    };
+    await inStage("only-worker", "enforced", files, async ({ visit, outcomes }) => {
+      await assertShown(await visit("/data"), "loaded");
+      for (const _visit of [1, 2]) {
+        const failed = await visit("/fails");
+        assertEquals(failed.status, 500);
+        assertStringIncludes(await failed.text(), "error page");
+      }
+      const missing = await visit("/nowhere");
+      assertEquals(missing.status, 404);
+      assertStringIncludes(await missing.text(), "missing page");
+      assertEquals((await visit("/@components/Card.mdx")).status, 503);
+      await assertShown(await visit("/_veryfront/data/data.json"), "loaded");
+      assertEquals([takeRuns(), outcomes], [[], []]);
+
+      // Another project of the same server is not affected.
+      Deno.env.set(PROJECT_RENDER_STAGES_ENV, "other:enforced");
+      await assertShown(await visit("/data"), "loaded");
+      assertEquals(takeRuns(), ["data", "page"]);
+
+      // Without its worker the page is refused.
+      Deno.env.set(PROJECT_RENDER_STAGES_ENV, "only-worker-pages-production:enforced");
+      using _full = stub(
+        getWorkerPool(),
+        "execute",
+        () => Promise.reject(new WorkerPoolLimitError("project_queue_full", "full")),
+      );
+      for (
+        const address of [
+          "/data",
+          "/_veryfront/data/data.json",
+          "/_veryfront/page-data/data.json",
+          "/_veryfront/pages/data.js",
+        ]
+      ) {
+        const refused = await visit(address);
+        await refused.body?.cancel();
+        const { status, headers } = refused;
+        assertEquals(
+          [address, status, headers.get("cache-control"), Number(headers.get("retry-after")) > 0],
+          [address, 503, "no-store", true],
+        );
+      }
+      assertEquals(takeRuns(), []);
+    });
+  });
+
+  for (
+    const [site, name, value] of [
+      ["no-master", "ENABLED", undefined],
+      ["no-process", "PROCESS", undefined],
+      ["no-launcher", "PROCESS_LAUNCHER", undefined],
+      ["relative-launcher", "PROCESS_LAUNCHER", "launcher"],
+      ["missing-launcher", "PROCESS_LAUNCHER", "/no/such/launcher"],
+    ] as const
+  ) {
+    it(`refuses an enforced project's pages with ${name} set to ${value}`, async () => {
+      const setting = `WORKER_ISOLATION_${name}`;
+      const files = {
+        "pages/a.tsx": page("a"),
+        "pages/data.tsx": `export const getServerData = () => { ${
+          run("data")
+        } return { props: {} }; };\n${page("data page")}`,
+        "pages/500.tsx": page("error page"),
+        "pages/404.tsx": page("missing page"),
+      };
+      await inStage(site, "enforced", files, async ({ visit }) => {
+        // Rendered and stored while the settings were right.
+        await assertShown(await visit("/a", { cookie: "" }), "shown");
+        if (value) Deno.env.set(setting, value);
+        else Deno.env.delete(setting);
+        await __resetPoolForTests();
+        const pool = getWorkerPool();
+        using execute = spy(pool, "execute");
+        // Refused before anything is looked up, so also where no page is.
+        for (const address of ["/a", "/data", "/_veryfront/data/data.json", "/nowhere"]) {
+          const refused = await visit(address, { cookie: "" });
+          assertEquals([address, refused.status], [address, 503]);
+          assertStringIncludes(await refused.text(), "a process of their own");
+        }
+        const script = await visit("/_veryfront/pages/a.js", { cookie: "" });
+        await script.body?.cancel();
+        assertEquals([script.status, script.headers.get("cache-control")], [503, "no-store"]);
+        // Neither in the server nor in a worker inside it.
+        assertEquals([takeRuns(), execute.calls.length], [[], 0]);
+
+        // Another project of the same server is not affected.
+        Deno.env.set(PROJECT_RENDER_STAGES_ENV, "other:enforced");
+        await assertShown(await visit("/a"), "shown");
+        assertEquals(takeRuns(), ["a"]);
+      });
+    });
+  }
+
+  it("leaves the previews of an enforced project to the server", async () => {
+    Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
+    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    Deno.env.set("WORKER_ISOLATION_PROCESS_LAUNCHER", "/usr/bin/env");
+    Deno.env.set(PROJECT_RENDER_STAGES_ENV, "enforced-pages-preview:enforced");
+    await withStoredSite({
+      name: "enforced",
+      router: "pages",
+      environment: "preview",
+      files: { "pages/index.tsx": page("home") },
+    }, async (request) => {
+      const visit = () => request("/", "GET", { accept: "text/html" });
+      await assertShown(
+        await runWithExactSourceIntegrationPolicy(
+          { schemaVersion: 1, mode: "unrestricted" },
+          visit,
+        ),
+        "home",
+      );
+      assertEquals(takeRuns(), ["home"]);
+    });
+  });
 
   it("tries a page with the build of the check, or else after a later one", async () => {
     await inStage("trial-build", "trial", { "pages/a.tsx": page("a") }, async (trial) => {
