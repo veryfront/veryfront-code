@@ -150,6 +150,36 @@ describe(
       }
     });
 
+    it("hashes hosted relative TSX dependencies without changing containment checks", async () => {
+      let card = "export default () => <section>before</section>;";
+      const page = "pages/imported.tsx";
+      const reads: string[] = [];
+      const adapter = {
+        fs: {
+          symlinkSemantics: "none",
+          readFile: (path: string) => {
+            reads.push(path);
+            if (path === page) {
+              return Promise.resolve(
+                'import Card from "../components/Card.tsx"; export default () => <main><Card /></main>;',
+              );
+            }
+            if (path === "components/Card.tsx") return Promise.resolve(card);
+            return Promise.reject(new Error("Unexpected dependency read"));
+          },
+        },
+      };
+      const reader = pipelineInternals.buildReadFile(adapter, ".");
+      const cache = createDependencyHashCache();
+      const before = await computeDepsHash(page, reader, ".", cache);
+      assertEquals(cache.graph.getDirectDependencies(page), ["components/Card.tsx"]);
+      card = "export default () => <section>after</section>;";
+      const after = await computeDepsHash(page, reader, ".", createDependencyHashCache());
+      assertEquals(before === after, false);
+      assertEquals(reads.includes("components/Card.tsx"), true);
+      await assertRejects(() => reader("../outside.ts"), Error, "outside project root");
+    });
+
     it("hashes the planned source and still reads dependencies outside the plan", async () => {
       const projectDir = "/project";
       const page = "/project/page.tsx";
