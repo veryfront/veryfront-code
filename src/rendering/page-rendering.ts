@@ -15,12 +15,15 @@ import { flattenRouteParams } from "#veryfront/routing";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { isMdxSyntaxError } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { markProjectComponentDiagnostic } from "#veryfront/errors/tenant-classification.ts";
-import { dirname, resolve, toFileUrl } from "#veryfront/compat/path";
+import { dirname, resolve } from "#veryfront/compat/path";
 import { toCanonicalProjectRelativePath } from "#veryfront/utils/project-relative-path.ts";
 import { parseImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import { exists } from "#veryfront/platform/compat/fs.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
-import { assertContainedProjectAliasPath } from "#veryfront/transforms/shared/alias-containment.ts";
+import {
+  assertContainedProjectAliasPath,
+  isContainedProjectAliasPath,
+} from "#veryfront/transforms/shared/alias-containment.ts";
 import { frameworkSourceKeyOf } from "#veryfront/transforms/mdx/esm-module-loader/resolution/module-path.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
@@ -289,71 +292,49 @@ function rethrowPageCompileError(error: unknown): never {
   throw error;
 }
 
-/**
- * A local import is a URL, so `%20` in it stands for a space in the file name.
- * A percent sign that starts no valid escape sequence belongs to the name.
- */
-function decodeImportPath(path: string): string {
-  return path.replace(/(?:%[\da-f]{2})+/gi, (sequence) => {
-    try {
-      return decodeURIComponent(sequence);
-    } catch {
-      return sequence;
-    }
-  });
-}
+/** Files that the runtime must load itself: packages, and formats the loader does not compile. */
+const RUNTIME_LOADED_FILE = /(?:(?:^|\/)node_modules\/)|(?:\.(?:cjs|json|wasm)$)/;
 
 /**
- * Resolve an MDX page's relative import from the page's own folder. A project
- * file becomes the project alias, so the module loader compiles it and the
- * files it imports. Only a local project may import a file outside its folder,
- * which the runtime then loads directly.
+ * Return the address under which the module loader finds a local project's file,
+ * or null to leave the import to the runtime: a file outside the project, or a
+ * name that an import specifier can only hold in escaped form.
  */
-async function resolvePageImport(
-  specifier: string,
-  pagePath: string,
-  projectDir: string,
-  hosted: boolean,
-): Promise<string> {
+async function localProjectImport(specifier: string, projectDir: string): Promise<string | null> {
   const { path, suffix } = splitSpecifierSuffix(specifier);
-  const importPath = hosted ? path : decodeImportPath(path);
-  const target = resolve(dirname(resolve(projectDir, pagePath)), importPath);
+  let file: string;
   let projectPath: string;
   try {
-    toCanonicalProjectRelativePath(projectDir, pagePath, "MDX page");
-    projectPath = toCanonicalProjectRelativePath(projectDir, target, "MDX import");
-    if (frameworkSourceKeyOf(projectPath) !== null) {
-      throw RENDER_ERROR.create({ detail: "MDX relative import must refer to a project file" });
-    }
-    assertContainedProjectAliasPath(projectPath);
-  } catch (error) {
-    if (hosted) throw error;
-    return `${toFileUrl(target).href}${suffix}`;
+    file = decodeURIComponent(path.slice("file://".length));
+    projectPath = toCanonicalProjectRelativePath(projectDir, file, "MDX import");
+  } catch {
+    return null;
   }
-  // Files of a hosted project are never on this server's disk.
-  if (hosted) return `@/${projectPath}${suffix}`;
-  // An alias would end at these characters, so only a file URL can name the file.
-  if (/[?#]/.test(projectPath)) return `${toFileUrl(target).href}${suffix}`;
+  if (
+    /["'\\%?#]/.test(projectPath) || RUNTIME_LOADED_FILE.test(projectPath) ||
+    frameworkSourceKeyOf(projectPath) !== null ||
+    !isContainedProjectAliasPath(projectPath)
+  ) return null;
   // The alias drops a `.js` ending, which could select `value.ts` for
   // `value.js`. A module address with a second ending names that exact file.
-  if (projectPath.endsWith(".js") && await exists(target)) {
+  if (projectPath.endsWith(".js") && await exists(file)) {
     return `/_vf_modules/${projectPath}.js${suffix}`;
   }
   return `@/${projectPath}${suffix}`;
 }
 
-async function resolvePageImports(
-  code: string,
-  pagePath: string,
-  projectDir: string,
-  hosted: boolean,
-): Promise<string> {
-  const resolved = new Map<string, string>();
+/**
+ * The compiler turns a local page's relative imports into file URLs. Loaded
+ * that way, the files that a project file imports are never compiled, so send
+ * project files through the module loader, as the project alias does.
+ */
+async function loadLocalProjectImports(code: string, projectDir: string): Promise<string> {
+  const addresses = new Map<string, string | null>();
   for (const { n: specifier } of await parseImports(code)) {
-    if (!specifier?.startsWith("./") && !specifier?.startsWith("../")) continue;
-    resolved.set(specifier, await resolvePageImport(specifier, pagePath, projectDir, hosted));
+    if (!specifier?.startsWith("file://")) continue;
+    addresses.set(specifier, await localProjectImport(specifier, projectDir));
   }
-  return await replaceSpecifiers(code, (specifier) => resolved.get(specifier) ?? null);
+  return await replaceSpecifiers(code, (specifier) => addresses.get(specifier) ?? null);
 }
 
 export async function prepareMDXPageBundles(
@@ -381,17 +362,33 @@ export async function prepareMDXPageBundles(
       "server",
       undefined,
       options?.studioEmbed,
-      true,
+      hosted ? true : undefined,
     ).catch(rethrowPageCompileError),
     options?.abortSignal,
   );
 
-  ssrBundle.compiledCode = await resolvePageImports(
-    ssrBundle.compiledCode,
-    path,
-    projectDir,
-    hosted,
-  );
+  if (hosted) {
+    // Hosted project files live in the project adapter. Resolve only authored
+    // relative imports to the same project alias consumed by the SSR loader.
+    ssrBundle.compiledCode = await replaceSpecifiers(ssrBundle.compiledCode, (specifier) => {
+      if (!specifier.startsWith("./") && !specifier.startsWith("../")) return null;
+      const sourcePath = toCanonicalProjectRelativePath(projectDir, path, "MDX page");
+      const sourceDir = dirname(resolve(projectDir, sourcePath));
+      const { path: importPath, suffix } = splitSpecifierSuffix(specifier);
+      const projectPath = toCanonicalProjectRelativePath(
+        projectDir,
+        resolve(sourceDir, importPath),
+        "MDX import",
+      );
+      if (frameworkSourceKeyOf(projectPath) !== null) {
+        throw RENDER_ERROR.create({ detail: "MDX relative import must refer to a project file" });
+      }
+      assertContainedProjectAliasPath(projectPath);
+      return `@/${projectPath}${suffix}`;
+    });
+  } else if (options?.isLocalProject) {
+    ssrBundle.compiledCode = await loadLocalProjectImports(ssrBundle.compiledCode, projectDir);
+  }
 
   const pageBundle = ssrBundle as PageBundle;
 

@@ -160,22 +160,15 @@ describe("rendering/page-rendering", () => {
 
     const { pageBundle, serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project");
 
-    assertStringIncludes(serverModuleCode, `"@/components/Marker.tsx"`);
+    assert(serverModuleCode.includes("file:///project/components/Marker.tsx"));
     assertEquals(serverModuleCode.includes("/_veryfront/fs/"), false);
 
     assert(pageBundle.clientModuleCode?.includes("/_veryfront/fs/"));
     assertEquals(pageBundle.compiledCode, serverModuleCode);
   });
 
-  it("resolves MDX relative imports through the project alias resolver", async () => {
-    for (
-      const [path, isLocalProject] of [
-        ["/project/pages/probe.mdx", false],
-        ["pages/probe.mdx", false],
-        ["/project/pages/probe.mdx", true],
-        ["pages/probe.mdx", true],
-      ] as const
-    ) {
+  it("resolves hosted MDX relative imports through the project alias resolver", async () => {
+    for (const path of ["/project/pages/probe.mdx", "pages/probe.mdx"]) {
       for (
         const specifier of [
           "@/lib/Counter",
@@ -189,7 +182,7 @@ describe("rendering/page-rendering", () => {
         );
         pageInfo.entity.path = path;
         const { serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project", {
-          isLocalProject,
+          isLocalProject: false,
         });
         assertStringIncludes(serverModuleCode, `"@/lib/${specifier.split("/").at(-1)}"`);
       }
@@ -205,33 +198,46 @@ describe("rendering/page-rendering", () => {
     );
   });
 
-  it("loads a local project's MDX imports from outside the project directly", async () => {
-    for (const file of ["outside.ts", "my%20file.ts"]) {
-      const pageInfo = createMDXPageInfo(`import Value from "../../${file}";\n\n<Value />`);
-      const { serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project", {
-        isLocalProject: true,
-      });
-      assertStringIncludes(serverModuleCode, `"file:///${file}"`);
+  it("sends a local page's project imports through the project module loader", async () => {
+    for (
+      const [specifier, expected] of [
+        ["../lib/Counter", "@/lib/Counter"],
+        ["../lib/Counter.tsx", "@/lib/Counter.tsx"],
+        ["./Counter.tsx", "@/pages/Counter.tsx"],
+        ["/project/lib/Counter.tsx", "@/lib/Counter.tsx"],
+        ["../lib/my file.ts", "@/lib/my file.ts"],
+        ["../lib/my%20file.ts", "@/lib/my file.ts"],
+        ["../lib/größe.ts", "@/lib/größe.ts"],
+      ] as const
+    ) {
+      const { serverModuleCode } = await prepareMDXPageBundles(
+        createMDXPageInfo(`import Value from "${specifier}";\n\n<Value />`),
+        "/project",
+        { isLocalProject: true },
+      );
+      assertStringIncludes(serverModuleCode, `"${expected}"`);
     }
   });
 
-  it("loads a local project file directly when an alias cannot hold its name", async () => {
-    const pageInfo = createMDXPageInfo('import Value from "../lib/a%23b.ts";\n\n<Value />');
-    const { serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project", {
-      isLocalProject: true,
-    });
-    assertStringIncludes(serverModuleCode, '"file:///project/lib/a%23b.ts"');
-  });
-
-  it("never loads a hosted project file directly", async () => {
-    for (const folder of ["c#", "what?", "plain"]) {
-      const pageInfo = createMDXPageInfo('import Value from "./value.js";\n\n<Value />');
-      pageInfo.entity.path = `pages/${folder}/probe.mdx`;
-      const { serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project", {
-        isLocalProject: false,
-      });
-      assertStringIncludes(serverModuleCode, `"@/pages/${folder}/value.js"`);
-      assertEquals(serverModuleCode.includes("file://"), false);
+  it("leaves a local page's other file imports to the runtime", async () => {
+    for (
+      const [specifier, file] of [
+        ["../../outside.ts", "/outside.ts"],
+        ["/elsewhere/Card.tsx", "/elsewhere/Card.tsx"],
+        ["../node_modules/pkg/index.js", "/project/node_modules/pkg/index.js"],
+        ["../lib/data.cjs", "/project/lib/data.cjs"],
+        ["../_veryfront/file.ts", "/project/_veryfront/file.ts"],
+        ["../lib/100%.ts", "/project/lib/100%.ts"],
+        ["../lib/a%23b.ts", "/project/lib/a%23b.ts"],
+        ["../lib/a%22b.ts", "/project/lib/a%22b.ts"],
+      ] as const
+    ) {
+      const { serverModuleCode } = await prepareMDXPageBundles(
+        createMDXPageInfo(`import Value from "${specifier}";\n\n<Value />`),
+        "/project",
+        { isLocalProject: true },
+      );
+      assertStringIncludes(serverModuleCode, `"file://${file}"`);
     }
   });
 
@@ -252,7 +258,7 @@ describe("rendering/page-rendering", () => {
     });
 
     assertEquals(pageBundle.clientModuleCode, precompiledModule);
-    assertStringIncludes(serverModuleCode, `"@/components/Marker.tsx"`);
+    assert(serverModuleCode.includes("file:///project/components/Marker.tsx"));
     assertEquals(serverModuleCode.includes("/_veryfront/fs/"), false);
   });
 

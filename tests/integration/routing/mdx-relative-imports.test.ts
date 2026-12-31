@@ -39,9 +39,12 @@ const LOCAL_FORMS: Record<string, { specifier: string; files: Record<string, str
     specifier: "my%20data.ts",
     files: { "lib/my data.ts": DATA.flat },
   },
-  "a file with a percent sign and an encoded space in its name": {
-    specifier: "100%%20data.ts",
-    files: { "lib/100% data.ts": DATA.flat },
+  "a component that imports another project file": {
+    specifier: "data.tsx",
+    files: {
+      "lib/data.tsx": `import { more } from "./more.ts";\nexport const value = <>{more}</>;`,
+      "lib/more.ts": `export const more = "${VALUE}";`,
+    },
   },
 };
 
