@@ -624,7 +624,8 @@ project's environment, and what the code prints goes to the project's log. Page
 data still runs in the project worker as with `WORKER_ISOLATION_DATA=1`. Renders
 are admitted and time-limited by the same worker pool budget; a render that
 overruns `SSR_RENDER_TIMEOUT_MS`, or whose request is aborted, terminates its
-worker.
+worker when no other render runs there. Otherwise the other renders finish first,
+and a worker with only such renders left stops after a grace period.
 
 Features the worker cannot render yet (MDX metadata values other than plain data,
 dates and URLs, project components used in MDX without an import, a custom App
