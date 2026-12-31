@@ -18,11 +18,9 @@ export interface HostedLifecycleTerminalState {
       reasoningTokens?: number;
     };
     // Billing fields sit beside `usage`, matching ChatMessageMetadata, which is what
-    // the hosted finalizer actually passes here. They were previously dropped from the
-    // type, so the hosted run span finalized from this metadata could never report
-    // spend. The type alone was not enough: toConversationHostedTerminalState
-    // (src/agent/conversation/hosted-terminal.ts) projects this metadata on the way to
-    // the span and had to be taught to carry them too.
+    // the hosted finalizer passes here; the hosted run span reports spend from them.
+    // toConversationHostedTerminalState (src/agent/conversation/hosted-terminal.ts)
+    // projects this metadata on the way to the span and must carry them too.
     billableInputTokens?: number;
     billableOutputTokens?: number;
     costUsd?: number;

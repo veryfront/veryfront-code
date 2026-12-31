@@ -162,6 +162,37 @@ describe("repository source audit scheduling", () => {
 });
 
 describe("framework source preparation", () => {
+  it("runs the project code marker alone and stops at its first failure", () => {
+    const marker = "tests/integration/security/project-code-marker.test.ts";
+    const route = "tests/integration/security/runner-api-route.test.ts";
+    const run = "tests/integration/security/runner-project-run.test.ts";
+    for (
+      const suite of [
+        "integration:legacy-tests-root",
+        "coverage:integration",
+      ] as const
+    ) {
+      const profile = DENO_SUITE_PROFILES[suite];
+      const batches = partitionDenoSuiteFiles(
+        [route, marker, run],
+        profile.maxFilesPerProcess,
+      );
+      assertEquals(batches, [[route], [marker], [run]]);
+      const args = buildDenoSuiteCommandArgs(suite, [marker], {
+        parallel: shouldRunDenoBatchInParallel(profile.parallel, [marker]),
+      });
+      assertEquals(args.includes("--parallel"), false);
+      assertEquals(args.filter((arg) => arg === "--fail-fast"), [
+        "--fail-fast",
+      ]);
+    }
+    assertEquals(
+      buildDenoSuiteCommandArgs("integration:legacy-tests-root", [route])
+        .includes("--fail-fast"),
+      false,
+    );
+  });
+
   it("keeps rebuilds apart from worker read audits and each other", () => {
     const marker = "tests/integration/security/project-code-marker.test.ts";
     const capture =
@@ -630,7 +661,9 @@ describe("suite planning parity", () => {
       suites.map((suite) => planSuiteFiles({ suite })),
     );
     const shards = await Promise.all(
-      [1, 2, 3].map((index) => planIntegrationShard({ index, total: 3 })),
+      [1, 2, 3, 4, 5, 6].map((index) =>
+        planIntegrationShard({ index, total: 6 })
+      ),
     );
     for (const [offset, suite] of suites.entries()) {
       const files = shards.flatMap((plans) =>
@@ -715,7 +748,9 @@ describe("suite planning parity", () => {
 
   it("balances current integration measurements within one minute", async () => {
     const plans = await Promise.all(
-      [1, 2, 3].map((index) => planIntegrationShard({ index, total: 3 })),
+      [1, 2, 3, 4, 5, 6].map((index) =>
+        planIntegrationShard({ index, total: 6 })
+      ),
     );
     assertEquals(DENO_SUITE_PROFILES["integration:cli"].maxFilesPerProcess, 25);
     assertEquals(
@@ -867,9 +902,7 @@ describe("migration command surface", () => {
     assertEquals(parallel.at(-1), "src/a test.test.ts");
     assertEquals(cwd.includes("--parallel"), false);
     assert(integration.includes("--parallel"));
-    // The hand-written flag branches let these lanes drift out of the shared
-    // isolation contract; the profile records closed that gap, so the pins
-    // now assert the intended flags are present rather than absent.
+    // Every integration lane must inherit the profile's isolation flags.
     assert(integration.some((arg) => arg.startsWith("--deny-net=")));
     assert(integration.includes("--trace-leaks"));
     assert(cliIntegration.includes("--preload=src/testing/preload.ts"));
@@ -1129,8 +1162,7 @@ describe("migration command surface", () => {
       assert(command, `${task} must remain a supported task`);
       assert(command.includes(suite), `${task} must route through ${suite}`);
       assertEquals(/\bwarn(?:ing)?\b/i.test(command), false);
-      // The suite record owns the environment now; a prefix reappearing on a
-      // task line is the start of the drift this migration removed.
+      // Task-local environment prefixes would override the shared suite record.
       assertEquals(
         command.includes("DENO_TESTING="),
         false,
@@ -1209,7 +1241,7 @@ describe("migration command surface", () => {
     );
 
     assert(
-      workflow.includes("planIntegrationShard({ index, total: 3 })") &&
+      workflow.includes("planIntegrationShard({ index, total: 6 })") &&
         workflow.includes("buildDenoSuiteCommandArgs(suite, files"),
       "CI must execute the CLI integration suite",
     );

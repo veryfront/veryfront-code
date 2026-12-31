@@ -356,11 +356,11 @@ jobs:
     if: ${{ !cancelled() && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 35
-    name: "tests (integration shard ${{ matrix.shard }}/3)"
+    name: "tests (integration shard ${{ matrix.shard }}/6)"
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -377,7 +377,7 @@ jobs:
       - name: Install Chromium for integration hydration regressions
         timeout-minutes: 20
         uses: ./.github/actions/install-chromium
-      # Nested Node executor fixtures in both shards need the resolver packages.
+      # Nested Node executor fixtures in every shard need the resolver packages.
       - name: Install Node resolver test dependencies
         run: |
           npm ci --ignore-scripts --prefix tests/node/resolver-dependencies
@@ -408,12 +408,12 @@ jobs:
               shouldRunDenoBatchInParallel,
             } from "./scripts/test/suites.ts";
             const index = Number(Deno.env.get("INTEGRATION_SHARD"));
-            const plans = await planIntegrationShard({ index, total: 3 });
+            const plans = await planIntegrationShard({ index, total: 6 });
             if (!plans.some((plan) => plan.files.length)) throw new Error("empty integration shard");
             for (const { suite, files: selected } of plans) {
               if (selected.length === 0) continue;
               const profile = DENO_SUITE_PROFILES[suite];
-              console.log(`Integration shard ${index}/3 (${suite}): ${selected.length} files`);
+              console.log(`Integration shard ${index}/6 (${suite}): ${selected.length} files`);
               const batches = partitionDenoSuiteFiles(selected, profile.maxFilesPerProcess);
               for (const files of batches) {
                 const child = new Deno.Command("deno", {

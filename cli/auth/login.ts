@@ -937,11 +937,8 @@ export async function login(
     return null;
   }
 
-  // A bare `veryfront login` is the documented first step of the deploy
-  // journey, and an already-authenticated developer ran it only to be asked for
-  // a token they do not need. Report the session instead. An explicit method is
-  // intent to sign in again, so account switching still works — and a session
-  // that no longer validates falls through to the normal flow.
+  // Reuse a valid session for bare login. An explicit method requests a fresh
+  // sign-in so account switching remains available.
   if (method === undefined) {
     const existing = await describeExistingSession(env, projectDir, validationOptions);
     if (existing === "failure-output") return null;

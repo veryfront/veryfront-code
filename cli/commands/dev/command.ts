@@ -192,7 +192,7 @@ export async function preloadDevAuth(
  *
  * The keyboard handler dispatches shortcuts without awaiting them, so a
  * rejection escapes as an unhandled promise rejection and tears the dev server
- * down. `login()` now refuses when a repository chose the API endpoint, and
+ * down. `login()` refuses when a repository chose the API endpoint, and
  * that refusal is exactly the message the developer must read, so print it on
  * the dev output line instead of letting it escape.
  */
@@ -347,10 +347,8 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
 
       const DEFAULT_DEV_PORT = 3000;
       // Use `portExplicit` when provided so that `PORT=3000` is honoured even
-      // though 3000 equals the default — the old sentinel `port !== 3000` would
-      // silently discard an explicit env-var request that happens to equal the
-      // default value.  Fall back to the sentinel for callers that predate this
-      // field.
+      // though 3000 equals the default. Fall back to comparing the port with
+      // the default for callers that omit provenance.
       const finalPort = (portExplicit ?? port !== DEFAULT_DEV_PORT)
         ? port
         : (config?.dev?.port ?? port);

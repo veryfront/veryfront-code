@@ -1209,7 +1209,7 @@ describe("agent/agent-service-registration heartbeat retry", () => {
       const response = jsonResponse(serviceResponse);
       // Headers delivered, body read fails. A raw DOMException on purpose:
       // that is what an aborted or reset body read throws, and being a
-      // non-Veryfront error is exactly what used to make it look permanent.
+      // non-Veryfront error must not make it look permanent.
       response.json = () =>
         Promise.reject(new DOMException("The signal has been aborted", "AbortError"));
       return Promise.resolve(response);
@@ -1684,9 +1684,9 @@ describe("agent/agent-service-registration heartbeat recovery", () => {
 });
 
 describe("agent/agent-service-registration deregistration", () => {
-  // A stopped runtime used to leave its registration behind: every pod start
-  // registers a new service key, so the control plane kept one active row per
-  // pod that ever ran until it aged them out.
+  // Every pod start registers a new service key, so a stopped runtime that
+  // leaves its registration behind keeps one active control-plane row per pod
+  // that ever ran until it ages out.
   function deregistrationFetch(
     respond: (signal: AbortSignal | null | undefined) => Response | Promise<Response>,
   ) {

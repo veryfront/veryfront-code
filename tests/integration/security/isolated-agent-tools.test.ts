@@ -14,7 +14,9 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
-import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { afterAll, afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { stop as stopEsbuild } from "veryfront/extensions/bundler";
+import { __setProjectBuildLimiterForTests } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { exists } from "#veryfront/platform/compat/fs.ts";
 import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
@@ -274,6 +276,21 @@ describe("agent tools in the project worker", () => {
     clearProjectDiscoveryCacheForProject(PROJECT_ID);
     await __resetPoolForTests();
     delete (globalThis as Record<string, unknown>).__vfProjectCodeRan;
+  });
+
+  afterAll(async () => {
+    __setProjectBuildLimiterForTests(undefined)?.close();
+    await stopEsbuild();
+  });
+
+  it("starts each discovered tool call with fresh module state", async () => {
+    const { tools } = await discover(createSharedServerContext({
+      "tools/counter.ts": "let calls = 0;\n" + toolSource("counter", "async () => ++calls"),
+    }));
+    const counter = tools.get("counter");
+    assert(counter);
+    const call = () => inRun(() => Promise.resolve(counter.execute({ query: "count" }, {})));
+    assertEquals([await call(), await call()], [1, 1]);
   });
 
   it("runs an agent whose tools and prompt are the project's, without loading them here", async () => {
