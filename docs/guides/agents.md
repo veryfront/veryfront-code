@@ -885,8 +885,11 @@ text. Chunk boundaries can differ from the provider's. The filter applies
 to each text segment separately. It does not scan tool inputs or results, except
 for the answer of a sub-agent that ran as its own project run.
 
-Reasoning text is not masked, even with `filterStreamedPII: true`. If a model
-returns reasoning, do not show or store it where personal data must not appear.
+Reasoning text is masked the same way, in the stream, AG-UI, run events, the
+saved assistant message and the `messages` passed to `onFinish`. Some providers
+sign their reasoning and need the original back on the next turn. The agent
+sends it from private provider state, which is not part of the stream, run
+events or saved messages.
 
 If you also set `outputSchema`, the agent holds each complete JSON text
 segment before sending it. In structured output, streamed or complete, the agent

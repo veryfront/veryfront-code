@@ -27,6 +27,7 @@ import {
 import { stringifyChatJson } from "#veryfront/chat/json-value.ts";
 import { snapshotProviderJsonValue } from "#veryfront/provider/runtime-loader.ts";
 import { safeJsonParse } from "#veryfront/utils/json.ts";
+import { filterOutputPII } from "../middleware/security/validator.ts";
 import type { Message } from "../types.ts";
 import { convertAgentRuntimeMessagesToProviderMessages } from "./message-adapter.ts";
 import {
@@ -1298,6 +1299,17 @@ function normalizeTranscriptVisibleProjection(
     : normalized;
 }
 
+// An agent that masks streamed output stores masked text and reasoning, while
+// the checkpoint keeps the provider's original blocks for replay.
+function maskTranscriptVisibleText(
+  parts: readonly Record<string, unknown>[],
+): Record<string, unknown>[] {
+  return mapPrivateArray(parts, (part) =>
+    (part.type === "text" || part.type === "reasoning") && typeof part.text === "string"
+      ? { ...part, text: filterOutputPII(part.text) }
+      : part);
+}
+
 function projectCheckpointVisibleParts(
   checkpoint: ProviderReplayCheckpoint,
 ): Record<string, unknown>[] {
@@ -1389,13 +1401,16 @@ function assertCheckpointMatchesProjection(
     checkpointProjection,
     (part) => part.type === "tool-result",
   );
-  const checkpointVisibleProjection = normalizeTranscriptVisibleProjection(
-    filterPrivateArray(checkpointProjection, (part) => part.type !== "tool-result"),
+  const checkpointVisibleParts = filterPrivateArray(
+    checkpointProjection,
+    (part) => part.type !== "tool-result",
   );
-  const normalizedTargetProjection = normalizeTranscriptVisibleProjection(targetProjection);
+  const target = stringifyChatJson(normalizeTranscriptVisibleProjection(targetProjection));
+  const matchesTarget = (parts: readonly Record<string, unknown>[]) =>
+    stringifyChatJson(normalizeTranscriptVisibleProjection(parts)) === target;
   if (
-    stringifyChatJson(checkpointVisibleProjection) !==
-      stringifyChatJson(normalizedTargetProjection) ||
+    !(matchesTarget(checkpointVisibleParts) ||
+      matchesTarget(maskTranscriptVisibleText(checkpointVisibleParts))) ||
     stringifyChatJson(checkpointProviderToolResults) !==
       stringifyChatJson(targetProviderToolResults)
   ) {

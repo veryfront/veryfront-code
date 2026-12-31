@@ -1169,6 +1169,49 @@ function createTextDelivery(
   };
 }
 
+// Reasoning is masked per segment like answer text. Provider progress, shadow
+// comparisons and the signed provider blocks used for replay keep the original
+// deltas; only the delivered copy becomes part of the assistant message.
+function createReasoningDelivery(
+  controller: ReadableStreamDefaultController,
+  encoder: TextEncoder,
+  callbacks: ChatStreamCallbacks | undefined,
+) {
+  if (!callbacks?.filterPII) return undefined;
+  const delivered = createPrivateMap<string, string>();
+  let active: { id: string; filter: ReturnType<typeof createStreamingPIIFilter> } | undefined;
+  function emit(id: string, delta: string) {
+    if (!delta) return;
+    delivered.set(id, (delivered.get(id) ?? "") + delta);
+    sendSSE(
+      controller,
+      encoder,
+      withRuntimeStepMessageObservation({ type: "reasoning-delta", id, delta }, callbacks),
+    );
+  }
+  function flush() {
+    if (!active) return;
+    const { id, filter } = active;
+    active = undefined;
+    emit(id, filter.flush());
+  }
+  return {
+    write(id: string, text: string) {
+      if (active?.id !== id) flush();
+      active ??= { id, filter: createStreamingPIIFilter() };
+      emit(id, active.filter.push(text));
+    },
+    flush,
+    commit(state: ChatStreamState) {
+      for (let index = 0; index < state.reasoningParts.length; index++) {
+        if (!hasOwn(state.reasoningParts, index)) continue;
+        const part = state.reasoningParts[index]!;
+        part.text = delivered.get(part.id) ?? "";
+      }
+    },
+  };
+}
+
 async function processActiveStream(
   source: RuntimeStreamSource,
   state: ChatStreamState,
@@ -1180,7 +1223,8 @@ async function processActiveStream(
   firstTokenTiming: StreamFirstTokenTiming,
 ): Promise<void> {
   const delivery = createTextDelivery(controller, encoder, callbacks);
-  const baseAdapter = createRuntimeStreamProviderAdapter({
+  const reasoning = createReasoningDelivery(controller, encoder, callbacks);
+  const baseAdapter =createRuntimeStreamProviderAdapter({
     open: (signal) => source.open(signal).fullStream,
     options: {
       availableToolNames: callbacks?.availableToolNames
@@ -1259,6 +1303,11 @@ async function processActiveStream(
       for (let index = 0; index < events.length; index++) {
         if (hasOwn(events, index)) {
           const event = events[index]!;
+          if (reasoning && event.type === "reasoning-delta") {
+            reasoning.write(event.id, event.delta);
+            continue;
+          }
+          reasoning?.flush();
           if (event.type === "text-delta") {
             delivery.write(event.id, event.delta);
             continue;
@@ -1298,6 +1347,8 @@ async function processActiveStream(
     state.streamOutcome = streamOutcome;
     if (deliveryError === undefined) {
       applyLifecycleSnapshotToChatStreamState(state, streamOutcome.snapshot);
+      reasoning?.flush();
+      reasoning?.commit(state);
       delivery.flush();
       delivery.commit(state);
       for (const call of state.toolCalls.values()) {
@@ -1427,6 +1478,7 @@ export function processStreamInternal(
       : null;
     let shadowLifecycleFailed = false;
     const delivery = createTextDelivery(controller, encoder, callbacks);
+    const reasoning = createReasoningDelivery(controller, encoder, callbacks);
     let textOpen = false;
     let activeTextPartId: string | undefined;
     let nextTextSegmentIndex = 0;
@@ -1576,6 +1628,7 @@ export function processStreamInternal(
       }
 
       if (activeReasoningId !== null) {
+        reasoning?.flush();
         sendSSE(
           controller,
           encoder,
@@ -1608,6 +1661,7 @@ export function processStreamInternal(
       }
 
       const reasoningPart = reasoningParts.get(activeReasoningId);
+      reasoning?.flush();
       sendSSE(
         controller,
         encoder,
@@ -1999,13 +2053,18 @@ export function processStreamInternal(
                 noteSemanticProgress();
               }
             }
+            const delta = typeof typedPart.delta === "string" ? typedPart.delta : "";
+            if (reasoning) {
+              reasoning.write(reasoningId, delta);
+              break;
+            }
             sendSSE(
               controller,
               encoder,
               withRuntimeStepMessageObservation({
                 type: "reasoning-delta",
                 id: reasoningId,
-                delta: typeof typedPart.delta === "string" ? typedPart.delta : "",
+                delta,
               }, callbacks),
             );
             break;
@@ -2534,6 +2593,8 @@ export function processStreamInternal(
       // loop, so the upstream iterator is released here rather than only on the
       // timeout path.
       returnStreamIteratorOnce();
+      reasoning?.flush();
+      reasoning?.commit(state);
       delivery.flush();
       delivery.commit(state);
     }

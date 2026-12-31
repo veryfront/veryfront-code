@@ -1,0 +1,125 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
+import { it } from "#veryfront/testing/bdd.ts";
+import { createAgUiEncoderState, mapRuntimeStreamEventToAgUiEvents } from "../ag-ui/encoder.ts";
+import { applyProviderReplayCheckpointsToMessages } from "./provider-replay.ts";
+import { readAttachedProviderMetadata } from "./provider-metadata.ts";
+import { agent } from "../factory.ts";
+import { encodeConversationRunEvents } from "../conversation/run-events.ts";
+import type { AgentResponse, Message } from "../types.ts";
+import { AgentRuntime } from "./index.ts";
+import { scriptedModel } from "./model-runtime.test-helpers.ts";
+
+function reasoning(messages: Message[]) {
+  return messages.flatMap((m) => m.parts).filter((p) => p.type === "reasoning").map((p) => p.text)
+    .join("");
+}
+
+for (const mode of ["legacy", "shadow", "active"] as const) {
+  for (const enabled of [false, true]) {
+    it(`${mode} masks split reasoning with filterStreamedPII=${enabled}`, async () => {
+      const model = scriptedModel([{
+        parts: [
+          { type: "reasoning-start", id: "r1" },
+          { type: "reasoning-delta", id: "r1", delta: "think user@" },
+          { type: "reasoning-delta", id: "r1", delta: "example.org" },
+          { type: "reasoning-end", id: "r1", signature: "test-signature" },
+          { type: "reasoning-start", id: "r2" },
+          { type: "reasoning-delta", id: "r2", delta: " then 555-123-" },
+          { type: "reasoning-delta", id: "r2", delta: "4567" },
+          { type: "reasoning-end", id: "r2" },
+          { type: "text-delta", text: "Done." },
+          { type: "finish", finishReason: "stop" },
+        ],
+      }]);
+      const assistant = agent({
+        system: "Answer.",
+        model: model.modelId,
+        tools: false,
+        skills: false,
+        memory: { type: "conversation" },
+        ...(enabled ? { security: { output: { filterStreamedPII: true } } } : {}),
+        resolveModelTransport: async () => ({ model }),
+      });
+      const runtime = new AgentRuntime(assistant.id, assistant.config, {
+        streamLifecycleMode: mode,
+      });
+      const finished: AgentResponse[] = [];
+      const response = new Response(
+        await runtime.stream(
+          [{
+            id: "request",
+            role: "user",
+            parts: [{ type: "text", text: "Think?" }],
+          }],
+          {},
+          { onFinish: (result) => finished.push(result) },
+        ),
+      );
+      const events = (await response.text()).split("\n")
+        .filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)));
+      const expected = enabled
+        ? "think [EMAIL] then [PHONE]"
+        : "think user@example.org then 555-123-4567";
+      const state = createAgUiEncoderState();
+      const agUi = events.flatMap((e) => mapRuntimeStreamEventToAgUiEvents(state, e));
+      assertEquals({
+        agUi: agUi.filter((e) => e.event === "ReasoningMessageContent").map((e) => e.payload.delta)
+          .join(""),
+        stream: events.filter((e) => e.type === "reasoning-delta").map((e) => e.delta).join(""),
+        run: encodeConversationRunEvents(events).filter((e) =>
+          e.type === "REASONING_MESSAGE_CONTENT"
+        ).map((e) => e.delta).join(""),
+        saved: reasoning(await runtime.getMemory().getMessages()),
+        finished: reasoning(finished[0]!.messages),
+      }, { agUi: expected, stream: expected, run: expected, saved: expected, finished: expected });
+    });
+  }
+}
+
+const replayCases = [
+  { name: "original", reasoning: "think user@example.org", text: "Mail user@example.org." },
+  { name: "masked", reasoning: "think [EMAIL]", text: "Mail [EMAIL]." },
+  { name: "altered", reasoning: "think someone else", text: "Mail [EMAIL]." },
+];
+
+for (const visible of replayCases) {
+  it(`replays original thinking from the private checkpoint for the ${visible.name} transcript`, () => {
+    const raw = {
+      type: "thinking",
+      thinking: "think user@example.org",
+      signature: "test-signature",
+    };
+    const message: Message = {
+      id: "assistant",
+      role: "assistant",
+      parts: [
+        { type: "reasoning", text: visible.reasoning },
+        { type: "text", text: visible.text },
+      ],
+    };
+    const blocks = [raw, { type: "text", text: "Mail user@example.org." }];
+    const apply = () =>
+      applyProviderReplayCheckpointsToMessages([message], [{
+        version: 1,
+        messageId: message.id,
+        provider: "anthropic",
+        providerBlocks: blocks.map((block) => ({
+          type: "provider-block",
+          provider: "anthropic",
+          block,
+        })),
+        providerBlockPositions: [0, 1],
+        totalPartCount: 2,
+      }]);
+    if (visible.name === "altered") {
+      assertThrows(apply, Error, "checkpoint provider blocks do not match");
+      return;
+    }
+    apply();
+    assertEquals(readAttachedProviderMetadata(message), {
+      anthropic: { rawAssistantMessages: [blocks] },
+    });
+    assertEquals(reasoning([message]), visible.reasoning);
+  });
+}

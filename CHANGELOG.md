@@ -11,7 +11,7 @@ versions are listed at
 Streamed answers are not masked by default. This covers `stream()`, AG-UI, run
 events, `onChunk` and the saved conversation. Complete answers from `generate()`
 and the final `text` that `agent()` passes to `onFinish` are still masked by
-default. Reasoning text is never masked.
+default. With the option on, reasoning text is masked too.
 
 To mask email addresses, phone numbers, US Social Security numbers and card
 numbers in streamed answers, set this on the agent:
