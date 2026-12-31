@@ -56,13 +56,20 @@ const LOCAL_FORMS: Record<string, { specifier: string; files: Record<string, str
   },
 };
 
-/** The App Router with server components copies every module, so this form is left out there. */
-const NATIVE_FORM: typeof LOCAL_FORMS = {
+/** The App Router with server components copies every module, so these forms are left out there. */
+const IN_PLACE_FORMS: typeof LOCAL_FORMS = {
   "a native module that reads its own address": {
     specifier: "data.mjs",
     files: {
       "lib/data.mjs":
         `export const value = import.meta.url.endsWith("/lib/data.mjs") ? "${VALUE}" : "moved";`,
+    },
+  },
+  "a file with an encoded space in its name that reads its own address": {
+    specifier: "my%20data.ts",
+    files: {
+      "lib/my data.ts":
+        `export const value: string = import.meta.url.endsWith("/lib/my%20data.ts") ? "${VALUE}" : "moved";`,
     },
   },
 };
@@ -118,7 +125,7 @@ interface Case {
 }
 
 function localFormCases(router: "app" | "pages", rsc: boolean): Case[] {
-  const forms = router === "app" && rsc ? LOCAL_FORMS : { ...LOCAL_FORMS, ...NATIVE_FORM };
+  const forms = router === "app" && rsc ? LOCAL_FORMS : { ...LOCAL_FORMS, ...IN_PLACE_FORMS };
   return Object.entries(forms).map(([form, { specifier, files }]) => ({
     name: `load ${form} in a local project`,
     render: () => {

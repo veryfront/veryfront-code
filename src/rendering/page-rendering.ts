@@ -306,22 +306,21 @@ async function isExistingFile(path: string): Promise<boolean> {
 /**
  * Return the address under which the module loader finds a local project's file,
  * or null to leave the import to the runtime: a file outside the project, a
- * package, a file that needs no compiling (`.mjs`, say), or a name that an import
- * specifier can only hold in escaped form.
+ * package, or a file that needs no compiling (`.mjs`, say). Files whose address
+ * has escaped characters stay with the runtime too: it loads them in place, and
+ * they may depend on that, by reading `import.meta.url` for example.
  */
 async function localProjectImport(specifier: string, projectDir: string): Promise<string | null> {
   const { path, suffix } = splitSpecifierSuffix(specifier);
-  let file: string;
+  const file = path.slice("file://".length);
   let projectPath: string;
   try {
-    file = decodeURIComponent(path.slice("file://".length));
     projectPath = toCanonicalProjectRelativePath(projectDir, file, "MDX import");
   } catch {
     return null;
   }
-  // The project path has every backslash turned into a slash, so look for an escaped one.
   if (
-    /%5c/i.test(path) || /["'%?#]|(?:^|\/)node_modules\//.test(projectPath) ||
+    /["'%]/.test(path) || /(?:^|\/)node_modules\//.test(projectPath) ||
     frameworkSourceKeyOf(projectPath) !== null ||
     !isContainedProjectAliasPath(projectPath)
   ) return null;

@@ -205,9 +205,6 @@ describe("rendering/page-rendering", () => {
         ["../lib/Counter.tsx", "@/lib/Counter.tsx"],
         ["./Counter.tsx", "@/pages/Counter.tsx"],
         ["/project/lib/Counter.tsx", "@/lib/Counter.tsx"],
-        ["../lib/my file.ts", "@/lib/my file.ts"],
-        ["../lib/my%20file.ts", "@/lib/my file.ts"],
-        ["../lib/größe.ts", "@/lib/größe.ts"],
       ] as const
     ) {
       const { serverModuleCode } = await prepareMDXPageBundles(
@@ -230,6 +227,9 @@ describe("rendering/page-rendering", () => {
         ["../lib/a%23b.ts", "/project/lib/a%23b.ts"],
         ["../lib/a%22b.ts", "/project/lib/a%22b.ts"],
         ["../lib/a%5Cb.ts", "/project/lib/a%5Cb.ts"],
+        ["../lib/my file.ts", "/project/lib/my%20file.ts"],
+        ["../lib/my%20file.ts", "/project/lib/my%20file.ts"],
+        ["../lib/größe.ts", "/project/lib/gr%C3%B6%C3%9Fe.ts"],
       ] as const
     ) {
       const { serverModuleCode } = await prepareMDXPageBundles(
