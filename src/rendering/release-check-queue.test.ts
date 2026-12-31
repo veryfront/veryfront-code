@@ -1,5 +1,9 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  getCurrentRequestContext,
+  runWithRequestContext,
+} from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { FakeTime } from "#std/testing/time";
 import { type Paused, ReleaseCheckQueue } from "./release-check-queue.ts";
 
@@ -112,5 +116,20 @@ describe("rendering/release-check-queue", () => {
     add("c", () => Promise.resolve());
     await time.tickAsync(20_000);
     assertEquals(late, ["a", "b"]);
+  });
+
+  it("keeps no files of the request that added the release", async () => {
+    const queue = new ReleaseCheckQueue({ timeoutMs: 10_000, lateMs: 60_000, maxPending: 5 });
+    const seen = Promise.withResolvers<[string | undefined, number | undefined]>();
+    await runWithRequestContext({ projectSlug: "one", token: "token" }, async () => {
+      getCurrentRequestContext()?.fileCache?.set("a", "text");
+      assertEquals(getCurrentRequestContext()?.fileCache?.size, 1);
+      queue.add("a", async () => {
+        const context = getCurrentRequestContext();
+        seen.resolve([context?.projectSlug, context?.fileCache?.size]);
+      }, unexpected);
+      await Promise.resolve();
+    });
+    assertEquals(await seen.promise, ["one", 0]);
   });
 });

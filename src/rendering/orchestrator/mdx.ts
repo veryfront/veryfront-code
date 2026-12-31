@@ -3,7 +3,10 @@ import { markProjectComponentDiagnostic } from "#veryfront/errors/tenant-classif
 import { isMdxSyntaxError } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import type { MdxBundle } from "#veryfront/types";
 import type { MDXCacheAdapter } from "#veryfront/transforms/mdx/index.ts";
-import { assertContentLimit } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
+import {
+  assertContentLimit,
+  takeContentTurn,
+} from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { Singleflight } from "#veryfront/utils/singleflight.ts";
@@ -49,6 +52,7 @@ export class MDXCompiler {
         // Before the content is hashed, and before the shared compile, which
         // someone without a limit may join.
         assertContentLimit(content, frontmatter);
+        await takeContentTurn();
         const cachedBundle = await withSpan(
           SpanNames.MDX_CACHE_GET,
           () => this.config.mdxCacheAdapter.getCachedBundle(content, frontmatter, filePath, scope),

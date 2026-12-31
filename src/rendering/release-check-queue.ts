@@ -6,6 +6,7 @@
 
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
+import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-context-access.ts";
 import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 
 export interface ReleaseCheckQueueOptions {
@@ -92,6 +93,20 @@ export class ReleaseCheckQueue {
       return false;
     }
     this.pending.add(release);
+    // It can wait for long, and must not keep the files that the visitor's request has read.
+    runWithoutRequestScopedFileCache(() =>
+      this.enqueue(release, attempt, work, onError, reportLate)
+    );
+    return true;
+  }
+
+  private enqueue(
+    release: string,
+    attempt: number,
+    work: (signal: AbortSignal, paused: Paused) => Promise<void | "incomplete">,
+    onError: (error: unknown) => void,
+    reportLate: () => void,
+  ): void {
     const lateTimer = runOutsideRequests(() => setTimeout(reportLate, this.options.lateMs));
     this.last = this.last.then(async () => {
       const cancel = new AbortController();
@@ -115,6 +130,5 @@ export class ReleaseCheckQueue {
         this.pending.delete(release);
       }
     });
-    return true;
   }
 }

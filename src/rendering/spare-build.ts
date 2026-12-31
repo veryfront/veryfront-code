@@ -173,7 +173,7 @@ export function startSpareBuild(
 /** Take the place of the one build that may run. Resolves with what gives it back. */
 async function takePlace(signal: AbortSignal): Promise<() => void> {
   while (true) {
-    while (current) await awaitAbortable(current, signal);
+    while (current !== undefined) await awaitAbortable(current, signal);
     signal.throwIfAborted();
     const place = Promise.withResolvers<void>();
     current = place.promise;

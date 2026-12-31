@@ -13,15 +13,24 @@ import { extractFrontmatter } from "./frontmatter-extractor.ts";
 /** The characters of a file, with its frontmatter as it is after parsing. */
 const MAX_BACKGROUND_CHARS = 200_000;
 
-const background = new AsyncLocalStorage<true>();
+/** Holds what background work waits for before it compiles a file. */
+const background = new AsyncLocalStorage<() => Promise<void>>();
 
-/** Run `work` as background work, whose content is limited. */
-export function runInBackground<T>(work: () => T): T {
-  return background.run(true, work);
+/** Run `work` as background work, whose content is limited and compiled when `turn` resolves. */
+export function runInBackground<T>(
+  work: () => T,
+  turn: () => Promise<void> = () => Promise.resolve(),
+): T {
+  return background.run(turn, work);
+}
+
+/** Wait until background work may compile a file. Other work doesn't wait. */
+export async function takeContentTurn(): Promise<void> {
+  await background.getStore()?.();
 }
 
 export function isInBackground(): boolean {
-  return background.getStore() === true;
+  return background.getStore() !== undefined;
 }
 
 /** Whether content is too long to compile in the background. */

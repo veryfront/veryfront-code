@@ -131,7 +131,7 @@ describe("rendering/project-render-trial", () => {
       ...RELEASE,
       page: PAGE.page,
       outcome: "not-built",
-      reason: "check-pending",
+      reason: "not-checked",
     }]);
     recordReadyPages(RELEASE, [PAGE.path]);
     assertEquals(startRenderTrial(PAGE)?.isUnlikely, false);

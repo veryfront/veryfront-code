@@ -2044,7 +2044,11 @@ export class RenderPipeline {
     for (const file of files) {
       try {
         const problems = await runInSpareTime(
-          (giveWay) => runInBackground(() => this.checkPageFile(file, options, giveWay)),
+          (giveWay) =>
+            runInBackground(
+              () => this.checkPageFile(file, options, giveWay),
+              () => giveWay(signal),
+            ),
           signal,
           whileWaiting,
         );

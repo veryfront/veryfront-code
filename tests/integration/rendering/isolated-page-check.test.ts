@@ -287,34 +287,49 @@ describe("rendering/isolated-page-check", () => {
     await visit();
   }
 
-  for (const page of ["pages/data.tsx", "pages/note.mdx"]) {
-    it(`builds ${page} only while no visitor waits`, async () => {
+  // Asks twice before it lists the pages and before the page, then before each
+  // Markdown file it compiles: the layout, and the page for server and browser.
+  for (const [page, turnsBefore] of [["pages/data.tsx", 5], ["pages/note.mdx", 7]] as const) {
+    it(`works on ${page} only while no visitor waits`, async () => {
       const { "lib/label.ts": label = "", "components/Card.tsx": card = "" } = FILES;
-      const files = { "lib/label.ts": label, "components/Card.tsx": card, [page]: FILES[page]! };
+      const files = {
+        "lib/label.ts": label,
+        "components/Card.tsx": card,
+        "pages/layout.mdx": "<main>{props.children}</main>\n",
+        [page]: FILES[page]!,
+      };
       await inProject(files, async (projectDir, renderer) => {
-        const builds = spy(getProjectBuildLimiter(), "run");
         const asked = Promise.withResolvers<void>();
         let visitors = true, turns = 0;
         __setServerLoadForTests({
+          ...IDLE,
           hasVisitors: () => {
-            turns++;
             asked.resolve();
+            if (!visitors) turns++;
             return visitors;
           },
-          ...IDLE,
         });
-        try {
-          const checked = check(projectDir, renderer);
-          await asked.promise;
-          assertEquals(builds.calls.length, 0);
-          visitors = false;
-          assertEquals(await checked, { [page]: [] });
-          // Also before each file of a build, not only before the page.
-          assertEquals(turns > 1 + builds.calls.length, true);
-        } finally {
-          __setServerLoadForTests(undefined);
-          builds.restore();
-        }
+        const limiter = getProjectBuildLimiter();
+        const run = limiter.run;
+        /** The turns before each build, and those in it. */
+        const builds: [before: number, within: number][] = [];
+        using _run = stub(
+          limiter,
+          "run",
+          async function (this: typeof limiter, ...args) {
+            const before = turns;
+            const result = await Reflect.apply(run, limiter, args);
+            builds.push([before, turns - before]);
+            return result;
+          } as typeof run,
+        );
+        const checked = check(projectDir, renderer);
+        await asked.promise;
+        assertEquals(builds, []);
+        visitors = false;
+        assertEquals(await checked, { [page]: [] });
+        assertEquals(builds[0]?.[0], turnsBefore);
+        assertEquals(builds.every(([, within]) => within > 0), true);
       });
     });
   }

@@ -108,8 +108,8 @@ function releaseKey({ projectId, releaseId }: TrialRelease): string {
   return JSON.stringify([projectId, releaseId]);
 }
 
-/** Why a page has no build while its release waits for the check. */
-const CHECK_PENDING = "check-pending";
+/** Why a page has no build before the check of its release is done. */
+const NOT_CHECKED = "not-checked";
 
 function recordOf(release: TrialRelease): ReleaseRecord {
   const key = releaseKey(release);
@@ -132,7 +132,7 @@ export function recordReadyPages(release: TrialRelease, paths: Iterable<string>)
   const record = recordOf(release);
   record.ready = new Set(paths);
   for (const [path, reason] of record.unbuilt) {
-    if (reason === CHECK_PENDING) record.unbuilt.delete(path);
+    if (reason === NOT_CHECKED) record.unbuilt.delete(path);
   }
 }
 
@@ -189,7 +189,7 @@ export function startRenderTrial(input: RenderTrialInput): RenderTrial | undefin
   if (missing !== undefined) {
     return logUntried(input, record, "not-tried", `no-process (${missing})`);
   }
-  if (!record.ready) return logUntried(input, record, "not-built", CHECK_PENDING);
+  if (!record.ready) return logUntried(input, record, "not-built", NOT_CHECKED);
   if (Date.now() < record.pausedUntil) return undefined;
   return new RenderTrial(input, record);
 }
