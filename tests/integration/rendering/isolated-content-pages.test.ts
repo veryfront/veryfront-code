@@ -208,9 +208,8 @@ import { Card } from "../../ui/card.tsx";
         const isolatedData = await pageData(projectDir, slug, true);
         assertEquals(takeEvaluatedOnHost(), []);
         assertEquals(isolated, await render(projectDir, slug, false));
-        // The worker doesn't report which params a page reads, so only the host can tell.
-        const { ignoresLeftOutParams, ...hostData } = await pageData(projectDir, slug, false);
-        assertEquals(ignoresLeftOutParams, true);
+        const hostData = await pageData(projectDir, slug, false);
+        assertEquals(hostData.ignoresLeftOutParams, true);
         assertEquals(isolatedData, hostData);
         const marked = Object.values(files).some((source) => source.includes(EVALUATED));
         assertEquals(takeEvaluatedOnHost().length > 0, marked);

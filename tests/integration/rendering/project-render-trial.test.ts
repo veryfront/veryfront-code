@@ -201,6 +201,61 @@ export default function Page({ value }) {
     });
   });
 
+  it("keeps the worker's page for addresses with left-out params unless it takes the query", async () => {
+    const plain = (body: string, head = "") =>
+      `${head}export default function Page() { ${body} }\n`;
+    const files = {
+      "pages/plain.tsx": plain("return <p>shown</p>;"),
+      "pages/path.tsx": plain(
+        "return <p>shown {useRouter().pathname}</p>;",
+        'import { useRouter } from "veryfront/router";\n',
+      ),
+      "pages/query.tsx": plain(
+        'return <p>shown {useRouter().query.utm_source ?? "none"}</p>;',
+        'import { useRouter } from "veryfront/router";\n',
+      ),
+      "pages/context.tsx": plain(
+        'return <p>shown {usePageContext().query.utm_source ?? "none"}</p>;',
+        'import { usePageContext } from "veryfront/context";\n',
+      ),
+      "pages/words.mdx": 'export const metadata = { title: "Own" };\n\nshown\n',
+      "pages/made.mdx":
+        'export const generateMetadata = ({ query }) => ({ title: query.utm_source ?? "none" });\n\nshown\n',
+      "pages/data.tsx": "export const getServerData = () => ({ props: {} });\n" +
+        plain("return <p>shown</p>;"),
+    };
+    await inStage("trial-query", "trial", files, async ({ visit, outcomes }) => {
+      const pool = getWorkerPool();
+      const execute = pool.execute.bind(pool);
+      let renders = 0;
+      using _count = stub(pool, "execute", (...args: Parameters<typeof execute>) => {
+        if (args[2].type === "render-ssr") renders++;
+        return execute(...args);
+      });
+      const seen: Record<string, boolean> = {};
+      for (const name of ["plain", "path", "query", "context", "words", "made", "data"]) {
+        await assertShown(await visit(`/${name}`, { cookie: "" }), "shown");
+        renders = 0;
+        const html = await assertShown(
+          await visit(`/${name}?utm_source=ad`, { cookie: "" }),
+          "shown",
+        );
+        seen[name] = renders === 0;
+        assertEquals(html.includes(">none<"), false, name);
+      }
+      assertEquals(seen, {
+        plain: true,
+        path: true,
+        query: false,
+        context: false,
+        words: true,
+        made: false,
+        data: false,
+      });
+      assertEquals(outcomes.filter((outcome) => !outcome.endsWith(" rendered")), []);
+    });
+  });
+
   it("answers as before when the page fails in both", async () => {
     const files = { "pages/broken.tsx": page("broken", 'throw new Error("always");') };
     await inStage("trial-broken", "trial", files, async ({ visit, outcomes }) => {

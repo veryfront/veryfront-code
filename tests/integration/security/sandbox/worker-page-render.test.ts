@@ -63,6 +63,45 @@ describe("worker-page-render", () => {
     assertEquals(WORKER_RENDER_REACT_KEY, PLUGIN_REACT_KEY);
   });
 
+  it("notes a component that takes the query, and gives it unchanged", () => {
+    const globals = globalThis as Record<symbol, unknown>;
+    const contexts = ["veryfront.react.router-context", "veryfront.react.page-context"]
+      .map((name) => Symbol.for(name));
+    const previous = contexts.map((key) => globals[key]);
+    for (const key of contexts) globals[key] = { Provider: key };
+    try {
+      const query = { page: "2" };
+      const compose = () => {
+        const composed = composeIsolatedPage(fakeReact, "Page", {}, [], [], {
+          router: { ...RENDER.router, query },
+          pageContext: { slug: "about", query },
+        });
+        const router = composed.element as FakeElement;
+        const pageContext = router.children[0] as FakeElement;
+        assertEquals([router.type, pageContext.type], contexts);
+        const values = [router, pageContext].map(({ props }) =>
+          props!.value as Record<string, unknown>
+        );
+        return { composed, values };
+      };
+      for (const index of [0, 1]) {
+        const { composed, values } = compose();
+        assertEquals(values[0]!.pathname, "/");
+        assertEquals(values[1]!.slug, "about");
+        assertEquals(Object.keys(values[index]!).includes("query"), true);
+        assertEquals(composed.tookQuery(), false);
+        assertEquals(values[index]!.query, query);
+        assertEquals(composed.tookQuery(), true);
+        assertEquals(Deno.inspect(values[index]).includes("Getter"), false);
+      }
+    } finally {
+      contexts.forEach((key, index) => {
+        if (previous[index] === undefined) delete globals[key];
+        else globals[key] = previous[index];
+      });
+    }
+  });
+
   it("wraps the page in its layouts innermost first", () => {
     const composed = composeIsolatedPage(
       fakeReact,

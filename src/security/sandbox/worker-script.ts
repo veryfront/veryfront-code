@@ -3820,7 +3820,11 @@ async function consumeSSRByteStream(
 async function renderPreparedPage(
   req: RenderSSRRequest,
   renderer: Readonly<IsolatedSsrRenderer>,
-): Promise<{ stream: ReadableStream<Uint8Array>; head: () => IsolatedHeadRegistration[] }> {
+): Promise<{
+  stream: ReadableStream<Uint8Array>;
+  head: () => IsolatedHeadRegistration[];
+  tookQuery: () => boolean;
+}> {
   survivesUnhandledFaults = true;
   const react = renderer.react;
   if (!react || !req.pageModule || !req.layoutModules || !req.pageRender) {
@@ -3868,12 +3872,13 @@ async function renderPreparedPage(
     identifierPrefix: "vf",
     ...(req.pageRender.nonce ? { nonce: req.pageRender.nonce } : {}),
   });
-  return { stream, head: composed.headRegistrations };
+  return { stream, head: composed.headRegistrations, tookQuery: composed.tookQuery };
 }
 
 interface SSRRenderOutput {
   html: string | null;
   head?: IsolatedHeadRegistration[];
+  ignoresQuery?: boolean;
 }
 
 async function renderSSR(
@@ -3894,7 +3899,7 @@ async function renderSSR(
     }
     const prepared = await renderPreparedPage(req, renderer);
     const html = await collectSSRStream(prepared.stream, execution);
-    return { html, head: prepared.head() };
+    return { html, head: prepared.head(), ignoresQuery: !prepared.tookQuery() };
   }
   const createElement = renderer.createElement;
   const renderToReadableStream = renderer.renderToReadableStream;
@@ -3991,7 +3996,7 @@ async function processSSRWorkerRequest(
       throw new NativeError("Worker egress guard is not initialized");
     }
     // A streamed render has no request log, so what it prints stays on the console.
-    const { html, head } = await runWithWorkerConsole(
+    const { html, head, ignoresQuery } = await runWithWorkerConsole(
       request.id,
       () => runWithRenderMark(request.renderMark, () => handleRenderSSR(request, execution)),
       request.consoleLevelMask ?? 0,
@@ -4017,6 +4022,7 @@ async function processSSRWorkerRequest(
         sequence: 0,
         html,
         ...(head ? { head } : {}),
+        ...(ignoresQuery ? { ignoresQuery } : {}),
       };
       sendControlMessage(result);
     }

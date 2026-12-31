@@ -25,6 +25,9 @@ const ROUTER_CONTEXT_KEY = "veryfront.react.router-context";
 const PAGE_CONTEXT_KEY = "veryfront.react.page-context";
 const SERVER_RENDER_CONTEXT_REGISTRY_KEY = "veryfront.react.server-render-context-registry.v2";
 
+/** Must equal the key in `react/runtime/core.ts`, whose own reads of the query are not noted. */
+const WATCHED_QUERY_KEY = "veryfront.router.watchedQuery";
+
 const symbolFor = Symbol.for;
 const defineProperty = Object.defineProperty;
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -87,8 +90,37 @@ function createCommitToken(taken: Map<string, string>): string {
   throw new NativeError("Unable to allocate a unique head commit token");
 }
 
+/** Call `onTaken` when a component takes `query` from the context value, as the host's providers do. */
+function watchQuery<T extends { query?: unknown }>(value: T, onTaken: () => void): T {
+  const { query } = value;
+  const watched = { query, onTaken };
+  defineProperty(value, "query", {
+    get: () => {
+      onTaken();
+      return watched.query;
+    },
+    set: (next: unknown) => {
+      watched.query = next;
+      defineProperty(value, "query", {
+        value: next,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    },
+    enumerable: true,
+    configurable: true,
+  });
+  defineProperty(value, symbolFor(WATCHED_QUERY_KEY), { value: watched });
+  // An inspected value prints the query, not the accessor.
+  defineProperty(value, symbolFor("nodejs.util.inspect.custom"), { value: () => ({ ...value }) });
+  return value;
+}
+
 export interface ComposedIsolatedPage {
   readonly element: unknown;
+  /** Whether a component took the query from a framework context so far. */
+  readonly tookQuery: () => boolean;
   /** The `<Head>` payloads registered while the element rendered. */
   readonly headRegistrations: () => IsolatedHeadRegistration[];
 }
@@ -109,21 +141,26 @@ export function composeIsolatedPage(
     element = react.createElement(layouts[index], layoutProps[index] ?? {}, element);
   }
 
+  let queryTaken = false;
+  const onQueryTaken = () => {
+    queryTaken = true;
+  };
   const pageContextProvider = contextProvider(PAGE_CONTEXT_KEY);
   if (pageContextProvider) {
-    element = react.createElement(pageContextProvider, { value: render.pageContext }, element);
+    const pageContext = watchQuery({ ...render.pageContext }, onQueryTaken);
+    element = react.createElement(pageContextProvider, { value: pageContext }, element);
   }
   const routerProvider = contextProvider(ROUTER_CONTEXT_KEY);
   if (routerProvider) {
     const inert = async () => {};
-    const router = freeze({
+    const router = freeze(watchQuery({
       ...render.router,
       isMounted: false,
       navigate: inert,
       push: inert,
       replace: inert,
       reload: inert,
-    });
+    }, onQueryTaken));
     element = react.createElement(routerProvider, { value: router }, element);
   }
 
@@ -159,6 +196,7 @@ export function composeIsolatedPage(
 
   return {
     element,
+    tookQuery: () => queryTaken,
     headRegistrations: () => {
       const entries: IsolatedHeadRegistration[] = [];
       for (const [payload, token] of registrations) entries.push({ token, payload });

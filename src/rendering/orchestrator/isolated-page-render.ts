@@ -118,6 +118,8 @@ export interface IsolatedPageRenderInput {
 export interface IsolatedPageRenderOutput {
   ssrResult: SSRRenderingResult;
   pageBundle: PageBundle;
+  /** Nothing of the page took the query in its worker. */
+  ignoresQuery: boolean;
 }
 
 function pageProps(input: IsolatedPageRenderInput): Record<string, unknown> {
@@ -449,6 +451,7 @@ export function renderPageInProjectWorker(
       }
     };
     let collectedMetadata: Record<string, unknown> = {};
+    let metadataHasQuery = false;
     const renderPage = async () => {
       const props = pageProps(input);
       if (!contentBundle) return await render(pagePath, prepared, props, input.layoutDataMap);
@@ -463,6 +466,8 @@ export function renderPageInProjectWorker(
       for (let attempt = 0; attempt < MAX_METADATA_ATTEMPTS; attempt++) {
         const { entryId, metadata } = await readMetadata();
         collectedMetadata = metadata;
+        // Only a `generateMetadata` ties the page to its entry, and it gets the query.
+        metadataHasQuery ||= entryId !== undefined;
         try {
           const pagePropsWithEntry = {
             ...props,
@@ -525,6 +530,6 @@ export function renderPageInProjectWorker(
     if (shownErrorPath) {
       throw errorBoundaryRendered(ssrResult.fullHtml, ssrResult.ssrHash, errorBoundaryCause);
     }
-    return { ssrResult, pageBundle };
+    return { ssrResult, pageBundle, ignoresQuery: rendered.ignoresQuery && !metadataHasQuery };
   }, { "render.slug": input.slug, "render.isolated": true });
 }
