@@ -67,6 +67,8 @@ async function readPage(request: SiteRequest, address: string): Promise<string> 
   return html;
 }
 
+// The project folder is not the folder that the test runs in, and pages render in
+// this process. `stored-page-islands.test.ts` covers pages in the project's worker.
 describe("client components that only a stored server page imports", () => {
   const previous = new Map<string, unknown>();
   let browser: Awaited<ReturnType<typeof launchChromium>> = null;
@@ -140,7 +142,6 @@ describe("client components that only a stored server page imports", () => {
           await withStoredSite(
             { name: uniqueName(), router: "app", environment, files, release, allHandlers: true },
             async (request) => {
-              assertStringIncludes(await readPage(request, "/text"), ISLAND);
               const received = await useInBrowser(request, assets);
               assertEquals(received.some((text) => text.includes("onClick")), true);
               assertEquals(received.filter((text) => text.includes(SERVER_ONLY)), []);
