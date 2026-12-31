@@ -1410,13 +1410,13 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       const prepare = (
         layoutPaths: string[],
         frontmatter: Record<string, unknown>,
-        more: { studioEmbed?: boolean; background?: boolean } = {},
+        more: { studioEmbed?: boolean; background?: boolean; config?: VeryfrontConfig } = {},
       ) =>
         prepareRenderModule({
           projectDir,
           modulePath,
           adapter: counted,
-          config: undefined,
+          config: more.config,
           layoutPaths,
           background: more.background,
           content: new Map([[modulePath, { frontmatter, studioEmbed: more.studioEmbed }]]),
@@ -1438,6 +1438,13 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         [[layout], { title: "one", day, hidden: undefined }],
         [[layout], { title: "one", day: new Date(1) }],
         [[layout], { title: "one", day }, { studioEmbed: true }],
+        [[layout], { title: "one", day }, {
+          config: { resolve: { importMap: { imports: { a: "https://esm.sh/a@1" } } } },
+        }],
+        [[layout], { title: "one", day }, {
+          config: { resolve: { importMap: { imports: { a: "https://esm.sh/a@2" } } } },
+        }],
+        [[layout], { title: "one", day }, { config: { security: { remoteHosts: ["a.test"] } } }],
         [[other], { title: "one", day }],
         [[other, layout], { title: "one", day }],
         [[layout, other], { title: "one", day }],
@@ -1449,7 +1456,14 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       // Frontmatter that cannot be named is built each time.
       const cycle: Record<string, unknown> = { title: "one" };
       cycle.self = cycle;
-      for (const frontmatter of [cycle, { title: 1n }, { title: "x".repeat(200_001) }]) {
+      const unnamed = [
+        cycle,
+        { title: 1n },
+        { title: "x".repeat(200_001) },
+        { items: new Array(50_000) },
+        { toJSON: (key: string) => key },
+      ];
+      for (const frontmatter of unnamed) {
         assertEquals(await isBuilt([layout], frontmatter), true);
         assertEquals(await isBuilt([layout], frontmatter), true);
       }

@@ -22,6 +22,9 @@ export interface ContentCompileInput {
   studioEmbed?: boolean;
 }
 
+/** Longer frontmatter gives no key, so its page is built each time. */
+const MAX_KEY_FRONTMATTER_CHARS = 200_000;
+
 /**
  * Names everything `inputs` adds to a build, so two builds share a name only
  * when they compile alike. `undefined` when the frontmatter is long or cannot
@@ -33,16 +36,20 @@ export function contentInputsKey(
   try {
     const parts: unknown[] = [];
     for (const [path, { frontmatter = {}, studioEmbed }] of inputs) {
-      if (isLongContent("", frontmatter)) return undefined;
+      if (isLongContent("", frontmatter) || typeof frontmatter.toJSON === "function") {
+        return undefined;
+      }
       // The compiler puts the frontmatter in the module as this same JSON. A
       // given name also hides the file's own value, even when JSON drops it,
       // and the compiler compares `prose` with `false` before serializing.
+      const json = JSON.stringify({ ...frontmatter });
+      if (json.length > MAX_KEY_FRONTMATTER_CHARS) return undefined;
       parts.push(
         path,
         studioEmbed === true,
         Object.keys(frontmatter),
         frontmatter.prose === false,
-        { ...frontmatter },
+        json,
       );
     }
     return JSON.stringify(parts);
