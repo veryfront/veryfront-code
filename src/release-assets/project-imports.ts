@@ -14,7 +14,6 @@ import {
 import { snapshotImportMap } from "#veryfront/transforms/pipeline/cache-identity.ts";
 import { resolveEsmShThroughImportMap } from "#veryfront/transforms/shared/esm-sh-import-map.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
-import { listModuleSourceStems } from "#veryfront/modules/server/module-source-candidates.ts";
 import { hasControlCharacters } from "./string-validation.ts";
 
 /** Browser module source extensions eligible for transform. */
@@ -95,10 +94,8 @@ export function resolveKnownModulePathWithExtensions(
   } else if (existingExtension !== undefined && existingExtension !== ".json") {
     fallbackExtensions = extensions.filter((ext) => ext !== ".json");
   }
-  // Module addresses try the folders the module server tries, in its order.
-  const stems = isModuleAddress
-    ? listModuleSourceStems(withoutExt)
-    : [withoutExt, `${withoutExt}/index`];
+  // An import names a file or the index of its folder, never a file elsewhere.
+  const stems = [withoutExt, `${withoutExt}/index`];
   for (const stem of stems) {
     for (const ext of fallbackExtensions) {
       const candidate = `${stem}${ext}`;

@@ -1,0 +1,155 @@
+import "#veryfront/schemas/_test-setup.ts";
+import type { VeryfrontConfig } from "#veryfront/config";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
+import { handleModuleBatch } from "#veryfront/modules/server/module-batch-handler.ts";
+import { serveModule } from "#veryfront/modules/server/module-server.ts";
+import { parseLocalImports } from "#veryfront/transforms/esm/import-parser.ts";
+import { resolveModuleFile } from "#veryfront/transforms/mdx/esm-module-loader/resolution/file-finder.ts";
+import { buildRelease, registerBuildExtensions } from "./page-module-imports.test-helpers.ts";
+
+const component = (mark: string) => `export default function X() { return "MARK(${mark})"; }`;
+const SPECIFIERS = ["../components/X", "@/components/X"];
+
+/** Which file the import names, next to another file with the same name. */
+const CASES = [
+  { chosen: "components/X/index.tsx", other: "X.tsx" },
+  { chosen: "components/X.tsx", other: "components/X/index.tsx" },
+];
+
+const RUNTIMES = [
+  { name: "local", isLocalProject: true, isProxyMode: false, dev: true },
+  { name: "preview", isLocalProject: false, isProxyMode: true, mode: "preview" },
+  {
+    name: "standalone",
+    isLocalProject: true,
+    isProxyMode: false,
+    releaseId: "rel-folder-index",
+    mode: "production",
+  },
+] as const;
+
+const ORIGIN = "http://localhost/_vf_modules";
+
+function projectFiles(specifier: string, files: string[]): Record<string, string> {
+  return {
+    "pages/index.tsx":
+      `import X from "${specifier}"; export default () => <div title={String(X)} />;`,
+    ...Object.fromEntries(files.map((path) => [path, component(path)])),
+  };
+}
+
+async function withProject(
+  files: Record<string, string>,
+  run: (dir: string) => Promise<void>,
+): Promise<void> {
+  await withTempDir(async (dir: string) => {
+    for (const [path, content] of Object.entries(files)) {
+      const file = `${dir}/${path}`;
+      await Deno.mkdir(file.slice(0, file.lastIndexOf("/")), { recursive: true });
+      await Deno.writeTextFile(file, content);
+    }
+    await run(dir);
+  });
+}
+
+/** Read the address of the page's import from its served code. */
+function findChild(code: string): string {
+  const name = /["']([^"']*components\/X[^"']*)["']/.exec(code)?.[1];
+  assertEquals(typeof name, "string", code);
+  return new URL(name!, `${ORIGIN}/pages/index.js`).href;
+}
+
+describe("imports of a file or a folder with its name", () => {
+  for (const { chosen, other } of CASES) {
+    for (const specifier of SPECIFIERS) {
+      const name = `${chosen} for ${specifier} beside ${other}`;
+      const files = projectFiles(specifier, [chosen, other]);
+
+      for (const { name: runtimeName, ...runtime } of RUNTIMES) {
+        it(`serves ${name} in ${runtimeName}`, async () => {
+          await withProject(files, async (dir) => {
+            const request = (address: string) =>
+              serveModule(new Request(address), {
+                projectId: dir,
+                projectDir: dir,
+                adapter: denoAdapter,
+                ...runtime,
+              });
+            const page = await request(`${ORIGIN}/pages/index.js`);
+            assertEquals(page.status, 200);
+            const child = await request(findChild(await page.text()));
+            assertEquals(child.status, 200);
+            assertStringIncludes(await child.text(), `MARK(${chosen})`);
+          });
+        });
+      }
+
+      it(`serves ${name} in a batch`, async () => {
+        await withProject(files, async (dir) => {
+          const batch = async (path: string) => {
+            const response = await handleModuleBatch(
+              new Request(`${ORIGIN}/_batch?paths=${encodeURIComponent(path)}`),
+              { projectDir: dir, projectId: dir, adapter: denoAdapter, dev: true },
+            );
+            assertEquals(response.status, 200);
+            return await response.text();
+          };
+          const address = findChild(await batch("pages/index.js"));
+          assertStringIncludes(
+            await batch(address.slice(ORIGIN.length + 1)),
+            `MARK(${chosen})`,
+          );
+        });
+      });
+
+      it(`renders ${name} on the server`, async () => {
+        await withProject(files, async (dir) => {
+          const { imports } = await parseLocalImports(
+            files["pages/index.tsx"]!,
+            `${dir}/pages/index.tsx`,
+            dir,
+            denoAdapter,
+          );
+          assertEquals(imports.map((found) => found.absolutePath.endsWith(`/${chosen}`)), [true]);
+        });
+      });
+
+      it(`builds a release with ${name}`, async () => {
+        await registerBuildExtensions();
+        const release = await buildRelease({ config: {} as VeryfrontConfig, files });
+        try {
+          const { modules } = release.manifest;
+          assertEquals(Object.keys(modules).sort(), [chosen, "pages/index.tsx"].sort());
+          const page = release.uploads.find((code) => code.includes("title:"));
+          assertStringIncludes(page ?? "", modules[chosen]!.contentHash);
+          const response = await serveModule(new Request(`${ORIGIN}/${other}`), {
+            projectId: release.projectId,
+            projectDir: release.dir,
+            adapter: denoAdapter,
+            mode: "production",
+            releaseId: release.releaseId,
+            isLocalProject: false,
+            isProxyMode: true,
+            config: release.project.config,
+          });
+          assertEquals(response.status, 404);
+          assertEquals((await response.text()).includes("MARK"), false);
+        } finally {
+          await release.dispose();
+        }
+      });
+    }
+
+    for (const address of ["components/X.js", "components/X.tsx.js", "components/X.jsx.js"]) {
+      it(`loads ${chosen} for ${address} beside ${other} in MDX`, async () => {
+        await withProject(projectFiles("../components/X", [chosen, other]), async (dir) => {
+          const found = await resolveModuleFile(`_vf_modules/${address}`, denoAdapter, dir);
+          assertStringIncludes(found?.sourceCode ?? "", `MARK(${chosen})`);
+        });
+      });
+    }
+  }
+});

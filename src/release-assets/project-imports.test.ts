@@ -117,14 +117,16 @@ describe("source-qualified release imports", () => {
     );
   });
 
-  it("finds an alias import under src/ like the module server", () => {
+  it("finds only the named file or its folder's index file", () => {
+    const resolve = (files: string[]) =>
+      resolveKnownModulePath("/_vf_modules/components/X.js", new Set(files));
+    assertEquals(resolve(["X.tsx", "components/X/index.tsx"]), "components/X/index.tsx");
     assertEquals(
-      resolveKnownModulePath(
-        "/_vf_modules/components/X.tsx.js",
-        new Set(["src/components/X.tsx"]),
-      ),
-      "src/components/X.tsx",
+      resolve(["components/X.tsx", "components/X/index.tsx"]),
+      "components/X.tsx",
     );
+    assertEquals(resolve(["X.tsx"]), null);
+    assertEquals(resolve(["src/components/X.tsx"]), null);
   });
 
   it("resolves an import without ending in lookup order when files share a name", () => {

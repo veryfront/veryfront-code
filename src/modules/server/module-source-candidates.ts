@@ -46,10 +46,10 @@ export function getSourceExtensions(): string[] {
 export function listModuleSourceStems(stem: string): string[] {
   return [
     stem,
+    `${stem}/index`,
     ...STRIPPED_PREFIXES
       .filter((prefix) => stem.startsWith(prefix))
       .map((prefix) => stem.slice(prefix.length)),
-    `${stem}/index`,
     ...COMMON_DIRECTORIES.map((dir) => `${dir}/${stem}`),
   ];
 }
