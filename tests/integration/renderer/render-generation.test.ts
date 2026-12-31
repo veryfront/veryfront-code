@@ -117,7 +117,7 @@ describe("render generation process lifetime", () => {
               resolveDir: cache,
               contents: `import * as React from ${jsonForInlineScript(require.resolve("react"))};
 export default React;
-export { createContext, createElement, useContext, useEffect, lazy, Suspense, useId, version } from ${
+export { createContext, createElement, useContext, useEffect, useMemo, lazy, Suspense, useId, version } from ${
                 jsonForInlineScript(require.resolve("react"))
               };
 export { jsx, jsxs, Fragment } from ${jsonForInlineScript(require.resolve("react/jsx-runtime"))};

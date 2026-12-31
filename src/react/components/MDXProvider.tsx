@@ -1,12 +1,25 @@
 import React, { createContext, useContext, useMemo } from "react";
+import { isDirectComponentCall } from "#veryfront/react/direct-component-call.ts";
 import type { MDXComponents } from "#veryfront/types";
 
-const MDX_CONTEXT_KEY = Symbol.for("veryfront.react.mdx-context");
+const MDX_CONTEXT_KEY = Symbol.for("veryfront.react.mdx-contexts");
 const contextRegistry = globalThis as typeof globalThis & {
-  [MDX_CONTEXT_KEY]?: React.Context<MDXComponents>;
+  [MDX_CONTEXT_KEY]?: WeakMap<typeof createContext, React.Context<MDXComponents>>;
 };
-// Layout and page modules share the context across compiled module copies.
-const MDXContext = contextRegistry[MDX_CONTEXT_KEY] ??= createContext<MDXComponents>({});
+
+// A layout and a page can load separate module copies. Their createContext
+// functions match only when they use the same React runtime.
+export function getMDXContext(factory: typeof createContext): React.Context<MDXComponents> {
+  const contexts = contextRegistry[MDX_CONTEXT_KEY] ??= new WeakMap();
+  let context = contexts.get(factory);
+  if (!context) {
+    context = factory<MDXComponents>({});
+    contexts.set(factory, context);
+  }
+  return context;
+}
+
+const MDXContext = getMDXContext(createContext);
 
 /** Props accepted by {@link MDXProvider}. */
 export interface MDXProviderProps {
@@ -36,6 +49,8 @@ export function MDXProvider({
  * Optional local entries override the current provider without mutating it.
  */
 export function useMDXComponents(components?: MDXComponents): MDXComponents {
+  // The RSC walker invokes components without a React dispatcher or parent context.
+  if (isDirectComponentCall()) return { ...components };
   const contextComponents = useContext(MDXContext);
   return useMemo(
     () => ({ ...contextComponents, ...(components ?? {}) }),

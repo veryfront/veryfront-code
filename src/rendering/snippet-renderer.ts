@@ -229,7 +229,7 @@ export async function snippetHash(
 // The compatibility key is only for the public lookup helpers. Module admission
 // always supplies a scope and validates the stored source context.
 export function snippetCacheKey(projectId: string, hash: string, scope?: string): string {
-  return `${scope === undefined ? "v2-lookup" : "v2"}:${
+  return `${scope === undefined ? "v3-lookup" : "v3"}:${
     createHash("sha256").update(JSON.stringify([projectId, scope, hash])).digest("hex")
   }`;
 }

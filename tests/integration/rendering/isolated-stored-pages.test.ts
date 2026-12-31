@@ -158,3 +158,31 @@ export default ({ children }) => <MDXProvider components={{ h1: "h2", Card: "asi
     }
   }
 });
+
+describe("MDX in the server component endpoint", () => {
+  for (const route of ["direct", "imported"]) {
+    it(`renders a plain ${route} MDX page without a provider`, () =>
+      withStoredSite({
+        name: `mdx-rsc-${route}`,
+        router: "app",
+        environment: "production",
+        rsc: true,
+        files: {
+          "app/layout.tsx":
+            "export default ({ children }) => <html><body>{children}</body></html>;",
+          "app/direct/page.mdx": "# Heading\n",
+          "app/imported/page.tsx": `import Note from "../../content/note.mdx";
+export default () => <Note />;`,
+          "content/note.mdx": "# Heading\n",
+        },
+      }, async (request) => {
+        const response = await request(`/_veryfront/rsc/render/${route}`);
+        assertEquals(response.status, 200);
+        const heading = '<h1 id="heading">Heading</h1>';
+        assertEquals((await response.json()).html, heading);
+        const stream = await request(`/_veryfront/rsc/stream/${route}`);
+        assertEquals(stream.status, 200);
+        assertStringIncludes(await stream.text(), JSON.stringify(heading));
+      }));
+  }
+});

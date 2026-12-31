@@ -1,5 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "../../../src/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
+import "#veryfront/react/compat/ssr-adapter/test-setup.ts";
+import { RSCRenderer } from "#veryfront/rendering/rsc/server-renderer/index.ts";
 import React, { useEffect } from "react";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import { hydrateRoot } from "react-dom/client";
@@ -98,4 +100,31 @@ describe("runtime MDX provider", () => {
       );
     });
   }
+});
+
+describe("runtime MDX in the server component tree", () => {
+  const renderer = new RSCRenderer({ clientManifest: new Map(), projectDir: "/project" });
+
+  it("preserves server children inside client boundaries", async () => {
+    const Page = await component("# Heading\n\n<Card>Body</Card>", "app", "server");
+    const Client = Object.assign((_props: React.PropsWithChildren) => null, {
+      __rsc_client: true,
+      __rsc_id: "panel",
+    });
+    const payload = await renderer.renderToPayload(
+      <Client>
+        <Page components={components} />
+      </Client>,
+    );
+    assertStringIncludes(payload.html, 'data-rsc-component="panel"');
+    assertStringIncludes(payload.html, '<h2 id="heading">Heading</h2>');
+    assertStringIncludes(payload.html, "<aside>Body</aside>");
+  });
+
+  it("applies a provider rendered inside the server component tree", async () => {
+    const Page = await component("# Heading\n\n<Card>Body</Card>", "app", "server");
+    const payload = await renderer.renderToPayload(tree(Page));
+    assertStringIncludes(payload.html, '<h2 id="heading">Heading</h2>');
+    assertStringIncludes(payload.html, "<aside>Body</aside>");
+  });
 });

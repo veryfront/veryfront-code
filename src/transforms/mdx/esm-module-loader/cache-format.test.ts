@@ -30,6 +30,7 @@ describe("transforms/mdx/esm-module-loader/cache-format", () => {
     it("isolates artifacts compiled without the runtime MDX provider", () => {
       const { mdxProviderImportSource, ...legacy } = buildMdxEsmCacheSchemaSample();
       assertEquals(mdxProviderImportSource, "veryfront/mdx");
+      assertEquals(legacy.mdxProviderContext, "veryfront.react.mdx-contexts");
       assertEquals(createCacheNamespace("mdx-esm", legacy) === MDX_ESM_CACHE_NAMESPACE, false);
     });
 
