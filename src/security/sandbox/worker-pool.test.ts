@@ -1993,6 +1993,35 @@ testSuite("WorkerPool - disposable calls", () => {
     pool = undefined;
   });
 
+  for (
+    const { identity, roots, key, options } of [
+      { identity: "read roots", roots: ["/tmp"], key: "tool", options: {} },
+      { identity: "worker key", roots: [], key: "agent", options: {} },
+      {
+        identity: "explicit project",
+        roots: ["/tmp"],
+        key: "tool",
+        options: { projectKey: "shared" },
+      },
+    ]
+  ) {
+    it(`shares the thread limit with ordinary work by ${identity}`, async () => {
+      const controlled = createControlledPool({
+        maxWorkerThreadsPerProject: 1,
+        maxQueuedRequestsPerProject: 1,
+      });
+      pool = controlled.pool;
+      const active = pool.execute("agent", roots, makeWorkRequest("active"), options);
+      const pending = pool.executeDisposable(key, roots, makeWorkRequest("tool"), options);
+      const queued = pool.getMetrics().queuedRequests;
+      latestWorker(controlled.workers, "agent").complete("active");
+      await active;
+      latestWorker(controlled.workers, item([...controlled.workers.keys()], 1)).complete("tool");
+      await pending;
+      assertEquals(queued, 1);
+    });
+  }
+
   it("queues parallel disposable calls within one CPU and charges waiting to each call", async () => {
     using time = new FakeTime();
     const controlled = createControlledPool(

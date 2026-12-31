@@ -1357,6 +1357,16 @@ export class WorkerPool {
     request: WorkerRequest,
     options: WorkerExecuteOptions = {},
   ): Promise<WorkerResponse> {
+    return this.executeOnWorker(projectId, readPaths, request, options);
+  }
+
+  private executeOnWorker(
+    projectId: string,
+    readPaths: string[],
+    request: WorkerRequest,
+    options: WorkerExecuteOptions,
+    callerKey = projectId,
+  ): Promise<WorkerResponse> {
     const { signal } = options;
     let callerProjectKey: string | undefined;
     try {
@@ -1377,7 +1387,7 @@ export class WorkerPool {
           : undefined;
         const admittedReadPaths = renderer ? [...readPaths, ...renderer.readPaths] : readPaths;
         const projectKey = callerProjectKey ??
-          projectKeyOf(projectId, normalizeReadPaths(readPaths));
+          projectKeyOf(callerKey, normalizeReadPaths(readPaths));
         const kind = workKindOf(request);
         const canRetryCapacity = hasPreparedModule(request);
         let capacityRolloverConsumed = false;
@@ -1620,11 +1630,10 @@ export class WorkerPool {
     const entries = new Set<PoolEntry>();
     this.disposableEntries.set(workerId, entries);
     try {
-      return await this.execute(workerId, readPaths, request, {
+      return await this.executeOnWorker(workerId, readPaths, request, {
         ...options,
-        projectKey: options.projectKey ?? projectKeyOf(projectId, normalizeReadPaths(readPaths)),
         waitForStop: true,
-      });
+      }, projectId);
     } finally {
       try {
         for (const entry of entries) {
@@ -2407,15 +2416,17 @@ export class WorkerPool {
         settled: false,
         retireAfterAdmission: false,
       };
-      queued.timer = setTimeout(() => {
-        this.settleQueued(queued);
-        reject(
-          new WorkerPoolLimitError(
-            "queue_timeout",
-            `Request waited ${queueTimeoutMs}ms for a worker without admission`,
-          ),
-        );
-      }, queueTimeoutMs);
+      queued.timer = runOutsideRequests(() =>
+        setTimeout(() => {
+          this.settleQueued(queued);
+          reject(
+            new WorkerPoolLimitError(
+              "queue_timeout",
+              `Request waited ${queueTimeoutMs}ms for a worker without admission`,
+            ),
+          );
+        }, queueTimeoutMs)
+      );
       // A cancelled request leaves the queue and is never admitted.
       if (signal) {
         const onAbort = () => {
@@ -2637,7 +2648,7 @@ export class WorkerPool {
       const settled = released ? workerSettled?.then(() => lingers) : lingers;
       // A disposable call keeps its admission until the private worker has stopped.
       if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) {
-        if (settled) await this.waitForCleanup(settled);
+        if (settled !== undefined) await this.waitForCleanup(settled);
         await this.terminateEntry(entry);
         this.disposableEntries.get(callerWorkerKey(projectId))?.delete(entry);
       }
@@ -2649,7 +2660,9 @@ export class WorkerPool {
   /** Let the abort handler finish, even if the worker has yet to acknowledge cancellation. */
   private async waitForCleanup(settled: Promise<void>): Promise<void> {
     const grace = Promise.withResolvers<void>();
-    const timer = setTimeout(grace.resolve, this.config.streamCancelGraceMs);
+    const timer = runOutsideRequests(() =>
+      setTimeout(grace.resolve, this.config.streamCancelGraceMs)
+    );
     try {
       await Promise.race([settled, grace.promise]);
     } finally {
