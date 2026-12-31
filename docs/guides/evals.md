@@ -271,9 +271,12 @@ Gateway-backed runs add split input/output tokens, billable input/output tokens,
 credits, and cost source to the comparison report. For rows with `costSource`
 set to `gateway`, `comparison.md` shows missing USD values as `-`.
 
-The metered-USD note applies when both reports include metered USD charges.
-When both reports contain only gateway credit measurements, the default
-comparison uses credits.
+The default cost comparison uses `costCredits` when both reports have
+complete credit measurements. If either run reports costs and either
+credit total is missing or incomplete, the default comparison recommends
+review. When neither run reports costs, it can recommend promotion based
+on token or latency savings. USD columns show internal provider costs
+only. The comparison never converts them to credits.
 
 The framework keeps no pricing table and does not convert credits to currency.
 Direct local runs do not estimate prices in the framework.
@@ -306,15 +309,11 @@ veryfront eval deep-research \
 
 Policy metrics can reference `passRate`, `failed`, `gateFailures`,
 `groundednessScore`, `inputTokens`, `outputTokens`, `totalTokens`,
-`billableInputTokens`, `billableOutputTokens`, `costUsd`, `costCredits`, and
-`p95Ms`. Use `costCredits` for credits-only gateway runs. `costUsd` reads
-USD measurements from historical reports only; it does not fall back to credits.
+`billableInputTokens`, `billableOutputTokens`, `costCredits`, and `p95Ms`.
 
-A `costUsd` constraint fails with `costUsd was not measured` when those
-measurements are absent, and a `costUsd` objective cannot score that report.
-
-Migrate the policy key to `costCredits` and set thresholds in credits; do not
-reuse a USD threshold as a credit amount. Use `min`, `max`, and
+A legacy `costUsd` constraint fails with `costUsd was not measured` and a
+`costUsd` objective cannot score the report. Change the policy key to
+`costCredits` and recalculate thresholds in credits. Use `min`, `max`, and
 `maxRegressionPct` for constraints.
 
 Use `weight` with `direction` set to

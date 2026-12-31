@@ -106,6 +106,21 @@ Affected exports
 
 - `./embedding#UploadHandlerConfig changed`
 
+### Changed
+
+#### Set eval budgets in credits
+
+Use `costCredits` for model comparison policies and recalculate your limits
+in credits. Legacy customer USD constraints fail as unmeasured, and USD
+charge objectives cannot score a candidate. If either run reports costs,
+the default comparison requires complete credits for both runs before
+it recommends promotion.
+
+Eval summaries omit customer USD totals. Baseline usage budgets compare
+`costCredits` and `totalTokens`. Update MLflow dashboards to use
+`cost_credits` in place of `cost_usd` and the Veryfront charge and billed
+USD metrics. The remaining provider USD metrics show internal costs.
+
 ## 0.1.1298 - 2026-12-30
 
 ### Breaking

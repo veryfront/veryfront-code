@@ -388,6 +388,7 @@ function fieldValue(
     }
     return { present: false, value: undefined };
   }
+  if (value === null && fieldIsNullable(field)) return { present: true, value };
   if (!valueMatchesType(value, field.type)) {
     requestInvalid(`Local integration argument "${name}" must have type "${field.type}"`);
   }
@@ -396,6 +397,24 @@ function fieldValue(
     assertPattern(value, pattern, name);
   }
   return { present: true, value };
+}
+
+/**
+ * A body field admits null only when its own `inputSchema` type lists "null",
+ * so the model-facing schema and this check agree. The nested schema validator
+ * still checks the null against the rest of that schema.
+ */
+function fieldIsNullable(field: IntegrationEndpointParam | IntegrationEndpointBodyField): boolean {
+  const schema = getOwnPropertyDescriptor(field, "inputSchema")?.value as
+    | Record<string, unknown>
+    | undefined;
+  if (!schema) return false;
+  const type = getOwnPropertyDescriptor(schema, "type")?.value;
+  if (!arrayIsArray(type)) return false;
+  for (let index = 0; index < type.length; index++) {
+    if (type[index] === "null") return true;
+  }
+  return false;
 }
 
 /** A fixed field always sends its catalog default; only an own `fixed: true` counts. */

@@ -280,14 +280,9 @@ describe("eval/report", () => {
       totalTokens: 33,
       billableInputTokens: 22,
       billableOutputTokens: 16,
-      costUsd: 0.003,
       providerInputCostUsd: 0.0012000000000000001,
       providerOutputCostUsd: 0.0018,
       providerCostUsd: 0.003,
-      veryfrontInputChargeUsd: 0.003,
-      veryfrontOutputChargeUsd: 0.0045000000000000005,
-      veryfrontChargeUsd: 0.0075,
-      veryfrontBilledUsd: 0.30000000000000004,
       costCredits: 3,
       costSource: "partial",
       billingMode: "deferred",
@@ -512,7 +507,15 @@ describe("eval/report", () => {
     });
   });
 
-  it("does not derive billed USD from gateway credits", () => {
+  it("marks credits as partial when a record lacks a credit measurement", () => {
+    const summary = summarizeEvalRecords([
+      createRecord({ usage: { costCredits: 0 } }),
+      createRecord({ usage: {} }),
+    ]);
+    assertEquals(summary.usage, { costCredits: 0, costSource: "partial" });
+  });
+
+  it("totals gateway credits and internal provider cost without customer USD", () => {
     const summary = summarizeEvalRecords([
       createRecord({
         id: "q1:1",
@@ -520,6 +523,7 @@ describe("eval/report", () => {
           inputTokens: 10,
           outputTokens: 5,
           veryfrontChargeUsd: 0.01,
+          providerCostUsd: 0.004,
           costCredits: 4,
           costSource: "gateway",
         },
@@ -530,6 +534,7 @@ describe("eval/report", () => {
           inputTokens: 20,
           outputTokens: 10,
           veryfrontChargeUsd: 0.02,
+          providerCostUsd: 0.006,
           costCredits: 16,
           costSource: "gateway",
         },
@@ -537,6 +542,8 @@ describe("eval/report", () => {
     ]);
 
     assertEquals(summary.usage?.veryfrontBilledUsd, undefined);
+    assertEquals(summary.usage?.veryfrontChargeUsd, undefined);
+    assertEquals(summary.usage?.providerCostUsd, 0.01);
     assertEquals(summary.usage?.costCredits, 20);
   });
 });

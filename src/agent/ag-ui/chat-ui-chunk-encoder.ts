@@ -8,7 +8,7 @@ import {
   type AgUiRunFinishedMetadata,
   type AgUiRuntimeStreamEvent,
 } from "./encoder.ts";
-import { createChunkEncoder } from "./chunk-encoder.ts";
+import { createChunkEncoder, removeCustomerUsd } from "./chunk-encoder.ts";
 import {
   createAgUiTrackedResponse,
   type CreateAgUiTrackedResponseInput,
@@ -46,15 +46,13 @@ export interface CreateAgUiChatUiTrackedResponseInput extends
 export function getAgUiChatUiMessageMetadataFromChunk(
   chunk: ChatUiMessageChunk<ChatMessageMetadata>,
 ): ChatMessageMetadata | undefined {
-  if (chunk.type === "start" || chunk.type === "finish") {
-    return chunk.messageMetadata;
+  if (chunk.type !== "start" && chunk.type !== "finish" && chunk.type !== "message-metadata") {
+    return undefined;
   }
-
-  if (chunk.type === "message-metadata") {
-    return chunk.messageMetadata;
-  }
-
-  return undefined;
+  if (!chunk.messageMetadata) return undefined;
+  const metadata = { ...chunk.messageMetadata };
+  removeCustomerUsd(metadata);
+  return metadata;
 }
 
 /** Return AG-UI chat UI message usage metadata. */
@@ -99,14 +97,9 @@ function getAgUiChatUiMessageBillingMetadata(
   AgUiRunFinishedMetadata,
   | "billableInputTokens"
   | "billableOutputTokens"
-  | "costUsd"
   | "providerInputCostUsd"
   | "providerOutputCostUsd"
   | "providerCostUsd"
-  | "veryfrontInputChargeUsd"
-  | "veryfrontOutputChargeUsd"
-  | "veryfrontChargeUsd"
-  | "veryfrontBilledUsd"
   | "costCredits"
   | "costSource"
   | "billingMode"
@@ -115,14 +108,9 @@ function getAgUiChatUiMessageBillingMetadata(
   return {
     billableInputTokens: messageMetadata?.billableInputTokens,
     billableOutputTokens: messageMetadata?.billableOutputTokens,
-    costUsd: messageMetadata?.costUsd,
     providerInputCostUsd: messageMetadata?.providerInputCostUsd,
     providerOutputCostUsd: messageMetadata?.providerOutputCostUsd,
     providerCostUsd: messageMetadata?.providerCostUsd,
-    veryfrontInputChargeUsd: messageMetadata?.veryfrontInputChargeUsd,
-    veryfrontOutputChargeUsd: messageMetadata?.veryfrontOutputChargeUsd,
-    veryfrontChargeUsd: messageMetadata?.veryfrontChargeUsd,
-    veryfrontBilledUsd: messageMetadata?.veryfrontBilledUsd,
     costCredits: messageMetadata?.costCredits,
     costSource: messageMetadata?.costSource,
     billingMode: messageMetadata?.billingMode,
@@ -193,7 +181,6 @@ export function getAgUiChatUiMessageChunkMetadata(
     ...(typeof billingMetadata.billableOutputTokens === "number"
       ? { billableOutputTokens: billingMetadata.billableOutputTokens }
       : {}),
-    ...(typeof billingMetadata.costUsd === "number" ? { costUsd: billingMetadata.costUsd } : {}),
     ...(typeof billingMetadata.providerInputCostUsd === "number"
       ? { providerInputCostUsd: billingMetadata.providerInputCostUsd }
       : {}),
@@ -202,18 +189,6 @@ export function getAgUiChatUiMessageChunkMetadata(
       : {}),
     ...(typeof billingMetadata.providerCostUsd === "number"
       ? { providerCostUsd: billingMetadata.providerCostUsd }
-      : {}),
-    ...(typeof billingMetadata.veryfrontInputChargeUsd === "number"
-      ? { veryfrontInputChargeUsd: billingMetadata.veryfrontInputChargeUsd }
-      : {}),
-    ...(typeof billingMetadata.veryfrontOutputChargeUsd === "number"
-      ? { veryfrontOutputChargeUsd: billingMetadata.veryfrontOutputChargeUsd }
-      : {}),
-    ...(typeof billingMetadata.veryfrontChargeUsd === "number"
-      ? { veryfrontChargeUsd: billingMetadata.veryfrontChargeUsd }
-      : {}),
-    ...(typeof billingMetadata.veryfrontBilledUsd === "number"
-      ? { veryfrontBilledUsd: billingMetadata.veryfrontBilledUsd }
       : {}),
     ...(typeof billingMetadata.costCredits === "number"
       ? { costCredits: billingMetadata.costCredits }
@@ -233,15 +208,14 @@ export function normalizeChatUiMessageChunkToAgUiRuntimeEvent(
 ): AgUiRuntimeStreamEvent {
   switch (chunk.type) {
     case "start":
-      return {
-        ...chunk,
-        type: "message-start",
-      };
-
     case "finish":
+    case "message-metadata":
       return {
         ...chunk,
-        type: "message-finish",
+        type: chunk.type === "message-metadata" ? chunk.type : `message-${chunk.type}`,
+        ...(chunk.messageMetadata && {
+          messageMetadata: getAgUiChatUiMessageMetadataFromChunk(chunk),
+        }),
       };
 
     case "start-step":

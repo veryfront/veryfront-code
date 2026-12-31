@@ -8,6 +8,7 @@ import type {
   EvalModelComparisonOptions,
   EvalModelReportSummary,
   EvalReport,
+  EvalUsage,
 } from "./types.ts";
 import {
   assertFiniteEvalNumber,
@@ -41,22 +42,39 @@ const LOWER_IS_BETTER = new Set<EvalModelComparisonMetricName>([
   "totalTokens",
   "billableInputTokens",
   "billableOutputTokens",
-  "costUsd",
   "providerInputCostUsd",
   "providerOutputCostUsd",
   "providerCostUsd",
+  "costCredits",
+  "p95Ms",
+]);
+const LEGACY_USD_METRICS = [
+  "costUsd",
   "veryfrontInputChargeUsd",
   "veryfrontOutputChargeUsd",
   "veryfrontChargeUsd",
   "veryfrontBilledUsd",
-  "costCredits",
-  "p95Ms",
-]);
+] as const;
 const MODEL_COMPARISON_METRICS = new Set<EvalModelComparisonMetricName>([
   "passRate",
   "groundednessScore",
   ...LOWER_IS_BETTER,
+  // Accept historical policy keys so an unavailable USD budget fails as unmeasured.
+  ...LEGACY_USD_METRICS,
 ]);
+
+function hasCostData(usage: EvalUsage): boolean {
+  return usage.costCredits !== undefined || usage.costSource !== undefined ||
+    usage.providerCostUsd !== undefined || usage.providerInputCostUsd !== undefined ||
+    usage.providerOutputCostUsd !== undefined ||
+    LEGACY_USD_METRICS.some((key) => usage[key] !== undefined);
+}
+
+function reportHasCostData(report: EvalReport): boolean {
+  // New summaries omit historical charges that can still appear on individual records.
+  return hasCostData(report.summary.usage ?? {}) ||
+    report.records.some((record) => hasCostData(record.usage));
+}
 
 function reportModel(report: EvalReport): string {
   const model = report.metadata?.model?.trim();
@@ -112,132 +130,19 @@ function formatScore(value: number): number {
   return Math.round(value * 100_000) / 100_000;
 }
 
-function comparisonCost(summary: EvalModelReportSummary): number | undefined {
-  return summary.veryfrontChargeUsd ?? summary.veryfrontBilledUsd ?? summary.costUsd ??
-    summary.providerCostUsd;
-}
-
-function defaultCostComparison(
-  baselineSummary: EvalModelReportSummary,
-  candidateSummary: EvalModelReportSummary,
-): { baseline: number; candidate: number; label: string } | undefined {
-  if (
-    baselineSummary.veryfrontChargeUsd !== undefined &&
-    candidateSummary.veryfrontChargeUsd !== undefined
-  ) {
-    return {
-      baseline: baselineSummary.veryfrontChargeUsd,
-      candidate: candidateSummary.veryfrontChargeUsd,
-      label: "Veryfront metered cost",
-    };
-  }
-  if (
-    baselineSummary.veryfrontBilledUsd !== undefined &&
-    candidateSummary.veryfrontBilledUsd !== undefined
-  ) {
-    return {
-      baseline: baselineSummary.veryfrontBilledUsd,
-      candidate: candidateSummary.veryfrontBilledUsd,
-      label: "Veryfront billed cost",
-    };
-  }
-  if (baselineSummary.costUsd !== undefined && candidateSummary.costUsd !== undefined) {
-    return {
-      baseline: baselineSummary.costUsd,
-      candidate: candidateSummary.costUsd,
-      label: "cost",
-    };
-  }
-  if (
-    baselineSummary.providerCostUsd !== undefined &&
-    candidateSummary.providerCostUsd !== undefined
-  ) {
-    return {
-      baseline: baselineSummary.providerCostUsd,
-      candidate: candidateSummary.providerCostUsd,
-      label: "provider cost",
-    };
-  }
-  if (
-    baselineSummary.costSource === "gateway" &&
-    candidateSummary.costSource === "gateway" &&
-    baselineSummary.costCredits !== undefined &&
-    candidateSummary.costCredits !== undefined
-  ) {
-    return {
-      baseline: baselineSummary.costCredits,
-      candidate: candidateSummary.costCredits,
-      label: "Veryfront credits",
-    };
-  }
-  return undefined;
-}
-
 function metricValue(
   summary: EvalModelReportSummary,
   metric: EvalModelComparisonMetricName,
 ): number | undefined {
-  let value: number | undefined;
-  switch (metric) {
-    case "passRate":
-      value = summary.passRate;
-      break;
-    case "failed":
-      value = summary.failed;
-      break;
-    case "gateFailures":
-      value = summary.gateFailures;
-      break;
-    case "groundednessScore":
-      value = summary.groundednessScore;
-      break;
-    case "inputTokens":
-      value = summary.inputTokens;
-      break;
-    case "outputTokens":
-      value = summary.outputTokens;
-      break;
-    case "totalTokens":
-      value = summary.totalTokens;
-      break;
-    case "billableInputTokens":
-      value = summary.billableInputTokens;
-      break;
-    case "billableOutputTokens":
-      value = summary.billableOutputTokens;
-      break;
-    case "costUsd":
-      value = comparisonCost(summary);
-      break;
-    case "providerInputCostUsd":
-      value = summary.providerInputCostUsd;
-      break;
-    case "providerOutputCostUsd":
-      value = summary.providerOutputCostUsd;
-      break;
-    case "providerCostUsd":
-      value = summary.providerCostUsd;
-      break;
-    case "veryfrontInputChargeUsd":
-      value = summary.veryfrontInputChargeUsd;
-      break;
-    case "veryfrontOutputChargeUsd":
-      value = summary.veryfrontOutputChargeUsd;
-      break;
-    case "veryfrontChargeUsd":
-      value = summary.veryfrontChargeUsd;
-      break;
-    case "veryfrontBilledUsd":
-      value = summary.veryfrontBilledUsd;
-      break;
-    case "costCredits":
-      value = summary.costCredits;
-      break;
-    case "p95Ms":
-      value = summary.p95Ms;
-      break;
+  const value = summary[metric];
+  if (value === undefined || !Number.isFinite(value)) return undefined;
+  if (
+    metric === "costCredits" &&
+    (value < 0 || summary.costSource === "partial" || summary.costSource === "missing")
+  ) {
+    return undefined;
   }
-  return value !== undefined && Number.isFinite(value) ? value : undefined;
+  return value;
 }
 
 function regressionPct(input: {
@@ -391,9 +296,6 @@ function modelSummary(
     ...(report.summary.usage?.billableOutputTokens !== undefined
       ? { billableOutputTokens: report.summary.usage.billableOutputTokens }
       : {}),
-    ...(report.summary.usage?.costUsd !== undefined
-      ? { costUsd: report.summary.usage.costUsd }
-      : {}),
     ...(report.summary.usage?.providerInputCostUsd !== undefined
       ? { providerInputCostUsd: report.summary.usage.providerInputCostUsd }
       : {}),
@@ -402,18 +304,6 @@ function modelSummary(
       : {}),
     ...(report.summary.usage?.providerCostUsd !== undefined
       ? { providerCostUsd: report.summary.usage.providerCostUsd }
-      : {}),
-    ...(report.summary.usage?.veryfrontInputChargeUsd !== undefined
-      ? { veryfrontInputChargeUsd: report.summary.usage.veryfrontInputChargeUsd }
-      : {}),
-    ...(report.summary.usage?.veryfrontOutputChargeUsd !== undefined
-      ? { veryfrontOutputChargeUsd: report.summary.usage.veryfrontOutputChargeUsd }
-      : {}),
-    ...(report.summary.usage?.veryfrontChargeUsd !== undefined
-      ? { veryfrontChargeUsd: report.summary.usage.veryfrontChargeUsd }
-      : {}),
-    ...(report.summary.usage?.veryfrontBilledUsd !== undefined
-      ? { veryfrontBilledUsd: report.summary.usage.veryfrontBilledUsd }
       : {}),
     ...(report.summary.usage?.costCredits !== undefined
       ? { costCredits: report.summary.usage.costCredits }
@@ -434,22 +324,44 @@ function modelSummary(
   };
 }
 
+function compareEfficiency(
+  baselineSummary: EvalModelReportSummary,
+  candidateSummary: EvalModelReportSummary,
+) {
+  const baselineCredits = metricValue(baselineSummary, "costCredits");
+  const candidateCredits = metricValue(candidateSummary, "costCredits");
+  const costImprovement = improvementPct(baselineCredits, candidateCredits);
+  const tokenImprovement = improvementPct(
+    baselineSummary.totalTokens,
+    candidateSummary.totalTokens,
+  );
+  const latencyImprovement = improvementPct(baselineSummary.p95Ms, candidateSummary.p95Ms);
+
+  return {
+    baselineCredits,
+    candidateCredits,
+    costImprovement,
+    tokenImprovement,
+    latencyImprovement,
+  };
+}
+
 function createCandidateDecision(input: {
-  candidate: EvalReport;
-  baseline: EvalReport;
+  candidateSummary: EvalModelReportSummary;
+  baselineSummary: EvalModelReportSummary;
+  baselineComparison: ReturnType<typeof compareEvalReports>;
+  improvements: ReturnType<typeof compareEfficiency>;
+  incompleteCredits: boolean;
   options: NormalizedEvalModelComparisonOptions;
 }): Pick<
   EvalModelCandidateComparison,
   "constraintFailures" | "decision" | "objectiveScore" | "reasons"
 > {
-  const baselineModel = input.options.baselineModel;
-  const baselineSummary = modelSummary(input.baseline, baselineModel);
-  const candidateSummary = modelSummary(input.candidate, baselineModel);
-  const baselineComparison = compareEvalReports(input.candidate, input.baseline);
+  const { baselineSummary, candidateSummary, baselineComparison } = input;
   const reasons: string[] = [];
 
   if (
-    input.candidate.summary.failed > 0 || hasBlockingRegression(baselineComparison) ||
+    candidateSummary.failed > 0 || hasBlockingRegression(baselineComparison) ||
     baselineComparison.newFailedExamples.length > 0
   ) {
     reasons.push("candidate has quality regressions");
@@ -505,26 +417,29 @@ function createCandidateDecision(input: {
     return { decision: "needs-review", objectiveScore: objective.score, reasons };
   }
 
-  const costComparison = defaultCostComparison(baselineSummary, candidateSummary);
-  const costImprovement = improvementPct(costComparison?.baseline, costComparison?.candidate);
-  const tokenImprovement = improvementPct(
-    baselineSummary.totalTokens,
-    candidateSummary.totalTokens,
-  );
-  const latencyImprovement = improvementPct(baselineSummary.p95Ms, candidateSummary.p95Ms);
-
-  if (
-    costComparison !== undefined && costImprovement !== undefined && costImprovement < 0
-  ) {
-    reasons.push(
-      `${costComparison.label} regressed by ${formatPct(Math.abs(costImprovement))}`,
-    );
+  const {
+    baselineCredits,
+    candidateCredits,
+    costImprovement,
+    tokenImprovement,
+    latencyImprovement,
+  } = input.improvements;
+  if (input.incompleteCredits) {
+    reasons.push("Veryfront credits were not measured for both runs");
+    return { decision: "needs-review", reasons };
+  }
+  if (baselineCredits === 0 && candidateCredits !== undefined && candidateCredits > 0) {
+    reasons.push("Veryfront credits increased from zero");
+    return { decision: "needs-review", reasons };
+  }
+  if (costImprovement !== undefined && costImprovement < 0) {
+    reasons.push(`Veryfront credits regressed by ${formatPct(Math.abs(costImprovement))}`);
     return { decision: "needs-review", reasons };
   }
 
   if (meetsImprovement(costImprovement, input.options.minCostImprovementPct)) {
     reasons.push(
-      `${costComparison!.label} improved by ${formatPct(costImprovement!)}`,
+      `Veryfront credits improved by ${formatPct(costImprovement!)}`,
     );
     return { decision: "promote-candidate", reasons };
   }
@@ -549,14 +464,18 @@ function compareCandidate(
   const baselineComparison = compareEvalReports(candidate, baseline);
   const candidateSummary = modelSummary(candidate, options.baselineModel);
   const baselineSummary = modelSummary(baseline, options.baselineModel);
-  const decision = createCandidateDecision({ candidate, baseline, options });
-  const costComparison = defaultCostComparison(baselineSummary, candidateSummary);
-  const costImprovement = improvementPct(costComparison?.baseline, costComparison?.candidate);
-  const tokenImprovement = improvementPct(
-    baselineSummary.totalTokens,
-    candidateSummary.totalTokens,
-  );
-  const latencyImprovement = improvementPct(baselineSummary.p95Ms, candidateSummary.p95Ms);
+  const improvements = compareEfficiency(baselineSummary, candidateSummary);
+  const decision = createCandidateDecision({
+    candidateSummary,
+    baselineSummary,
+    baselineComparison,
+    improvements,
+    incompleteCredits: (improvements.baselineCredits === undefined ||
+      improvements.candidateCredits === undefined) &&
+      (reportHasCostData(baseline) || reportHasCostData(candidate)),
+    options,
+  });
+  const { costImprovement, tokenImprovement, latencyImprovement } = improvements;
 
   return {
     model: reportModel(candidate),
@@ -811,6 +730,12 @@ function decimalCell(value: number | undefined): string {
   return value === undefined ? "-" : value.toFixed(2);
 }
 
+const creditFormat = new Intl.NumberFormat("en-US", {
+  useGrouping: false,
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 10,
+});
+
 function costCell(
   value: number | undefined,
   costSource: EvalModelReportSummary["costSource"],
@@ -840,8 +765,8 @@ export function createEvalModelComparisonMarkdown(comparison: EvalModelCompariso
     "",
     "## Models",
     "",
-    "| Model | Role | Passed | Failed | Pass rate | Groundedness | Input tok | Output tok | Total tok | Billable in | Billable out | Provider in USD | Provider out USD | Provider USD | Metered in USD | Metered out USD | Metered USD | Billed USD | Credits | Cost source | Billing mode | p95 ms |",
-    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: |",
+    "| Model | Role | Passed | Failed | Pass rate | Groundedness | Input tok | Output tok | Total tok | Billable in | Billable out | Credits | Internal provider input cost (USD) | Internal provider output cost (USD) | Internal provider cost (USD) | Cost source | Billing mode | p95 ms |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: |",
   ];
 
   for (const model of comparison.models) {
@@ -852,21 +777,17 @@ export function createEvalModelComparisonMarkdown(comparison: EvalModelCompariso
         numberCell(model.outputTokens)
       } | ${numberCell(model.totalTokens)} | ${numberCell(model.billableInputTokens)} | ${
         numberCell(model.billableOutputTokens)
-      } | ${costCell(model.providerInputCostUsd, model.costSource)} | ${
-        costCell(model.providerOutputCostUsd, model.costSource)
-      } | ${costCell(model.providerCostUsd ?? model.costUsd, model.costSource)} | ${
-        costCell(model.veryfrontInputChargeUsd, model.costSource)
-      } | ${costCell(model.veryfrontOutputChargeUsd, model.costSource)} | ${
-        costCell(model.veryfrontChargeUsd, model.costSource)
-      } | ${costCell(model.veryfrontBilledUsd, model.costSource)} | ${
-        decimalCell(model.costCredits)
+      } | ${model.costCredits === undefined ? "-" : creditFormat.format(model.costCredits)} | ${
+        costCell(model.providerInputCostUsd, model.costSource)
+      } | ${costCell(model.providerOutputCostUsd, model.costSource)} | ${
+        costCell(model.providerCostUsd, model.costSource)
       } | ${model.costSource ?? "-"} | ${model.billingMode ?? "-"} | ${numberCell(model.p95Ms)} |`,
     );
   }
 
   lines.push(
     "",
-    "_Model optimization uses Metered USD by default: the token-metered Veryfront charge before billing minimums. Billed USD and Credits include gateway request minimums and show actual billed eval cost._",
+    "_Model comparison uses credits by default. USD values show internal provider costs only._",
   );
 
   if (comparison.candidates.length > 0) {

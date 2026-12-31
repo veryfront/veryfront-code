@@ -77,10 +77,16 @@ threshold when measured, and improves cost, token use, or p95 latency. Otherwise
 the comparison keeps the baseline or asks for review.
 
 Gateway-backed runs report input and output tokens, billable token counts,
-credits, and the cost source. When both runs report only gateway credits,
-the default comparison uses credits. For rows with `costSource` set to
-`gateway`, `comparison.md` shows missing USD values as `-`. Direct local
-runs do not estimate prices.
+credits, and the cost source. The default comparison uses `costCredits`
+when both runs have complete credit measurements. A candidate that uses
+more credits needs review even if it uses fewer tokens. If either run
+reports costs and either credit total is missing or incomplete, the
+default comparison also recommends review. When neither run reports
+costs, token or latency savings can qualify a candidate for promotion.
+
+The USD columns show internal provider costs only. For rows with
+`costSource` set to `gateway`, `comparison.md` shows missing USD values as `-`.
+Direct local runs do not estimate prices.
 
 ## Set comparison criteria
 
@@ -111,7 +117,7 @@ veryfront eval deep-research \
 ```
 
 Policy metrics can reference `passRate`, `failed`, `gateFailures`,
-`groundednessScore`, `totalTokens`, `costUsd`, `costCredits`, and `p95Ms`.
+`groundednessScore`, `totalTokens`, `costCredits`, and `p95Ms`.
 Use `min`, `max`, and `maxRegressionPct` for constraints. For objectives,
 use `weight` with `direction` set to `"minimize"` or `"maximize"`.
 
@@ -119,11 +125,9 @@ Use `costCredits` for credits-only gateway runs. When you migrate a policy
 from `costUsd`, change the metric key and set thresholds in credits. Recalculate
 each limit from your credit budget before you compare models.
 
-For historical reports, `costUsd` checks `veryfrontChargeUsd`,
-`veryfrontBilledUsd`, `costUsd`, then `providerCostUsd` in order. It uses
-the first available value.
-Without a USD measurement, a `costUsd` constraint fails with
-`costUsd was not measured` and a `costUsd` objective cannot score the report.
+The CLI accepts `costUsd` in existing policies. A `costUsd` constraint fails
+with `costUsd was not measured` and a `costUsd` objective cannot score the
+report, even if a historical run includes USD charges.
 
 Each report includes provenance metadata. Local runs record git SHA, branch,
 dirty state, and a dirty hash. Cloud runs prefer release, deployment, or preview

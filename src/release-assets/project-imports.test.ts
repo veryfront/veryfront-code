@@ -27,6 +27,20 @@ describe("resolveProjectImportAlias", () => {
 });
 
 describe("source-qualified release imports", () => {
+  it("resolves extensionless mjs browser imports before mdx", () => {
+    assertEquals(
+      resolveKnownModulePath(
+        "components/counter",
+        new Set(["components/counter.mjs", "components/counter.mdx"]),
+      ),
+      "components/counter.mjs",
+    );
+    assertEquals(
+      resolveKnownModulePath("components/counter", new Set(["components/counter/index.mjs"])),
+      "components/counter/index.mjs",
+    );
+  });
+
   it("resolves the named source before a sibling", () => {
     const paths = new Set(["lib/counter.ts", "lib/counter.tsx"]);
     assertEquals(resolveKnownModulePath("/_vf_modules/lib/counter.ts.js", paths), "lib/counter.ts");

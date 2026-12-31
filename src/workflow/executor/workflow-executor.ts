@@ -4,6 +4,7 @@
  * Main orchestrator for executing durable workflows
  **************************/
 
+import { canJoinSettledSave } from "#veryfront/workflow/backends/settled-save.ts";
 import { logger as baseLogger, sleep } from "#veryfront/utils";
 import {
   ensureError,
@@ -276,6 +277,7 @@ export class WorkflowExecutor {
       maxConcurrency: this.config.maxConcurrency,
       debug: this.config.debug,
       shouldPause: this.config.shouldPause,
+      canJoinSettledSave: (runId) => canJoinSettledSave(this.config.backend, runId),
       // waiting state is handled by executeAsync() after DAG execution returns with waiting: true
       onWaiting: () => {},
       onChildRecoveryAdmitted: ({ runId, nodeStatePatch, ownership }) => {

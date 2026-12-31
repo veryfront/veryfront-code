@@ -37,14 +37,9 @@ const USAGE_NUMERIC_KEYS = [
   "cacheCreation1hInputTokens",
   "cacheReadInputTokens",
   "reasoningTokens",
-  "costUsd",
   "providerInputCostUsd",
   "providerOutputCostUsd",
   "providerCostUsd",
-  "veryfrontInputChargeUsd",
-  "veryfrontOutputChargeUsd",
-  "veryfrontChargeUsd",
-  "veryfrontBilledUsd",
   "costCredits",
 ] as const satisfies ReadonlyArray<keyof EvalUsageSummary>;
 
@@ -196,12 +191,15 @@ function summarizeUsage(records: EvalRecord[]): EvalUsageSummary {
     }
   }
 
+  const partialCredits = summary.costCredits !== undefined &&
+    records.some((record) => record.usage.costCredits === undefined);
   const costSource = hasExplicitCostSource ? summarizeUsageState(costSources) : undefined;
   const usageCaptureStatus = hasExplicitCaptureStatus
     ? summarizeUsageState(captureStatuses)
     : undefined;
   const billingMode = summarizeBillingMode(billingModes);
-  if (costSource) summary.costSource = costSource;
+  if (partialCredits) summary.costSource = "partial";
+  else if (costSource) summary.costSource = costSource;
   if (billingMode) summary.billingMode = billingMode;
   if (usageCaptureStatus) summary.usageCaptureStatus = usageCaptureStatus;
   return summary;
