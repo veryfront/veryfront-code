@@ -280,6 +280,9 @@ interface DataWorkerIdentity {
 
 const PRE_RESOLVED_DATA = Symbol("veryfront.preResolvedData");
 
+/** Page checks have turns of their own, so they take none from the project's visitors. */
+const PAGE_CHECK_LOOKUPS = "page-check";
+
 /** Bound on prepared page/layout module sources kept per pipeline. */
 const MAX_PREPARED_DATA_MODULES = 256;
 
@@ -1982,7 +1985,10 @@ export class RenderPipeline {
     const signal = options.abortSignal;
     let pageInfo: EntityInfo;
     try {
-      pageInfo = await pageResolver.resolvePage(file.slug, { signal });
+      pageInfo = await pageResolver.resolvePage(file.slug, {
+        signal,
+        scopeKey: PAGE_CHECK_LOOKUPS,
+      });
     } catch (error) {
       throwIfAborted(signal);
       if (error instanceof VeryfrontError && error.slug === "file-not-found") return undefined;

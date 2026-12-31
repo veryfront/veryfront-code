@@ -9,6 +9,8 @@ import {
   DEFAULT_PROJECT_BUILD_LIMITS,
   getProjectBuildLimiter,
 } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import { withEntityResolutionAdmission } from "#veryfront/types/entities/getEntityInfo.ts";
+import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import type { RenderPipeline } from "../../../src/rendering/orchestrator/pipeline.ts";
 import { __setIsolatedRenderCheckSinkForTests } from "../../../src/rendering/orchestrator/isolated-page-check.ts";
@@ -62,6 +64,10 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
   ],
   "pages/deep.mdx": [
     `---\ndeep: ${"[".repeat(63)}${"]".repeat(63)}\n---\n\n# Deep\n`,
+    "frontmatter values other than plain data",
+  ],
+  "pages/headings.md": [
+    "# H\n".repeat(7_300),
     "frontmatter values other than plain data",
   ],
   "pages/inner.tsx": [
@@ -134,6 +140,7 @@ describe("rendering/isolated-page-check", () => {
         "pages/broken.tsx": ["a module that does not build"],
         "pages/data.tsx": [],
         "pages/deep.mdx": [UNSUPPORTED["pages/deep.mdx"]![1]],
+        "pages/headings.md": [UNSUPPORTED["pages/headings.md"]![1]],
         "pages/index.tsx": [],
         "pages/inner.tsx": [UNSUPPORTED["pages/inner.tsx"]![1]],
         "pages/item/[id].tsx": [],
@@ -165,7 +172,7 @@ describe("rendering/isolated-page-check", () => {
     });
   });
 
-  it("takes no turn from the builds that requests need", async () => {
+  it("takes no turn from the builds and lookups that requests need", async () => {
     await inProject(FILES, async (projectDir, renderer) => {
       const requests = Promise.withResolvers<void>();
       const { maxConcurrentBuildsPerProject } = DEFAULT_PROJECT_BUILD_LIMITS;
@@ -173,11 +180,25 @@ describe("rendering/isolated-page-check", () => {
         { length: maxConcurrentBuildsPerProject },
         () => getProjectBuildLimiter().run(`dir:${projectDir}`, () => requests.promise),
       );
+      const { adapter, projectId } = Reflect.get(
+        Reflect.get(renderer, "renderPipeline"),
+        "config",
+      ) as {
+        adapter: RuntimeAdapter;
+        projectId?: string;
+      };
+      const lookups = Array.from({ length: 4 }, () =>
+        withEntityResolutionAdmission(
+          projectDir,
+          adapter,
+          { scopeKey: projectId ?? projectDir },
+          (session) => session.awaitOperation(() => requests.promise),
+        ));
       try {
         assertEquals((await check(projectDir, renderer))["pages/index.tsx"], []);
       } finally {
         requests.resolve();
-        await Promise.all(builds);
+        await Promise.all([...builds, ...lookups]);
       }
     });
   });

@@ -37,11 +37,11 @@ export interface IsolatedPageCheckInput extends IsolatedPageModulesInput {
 }
 
 /**
- * What a worker accepts as the data of a render, less what the rest of the
- * page's context takes: the levels around its frontmatter, and its headings.
+ * What a worker accepts as the context of a page, less a part for what only a
+ * request adds: its address and parameters.
  */
-const MAX_DATA_DEPTH = 62;
-const MAX_DATA_NODES = 50_000;
+const MAX_DATA_DEPTH = 63;
+const MAX_DATA_NODES = 90_000;
 
 /** Whether a worker accepts `value` as render data. */
 function isRenderData(value: unknown): boolean {
@@ -91,7 +91,13 @@ export async function checkIsolatedPage(
       return ["metadata in MDX that is not plain frontmatter"];
     }
     const { frontmatter } = input.pageInfo.entity;
-    if (!isRenderData({ ...frontmatter, ...contentBundle?.frontmatter })) {
+    const headings = contentBundle?.headings ?? [];
+    const context = {
+      frontmatter: { ...frontmatter, ...contentBundle?.frontmatter },
+      headings,
+      mdxHeadings: headings,
+    };
+    if (!isRenderData(context)) {
       return ["frontmatter values other than plain data"];
     }
     // A layout or an App component may still pass it, which only a render shows.
