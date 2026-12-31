@@ -35,7 +35,7 @@ import {
   readRuntimeProviderStreamFailureCause,
   recordStreamFailureDiagnosticCause,
 } from "#veryfront/runtime/provider-stream-error-provenance.ts";
-import { createStreamingPIIFilter } from "../middleware/security/validator.ts";
+import { createStreamingPIIFilter } from "../middleware/security/pii-filter.ts";
 import { sendSSE } from "./sse-utils.ts";
 import {
   introduceToolCallOccurrence,

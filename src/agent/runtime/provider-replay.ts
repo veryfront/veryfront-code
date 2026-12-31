@@ -27,7 +27,7 @@ import {
 import { stringifyChatJson } from "#veryfront/chat/json-value.ts";
 import { snapshotProviderJsonValue } from "#veryfront/provider/runtime-loader.ts";
 import { safeJsonParse } from "#veryfront/utils/json.ts";
-import { filterOutputPII } from "../middleware/security/validator.ts";
+import { filterOutputPII } from "../middleware/security/pii-filter.ts";
 import type { Message } from "../types.ts";
 import { convertAgentRuntimeMessagesToProviderMessages } from "./message-adapter.ts";
 import {
