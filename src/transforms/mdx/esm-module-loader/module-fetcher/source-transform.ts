@@ -96,23 +96,7 @@ async function rewriteNodeBuiltins(
   );
   if (unmapped.length === 0) return code;
 
-  let dependencies: Record<string, string> = {};
-  const manifestPath = join(input.projectDir, "package.json");
-  if (await input.adapter.fs.exists(manifestPath)) {
-    const manifest = await captureBoundedTextReader(input.adapter.fs).readUtf8(
-      manifestPath,
-      MAX_MDX_MODULE_CODE_BYTES,
-      "Project package manifest",
-    );
-    try {
-      const parsed = parsePackageDependencySections(manifest.content);
-      dependencies = { ...parsed.devDependencies, ...parsed.dependencies };
-    } catch {
-      throw CONFIG_INVALID.create({
-        detail: "Invalid project package.json. Use valid JSON and string dependency versions.",
-      });
-    }
-  }
+  const dependencies = input.dependencyPinningDependencies ?? await readProjectDependencies(input);
   const replacements = [];
   for (const { path: specifier, prefix, ...span } of unmapped) {
     const root = specifier.split("/")[0]!;
@@ -125,6 +109,26 @@ async function rewriteNodeBuiltins(
     });
   }
   return replaceSourceSpans(code, replacements);
+}
+
+async function readProjectDependencies(
+  input: TransformResolvedModuleSourceInput,
+): Promise<Readonly<Record<string, string>>> {
+  const manifestPath = join(input.projectDir, "package.json");
+  if (!(await input.adapter.fs.exists(manifestPath))) return {};
+  const manifest = await captureBoundedTextReader(input.adapter.fs).readUtf8(
+    manifestPath,
+    MAX_MDX_MODULE_CODE_BYTES,
+    "Project package manifest",
+  );
+  try {
+    const parsed = parsePackageDependencySections(manifest.content);
+    return { ...parsed.devDependencies, ...parsed.dependencies };
+  } catch {
+    throw CONFIG_INVALID.create({
+      detail: "Invalid project package.json. Use valid JSON and string dependency versions.",
+    });
+  }
 }
 
 type TransformToEsmFn = typeof transformToESM;

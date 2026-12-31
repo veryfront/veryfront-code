@@ -87,6 +87,7 @@ describe("module-fetcher/http-fetcher", () => {
       name: "LocalModuleFetchError",
       message:
         "[Veryfront] Dynamic import failed for mod.js: could not fetch from the local dev server.",
+      transient: true,
     });
   });
 

@@ -1,3 +1,4 @@
+import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
 import { publishLocalModule } from "./cache/local-fs.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { getHttpBundleCacheDir } from "#veryfront/utils/cache-dir.ts";
@@ -734,15 +735,16 @@ async function rewriteDynamicProjectImports(
   const addresses = new IntrinsicMap<string, string>();
   for (const { n, d } of primordialArrayValues(await parseImports(code))) {
     if (!n || d < 0 || !matches(PROJECT_SPECIFIER_PATTERN, n)) continue;
-    const path = stringStartsWith(n, "@/")
-      ? resolve(projectDir, stringSlice(n, 2))
-      : resolve(dirname(filePath), n);
+    const { path: specifierPath, suffix } = splitSpecifierSuffix(n);
+    const path = stringStartsWith(specifierPath, "@/")
+      ? resolve(projectDir, stringSlice(specifierPath, 2))
+      : resolve(dirname(filePath), specifierPath);
     if (!isWithinDirectory(projectDir, path)) continue;
     const relative = toCanonicalProjectRelativePath(projectDir, path, "MDX dynamic import");
     const address = stringEndsWith(relative, ".js") && !(await isFileOnDisk(path))
       ? relative
       : `${relative}.js`;
-    mapSet(addresses, n, `/_vf_modules/${address}`);
+    mapSet(addresses, n, `/_vf_modules/${address}${suffix}`);
   }
   if (mapSize(addresses) === 0) return undefined;
   return await replaceSpecifiers(code, (specifier) => mapGet(addresses, specifier) ?? null);

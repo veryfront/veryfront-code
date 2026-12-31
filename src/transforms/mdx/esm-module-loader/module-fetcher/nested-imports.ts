@@ -78,6 +78,7 @@ export function dynamicDependencyFailure(
       name: error.name,
       message:
         `[Veryfront] Dynamic import failed for ${modulePath}: could not fetch from the local dev server.`,
+      transient: true,
     };
   }
 

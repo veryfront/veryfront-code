@@ -20,6 +20,7 @@ describe("module-fetcher/source-transform", () => {
     source: string,
     imports: Record<string, string> = {},
     dependencies: Record<string, string> | string = {},
+    capturedDependencies?: Readonly<Record<string, string>>,
   ): Promise<string> {
     const adapter = createMockAdapter();
     adapter.fs.files.set(
@@ -36,6 +37,7 @@ describe("module-fetcher/source-transform", () => {
       dev: false,
       adapter,
       log: noopLog,
+      dependencyPinningDependencies: capturedDependencies,
       loadImportMap: () => Promise.resolve({ imports }),
       transformToEsm: (code) => Promise.resolve(code),
       cacheHttpImportsToLocal: (code) => Promise.resolve({ code }),
@@ -72,6 +74,14 @@ const example = 'import fs from "fs"';`;
         fs: "1.0.0",
       }),
       `import fs from "npm:fs@1.0.0"; import("npm:fs@1.0.0/promises");`,
+    );
+  });
+
+  it("uses the captured dependency declarations even when the manifest changed", async () => {
+    const source = `import fs from "fs"; import path from "path";`;
+    assertEquals(
+      await transformBuiltinSource(source, {}, { fs: "2.0.0", path: "1.0.0" }, { fs: "1.0.0" }),
+      `import fs from "npm:fs@1.0.0"; import path from "node:path";`,
     );
   });
 

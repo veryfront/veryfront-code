@@ -89,6 +89,15 @@ const FILE_FORMS: typeof LOCAL_FORMS = {
       "lib/more.ts": `export const more = "${VALUE}";`,
     },
   },
+  "a dynamic JavaScript import with a query and fragment next to a TypeScript file": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `const { more, url } = await import("./more.js?version=1#detail");\nexport const value = url.endsWith("?version=1#detail") ? more : "suffix changed";`,
+      "lib/more.js": `export const more = "${VALUE}"; export const url = import.meta.url;`,
+      "lib/more.ts": `export const more = "other-value"; export const url = import.meta.url;`,
+    },
+  },
   "a JavaScript file next to a TypeScript file": {
     specifier: "data.js",
     files: {

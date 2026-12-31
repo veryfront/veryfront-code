@@ -303,8 +303,15 @@ export function buildMdxEsmPathCacheKey(
   );
 }
 
-export function buildMdxEsmModuleFileName(contentHash: string): string {
+const TRANSIENT_MODULE_PREFIX = `vfmod-${MDX_ESM_CACHE_NAMESPACE}-transient-`;
+
+export function buildMdxEsmModuleFileName(contentHash: string, transient = false): string {
+  if (transient) return `${TRANSIENT_MODULE_PREFIX}${contentHash}.mjs`;
   return formatMdxEsmModuleFileName(MDX_ESM_CACHE_NAMESPACE, contentHash);
+}
+
+export function isTransientMdxModuleFileName(fileName: string): boolean {
+  return stringStartsWith(fileName, TRANSIENT_MODULE_PREFIX);
 }
 
 export function buildMdxEsmModuleRecoveryCacheKey(

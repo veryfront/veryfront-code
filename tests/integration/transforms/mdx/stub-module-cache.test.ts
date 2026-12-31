@@ -5,13 +5,14 @@ import "#veryfront/schemas/_test-setup.ts";
 // directory on disk.
 
 import {
+  assert,
   assertEquals,
   assertNotEquals,
   assertRejects,
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, readTextFile, remove } from "#veryfront/testing/deno-compat.ts";
 import { writeTextFile } from "#veryfront/compat/fs.ts";
 import { join, toFileUrl } from "#veryfront/compat/path";
@@ -19,6 +20,12 @@ import {
   createStubModule,
   generateStubCode,
 } from "#veryfront/transforms/mdx/esm-module-loader/utils/stub-module.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import {
+  createModuleFetcherContext,
+  fetchAndCacheModule,
+} from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/index.ts";
 
 describe("generateStubCode", () => {
   it("generates named exports that throw a MissingModuleError when called", async () => {
@@ -143,4 +150,57 @@ describe("createStubModule", () => {
       await remove(esmCacheDir, { recursive: true });
     }
   });
+});
+
+describe("transient MDX imports", () => {
+  afterAll(async () => {
+    const { stop } = await import("veryfront/extensions/bundler");
+    await stop();
+  });
+
+  for (const serveChildViaHttp of [false, true]) {
+    it(`recovers a dynamic import after a local transport failure (HTTP parent: ${serveChildViaHttp})`, async () => {
+      const esmCacheDir = await makeTempDir({ prefix: "vf-mdx-retry-cache-" });
+      const adapter = createMockAdapter();
+      const load = `export const load = () => import("./value.js");`;
+      adapter.fs.files.set("/project/root.ts", `export { load } from "./child.js";`);
+      if (!serveChildViaHttp) adapter.fs.files.set("/project/child.ts", load);
+      adapter.fs.resolveFile = (path) => {
+        const candidate = `/project/${path}.ts`;
+        return Promise.resolve(adapter.fs.files.has(candidate) ? candidate : null);
+      };
+      const render = async () => {
+        const ctx = createModuleFetcherContext(esmCacheDir, adapter, "/project", "proj-retry", {
+          isLocalProject: true,
+        });
+        const path = await fetchAndCacheModule("/_vf_modules/root.js", ctx);
+        assert(path);
+        return await import(toFileUrl(path).href);
+      };
+      let available = false;
+      try {
+        await withMockFetch((input) => {
+          const url = new URL(input instanceof Request ? input.url : input);
+          if (url.pathname === "/_vf_modules/child.js" && serveChildViaHttp) {
+            return Promise.resolve(new Response(load));
+          }
+          assertEquals(url.pathname, "/_vf_modules/value.js");
+          if (!available) return Promise.reject(new TypeError("connection refused"));
+          return Promise.resolve(new Response(`export const value = "available";`));
+        }, async () => {
+          const first = await render();
+          await assertRejects(
+            () => first.load(),
+            Error,
+            "could not fetch from the local dev server",
+          );
+          available = true;
+          const second = await render();
+          assertEquals((await second.load()).value, "available");
+        });
+      } finally {
+        await remove(esmCacheDir, { recursive: true });
+      }
+    });
+  }
 });

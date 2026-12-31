@@ -7,7 +7,7 @@
 import type { Logger } from "#veryfront/utils";
 import { LOG_PREFIX_MDX_LOADER } from "../constants.ts";
 import { ensureFilenameDefaultExport } from "#veryfront/modules/loader-shared/filename-default-export.ts";
-import { cacheModule } from "./module-cache.ts";
+import { cacheModule, hasTransientMdxModuleDependency } from "./module-cache.ts";
 import { writeDistributedCache } from "./distributed-cache.ts";
 
 type CacheLocalModuleFn = typeof cacheModule;
@@ -48,7 +48,7 @@ export async function persistResolvedModule(
   const cacheLocalModule = input.cacheLocalModule ?? cacheModule;
   const moduleCode = ensureFilenameDefaultExport(input.normalizedPath, input.moduleCode);
 
-  if (input.distributedCacheWrite) {
+  if (input.distributedCacheWrite && !hasTransientMdxModuleDependency(moduleCode)) {
     writeToDistributedCache(
       input.distributedCacheWrite.distributedCache,
       input.distributedCacheWrite.transformCacheKey,
