@@ -7,7 +7,7 @@
 
 import type { VeryfrontConfig } from "#veryfront/config";
 import { join, relative } from "#veryfront/compat/path/index.ts";
-import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import type { DirEntry, RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { isPrivateRouteFolder, isTestPageFile } from "#veryfront/release-assets/route-path.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
@@ -91,18 +91,15 @@ async function listFiles(
 ): Promise<string[]> {
   const files: string[] = [];
   const folders = [root];
+  const add = (path: string, { name, isDirectory }: DirEntry): void => {
+    if (--budget.left < 0) throw new RangeError("The project has too many files to list");
+    if (isDirectory && isRouteFolder(name)) folders.push(path);
+    if (!isDirectory && isPageFile(name)) files.push(path);
+  };
   for (const folder of folders) {
     signal?.throwIfAborted();
     try {
-      for await (const entry of adapter.fs.readDir(folder)) {
-        if (--budget.left < 0) throw new RangeError("The project has too many files to list");
-        const path = join(folder, entry.name);
-        if (entry.isDirectory) {
-          if (isRouteFolder(entry.name)) folders.push(path);
-        } else if (isPageFile(entry.name)) {
-          files.push(path);
-        }
-      }
+      for await (const entry of adapter.fs.readDir(folder)) add(join(folder, entry.name), entry);
     } catch (error) {
       // Only the route folder itself may be missing.
       if (folder === root && isCanonicalNotFoundError(error)) return [];

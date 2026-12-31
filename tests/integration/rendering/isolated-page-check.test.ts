@@ -1,4 +1,4 @@
-import "../../_helpers/context.ts";
+import { withTestContext } from "../../_helpers/context.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
@@ -10,7 +10,6 @@ import type { RenderPipeline } from "../../../src/rendering/orchestrator/pipelin
 import { __setIsolatedRenderCheckSinkForTests } from "../../../src/rendering/orchestrator/isolated-page-check.ts";
 import { PROJECT_RENDER_STAGES_ENV } from "../../../src/rendering/project-render-stage.ts";
 import { withStoredSite } from "../routing/stored-site.test-helpers.ts";
-import { withTestContext } from "../../_helpers/context.ts";
 
 const FLAGS = ["WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_DATA", "WORKER_ISOLATION_SSR"];
 const EVALUATED = "__isolatedPageCheckEvaluated";
@@ -117,7 +116,10 @@ describe("rendering/isolated-page-check", () => {
     await inProject(FILES, async (projectDir, renderer) => {
       for (const [path, problems] of Object.entries(await check(projectDir, renderer))) {
         assertEquals(problems, [], path);
-        const slug = path.replace(/^pages\/|\.\w+$/g, "").replace("[id]", "7").replace("index", "");
+        const slug = path.replace(/(?:^pages\/)|(?:\.\w+$)/g, "").replace("[id]", "7").replace(
+          "index",
+          "",
+        );
         const url = new URL(`http://localhost/${slug}`);
         const { html } = await renderer.renderPage(slug, { url, request: new Request(url) });
         assertEquals(/shown|card/.test(html), true, path);
