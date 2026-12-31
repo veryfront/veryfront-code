@@ -126,14 +126,15 @@ export const getEvalRunUsageSummarySchema = defineSchema((v) =>
     cacheCreation1hInputTokens: v.number().nonnegative().optional(),
     cacheReadInputTokens: v.number().nonnegative().optional(),
     reasoningTokens: v.number().nonnegative().optional(),
-    costUsd: v.number().nonnegative().optional(),
-    providerInputCostUsd: v.number().nonnegative().optional(),
-    providerOutputCostUsd: v.number().nonnegative().optional(),
-    providerCostUsd: v.number().nonnegative().optional(),
-    veryfrontInputChargeUsd: v.number().nonnegative().optional(),
-    veryfrontOutputChargeUsd: v.number().nonnegative().optional(),
-    veryfrontChargeUsd: v.number().nonnegative().optional(),
-    veryfrontBilledUsd: v.number().nonnegative().optional(),
+    providerInputCostUsd: v.number().nonnegative().optional().describe(
+      "Internal provider input cost in USD.",
+    ),
+    providerOutputCostUsd: v.number().nonnegative().optional().describe(
+      "Internal provider output cost in USD.",
+    ),
+    providerCostUsd: v.number().nonnegative().optional().describe(
+      "Internal provider total cost in USD.",
+    ),
     costCredits: v.number().nonnegative().optional(),
     costSource: v.enum(["gateway", "missing", "partial"] as const).optional(),
     billingMode: v.enum(["direct", "deferred"] as const).optional(),
