@@ -54,7 +54,9 @@ describe("worker request validation", () => {
     const values = requireDenseArray(["a", "b"], "items", 2);
     assertEquals(arrayElement(values, 1, "items"), "b");
     assertThrows(() => requireDenseArray(values, "items", 1), TypeError);
-    assertThrows(() => requireDenseArray(new Array(2), "items"), TypeError);
+    const sparse: string[] = [];
+    sparse[1] = "b";
+    assertThrows(() => requireDenseArray(sparse, "items"), TypeError);
     assertThrows(() => requireDenseArray(Object.assign([], { extra: 1 }), "items"), TypeError);
   });
 
