@@ -22,6 +22,24 @@ const DATA = {
   "nested alias": `import { more } from "@/lib/more.ts";\nexport const value = more;`,
 };
 
+const LOCAL_FORMS: Record<string, { specifier: string; files: Record<string, string> }> = {
+  "a JavaScript file next to a TypeScript file": {
+    specifier: "data.js",
+    files: {
+      "lib/data.js": `export const value = "${VALUE}";`,
+      "lib/data.ts": `export const value = "other-value";`,
+    },
+  },
+  "a TypeScript file by its .js name": {
+    specifier: "data.js",
+    files: { "lib/data.ts": DATA.flat },
+  },
+  "a file with an encoded space in its name": {
+    specifier: "my%20data.ts",
+    files: { "lib/my data.ts": DATA.flat },
+  },
+};
+
 function siteFiles(router: "app" | "pages", data: string): Record<string, string> {
   const [page, specifier] = router === "app"
     ? ["app/text/page.mdx", "../../lib/data.ts"]
@@ -38,6 +56,33 @@ async function assertRendered(response: Response | null | undefined): Promise<vo
   const html = (await response.text()).replaceAll("<!-- -->", "");
   assertEquals(response.status, 200);
   assertStringIncludes(html, `<p>Value ${VALUE}</p>`);
+}
+
+/** Render `/text` of a project that lies in a folder, as local development does. */
+async function renderLocalPage(
+  router: "app" | "pages",
+  rsc: boolean,
+  files: Record<string, string>,
+): Promise<void> {
+  // The folder's unique name also keeps earlier runs' cached modules out.
+  await withTempDir(async (projectDir) => {
+    for (const [path, content] of Object.entries(files)) {
+      await mkdir(dirname(`${projectDir}/${path}`), { recursive: true });
+      await writeTextFile(`${projectDir}/${path}`, content);
+    }
+    const context: HandlerContext = {
+      projectDir,
+      adapter: await runtime.get(),
+      securityConfig: null,
+      config: { router, experimental: { rsc } },
+      isLocalProject: true,
+    };
+    const { response } = await new SSRHandler().handle(
+      new Request("http://localhost/text"),
+      context,
+    );
+    await assertRendered(response);
+  }, { prefix: "vf-mdx-imports-" });
 }
 
 describe("relative imports in MDX pages", () => {
@@ -62,29 +107,19 @@ describe("relative imports in MDX pages", () => {
 
   for (const router of ROUTERS) {
     for (const rsc of [false, true]) {
+      for (const [form, { specifier, files }] of Object.entries(LOCAL_FORMS)) {
+        it(`load ${form} (${router} router, server components ${rsc ? "on" : "off"})`, async () => {
+          const site = siteFiles(router, "");
+          const page = Object.keys(site)[0]!;
+          const source = site[page]!.replace("data.ts", specifier);
+          await renderLocalPage(router, rsc, { [page]: source, ...files });
+        });
+      }
       for (const [form, data] of Object.entries(DATA)) {
         const variant = `${router} router, ${form}, server components ${rsc ? "on" : "off"}`;
 
         it(`load in a local project (${variant})`, async () => {
-          // The folder's unique name also keeps earlier runs' cached modules out.
-          await withTempDir(async (projectDir) => {
-            for (const [path, content] of Object.entries(siteFiles(router, data))) {
-              await mkdir(dirname(`${projectDir}/${path}`), { recursive: true });
-              await writeTextFile(`${projectDir}/${path}`, content);
-            }
-            const context: HandlerContext = {
-              projectDir,
-              adapter: await runtime.get(),
-              securityConfig: null,
-              config: { router, experimental: { rsc } },
-              isLocalProject: true,
-            };
-            const { response } = await new SSRHandler().handle(
-              new Request("http://localhost/text"),
-              context,
-            );
-            await assertRendered(response);
-          }, { prefix: "vf-mdx-imports-" });
+          await renderLocalPage(router, rsc, siteFiles(router, data));
         });
 
         for (const environment of ["preview", "production"] as const) {

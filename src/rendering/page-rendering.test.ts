@@ -206,11 +206,13 @@ describe("rendering/page-rendering", () => {
   });
 
   it("loads a local project's MDX imports from outside the project directly", async () => {
-    const pageInfo = createMDXPageInfo('import Value from "../../outside.ts";\n\n<Value />');
-    const { serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project", {
-      isLocalProject: true,
-    });
-    assertStringIncludes(serverModuleCode, '"file:///outside.ts"');
+    for (const file of ["outside.ts", "my%20file.ts"]) {
+      const pageInfo = createMDXPageInfo(`import Value from "../../${file}";\n\n<Value />`);
+      const { serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project", {
+        isLocalProject: true,
+      });
+      assertStringIncludes(serverModuleCode, `"file:///${file}"`);
+    }
   });
 
   it("preserves a precompiled browser bundle without leaking it into SSR", async () => {
