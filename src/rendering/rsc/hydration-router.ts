@@ -1,12 +1,9 @@
 /**
- * Wraps a hydrated client component in the framework's reactive `RouterProvider`
- * so `useRouter()` / `usePageContext()` update on client-side navigation.
+ * Wrap a hydrated component in `RouterProvider` so router hooks update on navigation.
  *
- * The provider is loaded via a runtime `import(specifier)` (not a static import)
- * so the bundler leaves it alone and it resolves through the page's import map —
- * the same React instance the hydrated component uses. The wrapping itself is
- * done by the module's own `wrapForHydration`, so no `React` is threaded across
- * the boundary (which is what forced the old `any`-typed `ReactLike` shim).
+ * A dynamic `import(specifier)` keeps the provider out of the bundle. The page's
+ * import map then resolves the same React instance for both the provider and
+ * the component. `wrapForHydration` keeps React inside that module.
  */
 
 import {

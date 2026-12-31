@@ -24,17 +24,9 @@ export interface SplitSpecifier {
 }
 
 /**
- * Split an import specifier into the path and everything from the first `?` or
- * `#` onward, whichever comes first.
- *
- * The cut is at whichever delimiter appears first, not at `?` by preference:
- * `@/a#b?c` is a hash whose fragment happens to contain a `?`, so the suffix is
- * `#b?c` and the path is `@/a`. Splitting on `?` there would leave `#b` stuck
- * on the path and no file would resolve.
- *
- * This is the single definition of that rule. It previously existed as three
- * separate copies across the alias, nested-import and HTTP-cache resolvers,
- * which agreed only by coincidence.
+ * Split at the first `?` or `#`. In `@/a#b?c` the question mark belongs to
+ * the fragment. Splitting there would leave `#b` on the path and prevent
+ * resolution. Alias, nested-import and HTTP-cache resolvers share this rule.
  */
 export function splitSpecifierSuffix(specifier: string): SplitSpecifier {
   const queryStart = stringIndexOf(specifier, "?");

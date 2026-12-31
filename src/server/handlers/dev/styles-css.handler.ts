@@ -343,17 +343,10 @@ export class StylesCSSHandler extends BaseHandler {
         error: error instanceof Error ? error.message : String(error),
         stack: error instanceof Error ? error.stack : undefined,
       });
-      // This path used to answer with a bare CSS comment: 200, zero rules, no
-      // visible signal. A stylesheet that failed to build is indistinguishable
-      // from a project that legitimately has no styles, so the page renders
-      // completely unstyled and nothing in the browser says why. Route it
-      // through the same visible diagnostic the compile path uses.
-      //
-      // The message stays generic. The compile path's text comes from the
-      // project's own stylesheet and is the whole point of this route. This
-      // catch instead fires on infrastructure faults (adapter, filesystem,
-      // network) whose messages carry server-side paths and internals, and a
-      // preview URL is shareable. The detail is logged above instead.
+      // Show a diagnostic so a failed build is distinguishable from an empty
+      // stylesheet. Preview URLs are shareable, so keep infrastructure details
+      // such as server paths in the log. Only the compile path can safely show
+      // diagnostics from the project's own stylesheet.
       const responseBuilder = this.createResponseBuilder(ctx).withCache("no-cache");
       return this.respond(
         responseBuilder.withContentType(
@@ -370,20 +363,9 @@ export class StylesCSSHandler extends BaseHandler {
   }
 
   /**
-   * Resolve the project stylesheet the same way the production pipeline does.
-   *
-   * Production calls `findStylesheetFromFiles` over the loaded source files,
-   * which accepts `globals.css`, `global.css`, `styles/globals.css` and
-   * `app/globals.css`. This route used to read a single hardcoded
-   * `<projectDir>/globals.css` through the filesystem adapter, so a project
-   * whose stylesheet sits anywhere else silently fell back to the provider
-   * default and lost its `@theme` tokens -- every `bg-<token>` utility the
-   * theme defines then fails to generate, and the preview renders unstyled
-   * while production is fine.
-   *
-   * Resolving from the same file list also removes the dependency on a
-   * path-shaped filesystem read, which is not how sources arrive when they are
-   * served from the control plane rather than local disk.
+   * Use the same stylesheet candidates as the production build. Falling back
+   * to the provider default loses the project's `@theme` utilities. Resolve
+   * from the file list so control-plane sources work without a local path.
    */
   private async loadStylesheet(
     ctx: HandlerContext,

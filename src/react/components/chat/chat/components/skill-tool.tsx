@@ -87,9 +87,7 @@ function readSkillToolLabel(input: unknown): string {
 }
 
 /**
- * Derive `SkillTool` props from a skill tool-call part (`load_skill`,
- * `load_skill_reference`, `execute_skill_script`). Lets the message list route
- * skill parts to the `SkillTool` row rather than the old `SkillBadge` pill.
+ * Map `load_skill`, `load_skill_reference` and `execute_skill_script` parts to `SkillTool` props.
  */
 export function getSkillToolProps(
   tool: ChatToolPart | ChatDynamicToolPart,

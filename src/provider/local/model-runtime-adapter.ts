@@ -1,9 +1,5 @@
 /**
- * Local Model Runtime Adapter
- *
- * Bridges `@huggingface/transformers` local inference to the framework's
- * current model runtime substrate. This allows `streamText()` and
- * `generateText()` to work with local models seamlessly.
+ * Run `streamText()` and `generateText()` locally with `@huggingface/transformers`.
  *
  * @module provider/local
  */

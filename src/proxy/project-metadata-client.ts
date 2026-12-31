@@ -475,8 +475,7 @@ export function selectProjectEnvironment(
   if (!match || !conflict) return match;
 
   const ambiguous = conflict.names.includes(match.name.toLowerCase());
-  // A legacy full-project response may omit protection. Do not start accepting
-  // an implicit public default for a project that previously failed closed.
+  // Fail closed when a legacy full-project response omits protection.
   if (ambiguous || (lookupType === "domain" && match.protected === undefined)) {
     throw new ProxyLookupFailure(
       lookupType,

@@ -47,9 +47,7 @@ function setGlobalIfMissing(name: string, value: unknown): void {
 
 export function setupSSRGlobals(): void {
   if (isSSRGlobalsActive()) return;
-  // Both defined means a real browser, which needs nothing from this module.
-  // Since the stub no longer installs `window`, this can no longer be
-  // satisfied by a previous call to this function.
+  // Only a real browser supplies both globals. The SSR stub leaves `window` unset.
   if (globalThis.window !== undefined && globalThis.document !== undefined) return;
 
   const windowStub = createWindowStub();

@@ -128,14 +128,8 @@ function throwDenoBindError(error: unknown, hostname: string, port: number): nev
   // an unrelated startup fault as an address collision, which is worse than
   // the raw error it replaces, so anything else is rethrown untouched.
   if (!isAddressInUseError(error)) throw error;
-  // The canonical phrase is kept at the front of the message on purpose. The
-  // CLI classifies a taken port by matching it (`isPortInUseError`,
-  // cli/commands/dev/port-fallback.ts), and dropping it silently disabled the
-  // dev server's port fallback and broke
-  // server-start-failure.integration.test.ts, which asserts the surfaced
-  // message still says the port is in use. Naming the port is the point of
-  // this change; keeping the phrase is what lets it be added without
-  // rewriting a contract other code already depends on.
+  // Keep `Address already in use` first. The CLI's `isPortInUseError` matches
+  // that phrase to decide whether to try another port.
   const safeHost = describeBindHost(hostname);
   throw INITIALIZATION_ERROR.create({
     detail: safeHost === undefined

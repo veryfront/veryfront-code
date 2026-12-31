@@ -187,8 +187,7 @@ export async function readDistributedCache(
       moduleCode = null;
     }
 
-    // CRITICAL: Check for unresolved /_vf_modules/ imports.
-    // Stale cache entries may have unresolved paths from before this fix.
+    // Cached modules can still contain unresolved `/_vf_modules/` imports.
     if (moduleCode) {
       const unresolved = hasUnresolvedImports(moduleCode);
       if (unresolved.count > 0) {

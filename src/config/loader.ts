@@ -622,9 +622,7 @@ export function __getBunProjectConfigModuleTrackingCapacityForTests(): number {
 export type { VeryfrontConfig } from "./schemas/index.ts";
 
 /**
- * Creates fresh default import map per-request.
- * Previously this was called once at module load, causing all projects to share
- * the same import map object which could be mutated.
+ * Give each request its own import map so project mutations stay local.
  *
  * @see plans/architecture-audit/007.3-default-config-shared-reference.md
  */
@@ -702,11 +700,8 @@ function getDefaultFsConfig(): VeryfrontConfig["fs"] {
 }
 
 /**
- * Creates a fresh copy of default config for each merge operation.
- * This prevents shared mutable state between projects.
- *
- * Previously DEFAULT_CONFIG was a module-level object that could be mutated
- * through shallow spreads, causing cross-tenant contamination.
+ * Create fresh defaults for each merge. Shallow copies share nested objects
+ * and can leak one project's changes into another project's config.
  *
  * @see plans/architecture-audit/007.3-default-config-shared-reference.md
  */
