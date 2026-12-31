@@ -2768,7 +2768,12 @@ describe("runtime-bridge", () => {
       totalTokens: 0,
     };
     for (const costUsd of [0.125, undefined, 0, 0.375]) {
-      const usage = sanitizeRuntimeUsage({ inputTokens: 3, outputTokens: 4, costUsd });
+      const usage = sanitizeRuntimeUsage({
+        inputTokens: 3,
+        outputTokens: 4,
+        costUsd,
+        providerCostUsd: 0.25,
+      });
       const model = createGenerateModel("test", "test/internal-provider-cost", async () => ({
         content: [{ type: "text", text: "ok" }],
         finishReason: "stop",
@@ -2778,7 +2783,9 @@ describe("runtime-bridge", () => {
         model,
         messages: [{ role: "user", content: "Hello" }],
       });
+      assert(result.usage);
       assertEquals(result.usage.costUsd, costUsd);
+      assertEquals(result.usage.providerCostUsd, 0.25);
       assertEquals(result.usage.costCredits, undefined);
       assertEquals(result.usage.veryfrontChargeUsd, undefined);
       accumulateUsage(total, {
@@ -2786,9 +2793,11 @@ describe("runtime-bridge", () => {
         completionTokens: result.usage.outputTokens,
         totalTokens: result.usage.totalTokens,
         costUsd: result.usage.costUsd,
+        providerCostUsd: result.usage.providerCostUsd,
       });
     }
     assertEquals(total.costUsd, 0.5);
+    assertEquals(total.providerCostUsd, 1);
     assertEquals(total.promptTokens, 12);
     assertEquals(total.completionTokens, 16);
     assertEquals(total.totalTokens, 28);

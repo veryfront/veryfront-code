@@ -36,7 +36,11 @@ export interface RuntimeUsage {
   reasoningTokens?: number;
   billableInputTokens?: number;
   billableOutputTokens?: number;
-  /** Internal provider cost in USD, not a customer charge. */
+  /**
+   * Runtime-reported internal provider cost in USD, not a customer charge.
+   * Independent of gateway-reported `providerCostUsd`; neither field fills in
+   * the other. Customer-facing usage uses `costCredits`.
+   */
   costUsd?: number;
   providerCostUsd?: number;
   providerInputCostUsd?: number;
