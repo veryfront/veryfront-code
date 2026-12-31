@@ -64,6 +64,36 @@ describe("agent/ag-ui-chunk-encoder", () => {
     ]);
   });
 
+  it("omits customer USD from initial, chunk and finish usage metadata", () => {
+    const customerUsd = {
+      costUsd: 1,
+      veryfrontInputChargeUsd: 0.2,
+      veryfrontOutputChargeUsd: 0.3,
+      veryfrontChargeUsd: 0.5,
+      veryfrontBilledUsd: 1,
+    };
+    const costs = { providerInputCostUsd: 0.1, providerOutputCostUsd: 0.2, providerCostUsd: 0.3 };
+    const encoder = createAgUiChunkEncoder<"text" | "finish">({
+      timing: { nowMs: null, epochMs: null },
+      initialMetadata: { ...customerUsd, model: "custom/model" },
+      getMetadataFromChunk: (chunk) => chunk === "text" ? { ...customerUsd, ...costs } : null,
+      getRuntimeEvents: (chunk) =>
+        chunk === "text"
+          ? [{ type: "text-delta", id: "msg-1", delta: "hello" }]
+          : [{ type: "message-finish", totalUsage: { ...customerUsd, costCredits: 0 } }],
+    });
+
+    assertEquals(encoder.state.metadata, { model: "custom/model" });
+    encoder.encode("text");
+    assertEquals(encoder.state.metadata, { model: "custom/model", ...costs });
+    const events = encoder.encode("finish");
+    assertEquals(events.at(-1)?.payload.value, { totalUsage: { costCredits: 0 } });
+    assertEquals(encoder.finalize(null).at(-1), {
+      event: "RunFinished",
+      payload: { metadata: { model: "custom/model", ...costs, costCredits: 0 } },
+    });
+  });
+
   it("preserves runtime-event tool input enrichment through chunk mapping", () => {
     const encoder = createAgUiChunkEncoder<{
       kind: "input" | "output";

@@ -32,6 +32,25 @@ export interface CreateAgUiChunkEncoderOptions<TChunk> {
   initialMetadata?: Partial<AgUiRunFinishedMetadata>;
 }
 
+/** @internal Only remove customer charges from encoder-owned metadata. */
+export function removeCustomerUsd(metadata: AgUiRunFinishedMetadata): void {
+  delete metadata.costUsd;
+  delete metadata.veryfrontInputChargeUsd;
+  delete metadata.veryfrontOutputChargeUsd;
+  delete metadata.veryfrontChargeUsd;
+  delete metadata.veryfrontBilledUsd;
+}
+
+function removeCustomerUsdFromFinishEvents(frames: AgUiEncodedEvent[]): void {
+  for (const { payload } of frames) {
+    const value = payload.value;
+    if (value && typeof value === "object" && "totalUsage" in value) {
+      const usage = value.totalUsage;
+      if (usage && typeof usage === "object") removeCustomerUsd(usage);
+    }
+  }
+}
+
 function mergeMetadata(
   target: AgUiEncoderState["metadata"],
   metadata: Partial<AgUiRunFinishedMetadata> | null | undefined,
@@ -66,7 +85,6 @@ function mergeMetadata(
   if (typeof metadata.billableOutputTokens === "number") {
     target.billableOutputTokens = metadata.billableOutputTokens;
   }
-  if (typeof metadata.costUsd === "number") target.costUsd = metadata.costUsd;
   if (typeof metadata.providerInputCostUsd === "number") {
     target.providerInputCostUsd = metadata.providerInputCostUsd;
   }
@@ -75,18 +93,6 @@ function mergeMetadata(
   }
   if (typeof metadata.providerCostUsd === "number") {
     target.providerCostUsd = metadata.providerCostUsd;
-  }
-  if (typeof metadata.veryfrontInputChargeUsd === "number") {
-    target.veryfrontInputChargeUsd = metadata.veryfrontInputChargeUsd;
-  }
-  if (typeof metadata.veryfrontOutputChargeUsd === "number") {
-    target.veryfrontOutputChargeUsd = metadata.veryfrontOutputChargeUsd;
-  }
-  if (typeof metadata.veryfrontChargeUsd === "number") {
-    target.veryfrontChargeUsd = metadata.veryfrontChargeUsd;
-  }
-  if (typeof metadata.veryfrontBilledUsd === "number") {
-    target.veryfrontBilledUsd = metadata.veryfrontBilledUsd;
   }
   if (typeof metadata.costCredits === "number") target.costCredits = metadata.costCredits;
   if (metadata.costSource) target.costSource = metadata.costSource;
@@ -115,14 +121,28 @@ export function createChunkEncoder<TChunk>(
     initialMetadata: options.initialMetadata,
     ...(options.timing === undefined ? {} : { timing: options.timing }),
   }, audience);
+  removeCustomerUsd(runtimeEventEncoder.state.metadata);
 
   return {
     state: runtimeEventEncoder.state,
     timingState: runtimeEventEncoder.state,
     encode: (chunk) => {
       mergeMetadata(runtimeEventEncoder.state.metadata, options.getMetadataFromChunk?.(chunk));
-      return options.getRuntimeEvents(chunk).flatMap((event) => runtimeEventEncoder.encode(event));
+      return options.getRuntimeEvents(chunk).flatMap((event) => {
+        const frames = runtimeEventEncoder.encode(event);
+        if (event.type === "message-finish" || event.type === "finish") {
+          // Finish usage is projected into the run state and a separate event snapshot.
+          removeCustomerUsd(runtimeEventEncoder.state.metadata);
+          removeCustomerUsdFromFinishEvents(frames);
+        }
+        return frames;
+      });
     },
-    finalize: (response) => runtimeEventEncoder.finalize(response),
+    finalize: (response) => {
+      const frames = runtimeEventEncoder.finalize(response);
+      // RunFinished references the state metadata, including usage from the completed response.
+      removeCustomerUsd(runtimeEventEncoder.state.metadata);
+      return frames;
+    },
   };
 }
