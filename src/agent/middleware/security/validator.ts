@@ -1,6 +1,7 @@
 import {
   privateTextCharCodeAt,
   privateTextCodePointAt,
+  privateTextIndexOf,
   privateTextSlice,
   privateTextTrim,
   privateTextTrimStart,
@@ -159,10 +160,6 @@ const PII_REPLACEMENTS: Array<{
   /** Extra check on a match. A rejected match stays as it is. */
   accept?: (match: string) => boolean;
 }> = [
-  {
-    pattern: emailPattern(),
-    label: "[EMAIL]",
-  },
   { pattern: phoneNumberPattern(), label: "[PHONE]" },
   { pattern: /\b\d{3}-\d{2}-\d{4}\b/g, label: "[SSN]" },
   ...CARD_NUMBER_REPLACEMENTS,
@@ -222,7 +219,7 @@ function emailPattern(): RegExp {
   ];
   return new RegExp(
     String.raw`\b(?!${joinPrivateArray(remotes, "|")})[A-Z0-9._%+-]+@${host}\b`,
-    "gi",
+    "iy",
   );
 }
 
@@ -289,6 +286,7 @@ const JSON_ESCAPE = /\\/;
 const JSON_COLON = /\s*:/y;
 /** Text without an at sign or a digit holds nothing to mask. */
 const MASKABLE_TEXT = /[@\d]/;
+const EMAIL_MATCHER = privateMatcher(emailPattern());
 /**
  * Masking runs on every string of a structured answer, so compile each pattern
  * once. {@link replaceShared} resets `lastIndex` before each use.
@@ -302,6 +300,52 @@ function privateMatcher(pattern: RegExp): RegExp {
   const matcher = new RegExpConstructor(pattern.source, pattern.flags);
   defineOwnDataProperty(matcher, "exec", regexpExec);
   return matcher;
+}
+
+function isAsciiWord(code: number): boolean {
+  const lowercase = code | 32;
+  return (lowercase >= 97 && lowercase <= 122) || (code >= 48 && code <= 57) || code === 95;
+}
+
+function isEmailLocalCharacter(code: number): boolean {
+  return isAsciiWord(code) || code === 46 || code === 37 || code === 43 || code === 45;
+}
+
+function maskEmailAddresses(input: string): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  // Both halves exclude @. Each candidate examines only the text between
+  // neighboring separators, and the sticky match tries a single start.
+  for (
+    let at = privateTextIndexOf(input, "@");
+    at !== -1;
+    at = privateTextIndexOf(input, "@", at + 1)
+  ) {
+    let start = at;
+    while (start > cursor && isEmailLocalCharacter(privateTextCharCodeAt(input, start - 1))) {
+      start--;
+    }
+    // Find the first word boundary in the local part, including a boundary
+    // immediately after a previous match.
+    while (
+      start < at &&
+      isAsciiWord(privateTextCharCodeAt(input, start - 1)) ===
+        isAsciiWord(privateTextCharCodeAt(input, start))
+    ) {
+      start++;
+    }
+    if (start === at) continue;
+
+    EMAIL_MATCHER.lastIndex = start;
+    if (!applyRegExp(regexpExec, EMAIL_MATCHER, [input])) continue;
+
+    pushPrivateArray(parts, privateTextSlice(input, cursor, start));
+    pushPrivateArray(parts, "[EMAIL]");
+    cursor = EMAIL_MATCHER.lastIndex;
+  }
+  if (cursor === 0) return input;
+  pushPrivateArray(parts, privateTextSlice(input, cursor));
+  return joinPrivateArray(parts, "");
 }
 
 function replaceShared(
@@ -569,7 +613,7 @@ export function filterOutputPII(output: string, json = false): string {
     );
   }
   if (applyRegExp(regexpExec, MASKABLE_TEXT, [output]) === null) return output;
-  let filtered = output;
+  let filtered = maskEmailAddresses(output);
   for (let index = 0; index < PII_MATCHERS.length; index++) {
     const { matcher, replacement } = PII_MATCHERS[index]!;
     filtered = replaceShared(filtered, matcher, replacement);
