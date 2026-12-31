@@ -233,9 +233,9 @@ describe("agent/veryfront-cloud-prepared-hosted-chat-execution-runtime", () => {
           });
           time.tick(30 * 60_000);
           assertEquals(watchdog.signal.aborted, false);
-          time.tick(5_000);
+          time.tick(60_000);
           assertEquals(watchdog.signal.aborted, true);
-          assertEquals(watchdog.lastTimeoutState?.timeoutMs, 30 * 60_000 + 5_000);
+          assertEquals(watchdog.lastTimeoutState?.timeoutMs, 31 * 60_000);
           watchdog.dispose();
         }
       } finally {

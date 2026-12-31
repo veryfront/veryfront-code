@@ -1,3 +1,4 @@
+import { HOSTED_FORM_INPUT_TIMEOUT_MS_BY_TOOL_NAME } from "./form-input-timeout.ts";
 import {
   HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES,
   HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
@@ -308,7 +309,10 @@ function createDefaultHostedChatExecutionRootStreamWatchdog(): HostedChatExecuti
     longRunningToolPrefixes: [AGENT_DELEGATE_TOOL_PREFIX],
     // Under strict lifecycle deadlines the long-running list does not lift
     // the tool cap, so a card wait gets its own bounded cap.
-    toolRunningTimeoutMsByToolName: HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
+    toolRunningTimeoutMsByToolName: {
+      ...HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
+      ...HOSTED_FORM_INPUT_TIMEOUT_MS_BY_TOOL_NAME,
+    },
   });
 }
 

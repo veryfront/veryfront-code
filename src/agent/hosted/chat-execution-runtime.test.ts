@@ -946,11 +946,11 @@ describe("agent/hosted-chat-execution-runtime", () => {
             });
             time.tick(30 * 60_000);
             assertEquals(bootstrap.rootStreamWatchdog.signal.aborted, false);
-            time.tick(5_000);
+            time.tick(60_000);
             assertEquals(bootstrap.rootStreamWatchdog.signal.aborted, true);
             assertEquals(
               bootstrap.rootStreamWatchdog.lastTimeoutState?.timeoutMs,
-              30 * 60_000 + 5_000,
+              31 * 60_000,
             );
           } finally {
             bootstrap.rootStreamWatchdog.dispose();

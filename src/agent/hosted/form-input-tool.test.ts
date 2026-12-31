@@ -660,11 +660,21 @@ describe("agent/hosted-form-input-tool", () => {
         expiresAt = JSON.parse(String(init.body)).expires_at;
         return Promise.resolve(jsonResponse(createInputRequestRecord(), 201));
       }
-      const submitted = Date.now() >= Date.parse(CREATED_AT) + 29 * 60_000;
-      return Promise.resolve(jsonResponse(createInputRequestRecord(submitted
-        ? { status: "submitted", submitted_at: new Date().toISOString(),
-          latest_response: createLatestResponse({ confirmed: true }) }
-        : {}), 200));
+      const submitted = Date.now() >= Date.parse(EXPIRES_AT) - 500;
+      return Promise.resolve(
+        jsonResponse(
+          createInputRequestRecord(
+            submitted
+              ? {
+                status: "submitted",
+                submitted_at: new Date().toISOString(),
+                latest_response: createLatestResponse({ confirmed: true }),
+              }
+              : {},
+          ),
+          200,
+        ),
+      );
     }, async () => {
       const form = createHostedFormInputTool(createContext(), API_URL);
       const execution = form.execute(
@@ -672,12 +682,14 @@ describe("agent/hosted-form-input-tool", () => {
         { toolCallId: TOOL_CALL_ID },
       );
       const outcome = execution.then((value) => ({ value }), (error) => ({ error }));
-      await time.tickAsync(29 * 60_000 + 500);
+      await time.tickAsync(30 * 60_000 - 500);
       assertEquals(expiresAt, EXPIRES_AT);
       const result = await outcome;
       assert("value" in result);
       assertEquals(result.value, {
-        submitted: true, values: { confirmed: true }, inputRequestId: INPUT_REQUEST_ID,
+        submitted: true,
+        values: { confirmed: true },
+        inputRequestId: INPUT_REQUEST_ID,
       });
     });
   });
@@ -707,7 +719,11 @@ describe("agent/hosted-form-input-tool", () => {
       )).finally(() => {
         settled = true;
       });
-      const rejection = assertRejects(() => execution, Error, "Timed out while waiting for durable human input resolution");
+      const rejection = assertRejects(
+        () => execution,
+        Error,
+        "Timed out while waiting for durable human input resolution",
+      );
       await time.tickAsync(30 * 60_000 + 4_999);
       assertEquals(settled, false);
       await time.tickAsync(501);
