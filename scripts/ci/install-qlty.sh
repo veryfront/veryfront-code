@@ -92,7 +92,13 @@ if [[ ! -x "$bin/qlty" || "$("$bin/qlty" --version)" != "qlty $QLTY_VERSION "* ]
 fi
 
 if [[ "$mode" == --check ]]; then
-  exec "$bin/qlty" check --upstream "$upstream" --no-progress --no-upgrade-check
+  # qlty links these entries to its cache in the home directory. The worker
+  # sandbox refuses a repository root with links that leave it.
+  qlty_dir="$(git rev-parse --show-toplevel)/.qlty"
+  trap 'find "$qlty_dir" -maxdepth 1 -type l \
+    \( -name logs -o -name out -o -name plugin_cachedir -o -name results \) -delete' EXIT
+  "$bin/qlty" check --upstream "$upstream" --no-progress --no-upgrade-check
+  exit
 fi
 "$bin/qlty" --version
 if [[ "$mode" == ci ]]; then
