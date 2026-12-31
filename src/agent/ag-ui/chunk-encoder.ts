@@ -85,6 +85,8 @@ function mergeMetadata(
   if (typeof metadata.billableOutputTokens === "number") {
     target.billableOutputTokens = metadata.billableOutputTokens;
   }
+  // Input, output and total USD amounts track internal provider costs.
+  // Veryfront reports customer charges in costCredits.
   if (typeof metadata.providerInputCostUsd === "number") {
     target.providerInputCostUsd = metadata.providerInputCostUsd;
   }
