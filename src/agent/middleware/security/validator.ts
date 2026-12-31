@@ -285,14 +285,43 @@ const regexpExec = RegExp.prototype.exec;
 const regexpReplace = RegExp.prototype[Symbol.replace];
 const applyRegExp = Reflect.apply;
 
+const JSON_ESCAPE = /\\/;
+const JSON_COLON = /\s*:/y;
+/** Text without an at sign or a digit holds nothing to mask. */
+const MASKABLE_TEXT = /[@\d]/;
+/**
+ * Masking runs on every string of a structured answer, so compile each pattern
+ * once. {@link replaceShared} resets `lastIndex` before each use.
+ */
+const PII_MATCHERS = mapPrivateArray(PII_REPLACEMENTS, ({ pattern, label, accept }) => ({
+  matcher: privateMatcher(pattern),
+  replacement: accept ? (match: string) => (accept(match) ? label : match) : label,
+}));
+
+function privateMatcher(pattern: RegExp): RegExp {
+  const matcher = new RegExpConstructor(pattern.source, pattern.flags);
+  defineOwnDataProperty(matcher, "exec", regexpExec);
+  return matcher;
+}
+
+function replaceShared(
+  input: string,
+  matcher: RegExp,
+  replacement: string | ((match: string) => string),
+): string {
+  matcher.lastIndex = 0;
+  if (applyRegExp(regexpExec, matcher, [input]) === null) return input;
+  matcher.lastIndex = 0;
+  return applyRegExp(regexpReplace, matcher, [input, replacement]) as string;
+}
+
 function replacePrivatePattern(
   input: string,
   pattern: RegExp,
   replacement: string | ((match: string) => string),
 ): string {
-  const matcher = new RegExpConstructor(pattern.source, pattern.flags);
+  const matcher = privateMatcher(pattern);
   matcher.lastIndex = pattern.lastIndex;
-  defineOwnDataProperty(matcher, "exec", regexpExec);
   return applyRegExp(regexpReplace, matcher, [input, replacement]) as string;
 }
 
@@ -539,14 +568,11 @@ export function filterOutputPII(output: string, json = false): string {
       mapPrivateArray(document.strings, ({ value }) => filterOutputPII(value)),
     );
   }
+  if (applyRegExp(regexpExec, MASKABLE_TEXT, [output]) === null) return output;
   let filtered = output;
-  for (let index = 0; index < PII_REPLACEMENTS.length; index++) {
-    const { pattern, label, accept } = PII_REPLACEMENTS[index]!;
-    filtered = replacePrivatePattern(
-      filtered,
-      pattern,
-      accept ? (match) => (accept(match) ? label : match) : label,
-    );
+  for (let index = 0; index < PII_MATCHERS.length; index++) {
+    const { matcher, replacement } = PII_MATCHERS[index]!;
+    filtered = replaceShared(filtered, matcher, replacement);
   }
   return filtered;
 }
@@ -673,7 +699,9 @@ function addJsonToken(document: JsonDocument, open: number[], match: RegExpExecA
     open.length--;
   } else if (first === QUOTE) {
     const end = match.index + match[0].length;
-    const value = privateJsonParse(match[0]) as string;
+    const value = applyRegExp(regexpExec, JSON_ESCAPE, [match[0]]) === null
+      ? privateTextSlice(match[0], 1, -1)
+      : privateJsonParse(match[0]) as string;
     const object = isFollowedByColon(document.text, end) ? open[open.length - 1]! : undefined;
     if (object !== undefined) pushPrivateArray(document.objects[object]!, document.strings.length);
     pushPrivateArray(document.strings, { start: match.index, end, value, object });
@@ -684,9 +712,8 @@ function addJsonToken(document: JsonDocument, open: number[], match: RegExpExecA
 
 /** In valid JSON, only an object key has a colon after it. */
 function isFollowedByColon(text: string, end: number): boolean {
-  const colon = /\s*:/y;
-  colon.lastIndex = end;
-  return applyRegExp(regexpExec, colon, [text]) !== null;
+  JSON_COLON.lastIndex = end;
+  return applyRegExp(regexpExec, JSON_COLON, [text]) !== null;
 }
 
 /** Put masked strings in their place. An unchanged string keeps its spelling. */
@@ -694,6 +721,7 @@ function replaceJsonStrings(document: JsonDocument, masked: string[]): string {
   const { text, strings, objects } = document;
   for (let index = 0; index < objects.length; index++) {
     const positions = objects[index]!;
+    if (!somePrivateArray(positions, (at) => masked[at] !== strings[at]!.value)) continue;
     const names = distinctMaskedKeys(
       mapPrivateArray(positions, (position) => strings[position]!.value),
       mapPrivateArray(positions, (position) => masked[position]!),
@@ -723,7 +751,7 @@ function assertNoCardNumber(value: unknown): void {
   if (typeof value !== "number") return;
   const text = numberToText(absoluteNumber(value));
   const first = privateTextCharCodeAt(text, 0) - 48;
-  if (first < 2 || first > 6) return;
+  if (first < 2 || first > 6 || text.length < 15 || text.length > 16) return;
   for (let index = 0; index < CARD_NUMBER_REPLACEMENTS.length; index++) {
     const { pattern, accept } = CARD_NUMBER_REPLACEMENTS[index]!;
     if (testBlockedPattern(pattern, text) && accept(text)) {

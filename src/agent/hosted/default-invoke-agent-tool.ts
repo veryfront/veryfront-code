@@ -993,8 +993,18 @@ function withMaskedAnswer<TLocalResult extends ChildRunExecutionResult>(
   if (typeof fullResultText !== "string") return success;
   return {
     ...success,
-    snapshot: { ...success.snapshot, fullResultText: filterOutputPII(fullResultText) },
+    snapshot: { ...success.snapshot, fullResultText: maskAnswer(fullResultText) },
   };
+}
+
+/** The answer of a sub-agent can be JSON. Keep it valid where that is possible. */
+function maskAnswer(text: string): string {
+  try {
+    return filterOutputPII(text, true);
+  } catch {
+    // JSON with a card number as a number cannot be masked and stay valid.
+    return filterOutputPII(text);
+  }
 }
 
 async function executeDefaultHostedInvokeAgentToolWithCapability<
@@ -1186,7 +1196,11 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
         },
         buildSetupFailureResult: (failure) => durableInvokeRecorder.recordSetupFailure(failure),
         buildTerminalFailureResult: (failure) =>
-          durableInvokeRecorder.recordTerminalFailure(failure),
+          durableInvokeRecorder.recordTerminalFailure(
+            callerMasksStreams
+              ? { ...failure, terminalErrorMessage: filterOutputPII(failure.terminalErrorMessage) }
+              : failure,
+          ),
         buildSuccessResult: (success) =>
           durableInvokeRecorder.recordSuccess(success, { resultMode: input.result_mode }),
         // This answer comes from another run, which may not have masked it.

@@ -4062,6 +4062,18 @@ type AgentRuntimeStreamCallbacks = {
   onUsage?: (usage: RuntimeUsageTraceInput) => void;
 };
 
+/** Run a turn with the agent's streaming setting, lineage and child scope. */
+function runAgentTurn<T>(
+  runtime: AgentRuntime,
+  streamMasking: boolean | undefined,
+  turn: () => Promise<T>,
+): Promise<T> {
+  return withStreamMasking(
+    streamMasking,
+    () => withRuntimeTurnLineage(runtime, () => withLocalChildRuntime(runtime, turn)),
+  );
+}
+
 type AgentRuntimeStreamArgs = [
   messages: Message[],
   context?: Record<string, unknown>,
@@ -4793,11 +4805,7 @@ export class AgentRuntime {
   }
 
   #generate(...args: AgentRuntimeGenerateArgs): Promise<AgentResponse> {
-    return withStreamMasking(this.#streamMasking, () =>
-      withRuntimeTurnLineage(
-        this,
-        () => withLocalChildRuntime(this, () => this.#generateWithinTurn(...args)),
-      ));
+    return runAgentTurn(this, this.#streamMasking, () => this.#generateWithinTurn(...args));
   }
 
   async #generateWithinTurn(
@@ -5001,11 +5009,7 @@ export class AgentRuntime {
     try {
       this.#onStreamCompletion?.(completion.promise);
       return await withRuntimeStreamOwnership(() =>
-        withStreamMasking(this.#streamMasking, () =>
-          withRuntimeTurnLineage(
-            this,
-            () => withLocalChildRuntime(this, () => this.#streamWithinTurn(lifetime, ...args)),
-          ))
+        runAgentTurn(this, this.#streamMasking, () => this.#streamWithinTurn(lifetime, ...args))
       );
     } catch (error) {
       // Once start runs, only its actual finalizer can report producer settlement.

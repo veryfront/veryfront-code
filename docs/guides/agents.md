@@ -834,16 +834,24 @@ setting over depends on how it runs:
 - **Inside the agent that starts it:** a sub-agent without its own
   `filterStreamedPII` takes the setting over, and passes it on to its own
   sub-agents. This covers `delegates`, `invoke_agent` and agents used as tools.
-  `filterStreamedPII: false` in the sub-agent keeps its stream unmasked.
+  `filterStreamedPII: false` or `security: false` in the sub-agent keeps its stream
+  unmasked, with the two exceptions below.
 - **As its own project run:** the sub-agent needs its own `filterStreamedPII: true`.
   A hosted run can start a saved agent this way when that agent uses tools from
   its project. The answer it returns to your agent is masked, but its own stream
   and saved conversation are not. The run logs a warning.
 
-A hosted run reads a saved sub-agent's setting from its frontmatter. It cannot
-evaluate code, so it masks a sub-agent whose code names `filterStreamedPII`. For
-any other `security` in the source, it logs a warning and uses the setting of the
-agent that starts the sub-agent.
+In two cases, turning masking off in the sub-agent has no effect:
+
+- **`security: false` in Markdown frontmatter.** Use
+  `security: { output: { filterStreamedPII: false } }` there.
+- **A saved agent written in code, in a hosted run.** The run cannot evaluate the
+  code. It masks a sub-agent whose code names `filterStreamedPII`, even with `false`.
+  For any other `security`, including `security: false`, it logs a warning and uses
+  the setting of the agent that starts the sub-agent.
+
+Background work that several callers share keeps the setting of the caller that
+started it, so set the option on the sub-agent there.
 
 `filterStreamedPII` must be `true` or `false`, otherwise creating the agent
 throws an error. Any other unknown `security` value or setting has no effect.

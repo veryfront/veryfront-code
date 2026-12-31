@@ -13,9 +13,11 @@ export interface AgentSecurityConfig {
      * is never masked.
      *
      * With `true`, sub-agents that run inside this agent (`delegates`,
-     * `invoke_agent`, agents used as tools) are masked too, unless they set this
-     * option themselves. A sub-agent that runs as its own project run does not
-     * take the setting over and needs its own. A warning names it.
+     * `invoke_agent`, agents used as tools) are masked too. A sub-agent can turn
+     * this off for itself with `false`. A hosted run cannot read that from a saved
+     * agent's code, and `security: false` has no effect in Markdown frontmatter, so
+     * those sub-agents are masked. A sub-agent that runs as its own project run does
+     * not take the setting over and needs its own. A warning names it.
      *
      * @default false
      */

@@ -25,7 +25,7 @@ security: {
 ```
 
 With the option on, sub-agents that run inside the agent are masked too, unless
-they set `filterStreamedPII` themselves. A sub-agent that runs as its own project
+they turn it off themselves. The agents guide lists where that has no effect. A sub-agent that runs as its own project
 run needs its own setting. The run logs a warning that names it.
 
 `security: false` still disables all default protections. A `security` setting

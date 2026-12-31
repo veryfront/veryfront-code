@@ -1590,7 +1590,11 @@ it("masks and reports a sub-agent that runs as its own project run", async () =>
   const parentRunId = "mask-parent-run";
   const parentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab";
   const apiUrl = "https://api.example.com";
-  const invoke = async (projectId: string, inheritedSecurity: AgentSecurityConfig | undefined) => {
+  const invoke = async (
+    projectId: string,
+    inheritedSecurity: AgentSecurityConfig | undefined,
+    outcome: Record<string, unknown> = {},
+  ) => {
     const parent = {
       projectId,
       agentId: "veryfront",
@@ -1628,6 +1632,7 @@ it("masks and reports a sub-agent that runs as its own project run", async () =>
         output_message_id: "44444444-4444-4444-8444-444444444444",
         status: "completed",
         output: "Contact user@example.org",
+        ...outcome,
       });
     };
     const result = await createDefaultHostedInvokeAgentTool(createTestOptions({
@@ -1669,6 +1674,28 @@ it("masks and reports a sub-agent that runs as its own project run", async () =>
       const result = await invoke(projectId, MASK_STREAMS);
       assertStringIncludes(result, "Contact [EMAIL]");
       assertEquals(result.includes("user@example.org"), false);
+    }
+    // An error text can quote the data that the run was working on.
+    for (const status of ["failed", "cancelled"]) {
+      const error = { code: "TOOL_FAILED", message: "No reply from user@example.org" };
+      const outcome = { status, output: null, error };
+      const failed = JSON.parse(await invoke(projects[0]!, MASK_STREAMS, outcome));
+      assertEquals(failed.text, "invoke_agent failed: No reply from [EMAIL]");
+      assertEquals(failed.summary.text, failed.text);
+      assertEquals(failed.terminalErrorMessage, "No reply from [EMAIL]");
+      assertEquals(failed.terminalErrorCode, "TOOL_FAILED");
+      assertStringIncludes(await invoke(projects[0]!, undefined, outcome), error.message);
+    }
+    for (
+      const [output, expected] of [
+        ['{"a@example.org":1,"b@example.org":2}', '{"[EMAIL]":1,"[EMAIL_2]":2}'],
+        ['{ "id": 1234567890123456789 }', '{ "id": 1234567890123456789 }'],
+        // A number cannot hold a label, so this is masked as plain text.
+        ['{"n":4242424242424242}', '{"n":[CREDIT_CARD]}'],
+      ] as const
+    ) {
+      const answer = JSON.parse(await invoke(projects[0]!, MASK_STREAMS, { output }));
+      assertEquals(answer.text, expected);
     }
     const reported = warnings.filter((warning) => warning.includes("its own project run"));
     assertEquals(reported.length, 2);

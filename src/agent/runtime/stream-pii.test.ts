@@ -517,6 +517,21 @@ describe("streamed assistant PII", () => {
     assertEquals(filterStructuredPII(JSON.parse(text)), JSON.parse(filterOutputPII(text, true)));
   });
 
+  it("masks the same way however often and in whichever order texts are masked", async () => {
+    const texts = maskingCases.concat(
+      maskingCases.map((
+        [text, expected],
+      ): [string, string] => [`${text}\n${text}`, `${expected}\n${expected}`]),
+    );
+    const complete = new OutputFilter({ filterPII: true });
+    for (const list of [texts, texts.toReversed(), texts]) {
+      for (const [text, expected] of list) {
+        assertEquals(filterOutputPII(text), expected);
+        assertEquals((await complete.filter(text)).filtered, expected);
+      }
+    }
+  });
+
   it("keeps every value when many keys get the same label", () => {
     const entries = Array.from({ length: 20_000 }, (_, index) => [`u${index}@example.org`, index]);
     const masked = JSON.parse(filterOutputPII(JSON.stringify(Object.fromEntries(entries)), true));
