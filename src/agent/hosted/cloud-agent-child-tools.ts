@@ -1,3 +1,7 @@
+import {
+  type AgentSecurityConfig,
+  withCallerStreamMasking,
+} from "#veryfront/agent/agent-security-config.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import { hasExplicitHostedToolName } from "#veryfront/agent/hosted/runtime-request-config.ts";
 import { inheritHostedChildInferenceAuthority } from "./inference-credential.ts";
@@ -404,6 +408,7 @@ export function buildHostedChildGlobalTools(
         delegates: input.childConfig.delegateIds,
         selfId: input.childAgentId,
         taskContext: input.childToolContext,
+        security: input.childConfig.security,
       })
       : {}),
   };
@@ -483,6 +488,7 @@ export async function resolveHostedChildAgentExecutionConfig(
   childAgentId: string,
   projectId: string,
   abortSignal?: AbortSignal,
+  inheritedSecurity?: AgentSecurityConfig,
 ): Promise<DefaultHostedChildAgentExecutionConfig | undefined> {
   const branchId = projectId === taskContext.projectId ? taskContext.branchId : null;
   // A locally discovered agent ships with this deployment, so its tools are
@@ -553,6 +559,7 @@ export async function resolveHostedChildAgentExecutionConfig(
     ? agentConfig.deniedTools?.some(isLoadSkillToolName) !== true
     : toolNames.some(isLoadSkillToolName);
   const thinking = agentConfig.thinking?.enabled === false ? 0 : agentConfig.thinking?.budgetTokens;
+  const security = withCallerStreamMasking(agentConfig.security, inheritedSecurity);
 
   return {
     system: buildVeryfrontCloudRuntimeInstructions({
@@ -570,6 +577,7 @@ export async function resolveHostedChildAgentExecutionConfig(
     ...(agentConfig.parallelToolCalls === undefined
       ? {}
       : { parallelToolCalls: agentConfig.parallelToolCalls }),
+    ...(security === undefined ? {} : { security }),
     ...(agentConfig.maxSteps === undefined ? {} : { maxSteps: agentConfig.maxSteps }),
     ...(thinking === undefined ? {} : { thinking }),
     ...(toolNames === undefined ? {} : { toolNames }),
@@ -605,7 +613,7 @@ function bindHostedDeploymentProjectId(
 export function createInvokeAgentTool(
   context: NodeVeryfrontCloudAgentServiceContext,
   childContext: ChildRunContext,
-  options?: { requireDurable?: boolean },
+  options?: { requireDurable?: boolean; inheritedSecurity?: AgentSecurityConfig },
 ) {
   bindHostedDeploymentProjectId(context, childContext);
   return createDefaultHostedInvokeAgentTool({
@@ -643,6 +651,7 @@ export function createInvokeAgentTool(
         childAgentId,
         projectId,
         lookup?.abortSignal,
+        options?.inheritedSecurity,
       ),
     refreshProjectSkillIds: (projectSkillContext) =>
       refreshProjectSkillIds(context, projectSkillContext),
@@ -651,6 +660,7 @@ export function createInvokeAgentTool(
     createRemoteToolSource: getRemoteToolSourceFactory(context),
     createToolsFromRemoteDefinitions,
     requireDurableInvokeAgent: options?.requireDurable,
+    inheritedSecurity: options?.inheritedSecurity,
   });
 }
 
@@ -661,9 +671,14 @@ export function buildHostedDelegateTools(
     delegates: readonly string[];
     selfId: string;
     taskContext: ChildRunContext;
+    /** Protections of the calling agent. */
+    security?: AgentSecurityConfig;
   },
 ): HostToolSet {
-  const invokeAgent = createInvokeAgentTool(context, input.taskContext, { requireDurable: true });
+  const invokeAgent = createInvokeAgentTool(context, input.taskContext, {
+    requireDurable: true,
+    inheritedSecurity: input.security,
+  });
   return buildAgentDelegateTools({
     delegates: input.delegates,
     selfId: input.selfId,

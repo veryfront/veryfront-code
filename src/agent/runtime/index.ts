@@ -155,6 +155,11 @@ import {
 } from "#veryfront/platform/compat/error-introspection.ts";
 import { createAgentMemory, type Memory, NoMemory } from "#veryfront/agent/memory/index.ts";
 import { normalizeEagerLoadingConfig } from "#veryfront/agent/eager-loading-config.ts";
+import {
+  normalizeAgentSecurityConfig,
+  readStreamMasking,
+} from "#veryfront/agent/agent-security-config.ts";
+import { isStreamMasked, withStreamMasking } from "./stream-masking-scope.ts";
 import { beginMemoryTransaction } from "#veryfront/agent/memory/memory.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -216,7 +221,11 @@ import { repairToolCall } from "./repair-tool-call.ts";
 import { createSensitiveToolInputs, type SensitiveToolInputs } from "./sensitive-tool-inputs.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import { readSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
-import { filterOutputPII, securityMiddleware } from "../middleware/security/validator.ts";
+import {
+  filterOutputPII,
+  filterStructuredPII,
+  securityMiddleware,
+} from "../middleware/security/validator.ts";
 import { MiddlewareChain } from "../middleware/chain.ts";
 import {
   getTurnInputValidator,
@@ -3770,6 +3779,18 @@ type AgentRuntimeStreamCallbacks = {
   onUsage?: (usage: RuntimeUsageTraceInput) => void;
 };
 
+/** Run a turn with the agent's streaming setting, lineage and child scope. */
+function runAgentTurn<T>(
+  runtime: AgentRuntime,
+  streamMasking: boolean | undefined,
+  turn: () => Promise<T>,
+): Promise<T> {
+  return withStreamMasking(
+    streamMasking,
+    () => withRuntimeTurnLineage(runtime, () => withLocalChildRuntime(runtime, turn)),
+  );
+}
+
 type AgentRuntimeStreamArgs = [
   messages: Message[],
   context?: Record<string, unknown>,
@@ -3857,6 +3878,8 @@ export class AgentRuntime {
   readonly #permanentToolFailures: AgentRuntimeInternalOptions["permanentToolFailures"];
   readonly #toolApprovalRules: readonly SnapshotAgentToolApprovalRule[] | undefined;
   readonly #finalAnswerStep: boolean;
+  /** The agent's own setting. {@link isStreamMasked} gives the one in effect. */
+  readonly #streamMasking: boolean | undefined;
   private id: string;
   private readonly config: RuntimeAgentConfig;
   private memory: Memory<Message>;
@@ -3909,6 +3932,9 @@ export class AgentRuntime {
     this.id = id;
     // Direct construction skips agent(), so resolve the eager fields here too.
     this.config = { ...normalizeEagerLoadingConfig(config) };
+    const security = normalizeAgentSecurityConfig(this.config.security, id);
+    if (this.config.security !== undefined) this.config.security = security;
+    this.#streamMasking = readStreamMasking(security);
     if (ObjectGetPrototypeOf(config) === null) ObjectSetPrototypeOf(this.config, null);
     // Direct construction (ag-ui, forks, internal run streams, public callers)
     // must close `tools: false` exactly as agent() does: startup tools/skill,
@@ -4496,10 +4522,7 @@ export class AgentRuntime {
   }
 
   #generate(...args: AgentRuntimeGenerateArgs): Promise<AgentResponse> {
-    return withRuntimeTurnLineage(
-      this,
-      () => withLocalChildRuntime(this, () => this.#generateWithinTurn(...args)),
-    );
+    return runAgentTurn(this, this.#streamMasking, () => this.#generateWithinTurn(...args));
   }
 
   async #generateWithinTurn(
@@ -4703,10 +4726,7 @@ export class AgentRuntime {
     try {
       this.#onStreamCompletion?.(completion.promise);
       return await withRuntimeStreamOwnership(() =>
-        withRuntimeTurnLineage(
-          this,
-          () => withLocalChildRuntime(this, () => this.#streamWithinTurn(lifetime, ...args)),
-        )
+        runAgentTurn(this, this.#streamMasking, () => this.#streamWithinTurn(lifetime, ...args))
       );
     } catch (error) {
       // Once start runs, only its actual finalizer can report producer settlement.
@@ -4955,16 +4975,20 @@ export class AgentRuntime {
             const result = await inFlight;
             // Direct runtimes (including hosted runs) can complete without
             // factory middleware or provider deltas, e.g. a terminal tool.
-            let response =
-              this.config.security !== false && (terminalCompleted || !streamedResponseText)
-                ? await securityMiddleware({ output: { filterPII: true } })(
-                  agentContext,
-                  async () => result,
-                )
-                : result;
-            if (this.config.security !== false && (terminalCompleted || !streamedResponseText)) {
+            let response = isStreamMasked() && (terminalCompleted || !streamedResponseText)
+              ? await securityMiddleware({ output: { filterPII: true } })(
+                agentContext,
+                async () => result,
+              )
+              : result;
+            if (isStreamMasked() && (terminalCompleted || !streamedResponseText)) {
+              const structured = readStructuredAgentOutput(response);
+              const data = structured?.data === undefined
+                ? undefined
+                : filterStructuredPII(structured.data);
               response = copyOutputSchemaParser(response, {
                 ...response,
+                ...(data === undefined ? {} : { data, object: data }),
                 messages: mapPrivateArray(response.messages, (message) => {
                   if (message.role !== "assistant" || existingMessageIds.has(message.id)) {
                     return message;
@@ -4993,6 +5017,8 @@ export class AgentRuntime {
                 }),
               });
             }
+            // Reject conflicting structured aliases before any of the answer is delivered.
+            readStructuredAgentOutput(response);
             const messages = await turnPersistence.persist();
             if (turnPersistence.validationState() === "pending") {
               await turnPersistence.validateProviderRequest(
@@ -7383,7 +7409,7 @@ export class AgentRuntime {
       while (true) {
         try {
           await processStream(streamSource, state, stepController, encoder, stepTextPartId, {
-            filterPII: this.config.security !== false,
+            filterPII: isStreamMasked(),
             structuredOutput: outputSchema !== undefined,
             onChunk: deferredRecoveryOutput === undefined ? callbacks?.onChunk : (chunk) => {
               if (releasedDeferredRecoveryOutput) {

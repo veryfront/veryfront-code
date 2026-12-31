@@ -1,4 +1,4 @@
-import { extract } from "#std/front-matter/yaml.ts";
+import { extract, test as hasFrontmatter } from "#std/front-matter/yaml.ts";
 import { defineSchema, getJsonValueSchema, lazySchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
@@ -9,6 +9,11 @@ import type { RuntimeSkillLoaderToolName } from "./skill-prompt.ts";
 import { CANONICAL_LOAD_SKILL_TOOL_ID, LOAD_SKILL_TOOL_ID } from "../platform-tool-names.ts";
 import { normalizeAgentDelegateIds } from "./agent-delegation-names.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
+import {
+  type AgentSecurityConfig,
+  normalizeAgentSecurityConfig,
+  readAgentSecurityConfig,
+} from "../agent-security-config.ts";
 import { parseAgentListed, parseAgentVisibility } from "../agent-visibility.ts";
 import {
   copyActsForPeopleDeclaration,
@@ -127,6 +132,15 @@ const getRuntimeAgentSystemMessageSchema = defineSchema<ChatSystemMessage>(
     }).strict() as Schema<ChatSystemMessage>,
 );
 
+function isReadableSecurity(value: unknown): boolean {
+  try {
+    readAgentSecurityConfig(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Zod schema for get runtime agent markdown definition. */
 export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
   v.object({
@@ -176,6 +190,13 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
       ),
     ]).optional(),
     knowledgeSearchFirst: v.boolean().optional(),
+    /** Authored protections. See `AgentSecurityConfig`. */
+    security: v.unknown().refine(
+      isReadableSecurity,
+      'Agent "security.output.filterStreamedPII" must be true or false.',
+    ).transform((value): AgentSecurityConfig | undefined =>
+      readAgentSecurityConfig(value).config || undefined
+    ).optional(),
     /** Agent-wide tool approval rules; the runtime checks each rule in full when the agent runs. */
     toolApproval: v.array(
       v.object({
@@ -357,6 +378,25 @@ function parseMcpServers(value: unknown): RuntimeAgentMcpServerConfig[] {
   return value.map((server) => getRuntimeAgentMcpServerConfigSchema().parse(server));
 }
 
+/** Read only the `security` setting from an agent's Markdown source. */
+export function parseRuntimeAgentMarkdownSecurity(
+  agentId: string,
+  content: string,
+  projectId?: string,
+): RuntimeAgentMarkdownDefinition["security"] {
+  if (!hasFrontmatter(content)) return undefined;
+  let attrs: Record<string, unknown> | undefined;
+  try {
+    attrs = extract<Record<string, unknown>>(content).attrs;
+  } catch {
+    // Mask when frontmatter that cannot be read mentions the setting.
+    return content.includes("filterStreamedPII")
+      ? { output: { filterStreamedPII: true } }
+      : undefined;
+  }
+  return normalizeAgentSecurityConfig(attrs?.security, agentId, projectId) || undefined;
+}
+
 /** Definition for parse runtime agent markdown. */
 export function parseRuntimeAgentMarkdownDefinition(
   input: ParseRuntimeAgentMarkdownDefinitionInput,
@@ -391,6 +431,8 @@ export function parseRuntimeAgentMarkdownDefinition(
     "knowledge-search-first",
     "knowledgeSearchFirst",
   );
+  // `security: false` has no effect in frontmatter: Markdown agents keep the default protections.
+  const security = normalizeAgentSecurityConfig(attrs.security, parsedInput.id);
   const toolLoading = readOptionalAlias(attrs, "tool-loading", "toolLoading");
   const toolApproval = readOptionalAlias(attrs, "tool-approval", "toolApproval");
   if (
@@ -475,6 +517,7 @@ export function parseRuntimeAgentMarkdownDefinition(
     ...(skills === undefined ? {} : { skills }),
     ...(knowledge === undefined ? {} : { knowledge }),
     ...(knowledgeSearchFirst === undefined ? {} : { knowledgeSearchFirst }),
+    ...(security ? { security } : {}),
     ...(toolApproval === undefined ? {} : { toolApproval }),
     ...(toolLoading === undefined ? {} : { toolLoading }),
     ...(bootstrapTools === undefined ? {} : { bootstrapTools }),
