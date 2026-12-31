@@ -120,11 +120,32 @@ describe("RenderPipeline SSR deadline", () => {
     const started = Promise.withResolvers<void>();
     const reason = new Error("runtime load failed");
     let outcome: unknown = "pending";
-    waitForRenderStart(started.promise, Promise.reject(reason)).then(
+    __setServerModuleLoaderForTests(() => Promise.reject(reason));
+    const pipeline = createPipeline({}, started.resolve);
+    (pipeline as any).config.pageRenderer.preparePageBundles = async () => ({
+      pageElement: React.createElement(() => {
+        started.resolve();
+        return React.createElement("p", null, "ready");
+      }),
+      pageBundle: {},
+    });
+    (pipeline as any).config.ssrOrchestrator = new SSROrchestrator({
+      mode: "production",
+      debugMode: false,
+      elementValidator: new ElementValidator(),
+      ssrRenderer: new SSRRenderer("production"),
+      htmlGenerator: createHTMLGenerator(),
+    });
+    const rendered = pipeline.renderPage("/failed-runtime", {
+      request: new Request("http://localhost/failed-runtime"),
+      url: new URL("http://localhost/failed-runtime"),
+    });
+    waitForRenderStart(started.promise, rendered).then(
       () => outcome = "resolved",
       (error: unknown) => outcome = error,
     );
 
+    assertStrictEquals(await assertRejects(() => rendered), reason);
     await time.tickAsync(0);
 
     assertStrictEquals(outcome, reason);
