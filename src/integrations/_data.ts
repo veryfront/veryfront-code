@@ -27951,8 +27951,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "front__create_draft",
       "name": "Create Draft Reply",
-      "description":
-        "Create a draft reply in a conversation for a teammate to review; it is not sent",
+      "description": "Create unsent draft reply",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -28039,7 +28038,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "front__list_channels",
       "name": "List Channels",
-      "description": "List the channels (addresses) drafts and messages can be sent from",
+      "description": "List sending channels",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -28060,7 +28059,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "front__list_conversation_comments",
       "name": "List Conversation Comments",
-      "description": "List internal teammate comments on a conversation",
+      "description": "List internal conversation comments",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -28089,7 +28088,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "front__add_comment",
       "name": "Add Comment",
-      "description": "Add an internal comment to a conversation; customers never see it",
+      "description": "Add internal conversation comment",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -28125,7 +28124,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "front__list_tags",
       "name": "List Tags",
-      "description": "List the company tags available for conversations",
+      "description": "List tags",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -28160,7 +28159,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "front__create_tag",
       "name": "Create Tag",
-      "description": "Create a company tag",
+      "description": "Create tag",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -28202,7 +28201,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "front__add_conversation_tags",
       "name": "Add Conversation Tags",
-      "description": "Add tags to a conversation and keep its existing tags",
+      "description": "Add conversation tags",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -28233,7 +28232,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "front__remove_conversation_tags",
       "name": "Remove Conversation Tags",
-      "description": "Remove tags from a conversation and keep its other tags",
+      "description": "Remove conversation tags",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -28321,7 +28320,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "front__get_contact",
       "name": "Get Contact",
-      "description": "Get a contact with its handles, lists and custom fields",
+      "description": "Get contact",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -28340,7 +28339,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "front__create_contact",
       "name": "Create Contact",
-      "description": "Create a contact with at least one handle",
+      "description": "Create contact",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -28409,7 +28408,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "front__update_contact",
       "name": "Update Contact",
-      "description": "Update a contact's name, description, links, lists or custom fields",
+      "description": "Update contact",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -28459,7 +28458,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "front__list_contact_conversations",
       "name": "List Contact Conversations",
-      "description": "List the conversations a contact is part of",
+      "description": "List contact conversations",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
