@@ -81,7 +81,7 @@ function isExecutableFile(path: string): boolean {
   try {
     const stat = statSync(path);
     return stat.isFile() && (stat.mode & 0o111) !== 0;
-  } catch (_) {
+  } catch {
     // Missing or out of reach: no process can start with it.
     return false;
   }
