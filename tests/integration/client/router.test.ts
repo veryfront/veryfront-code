@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
 import type { RouterOptions } from "#veryfront/rendering/client/router.ts";
 import { VeryfrontRouter } from "#veryfront/rendering/client/router.ts";
 import type { DOMEnvironment } from "./test-helpers.ts";
-import { mockRoots, setupDOMEnvironment } from "./test-helpers.ts";
+import { setupDOMEnvironment } from "./test-helpers.ts";
 import { delay } from "#std/async";
 
 describe("Veryfront Router", () => {
@@ -62,12 +62,27 @@ describe("Veryfront Router", () => {
     });
 
     it("should initialize and attach event listeners", () => {
+      const added: [string, unknown][] = [];
+      const removed: [string, unknown][] = [];
+      const add = document.addEventListener;
+      const remove = document.removeEventListener;
+      document.addEventListener = (type, listener) => {
+        added.push([type, listener]);
+      };
+      document.removeEventListener = (type, listener) => {
+        removed.push([type, listener]);
+      };
       const router = new VeryfrontRouter();
-      router.init();
-
-      assertEquals(mockRoots.has(rootElement), true);
-
-      router.destroy();
+      try {
+        router.init();
+        assertEquals(added.map(([type]) => type), ["click", "mouseover"]);
+        assertEquals(added.every(([, listener]) => typeof listener === "function"), true);
+        router.destroy();
+        assertEquals(removed, added);
+      } finally {
+        document.addEventListener = add;
+        document.removeEventListener = remove;
+      }
     });
 
     it("should handle missing root element gracefully", () => {

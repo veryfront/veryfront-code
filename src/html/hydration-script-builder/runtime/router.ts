@@ -119,7 +119,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   // no such root, so keep its native links and history across page changes.
   // A merged layout document has attributes, scripts and styles outside the
   // root that a soft transition would leave behind, so it is left the same way.
-  const documentNavigation = isLocalDocumentIsland(deps.initialHydrationData) ||
+  let documentNavigation = isLocalDocumentIsland(deps.initialHydrationData) ||
     deps.initialHydrationData.requiresFullDocumentNavigation === true;
 
   // ============================================
@@ -1269,6 +1269,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
 
   // ============================================
   // Router object
+  // The coordination paths also support older cached client bundles.
   // ============================================
   const router: ClientRouter = {
     domain: window.location.origin,
@@ -1301,7 +1302,14 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
 
   // The hydration router owns rendering and navigation when its runtime is available.
   // A file host can start the built router before this runtime finishes loading.
+  const builtRouterNavigated = (window.veryFrontRouter?.navigationSequence ?? 0) > 0;
   window.veryFrontRouter?.destroy?.();
+  if (builtRouterNavigated) {
+    // Initial hydration data belongs to the original document, even if a built
+    // navigation has already changed the address or scheduled a DOM transition.
+    documentNavigation = true;
+    window.location.reload();
+  }
   delete window.veryFrontRouter;
   window.__veryfrontRouter = router;
 

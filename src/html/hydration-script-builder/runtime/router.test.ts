@@ -2427,4 +2427,23 @@ describe("built router handoff", () => {
     assertEquals(harness.window.veryFrontRouter, undefined);
     assertStrictEquals(harness.window.__veryfrontRouter, harness.router);
   });
+  it("reloads the current entry after the built router started navigating", () => {
+    let destroyed = 0;
+    const harness = createRouterHarness({
+      pathname: "/about",
+      beforeRouter(window) {
+        window.veryFrontRouter = {
+          navigationSequence: 1,
+          isOpening: () => false,
+          destroy() {
+            destroyed++;
+          },
+        };
+      },
+    });
+    assertEquals(destroyed, 1);
+    assertEquals(harness.reloads(), 1);
+    assertEquals(harness.window.location.pathname, "/about");
+    assertEquals(harness.historyCalls.length, 0);
+  });
 });
