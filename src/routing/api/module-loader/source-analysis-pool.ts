@@ -405,9 +405,7 @@ export class ProjectBuildLimiter {
         controller.signal.removeEventListener("abort", release);
         this.release(projectKey);
       };
-      // The budget can run out while the build waits for its slot, also when
-      // the slot frees before the timer gets its turn.
-      if (this.timeLeft(startedAt) === 0) controller.abort(this.budgetError());
+      // The budget can run out while the build waits for its slot.
       if (controller.signal.aborted) {
         release();
         throw controller.signal.reason;
@@ -415,12 +413,15 @@ export class ProjectBuildLimiter {
       controller.signal.addEventListener("abort", release, { once: true });
       // Starting the build inside a promise turns a synchronous throw into a
       // rejection, so every failure path releases the slot below.
-      const work = Promise.resolve().then(() =>
-        build({
+      const work = Promise.resolve().then(() => {
+        // Other work can use up the budget before its timer gets a turn.
+        if (this.timeLeft(startedAt) === 0) controller.abort(this.budgetError());
+        controller.signal.throwIfAborted();
+        return build({
           analyze: this.analyzerFor(projectKey, controller.signal, budget),
           signal: controller.signal,
-        })
-      );
+        });
+      });
       work.then(release, release);
       return await raceAbort(work, controller.signal);
     } finally {
