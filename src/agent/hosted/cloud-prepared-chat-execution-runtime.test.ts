@@ -211,6 +211,40 @@ describe("agent/veryfront-cloud-prepared-hosted-chat-execution-runtime", () => {
     });
   }
 
+  for (const lifecycleMode of ["legacy", "shadow", "active"]) {
+    it(`keeps form answers open for 30 minutes with a bounded watchdog (${lifecycleMode})`, () => {
+      const previousMode = getEnv("VF_STREAM_LIFECYCLE_MODE");
+      const previousToolTimeout = getEnv(VERYFRONT_CHAT_STREAM_TOOL_TIMEOUT_ENV);
+      try {
+        setEnv("VF_STREAM_LIFECYCLE_MODE", lifecycleMode);
+        deleteEnv(VERYFRONT_CHAT_STREAM_TOOL_TIMEOUT_ENV);
+        using time = new FakeTime();
+        const options = createVeryfrontCloudPreparedHostedChatExecutionRuntimeOptions({
+          apiUrl: "https://api.example.com",
+          tracer: createTracer(),
+        });
+        for (const toolName of ["form_input", "veryfront__form_input"]) {
+          const watchdog = options.createRootStreamWatchdog!();
+          watchdog.observe({
+            type: "tool-input-available",
+            toolCallId: "form-1",
+            toolName,
+            input: {},
+          });
+          time.tick(30 * 60_000);
+          assertEquals(watchdog.signal.aborted, false);
+          time.tick(5_000);
+          assertEquals(watchdog.signal.aborted, true);
+          assertEquals(watchdog.lastTimeoutState?.timeoutMs, 30 * 60_000 + 5_000);
+          watchdog.dispose();
+        }
+      } finally {
+        restoreEnv("VF_STREAM_LIFECYCLE_MODE", previousMode);
+        restoreEnv(VERYFRONT_CHAT_STREAM_TOOL_TIMEOUT_ENV, previousToolTimeout);
+      }
+    });
+  }
+
   it("preserves host-provided watchdog factories", () => {
     const createRootStreamWatchdog = () => createChatStreamWatchdog();
 

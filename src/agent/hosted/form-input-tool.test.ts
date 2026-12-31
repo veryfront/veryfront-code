@@ -26,7 +26,7 @@ const CONVERSATION_ID = "22222222-2222-4222-a222-222222222222";
 const RUN_ID = "44444444-4444-4444-a444-444444444444";
 const TOOL_CALL_ID = "tool-call-1";
 const CREATED_AT = "2026-04-04T00:00:00.000Z";
-const EXPIRES_AT = "2026-04-04T00:05:00.000Z";
+const EXPIRES_AT = "2026-04-04T00:30:00.000Z";
 const originalFetch = globalThis.fetch;
 
 type FetchCall = {
@@ -652,6 +652,36 @@ describe("agent/hosted-form-input-tool", () => {
     ]);
   });
 
+  it("keeps a form answerable for 30 minutes and accepts a late answer", async () => {
+    using time = new FakeTime(new Date(CREATED_AT));
+    let expiresAt: unknown;
+    await withMockFetch((_input, init) => {
+      if (init?.method === "POST") {
+        expiresAt = JSON.parse(String(init.body)).expires_at;
+        return Promise.resolve(jsonResponse(createInputRequestRecord(), 201));
+      }
+      const submitted = Date.now() >= Date.parse(CREATED_AT) + 29 * 60_000;
+      return Promise.resolve(jsonResponse(createInputRequestRecord(submitted
+        ? { status: "submitted", submitted_at: new Date().toISOString(),
+          latest_response: createLatestResponse({ confirmed: true }) }
+        : {}), 200));
+    }, async () => {
+      const form = createHostedFormInputTool(createContext(), API_URL);
+      const execution = form.execute(
+        createExecuteInput([{ type: "confirm", name: "confirmed", label: "Confirm?" }]),
+        { toolCallId: TOOL_CALL_ID },
+      );
+      const outcome = execution.then((value) => ({ value }), (error) => ({ error }));
+      await time.tickAsync(29 * 60_000 + 500);
+      assertEquals(expiresAt, EXPIRES_AT);
+      const result = await outcome;
+      assert("value" in result);
+      assertEquals(result.value, {
+        submitted: true, values: { confirmed: true }, inputRequestId: INPUT_REQUEST_ID,
+      });
+    });
+  });
+
   it("publishes an expired updated lifecycle event when the local poll times out", async () => {
     using time = new FakeTime(new Date(CREATED_AT));
     const publishedEvents: Array<Record<string, unknown>> = [];
@@ -677,10 +707,10 @@ describe("agent/hosted-form-input-tool", () => {
       )).finally(() => {
         settled = true;
       });
-      const rejection = assertRejects(() => execution, Error, "Run cancelled");
-      while (!settled) {
-        await time.tickAsync(1_000);
-      }
+      const rejection = assertRejects(() => execution, Error, "Timed out while waiting for durable human input resolution");
+      await time.tickAsync(30 * 60_000 + 4_999);
+      assertEquals(settled, false);
+      await time.tickAsync(501);
       await rejection;
     });
 
