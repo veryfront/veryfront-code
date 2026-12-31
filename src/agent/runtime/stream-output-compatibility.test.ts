@@ -217,10 +217,9 @@ async function runHosted() {
 describe("streamed answers of agents without streaming masking", () => {
   for (const [mode, kind, disabled, expected] of CASES) {
     it(`${mode}, ${kind}, ${disabled ? "security: false" : "default"}`, async () => {
+      const settings = disabled ? { security: false } : {};
       assertEquals(
-        mode === "hosted"
-          ? await runHosted()
-          : await run(mode, kind, disabled ? { security: false } : {}),
+        mode === "hosted" ? await runHosted() : await run(mode, kind, settings),
         expected,
       );
     });
