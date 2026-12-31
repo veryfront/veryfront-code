@@ -93,6 +93,7 @@ export interface HostedChildForkRunContextInput {
   reasoningMessageId?: string | null;
   pendingToolLogContext: HostedChildPendingToolLifecycleLogContext;
   pendingToolLogWriter?: HostedChildPendingToolLifecycleLogWriter;
+  filterErrorMessage?: (message: string) => string;
 }
 
 /**
@@ -109,6 +110,7 @@ export interface HostedDurableChildForkRunContextInput {
   instrumentation?: HostedConversationRunChunkMirrorInstrumentation;
   pendingToolLogContext: HostedChildPendingToolLifecycleLogContext;
   pendingToolLogWriter?: HostedChildPendingToolLifecycleLogWriter;
+  filterErrorMessage?: (message: string) => string;
 }
 
 /** Input payload for handle hosted child fork run context error. */
@@ -144,12 +146,20 @@ export function createHostedChildForkRunContext(
     messageId: input.messageId,
     reasoningMessageId: input.reasoningMessageId,
   });
+  const { filterErrorMessage } = input;
   const streamMirrorContext: HostedChildForkStreamMirrorContext = {
     durableRunMirror: Boolean(mirrorContext.mirror),
     durableMessageId: mirrorContext.messageId,
     durableReasoningMessageId: mirrorContext.reasoningMessageId,
     durableMirrorState: mirrorContext.state,
-    appendDurableMirrorChunk: mirrorContext.appendChunk,
+    appendDurableMirrorChunk: filterErrorMessage
+      ? (chunk) =>
+        mirrorContext.appendChunk(
+          "errorText" in chunk
+            ? { ...chunk, errorText: filterErrorMessage(chunk.errorText) }
+            : chunk,
+        )
+      : mirrorContext.appendChunk,
     closeDurableMirrorReasoning: mirrorContext.closeReasoningSegment,
     closeDurableMirrorText: mirrorContext.closeTextSegment,
     markDurableStepStarted: mirrorContext.markStepStarted,
@@ -166,6 +176,7 @@ export function createHostedChildForkRunContext(
         ? createHostedChildPendingToolLifecycleLogger(
           input.pendingToolLogContext,
           input.pendingToolLogWriter,
+          filterErrorMessage,
         )
         : undefined,
     }),
@@ -201,6 +212,7 @@ export function createHostedDurableChildForkRunContext(
         childRunId: input.durableChildRun?.childRunId,
       },
       pendingToolLogWriter: input.pendingToolLogWriter,
+      filterErrorMessage: input.filterErrorMessage,
     }),
   };
 }

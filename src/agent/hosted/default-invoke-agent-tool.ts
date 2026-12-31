@@ -1,3 +1,4 @@
+import { snapshotVeryfrontError, VeryfrontError } from "#veryfront/errors/types.ts";
 import {
   type AgentSecurityConfig,
   readStreamMasking,
@@ -56,7 +57,6 @@ import type {
 } from "../child-run/execution-snapshot.ts";
 import { isChildRunAbortError, throwIfChildRunAborted } from "../child-run/execution-support.ts";
 import type { ConversationRunEvent } from "../conversation/run-events.ts";
-import { createConversationChildLifecycleAdapter } from "../conversation/hosted-lifecycle.ts";
 import { bootstrapHostedChildRunWithSelection } from "./child-bootstrap.ts";
 import { createHostedChildExecutionLogWriter } from "./child-execution-logging.ts";
 import {
@@ -75,6 +75,7 @@ import {
   isHostedChildModelAllowed,
 } from "./project-agent-definition-resolver.ts";
 import {
+  isTruncatedHostedChildErrorMessage,
   runHostedChildExecutionLifecycle,
   shouldSkipHostedChildTerminalPersistence,
 } from "./child-lifecycle.ts";
@@ -1026,9 +1027,18 @@ function childErrorMessage(error: unknown): string {
 }
 
 function replaceChildErrorMessage(error: unknown, filtered: string): Error | DOMException {
-  return isChildRunAbortError(error)
-    ? new DOMException(filtered, "AbortError")
-    : new Error(filtered);
+  if (isChildRunAbortError(error)) return new DOMException(filtered, "AbortError");
+
+  const registered = snapshotVeryfrontError(error);
+  if (!registered) return new Error(filtered);
+
+  return new VeryfrontError(filtered, {
+    slug: registered.slug,
+    category: registered.category,
+    status: registered.status,
+    title: filterOutputPII(registered.title),
+    exitCode: registered.exitCode,
+  });
 }
 
 async function executeDefaultHostedInvokeAgentToolWithCapability<
@@ -1112,7 +1122,6 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
       enabled ? filterOutputPII(message) : message;
     const maskCallerError = (message: string) =>
       maskErrorMessage(message, callerMasksStreams || masksLocalErrors());
-    const maskLocalError = (message: string) => maskErrorMessage(message, masksLocalErrors());
     function maskTerminalError<T extends { terminalErrorMessage?: string | null }>(
       state: T,
       filter: (message: string) => string,
@@ -1172,7 +1181,7 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
         const resolutionFailure = await resolveChildExecution();
         if (resolutionFailure) {
           return buildHostedDurableChildInvokeFailureResult(
-            maskTerminalError(resolutionFailure, maskLocalError),
+            maskTerminalError(resolutionFailure, maskCallerError),
           );
         }
         return await executeHostedLocalChildInvoke({
@@ -1182,7 +1191,9 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
           execute: executeLocalInvoke,
           getExecutionSnapshot: () => executionSnapshot,
           resultMode: input.result_mode,
-          filterErrorMessage: masksLocalErrors() ? maskLocalError : undefined,
+          filterErrorMessage: callerMasksStreams || masksLocalErrors()
+            ? filterOutputPII
+            : undefined,
         });
       }
 
@@ -1222,6 +1233,15 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
         prepareAdmittedExecution: async () => (await resolveChildExecution()) ?? { forkInput },
         executeLocal: executeLocalInvoke,
         getExecutionSnapshot: () => executionSnapshot,
+        getErrorMessageFilters: () => {
+          const childMasksErrors = masksLocalErrors();
+          return {
+            filterPersistedErrorMessage: childMasksErrors ? filterOutputPII : undefined,
+            filterReportedErrorMessage: callerMasksStreams || childMasksErrors
+              ? filterOutputPII
+              : undefined,
+          };
+        },
         buildContextUnavailableResult: (message) => {
           durableInvokeRecorder.annotate({
             status: "failed",
@@ -1238,6 +1258,17 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
           durableInvokeRecorder.recordSetupFailure(maskTerminalError(failure, maskCallerError)),
         buildTerminalFailureResult: (failure) =>
           durableInvokeRecorder.recordTerminalFailure(maskTerminalError(failure, maskCallerError)),
+        buildReplayedFailureResult: (failure) =>
+          durableInvokeRecorder.recordTerminalFailure(
+            maskTerminalError(failure, (message) => {
+              if (callerMasksStreams && isTruncatedHostedChildErrorMessage(message)) {
+                return failure.status === "cancelled"
+                  ? "Child run cancelled (error details omitted)"
+                  : "Child run failed (error details omitted)";
+              }
+              return maskCallerError(message);
+            }),
+          ),
         buildSuccessResult: (success) =>
           durableInvokeRecorder.recordSuccess(success, { resultMode: input.result_mode }),
         // This answer comes from another run, which may not have masked it.
@@ -1276,16 +1307,6 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
                 };
               },
             }),
-          createLifecycleAdapter: (context) => {
-            const { finalize } = context;
-            if (!finalize || !masksLocalErrors()) {
-              return createConversationChildLifecycleAdapter(context);
-            }
-            return createConversationChildLifecycleAdapter({
-              ...context,
-              finalize: (state) => finalize(maskTerminalError(state, maskLocalError)),
-            });
-          },
           runLifecycle: runHostedChildExecutionLifecycle,
           shouldSkipTerminalPersistence: shouldSkipHostedChildTerminalPersistence,
         },
@@ -1360,8 +1381,8 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
       });
     } catch (error) {
       const message = childErrorMessage(error);
-      const filtered = runLocally ? maskLocalError(message) : maskCallerError(message);
-      if (!runLocally || masksLocalErrors()) durableInvokeRecorder.recordLocalFailure(filtered);
+      const filtered = maskCallerError(message);
+      if (!runLocally) durableInvokeRecorder.recordLocalFailure(filtered);
       if (filtered === message) throw error;
       throw replaceChildErrorMessage(error, filtered);
     }

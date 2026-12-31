@@ -585,6 +585,10 @@ export type ExecuteHostedDurableChildForkInput<
     options?: HostedDurableChildExecutionOptions,
   ) => Promise<TLocalResult> | TLocalResult;
   getExecutionSnapshot: () => ChildRunExecutionSnapshot | null;
+  getErrorMessageFilters?: () => {
+    filterPersistedErrorMessage?: (message: string) => string;
+    filterReportedErrorMessage?: (message: string) => string;
+  };
   /**
    * Resolves mutable execution inputs (such as a saved agent definition) only
    * after admission found no terminal outcome to replay, so a retry of a
@@ -595,6 +599,7 @@ export type ExecuteHostedDurableChildForkInput<
   buildContextUnavailableResult: (message: string) => TResult;
   buildSetupFailureResult: (failure: HostedDurableChildSetupFailure) => TResult;
   buildTerminalFailureResult: (failure: HostedDurableChildTerminalFailure) => TResult;
+  buildReplayedFailureResult?: (failure: HostedDurableChildTerminalFailure) => TResult;
   buildSuccessResult: (success: HostedDurableChildSuccess<TLocalResult>) => TResult;
   buildReplayedSuccessResult?: (
     success: HostedDurableChildSuccess<ChildRunExecutionResult>,
@@ -819,6 +824,7 @@ async function executeHostedDurableChildLifecycle<
     getExecutionSnapshot: input.getExecutionSnapshot,
     onLifecycleError: input.onLifecycleError,
     skipTerminalPersistence,
+    ...input.getErrorMessageFilters?.(),
   });
 
   if (lifecycleResult.status !== "completed") {
@@ -1132,7 +1138,7 @@ function buildReplayedDurableChildResult<TResult, TLocalResult extends ChildRunE
       snapshot: { ...result, fullResultText: text, error: null },
     });
   }
-  return input.buildTerminalFailureResult({
+  return (input.buildReplayedFailureResult ?? input.buildTerminalFailureResult)({
     status: receipt.status,
     identifiers,
     targets,
@@ -1388,6 +1394,10 @@ async function finalizeAdmittedChildBeforeExecution<
     terminalErrorMessage: string;
   },
 ): Promise<void> {
+  const filter = input.getErrorMessageFilters?.().filterPersistedErrorMessage;
+  const persistedState = filter
+    ? { ...terminalState, terminalErrorMessage: filter(terminalState.terminalErrorMessage) }
+    : terminalState;
   try {
     const lifecycleAdapter = createDurableChildLifecycleAdapter({
       ...input,
@@ -1398,12 +1408,12 @@ async function finalizeAdmittedChildBeforeExecution<
       if (!lifecycleAdapter.cancelled) {
         throw new HostedChildRunFinalizationError();
       }
-      await lifecycleAdapter.cancelled(terminalState);
+      await lifecycleAdapter.cancelled(persistedState);
     } else {
       if (!lifecycleAdapter.failed) {
         throw new HostedChildRunFinalizationError();
       }
-      await lifecycleAdapter.failed(terminalState);
+      await lifecycleAdapter.failed(persistedState);
     }
   } catch {
     const finalizationError = new HostedChildRunFinalizationError();

@@ -10,6 +10,7 @@ import {
   __resetLogRecordEmitterForTests,
 } from "#veryfront/utils/logger/logger.ts";
 import { registerModelProvider } from "#veryfront/provider";
+import { VeryfrontError } from "#veryfront/errors";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
@@ -1591,6 +1592,62 @@ describe("invoke_agent error masking", () => {
     parentMessageId: "parent-message",
   };
 
+  const noMasking = { output: { filterStreamedPII: false } };
+  const failedRuntime: NonNullable<
+    DefaultHostedInvokeAgentToolOptions<DefaultHostedInvokeAgentContext>["startRuntime"]
+  > = () => ({
+    forkStreamAbortController: new AbortController(),
+    childRunMonitorAbortController: null,
+    childRunMonitorPromise: Promise.resolve(),
+    forkToolNames: [],
+    streamResult: {
+      fullStream: (async function* () {
+        yield { type: "tool-call", toolCallId: "lookup-1", toolName: "lookup", input: {} } as const;
+        throw new Error(rawMessage);
+      })(),
+      steps: Promise.resolve([]),
+      totalUsage: Promise.resolve(undefined),
+    },
+  });
+
+  for (const [caller, child] of [[true, false], [false, true]] as const) {
+    it(`masks local errors for the caller with caller=${caller} and child=${child}`, async () => {
+      const options = createTestOptions({ config: { mcpServers: [] } });
+      const warnings: unknown[] = [];
+      const result = await executeDefaultHostedInvokeAgentTool(
+        {
+          ...options,
+          inheritedSecurity: caller ? MASK_STREAMS : noMasking,
+          resolveChildAgentExecutionConfig: () =>
+            Promise.resolve({
+              system: "Look up a contact.",
+              security: child ? MASK_STREAMS : noMasking,
+            }),
+          createAgentServiceSandboxTools: () =>
+            Promise.resolve({
+              tools: {},
+              sandbox: {} as never,
+              closeSandbox: () => Promise.resolve(),
+            }),
+          startRuntime: failedRuntime,
+          logger: {
+            ...options.logger,
+            warn: (message, metadata) => {
+              if (message === "Closing incomplete child fork tool lifecycles") {
+                warnings.push(metadata?.errorMessage);
+              }
+            },
+          },
+        },
+        call,
+        call.agent_id,
+      );
+      assert("success" in result && !result.success);
+      assertEquals(result.error, "Unable to contact [EMAIL]");
+      assertEquals(warnings, [child ? "Unable to contact [EMAIL]" : rawMessage]);
+    });
+  }
+
   for (const filter of [true, false]) {
     const inheritedSecurity = { output: { filterStreamedPII: filter } };
     const expected = filter ? "Unable to contact [EMAIL]" : rawMessage;
@@ -1675,8 +1732,18 @@ describe("invoke_agent error masking", () => {
       assertEquals(exceptions, [expected]);
     });
 
-    for (const phase of ["definition", "execution"]) {
-      it(`writes durable child ${phase} errors with filtering ${mode}`, async () => {
+    const overrides = filter
+      ? [["caller only", true, false, true], ["child only", false, true, false]] as const
+      : [];
+    for (
+      const [phase, caller, child, long] of [
+        ["definition", filter, undefined, false],
+        ["execution", filter, undefined, false],
+        ["long execution", filter, undefined, true],
+        ...overrides,
+      ] as const
+    ) {
+      it(`writes durable child ${phase} errors with caller=${caller} and child=${child}`, async () => {
         const parentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         const childId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
         const childRunId = "child-run";
@@ -1697,6 +1764,15 @@ describe("invoke_agent error masking", () => {
             dispatchNonce: "generation",
           })) + ".signature";
         registerHostedTerminalCredential(request, terminalToken(parent.parentRunId, parentId));
+        const childConfig = child === undefined ? undefined : {
+          system: "Look up a contact.",
+          security: { output: { filterStreamedPII: child } },
+        };
+        const padding = "x".repeat(3970) + " ";
+        const message = long ? padding + rawMessage : rawMessage;
+        const boundedRaw = message.length > 4000 ? message.slice(0, 3997) + "..." : message;
+        const childMasks = child ?? caller;
+        const masked = (long ? padding : "") + "Unable to contact [EMAIL]";
         const stored: unknown[] = [];
         const send: typeof fetch = async (input, init) => {
           const request = new Request(input, init);
@@ -1735,7 +1811,7 @@ describe("invoke_agent error masking", () => {
             context: { ...parent, projectId, publishParentRunEvents: () => undefined },
             config: { mcpServers: [] },
             options: {
-              inheritedSecurity,
+              inheritedSecurity: { output: { filterStreamedPII: caller } },
               runEventWriterCapability: createHostedRunEventWriterCapability({
                 apiUrl,
                 runId: parent.parentRunId,
@@ -1748,28 +1824,64 @@ describe("invoke_agent error masking", () => {
                   ? Promise.reject(
                     new HostedChildAgentResolutionError("CHILD_AGENT_NOT_FOUND", rawMessage),
                   )
-                  : Promise.resolve(undefined),
+                  : Promise.resolve(childConfig),
               createAgentServiceSandboxTools: () =>
                 Promise.resolve({
                   tools: {},
                   sandbox: {} as never,
                   closeSandbox: () => Promise.resolve(),
                 }),
-              startRuntime: () => Promise.reject(new Error(rawMessage)),
+              startRuntime: () => Promise.reject(new Error(message)),
             },
           }),
           call,
           call.agent_id,
         );
         assert("terminalErrorMessage" in result);
-        assertEquals(stored, [expected]);
-        assertEquals(result.terminalErrorMessage, expected);
+        assertEquals(stored, [childMasks ? masked : boundedRaw]);
+        assertEquals(
+          result.terminalErrorMessage,
+          caller || childMasks ? masked : boundedRaw,
+        );
       });
     }
 
+    it(`keeps local cancellation out of failure traces with filtering ${mode}`, async () => {
+      const traceAttributes: DefaultHostedInvokeAgentTraceAttributes[] = [];
+      const controller = new AbortController();
+      const original = new DOMException(rawMessage, "AbortError");
+      const error = await assertRejects(
+        () =>
+          executeDefaultHostedInvokeAgentTool(
+            createTestOptions({
+              traceAttributes,
+              options: {
+                inheritedSecurity,
+                resolveChildAgentExecutionConfig: () => {
+                  controller.abort(original);
+                  return Promise.reject(original);
+                },
+              },
+            }),
+            call,
+            call.agent_id,
+            { abortSignal: controller.signal },
+          ),
+      );
+      assert(error instanceof DOMException);
+      assertEquals(error.name, "AbortError");
+      assertEquals(error.message, expected);
+      assertEquals(traceAttributes.at(-1)?.["agent.run.final_status"], undefined);
+    });
+
     it(`handles thrown errors in the rejection and trace with filtering ${mode}`, async () => {
       const traceAttributes: DefaultHostedInvokeAgentTraceAttributes[] = [];
-      const original = new Error(rawMessage);
+      const original = new VeryfrontError(rawMessage, {
+        slug: "contact-unavailable",
+        category: "GENERAL",
+        status: 500,
+        title: "Contact unavailable",
+      });
       const error = await assertRejects(
         () =>
           executeDefaultHostedInvokeAgentTool(
@@ -1788,7 +1900,10 @@ describe("invoke_agent error masking", () => {
           ),
         Error,
       );
+      assert(error instanceof VeryfrontError);
       assertEquals(error.message, expected);
+      assertEquals(error.slug, original.slug);
+      assertEquals(error.status, original.status);
       assertEquals(traceAttributes.at(-1)?.["error.message"], expected);
       if (!filter) assertStrictEquals(error, original);
     });
@@ -1899,6 +2014,18 @@ it("masks and reports a sub-agent that runs as its own project run", async () =>
       assertEquals(failed.terminalErrorCode, "TOOL_FAILED");
       assertStringIncludes(await invoke(projects[0]!, undefined, outcome), error.message);
     }
+    const raw = "x".repeat(3980) + " Contact user@example.org";
+    const excerpt = raw.slice(0, 3997) + "...";
+    const outcome = {
+      status: "failed",
+      output: null,
+      error: { code: "TOOL_FAILED", message: excerpt },
+    };
+    const failed = JSON.parse(await invoke(projects[0]!, MASK_STREAMS, outcome));
+    assertEquals(failed.terminalErrorMessage, "Child run failed (error details omitted)");
+    assertEquals(failed.terminalErrorCode, "TOOL_FAILED");
+    assertStringIncludes(await invoke(projects[0]!, undefined, outcome), excerpt);
+
     for (
       const [output, expected] of [
         ['{"a@example.org":1,"b@example.org":2}', '{"[EMAIL]":1,"[EMAIL_2]":2}'],

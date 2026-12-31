@@ -268,6 +268,58 @@ Deno.test("createHostedChildForkRunContext closes pending tool calls with host l
   });
 });
 
+Deno.test("redacts child tool errors before writing events and logs", async () => {
+  const chunks: ChatUiMessageChunk<ChatMessageMetadata>[] = [];
+  const warnings: unknown[] = [];
+  const context = createHostedChildForkRunContext({
+    mirror: {
+      handleChunk: (chunk) => {
+        chunks.push(chunk);
+      },
+    },
+    pendingToolLogContext: { description: "Lookup" },
+    pendingToolLogWriter: {
+      warn: (_message, metadata) => {
+        warnings.push(metadata.errorMessage);
+      },
+    },
+    filterErrorMessage: (message: string) => message.replace("user@example.org", "[EMAIL]"),
+  });
+
+  await context.streamMirrorContext.appendDurableMirrorChunk({
+    type: "tool-input-error",
+    toolCallId: "direct",
+    toolName: "lookup",
+    input: {},
+    errorText: "No result for user@example.org",
+  });
+  context.pendingToolLifecycle.upsertPendingToolCall("pending", {
+    phase: "awaiting_result",
+    toolName: "lookup",
+  });
+  await context.pendingToolLifecycle.closePendingToolCalls({
+    kind: "error",
+    error: new Error("No result for user@example.org"),
+  });
+
+  assertEquals(warnings, ["No result for [EMAIL]"]);
+  assertEquals(chunks, [
+    {
+      type: "tool-input-error",
+      toolCallId: "direct",
+      toolName: "lookup",
+      input: {},
+      errorText: "No result for [EMAIL]",
+    },
+    { type: "tool-input-start", toolCallId: "pending", toolName: "lookup" },
+    {
+      type: "tool-output-error",
+      toolCallId: "pending",
+      errorText: "Child fork stream errored before tool result completed: No result for [EMAIL]",
+    },
+  ]);
+});
+
 Deno.test("executeHostedChildForkRunContextStream executes with run-context buffers", async () => {
   const chunks: ChatUiMessageChunk<ChatMessageMetadata>[] = [];
   const traces: string[] = [];
