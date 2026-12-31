@@ -380,16 +380,36 @@ export async function cleanupBinaryTestCache(): Promise<void> {
   await Deno.remove(cacheRoot, { recursive: true }).catch(() => {});
 }
 
-async function waitForServer(port: number, deadlineMs = 60_000): Promise<void> {
+export async function waitForServer(
+  port: number,
+  child: { status: Promise<Deno.CommandStatus>; logs: readonly string[] },
+  deadlineMs = 60_000,
+): Promise<void> {
+  let exit: Deno.CommandStatus | undefined;
+  void child.status.then((status) => {
+    exit = status;
+  });
+  function assertRunning(): void {
+    if (exit) throw new Error(`Server process exited with code ${exit.code} before readiness`);
+  }
   const deadline = Date.now() + deadlineMs;
   while (Date.now() < deadline) {
-    try {
-      const resp = await fetch(`http://127.0.0.1:${port}/readyz`);
-      // Consume the response body to avoid connection issues
-      await resp.text();
-      if (resp.status === 200) return;
-    } catch {
-      // Not listening yet.
+    await Promise.resolve();
+    assertRunning();
+    // A released port can be taken by another server before this child binds.
+    // Probe only after this child's listener has started.
+    if (child.logs.join("").includes("Production server listening")) {
+      let ready = false;
+      try {
+        const resp = await fetch(`http://127.0.0.1:${port}/readyz`);
+        // Consume the response body to avoid connection issues.
+        await resp.text();
+        ready = resp.status === 200;
+      } catch {
+        // Not listening yet.
+      }
+      assertRunning();
+      if (ready) return;
     }
     await new Promise((r) => setTimeout(r, 50));
   }
@@ -419,6 +439,7 @@ async function startBinaryServer(
         LOG_FORMAT: "text",
         VERYFRONT_CACHE_DIR: cacheDir,
         ...extraEnv,
+        LOG_LEVEL: "INFO",
       }),
       stdout: "piped",
       stderr: "piped",
@@ -428,7 +449,7 @@ async function startBinaryServer(
     collectLogs(logs, process.stderr);
 
     try {
-      await waitForServer(port);
+      await waitForServer(port, { status: process.status, logs });
     } catch {
       try {
         process.kill();

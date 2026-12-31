@@ -1,9 +1,68 @@
+import { fromFileUrl } from "#veryfront/compat/path/index.ts";
 import { assert } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { waitForIntegrationBatch } from "../../../../../scripts/test/run-deno-suite.ts";
 
 describe("integration batch shutdown", () => {
+  for (const asynchronous of [false, true]) {
+    it(`preserves BDD assertion details before interruption (async: ${asynchronous})`, async () => {
+      const root = await makeTempDir();
+      try {
+        const bdd = new URL("../../../../../src/testing/bdd.ts", import.meta.url).href;
+        const config = fromFileUrl(new URL("../../../../../deno.json", import.meta.url));
+        await Deno.writeTextFile(
+          root + "/assertion.test.ts",
+          `import { describe, it } from ${JSON.stringify(bdd)};
+          describe("assertion diagnostics", () => {
+            it("failed request", ${asynchronous ? "async" : ""} () => {
+              ${asynchronous ? "await Promise.resolve();" : ""}
+              throw new Error("expected status 200; received 500: dependency load failed");
+            });
+            it("blocked request", async () => {
+              using listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+              await listener.accept();
+            });
+          });`,
+        );
+        const child = new Deno.Command("deno", {
+          args: [
+            "test",
+            "--config",
+            config,
+            "--no-check",
+            "--allow-env",
+            "--allow-read",
+            "--allow-net=127.0.0.1:0",
+            root + "/assertion.test.ts",
+          ],
+          stdout: "piped",
+          stderr: "null",
+        }).spawn();
+        const guard = setTimeout(() => child.kill("SIGKILL"), 10_000);
+        try {
+          let log = "";
+          const decoder = new TextDecoder();
+          const status = await waitForIntegrationBatch(child, {
+            graceMs: 100,
+            output: new WritableStream<Uint8Array>({
+              write(chunk) {
+                log += decoder.decode(chunk, { stream: true });
+              },
+            }),
+          });
+          assert(!status.success);
+          assert(log.includes("SIGINT") && log.includes("blocked request"), log);
+          assert(log.includes("expected status 200; received 500: dependency load failed"), log);
+        } finally {
+          clearTimeout(guard);
+        }
+      } finally {
+        await Deno.remove(root, { recursive: true });
+      }
+    });
+  }
+
   for (const partialOutput of [false, true]) {
     it(`reports a failed render before a blocked step (partial output: ${partialOutput})`, async () => {
       const root = await makeTempDir();
