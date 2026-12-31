@@ -9,7 +9,9 @@
  * evaluated replaces it.
  *
  * Not covered: callbacks that fire while a module's top-level `await` is still
- * pending, and `import()` calls that loaded code makes itself.
+ * pending, `import()` calls that loaded code makes itself, and the first lazy
+ * `import()` of a framework module made inside a request. The next reset
+ * after a newly evaluated module clears what those leave behind.
  *
  * @module platform/compat/import-context
  */

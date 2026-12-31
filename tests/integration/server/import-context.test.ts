@@ -6,6 +6,7 @@ import {
   getImportContextResetCount,
   withImportContextReset,
 } from "#veryfront/platform/compat/import-context.ts";
+import { loadMDXModule } from "#veryfront/rendering/ssr/mdx-module-loader.ts";
 import { getProjectEnv, runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 
 const SEEN_KEY = "__veryfrontImportContextTestSeen";
@@ -176,5 +177,23 @@ describe("withImportContextReset", () => {
     });
 
     assertOwnOrNone(await collect(), "a");
+  });
+
+  it("resets after the MDX loader imports a compiled page", async () => {
+    const dir = await Deno.makeTempDir();
+    try {
+      const modulePath = `${dir}/page.mjs`;
+      await Deno.writeTextFile(modulePath, "export default function Page() { return null; }\n");
+      const collect = await watchCallbacks("a");
+
+      await runWithProjectEnv({ SCOPE: "b" }, async () => {
+        const module = await loadMDXModule(modulePath);
+        assertEquals(typeof module.default, "function");
+      });
+
+      assertOwnOrNone(await collect(), "a");
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
   });
 });

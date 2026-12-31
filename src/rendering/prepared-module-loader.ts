@@ -121,6 +121,8 @@ function specifier(value: unknown): string {
   }
 }
 
+let preparedLoaderCount = 0;
+
 /**
  * Capture a prepared source/package import table before serving one generation.
  * All inputs are captured before hashing yields; creation never imports a module.
@@ -133,8 +135,6 @@ function specifier(value: unknown): string {
  * authority, verify artifact contents, or sandbox their execution. Install it once
  * in a dedicated execution realm; stop that executor before releasing artifacts.
  */
-let preparedLoaderCount = 0;
-
 export async function createPreparedRenderModuleLoader(
   options: PreparedRenderModuleLoaderOptions,
 ): Promise<PreparedRenderModuleLoader> {
