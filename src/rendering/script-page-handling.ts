@@ -220,7 +220,7 @@ export async function handleScriptPage(
         options.mode,
         {
           projectId: options.projectId ?? options.projectDir,
-          contentSourceId: options.contentSourceId || "default",
+          contentSourceId: options.contentSourceId?.length ? options.contentSourceId : "default",
         },
         signal,
       ),
