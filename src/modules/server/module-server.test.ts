@@ -1266,7 +1266,13 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
           () =>
             serveModule(
               new Request(`http://localhost:3000${path}`),
-              { projectId: "local-project", projectDir, adapter: denoAdapter },
+              {
+                projectId: "local-project",
+                projectDir,
+                adapter: denoAdapter,
+                dev: true,
+                isLocalProject: true,
+              },
             ),
         );
         assertEquals(response.status, 400, path);

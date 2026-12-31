@@ -1,6 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
-import { IMPORT_SPECIFIER_LIMIT, MDX_SOURCE_LIMIT } from "#veryfront/errors";
+import { IMPORT_SPECIFIER_LIMIT } from "#veryfront/errors";
 import { createCacheBackend } from "#veryfront/cache/backend.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { makeTempDirWithOptions, withEnv } from "#veryfront/testing/deno-compat.ts";

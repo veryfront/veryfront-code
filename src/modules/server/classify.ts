@@ -2,8 +2,8 @@
  * Module Request Classification
  *
  * Classifies incoming module request URLs into a discriminated union, moving
- * the four URL-pattern regexes out of `serveModule` and providing a single
- * pure function that callers can switch on.
+ * the URL-pattern checks out of `serveModule` and providing a single pure
+ * function that callers can switch on.
  *
  * @module modules/server/classify
  */
