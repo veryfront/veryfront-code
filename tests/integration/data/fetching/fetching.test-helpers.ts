@@ -39,7 +39,6 @@ export function makeMockAdapter(envVars: Record<string, string> = {}): Partial<R
   } as Partial<RuntimeAdapter>;
 }
 
-// deno-lint-ignore no-explicit-any -- small test helper for typed property access
-export function getProp<T>(obj: any, key: string): T {
-  return obj?.[key];
+export function getProp(obj: unknown, key: string): unknown {
+  return obj !== null && typeof obj === "object" ? Reflect.get(obj, key) : undefined;
 }

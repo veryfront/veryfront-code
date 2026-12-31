@@ -346,7 +346,7 @@ describe("a run whose project code answers from somewhere else", () => {
   });
 
   it("ends a call that does not answer within the workflow timeout", async () => {
-    const stalled = createRemoteProjectFunction(untilAborted);
+    const stalled = createRemoteProjectFunction<() => never>(untilAborted);
     const work = [step("work", { tool: tool(done) })];
     const outputSchema = createRemoteProjectSchema({ optional: false, safeParse: untilAborted });
     const definitions: Array<Omit<WorkflowDefinition, "id">> = [

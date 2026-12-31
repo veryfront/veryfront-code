@@ -6,7 +6,7 @@ import "../../../_helpers/contract-init.ts";
 // Disable LRU interval to prevent resource leaks in tests
 (globalThis as Record<string, unknown>).__vfDisableLruInterval = true;
 
-import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert";
+import { assert, assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert";
 import { beforeEach, describe, it } from "#veryfront/testing/bdd";
 import {
   type DataContext,
@@ -87,7 +87,7 @@ describe("DataFetcher - Comprehensive Tests", () => {
 
         assertEquals(serverCalled, true);
         assertEquals(staticCalled, false);
-        assertEquals(getProp<string>(result.props, "source"), "server");
+        assertEquals(getProp(result.props, "source"), "server");
       });
 
       it("should use getStaticData in production mode when both methods exist", async () => {
@@ -110,7 +110,7 @@ describe("DataFetcher - Comprehensive Tests", () => {
 
         assertEquals(serverCalled, false);
         assertEquals(staticCalled, true);
-        assertEquals(getProp<string>(result.props, "source"), "static");
+        assertEquals(getProp(result.props, "source"), "static");
       });
 
       it("should fallback to getServerData in production if only it exists", async () => {
@@ -127,7 +127,7 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result = await fetcher.fetchData(pageModule, context, "production");
 
         assertEquals(serverCalled, true);
-        assertEquals(getProp<string>(result.props, "source"), "server");
+        assertEquals(getProp(result.props, "source"), "server");
       });
 
       it("should use getStaticData if only it exists in development mode", async () => {
@@ -144,7 +144,7 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result = await fetcher.fetchData(pageModule, context, "development");
 
         assertEquals(staticCalled, true);
-        assertEquals(getProp<string>(result.props, "source"), "static");
+        assertEquals(getProp(result.props, "source"), "static");
       });
     });
   });
@@ -172,8 +172,8 @@ describe("DataFetcher - Comprehensive Tests", () => {
       const result = await fetcher.fetchData(pageModule, context);
 
       assertExists(result.props);
-      assertEquals(getProp<string>(result.props, "message"), "Hello from server");
-      assertEquals(getProp<string>(result.props, "id"), "123");
+      assertEquals(getProp(result.props, "message"), "Hello from server");
+      assertEquals(getProp(result.props, "id"), "123");
     });
 
     it("should pass complete context to getServerData", async () => {
@@ -207,7 +207,7 @@ describe("DataFetcher - Comprehensive Tests", () => {
 
       const result = await fetcher.fetchData(pageModule, context);
 
-      assertEquals(getProp<boolean>(result.props, "async"), true);
+      assertEquals(getProp(result.props, "async"), true);
     });
 
     it("should handle redirect response from getServerData", async () => {
@@ -283,7 +283,7 @@ describe("DataFetcher - Comprehensive Tests", () => {
 
       const result = await fetcher.fetchData(pageModule, context);
 
-      assertEquals(getProp<string>(result.props, "data"), "test");
+      assertEquals(getProp(result.props, "data"), "test");
       assertEquals(result.revalidate, 60);
     });
 
@@ -370,8 +370,8 @@ describe("DataFetcher - Comprehensive Tests", () => {
       const result = await fetcher.fetchData(pageModule, context, "production");
 
       assertExists(result.props);
-      assertEquals(getProp<string>(result.props, "message"), "Hello from static");
-      assertEquals(getProp<string>(result.props, "slug"), "post-1");
+      assertEquals(getProp(result.props, "message"), "Hello from static");
+      assertEquals(getProp(result.props, "slug"), "post-1");
     });
 
     it("should pass params and url to getStaticData (not request or query)", async () => {
@@ -404,7 +404,7 @@ describe("DataFetcher - Comprehensive Tests", () => {
 
       const result = await fetcher.fetchData(pageModule, context, "production");
 
-      assertEquals(getProp<boolean>(result.props, "async"), true);
+      assertEquals(getProp(result.props, "async"), true);
     });
 
     it("should propagate errors from getStaticData", async () => {
@@ -482,9 +482,9 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result2 = await fetcher.fetchData(pageModule, context, "production");
         const result3 = await fetcher.fetchData(pageModule, context, "production");
 
-        assertEquals(getProp<number>(result1.props, "count"), 1);
-        assertEquals(getProp<number>(result2.props, "count"), 1);
-        assertEquals(getProp<number>(result3.props, "count"), 1);
+        assertEquals(getProp(result1.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 1);
+        assertEquals(getProp(result3.props, "count"), 1);
         assertEquals(callCount, 1);
       });
     });
@@ -504,9 +504,9 @@ describe("DataFetcher - Comprehensive Tests", () => {
       const result2 = await fetcher.fetchData(pageModule, context);
       const result3 = await fetcher.fetchData(pageModule, context);
 
-      assertEquals(getProp<number>(result1.props, "count"), 1);
-      assertEquals(getProp<number>(result2.props, "count"), 2);
-      assertEquals(getProp<number>(result3.props, "count"), 3);
+      assertEquals(getProp(result1.props, "count"), 1);
+      assertEquals(getProp(result2.props, "count"), 2);
+      assertEquals(getProp(result3.props, "count"), 3);
       assertEquals(callCount, 3);
     });
 
@@ -528,8 +528,8 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result1 = await fetcher.fetchData(pageModule, context1, "production");
         const result2 = await fetcher.fetchData(pageModule, context2, "production");
 
-        assertEquals(getProp<number>(result1.props, "count"), 1);
-        assertEquals(getProp<number>(result2.props, "count"), 2);
+        assertEquals(getProp(result1.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 2);
         assertEquals(callCount, 2);
       });
     });
@@ -552,8 +552,8 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result1 = await fetcher.fetchData(pageModule, context1, "production");
         const result2 = await fetcher.fetchData(pageModule, context2, "production");
 
-        assertEquals(getProp<number>(result1.props, "count"), 1);
-        assertEquals(getProp<number>(result2.props, "count"), 2);
+        assertEquals(getProp(result1.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 2);
         assertEquals(callCount, 2);
       });
     });
@@ -576,8 +576,8 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result1 = await fetcher.fetchData(pageModule, context1, "production");
         const result2 = await fetcher.fetchData(pageModule, context2, "production");
 
-        assertEquals(getProp<number>(result1.props, "count"), 1);
-        assertEquals(getProp<number>(result2.props, "count"), 1);
+        assertEquals(getProp(result1.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 1);
         assertEquals(callCount, 1);
       });
     });
@@ -606,8 +606,8 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result1 = await fetcher.fetchData(pageModule, context1, "production");
         const result2 = await fetcher.fetchData(pageModule, context2, "production");
 
-        assertEquals(getProp<number>(result1.props, "count"), 1);
-        assertEquals(getProp<number>(result2.props, "count"), 1);
+        assertEquals(getProp(result1.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 1);
         assertEquals(callCount, 1);
       });
     });
@@ -630,8 +630,8 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result1 = await fetcher.fetchData(pageModule, context1, "production");
         const result2 = await fetcher.fetchData(pageModule, context2, "production");
 
-        assertEquals(getProp<number>(result1.props, "count"), 1);
-        assertEquals(getProp<number>(result2.props, "count"), 1);
+        assertEquals(getProp(result1.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 1);
         assertEquals(callCount, 1);
       });
     });
@@ -654,8 +654,8 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result1 = await fetcher.fetchData(pageModule, context1, "production");
         const result2 = await fetcher.fetchData(pageModule, context2, "production");
 
-        assertEquals(getProp<number>(result1.props, "count"), 1);
-        assertEquals(getProp<number>(result2.props, "count"), 2);
+        assertEquals(getProp(result1.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 2);
         assertEquals(callCount, 2);
       });
     });
@@ -705,20 +705,20 @@ describe("DataFetcher - Comprehensive Tests", () => {
         };
 
         const result1 = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<number>(result1.props, "count"), 1);
+        assertEquals(getProp(result1.props, "count"), 1);
 
         const result2 = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<number>(result2.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 1);
 
         await delay(60);
 
         const result3 = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<number>(result3.props, "count"), 1);
+        assertEquals(getProp(result3.props, "count"), 1);
 
         await delay(50);
 
         const result4 = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<number>(result4.props, "count"), 2);
+        assertEquals(getProp(result4.props, "count"), 2);
       });
     });
 
@@ -739,18 +739,18 @@ describe("DataFetcher - Comprehensive Tests", () => {
         };
 
         const result1 = await fetcher.fetchData(pageModule, context, "production");
-        const timestamp1 = getProp<number>(result1.props, "timestamp");
+        const timestamp1 = getProp(result1.props, "timestamp");
 
         await delay(60);
 
         const result2 = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<number>(result2.props, "timestamp"), timestamp1);
-        assertEquals(getProp<number>(result2.props, "count"), 1);
+        assertEquals(getProp(result2.props, "timestamp"), timestamp1);
+        assertEquals(getProp(result2.props, "count"), 1);
 
         await delay(50);
 
         const result3 = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<number>(result3.props, "count"), 2);
+        assertEquals(getProp(result3.props, "count"), 2);
       });
     });
 
@@ -816,17 +816,17 @@ describe("DataFetcher - Comprehensive Tests", () => {
         };
 
         const result1 = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<number>(result1.props, "count"), 1);
+        assertEquals(getProp(result1.props, "count"), 1);
 
         await delay(60);
 
         const result2 = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<number>(result2.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 1);
 
         await delay(50);
 
         const result3 = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<number>(result3.props, "count"), 1);
+        assertEquals(getProp(result3.props, "count"), 1);
       });
     });
   });
@@ -848,14 +848,15 @@ describe("DataFetcher - Comprehensive Tests", () => {
         };
 
         const result1 = await fetcher.fetchData(pageModule, context, "production");
-        const timestamp1 = getProp<number>(result1.props, "timestamp");
+        const timestamp1 = getProp(result1.props, "timestamp");
 
         fetcher.clearCache();
         await delay(10);
 
         const result2 = await fetcher.fetchData(pageModule, context, "production");
-        const timestamp2 = getProp<number>(result2.props, "timestamp");
+        const timestamp2 = getProp(result2.props, "timestamp");
 
+        assert(typeof timestamp1 === "number" && typeof timestamp2 === "number");
         assertEquals(timestamp2 > timestamp1, true);
       });
     });
@@ -873,8 +874,8 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result1 = await fetcher.fetchData(pageModule, context1, "production");
         const result2 = await fetcher.fetchData(pageModule, context2, "production");
 
-        const timestamp1 = getProp<number>(result1.props, "timestamp");
-        const timestamp2 = getProp<number>(result2.props, "timestamp");
+        const timestamp1 = getProp(result1.props, "timestamp");
+        const timestamp2 = getProp(result2.props, "timestamp");
 
         fetcher.clearCache("page1");
         await delay(10);
@@ -882,8 +883,10 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result3 = await fetcher.fetchData(pageModule, context1, "production");
         const result4 = await fetcher.fetchData(pageModule, context2, "production");
 
-        assertEquals(getProp<number>(result3.props, "timestamp") > timestamp1, true);
-        assertEquals(getProp<number>(result4.props, "timestamp"), timestamp2);
+        const timestamp3 = getProp(result3.props, "timestamp");
+        assert(typeof timestamp1 === "number" && typeof timestamp3 === "number");
+        assertEquals(timestamp3 > timestamp1, true);
+        assertEquals(getProp(result4.props, "timestamp"), timestamp2);
       });
     });
 
@@ -967,9 +970,9 @@ describe("DataFetcher - Comprehensive Tests", () => {
 
       assertExists(paths);
       assertEquals(paths.paths.length, 3);
-      assertEquals(getProp<string>(paths.paths[0]?.params, "id"), "1");
-      assertEquals(getProp<string>(paths.paths[1]?.params, "id"), "2");
-      assertEquals(getProp<string>(paths.paths[2]?.params, "id"), "3");
+      assertEquals(getProp(paths.paths[0]?.params, "id"), "1");
+      assertEquals(getProp(paths.paths[1]?.params, "id"), "2");
+      assertEquals(getProp(paths.paths[2]?.params, "id"), "3");
       assertEquals(paths.fallback, false);
     });
 
@@ -1047,8 +1050,8 @@ describe("DataFetcher - Comprehensive Tests", () => {
 
       assertExists(paths);
       assertEquals(paths.paths.length, 2);
-      assertEquals(getProp<string>(paths.paths[0]?.params, "category"), "tech");
-      assertEquals(getProp<string>(paths.paths[0]?.params, "slug"), "post-1");
+      assertEquals(getProp(paths.paths[0]?.params, "category"), "tech");
+      assertEquals(getProp(paths.paths[0]?.params, "slug"), "post-1");
     });
 
     it("should handle array params in static paths", async () => {
@@ -1061,7 +1064,7 @@ describe("DataFetcher - Comprehensive Tests", () => {
 
       assertExists(paths);
       assertEquals(paths.paths.length, 1);
-      assertEquals(getProp<string[]>(paths.paths[0]?.params, "path"), ["a", "b", "c"]);
+      assertEquals(getProp(paths.paths[0]?.params, "path"), ["a", "b", "c"]);
     });
 
     it("should propagate errors from getStaticPaths", async () => {
@@ -1153,17 +1156,17 @@ describe("DataFetcher - Comprehensive Tests", () => {
         };
 
         const result1 = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<number>(result1.props, "count"), 1);
+        assertEquals(getProp(result1.props, "count"), 1);
 
         await delay(10);
 
         const result2 = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<number>(result2.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 1);
 
         await delay(10);
 
         const result3 = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<number>(result3.props, "count"), 2);
+        assertEquals(getProp(result3.props, "count"), 2);
       });
     });
 
@@ -1175,7 +1178,7 @@ describe("DataFetcher - Comprehensive Tests", () => {
         };
 
         const result = await fetcher.fetchData(pageModule, context, "production");
-        assertEquals(getProp<string>(result.props, "data"), "test");
+        assertEquals(getProp(result.props, "data"), "test");
       });
     });
 
@@ -1198,8 +1201,8 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result1 = await fetcher.fetchData(pageModule, specialContext, "production");
         const result2 = await fetcher.fetchData(pageModule, specialContext, "production");
 
-        assertEquals(getProp<number>(result1.props, "count"), 1);
-        assertEquals(getProp<number>(result2.props, "count"), 1);
+        assertEquals(getProp(result1.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 1);
         assertEquals(callCount, 1);
       });
     });
@@ -1226,12 +1229,12 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const cached2 = await fetcher.fetchData(pageModule, context2, "production");
 
         assertEquals(callCount, 2);
-        assertEquals(getProp<string>(result1.props, "origin"), context1.url.origin);
-        assertEquals(getProp<string>(result2.props, "origin"), context2.url.origin);
+        assertEquals(getProp(result1.props, "origin"), context1.url.origin);
+        assertEquals(getProp(result2.props, "origin"), context2.url.origin);
         assertEquals(cached1, result1);
         assertEquals(cached2, result2);
-        assertEquals(getProp<number>(result1.props, "count"), 1);
-        assertEquals(getProp<number>(result2.props, "count"), 2);
+        assertEquals(getProp(result1.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 2);
       });
     });
 
@@ -1257,12 +1260,12 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const cached2 = await fetcher.fetchData(pageModule, context2, "production");
 
         assertEquals(callCount, 2);
-        assertEquals(getProp<string>(result1.props, "origin"), context1.url.origin);
-        assertEquals(getProp<string>(result2.props, "origin"), context2.url.origin);
+        assertEquals(getProp(result1.props, "origin"), context1.url.origin);
+        assertEquals(getProp(result2.props, "origin"), context2.url.origin);
         assertEquals(cached1, result1);
         assertEquals(cached2, result2);
-        assertEquals(getProp<number>(result1.props, "count"), 1);
-        assertEquals(getProp<number>(result2.props, "count"), 2);
+        assertEquals(getProp(result1.props, "count"), 1);
+        assertEquals(getProp(result2.props, "count"), 2);
       });
     });
 
@@ -1286,9 +1289,9 @@ describe("DataFetcher - Comprehensive Tests", () => {
         ]);
 
         assertEquals(callCount >= 1, true);
-        assertExists(getProp<number>(results[0]?.props, "count"));
-        assertExists(getProp<number>(results[1]?.props, "count"));
-        assertExists(getProp<number>(results[2]?.props, "count"));
+        assertExists(getProp(results[0]?.props, "count"));
+        assertExists(getProp(results[1]?.props, "count"));
+        assertExists(getProp(results[2]?.props, "count"));
       });
     });
 
@@ -1302,7 +1305,7 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const emptyContext = makeContext("http://localhost/page", {});
         const result = await fetcher.fetchData(pageModule, emptyContext, "production");
 
-        assertEquals(getProp<Record<string, unknown>>(result.props, "params"), {});
+        assertEquals(getProp(result.props, "params"), {});
       });
     });
   });
@@ -1326,8 +1329,8 @@ describe("DataFetcher - Comprehensive Tests", () => {
 
       const result = await fetcher.fetchData(pageModule, context);
 
-      assertEquals(getProp<string>(result.props, "title"), "Test");
-      assertEquals(getProp<number>(result.props, "count"), 42);
+      assertEquals(getProp(result.props, "title"), "Test");
+      assertEquals(getProp(result.props, "count"), 42);
     });
 
     it("should handle typed props in getStaticData", async () => {
@@ -1348,9 +1351,10 @@ describe("DataFetcher - Comprehensive Tests", () => {
 
       const result = await fetcher.fetchData(pageModule, context, "production");
 
-      assertEquals(getProp<string>(result.props, "slug"), "test");
-      assertEquals(getProp<{ id: number; name: string }>(result.props, "data").id, 1);
-      assertEquals(getProp<{ id: number; name: string }>(result.props, "data").name, "Test Post");
+      assertEquals(getProp(result.props, "slug"), "test");
+      const data = getProp(result.props, "data");
+      assertEquals(getProp(data, "id"), 1);
+      assertEquals(getProp(data, "name"), "Test Post");
     });
   });
 });

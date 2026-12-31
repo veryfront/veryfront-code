@@ -2,7 +2,7 @@ export class TestDataFactory {
   static createMDXPage(options: {
     title: string;
     content: string;
-    frontmatter?: Record<string, any>;
+    frontmatter?: Record<string, unknown>;
   }): string {
     const frontmatter = options.frontmatter;
 
@@ -24,7 +24,7 @@ export class TestDataFactory {
 
     const propsInterface = hasProps
       ? `interface ${name}Props {
-${props.map((p) => `  ${p}: any;`).join("\n")}
+${props.map((p) => `  ${p}: React.ReactNode;`).join("\n")}
 }`
       : "";
 
@@ -87,7 +87,7 @@ export default function RootLayout({
     return methods
       .map((method) => {
         const hasBody = ["POST", "PUT", "PATCH"].includes(method);
-        const contextParam = options.useContext ? ", context: any" : "";
+        const contextParam = options.useContext ? ", context: unknown" : "";
         const bodyParsing = hasBody ? "\n    const body = await request.json();" : "";
         const bodyField = hasBody ? "\n    body," : "";
         const contextField = options.useContext ? "\n    context," : "";
@@ -103,7 +103,7 @@ export default function RootLayout({
       .join("\n\n");
   }
 
-  static createCustomHook(name: string, returnValue: any = { value: 0 }): string {
+  static createCustomHook(name: string, returnValue: unknown = { value: 0 }): string {
     return `import { useState, useEffect } from 'react';
 
 export function ${name}() {
@@ -157,11 +157,11 @@ export function ${name}() {
     options: {
       title?: string;
       port?: number;
-      security?: Record<string, any>;
+      security?: Record<string, unknown>;
       features?: string[];
     } = {},
   ): string {
-    const config: any = {
+    const config: Record<string, unknown> = {
       title: options.title ?? "Test Site",
       description: "Test site for automated testing",
       cache: {
@@ -213,7 +213,7 @@ export function ${name}() {
       email: string;
       role: string;
     }> = {},
-  ): any {
+  ) {
     return {
       id: crypto.randomUUID(),
       name: "Test User",
@@ -240,7 +240,7 @@ export function ${name}() {
   }
 
   static createMockResponse(
-    options: { status?: number; body?: any; headers?: Record<string, string> } = {},
+    options: { status?: number; body?: unknown; headers?: Record<string, string> } = {},
   ): Response {
     const status = options.status ?? 200;
     const headers = new Headers(options.headers ?? {});

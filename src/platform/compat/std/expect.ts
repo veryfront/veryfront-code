@@ -54,8 +54,7 @@ interface Matchers<T> {
 }
 
 type ExternalExpectFn = (actual: unknown) => unknown;
-// deno-lint-ignore no-explicit-any -- external matchers (Deno std, Bun) may expose additional methods beyond our Matchers<T> interface
-type ExpectFn = <T>(actual: T) => Matchers<T> & Record<string, any>;
+type ExpectFn = <T>(actual: T) => Matchers<T>;
 
 function testRegExp(pattern: RegExp, value: string): boolean {
   const previousLastIndex = pattern.lastIndex;

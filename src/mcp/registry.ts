@@ -28,8 +28,10 @@ export function registerTool(id: string, tool: Tool): void {
  * Registers a schema-backed resource. MCP reads decode URI captures exactly
  * once before validation; `mcp.enabled: false` hides list and read access.
  */
-// deno-lint-ignore no-explicit-any
-export function registerResource(id: string, resource: Resource<any, any>): void {
+export function registerResource<TParams, TData>(
+  id: string,
+  resource: Resource<TParams, TData>,
+): void {
   resourceRegistry.register(id, resource);
 }
 

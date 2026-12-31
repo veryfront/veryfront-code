@@ -2,9 +2,8 @@ import "./init.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { deepEquals, safeStringify } from "./utils.ts";
 
-// deno-lint-ignore no-explicit-any -- any[] required: constructor params are contravariant
 /** Public API contract for error class. */
-type ErrorClass = new (...args: any[]) => Error;
+type ErrorClass = new (...args: never[]) => Error;
 
 interface AssertImpl {
   assertEquals<T>(actual: T, expected: T, msg?: string): void;
@@ -28,8 +27,7 @@ interface AssertImpl {
   assertMatch(actual: string, expected: RegExp, msg?: string): void;
   assertInstanceOf<T>(
     actual: unknown,
-    // deno-lint-ignore no-explicit-any -- any[] required: constructor params are contravariant
-    expectedType: abstract new (...args: any[]) => T,
+    expectedType: abstract new (...args: never[]) => T,
     msg?: string,
   ): void;
   fail(msg?: string): never;
@@ -200,7 +198,7 @@ function createNodeAssertImpl(): AssertImpl {
 
     assertInstanceOf<T>(
       actual: unknown,
-      expectedType: new (...args: unknown[]) => T,
+      expectedType: abstract new (...args: never[]) => T,
       msg?: string,
     ): void {
       if (actual instanceof expectedType) return;
@@ -325,8 +323,7 @@ export function assertMatch(actual: string, expected: RegExp, msg?: string): voi
 /** Assert that a value is an instance of a constructor. */
 export function assertInstanceOf<T>(
   actual: unknown,
-  // deno-lint-ignore no-explicit-any -- any[] required: constructor params are contravariant
-  expectedType: abstract new (...args: any[]) => T,
+  expectedType: abstract new (...args: never[]) => T,
   msg?: string,
 ): asserts actual is T {
   impl.assertInstanceOf(actual, expectedType, msg);

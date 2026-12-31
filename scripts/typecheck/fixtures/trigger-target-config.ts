@@ -25,5 +25,7 @@ const storedTaskTarget = {
   conversationMode: undefined,
 };
 
-// @ts-expect-error Non-agent targets cannot declare reserved conversation fields.
-export const invalidTaskTarget: TriggerTargetConfig = storedTaskTarget;
+type AssertFalse<T extends false> = T;
+export type RejectTaskConversationMode = AssertFalse<
+  typeof storedTaskTarget extends TriggerTargetConfig ? true : false
+>;

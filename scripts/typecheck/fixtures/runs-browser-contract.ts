@@ -30,5 +30,8 @@ export function readAdmission(
 
 export const route: { method: "GET"; path: "/runs/{run_id}" } =
   RUNS_OPERATIONS.getRun;
-// @ts-expect-error Only generated response schema names are accepted.
-validateRunsResponse("UnknownResponse", {});
+
+type AssertFalse<T extends false> = T;
+export type RejectUnknownResponse = AssertFalse<
+  "UnknownResponse" extends Parameters<typeof validateRunsResponse>[0] ? true : false
+>;

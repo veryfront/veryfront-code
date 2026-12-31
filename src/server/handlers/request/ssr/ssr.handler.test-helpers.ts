@@ -33,7 +33,12 @@ export function createMockAdapter(): RuntimeAdapter {
       toObject: () => ({}),
     },
     server: { createHandler: () => () => new Response() },
-    serve: () => Promise.resolve({ close: () => Promise.resolve() } as any),
+    serve: (): ReturnType<RuntimeAdapter["serve"]> =>
+      Promise.resolve({
+        close: () => Promise.resolve(),
+        stop: () => Promise.resolve(),
+        addr: { hostname: "localhost", port: 0 },
+      }),
   };
   return adapter as RuntimeAdapter & typeof adapter;
 }

@@ -161,7 +161,7 @@ export async function generateRouterScript(
  * Uses pre-bundled version for npm builds, or bundles from source for Deno
  */
 export async function generatePrefetchScript(
-  _adapter: RuntimeAdapter,
+  _adapter: RuntimeAdapter | null,
   options?: ClientScriptGenerationOptions,
 ): Promise<string> {
   return loadClientScript(

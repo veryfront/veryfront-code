@@ -57,8 +57,7 @@ export interface DescribedWorkflow {
   callables: ReadonlyMap<string, ProjectCallable>;
 }
 
-// deno-lint-ignore no-explicit-any -- a project function with any signature
-type AnyFunction = (...args: any[]) => unknown;
+type AnyFunction = (...args: never[]) => unknown;
 
 const MAX_ISSUE_TEXT_CODE_UNITS = 65_536;
 

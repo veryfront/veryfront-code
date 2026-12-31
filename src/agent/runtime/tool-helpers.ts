@@ -627,8 +627,7 @@ export function getToolSensitiveArguments(
  * Tool configuration entry from agent config.
  * Can be a boolean (true to enable from registry) or a Tool instance.
  */
-// deno-lint-ignore no-explicit-any -- generic erasure: accepts Tool with any input/output types
-export type ToolConfigEntry = Tool<any, any> | boolean;
+export type ToolConfigEntry = Tool | boolean;
 
 type ConfiguredTools = boolean | Record<string, ToolConfigEntry> | undefined;
 
@@ -675,8 +674,7 @@ function includesRemoteToolName(
 export function resolveVisibleRegistryTool(
   name: string,
   callerAgentId?: string,
-  // deno-lint-ignore no-explicit-any -- generic erasure: registry tools carry any input/output types
-): Tool<any, any> | undefined {
+): Tool | undefined {
   if (callerAgentId !== undefined) {
     for (const tool of toolRegistry.getAll().values()) {
       if (tool.ownerAgentId === callerAgentId && tool.shortName === name) {
@@ -1509,8 +1507,7 @@ function logToolDefinition(name: string, def: ToolDefinition): void {
 function addToolDefinition(
   tools: ToolDefinition[],
   name: string,
-  // deno-lint-ignore no-explicit-any -- generic erasure: accepts Tool with any input/output types
-  tool: Tool<any, any>,
+  tool: Tool,
 ): void {
   // Each model step rebuilds the catalog here; refresh skill loader authority
   // explicitly rather than relying on a schema getter surviving every wrapper.

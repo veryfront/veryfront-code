@@ -13,7 +13,6 @@ import { isBun, isDeno } from "../../src/platform/compat/runtime.ts";
  */
 export async function getFreePort(): Promise<number> {
   if (isDeno) {
-    // @ts-ignore - Deno global
     const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
     const { port } = listener.addr as { port: number };
     listener.close();
@@ -72,7 +71,6 @@ export async function getFreePort(): Promise<number> {
 export function createMockServer(
   handler: (req: Request) => Response | Promise<Response>,
 ): { server: Deno.HttpServer; port: number; hostname: string; url: string } {
-  // @ts-ignore - Deno global
   const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, handler);
   const { port, hostname } = server.addr as { port: number; hostname: string };
   return { server, port, hostname, url: `http://${hostname}:${port}` };
@@ -145,15 +143,17 @@ export async function assertDrained({
     return;
   }
 
-  // deno-lint-ignore no-explicit-any
-  const denoAny = Deno as any;
+  const runtime = Deno as typeof Deno & {
+    resources?: () => Record<number, string>;
+    metrics?: () => { opsDispatched: number; opsCompleted: number };
+  };
 
-  const resourcesFn: (() => Record<number, string>) | null = typeof denoAny.resources === "function"
-    ? denoAny.resources.bind(Deno)
+  const resourcesFn: (() => Record<number, string>) | null = typeof runtime.resources === "function"
+    ? runtime.resources.bind(Deno)
     : null;
 
   const metricsFn: (() => { opsDispatched: number; opsCompleted: number }) | null =
-    typeof denoAny.metrics === "function" ? denoAny.metrics.bind(Deno) : null;
+    typeof runtime.metrics === "function" ? runtime.metrics.bind(Deno) : null;
 
   const isAllowedResource = (name: string): boolean => allowResources.some((re) => re.test(name));
 

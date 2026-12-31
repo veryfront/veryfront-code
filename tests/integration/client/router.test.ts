@@ -66,10 +66,10 @@ describe("Veryfront Router", () => {
       const removed: [string, unknown][] = [];
       const add = document.addEventListener;
       const remove = document.removeEventListener;
-      document.addEventListener = (type, listener) => {
+      document.addEventListener = (type: string, listener: unknown) => {
         added.push([type, listener]);
       };
-      document.removeEventListener = (type, listener) => {
+      document.removeEventListener = (type: string, listener: unknown) => {
         removed.push([type, listener]);
       };
       const router = new VeryfrontRouter();
@@ -99,12 +99,13 @@ describe("Veryfront Router", () => {
     });
 
     it("should load global router options", () => {
-      (globalThis as any).__VERYFRONT_ROUTER_OPTS__ = { prefetchDelay: 500 };
+      const options: Pick<Window, "__VERYFRONT_ROUTER_OPTS__"> = globalThis;
+      options.__VERYFRONT_ROUTER_OPTS__ = { prefetchDelay: 500 };
 
       const router = new VeryfrontRouter();
       assertExists(router);
 
-      delete (globalThis as any).__VERYFRONT_ROUTER_OPTS__;
+      delete options.__VERYFRONT_ROUTER_OPTS__;
       router.destroy();
     });
   });
@@ -127,7 +128,7 @@ describe("Veryfront Router", () => {
 
       await router.navigate("/new-page");
 
-      assertEquals((globalThis as any).location.pathname, "/new-page");
+      assertEquals(globalThis.location.pathname, "/new-page");
 
       router.destroy();
     });
@@ -190,11 +191,11 @@ describe("Veryfront Router", () => {
     });
 
     it("should call onError callback on navigation failure", async () => {
-      let errorCaptured: Error | null = null;
+      const captured: { error?: Error } = {};
 
       const router = new VeryfrontRouter({
         onError: (error: Error) => {
-          errorCaptured = error;
+          captured.error = error;
         },
       });
       router.init();
@@ -203,8 +204,8 @@ describe("Veryfront Router", () => {
 
       await router.navigate("/error");
 
-      assertExists(errorCaptured);
-      assertEquals(errorCaptured?.message, "Network error");
+      assertExists(captured.error);
+      assertEquals(captured.error?.message, "Network error");
 
       router.destroy();
     });
@@ -213,13 +214,13 @@ describe("Veryfront Router", () => {
       const router = new VeryfrontRouter();
       router.init();
 
-      const originalPathname = (globalThis as any).location.pathname;
+      const originalPathname = globalThis.location.pathname;
 
       env.fetchMock.set("/page", new Response('<div id="root">Page</div>', { status: 200 }));
 
       await router.navigate("/page", false);
 
-      assertEquals((globalThis as any).location.pathname, originalPathname);
+      assertEquals(globalThis.location.pathname, originalPathname);
 
       router.destroy();
     });
@@ -408,7 +409,7 @@ describe("Veryfront Router", () => {
       await router.navigate("/page1");
       await router.navigate("/page2");
 
-      (globalThis as any).location.pathname = "/page1";
+      globalThis.location.pathname = "/page1";
       globalThis.dispatchEvent(new PopStateEvent("popstate", {}));
 
       await delay(100);
@@ -423,13 +424,14 @@ describe("Veryfront Router", () => {
       env.fetchMock.set("/page1", new Response('<div id="root">Page 1</div>', { status: 200 }));
       env.fetchMock.set("/page2", new Response('<div id="root">Page 2</div>', { status: 200 }));
 
-      (globalThis as any).scrollY = 500;
+      const viewport: { scrollY: number } = globalThis;
+      viewport.scrollY = 500;
 
       await router.navigate("/page1");
-      (globalThis as any).scrollY = 0;
+      viewport.scrollY = 0;
       await router.navigate("/page2");
 
-      (globalThis as any).location.pathname = "/page1";
+      globalThis.location.pathname = "/page1";
       globalThis.dispatchEvent(new PopStateEvent("popstate", {}));
 
       await delay(200);

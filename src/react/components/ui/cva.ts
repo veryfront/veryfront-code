@@ -40,8 +40,7 @@ interface CvaConfig<V extends VariantShape> {
 }
 
 /** Extracts the variant props of a `cva` function, like upstream's helper. */
-// deno-lint-ignore no-explicit-any
-export type VariantProps<T extends (...args: any) => any> = Omit<
+export type VariantProps<T extends (...args: never[]) => unknown> = Omit<
   NonNullable<Parameters<T>[0]>,
   "class" | "className"
 >;

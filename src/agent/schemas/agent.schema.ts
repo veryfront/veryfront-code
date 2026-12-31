@@ -282,8 +282,8 @@ export type BaseAgentResponse = InferSchema<ReturnType<typeof getAgentResponseSc
  *
  * `never` is the no-`outputSchema` case and yields no value. A configured
  * schema may still omit both aliases when max-step parsing fails; the detail is
- * recorded in `metadata.outputSchemaError`. `any` is the erasure used by slots
- * that hold agents of any output type and remains assignable from every branch.
+ * recorded in `metadata.outputSchemaError`. Without a known output type, both
+ * aliases are optional and their values are unknown.
  */
 type AgentResponseObject<TOutput> = [TOutput] extends [never]
   ? { data?: undefined; object?: undefined }
@@ -296,8 +296,7 @@ type AgentResponseObject<TOutput> = [TOutput] extends [never]
  * `TOutput` is the type parsed out of the agent's `outputSchema`. Without one,
  * the response carries no `object`.
  */
-// deno-lint-ignore no-explicit-any -- generic erasure: must accept any concrete AgentResponse instantiation
-export type AgentResponse<TOutput = any> =
+export type AgentResponse<TOutput = unknown> =
   & BaseAgentResponse
   & AgentResponseObject<TOutput>;
 /** Context for agent. */
