@@ -158,11 +158,20 @@ describe("transient MDX imports", () => {
     await stop();
   });
 
-  for (const serveChildViaHttp of [false, true]) {
-    it(`recovers a dynamic import after a local transport failure (HTTP parent: ${serveChildViaHttp})`, async () => {
+  for (
+    const [serveChildViaHttp, suffix] of [
+      [false, ""],
+      [true, ""],
+      [false, "?version=1"],
+      [true, "?version=1"],
+      [false, "#fragment"],
+      [true, "#fragment"],
+    ] as const
+  ) {
+    it(`recovers ./value.js${suffix} after a local transport failure (HTTP parent: ${serveChildViaHttp})`, async () => {
       const esmCacheDir = await makeTempDir({ prefix: "vf-mdx-retry-cache-" });
       const adapter = createMockAdapter();
-      const load = `export const load = () => import("./value.js");`;
+      const load = `export const load = () => import("./value.js${suffix}");`;
       adapter.fs.files.set("/project/root.ts", `export { load } from "./child.js";`);
       if (!serveChildViaHttp) adapter.fs.files.set("/project/child.ts", load);
       adapter.fs.resolveFile = (path) => {

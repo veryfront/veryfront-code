@@ -3,7 +3,7 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertNotEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { ModuleFetcherContext } from "../types.ts";
 import {
   getSharedModuleFetchCount,
@@ -35,7 +35,7 @@ function deferred<T>() {
 function context(overrides: Partial<ModuleFetcherContext> = {}): ModuleFetcherContext {
   return {
     esmCacheDir: "/cache/project-a/release-1",
-    adapter: {} as RuntimeAdapter,
+    adapter: createMockAdapter(),
     projectDir: "/projects/a",
     projectId: "project-a",
     contentSourceId: "release-1",
