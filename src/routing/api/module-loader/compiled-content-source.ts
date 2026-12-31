@@ -24,11 +24,12 @@ export interface ContentCompileInput {
 /** Longer frontmatter gives no key, so its page is built each time. */
 const MAX_KEY_FRONTMATTER_CHARS = 200_000;
 
-/** Whether `value` is an object literal, a list or a Date without own properties. */
-function isPlainObject(value: object, ownProperties: number): boolean {
+/** Whether `value` is an object literal, a list or a Date, without a JSON form of its own. */
+function isPlainObject(value: object): boolean {
   const prototype = Object.getPrototypeOf(value);
-  if (prototype === Date.prototype) return ownProperties === 0;
-  return prototype === null || prototype === Object.prototype || prototype === Array.prototype;
+  if (prototype === Date.prototype) return Reflect.ownKeys(value).length === 0;
+  return (prototype === null || prototype === Object.prototype || prototype === Array.prototype) &&
+    !("toJSON" in value);
 }
 
 /**
@@ -44,11 +45,13 @@ function isShortPlainData(frontmatter: Record<string, unknown>): boolean {
     left -= typeof value === "string" ? value.length : 1;
     if (left < 0 || typeof value === "function") return false;
     if (typeof value !== "object" || value === null) continue;
-    const own = Object.entries(Object.getOwnPropertyDescriptors(value));
-    if (!isPlainObject(value, own.length)) return false;
-    for (const [key, property] of own) {
-      left -= key.length;
-      if (left < 0 || !("value" in property)) return false;
+    if (!isPlainObject(value)) return false;
+    // JSON also writes the gaps of a list.
+    if (Array.isArray(value)) left -= value.length;
+    for (const key in value) {
+      const property = Object.getOwnPropertyDescriptor(value, key);
+      left -= key.length + 1;
+      if (left < 0 || !property || !("value" in property)) return false;
       values.push(property.value);
     }
   }

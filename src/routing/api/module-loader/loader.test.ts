@@ -1465,6 +1465,8 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         { title: "x".repeat(200_001) },
         { items: new Array(50_000) },
         { items: aliased },
+        Object.fromEntries(Array.from({ length: 100_000 }, (_, index) => [`name${index}`, 1])),
+        Object.defineProperty({ title: "one" }, "toJSON", { value: () => "one" }),
         { toJSON: (key: string) => key },
         { title: { toJSON: () => "one" } },
         {
