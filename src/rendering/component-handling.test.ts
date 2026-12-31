@@ -493,6 +493,12 @@ describe("rendering/component-handling client hydration compile mode", () => {
       projectDiagnostic: true,
     },
     {
+      kind: "stored-direct",
+      pageSource: invalidComponent,
+      relativePath: true,
+      projectDiagnostic: true,
+    },
+    {
       kind: "legacy-assertion",
       dependencySource:
         'import data from "./data.json" assert { type: "json" }; export default function Live() { return <div>unterminated; }',
@@ -520,7 +526,7 @@ describe("rendering/component-handling client hydration compile mode", () => {
   for (const testCase of diagnosticCases) {
     it(`classifies ${testCase.kind} failures in project component pages`, async () => {
       const projectDir = `/component-diagnostic-${testCase.kind}`;
-      const path = `${projectDir}/app/page.tsx`;
+      const path = testCase.relativePath ? "app/page.tsx" : `${projectDir}/app/page.tsx`;
       const dependency = `${projectDir}/components/Live.tsx`;
       const source = testCase.pageSource ?? importingPage;
       const adapter = createMockAdapter();
@@ -555,7 +561,11 @@ describe("rendering/component-handling client hydration compile mode", () => {
           )
         );
         assert(error instanceof Error);
-        assert(error.message.includes(testCase.kind === "direct" ? "page.tsx" : "Live.tsx"));
+        assert(
+          error.message.includes(
+            testCase.pageSource === invalidComponent ? "page.tsx" : "Live.tsx",
+          ),
+        );
         if (testCase.failedRead) assert(error.message.includes(testCase.failedRead));
         assertEquals(isProjectComponentDiagnostic(error), testCase.projectDiagnostic);
         captureApplicationError(error, { boundary: "ssr.render" });
