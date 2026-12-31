@@ -3138,8 +3138,10 @@ type RunModuleBuild = (build: ModuleBuild) => Promise<BuiltModule>;
 interface SharedBuild {
   /** Settles when the build does, even after the request that began it gave up. */
   readonly built: Promise<BuiltModule>;
-  /** Whether the build ended before it began, for lack of a place. */
-  refused: boolean;
+  /** Whether the request that began it ran into a limit, so its analyses are refused. */
+  limited: boolean;
+  /** Whether the build failed, or never began. */
+  failed: boolean;
 }
 
 /** Builds in progress, so concurrent requests for one module share a build. */
@@ -3190,8 +3192,10 @@ async function reuseTranspiledModuleSource(
   const startedAt = performance.now();
   const limiter = getProjectBuildLimiter();
   for (let waited = false;; waited = true) {
-    const key = await currentTranspiledModuleSourceKey(adapter, scope);
-    if (key === undefined) return await runBuild(build);
+    // Whoever has waited for another request has only the rest of its time left.
+    const inTime = (work: Promise<BuiltModule>) => waited ? limiter.waitFor(work, startedAt) : work;
+    const key = await currentTranspiledModuleSourceKey(adapter, scope, startedAt);
+    if (key === undefined) return await inTime(runBuild(build));
 
     const reused = sources.get(key);
     if (reused !== undefined) return reused;
@@ -3201,14 +3205,13 @@ async function reuseTranspiledModuleSource(
 
     const building = transpiledModuleSourceBuilds.get(key);
     if (!building) {
-      const own = startSharedBuild({ key, adapter, scope, sources, runBuild, build });
-      return await (waited ? limiter.waitFor(own, startedAt) : own);
+      return await inTime(startSharedBuild({ key, adapter, scope, sources, runBuild, build }));
     }
     try {
       return await limiter.waitFor(building.built, startedAt);
     } catch (error) {
-      // The other request got no place in its time. This one has its own.
-      if (!building.refused) throw error;
+      // The other request ran out of time or places. This one has time of its own.
+      if (!(building.limited && building.failed)) throw error;
     }
   }
 }
@@ -3235,9 +3238,13 @@ async function startSharedBuild(options: {
     generation === transpiledModuleSourceGeneration;
   const refusalsBefore = projectBuildLimitRefusalCount();
   const { promise: built, resolve, reject } = Promise.withResolvers<BuiltModule>();
-  const entry: SharedBuild = { built, refused: false };
+  const entry: SharedBuild = { built, limited: false, failed: false };
   const forget = () => {
     if (transpiledModuleSourceBuilds.get(key) === entry) transpiledModuleSourceBuilds.delete(key);
+  };
+  const fail = (error: unknown) => {
+    entry.failed = true;
+    reject(error);
   };
   const keep = async () => {
     try {
@@ -3267,17 +3274,17 @@ async function startSharedBuild(options: {
     const result = await runBuild((analyze) => {
       began = true;
       const work = build(analyze);
-      work.then(resolve, reject);
+      work.then(resolve, fail);
       return work;
     });
     // An invalidation right after this request must not find the build unkept.
     await kept;
     return result;
   } catch (error) {
+    if (error instanceof ProjectBuildLimitError) entry.limited = true;
     if (!began) {
-      entry.refused = true;
       forget();
-      reject(error);
+      fail(error);
     }
     throw error;
   }
@@ -3287,9 +3294,13 @@ async function startSharedBuild(options: {
 async function currentTranspiledModuleSourceKey(
   adapter: RuntimeAdapter,
   scope: readonly string[],
+  startedAt?: number,
 ): Promise<string | undefined> {
   try {
-    return await getProjectBuildLimiter().waitFor(transpiledModuleSourceKey(adapter, scope));
+    return await getProjectBuildLimiter().waitFor(
+      transpiledModuleSourceKey(adapter, scope),
+      startedAt,
+    );
   } catch (error) {
     logger.debug("Source snapshot could not be named; building without reuse", {
       reason: redactedErrorMessage(error),

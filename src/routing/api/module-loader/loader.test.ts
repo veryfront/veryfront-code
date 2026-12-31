@@ -1667,13 +1667,17 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         identity: "branch:reuse-slow",
       });
       const hold = Promise.withResolvers<void>();
+      const reading = Promise.withResolvers<void>();
       let builds = 0;
       const slow = {
         ...counted,
         fs: {
           ...counted.fs,
           async readFile(path: string) {
-            if (basename(path) === basename(modulePath)) builds++;
+            if (basename(path) === basename(modulePath)) {
+              builds++;
+              reading.resolve();
+            }
             await hold.promise;
             return await counted.fs.readFile(path);
           },
@@ -1681,58 +1685,142 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       } as RuntimeAdapter;
       const prepare = () =>
         prepareHandlerModule({ projectDir, modulePath, adapter: slow, config: undefined });
-      const impatient = new ProjectBuildLimiter({ buildBudgetMs: 50 });
-      const previous = __setProjectBuildLimiterForTests(impatient);
-      try {
-        await assertRejects(prepare, ProjectBuildLimitError);
-        const buildsOfFirst = builds;
-        // A later request waits its own time for the same build.
-        await assertRejects(prepare, ProjectBuildLimitError);
-        assertEquals([buildsOfFirst, builds], [1, 1]);
-      } finally {
-        hold.resolve();
-        __setProjectBuildLimiterForTests(previous);
-        impatient.close();
-      }
-    });
-
-    it("builds for a waiting request when the first one got no place", async () => {
-      __clearTranspiledModuleSourceCacheForTests();
-      const projectDir = await makeTempDir();
-      const modulePath = join(projectDir, "wanted.ts");
-      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
-      const { adapter: counted } = snapshotAdapter({
-        fingerprint: "fingerprint-1",
-        identity: "branch:reuse-no-place",
-      });
-      const prepare = () =>
-        prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
-      const refusal = Promise.withResolvers<never>();
-      let runs = 0;
-      class RefusingFirst extends ProjectBuildLimiter {
+      const expiry = Promise.withResolvers<never>();
+      class Expiring extends ProjectBuildLimiter {
         override run<T>(...args: Parameters<typeof ProjectBuildLimiter.prototype.run<T>>) {
-          return runs++ === 0 ? refusal.promise : super.run(...args);
-        }
-        // The second request waits by now, so the first can be refused.
-        override waitFor<T>(work: Promise<T>, startedAt?: number) {
-          if (startedAt !== undefined) {
-            refusal.reject(new ProjectBuildLimitError("No place in time"));
-          }
-          return super.waitFor(work, startedAt);
+          return Promise.race([super.run(...args), expiry.promise]);
         }
       }
-      const limiter = new RefusingFirst();
+      const limiter = new Expiring();
       const previous = __setProjectBuildLimiterForTests(limiter);
       try {
-        const [first, second] = await Promise.allSettled([prepare(), prepare()]);
-        assert(first.status === "rejected" && first.reason instanceof ProjectBuildLimitError);
-        assert(second.status === "fulfilled");
-        assertEquals(runs, 2);
+        const first = prepare();
+        await reading.promise;
+        expiry.reject(new ProjectBuildLimitError("Out of time"));
+        await assertRejects(() => first, ProjectBuildLimitError);
+        const second = prepare();
+        hold.resolve();
+        assertMatch((await second).source, /"one"/);
+        assertMatch((await prepare()).source, /"one"/);
+        assertEquals(builds, 1);
       } finally {
+        hold.resolve();
         __setProjectBuildLimiterForTests(previous);
         limiter.close();
       }
     });
+
+    it("builds for a waiting request when the limit of the first one ended the build", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "cut-off.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const { adapter: counted } = snapshotAdapter({
+        fingerprint: "fingerprint-1",
+        identity: "branch:reuse-cut-off",
+      });
+      const reading = Promise.withResolvers<void>();
+      const joined = Promise.withResolvers<void>();
+      const expiry = Promise.withResolvers<never>();
+      const cutOff = Promise.withResolvers<void>();
+      let builds = 0;
+      const cut = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          async readFile(path: string) {
+            if (basename(path) === basename(modulePath) && builds++ === 0) {
+              reading.resolve();
+              await cutOff.promise;
+              throw new Error("Out of time");
+            }
+            return await counted.fs.readFile(path);
+          },
+        },
+      } as RuntimeAdapter;
+      let waits = 0;
+      class Expiring extends ProjectBuildLimiter {
+        private runs = 0;
+        override run<T>(...args: Parameters<typeof ProjectBuildLimiter.prototype.run<T>>) {
+          const own = super.run(...args);
+          return this.runs++ === 0 ? Promise.race([own, expiry.promise]) : own;
+        }
+        override waitFor<T>(work: Promise<T>, startedAt?: number) {
+          // Both requests name the snapshot, and then the second one waits.
+          if (startedAt !== undefined && ++waits === 3) joined.resolve();
+          return super.waitFor(work, startedAt);
+        }
+      }
+      const limiter = new Expiring();
+      const previous = __setProjectBuildLimiterForTests(limiter);
+      try {
+        const prepare = () =>
+          prepareHandlerModule({ projectDir, modulePath, adapter: cut, config: undefined });
+        const first = prepare().catch((error: unknown) => error);
+        await reading.promise;
+        const second = prepare();
+        await joined.promise;
+        expiry.reject(new ProjectBuildLimitError("Out of time"));
+        assert(await first instanceof ProjectBuildLimitError);
+        cutOff.resolve();
+        assertMatch((await second).source, /"one"/);
+      } finally {
+        cutOff.resolve();
+        __setProjectBuildLimiterForTests(previous);
+        limiter.close();
+      }
+    });
+
+    for (const named of [true, false]) {
+      it(
+        `builds in the rest of its time when the first request got no place${
+          named ? "" : " and the snapshot has no name any more"
+        }`,
+        async () => {
+          __clearTranspiledModuleSourceCacheForTests();
+          const projectDir = await makeTempDir();
+          const modulePath = join(projectDir, "wanted.ts");
+          await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+          const snapshot: { fingerprint?: string; identity: string } = {
+            fingerprint: "fingerprint-1",
+            identity: "branch:reuse-no-place",
+          };
+          const { adapter: counted } = snapshotAdapter(snapshot);
+          const prepare = () =>
+            prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
+          const refusal = Promise.withResolvers<never>();
+          const waits: number[] = [];
+          let runs = 0;
+          class RefusingFirst extends ProjectBuildLimiter {
+            override run<T>(...args: Parameters<typeof ProjectBuildLimiter.prototype.run<T>>) {
+              return runs++ === 0 ? refusal.promise : super.run(...args);
+            }
+            override waitFor<T>(work: Promise<T>, startedAt?: number) {
+              if (startedAt !== undefined) waits.push(startedAt);
+              // Both requests named the snapshot, and now the second one waits.
+              if (waits.length === 3) {
+                if (!named) snapshot.fingerprint = undefined;
+                refusal.reject(new ProjectBuildLimitError("No place in time"));
+              }
+              return super.waitFor(work, startedAt);
+            }
+          }
+          const limiter = new RefusingFirst();
+          const previous = __setProjectBuildLimiterForTests(limiter);
+          try {
+            const results = await Promise.allSettled([prepare(), prepare()]);
+            const refused = results.filter((result) => result.status === "rejected");
+            assertEquals([refused.length, runs], [1, 2]);
+            assert(refused[0]!.reason instanceof ProjectBuildLimitError);
+            // Naming the snapshot again and the build itself keep the first start.
+            assertEquals(waits.slice(2), [waits[2], waits[2], waits[2]]);
+          } finally {
+            __setProjectBuildLimiterForTests(previous);
+            limiter.close();
+          }
+        },
+      );
+    }
 
     it("goes on without reuse when the snapshot is not named in time", async () => {
       __clearTranspiledModuleSourceCacheForTests();
