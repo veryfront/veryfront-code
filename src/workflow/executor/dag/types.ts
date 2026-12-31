@@ -130,6 +130,14 @@ export interface DAGExecutorConfig {
    * reports `paused`; a later execution continues from the persisted states.
    */
   shouldPause?: (runId: string) => Promise<boolean> | boolean;
+  /**
+   * Whether a settled batch may be saved together with the admission of the
+   * next one, instead of on its own first. For a backend where every save is a
+   * request. `shouldPause` is not asked at a boundary that is joined, so answer
+   * `true` only when it would answer `false`. Never joined when a node of the
+   * batch waits, failed or has a checkpoint, or when no node follows.
+   */
+  canJoinSettledSave?: (runId: string) => boolean;
   /** Max milliseconds to wait for an aborted composite attempt to settle (default: 1000) */
   cancellationGracePeriod?: number;
   debug?: boolean;
