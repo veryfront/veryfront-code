@@ -58,13 +58,16 @@ function parseExportValue(rawValue: string): unknown {
 
 function extractExportConstants(body: string): { body: string; exports: Record<string, unknown> } {
   const exportRegex =
-    /^export[ \t]+const[ \t]+(\w+)[ \t]*=[ \t]*(['"`][^'"`\n]*['"`]|\d+(?:\.\d+)?|true|false|null)[ \t]*;?[ \t]*$/;
+    /^export\s+const\s+(\w+)\s*=\s*(['"`][^'"`\n]*['"`]|\d+(?:\.\d+)?|true|false|null)\s*(?:;\s*)?$/gm;
 
   const exports: Record<string, unknown> = {};
+  const exportLines: string[] = [];
   let fence: string | undefined;
   for (const line of body.split(/\r?\n/)) {
-    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const delimiter = /^ {0,3}(?:(?:>[ \t]?|(?:[-+*]|\d+[.)])[ \t]+) {0,3})*(`{3,}|~{3,})(.*)$/
+      .exec(line);
     if (fence) {
+      exportLines.push("\0");
       // A closing fence uses the same character and at least the opening length.
       if (
         delimiter && delimiter[1]![0] === fence[0] &&
@@ -73,12 +76,17 @@ function extractExportConstants(body: string): { body: string; exports: Record<s
       continue;
     }
     if (delimiter && (delimiter[1]![0] === "~" || !delimiter[2]!.includes("`"))) {
+      exportLines.push("\0");
       fence = delimiter[1];
       continue;
     }
 
-    const match = exportRegex.exec(line);
-    if (!match) continue;
+    exportLines.push(line);
+  }
+
+  const exportSource = exportLines.join("\n");
+  let match: RegExpExecArray | null;
+  while ((match = exportRegex.exec(exportSource)) !== null) {
     const key = match[1];
     const rawValue = match[2];
     if (key && rawValue) exports[key] = parseExportValue(rawValue);

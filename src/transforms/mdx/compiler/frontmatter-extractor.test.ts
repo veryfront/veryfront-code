@@ -83,6 +83,30 @@ Body`;
       assertEquals(result.body.includes("# Heading"), true);
     });
 
+    it("keeps metadata from declarations with multiline whitespace", () => {
+      const content = 'export const title =\n  "Page";\n\n# {title}';
+      const result = extractFrontmatter(content);
+
+      assertEquals(result.frontmatter, { title: "Page" });
+      assertEquals(result.body, content);
+    });
+
+    for (const opening of ["- ```js", "> ```js", "1. ```js"]) {
+      it(`recognizes container fences starting with ${JSON.stringify(opening)}`, () => {
+        const content = [
+          opening,
+          "  const example = 1;",
+          "  ```",
+          "",
+          'export const title = "Page";',
+        ].join("\n");
+        const result = extractFrontmatter(content);
+
+        assertEquals(result.frontmatter, { title: "Page" });
+        assertEquals(result.body, content);
+      });
+    }
+
     for (const fence of ["```", "~~~~", "  ```"]) {
       it(`ignores literal exports inside ${JSON.stringify(fence)} code fences`, () => {
         const content = [
