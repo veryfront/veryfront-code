@@ -178,6 +178,31 @@ describe("Project API failure diagnostics", () => {
 });
 
 describe("Veryfront API transport retry boundaries", () => {
+  it("does not resend a decoded response if its header observer fails", async () => {
+    let calls = 0;
+    await withMockFetch(() => {
+      calls++;
+      return Promise.resolve(Response.json({ data: [] }));
+    }, async () => {
+      const transport = createVeryfrontApiTransport({
+        ...baseConfig,
+        retry: { maxRetries: 1, initialDelay: 0, maxDelay: 0 },
+        shouldRetry: () => true,
+      });
+      await assertRejects(
+        () =>
+          transport.request("/projects/p/releases/r/files", {
+            onResponseHeaders() {
+              throw new Error("observer failed");
+            },
+          }),
+        Error,
+        "observer failed",
+      );
+      assertEquals(calls, 1);
+    });
+  });
+
   it("removes competing API keys when the host selects bearer authentication", async () => {
     await withMockFetch((_url, init) => {
       const headers = new Headers(observeFetchRequestInit(init).headers);

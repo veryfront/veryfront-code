@@ -1,3 +1,4 @@
+import { isServerEnvironment } from "#veryfront/platform/compat/runtime.ts";
 import { encodeFilePath } from "./literal-name.ts";
 import {
   primordialArrayMap,
@@ -1045,7 +1046,8 @@ export class VeryfrontAPIOperations {
     const requestSignal = signal ?? options.signal;
     // Negotiate per listing. A missing or unfamiliar reply keeps subsequent
     // requests on the ordinary 100-file contract, including during rollouts.
-    const paging: ReleasePaging = { mode: "probe" };
+    // Older APIs do not allow this probe on a browser preflight.
+    const paging: ReleasePaging = { mode: isServerEnvironment() ? "probe" : undefined };
     return listAllFiles((cursor) =>
       this.#releasePage(
         projectRef,

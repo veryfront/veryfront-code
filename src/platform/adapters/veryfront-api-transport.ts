@@ -270,7 +270,8 @@ function createValidatedVeryfrontApiTransport<T>(
       // A stream reset does not retire Deno's pooled HTTP2 session. After a
       // header deadline, standard project reads must leave that session behind.
       let freshProjectConnection = false;
-      return await retryWithBackoff(
+      let responseHeaders: Headers | undefined;
+      const decoded = await retryWithBackoff(
         async (signal, attempt) => {
           responseError = undefined;
           attemptStatus = undefined;
@@ -345,7 +346,7 @@ function createValidatedVeryfrontApiTransport<T>(
                 url,
                 signal,
               ) as T;
-              onResponseHeaders?.(res.headers);
+              if (onResponseHeaders && !signal?.aborted) responseHeaders = res.headers;
               return result;
             } catch (error) {
               // The retry wrapper otherwise replaces a 429 or 5xx with a generic
@@ -430,6 +431,9 @@ function createValidatedVeryfrontApiTransport<T>(
           },
         },
       );
+      // Header observers run once, outside the retry boundary.
+      if (responseHeaders) onResponseHeaders?.(responseHeaders);
+      return decoded;
     },
   };
 }
