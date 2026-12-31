@@ -1,17 +1,4 @@
 import "#veryfront/schemas/_test-setup.ts";
-/**
- * Comprehensive tests for Auto-Instrumentation
- *
- * Tests cover:
- * - Initialization with different configurations
- * - HTTP handler instrumentation
- * - Fetch API instrumentation
- * - React render instrumentation
- * - Error handling and recording
- * - Distributed trace context propagation
- * - Performance metric recording
- * - Edge cases and error scenarios
- */
 
 import {
   assertEquals,

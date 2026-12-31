@@ -240,11 +240,9 @@ describe("hosted config compatibility", () => {
   });
 
   it("defers on a literal rejection standing beside a real environment read", async () => {
-    // A known limit, and the safe direction: the evaluator names the reason it
-    // refused, not the path of the value it refused, so nothing here can tell
-    // whether ORIGINS reaches cache.dir. Reporting would risk blocking a deploy
-    // over a local difference; staying silent leaves the verdict where it was
-    // before this check existed, with the hosted runtime.
+    // The evaluator reports the refusal reason without the value's path.
+    // Only the hosted runtime can tell whether ORIGINS reaches cache.dir.
+    // Reporting here could block deployment over a local-only difference.
     assertEquals(
       await findHostedConfigIncompatibility(
         `import { getEnv } from "veryfront";\n` +

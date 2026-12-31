@@ -79,8 +79,7 @@ describe("configSchema", () => {
       "experimental.esmLayouts",
     ) as Error;
 
-    // The flag no longer controls behavior, so the rejection must tell the
-    // user to remove it and where the migration is documented.
+    // The rejection must direct users to remove the flag and point to the migration guide.
     assertStringIncludes(error.message, "Remove the setting");
     assertStringIncludes(error.message, "docs/guides/configuration.md");
     assertEquals(

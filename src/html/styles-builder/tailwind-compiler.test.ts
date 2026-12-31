@@ -108,10 +108,7 @@ describe("styles-builder/tailwind-compiler", () => {
 
       assertEquals(extractCandidates(`class="${admitted}"`).includes(admitted), true);
 
-      // The run is skipped entirely: no fragment of it becomes a candidate, and
-      // scanning continues past it. This used to throw, and the throw reached
-      // generateHTMLShellPartsImpl, so the request 500'd rather than degrading
-      // to an unstyled page.
+      // Ignore the entire run so one malformed candidate cannot abort scanning.
       const candidates = extractCandidates(`class="${overlong}" class="text-red-500"`);
       assertEquals(candidates.some((candidate) => /^a+$/.test(candidate)), false);
       assertEquals(candidates.includes("text-red-500"), true);

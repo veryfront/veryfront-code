@@ -1210,12 +1210,9 @@ describe("integration endpoint specs", () => {
     );
   });
 
-  // ServiceNow's any-table tools were withdrawn with the tool-supplied-host
-  // remediation (#4205, #4224), where the old endpoints read the instance from a
-  // `{instanceHost}` argument. veryfront-issue-inbox#5552 asks for them back, so
-  // what they must hold is the host binding, not the absence of the tools: the
-  // instance comes from SERVICENOW_INSTANCE, the table name cannot leave its path
-  // segment, and every mutation needs write authority.
+  // ServiceNow tools must take the host from SERVICENOW_INSTANCE, keep the
+  // table name inside one path segment and require write authority for
+  // mutations (#4205, #4224, veryfront-issue-inbox#5552).
   it("binds the ServiceNow any-table tools to the configured instance", () => {
     const servicenow = getConnector("servicenow");
     const toolIds = getLocalToolIds("servicenow", servicenow.tools);

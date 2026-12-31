@@ -5223,8 +5223,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       modulePath,
       [
         `import { value } from "HTTPS://EXAMPLE.COM/pkg/../dep.js";`,
-        // A literal dynamic import routes the graph through the bundler; a
-        // parsed module no longer bundles merely because it contains a slash.
+        // A literal dynamic import requires bundling. A slash alone does not.
         `export const warm = () => import("./helper.ts");`,
         `const marker = { source: "x" };`,
         `export const GET = () => new Response(value + marker.source);`,

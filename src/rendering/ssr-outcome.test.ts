@@ -445,11 +445,9 @@ describe("ssr-outcome.ts", () => {
     });
 
     it("does not treat every file-not-found as an absent project source", () => {
-      // `file-not-found` is raised in-tree for conditions that are not an
-      // absent source: http-cache raises it when a bundle write reports success
-      // and the file still is not there, and discovery/transpiler folds EACCES
-      // and EIO into it. Routing those to 404 would hide a real fault behind a
-      // status nothing alerts on -- the exact inversion this PR exists to stop.
+      // `file-not-found` can mean a missing bundle after a successful write,
+      // or a transpiler read that failed with EACCES or EIO. Turning all of
+      // these into 404s would hide infrastructure faults.
       const invariantViolation = FILE_NOT_FOUND.create({
         detail: "[HTTP-CACHE] INVARIANT VIOLATION: File write succeeded but file does not exist",
       });

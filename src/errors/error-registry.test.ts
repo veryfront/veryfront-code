@@ -22,13 +22,8 @@ import {
 import type { ErrorCategory } from "./types.ts";
 
 /**
- * Every category an error may declare.
- *
- * Category names are pinned here; per-category totals are not. Those totals
- * used to be, which put every error-adding pull request on the same line and
- * made two of them collide in the merge queue even though each was green
- * alone. Adding a category is a deliberate, rare change and belongs here;
- * adding an error does not.
+ * Pin category names only. Adding an error to an existing category should
+ * not require updating shared totals.
  */
 const ERROR_CATEGORIES = [
   "CONFIG",

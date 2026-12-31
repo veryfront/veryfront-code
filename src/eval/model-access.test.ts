@@ -298,7 +298,7 @@ describe("eval/model-access", () => {
         "/ai/anthropicx/v1/messages",
         "/ai/anthropic/v2/messages",
         "/ai/other/v1",
-        // The retired vendor-scoped route: this package no longer calls it.
+        // Vendor-scoped routes fall outside the gateway matcher.
         "/ai/gateway/anthropic/v1/messages",
       ]
     ) {

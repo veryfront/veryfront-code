@@ -98,10 +98,8 @@ describe("internal-agents/ag-ui-sse", () => {
         toolCallId: "tool-1",
         errorText: "boom",
       }),
-      // `tool-1` opened with `tool-input-start` above and never reached a
-      // terminal input event, so its input is closed here before the result.
-      // This expectation previously omitted `ToolCallEnd`, which left the
-      // client holding an open tool-input lifecycle for the whole run (#3737).
+      // `tool-1` has no terminal input event. Close its input before the result
+      // so the client can finish the tool lifecycle (#3737).
       [
         { event: "ToolCallEnd", payload: { toolCallId: "tool-1" } },
         {
@@ -496,13 +494,9 @@ describe("internal-agents/ag-ui-sse", () => {
   });
 
   it("declares the seven native run event names in the payload allow-list with extra fields intact", () => {
-    // M3: the seven native wire names used to have no schema entry, so they
-    // took formatAgUiEvent's unvalidated pass-through branch instead of this
-    // allow-list. Nothing was dropped by that, but the next person to add a
-    // partial schema entry for one of them would reintroduce the elapsedMs
-    // bug this file's allow-list exists to prevent. Each entry is
-    // `.passthrough()`-ed, so an extension field a builder attaches (like
-    // ToolCallStatusChanged's `result`) must still reach the wire.
+    // Native schemas must pass through builder extensions such as
+    // ToolCallStatusChanged's `result`. A partial allow-list can silently
+    // discard fields such as `elapsedMs`.
     const payload = new TextDecoder().decode(
       formatAgUiEvent("ToolCallStatusChanged", {
         toolCallId: "tool-1",

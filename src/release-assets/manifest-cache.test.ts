@@ -103,10 +103,8 @@ describe("release asset manifest fetcher ownership", () => {
   });
 
   it("reports why a ready manifest was rejected instead of only refusing it", async () => {
-    // The failure this pins: assets built by a different framework version are
-    // published as `ready` and refused here, which takes a site's whole client
-    // bundle offline. Before this, the only operator-visible signal was a 503
-    // and a timing mark, so version skew and a corrupt payload looked alike.
+    // Even a ready manifest can be incompatible. A 503 alone cannot distinguish
+    // version skew from payload corruption.
     const skewed = manifest("release-skew", 1);
     registerManifestFetcherForRelease("release-skew", () =>
       Promise.resolve({
