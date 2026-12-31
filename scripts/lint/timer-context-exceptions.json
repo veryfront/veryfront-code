@@ -811,11 +811,6 @@
   },
   {
     "file": "src/security/sandbox/worker-pool.ts",
-    "source": "setTimeout(() => {\n        this.settleQueued(queued);\n        reject(\n          new WorkerPoolLimitError(\n            \"queue_timeout\",\n            `Request waited ${this.config.queueTimeoutMs}ms for a worker without admission`,\n          ),\n        );\n      }, this.config.queueTimeoutMs)",
-    "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
-  },
-  {
-    "file": "src/security/sandbox/worker-pool.ts",
     "source": "setTimeout(() => {\n      overdue = true;\n      entry.overdueRequests++;\n      this.requestRetirement(projectId, entry, \"cancelled_work_running\");\n      this.stopOverdueWorker(entry);\n    }, this.config.streamCancelGraceMs)",
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },

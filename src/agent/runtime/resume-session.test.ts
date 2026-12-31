@@ -737,9 +737,8 @@ describe("agent/runtime/resume-session", () => {
   });
 
   it("aborts the run signal with a DOMException AbortError so downstream fetch consumers don't leak unhandled rejections", () => {
-    // Regression: previously aborted with `new RunCancelledError()`, which
-    // surfaced as a non-AbortError rejection inside provider SDK fetch
-    // promises and crashed the host process via unhandledRejection.
+    // A non-AbortError reason surfaces as a rejection inside provider SDK
+    // fetch promises and crashes the host process via unhandledRejection.
     const manager = new RunResumeSessionManager<{ ok: boolean }>({});
     const signal = manager.startRun({ runId: "run_1", threadId: crypto.randomUUID() });
 

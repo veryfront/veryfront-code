@@ -39,7 +39,7 @@ cli/
 ```
 
 Project, feature, integration, and ai-rules templates live at the repository root
-under `../templates/`. They are no longer a CLI-only concern: the framework and
+under `../templates/`. The framework and
 the API read the same generated manifest.
 
 CLI integration-test support lives outside the shipped package under `tests/support/`.

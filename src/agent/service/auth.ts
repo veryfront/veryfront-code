@@ -390,7 +390,7 @@ const PROJECT_CANCELLATION_SCOPES = ["projects:read"] as const;
 // `admitRunCancellationBearer`, passes, and `verifyRunCancellationToken` then
 // decides. It is the only projectless cancellation bearer: the legacy shape, a
 // plain user session (`mintAuthenticatedUserToken`) with no `tokenUse`, is
-// refused for cancellation now that every producer mints this one
+// refused for cancellation because every producer mints this one
 // (veryfront-api#8824).
 const PROJECTLESS_RUN_CANCELLATION_TOKEN_USE = "projectless_run_cancellation";
 const PROJECTLESS_RUN_CANCELLATION_SCOPES: readonly string[] = [];

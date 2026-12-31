@@ -236,18 +236,18 @@ describe("merge quality gate workflow", () => {
     assert((gate.needs as string[]).includes("ci"));
   });
 
-  it("runs all integration and CLI files across three duration-balanced shards", async () => {
+  it("runs all integration and CLI files across six duration-balanced shards", async () => {
     const workflow = await readWorkflow();
     const jobs = asRecord(workflow.jobs, "jobs");
     const integration = asRecord(jobs["tests-integration"], "integration");
     const strategy = asRecord(integration.strategy, "strategy");
     const matrix = asRecord(strategy.matrix, "matrix");
-    assertEquals(matrix.shard, [1, 2, 3]);
-    assertEquals(integration.name, "tests (integration shard ${{ matrix.shard }}/3)");
+    assertEquals(matrix.shard, [1, 2, 3, 4, 5, 6]);
+    assertEquals(integration.name, "tests (integration shard ${{ matrix.shard }}/6)");
     const steps = integration.steps as YamlRecord[];
     const run = steps.find((step) => step.name === "Run integration shard")!;
     assertEquals(run.if, undefined);
-    assertStringIncludes(String(run.run), "planIntegrationShard({ index, total: 3 })");
+    assertStringIncludes(String(run.run), "planIntegrationShard({ index, total: 6 })");
     assertStringIncludes(String(run.run), "DENO_SUITE_PROFILES[suite]");
     assertStringIncludes(String(run.run), "buildDenoSuiteCommandArgs(suite, files");
     // The shard must execute the reviewed dependency graph, not resolve new

@@ -1034,8 +1034,7 @@ describe("agent/conversation-run-events", () => {
   });
 
   // Normalization splits oversized events and rewrites others. A stamp that does
-  // not survive it never reaches the API, which is the gap that made the first
-  // attempt at this change inert.
+  // not survive it never reaches the API.
   it("carries elapsedMs through normalization onto every split part", () => {
     let now = 0;
     const encoder = new ConversationRunEventEncoder({ nowMs: () => now });
@@ -1064,8 +1063,8 @@ describe("agent/conversation-run-events", () => {
 
   it("keeps an oversized native file record valid by truncating its url, not its required fields", () => {
     // An inline `data:` url can push a FILE_ATTACHED record over the byte
-    // budget. The generic summary this used to fall through to drops
-    // `mediaType`, which the API catalog requires, and fails append.
+    // budget. The generic summary drops `mediaType`, which the API catalog
+    // requires, and fails append.
     const events = [{
       type: "file",
       url: "data:image/png;base64," + "A".repeat(250 * 1024),

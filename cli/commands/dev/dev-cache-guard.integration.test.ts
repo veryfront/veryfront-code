@@ -141,8 +141,8 @@ describe("veryfront dev cache guard", () => {
 
         // 70000 is not a bindable TCP port, so the probe inside devCommand
         // fails and the command aborts. Anything that clears the caches ahead
-        // of that probe - as the handler itself used to - has already destroyed
-        // the running server's modules by the time the command gives up.
+        // of that probe would destroy the running server's modules even though
+        // the command cannot start.
         await assertRejects(
           () =>
             runWithCacheDir(
