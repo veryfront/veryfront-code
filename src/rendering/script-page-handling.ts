@@ -41,7 +41,11 @@ import {
 import { getProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-scripts.ts";
 import { computeHash } from "./utils/index.ts";
 import { getModuleSourceId } from "#veryfront/modules/environment-source.ts";
-import { arePackagesSeparate, getOwnModuleFolder } from "#veryfront/modules/package-copies.ts";
+import {
+  arePackagesSeparate,
+  getOwnModuleFolder,
+  localScriptAddress,
+} from "#veryfront/modules/package-copies.ts";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
 
 const logger = rendererLogger.component("script");
@@ -216,7 +220,7 @@ export async function handleScriptPage(
         options.mode,
         {
           projectId: options.projectId ?? options.projectDir,
-          contentSourceId: options.contentSourceId ?? "",
+          contentSourceId: options.contentSourceId?.length ? options.contentSourceId : "default",
         },
         signal,
       ),
@@ -518,12 +522,22 @@ async function loadScriptModule(
   }
   const fs = createFileSystem();
   const normalizedPath = normalizeModulePath(modulePath, projectDir);
+  // In the project's folder, the module gets the project's copy of packages.
+  const folder = arePackagesSeparate()
+    ? getOwnModuleFolder(
+      origin.projectId,
+      getModuleSourceId(origin.projectId, origin.contentSourceId),
+    )
+    : undefined;
 
   logger.debug(`Checking if file exists locally: ${normalizedPath}`);
 
   if (await awaitAbortable(fs.exists(normalizedPath), signal)) {
     logger.debug(`File exists locally, using direct import: ${normalizedPath}`);
-    return (await import(createFileUrl(normalizedPath, mode))) as ScriptPageModule;
+    const url = createFileUrl(normalizedPath, mode);
+    return (await import(
+      folder ? localScriptAddress(url, projectDir, folder) : url
+    )) as ScriptPageModule;
   }
 
   logger.debug(`File not local, using adapter-based loading: ${modulePath}`);
@@ -540,12 +554,5 @@ async function loadScriptModule(
   );
   logger.debug(`Transpiled ${modulePath}`);
 
-  // In the project's folder, the module gets the project's copy of packages.
-  const folder = arePackagesSeparate()
-    ? getOwnModuleFolder(
-      origin.projectId,
-      getModuleSourceId(origin.projectId, origin.contentSourceId),
-    )
-    : undefined;
   return importFromTempFile(fs, rewriteNpmImports(transpiled, projectDir), folder);
 }

@@ -25,7 +25,11 @@ import { fromFileUrl, toFileUrl } from "#veryfront/compat/path/index.ts";
 import { isMissingModuleError } from "#veryfront/rendering/orchestrator/module-loader/index.ts";
 import nodeModule from "node:module";
 import { buildTmpDirPath } from "#veryfront/modules/react-loader/ssr-module-loader/tmp-paths.ts";
-import { setPackageCopy } from "#veryfront/modules/package-copies.ts";
+import {
+  getOwnModuleFolder,
+  localScriptAddress,
+  setPackageCopy,
+} from "#veryfront/modules/package-copies.ts";
 
 const cacheDir = `${await makeTempDir()}/ca~che [x]^|`;
 const id = crypto.randomUUID();
@@ -186,6 +190,9 @@ describe("modules/package-copies", () => {
     // An empty module: the magic number and the version.
     await writeFile(`${folder}/empty.wasm`, new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
     assertEquals(Object.keys(await import(toFileUrl(`${folder}/empty.wasm`).href)), []);
+    const file = `${folder}/source.mjs`;
+    await writeTextFile(file, 'import source wasm from "./empty.wasm"; export { wasm };');
+    assertEquals((await import(toFileUrl(file).href)).wasm instanceof WebAssembly.Module, true);
   });
 
   it("keeps the bytes of a module that isn't text", async () => {
@@ -212,20 +219,77 @@ describe("modules/package-copies", () => {
     await assertRejects(() => load(first!, toFileUrl(file).href), Error, "no known project");
   });
 
-  it("names a package that projects share, once", async () => {
+  it("keeps an unknown owner through a file in a registry cache path", async () => {
+    start();
+    const root = await makeTempDir();
+    const dir = "npm/registry.npmjs.org/example/1.2.3";
+    await mkdir(`${root}/${dir}`, { recursive: true });
+    await writeTextFile(
+      `${root}/${dir}/index.mjs`,
+      `export * from "data:text/javascript,export const state = {};//${id}";`,
+    );
+    const file = `${root}/helper.mjs`;
+    await writeTextFile(file, `export * from "./${dir}/index.mjs";`);
+    await assertRejects(() => load(first!, toFileUrl(file).href), Error, "no known project");
+  });
+
+  it("does not mistake a query string for a server package path", async () => {
+    start();
+    const file = `${await makeTempDir()}/helper.mjs`;
+    await writeTextFile(
+      file,
+      `export * from "data:text/javascript,export const state = {};//${id}";`,
+    );
+    const url = `${toFileUrl(file).href}?from=/node_modules/example/index.mjs`;
+    await assertRejects(() => load(first!, url), Error, "no known project");
+  });
+
+  it("refuses imports by address in a native page helper outside the project", async () => {
+    start();
+    const root = await makeTempDir();
+    const project = `${root}/project`;
+    await mkdir(project, { recursive: true });
+    await writeTextFile(
+      `${root}/shared.mjs`,
+      `export * from "data:text/javascript,export const state = {};//${id}";`,
+    );
+    const file = `${project}/page.mjs`;
+    await writeTextFile(file, 'export * from "../shared.mjs";');
+    const folder = getOwnModuleFolder(first!, "release-1");
+    const page = localScriptAddress(toFileUrl(file).href, project, folder);
+    await assertRejects(() => import(page), Error, "no known project");
+  });
+
+  async function sharedWarning(address: string): Promise<string> {
     start();
     const { warn } = console;
     const lines: string[] = [];
     console.warn = (...parts: unknown[]) => void lines.push(parts.map(String).join(" "));
     try {
-      for (const project of [first!, second!]) await load(project, "npm:yaml@2.9.0");
+      for (const project of [first!, second!]) await load(project, address);
     } finally {
       console.warn = warn;
     }
     const named = lines.filter((line) => line.includes("shared by all projects"));
     assertEquals(named.length, 1, lines.join("\n"));
-    assertMatch(named[0]!, /yaml/);
-    assertEquals(named[0]!.includes(id), false);
+    return named[0]!;
+  }
+
+  it("names a shared server package in the Deno npm cache without its version or path", async () => {
+    const dir = `${await makeTempDir()}/npm/registry.npmjs.org/@example/shared/2.0.0`;
+    await mkdir(dir, { recursive: true });
+    const file = `${dir}/index.mjs`;
+    await writeTextFile(file, "export const state = {};");
+    const warning = await sharedWarning(toFileUrl(file).href);
+    assertMatch(warning, /@example\/shared/);
+    assertEquals(warning.includes("2.0.0"), false);
+    assertEquals(warning.includes(dir), false);
+  });
+
+  it("names a package that projects share, once", async () => {
+    const warning = await sharedWarning("npm:yaml@2.9.0");
+    assertMatch(warning, /yaml/);
+    assertEquals(warning.includes(id), false);
   });
 
   it("refuses a package for a module of no known project", async () => {
