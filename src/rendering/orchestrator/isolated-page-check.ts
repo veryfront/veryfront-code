@@ -180,12 +180,18 @@ export function logIsolatedRenderCheckFailure(
   sink("Isolated render check failed", { ...release, failure });
 }
 
-/** Text without paths, and quoted module names that are neither absolute paths nor addresses. */
-const LOGGABLE_PROBLEM = /^(?:[^"/\\]|"(?!\/|[^"]+[^"\w.-]\/)[^"\\:]*")*$/;
+/** Text without paths, and quoted names without a scheme or a drive. */
+const TEXT_AND_NAMES = /^(?:[^"/\\]|"[^"\\:]*")*$/;
+/** A name that starts with a path, also behind a package name (`name@/path`). */
+const ABSOLUTE_NAME = /"\/|[^"\w.-]\//;
 
 /** A project may import by a path or an address that does not belong in the log. */
 function loggableProblem(problem: string): string {
-  return LOGGABLE_PROBLEM.test(problem) ? problem : `${problem.split('"', 1)[0]}"[redacted]"`;
+  // An alias such as "@/lib" is a name of the project's own.
+  const names = problem.replaceAll('"@/', '"');
+  return TEXT_AND_NAMES.test(names) && !ABSOLUTE_NAME.test(names)
+    ? problem
+    : `${problem.split('"', 1)[0]}"[redacted]"`;
 }
 
 /** Log how many pages can render in the project worker, and what the others need. */
