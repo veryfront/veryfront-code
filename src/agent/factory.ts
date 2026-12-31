@@ -89,8 +89,7 @@ import {
 import { normalizeAgentDelegateIds } from "./runtime/agent-delegation-names.ts";
 import { readEvalEnvironmentContext } from "./runtime/eval-environment-context-scope.ts";
 import { normalizeEagerLoadingConfig } from "./eager-loading-config.ts";
-import { filtersStreamedPII, parseAgentSecurityConfig } from "./agent-security-config.ts";
-import { isStreamingTurn } from "./middleware/turn-validation.ts";
+import { normalizeAgentSecurityConfig } from "./agent-security-config.ts";
 import {
   assertActsForPersonWithinAgent,
   listActsForPeopleCapabilities,
@@ -703,7 +702,6 @@ function createAgent<TOutput = never>(
     typeof authoredConfig.id === "string" ? authoredConfig.id : undefined,
   );
   const config = normalizeEagerLoadingConfig(authoredConfig);
-  const security = parseAgentSecurityConfig(config.security);
   if (
     typeof config.id === "string" &&
     IntrinsicReflectApply(IntrinsicStringTrim, config.id, []).length === 0
@@ -717,6 +715,7 @@ function createAgent<TOutput = never>(
   }
 
   const id = config.id ?? generateAgentId();
+  const security = normalizeAgentSecurityConfig(config.security, id);
   const actsForPeople = snapshotActsForPeople(config.actsForPeople, id);
   const delegates = config.tools === false
     ? undefined
@@ -754,7 +753,7 @@ function createAgent<TOutput = never>(
       ? {}
       : { providerTools: resolveProviderToolsConfiguration(config) }),
     model: resolveConfiguredAgentModel(config.model),
-    ...(security === undefined ? {} : { security }),
+    ...(config.security === undefined ? {} : { security }),
     ...(actsForPeople === undefined ? {} : { actsForPeople }),
   };
   lockAgentSharing(publicConfig, sharing);
@@ -894,20 +893,21 @@ if (!("__vfAgentFactory" in globalThis)) {
  * The security middleware does not impose any input character limit: agent
  * input (latest user message plus conversation history and structured tool
  * results) can be arbitrarily large. Prompt-injection pattern blocking and
- * output PII filtering still apply. Streamed answers are filtered only when the
- * agent sets `security.output.filterStreamedPII`.
+ * output PII filtering still apply.
  */
 export function resolveSecurityMiddleware(
   config: Pick<AgentConfig, "security" | "middleware">,
 ): AgentMiddleware[] {
   if (config.security === false) return config.middleware ?? [];
-  const input = { blockedPatterns: COMMON_BLOCKED_PATTERNS.promptInjection };
-  const inputOnly = securityMiddleware({ input });
-  const inputAndOutput = securityMiddleware({ input, output: { filterPII: true } });
-  const filterStreams = filtersStreamedPII(config.security);
   return [
-    (context, next) =>
-      (isStreamingTurn(context) && !filterStreams ? inputOnly : inputAndOutput)(context, next),
+    securityMiddleware({
+      input: {
+        blockedPatterns: COMMON_BLOCKED_PATTERNS.promptInjection,
+      },
+      output: {
+        filterPII: true,
+      },
+    }),
     ...(config.middleware ?? []),
   ];
 }

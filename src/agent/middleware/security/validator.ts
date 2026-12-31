@@ -549,17 +549,6 @@ export function createStreamingPIIFilter(json = false) {
   };
 }
 
-/** Apply the default masking of complete answers to a finished response. */
-export function filterCompleteResponsePII(
-  agentId: string,
-  response: AgentResponse,
-): Promise<AgentResponse> {
-  return securityMiddleware({ output: { filterPII: true } })(
-    { agentId, input: [], platform: undefined },
-    () => Promise.resolve(response),
-  );
-}
-
 /**
  * Report violations to the configured handler
  */

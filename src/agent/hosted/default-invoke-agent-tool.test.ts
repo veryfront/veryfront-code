@@ -2200,13 +2200,20 @@ it("invoke_agent retains authored child batching controls through actual provide
   }
 });
 
+const MASK_STREAMS = { output: { filterStreamedPII: true } } as const;
+
 for (
-  const [security, expected] of [
-    [undefined, "Contact user@example.org"],
-    [{ output: { filterStreamedPII: true } }, "Contact [EMAIL]"],
+  const [childSecurity, inheritedSecurity, expected] of [
+    [undefined, undefined, "Contact user@example.org"],
+    [MASK_STREAMS, undefined, "Contact [EMAIL]"],
+    // A child with its own definition keeps its own setting.
+    [undefined, MASK_STREAMS, "Contact user@example.org"],
+    // A child without a definition runs with the setting of the calling agent.
+    ["no definition", undefined, "Contact user@example.org"],
+    ["no definition", MASK_STREAMS, "Contact [EMAIL]"],
   ] as const
 ) {
-  it(`invoke_agent applies child security ${JSON.stringify(security)} to its streamed answer`, async () => {
+  it(`invoke_agent streams "${expected}" with child security ${JSON.stringify(childSecurity)} and caller security ${JSON.stringify(inheritedSecurity)}`, async () => {
     const provider = "child-mask-fixture";
     const unregister = registerModelProvider(provider, () => ({
       provider,
@@ -2231,18 +2238,27 @@ for (
     try {
       const result = await executeDefaultHostedInvokeAgentTool(
         createTestOptions({
+          context: {
+            authToken: "token-123",
+            projectId: "project-123",
+            branchId: null,
+            model: `${provider}/model`,
+          },
           config: { mcpServers: [], studioMcpUrl: undefined },
           options: {
             resolveModelId: (model) => model,
             resolveProvider: () => provider,
             resolveChildAgentExecutionConfig: () =>
-              Promise.resolve({
-                system: "Child instructions.",
-                model: `${provider}/model`,
-                ...(security === undefined ? {} : { security }),
-                toolNames: [],
-                availableSkillIds: [],
-              }),
+              Promise.resolve(
+                childSecurity === "no definition" ? undefined : {
+                  system: "Child instructions.",
+                  model: `${provider}/model`,
+                  ...(childSecurity === undefined ? {} : { security: childSecurity }),
+                  toolNames: [],
+                  availableSkillIds: [],
+                },
+              ),
+            inheritedSecurity,
             createRemoteToolSource: () => ({
               id: "empty",
               listTools: () => Promise.resolve([]),

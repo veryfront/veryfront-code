@@ -243,6 +243,8 @@ export type DefaultHostedInvokeAgentToolOptions<TContext extends DefaultHostedIn
     trace: DefaultHostedInvokeAgentTrace;
     setTraceAttributes: (attributes: DefaultHostedInvokeAgentTraceAttributes) => void;
     createBashTool: AgentServiceSandboxToolsOptions["createBashTool"];
+    /** Protections of the calling agent, for a child that has no definition of its own. */
+    inheritedSecurity?: AgentSecurityConfig;
     /** Whether `resolveModelId` names models that run through Veryfront Cloud. */
     hostedModel?: boolean;
     resolveModelId: (model: string) => string;
@@ -792,9 +794,10 @@ async function executeForkTask<TContext extends DefaultHostedInvokeAgentContext>
       ...(runtimeOptions.childConfig?.parallelToolCalls === undefined
         ? {}
         : { parallelToolCalls: runtimeOptions.childConfig.parallelToolCalls }),
-      ...(runtimeOptions.childConfig?.security === undefined
-        ? {}
-        : { security: runtimeOptions.childConfig.security }),
+      // A child without its own definition is a fork of the parent.
+      security: runtimeOptions.childConfig
+        ? runtimeOptions.childConfig.security
+        : options.inheritedSecurity,
       toolCallId: execution.toolCallId,
       contextModel: scopedOptions.context.model,
       defaultModel: options.defaultModel ?? DEFAULT_USER_AGENT_MODEL,

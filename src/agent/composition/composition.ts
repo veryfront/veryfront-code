@@ -2,7 +2,6 @@ import { markDirectToolIdentity } from "#veryfront/tool/direct-identity.ts";
 import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { readAgentAvatarUrl } from "#veryfront/agent/runtime-agent-config.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
-import { filterCompleteResponsePII } from "../middleware/security/validator.ts";
 /**
  * Agent Composition and Registry
  *
@@ -223,7 +222,7 @@ export function agentAsTool(
             toolName: options.toolName ?? `agent_${agent.id}`,
             toolInput: options.toolInput ?? { input },
             execute: async (control) => {
-              const streamed = await runAgentAsStreamingTool(
+              const response = await runAgentAsStreamingTool(
                 agent,
                 input,
                 getRuntimeSourceIntegrationPolicyFromContext(context),
@@ -231,10 +230,6 @@ export function agentAsTool(
                 options.publishChildStream,
                 control,
               );
-              // The calling agent gets a complete answer, so it is masked like one.
-              const response = agent.config.security === false
-                ? streamed
-                : await filterCompleteResponsePII(agent.id, streamed);
 
               setActiveSpanAttributes({
                 "agent.tool_calls": response.toolCalls.length,

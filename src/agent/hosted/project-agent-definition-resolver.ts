@@ -259,7 +259,7 @@ function readSourceSecurity(
       : undefined;
   }
   try {
-    return parseRuntimeAgentMarkdownSecurity(source);
+    return parseRuntimeAgentMarkdownSecurity(agentId, source);
   } catch (error) {
     throw unsupportedSource(
       agentId,

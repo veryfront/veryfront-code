@@ -1,3 +1,4 @@
+import type { AgentSecurityConfig } from "#veryfront/agent/agent-security-config.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import { hasExplicitHostedToolName } from "#veryfront/agent/hosted/runtime-request-config.ts";
 import { inheritHostedChildInferenceAuthority } from "./inference-credential.ts";
@@ -404,6 +405,7 @@ export function buildHostedChildGlobalTools(
         delegates: input.childConfig.delegateIds,
         selfId: input.childAgentId,
         taskContext: input.childToolContext,
+        security: input.childConfig.security,
       })
       : {}),
   };
@@ -606,7 +608,7 @@ function bindHostedDeploymentProjectId(
 export function createInvokeAgentTool(
   context: NodeVeryfrontCloudAgentServiceContext,
   childContext: ChildRunContext,
-  options?: { requireDurable?: boolean },
+  options?: { requireDurable?: boolean; inheritedSecurity?: AgentSecurityConfig },
 ) {
   bindHostedDeploymentProjectId(context, childContext);
   return createDefaultHostedInvokeAgentTool({
@@ -652,6 +654,7 @@ export function createInvokeAgentTool(
     createRemoteToolSource: getRemoteToolSourceFactory(context),
     createToolsFromRemoteDefinitions,
     requireDurableInvokeAgent: options?.requireDurable,
+    inheritedSecurity: options?.inheritedSecurity,
   });
 }
 
@@ -662,9 +665,14 @@ export function buildHostedDelegateTools(
     delegates: readonly string[];
     selfId: string;
     taskContext: ChildRunContext;
+    /** Protections of the calling agent. */
+    security?: AgentSecurityConfig;
   },
 ): HostToolSet {
-  const invokeAgent = createInvokeAgentTool(context, input.taskContext, { requireDurable: true });
+  const invokeAgent = createInvokeAgentTool(context, input.taskContext, {
+    requireDurable: true,
+    inheritedSecurity: input.security,
+  });
   return buildAgentDelegateTools({
     delegates: input.delegates,
     selfId: input.selfId,

@@ -9,8 +9,9 @@ versions are listed at
 ### Changed: Choose whether streamed answers are masked
 
 Streamed answers are not masked by default. This covers `stream()`, AG-UI, run
-events, `onChunk`, the saved conversation and the final response passed to
-`onFinish`. Complete answers from `generate()` are still masked by default.
+events, `onChunk` and the saved conversation. Complete answers from `generate()`
+and the final `text` that `agent()` passes to `onFinish` are still masked by
+default.
 
 To mask email addresses, phone numbers, US Social Security numbers and card
 numbers in streamed answers, set this on the agent:
@@ -23,9 +24,8 @@ security: {
 }
 ```
 
-`security: false` still disables all default protections. Any other `security`
-value, such as `true` or an unknown setting, now throws an error when the agent
-is created. Remove such values before you upgrade.
+`security: false` still disables all default protections. A `security` setting
+that has no effect, such as a misspelled name, now logs a warning.
 
 ### Fixed: Phone masking leaves plain numbers unchanged
 

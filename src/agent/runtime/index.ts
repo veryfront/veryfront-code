@@ -148,7 +148,7 @@ import {
 } from "#veryfront/platform/compat/error-introspection.ts";
 import { createAgentMemory, type Memory, NoMemory } from "#veryfront/agent/memory/index.ts";
 import { normalizeEagerLoadingConfig } from "#veryfront/agent/eager-loading-config.ts";
-import { filtersStreamedPII } from "#veryfront/agent/agent-security-config.ts";
+import { normalizeAgentSecurityConfig } from "#veryfront/agent/agent-security-config.ts";
 import { beginMemoryTransaction } from "#veryfront/agent/memory/memory.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -219,7 +219,6 @@ import {
   getTurnMessageValidator,
   getTurnProviderRequestValidator,
   markStatefulTurn,
-  markStreamingTurn,
 } from "#veryfront/agent/middleware/turn-validation.ts";
 import { tryGetCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import type { Tool, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
@@ -4195,7 +4194,9 @@ export class AgentRuntime {
     this.id = id;
     // Direct construction skips agent(), so resolve the eager fields here too.
     this.config = { ...normalizeEagerLoadingConfig(config) };
-    this.#filterStreamedPII = filtersStreamedPII(this.config.security);
+    const security = normalizeAgentSecurityConfig(this.config.security, id);
+    if (this.config.security !== undefined) this.config.security = security;
+    this.#filterStreamedPII = security ? security.output?.filterStreamedPII === true : false;
     if (ObjectGetPrototypeOf(config) === null) ObjectSetPrototypeOf(this.config, null);
     // Direct construction (ag-ui, forks, internal run streams, public callers)
     // must close `tools: false` exactly as agent() does: startup tools/skill,
@@ -5107,7 +5108,6 @@ export class AgentRuntime {
         data: context,
         platform: detectPlatform(),
       };
-      markStreamingTurn(agentContext);
       const chain = new MiddlewareChain(this.config.middleware);
 
       // Persist only after the middleware chain accepted this turn, so a

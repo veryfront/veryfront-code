@@ -799,7 +799,14 @@ depends on how you read the answer:
 - **Complete answers** from `generate()`, and answers an agent returns when
   another agent calls it as a tool, are masked by default.
 - **Streamed answers** are not masked by default. This covers `stream()`, AG-UI,
-  run events, `onChunk`, the saved conversation and the final response.
+  run events, `onChunk` and the saved conversation.
+- **The response passed to `onFinish`** differs from the stream. For an agent
+  created with `agent()`, its `text` and structured output are masked by
+  default. Its `messages` match the stream.
+
+If a streamed turn delivers no text from the model, for example because a
+middleware returned the answer, an agent created with `agent()` streams its
+masked `text`.
 
 To mask streamed answers too, set `filterStreamedPII` on the agent:
 
@@ -821,7 +828,12 @@ security:
     filterStreamedPII: true
 ```
 
-An unknown or invalid `security` value throws an error when the agent is created.
+A child agent that has no definition of its own uses the setting of the agent
+that starts it.
+
+`filterStreamedPII` must be `true` or `false`, otherwise creating the agent
+throws an error. Any other unknown `security` value or setting has no effect.
+The agent keeps its default protections and logs a warning that names the setting.
 
 | Data                      | Label           | What the agent masks                                                                                                                                                                                                                             |
 | ------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

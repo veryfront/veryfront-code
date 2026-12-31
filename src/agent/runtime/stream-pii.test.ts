@@ -2,6 +2,10 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
+import {
+  __registerLogRecordEmitter,
+  __resetLogRecordEmitterForTests,
+} from "#veryfront/utils/logger/logger.ts";
 import { cacheMiddleware } from "../middleware/cache/cache.ts";
 import { agent } from "../factory.ts";
 import { encodeConversationRunEvents } from "../conversation/run-events.ts";
@@ -12,7 +16,10 @@ import {
 } from "../middleware/security/validator.ts";
 import { type AgentResponse, getTextFromParts, type Message } from "../types.ts";
 import { createRuntimeAgentDefinitionFromAgent } from "../project/agent-runtime.ts";
-import { parseRuntimeAgentMarkdownDefinition } from "./agent-definition.ts";
+import {
+  getRuntimeAgentMarkdownDefinitionSchema,
+  parseRuntimeAgentMarkdownDefinition,
+} from "./agent-definition.ts";
 import { createRuntimeAgentFromMarkdownDefinition } from "./agent-markdown-adapter.ts";
 import { AgentRuntime } from "./index.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
@@ -276,13 +283,10 @@ describe("streamed assistant PII", () => {
       ["legacy", ["Contact user.", "name@example.org"], MASK_STREAMS],
       ["shadow", ["Contact ", "user@", "example.", "org"], MASK_STREAMS],
       ["active", ["Contact user@exa", "mple.org"], MASK_STREAMS],
-      ["factory", ["Contact user@", "example.org"], undefined],
+      ["factory", ["Contact user@", "example.org"], { output: { filterStreamedPII: false } }],
       ["legacy", ["Contact user@", "example.org"], undefined],
       ["shadow", ["Contact user@", "example.org"], undefined],
       ["active", ["Contact user@", "example.org"], undefined],
-      ["factory", ["Contact user@", "example.org"], {}],
-      ["factory", ["Contact user@", "example.org"], { output: { filterStreamedPII: false } }],
-      ["factory", ["Contact user@", "example.org"], false],
     ] as const
   ) {
     const masked = security === MASK_STREAMS;
@@ -342,45 +346,11 @@ describe("streamed assistant PII", () => {
         run: expected,
         chunks: expected,
         saved: expected,
-        final: [expected],
+        // agent() masks the final text either way.
+        final: [mode === "factory" ? "Contact [EMAIL]" : expected],
         messages: [expected],
       });
       if (!masked) assertEquals(observed, [...chunks]);
-    });
-  }
-
-  for (const mode of ["factory", "direct"] as const) {
-    it(`${mode} leaves answers without a provider stream unmasked by default`, async () => {
-      const model = scriptedModel([{ text: "unused" }]);
-      const text = '{ "email": "user@example.org", "ratio": 1.0 }';
-      const config = {
-        model: model.modelId,
-        system: "Answer.",
-        resolveModelTransport: async () => ({ model }),
-        middleware: [async (): Promise<AgentResponse> => ({
-          text,
-          messages: [{ id: "answer", role: "assistant", parts: [{ type: "text", text }] }],
-          toolCalls: [],
-          status: "completed",
-        })],
-      };
-      const chunks: string[] = [];
-      const finished: AgentResponse[] = [];
-      const callbacks = {
-        onChunk: (chunk: string) => chunks.push(chunk),
-        onFinish: (response: AgentResponse) => finished.push(response),
-      };
-      const messages: Message[] = [{
-        id: "request",
-        role: "user",
-        parts: [{ type: "text", text: "Contact?" }],
-      }];
-      const response = mode === "factory"
-        ? (await agent(config).stream({ messages, ...callbacks })).toDataStreamResponse()
-        : new Response(await new AgentRuntime("plain", config).stream(messages, {}, callbacks));
-      assertEquals((await response.text()).includes("[EMAIL]"), false);
-      assertEquals(chunks, [text]);
-      assertEquals(finished.map((result) => [result.text, reply(result.messages)]), [[text, text]]);
     });
   }
 
@@ -422,27 +392,60 @@ describe("streamed assistant PII", () => {
     assertEquals(wire.includes('"type":"error"'), true);
   });
 
-  for (
-    const security of [
-      true,
-      null,
-      "mask",
-      [],
-      { filterStreamedPII: true },
-      { output: true },
-      { output: { filterPII: true } },
-      { output: { filterStreamedPii: true } },
-      { output: { filterStreamedPII: "true" } },
-      { output: { filterStreamedPII: null } },
-    ]
-  ) {
-    it(`rejects security ${JSON.stringify(security)}`, () => {
+  for (const value of ["true", null]) {
+    it(`rejects filterStreamedPII ${JSON.stringify(value)}`, () => {
       const model = scriptedModel([{ text: "unused" }]);
-      const config = { system: "Answer.", model: model.modelId, security: security as never };
-      assertThrows(() => agent(config), Error, 'Agent "security');
-      assertThrows(() => new AgentRuntime("invalid", config), Error, 'Agent "security');
+      const config = {
+        system: "Answer.",
+        model: model.modelId,
+        security: { output: { filterStreamedPII: value } } as never,
+      };
+      const message = '"security.output.filterStreamedPII" must be true or false';
+      assertThrows(() => agent(config), Error, message);
+      assertThrows(() => new AgentRuntime("invalid", config), Error, message);
     });
   }
+
+  it("warns once per agent about security settings that have no effect", () => {
+    const warnings: string[] = [];
+    __registerLogRecordEmitter((entry) => {
+      if (entry.level === "warn") warnings.push(entry.message);
+    });
+    try {
+      const cases: Array<[security: unknown, named: string]> = [
+        [true, "security"],
+        [null, "security"],
+        [{ filterStreamedPII: true }, "security.filterStreamedPII"],
+        [{ output: "mask" }, "security.output"],
+        [{ output: { filterStreamedPii: true } }, "security.output.filterStreamedPii"],
+        [
+          { extra: 1, output: { ...MASK_STREAMS.output, other: 1 } },
+          "security.extra, security.output.other",
+        ],
+      ];
+      cases.forEach(([security, named], index) => {
+        warnings.length = 0;
+        const id = `ignored-security-${index}`;
+        const config = { id, system: "Answer.", security: security as never };
+        const assistant = agent(config);
+        // Hosted runs rebuild the runtime from either config on every request.
+        new AgentRuntime(id, assistant.config);
+        new AgentRuntime(id, config);
+        assertEquals(warnings, [
+          `Agent "${id}" has security settings that have no effect: ${named}. ` +
+          "To mask streamed answers, set security.output.filterStreamedPII to true.",
+        ]);
+        assertEquals(assistant.config.security, index === 5 ? MASK_STREAMS : undefined);
+      });
+      warnings.length = 0;
+      for (const security of [undefined, false, {}, { output: {} }, MASK_STREAMS] as const) {
+        agent({ id: "valid-security", system: "Answer.", security });
+      }
+      assertEquals(warnings, []);
+    } finally {
+      __resetLogRecordEmitterForTests();
+    }
+  });
 
   it("carries the setting from code and Markdown agents into their serialized definition", async () => {
     const code = agent({ id: "code-mask", system: "Answer.", security: MASK_STREAMS });
@@ -458,8 +461,20 @@ describe("streamed assistant PII", () => {
     const runtime = createRuntimeAgentFromMarkdownDefinition(definition);
     assertEquals(runtime.config.security, MASK_STREAMS);
     assertEquals((await createRuntimeAgentDefinitionFromAgent(runtime)).security, MASK_STREAMS);
-    for (const invalid of ["true", "", "{ output: { filterStreamedPii: true } }"]) {
-      assertThrows(() => parse(invalid), Error, 'Agent "security');
+    for (const ignored of ["true", "", "{ output: { filterStreamedPii: true } }"]) {
+      assertEquals(parse(ignored).security, undefined);
     }
+    assertThrows(() => parse('{ output: { filterStreamedPII: "yes" } }'), Error, "true or false");
+
+    // A definition that was serialized with ignored settings stays valid.
+    const schema = getRuntimeAgentMarkdownDefinitionSchema();
+    for (const ignored of [true, null, { output: { filterPII: true } }]) {
+      assertEquals(schema.parse({ ...definition, security: ignored }).security, undefined);
+    }
+    assertEquals(
+      schema.safeParse({ ...definition, security: { output: { filterStreamedPII: "yes" } } })
+        .success,
+      false,
+    );
   });
 });
