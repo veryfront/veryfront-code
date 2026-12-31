@@ -154,7 +154,7 @@ async function checkFile(
   input: UnsupportedAuthoringInput,
   warn: Warn,
 ): Promise<void> {
-  const source = file.source ?? await readOnceReadable(file.path, input);
+  const source = file.source ?? await readUnlessFailed(file.path, input);
   if (!source || source.length > MAX_SOURCE_LENGTH) return;
 
   const key = [input.projectId, input.releaseId ?? "", file.path];
@@ -207,7 +207,7 @@ async function checkFile(
 }
 
 /** Read a project file, but don't try again after a failure. */
-async function readOnceReadable(
+async function readUnlessFailed(
   path: string,
   input: UnsupportedAuthoringInput,
 ): Promise<string | undefined> {
