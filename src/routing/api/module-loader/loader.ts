@@ -3301,10 +3301,10 @@ async function buildTranspiledModuleSource(
   const isPage = options.renderStylesheets !== undefined;
   const contentKey = contentInputsKey(options.renderContent);
   // Resolved decorator options come from outside the source snapshot, so the
-  // reuse key does not describe them. A page checked in the background is
-  // built once.
+  // reuse key does not describe them. A caller that asks for the sources gets
+  // them only from a build. A page checked in the background is built once.
   const reusable = options.resolvedDecoratorOptions === undefined && contentKey !== undefined &&
-    !(isPage && options.background);
+    options.renderSources === undefined && !(isPage && options.background);
   const scope = reusable
     ? [
       buildProjectKey(options.projectDir),

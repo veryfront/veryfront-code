@@ -1463,7 +1463,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         cycle,
         { title: 1n },
         { title: "x".repeat(200_001) },
-        { items: new Array(50_000) },
+        { items: Object.assign([], { length: 250_000 }) },
         { items: aliased },
         Object.fromEntries(Array.from({ length: 100_000 }, (_, index) => [`name${index}`, 1])),
         Object.defineProperty({ title: "one" }, "toJSON", { value: () => "one" }),
@@ -1484,6 +1484,57 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(await isBuilt([layout], { title: "one", day }, background), true);
       snapshot.fingerprint = "fingerprint-2";
       assertEquals(await isBuilt([layout], { title: "one", day }), true);
+    });
+
+    it("builds a page again for its sources, other versions, and once it is dropped", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "page.tsx");
+      await fs.writeTextFile(modulePath, "export default () => null;");
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-page-again" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const isBuilt = async (more: Partial<Parameters<typeof prepareRenderModule>[0]> = {}) => {
+        const before = reads(modulePath);
+        await runWithRequestContext(
+          { projectSlug: "page-again-slug", projectId: "page-again", token: "test-token" },
+          () => prepareRenderModule({ projectDir, modulePath, adapter: counted, ...more }),
+        );
+        return reads(modulePath) > before;
+      };
+
+      assertEquals([await isBuilt(), await isBuilt()], [true, false]);
+      for (let time = 0; time < 2; time++) {
+        const sources = new Map<string, string>();
+        assertEquals(await isBuilt({ sources }), true);
+        assertEquals(sources.size, 1);
+      }
+      const dependencies = { a: "1.0.0" };
+      assertEquals([await isBuilt({ dependencies }), await isBuilt({ dependencies })], [
+        true,
+        false,
+      ]);
+      clearTranspiledModuleSourcesForProject(["another-project"]);
+      assertEquals(await isBuilt(), false);
+      clearTranspiledModuleSourcesForProject(["page-again"]);
+      assertEquals([await isBuilt(), await isBuilt()], [true, false]);
+    });
+
+    it("fails a page that cannot build once while the snapshot is unchanged", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "page.tsx");
+      await fs.writeTextFile(modulePath, "export default () => <p>;");
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-page-failure" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const prepare = () => prepareRenderModule({ projectDir, modulePath, adapter: counted });
+
+      const error = await assertRejects(prepare);
+      const readsPerBuild = reads(modulePath);
+      assertEquals(String(await assertRejects(prepare)), String(error));
+      assertEquals(reads(modulePath), readsPerBuild);
+      await fs.writeTextFile(modulePath, "export default () => null;");
+      snapshot.fingerprint = "fingerprint-2";
+      await prepare();
     });
 
     it("does not reuse a component built with other package versions", async () => {
