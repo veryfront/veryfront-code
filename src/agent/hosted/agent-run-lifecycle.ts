@@ -168,6 +168,7 @@ export interface CreateHostedRootRunLifecycleRuntimeAdapterInput {
 const HOSTED_RUN_BILLING_USAGE_KEYS = [
   "billableInputTokens",
   "billableOutputTokens",
+  // Internal provider costs in USD. Customer charges use costCredits.
   "providerInputCostUsd",
   "providerOutputCostUsd",
   "providerCostUsd",
