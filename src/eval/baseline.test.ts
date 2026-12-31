@@ -326,36 +326,6 @@ describe("eval/baseline", () => {
         regressed: false,
       },
       {
-        name: "costUsd",
-        family: "usage",
-        baselineValue: 0.1,
-        currentValue: 0.11,
-        delta: 0.009999999999999995,
-        percentDelta: 0.09999999999999995,
-        threshold: null,
-        regressed: false,
-      },
-      {
-        name: "veryfrontChargeUsd",
-        family: "usage",
-        baselineValue: 0.05,
-        currentValue: 0.07,
-        delta: 0.020000000000000004,
-        percentDelta: 0.4000000000000001,
-        threshold: null,
-        regressed: false,
-      },
-      {
-        name: "veryfrontBilledUsd",
-        family: "usage",
-        baselineValue: 0.2,
-        currentValue: 0.21,
-        delta: 0.009999999999999981,
-        percentDelta: 0.049999999999999906,
-        threshold: null,
-        regressed: false,
-      },
-      {
         name: "costCredits",
         family: "usage",
         baselineValue: 1,
@@ -386,14 +356,16 @@ describe("eval/baseline", () => {
       gated.budgetDeltas.map((delta) => [delta.name, delta.regressed]),
       [
         ["totalTokens", true],
-        ["costUsd", false],
-        ["veryfrontChargeUsd", true],
-        ["veryfrontBilledUsd", false],
         ["costCredits", false],
         ["p95Ms", true],
       ],
-      "billing-charge budgets are reported and gated by name",
+      "only tokens, credits and latency are compared",
     );
+
+    const withinBudget = compareEvalReports(current, baseline, {
+      usageIncreaseThreshold: 0.3,
+    });
+    assertEquals(withinBudget.regressed, false, "a USD increase alone cannot regress a run");
   });
 
   it("rejects mismatched baselines and invalid regression policies", () => {
