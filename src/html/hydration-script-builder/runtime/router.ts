@@ -322,9 +322,13 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       try {
         const response = await env.fetch(url, { ...options, signal: controller.signal });
         clearTimeout(timeout);
+        if (response.ok) {
+          // The caller still reads the body, which can stall too. Once it is read,
+          // stopping the request changes nothing.
+          setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+          return response;
+        }
         callerSignal?.removeEventListener("abort", abortFromCaller);
-
-        if (response.ok) return response;
 
         if (response.status >= 500 && attempt < maxRetries) {
           log("Server error, retrying...", response.status);
@@ -337,8 +341,8 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
         clearTimeout(timeout);
         callerSignal?.removeEventListener("abort", abortFromCaller);
 
-        if ((error as Error).name === "AbortError" && callerSignal?.aborted) throw error;
-        if (attempt === maxRetries) throw error;
+        // After a timeout the browser loads the page itself, which has more time.
+        if ((error as Error).name === "AbortError" || attempt === maxRetries) throw error;
 
         log("Fetch failed, retrying...", (error as Error).message);
         await sleep(Math.pow(2, attempt) * 500);
