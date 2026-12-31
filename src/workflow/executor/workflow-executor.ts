@@ -238,7 +238,7 @@ export class WorkflowExecutor {
   private stepExecutor: StepExecutor;
   private checkpointManager: CheckpointManager;
   private dagExecutor: DAGExecutor;
-  private workflows = new Map<string, RegisteredWorkflow>();
+  private readonly workflows = new Map<string, RegisteredWorkflow>();
   private blobResolver?: BlobResolver;
   private activeRunControllers = new Map<string, AbortController>();
   private cancellationUpdates = new Map<string, Promise<void>>();

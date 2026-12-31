@@ -281,6 +281,14 @@ export class FetchMock {
   }
 }
 
+function matchesAttribute(
+  attributes: MockElement["attributes"],
+  name: string,
+  value: string | undefined,
+): boolean {
+  return value === undefined ? name in attributes : attributes[name] === value;
+}
+
 /**
  * Helper function to match an element against a CSS selector
  * Supports: tag, [attr], [attr="value"], [attr='value']
@@ -303,11 +311,7 @@ function matchesSelector(element: MockElement, selector: string): boolean {
     if (!element.attributes) return false;
     if (!attrName) continue;
 
-    if (attrValue !== undefined) {
-      if (element.attributes[attrName] !== attrValue) return false;
-    } else {
-      if (!(attrName in element.attributes)) return false;
-    }
+    if (!matchesAttribute(element.attributes, attrName, attrValue)) return false;
   }
 
   return true;
