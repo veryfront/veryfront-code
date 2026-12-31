@@ -532,10 +532,10 @@ describe("rendering/isolated-page-check", () => {
       } finally {
         __setIsolatedRenderCheckSinkForTests(undefined);
       }
-      return (lines.at(-1)?.problems as string[])[0];
+      return lines.at(-1)?.problems;
     };
     for (const name of ["react@^18 || 17", "@/lib/a.css", "../a.css", "@scope/pkg/part"]) {
-      assertEquals(loggedProblem(`the import "${name}" here`), `the import "${name}" here`);
+      assertEquals(loggedProblem(`the import "${name}" here`), [`the import "${name}" here`]);
     }
     const hidden = [
       "/srv/a",
@@ -546,7 +546,7 @@ describe("rendering/isolated-page-check", () => {
       'a"/srv/a',
     ];
     for (const name of hidden) {
-      assertEquals(loggedProblem(`the import "${name}" here`), 'the import "[redacted]"');
+      assertEquals(loggedProblem(`the import "${name}" here`), ['the import "[redacted]"']);
     }
   });
 
