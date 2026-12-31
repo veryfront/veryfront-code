@@ -6,29 +6,11 @@ versions are listed at
 
 ## Unreleased
 
-### Fixed: MDX providers apply to runtime pages
+## 0.1.1299 - 2026-12-31
 
-`MDXProvider` from `veryfront/mdx` now supplies component overrides to pages
-rendered by the server and hydrated in the browser, in both routers. Existing
-providers whose overrides had no effect now apply them. Pages without a
-provider keep the same markup. Explicit page `components` still take precedence.
-Releases built before this version apply the provider in the browser too, without
-a new deployment.
+### Breaking
 
-### Changed: Set eval budgets in credits
-
-Use `costCredits` for model comparison policies and recalculate your limits
-in credits. Legacy customer USD constraints fail as unmeasured, and USD
-charge objectives cannot score a candidate. If either run reports costs,
-the default comparison requires complete credits for both runs before
-it recommends promotion.
-
-Eval summaries omit customer USD totals. Baseline usage budgets compare
-`costCredits` and `totalTokens`. Update MLflow dashboards to use
-`cost_credits` in place of `cost_usd` and the Veryfront charge and billed
-USD metrics. The remaining provider USD metrics show internal costs.
-
-### Breaking: Complete OAuth connections in the same browser
+#### Complete OAuth connections in the same browser
 
 Complete an account connection in the browser that started it, within ten
 minutes. If you wrap the start or callback handlers in your own routes, forward
@@ -45,7 +27,7 @@ Affected exports
 
 - `./oauth#OAuthCallbackHandlerOptions changed`
 
-### Breaking: Update agent route inputs
+#### Update agent route inputs
 
 Pass route context with `agent.respond(request, { context })`. The one-argument
 form still works and ignores the body's `context` field. Keep system instructions
@@ -63,7 +45,7 @@ Affected exports
 
 - `./agent#Agent changed`
 
-### Breaking: Agent memory lasts for one request, tool call or workflow step
+#### Agent memory lasts for one request, tool call or workflow step
 
 If you set `memory` on an agent, send the full conversation with each request to
 `createAgUiHandler`, `createAgUiRuntimeHandler` or `agent.respond()`. Each request
@@ -76,7 +58,7 @@ full input for each eval example, repetition and local agent trigger run.
 Direct calls to `agent.generate()` and `agent.stream()` keep their history
 on the instance as before.
 
-### Breaking: Skill scripts take arguments, not environment variables
+#### Skill scripts take arguments, not environment variables
 
 `veryfront__execute_skill_script` no longer has an `env` input. This affects only
 skills whose instructions tell the agent to set a variable for a script. Pass the
@@ -88,16 +70,7 @@ skill scripts itself. Without a sandbox credential, the tool now returns an erro
 Set `SANDBOX_AUTH_TOKEN` or `VERYFRONT_API_TOKEN` there. `veryfront dev`,
 `veryfront start` and a self-hosted `veryfront serve` run scripts as before.
 
-### Added: Optional configuration from the RAG guide
-
-You can keep your existing configuration. See the [RAG guide](docs/guides/build-a-rag-app.md)
-for the optional settings.
-
-Affected exports
-
-- `./embedding#UploadHandlerConfig changed`
-
-### Breaking: Set the request size for large API uploads
+#### Set the request size for large API uploads
 
 This affects only apps that you host yourself. Sites that Veryfront hosts accept
 the same requests as before.
@@ -121,6 +94,43 @@ Affected exports
 
 - `.#APIRoute changed`
 - `./workflow#WorkflowHandlerOptions changed`
+
+### Added
+
+#### Optional configuration from the RAG guide
+
+You can keep your existing configuration. See the [RAG guide](docs/guides/build-a-rag-app.md)
+for the optional settings.
+
+Affected exports
+
+- `./embedding#UploadHandlerConfig changed`
+
+### Changed
+
+#### Set eval budgets in credits
+
+Use `costCredits` for model comparison policies and recalculate your limits
+in credits. Legacy customer USD constraints fail as unmeasured, and USD
+charge objectives cannot score a candidate. If either run reports costs,
+the default comparison requires complete credits for both runs before
+it recommends promotion.
+
+Eval summaries omit customer USD totals. Baseline usage budgets compare
+`costCredits` and `totalTokens`. Update MLflow dashboards to use
+`cost_credits` in place of `cost_usd` and the Veryfront charge and billed
+USD metrics. The remaining provider USD metrics show internal costs.
+
+### Fixed
+
+#### MDX providers apply to runtime pages
+
+`MDXProvider` from `veryfront/mdx` now supplies component overrides to pages
+rendered by the server and hydrated in the browser, in both routers. Existing
+providers whose overrides had no effect now apply them. Pages without a
+provider keep the same markup. Explicit page `components` still take precedence.
+Releases built before this version apply the provider in the browser too, without
+a new deployment.
 
 ## 0.1.1298 - 2026-12-30
 
