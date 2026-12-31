@@ -84,9 +84,8 @@ describe("disk dependency backend", () => {
           "--allow-read",
           "--allow-write",
           "--allow-env",
-          // Reuse the parent test run's locked, installed dependencies.
-          "--node-modules-dir=manual",
           "--frozen",
+          "--cached-only",
           `--config=${fileURLToPath(config)}`,
           fileURLToPath(script),
           directory,

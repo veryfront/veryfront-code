@@ -5,6 +5,7 @@ import {
 } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { getSSRReactRuntimeCacheScope } from "#veryfront/transforms/esm/http-cache-helpers.ts";
+import { prefetchReactServerRuntime } from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import {
   captureLocalReactPeers,
@@ -527,6 +528,19 @@ export class RenderPipeline {
       config: this.config.config,
       reactPeers,
     });
+  }
+
+  /** Download the React server runtime while the page's modules load. */
+  private prefetchReactRuntime(options: RenderOptions): void {
+    this.getReactVersion(
+      options.dependencyPinningCacheKey,
+      options.dependencyPinningDependencies,
+      options.dependencyPinningConfiguredVersions,
+      options.reactPeers,
+    ).then(
+      (version) => prefetchReactServerRuntime(version, this.config.adapter, options.reactPeers),
+      () => {},
+    );
   }
 
   private async usesServerClientBoundaries(
@@ -1859,6 +1873,7 @@ export class RenderPipeline {
     }
 
     setupSSRGlobals();
+    if (!isSSRIsolationEnabled()) this.prefetchReactRuntime(options);
 
     if (this.config.mode === "development") {
       clearSSRModuleCacheForProject(projectId, { preserveActiveTransforms: true });

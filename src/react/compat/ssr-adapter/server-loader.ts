@@ -238,6 +238,37 @@ export function getProjectReact(
   });
 }
 
+/**
+ * Start downloading React and react-dom/server into the HTTP bundle cache.
+ *
+ * Nothing is imported. The later getProjectReact() and getReactDOMServer()
+ * calls make the same cache request, so they join these downloads instead of
+ * starting them after the page's own imports finish. Failures are left for
+ * those calls to report.
+ */
+export function prefetchReactServerRuntime(
+  version?: string,
+  adapter?: RuntimeAdapter,
+  reactPeers?: LocalReactPeerSnapshot,
+): void {
+  if (getRuntimeModuleLoader(adapter) || serverModuleLoader !== loadFromCachedHttpModule) return;
+  let normalizedVersion: string;
+  try {
+    normalizedVersion = resolveReactVersion(version, reactPeers);
+  } catch {
+    return;
+  }
+  const urls = getReactUrls(normalizedVersion);
+  const cacheDir = getHttpBundleCacheDir();
+  for (const label of ["react", "react-dom/server"] as const) {
+    const url = urls[label];
+    if (!url || getLocalReactPath(label, normalizedVersion, reactPeers)) continue;
+    cacheModuleToLocal(url, cacheDir, normalizedVersion).catch((error) => {
+      logger.debug("React runtime prefetch failed", { label, error: String(error) });
+    });
+  }
+}
+
 export function getReactDOMServer(
   version?: string,
   adapter?: RuntimeAdapter,
