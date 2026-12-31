@@ -1,5 +1,4 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
-import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import "#veryfront/schemas/_test-setup.ts";
@@ -7,33 +6,34 @@ import { tool } from "#veryfront/tool/factory.ts";
 import { missingToolEnvironmentVariable } from "./tool-environment.ts";
 
 describe("tool environment requirements", () => {
-  const example = tool({
-    id: "check-env",
-    description: "Read project settings",
-    inputSchema: { type: "object", properties: {} },
-    execute: () => Promise.resolve(null),
-    env: [{ name: "OPTIONAL", required: false, secret: false }, {
-      name: "EXAMPLE_REQUIRED",
-      required: true,
-      secret: false,
-    }],
-  });
-
-  it("does not satisfy a project requirement with a host variable", async () => {
-    await withEnv({ EXAMPLE_REQUIRED: "host-value" }, () => {
-      assertEquals(
-        missingToolEnvironmentVariable(example),
-        "EXAMPLE_REQUIRED isn't set in the selected environment",
-      );
-      assertEquals(
-        runWithProjectEnv({}, () => missingToolEnvironmentVariable(example)),
-        "EXAMPLE_REQUIRED isn't set in the selected environment",
-      );
-      return Promise.resolve();
+  const requiring = (name: string) =>
+    tool({
+      id: "check-env",
+      description: "Read project settings",
+      inputSchema: { type: "object", properties: {} },
+      execute: () => Promise.resolve(null),
+      env: [{ name: "OPTIONAL", required: false, secret: false }, {
+        name,
+        required: true,
+        secret: false,
+      }],
     });
+
+  it("does not satisfy a project requirement with a host variable", () => {
+    // The test runners set DENO_TESTING=1 on the host.
+    const hostOnly = requiring("DENO_TESTING");
+    assertEquals(
+      missingToolEnvironmentVariable(hostOnly),
+      "DENO_TESTING isn't set in the selected environment",
+    );
+    assertEquals(
+      runWithProjectEnv({}, () => missingToolEnvironmentVariable(hostOnly)),
+      "DENO_TESTING isn't set in the selected environment",
+    );
   });
 
   it("requires a value in the active project and ignores optional variables", () => {
+    const example = requiring("EXAMPLE_REQUIRED");
     assertEquals(
       missingToolEnvironmentVariable(example),
       "EXAMPLE_REQUIRED isn't set in the selected environment",
