@@ -1465,7 +1465,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         { title: { toJSON: () => "one" } },
         {
           get title() {
-            return "one";
+            throw new Error("naming a build must not run this");
           },
         },
       ];

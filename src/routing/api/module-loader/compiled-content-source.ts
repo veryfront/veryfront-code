@@ -47,7 +47,7 @@ export function contentInputsKey(
   try {
     const parts: unknown[] = [];
     for (const [path, { frontmatter = {}, studioEmbed }] of inputs) {
-      if (isLongContent("", frontmatter) || !isPlainData(frontmatter)) {
+      if (!isPlainData(frontmatter) || isLongContent("", frontmatter)) {
         return undefined;
       }
       // The compiler puts the frontmatter in the module as this same JSON. A
