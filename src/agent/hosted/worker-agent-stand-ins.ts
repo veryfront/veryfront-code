@@ -181,7 +181,10 @@ function createToolStandIn(
   source: { exportName: string; inlineName?: string },
   run: RunWorkerAgentWork,
 ): Tool {
-  const { unsupported } = description;
+  const { delegatedIntegrationTools, unsupported } = description;
+  if (delegatedIntegrationTools?.length && !unsupported.includes("delegatedIntegrationTools")) {
+    unsupported.push("delegatedIntegrationTools");
+  }
   const standIn: Tool = Object.assign(
     dynamicTool({
       ...(description.id === undefined ? {} : { id: description.id }),
@@ -214,9 +217,6 @@ function createToolStandIn(
     } as DynamicToolConfig),
     {
       ...(description.env ? { env: description.env } : {}),
-      ...(description.delegatedIntegrationTools
-        ? { delegatedIntegrationTools: [...description.delegatedIntegrationTools] }
-        : {}),
       [UNSUPPORTED]: unsupported,
       [CHECK_INPUT]: async (input: unknown, signal?: AbortSignal): Promise<boolean> => {
         // A call checks it, once, including any transforms.
@@ -229,6 +229,12 @@ function createToolStandIn(
       },
     },
   );
+  if (delegatedIntegrationTools) {
+    Object.defineProperty(standIn, "delegatedIntegrationTools", {
+      value: Object.freeze([...delegatedIntegrationTools]),
+      enumerable: true,
+    });
+  }
   return standIn;
 }
 
