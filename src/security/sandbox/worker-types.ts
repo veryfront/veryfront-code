@@ -570,6 +570,11 @@ export interface WorkerRouteCancelled {
   running?: boolean;
 }
 
+/** The worker is about to load a page for a provisional render. */
+export interface WorkerPageCode {
+  type: "page-code";
+}
+
 /** @internal Project code of a cancelled work request has ended. */
 export interface WorkerWorkSettled {
   type: "work-settled";

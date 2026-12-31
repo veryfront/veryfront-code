@@ -99,6 +99,7 @@ import {
 } from "./orchestrator/isolated-page-check.ts";
 import { ReleaseCheckQueue } from "./release-check-queue.ts";
 import { getProjectRenderStage } from "./project-render-stage.ts";
+import { recordReadyPages } from "./project-render-trial.ts";
 import { createLayoutComponentCache } from "./layouts/utils/component-loader.ts";
 import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrator/types.ts";
 import type { HandlerContext } from "#veryfront/types";
@@ -461,7 +462,7 @@ export class Renderer {
         const releaseManifest = await this.resolveReleaseAssetManifest(ctx, options);
         const effectiveCtx = this.withEnvironmentCachePrefix(
           this.withManifestCachePrefix(ctx, releaseManifest),
-          await environmentCacheSuffix(),
+          await environmentCacheSuffix(ctx),
         );
         const dependencyPinningSource = options?.dependencyPinningSource ??
           createDependencyPinningSource({
@@ -490,6 +491,7 @@ export class Renderer {
         );
         const effectiveOptions = {
           ...options,
+          trialStartedAt: startTime,
           reactPeers,
           reactRuntimeCacheScope,
           releaseAssetManifest: releaseManifest,
@@ -557,7 +559,8 @@ export class Renderer {
           const ownPageKey = this.getSingleflightKey(slug, effectiveCtx);
           if (ownRenderPages.has(ownPageKey)) return await renderOwn();
           const result = await this.renderShared(
-            () => render(sharedOptions, cacheKey, false),
+            // The page may render again for the request's own address, so it renders here.
+            () => render({ ...sharedOptions, trialStartedAt: undefined }, cacheKey, false),
             callerSignal,
           );
           if (result === "dependent" || result === "failed") {
@@ -806,6 +809,10 @@ export class Renderer {
         const { pipeline } = this.createServicesForContext(ctx);
         await pipeline.checkIsolatedRender({ ...checkOptions, abortSignal }, pages);
         abortSignal.throwIfAborted();
+        recordReadyPages(
+          release,
+          pages.filter(({ problems }) => problems?.length === 0).map(({ path }) => path),
+        );
         logIsolatedRenderCheck(release, pages, ctx.projectDir);
         if (pages.some(({ problems }) => problems === null)) return "incomplete";
       },
@@ -1598,7 +1605,7 @@ export class Renderer {
   async clearCache(ctx: RenderContext, slug?: string): Promise<void> {
     // Each environment has its own copies of an isolated page, whose names this
     // context doesn't know, so everything stored for the project goes.
-    if (isSSRIsolationEnabled()) {
+    if (isSSRIsolationEnabled() || getProjectRenderStage(ctx.projectId) === "trial") {
       await this.cache.clearForProject(ctx.projectId);
       return;
     }

@@ -7,6 +7,7 @@ import { validateHTTPImports } from "./http-validator.ts";
 import {
   __resetMemoryLimitWarningForTests,
   type AnalysisWorker,
+  backgroundBuildKey,
   createDenoAnalysisWorker,
   DEFAULT_PROJECT_BUILD_LIMITS,
   ProjectBuildLimiter,
@@ -82,6 +83,23 @@ function heavySource(lines: number): string {
 }
 
 describe("ProjectBuildLimiter", () => {
+  it("tells builds that a request needs from those that none waits for", async () => {
+    const limiter = new ProjectBuildLimiter({ maxConcurrentBuildsPerProject: 1 }, null);
+    const background = Promise.withResolvers<void>();
+    const needed = Promise.withResolvers<void>();
+    const spare = limiter.run(backgroundBuildKey("project:a"), () => background.promise);
+    assertEquals(limiter.hasForegroundBuilds, false);
+    // The other build takes no place of the project's own.
+    const build = limiter.run("project:a", () => needed.promise);
+    assertEquals(limiter.hasForegroundBuilds, true);
+    needed.resolve();
+    await build;
+    assertEquals(limiter.hasForegroundBuilds, false);
+    background.resolve();
+    await spare;
+    limiter.close();
+  });
+
   it("checks a module that is too complex once per project and content", async () => {
     const refusal: SourceCapabilityAnalysis = {
       ...EMPTY_ANALYSIS,

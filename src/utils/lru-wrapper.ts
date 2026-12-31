@@ -83,8 +83,9 @@ export class LRUCache<K, V> {
     return this.adapter.get<V>(this.toStringKey(key));
   }
 
-  set(key: K, value: V): void {
-    this.adapter.set(this.toStringKey(key), value);
+  /** `ttlMs` replaces the cache's own lifetime for this entry. */
+  set(key: K, value: V, ttlMs?: number): void {
+    this.adapter.set(this.toStringKey(key), value, ttlMs);
   }
 
   delete(key: K): boolean {

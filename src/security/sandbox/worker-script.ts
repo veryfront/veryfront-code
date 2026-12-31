@@ -13,6 +13,7 @@
 // Capture host-environment primordials before any project module is imported.
 import "#veryfront/platform/compat/process/env.ts";
 import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 import "#veryfront/observability/index.ts";
 import { createWorkerTraceRecorder } from "#veryfront/observability/tracing/worker-trace-recorder.ts";
 
@@ -39,6 +40,7 @@ import type {
   WorkerAgentHandoffResponse,
   WorkerDataResultResponse,
   WorkerErrorResponse,
+  WorkerPageCode,
   WorkerPreparedModuleCapacityResponse,
   WorkerRequest,
   WorkerResultResponse,
@@ -691,7 +693,7 @@ async function initializeIsolatedSsrRenderer(): Promise<Readonly<IsolatedSsrRend
 
   let rendererModule: unknown;
   try {
-    rendererModule = await import(moduleUrl);
+    rendererModule = await withImportContextReset(moduleUrl, (address) => import(address));
   } catch (cause) {
     throw rendererBoundaryError("import", cause);
   }
@@ -2910,7 +2912,10 @@ export async function loadModule(modulePath: string): Promise<Record<string, unk
     | undefined;
   if (cached) return cached;
 
-  const mod = await import(`file://${modulePath}`) as Record<string, unknown>;
+  const mod = await withImportContextReset(
+    `file://${modulePath}`,
+    (address) => import(address),
+  ) as Record<string, unknown>;
   apply(mapSet, moduleCache, [modulePath, mod]);
   return mod;
 }
@@ -3100,7 +3105,10 @@ export async function loadPreparedModule(
     `&vf-context=${semanticContextHash}&sha256=${prepared.sha256}`;
   const pending = (async () => {
     try {
-      const module = await import(moduleUrl) as Record<string, unknown>;
+      const module = await withImportContextReset(
+        moduleUrl,
+        (address) => import(address),
+      ) as Record<string, unknown>;
       return options.kind === "page" ? module : validatePreparedRouteModule(module);
     } catch (error) {
       throw wrapPreparedModuleFailure(error, prepared.sha256);
@@ -3881,6 +3889,10 @@ async function renderSSR(
 ): Promise<SSRRenderOutput> {
   assertIsolatedSsrDependencySnapshotSupported(req);
   const renderer = await getIsolatedSsrRenderer();
+  // Until here only the framework ran. The host tells a failed start from a failed page by it.
+  if (req.renderMark !== undefined) {
+    sendControlMessage({ type: "page-code" } satisfies WorkerPageCode);
+  }
   if (req.pageModule) {
     // Head registrations return with the string result; frame delivery has
     // no channel for them, so it would silently drop the page head.

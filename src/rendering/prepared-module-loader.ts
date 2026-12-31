@@ -27,6 +27,7 @@ import {
   type RenderGenerationBinding,
   resolveRenderGenerationIdentity,
 } from "#veryfront/rendering/render-generation-binding.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 type PreparedImport = () => Promise<Record<string, unknown>>;
 type DataRecord = Record<PropertyKey, unknown>;
@@ -120,6 +121,8 @@ function specifier(value: unknown): string {
   }
 }
 
+let preparedLoaderCount = 0;
+
 /**
  * Capture a prepared source/package import table before serving one generation.
  * All inputs are captured before hashing yields; creation never imports a module.
@@ -173,6 +176,8 @@ export async function createPreparedRenderModuleLoader(
   const sources = capture(dataProperty(input, "sources"), true);
   const packages = capture(dataProperty(input, "packages"), false);
   const identity = await resolveRenderGenerationIdentity(binding);
+  // Keys name modules within this table only, so failures are tracked per loader.
+  const resetScope = `prepared:${++preparedLoaderCount}:`;
   let revoked = false;
   let running = 0;
   let quiesced: Promise<void> | undefined;
@@ -219,7 +224,10 @@ export async function createPreparedRenderModuleLoader(
       running++;
       let module: unknown;
       try {
-        module = await apply(load, undefined, []);
+        module = await withImportContextReset(
+          `${resetScope}${kind}:${key}`,
+          () => apply(load, undefined, []) as Promise<unknown>,
+        );
       } finally {
         running--;
         if (revoked && running === 0) settle?.();
