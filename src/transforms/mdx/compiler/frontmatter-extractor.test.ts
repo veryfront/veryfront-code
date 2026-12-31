@@ -121,7 +121,7 @@ Body`;
         const result = extractFrontmatter(content);
 
         assertEquals(result.body, content);
-        assertEquals(result.frontmatter.title, "Page");
+        assertEquals(result.frontmatter, { title: "Page" });
       });
     }
 

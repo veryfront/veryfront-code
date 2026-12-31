@@ -1,6 +1,7 @@
 import { assertEquals, assertExists, assertRejects } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
 import { compileMdx } from "./mdx-compile.ts";
+import { compileMarkdown } from "./markdown-compile.ts";
 
 /** Minimal JSX runtime: elements become plain objects so tests need no React. */
 const FAKE_JSX_RUNTIME = [
@@ -76,6 +77,54 @@ describe("compileMdx frontmatter binding", () => {
       draft: false,
       category: null,
     });
+  });
+
+  it("keeps metadata bindings local in both output formats", async () => {
+    const result = await compileMdx({
+      mode: "production",
+      projectDir: "/tmp",
+      content: "export const count = 42;\n\n<p>{count}</p>",
+      outputFormat: "function-body",
+    });
+    const runtime = await import(dataUrl(FAKE_JSX_RUNTIME));
+    const mod = new Function(result.compiledCode)({ ...runtime, baseUrl: "file:///tmp/" });
+    assertEquals(collectText(mod.default({})), "42");
+    assertEquals("count" in mod, false);
+    const program = await compileAndRender("export const count = 42;\n\n<p>{count}</p>");
+    assertEquals(program.code.includes("export const count"), false);
+    assertEquals(program.text, "42");
+  });
+
+  it("renders Markdown immediately following a literal export", async () => {
+    for (const ending of [";", ""]) {
+      for (const following of ["# {title}", "Text {title}", "<p>{title}</p>"]) {
+        const { text, frontmatter } = await compileAndRender(
+          'export const title = "Page"' + ending + "\n" + following,
+        );
+        assertEquals(text, following.startsWith("Text") ? "Text Page" : "Page");
+        assertEquals(frontmatter, { title: "Page" });
+      }
+    }
+  });
+
+  it("separates a literal declaration from preceding Markdown", async () => {
+    const { text, frontmatter } = await compileAndRender(
+      'Text\nexport const title = "Page";\n\n# {title}',
+    );
+    assertEquals(text, "Text\n\nPage");
+    assertEquals(frontmatter, { title: "Page" });
+  });
+
+  it("strips Markdown metadata while preserving fenced examples", async () => {
+    const result = await compileMarkdown({
+      mode: "production",
+      projectDir: "/tmp",
+      content:
+        'export const title = "Page";\n# Heading\n\n```text\nexport const sample = "Example";\n```',
+    });
+    assertEquals(result.rawHtml?.includes("export const title"), false);
+    assertEquals(result.rawHtml?.includes("export const sample"), true);
+    assertEquals(result.frontmatter, { title: "Page" });
   });
 
   it("renders export declarations in code fences intact", async () => {

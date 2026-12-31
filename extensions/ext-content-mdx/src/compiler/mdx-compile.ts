@@ -1,5 +1,8 @@
 import { MDX_SOURCE_LIMIT } from "veryfront/errors";
 import { compile } from "@mdx-js/mdx";
+import type { Program } from "acorn";
+import type { Root } from "mdast";
+import { visit } from "unist-util-visit";
 import type { Pluggable } from "unified";
 import type { ContentCompileOptions, ContentProcessingResult } from "veryfront/extensions/content";
 import { extractFrontmatter } from "veryfront/transforms/frontmatter";
@@ -18,6 +21,30 @@ type PluggableList = Pluggable[];
 // The Markdown parser runs before remark transformers, so its work must be
 // bounded independently of the syntax tree budget.
 const MAX_MDX_SOURCE_CHARACTERS = 256 * 1024;
+
+function remarkMetadataBindings(names: string[]): (tree: Root) => void {
+  return (tree) => {
+    visit(tree, "mdxjsEsm", (node) => {
+      const program = node.data?.estree as Program | undefined;
+      if (!program) return;
+      // Metadata literals stay local so browser transforms can remove bindings
+      // that only a server data function reads.
+      program.body = program.body.map((statement) => localMetadataDeclaration(statement, names));
+    });
+  };
+}
+
+function localMetadataDeclaration(statement: Program["body"][number], names: string[]) {
+  if (
+    statement.type !== "ExportNamedDeclaration" ||
+    statement.declaration?.type !== "VariableDeclaration"
+  ) return statement;
+  return statement.declaration.declarations.every(({ id }) =>
+      id.type === "Identifier" && names.includes(id.name)
+    )
+    ? statement.declaration
+    : statement;
+}
 
 export async function compileMdx(options: ContentCompileOptions): Promise<ContentProcessingResult> {
   const {
@@ -51,10 +78,14 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
     rehypePlugins.push([rehypeNodePositions, { filePath }] as Pluggable);
   }
 
-  const { body: extractedBody, frontmatter: extractedFrontmatter } = extractFrontmatter(
-    content,
-    providedFrontmatter,
-  );
+  const { body: extractedBody, frontmatter: extractedFrontmatter, exportBindings } =
+    extractFrontmatter(
+      content,
+      providedFrontmatter,
+      "mdx",
+    );
+
+  remarkPlugins.unshift([remarkMetadataBindings, exportBindings ?? []]);
 
   const shouldRewriteImports = !options.preserveImports && Boolean(filePath) &&
     (target === "browser" || target === "server");
