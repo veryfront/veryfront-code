@@ -54,6 +54,7 @@ import {
   __setProjectBuildLimiterForTests,
   ProjectBuildLimiter,
   ProjectBuildLimitError,
+  SourceAnalysisWorkerError,
 } from "./source-analysis-pool.ts";
 import {
   __setSourceCapabilityParserLoaderForTests,
@@ -1563,6 +1564,96 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       );
     });
 
+    for (const prepare of [prepareHandlerModule, prepareDataModule, prepareComponentModule]) {
+      for (const failure of ["503", "TimeoutError", "AbortError"]) {
+        it(`${prepare.name} rebuilds on the next request after a download ${failure}`, async () => {
+          __clearTranspiledModuleSourceCacheForTests();
+          const projectDir = await makeTempDir();
+          const modulePath = join(projectDir, "route.ts");
+          const url = `https://esm.sh/vf-retry-${crypto.randomUUID()}@1.0.0`;
+          await fs.writeTextFile(
+            modulePath,
+            [
+              `import { label } from "${url}";`,
+              "export const GET = () => new Response(label);",
+              "export const getServerData = () => label;",
+              "export default () => label;",
+            ].join("\n"),
+          );
+          const { adapter, reads } = snapshotAdapter({ fingerprint: "one", identity: url });
+          const build = () => prepare({ projectDir, modulePath, adapter, config: undefined });
+
+          let recovered = false;
+          let downloads = 0;
+          await withMockFetch(
+            () => {
+              downloads++;
+              if (recovered) {
+                return Promise.resolve(
+                  new Response('export const label = "downloaded";', {
+                    headers: { "content-type": "application/javascript" },
+                  }),
+                );
+              }
+              return failure === "503"
+                ? Promise.resolve(new Response("unavailable", { status: 503 }))
+                : Promise.reject(new DOMException(failure, failure));
+            },
+            async () => {
+              await assertRejects(build);
+              assert(downloads > 0);
+              recovered = true;
+              assertMatch((await build()).source, /downloaded/);
+              const afterRecovery = reads(modulePath);
+              await build();
+              assertEquals(reads(modulePath), afterRecovery);
+            },
+          );
+        });
+      }
+    }
+
+    it("rechecks a remote module that served invalid source", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "route.ts");
+      await fs.writeTextFile(
+        modulePath,
+        `import { label } from "https://example.com/label.js";
+         export const GET = () => new Response(label);`,
+      );
+      const { adapter } = snapshotAdapter({ fingerprint: "one", identity: "branch:remote" });
+      const config = { security: { remoteHosts: ["https://example.com"] } };
+      const build = () => prepareHandlerModule({ projectDir, modulePath, adapter, config });
+      let source = "export const label = ;";
+      await withMockFetch(
+        () =>
+          Promise.resolve(
+            new Response(source, {
+              headers: { "content-type": "application/javascript" },
+            }),
+          ),
+        async () => {
+          await assertRejects(build, Error, "could not parse");
+          source = 'export const label = "recovered";';
+          assertMatch((await build()).source, /recovered/);
+        },
+      );
+    });
+
+    it("retries a handler when storage temporarily reports its source missing", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "route.ts");
+      const { adapter } = snapshotAdapter({ fingerprint: "one", identity: "branch:missing" });
+      const build = () =>
+        prepareHandlerModule({ projectDir, modulePath, adapter, config: undefined });
+
+      await assertRejects(build, Error, "File not found");
+      await fs.writeTextFile(modulePath, 'export const GET = () => new Response("restored");');
+      assertMatch((await build()).source, /restored/);
+    });
+
     it("does not reuse a component built with other package versions", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();
@@ -1626,6 +1717,49 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       snapshot.fingerprint = "fingerprint-2";
       const fixed = await prepareAsProject("reuse-j", options);
       assertMatch(fixed.source, /GET/);
+    });
+
+    it("remembers a syntax error in a project import across requests", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "route.ts");
+      const helper = join(projectDir, "helper.ts");
+      await fs.writeTextFile(modulePath, 'export { GET } from "./helper.ts";');
+      await fs.writeTextFile(helper, "export const GET = ;");
+      const { adapter, reads } = snapshotAdapter({ fingerprint: "one", identity: "branch:helper" });
+      const build = () =>
+        prepareHandlerModule({ projectDir, modulePath, adapter, config: undefined });
+
+      await assertRejects(build, Error, "could not parse");
+      const afterFailure = reads(helper);
+      assert(afterFailure > 0);
+      await assertRejects(build, Error, "could not parse");
+      assertEquals(reads(helper), afterFailure);
+    });
+
+    it("retries an unchanged handler after its analysis worker fails", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "route.ts");
+      await fs.writeTextFile(modulePath, 'export const GET = () => new Response("ok");');
+      const { adapter } = snapshotAdapter({ fingerprint: "one", identity: "branch:worker" });
+      const build = () =>
+        prepareHandlerModule({ projectDir, modulePath, adapter, config: undefined });
+
+      const broken = new ProjectBuildLimiter({}, () => ({
+        analyze: () => Promise.reject(new SourceAnalysisWorkerError("worker stopped")),
+        analyzePatterns: () => Promise.resolve(null),
+        locateImportMeta: locateImportMetaSites,
+        terminate() {},
+      }));
+      const previous = __setProjectBuildLimiterForTests(broken);
+      try {
+        await assertRejects(build, Error, "worker stopped");
+      } finally {
+        __setProjectBuildLimiterForTests(previous);
+        broken.close();
+      }
+      assertMatch((await build()).source, /GET/);
     });
 
     it("does not remember a failure while a build was refused for capacity", async () => {
