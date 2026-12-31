@@ -393,10 +393,11 @@ function prepareWorkerModule(
           workerRender: kind === "render" || kind === "component",
           acceptVariableKeys,
           ...render,
-        }, (build) =>
+        }, (build, startedAt) =>
           getProjectBuildLimiter().run(
             background ? `background:${projectKey}` : projectKey,
             ({ analyze }) => build(analyze),
+            startedAt,
           ));
         // Not part of the build: requests with and without an environment share one.
         if (kind === "render" || kind === "component") assertEnvironmentAvailable(source);
@@ -3132,8 +3133,11 @@ async function transpiledModuleSourceKey(
 }
 
 type ModuleBuild = (analyze: SourceAnalyzer) => Promise<BuiltModule>;
-/** Runs a build in a place of its project, or refuses to start it. */
-type RunModuleBuild = (build: ModuleBuild) => Promise<BuiltModule>;
+/**
+ * Runs a build in a place of its project, or refuses to start it. Its limit
+ * counts from `startedAt`, when the request for the module began.
+ */
+type RunModuleBuild = (build: ModuleBuild, startedAt?: number) => Promise<BuiltModule>;
 
 interface SharedBuild {
   /** Settles when the build does, even after the request that began it gave up. */
@@ -3191,11 +3195,9 @@ async function reuseTranspiledModuleSource(
   if (scope === undefined) return await runBuild(build);
   const startedAt = performance.now();
   const limiter = getProjectBuildLimiter();
-  // Finding a build, waiting for one and building share one limit.
-  const inTime: RunModuleBuild = (build) => limiter.waitFor(runBuild(build), startedAt);
   while (true) {
     const key = await currentTranspiledModuleSourceKey(adapter, scope, startedAt);
-    if (key === undefined) return await inTime(build);
+    if (key === undefined) return await runBuild(build, startedAt);
 
     const reused = sources.get(key);
     if (reused !== undefined) return reused;
@@ -3210,7 +3212,7 @@ async function reuseTranspiledModuleSource(
         adapter,
         scope,
         sources,
-        runBuild: inTime,
+        runBuild,
         build,
         startedAt,
       });
@@ -3243,7 +3245,7 @@ async function startSharedBuild(options: {
   // only if the snapshot it started from is still the current one and no
   // invalidation arrived meanwhile.
   const stillCurrent = async () =>
-    await currentTranspiledModuleSourceKey(adapter, scope, startedAt) === key &&
+    await currentTranspiledModuleSourceKey(adapter, scope) === key &&
     generation === transpiledModuleSourceGeneration;
   const refusalsBefore = projectBuildLimitRefusalCount();
   const { promise: built, resolve, reject } = Promise.withResolvers<BuiltModule>();
@@ -3281,15 +3283,14 @@ async function startSharedBuild(options: {
   let began = false;
   try {
     const result = await runBuild((analyze) => {
-      // The request gave up while it waited for a place.
-      if (entry.failed) return built;
       began = true;
       const work = build(analyze);
       work.then(resolve, fail);
       return work;
-    });
+    }, startedAt);
     // An invalidation right after this request must not find the build unkept.
-    await kept;
+    // Checking the source must not cost the request a finished build.
+    await getProjectBuildLimiter().waitFor(kept, startedAt).catch(() => {});
     return result;
   } catch (error) {
     if (error instanceof ProjectBuildLimitError) entry.limited = true;
@@ -3305,7 +3306,7 @@ async function startSharedBuild(options: {
 async function currentTranspiledModuleSourceKey(
   adapter: RuntimeAdapter,
   scope: readonly string[],
-  startedAt: number,
+  startedAt?: number,
 ): Promise<string | undefined> {
   try {
     return await getProjectBuildLimiter().waitFor(

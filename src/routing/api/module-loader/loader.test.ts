@@ -1746,8 +1746,8 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
           return this.runs++ === 0 ? Promise.race([own, expiry.promise]) : own;
         }
         override waitFor<T>(work: Promise<T>, startedAt?: number) {
-          // Both requests name the snapshot. One waits for its build, then the other one too.
-          if (startedAt !== undefined && ++waits === 4) joined.resolve();
+          // Both requests name the snapshot, and then the second one waits.
+          if (startedAt !== undefined && ++waits === 3) joined.resolve();
           return super.waitFor(work, startedAt);
         }
       }
@@ -1790,15 +1790,17 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
             prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
           const refusal = Promise.withResolvers<never>();
           const waits: number[] = [];
+          const starts: (number | undefined)[] = [];
           let runs = 0;
           class RefusingFirst extends ProjectBuildLimiter {
             override run<T>(...args: Parameters<typeof ProjectBuildLimiter.prototype.run<T>>) {
+              starts.push(args[2]);
               return runs++ === 0 ? refusal.promise : super.run(...args);
             }
             override waitFor<T>(work: Promise<T>, startedAt?: number) {
               if (startedAt !== undefined) waits.push(startedAt);
-              // Both requests named the snapshot, and now both wait for the build.
-              if (waits.length === 4) {
+              // Both requests named the snapshot, and now the second one waits.
+              if (waits.length === 3) {
                 if (!named) snapshot.fingerprint = undefined;
                 refusal.reject(new ProjectBuildLimitError("No place in time"));
               }
@@ -1812,8 +1814,12 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
             const refused = results.filter((result) => result.status === "rejected");
             assertEquals([refused.length, runs], [1, 2]);
             assert(refused[0]!.reason instanceof ProjectBuildLimitError);
-            // Every step of a request, also a second try, counts from its start.
-            assertEquals(new Set(waits).size, 2);
+            // Every step of a request, also its own build, counts from its start.
+            assertEquals(
+              [...waits.slice(2), ...starts.slice(1)].every((at) => at === waits[2]),
+              true,
+            );
+            assertEquals(starts[0] === waits[0] || starts[0] === waits[1], true);
           } finally {
             __setProjectBuildLimiterForTests(previous);
             limiter.close();
