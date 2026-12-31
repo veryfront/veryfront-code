@@ -1,6 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { maskOldToolOutputs } from "#veryfront/chat/message-prep.ts";
+import type { ProviderModelMessage } from "#veryfront/chat/types.ts";
 import { connectors } from "./_data.ts";
 import { executeLocalIntegrationEndpoint } from "./local-endpoint-executor.ts";
 import { toolDefinition } from "./local-tool-source.ts";
@@ -26,10 +28,53 @@ describe("Twilio catalog", () => {
     assertEquals(schema.required ?? [], []);
     const fields = schema.properties as Record<string, { type: string }>;
     assertEquals(Object.keys(fields).sort(), ["page", "page_size", "page_token"]);
+    assertExists(fields.page_size);
+    assertExists(fields.page);
+    assertExists(fields.page_token);
     assertEquals(fields.page_size.type, "number");
     assertEquals(fields.page.type, "number");
     assertEquals(fields.page_token.type, "string");
   });
+
+  for (
+    const contents of [[], [{ sid: "HXtemplate", friendly_name: "order_update", language: "en" }]]
+  ) {
+    it(`retains template identifiers and pagination for a historical page of ${contents.length} templates`, () => {
+      const meta = {
+        next_page_url: "https://content.twilio.com/v1/Content?Page=2&PageToken=PTnext",
+      };
+      const messages: ProviderModelMessage[] = [
+        { role: "user", content: "List templates" },
+        {
+          role: "assistant",
+          content: [{
+            type: "tool-call",
+            toolCallId: "templates",
+            toolName: "twilio__list_content_templates",
+            input: {},
+          }],
+        },
+        {
+          role: "tool",
+          content: [{
+            type: "tool-result",
+            toolCallId: "templates",
+            toolName: "twilio__list_content_templates",
+            output: { type: "json", value: { contents, meta, debug: "metadata ".repeat(400) } },
+          }],
+        },
+        { role: "user", content: "Continue with those templates" },
+      ];
+      const masked = maskOldToolOutputs(messages)[2];
+      if (masked?.role !== "tool" || masked.content[0]?.output.type !== "text") {
+        throw new Error("Expected a compact historical tool result");
+      }
+      const summary = JSON.parse(masked.content[0].output.value);
+      assertEquals(summary.contents, contents);
+      assertEquals(summary.meta, meta);
+      assertEquals(summary.debug, undefined);
+    });
+  }
 
   for (
     const { name, args, query } of [

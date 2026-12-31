@@ -83376,6 +83376,15 @@ export const connectors: IntegrationConfig[] = [
             "queryName": "PageToken",
           },
         },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["contents"],
+            "collectionName": "contents",
+            "itemFields": [{ "name": "sid" }, { "name": "friendly_name" }, { "name": "language" }],
+            "outputFields": [{ "name": "meta", "kind": "object" }],
+            "omitted": "template bodies, variables, and provider-specific payload fields",
+          },
+        },
       },
     }],
     "prompts": [{

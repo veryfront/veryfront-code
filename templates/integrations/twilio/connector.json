@@ -275,6 +275,19 @@
             "description": "Decoded PageToken value from meta.next_page_url. Keep the same page_size when continuing.",
             "queryName": "PageToken"
           }
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["contents"],
+            "collectionName": "contents",
+            "itemFields": [
+              { "name": "sid" },
+              { "name": "friendly_name" },
+              { "name": "language" }
+            ],
+            "outputFields": [{ "name": "meta", "kind": "object" }],
+            "omitted": "template bodies, variables, and provider-specific payload fields"
+          }
         }
       }
     }
