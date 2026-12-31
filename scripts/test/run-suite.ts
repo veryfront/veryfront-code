@@ -442,25 +442,25 @@ export function estimateIntegrationProfileSeconds(
     }, 0);
 }
 
+/** The integration profiles, in the order shards are planned and run. */
+export const INTEGRATION_SHARD_SUITES = [
+  "integration:legacy-tests-root",
+  "integration:cli",
+] as const;
+
 /**
- * Allocate both integration profiles using their actual batch boundaries.
- * Measurements: successful CI run 52818301696 (2026-12-30). Refresh with
- * scripts/test/integration-durations.ts and the logs of every successful shard.
+ * Split the integration profiles' files into `total` shards, longest first,
+ * using their actual batch boundaries. Each shard's files, per profile.
  */
-export async function planIntegrationShard(
-  shard: SuiteShard,
-): Promise<SuiteFilePlan[]> {
-  assertValidShard(shard);
-  const plans = await Promise.all(
-    (["integration:legacy-tests-root", "integration:cli"] as const).map((
-      suite,
-    ) => planSuiteFiles({ suite })),
-  );
-  const durations: Readonly<Record<string, number>> = integrationDurations;
+export function allocateIntegrationShards(
+  plans: readonly SuiteFilePlan[],
+  durations: Readonly<Record<string, number>>,
+  total: number,
+): SuiteFilePlan[][] {
   const files = sortedUnique(plans.flatMap((plan) => plan.files));
   files.sort((a, b) => (durations[b] ?? 1) - (durations[a] ?? 1));
   const profileFiles = plans.map((plan) => new Set(plan.files));
-  const shards = Array.from({ length: shard.total }, () => [] as string[]);
+  const shards = Array.from({ length: total }, () => [] as string[]);
   const cost = (paths: string[]) =>
     plans.reduce((sum, plan, index) =>
       sum + estimateIntegrationProfileSeconds(
@@ -472,11 +472,31 @@ export async function planIntegrationShard(
     const costs = shards.map((paths) => cost([...paths, file]));
     shards[costs.indexOf(Math.min(...costs))]!.push(file);
   }
-  const selected = new Set(shards[shard.index - 1]!);
-  return plans.map((plan) => ({
-    ...plan,
-    files: plan.files.filter((path) => selected.has(path)),
-  }));
+  return shards.map((shard) => {
+    const selected = new Set(shard);
+    return plans.map((plan) => ({
+      ...plan,
+      files: plan.files.filter((path) => selected.has(path)),
+    }));
+  });
+}
+
+/**
+ * Allocate both integration profiles from integration-durations.json, measured
+ * from successful merge-queue shard logs. The scheduled "Integration durations"
+ * workflow reports when that table has drifted; refresh it with
+ * scripts/test/integration-durations.ts and the logs of every successful shard.
+ */
+export async function planIntegrationShard(
+  shard: SuiteShard,
+): Promise<SuiteFilePlan[]> {
+  assertValidShard(shard);
+  const plans = await Promise.all(
+    INTEGRATION_SHARD_SUITES.map((suite) => planSuiteFiles({ suite })),
+  );
+  return allocateIntegrationShards(plans, integrationDurations, shard.total)[
+    shard.index - 1
+  ]!;
 }
 
 export function formatSuitePlan(

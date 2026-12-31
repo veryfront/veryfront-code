@@ -2,6 +2,8 @@ import "#veryfront/schemas/_test-setup.ts";
 import "../../../transforms/mdx/compiler/__tests__/content-processor-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { Semaphore } from "#veryfront/modules/react-loader/ssr-module-loader/concurrency/semaphore.ts";
+import { runInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { compileMDXLayouts } from "./compiler.ts";
 import type { LayoutItem, MdxBundle } from "#veryfront/types";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -141,6 +143,39 @@ describe("rendering/layouts/utils/compiler", () => {
       await compileMDXLayouts(layouts, compile, adapter);
       assertEquals(layouts[0].bundle, undefined);
       assertEquals(layouts[1].bundle?.compiledCode, "compiled:mdx content");
+    });
+
+    it("compiles in the background one by one, without a place that has a time limit", async () => {
+      let places = 0;
+      const { tryAcquire } = Semaphore.prototype;
+      Semaphore.prototype.tryAcquire = function (...args) {
+        places++;
+        return tryAcquire.apply(this, args);
+      };
+      const adapter = createMockAdapter({ "/a.mdx": "a", "/b.mdx": "b" });
+      const compile = createMockCompileMDX();
+      let running = 0;
+      const compileAlone: typeof compile = async (...args) => {
+        assertEquals(++running, 1);
+        const bundle = await compile(...args);
+        running--;
+        return bundle;
+      };
+      const make = () =>
+        ["/a.mdx", "/b.mdx"].map((path) => ({ kind: "mdx", path }) as unknown as LayoutItem);
+      try {
+        const layouts = make();
+        await runInBackground(() => compileMDXLayouts(layouts, compileAlone, adapter));
+        assertEquals(layouts.map(({ bundle }) => bundle?.compiledCode), [
+          "compiled:a",
+          "compiled:b",
+        ]);
+        assertEquals(places, 0);
+        await compileMDXLayouts(make(), compile, adapter);
+        assertEquals(places, 2);
+      } finally {
+        Semaphore.prototype.tryAcquire = tryAcquire;
+      }
     });
   });
 });

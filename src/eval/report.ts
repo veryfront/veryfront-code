@@ -37,6 +37,7 @@ const USAGE_NUMERIC_KEYS = [
   "cacheCreation1hInputTokens",
   "cacheReadInputTokens",
   "reasoningTokens",
+  // Internal provider cost in USD. Customer cost is reported in credits (`costCredits`).
   "providerInputCostUsd",
   "providerOutputCostUsd",
   "providerCostUsd",

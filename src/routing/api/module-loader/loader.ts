@@ -250,6 +250,7 @@ export function prepareHandlerModule(
 export function prepareDataModule(options: RenderModuleOptions): Promise<PreparedWorkerModule> {
   return prepareWorkerModule(options, "data", {
     background: options.background,
+    giveWay: options.giveWay,
     renderDependencies: options.dependencies,
   });
 }

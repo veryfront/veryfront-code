@@ -1,3 +1,4 @@
+import { snapshotVeryfrontError, VeryfrontError } from "#veryfront/errors/types.ts";
 import {
   type AgentSecurityConfig,
   readStreamMasking,
@@ -56,7 +57,6 @@ import type {
 } from "../child-run/execution-snapshot.ts";
 import { isChildRunAbortError, throwIfChildRunAborted } from "../child-run/execution-support.ts";
 import type { ConversationRunEvent } from "../conversation/run-events.ts";
-import { createConversationChildLifecycleAdapter } from "../conversation/hosted-lifecycle.ts";
 import { bootstrapHostedChildRunWithSelection } from "./child-bootstrap.ts";
 import { createHostedChildExecutionLogWriter } from "./child-execution-logging.ts";
 import {
@@ -75,6 +75,7 @@ import {
   isHostedChildModelAllowed,
 } from "./project-agent-definition-resolver.ts";
 import {
+  isTruncatedHostedChildErrorMessage,
   runHostedChildExecutionLifecycle,
   shouldSkipHostedChildTerminalPersistence,
 } from "./child-lifecycle.ts";
@@ -779,6 +780,11 @@ async function executeForkTask<TContext extends DefaultHostedInvokeAgentContext>
     },
   };
   const instrumentation = buildInstrumentation(scopedOptions);
+  const security = withCallerStreamMasking(
+    runtimeOptions.childConfig?.security,
+    options.inheritedSecurity,
+  );
+  const masksErrors = readStreamMasking(security) === true;
   const writeHostedChildExecutionLog = createHostedChildExecutionLogWriter(options.logger);
 
   const revokeChildInference = scopeHostedChildInferenceAuthority(
@@ -801,10 +807,7 @@ async function executeForkTask<TContext extends DefaultHostedInvokeAgentContext>
       ...(runtimeOptions.childConfig?.parallelToolCalls === undefined
         ? {}
         : { parallelToolCalls: runtimeOptions.childConfig.parallelToolCalls }),
-      security: withCallerStreamMasking(
-        runtimeOptions.childConfig?.security,
-        options.inheritedSecurity,
-      ),
+      security,
       toolCallId: execution.toolCallId,
       contextModel: scopedOptions.context.model,
       defaultModel: options.defaultModel ?? DEFAULT_USER_AGENT_MODEL,
@@ -879,7 +882,19 @@ async function executeForkTask<TContext extends DefaultHostedInvokeAgentContext>
       onSettled: runtimeOptions.onSettled,
       logger: options.logger,
       pendingToolLogWriter: options.logger,
-      writeLog: writeHostedChildExecutionLog,
+      writeLog: (entry) => {
+        if (!masksErrors || !Object.hasOwn(entry.context, "error")) {
+          writeHostedChildExecutionLog(entry);
+          return;
+        }
+        writeHostedChildExecutionLog({
+          ...entry,
+          context: {
+            ...entry.context,
+            error: filterOutputPII(childErrorMessage(entry.context.error)),
+          },
+        });
+      },
       // The child's calls follow the account rules of the run that delegates to it.
       startRuntime: (startInput) =>
         (options.startRuntime ?? startHostedChildForkRuntimeWithHostTools)(
@@ -1007,6 +1022,25 @@ function maskAnswer(text: string): string {
   }
 }
 
+function childErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function replaceChildErrorMessage(error: unknown, filtered: string): Error | DOMException {
+  if (isChildRunAbortError(error)) return new DOMException(filtered, "AbortError");
+
+  const registered = snapshotVeryfrontError(error);
+  if (!registered) return new Error(filtered);
+
+  return new VeryfrontError(filtered, {
+    slug: registered.slug,
+    category: registered.category,
+    status: registered.status,
+    title: filterOutputPII(registered.title),
+    exitCode: registered.exitCode,
+  });
+}
+
 async function executeDefaultHostedInvokeAgentToolWithCapability<
   TContext extends DefaultHostedInvokeAgentContext,
 >(
@@ -1083,6 +1117,20 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
     let resolution: ReturnType<typeof loadChildExecution> | undefined;
     const resolveChildExecution = () => resolution ??= loadChildExecution();
     const callerMasksStreams = readStreamMasking(options.inheritedSecurity) === true;
+    const masksLocalErrors = () => readStreamMasking(childConfig?.security) ?? callerMasksStreams;
+    const maskErrorMessage = (message: string, enabled: boolean) =>
+      enabled ? filterOutputPII(message) : message;
+    const maskCallerError = (message: string) =>
+      maskErrorMessage(message, callerMasksStreams || masksLocalErrors());
+    function maskTerminalError<T extends { terminalErrorMessage?: string | null }>(
+      state: T,
+      filter: (message: string) => string,
+    ): T {
+      const { terminalErrorMessage } = state;
+      return typeof terminalErrorMessage === "string"
+        ? { ...state, terminalErrorMessage: filter(terminalErrorMessage) }
+        : state;
+    }
     const sourceIntegrationPolicy = getRuntimeSourceIntegrationPolicyFromContext(executionContext);
     const durableInvokeRecorder = createHostedDurableChildInvokeTraceRecorder({
       traceBase: {
@@ -1126,26 +1174,29 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
 
     durableInvokeRecorder.annotate();
 
-    // A child run is recorded under a conversation, so without one it runs locally.
-    // The other ids don't decide: `parentRunId` can come from an AG-UI client, and
-    // `parentMessageId` falls back to the latest user message. A conversation without
-    // them fails below.
-    if (!options.context.conversationId && !options.requireDurableInvokeAgent) {
-      const resolutionFailure = await resolveChildExecution();
-      if (resolutionFailure) return buildHostedDurableChildInvokeFailureResult(resolutionFailure);
-      return executeHostedLocalChildInvoke({
-        forkInput,
-        abortSignal,
-        traceRecorder: durableInvokeRecorder,
-        execute: executeLocalInvoke,
-        getExecutionSnapshot: () => executionSnapshot,
-        resultMode: input.result_mode,
-      });
-    }
-
-    executionSnapshot = null;
-
+    const runLocally = !options.context.conversationId && !options.requireDurableInvokeAgent;
     try {
+      // Only a conversation-owned child has a durable run record.
+      if (runLocally) {
+        const resolutionFailure = await resolveChildExecution();
+        if (resolutionFailure) {
+          return buildHostedDurableChildInvokeFailureResult(
+            maskTerminalError(resolutionFailure, maskCallerError),
+          );
+        }
+        return await executeHostedLocalChildInvoke({
+          forkInput,
+          abortSignal,
+          traceRecorder: durableInvokeRecorder,
+          execute: executeLocalInvoke,
+          getExecutionSnapshot: () => executionSnapshot,
+          resultMode: input.result_mode,
+          filterErrorMessage: callerMasksStreams || masksLocalErrors()
+            ? filterOutputPII
+            : undefined,
+        });
+      }
+
       return await executeHostedDurableChildFork<
         HostedDurableChildInvokeResult,
         ChildRunExecutionResult
@@ -1182,6 +1233,15 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
         prepareAdmittedExecution: async () => (await resolveChildExecution()) ?? { forkInput },
         executeLocal: executeLocalInvoke,
         getExecutionSnapshot: () => executionSnapshot,
+        getErrorMessageFilters: () => {
+          const childMasksErrors = masksLocalErrors();
+          return {
+            filterPersistedErrorMessage: childMasksErrors ? filterOutputPII : undefined,
+            filterReportedErrorMessage: callerMasksStreams || childMasksErrors
+              ? filterOutputPII
+              : undefined,
+          };
+        },
         buildContextUnavailableResult: (message) => {
           durableInvokeRecorder.annotate({
             status: "failed",
@@ -1194,12 +1254,20 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
             terminalErrorMessage: message,
           });
         },
-        buildSetupFailureResult: (failure) => durableInvokeRecorder.recordSetupFailure(failure),
+        buildSetupFailureResult: (failure) =>
+          durableInvokeRecorder.recordSetupFailure(maskTerminalError(failure, maskCallerError)),
         buildTerminalFailureResult: (failure) =>
+          durableInvokeRecorder.recordTerminalFailure(maskTerminalError(failure, maskCallerError)),
+        buildReplayedFailureResult: (failure) =>
           durableInvokeRecorder.recordTerminalFailure(
-            callerMasksStreams
-              ? { ...failure, terminalErrorMessage: filterOutputPII(failure.terminalErrorMessage) }
-              : failure,
+            maskTerminalError(failure, (message) => {
+              if (callerMasksStreams && isTruncatedHostedChildErrorMessage(message)) {
+                return failure.status === "cancelled"
+                  ? "Child run cancelled (error details omitted)"
+                  : "Child run failed (error details omitted)";
+              }
+              return maskCallerError(message);
+            }),
           ),
         buildSuccessResult: (success) =>
           durableInvokeRecorder.recordSuccess(success, { resultMode: input.result_mode }),
@@ -1240,21 +1308,36 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
                 };
               },
             }),
-          createLifecycleAdapter: createConversationChildLifecycleAdapter,
           runLifecycle: runHostedChildExecutionLifecycle,
           shouldSkipTerminalPersistence: shouldSkipHostedChildTerminalPersistence,
         },
         bootstrap: {
-          runBootstrap: (operation) =>
-            options.trace("invoke_agent.durableChildSetup", async () => {
-              options.setTraceAttributes({
-                "conversation.id": options.context.conversationId,
-                "run.id": options.context.parentRunId,
-                "tool.call.id": toolCallId,
+          runBootstrap: async (operation) => {
+            let failure: { original: unknown; traced: Error | DOMException } | undefined;
+            try {
+              return await options.trace("invoke_agent.durableChildSetup", async () => {
+                options.setTraceAttributes({
+                  "conversation.id": options.context.conversationId,
+                  "run.id": options.context.parentRunId,
+                  "tool.call.id": toolCallId,
+                });
+                try {
+                  return await operation();
+                } catch (error) {
+                  if (!callerMasksStreams && !masksLocalErrors()) throw error;
+                  const message = childErrorMessage(error);
+                  const filtered = maskCallerError(message);
+                  if (filtered === message) throw error;
+                  const traced = replaceChildErrorMessage(error, filtered);
+                  failure = { original: error, traced };
+                  throw traced;
+                }
               });
-
-              return operation();
-            }),
+            } catch (error) {
+              // Setup uses the original error to recover the admitted child identifiers.
+              throw failure && error === failure.traced ? failure.original : error;
+            }
+          },
           onBootstrapStart: (bootstrapContext) => {
             options.logger.info("Bootstrapping durable child run", {
               parentConversationId: bootstrapContext.parentConversationId,
@@ -1277,14 +1360,14 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
             options.logger.warn("Durable child-run persistence failed", {
               parentConversationId,
               toolCallId,
-              error: error instanceof Error ? error.message : String(error),
+              error: maskCallerError(childErrorMessage(error)),
             });
           },
         },
         onLifecycleError: (error) => {
           options.logger.warn("Durable child lifecycle adapter failed", {
             toolCallId,
-            error: error instanceof Error ? error.message : String(error),
+            error: maskCallerError(childErrorMessage(error)),
           });
         },
         onLifecycleFinalized: ({ identifiers, status }) =>
@@ -1298,10 +1381,11 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
           }),
       });
     } catch (error) {
-      durableInvokeRecorder.recordLocalFailure(
-        error instanceof Error ? error.message : String(error),
-      );
-      throw error;
+      const message = childErrorMessage(error);
+      const filtered = maskCallerError(message);
+      if (!runLocally) durableInvokeRecorder.recordLocalFailure(filtered);
+      if (filtered === message) throw error;
+      throw replaceChildErrorMessage(error, filtered);
     }
   });
 }

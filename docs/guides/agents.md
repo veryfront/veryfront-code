@@ -845,6 +845,10 @@ setting over depends on how it runs:
   sub-agents to mask their stream and saved conversation. The caller logs a
   compatibility warning and masks the answer returned to it either way.
 
+For `invoke_agent`, errors returned to the calling agent are masked if either
+agent enables masking. An in-process child uses its own effective setting for
+error messages saved in the child run and written to its logs.
+
 In two cases, turning masking off in the sub-agent has no effect:
 
 - **`security: false` in Markdown frontmatter.** Use

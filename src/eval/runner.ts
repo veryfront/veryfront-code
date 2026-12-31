@@ -66,6 +66,7 @@ const USAGE_NUMERIC_KEYS = [
   "cacheCreation1hInputTokens",
   "cacheReadInputTokens",
   "reasoningTokens",
+  // Internal provider cost in USD. Customer cost is reported in credits (`costCredits`).
   "costUsd",
   "providerInputCostUsd",
   "providerOutputCostUsd",
@@ -112,6 +113,7 @@ function normalizeTrace(trace?: Partial<EvalTrace>): EvalTrace {
 }
 
 export function resolveEvalUsageCostSource(usage: EvalUsage): EvalUsage["costSource"] {
+  // The USD keys are internal provider cost. Customer cost is reported in credits (`costCredits`).
   if (
     usage.costSource !== undefined || usage.costCredits !== undefined ||
     usage.costUsd !== undefined || usage.providerInputCostUsd !== undefined ||
