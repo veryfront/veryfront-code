@@ -191,9 +191,11 @@ export function privateMatcher(pattern: RegExp): RegExp {
 function compactPhonePattern(): RegExp {
   const end = String.raw`(?![\w+])`;
   const number = String.raw`\+[1-9]\d{7,14}${end}`;
+  const operand = String.raw`\d+(?:\.\d+)?(?:e[+-]?\d+)?`;
   const tokens = [
     String.raw`(?<![\w+.-])([a-z][a-z\d+.-]*:\\?/\\?/)`,
-    String.raw`(?<![\w+.:/-])-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?:[ \t]*\+\d+)+`,
+    String.raw`(?<![\w+.:/-])-?${operand}(?:[ \t]*\+${operand})+`,
+    String.raw`\b[a-z_]\w*\[\d+\][ \t]+\+\d+`,
     String.raw`(?<![\w)\]+-])(${number})`,
   ];
   return new RegExp(joinPrivateArray(tokens, "|"), "gi");
@@ -230,8 +232,10 @@ const FIRST_CONTENT = /[^ \t]/;
 const FENCE_END = /^[ \t\r]*$/;
 const CODE_DELIMITERS = privateMatcher(/\x60+/g);
 const DIFF_HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+const PAREN_SUM = /^\([A-Za-z_]\w*\)[ \t]+\+\d+/;
+const SOURCE_CALL = /^\+?[ \t]*[A-Za-z_$][\w$.]*[ \t]*\(.*\)[ \t]*[;{][ \t]*$/;
 const INDENTED_ASSIGNMENT = /^\+[ \t]+[A-Za-z_$][\w$]*[ \t]*=.*;[ \t]*$/;
-const ADDED_STATEMENT = /^\+[ \t]*(?:return|throw|yield)[ \t]+\+\d+;[ \t]*$/;
+const SOURCE_RETURN = /^\+?[ \t]*(?:return|throw|yield)[ \t]+\+\d+;[ \t]*$/;
 const DECLARATION = /^[ \t]*(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=/;
 const ADDED_ASSIGNMENT = /^\+(?:[ \t]*(?:const|let|var)[ \t]+)?[A-Za-z_$][\w$]*[ \t]*=/;
 
@@ -315,13 +319,24 @@ function codeLine(line: string, context: CodeContext): boolean {
     ) context.fence = "";
     return true;
   }
-  if (!fence) {
-    return applyRegExp(regexpExec, INDENTED_ASSIGNMENT, [body]) !== null ||
-      applyRegExp(regexpExec, ADDED_STATEMENT, [body]) !== null ||
-      applyRegExp(regexpExec, ADDED_ASSIGNMENT, [body]) !== null;
-  }
+  if (!fence) return false;
   context.fence = fence[1]!;
   return true;
+}
+
+const SOURCE_STATEMENTS = [
+  DECLARATION,
+  ADDED_ASSIGNMENT,
+  SOURCE_CALL,
+  SOURCE_RETURN,
+  INDENTED_ASSIGNMENT,
+];
+
+function startsStatement(line: string): boolean {
+  return somePrivateArray(
+    SOURCE_STATEMENTS,
+    (pattern) => applyRegExp(regexpExec, pattern, [line]) !== null,
+  );
 }
 
 /** A declaration ends at an unquoted terminator. Keep any following prose maskable. */
@@ -343,6 +358,12 @@ function declarationEnd(line: string): number {
     }
   }
   return line.length;
+}
+
+function expressionEnd(line: string): number {
+  const sum = applyRegExp(regexpExec, PAREN_SUM, [line]) as RegExpExecArray | null;
+  if (sum) return sum[0].length;
+  return startsStatement(line) ? declarationEnd(line) : 0;
 }
 
 /** A backslash escapes the first opening tick unless it is itself escaped. */
@@ -394,9 +415,7 @@ function compactCodeSpans(input: string, context: CodeContext): CodeSpan[] {
     if (context.protectedLine) {
       pushPrivateArray(spans, { start, end });
     } else {
-      const split = context.lineStart && applyRegExp(regexpExec, DECLARATION, [line])
-        ? declarationEnd(line)
-        : 0;
+      const split = context.lineStart ? expressionEnd(line) : 0;
       if (split) pushPrivateArray(spans, { start, end: start + split });
       inlineCodeSpans(privateTextSlice(line, split), start + split, spans);
     }
@@ -763,8 +782,8 @@ export function createStreamingPIIFilter(json = false) {
       },
     };
   }
-  const boundary = /[^A-Z0-9_@.%+():/?=&\]`\\\s-]|(?<![0-9)])\s/iy;
-  const declarationPrefix = /(?<=\b(?:const|let|var))[ \t]/y;
+  const boundary = /[^A-Z0-9_@.%+():/?=&[\]`\\\s-]|(?<![0-9)\]])\s/iy;
+  const declarationPrefix = /(?<=\b(?:const|let|var|return|throw|yield))[ \t]/y;
   const urlPrefix = /:\\?\/\\?\/$/;
   const urlEnd = /[\s<>"`|{}^]/;
   let inUrl = false;
