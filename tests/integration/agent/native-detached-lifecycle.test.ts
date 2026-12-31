@@ -720,6 +720,7 @@ it("persists real normal-agent model events before native terminal finalization"
   });
   const observed: Array<{ path: string; body: Record<string, unknown> }> = [];
   let eventId = 3, externalSequence = 0;
+  const entrySequences: number[] = [];
   let cleaned!: () => void;
   const done = new Promise<void>((resolve) => {
     cleaned = resolve;
@@ -741,7 +742,14 @@ it("persists real normal-agent model events before native terminal finalization"
       const starts: Array<{ occurrence_id: string; event_index: number }> = body.tool_call_starts ??
         [];
       const firstEventId = eventId + 1;
-      eventId += events.length + starts.length;
+      const observations: Array<{ kind: string; event_index: number }> =
+        body.runtime_observations?.observations ?? [];
+      for (const observation of observations) {
+        if (observation.kind === "execution_entry") {
+          entrySequences.push(externalSequence + observation.event_index + 1);
+        }
+      }
+      eventId += events.length + starts.length + observations.length;
       externalSequence += events.length;
       return Response.json({
         run_id: canonicalRunId,
@@ -757,7 +765,10 @@ it("persists real normal-agent model events before native terminal finalization"
           run_id: canonicalRunId,
           project_id: projectId,
         })),
-        model_call_captures: events.filter((event) => event.type === "MODEL_CALL_CONTEXT").map((
+        model_call_captures: events.filter((event) =>
+          event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" &&
+          typeof event.modelCallId === "string"
+        ).map((
           event,
         ) => ({
           event_id: String(eventId),
@@ -854,8 +865,22 @@ it("persists real normal-agent model events before native terminal finalization"
       ),
       "Durable normal agent result.",
     );
-    assertEquals(JSON.stringify(batches).includes("MODEL_CALL_CONTEXT"), true);
-    assertEquals(batches[0]?.body.expected_previous_event_id, 3);
+    // The public context and its private entry proof advance the durable cursor from 3 to 5.
+    assertEquals(batches[0]?.body.expected_previous_external_event_sequence, 0);
+    const first = batches[0]?.body.events as Array<{ type: string; kind: string }>;
+    assertEquals(first.map(({ type, kind }) => [type, kind]), [[
+      "RUNTIME_EVENT_RECORDED",
+      "runtime_context",
+    ]]);
+    assertEquals(entrySequences, [1]);
+    const modelBatch = batches[1]?.body;
+    assertEquals(modelBatch?.expected_previous_event_id, 5);
+    assertEquals(
+      (modelBatch?.events as Array<{ type: string }>).some((event) =>
+        event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED"
+      ),
+      true,
+    );
     assertEquals(JSON.stringify(batches).includes("Durable normal agent result."), true);
   } finally {
     await server.shutdown();
@@ -1031,10 +1056,8 @@ it("native boundaries wait for multi-chunk text acknowledgements", async () => {
   const text = createNativeTextAccumulator("");
   const model = scriptedModel([{
     parts: [
-      { type: "text-start", id: "response" },
-      { type: "text-delta", id: "response", text: "Multi" },
-      { type: "text-delta", id: "response", text: " chunk" },
-      { type: "text-end", id: "response" },
+      { type: "text-delta", text: "Multi" },
+      { type: "text-delta", text: " chunk" },
       { type: "finish", finishReason: "stop", totalUsage: { inputTokens: 1, outputTokens: 2 } },
     ],
   }], { only: "stream" });
