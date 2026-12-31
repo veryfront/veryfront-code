@@ -19,12 +19,14 @@ describe("rewriteMdxProjectFileImports", () => {
         await mkdir(dirname(`${projectDir}/${path}`), { recursive: true });
         await writeTextFile(`${projectDir}/${path}`, content);
       }
+      await mkdir(`${projectDir}/.cache`, { recursive: true });
       const address = `file://${projectDir}/${specifier}`;
       return {
         address,
         result: await rewriteMdxProjectFileImports(
           statement(address),
           projectDir,
+          `${projectDir}/.cache`,
           await runtime.get(),
         ),
       };
@@ -75,5 +77,42 @@ describe("rewriteMdxProjectFileImports", () => {
       (address) => `export const load = () => import("${address}");`,
     );
     assertEquals(result, `export const load = () => import("${address}");`);
+  });
+
+  it("leaves imports that the runtime resolves from the cache by itself", async () => {
+    // Stands in for a runtime that maps `@/` and adds missing extensions, such
+    // as Bun with `tsconfig.json` paths, or Deno with an import map.
+    const resolver = {
+      ".cache/resolve-import.mjs": `
+      const root = new URL("../", import.meta.url).href;
+      export const resolve = (specifier) => {
+        if (specifier.startsWith("@/")) return root + specifier.slice(2);
+        if (specifier.startsWith("/")) return "file://" + specifier + ".ts";
+        throw new Error("not found");
+      };`,
+    };
+    const more = { "lib/more.ts": `export const more = "more";` };
+    const alias = `import { more } from "@/lib/more.ts";\nexport const value = more;`;
+    for (
+      const [specifier, files] of [
+        ["lib/a.ts", { "lib/a.ts": alias, ...more }],
+        ["lib/more", more],
+      ] as [string, Record<string, string>][]
+    ) {
+      const { result, address } = await rewriteImport(specifier, { ...files, ...resolver });
+      assertEquals(result, `import { value } from "${address}";`);
+    }
+
+    for (
+      const files of [
+        // The mapped file is missing.
+        { "lib/a.ts": alias },
+        // The relative import still can't resolve from the cache.
+        { "lib/a.ts": `import "./more.ts";\n${alias}`, ...more },
+      ] as Record<string, string>[]
+    ) {
+      const { result } = await rewriteImport("lib/a.ts", { ...files, ...resolver });
+      assertEquals(result, `import { value } from "/_vf_modules/lib/a.ts.js";`);
+    }
   });
 });

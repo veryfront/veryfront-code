@@ -16,7 +16,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  * @module build/transforms/mdx/esm-module-loader/import-transformer
  */
 
-import { fromFileUrl, join } from "#veryfront/compat/path";
+import { fromFileUrl, join, toFileUrl } from "#veryfront/compat/path";
 import {
   projectModuleRelativePath,
   SERVER_JSX_IMPORT_SOURCE,
@@ -101,8 +101,10 @@ import type { ESMLoaderContext } from "./types.ts";
 
 const URI_SCHEME_PATTERN = /^[A-Za-z][A-Za-z\d+.-]*:/;
 const JSX_SOURCE_EXTENSION_PATTERN = /\.(tsx?|jsx?)$/;
-/** Specifiers that a copied file can't resolve: relative ones and the project alias. */
+/** Specifiers of project files: relative ones and the project alias. */
 const PROJECT_SPECIFIER_PATTERN = /^(?:\.{1,2}(?:\/|$)|@\/)/;
+/** Finds sources that may have such an import, which saves compiling the others. */
+const PROJECT_SPECIFIER_HINT_PATTERN = /["'](?:\.{1,2}(?:\/|["'])|@\/)/;
 /** Characters that change a module address, or that only an escaped one can hold. */
 const UNSAFE_ADDRESS_PATTERN = /["'%?#\\]/;
 const PACKAGE_DIRECTORY_PATTERN = /(?:^|\/)node_modules\//;
@@ -567,10 +569,16 @@ function matches(pattern: RegExp, value: string): boolean {
   return IntrinsicReflectApply(RegExpPrototypeExec, pattern, [value]) !== null;
 }
 
-/** Whether loading this code runs a static import that matches. Dynamic ones may never run. */
-async function hasStaticProjectImport(code: string): Promise<boolean> {
+/**
+ * Whether loading this code from the cache fails on a static import of a
+ * project file. Dynamic imports may never run, so they don't count.
+ */
+async function hasUnresolvedProjectImport(
+  code: string,
+  resolves: CopyImportResolver,
+): Promise<boolean> {
   for (const { n, d } of primordialArrayValues(await parseImports(code))) {
-    if (n && d === -1 && matches(PROJECT_SPECIFIER_PATTERN, n)) return true;
+    if (n && d === -1 && matches(PROJECT_SPECIFIER_PATTERN, n) && !(await resolves(n))) return true;
   }
   return false;
 }
@@ -596,6 +604,41 @@ async function isFileOnDisk(path: string): Promise<boolean> {
   }
 }
 
+/** Whether the runtime finds the file that a module in the cache imports. */
+type CopyImportResolver = (specifier: string) => Promise<boolean>;
+
+const COPY_RESOLVER_SOURCE = `export const resolve = (specifier) =>
+  globalThis.Bun?.resolveSync
+    ? globalThis.Bun.resolveSync(specifier, import.meta.dir)
+    : import.meta.resolve(specifier);
+`;
+
+/**
+ * Ask the runtime, from the folder that holds the copies, what an import finds
+ * there. The answer depends on the runtime and on the project's configuration:
+ * Bun adds missing extensions and follows `tsconfig.json` paths, for example,
+ * and Deno follows an import map.
+ */
+function createCopyImportResolver(esmCacheDir: string): CopyImportResolver {
+  let loading: Promise<(specifier: string) => string> | undefined;
+  const load = async () => {
+    const path = join(esmCacheDir, "resolve-import.mjs");
+    if (!(await isFileOnDisk(path))) await publishLocalModule(path, COPY_RESOLVER_SOURCE);
+    return (await import(toFileUrl(path).href)).resolve as (specifier: string) => string;
+  };
+  return async (specifier) => {
+    const resolve = await (loading ??= load());
+    let found: string;
+    try {
+      found = resolve(specifier);
+    } catch {
+      return false;
+    }
+    if (stringStartsWith(found, "file:")) found = fromFileUrl(found);
+    return await isFileOnDisk(found);
+  };
+}
+
 /**
  * Return the module loader's address for a project file that can't load from
  * its file URL, or null when it can, or when the loader can't serve it either.
@@ -604,6 +647,7 @@ async function projectFileModuleAddress(
   filePath: string,
   projectDir: string,
   adapter: NonNullable<ESMLoaderContext["adapter"]>,
+  resolves: CopyImportResolver,
 ): Promise<string | null> {
   if (matches(UNSAFE_ADDRESS_PATTERN, filePath)) return null;
   let path: string;
@@ -621,6 +665,7 @@ async function projectFileModuleAddress(
   // With the added ending, an existing file's address never selects a sibling.
   const address = `/_vf_modules/${path}.js`;
   if (!(await isFileOnDisk(filePath))) {
+    if (await resolves(filePath)) return null;
     // `lib/data` names `lib/data.ts` or `lib/data/index.ts`, and `lib/data.js` can name either too.
     return stringEndsWith(path, ".js") ? `/_vf_modules/${path}` : address;
   }
@@ -633,10 +678,11 @@ async function projectFileModuleAddress(
   if (!ext) return null;
   try {
     const sourceCode = await readJsxImportSource(filePath, adapter, projectDir);
-    if (sourceCode === undefined) return null;
-    return await hasStaticProjectImport(await compileProjectSource(sourceCode, ext))
-      ? address
-      : null;
+    if (sourceCode === undefined || !matches(PROJECT_SPECIFIER_HINT_PATTERN, sourceCode)) {
+      return null;
+    }
+    const compiled = await compileProjectSource(sourceCode, ext);
+    return await hasUnresolvedProjectImport(compiled, resolves) ? address : null;
   } catch {
     // Not readable or not compilable: `transformJsxImports` reports it.
     return null;
@@ -656,9 +702,11 @@ async function projectFileModuleAddress(
 export async function rewriteMdxProjectFileImports(
   code: string,
   projectDir: string,
+  esmCacheDir: string,
   adapter: ESMLoaderContext["adapter"],
 ): Promise<string> {
   if (!adapter) return code;
+  const resolves = createCopyImportResolver(esmCacheDir);
   const addresses = new IntrinsicMap<string, string>();
   for (const { n: specifier, d } of primordialArrayValues(await parseImports(code))) {
     if (!specifier || d !== -1 || !stringStartsWith(specifier, "file://")) continue;
@@ -666,6 +714,7 @@ export async function rewriteMdxProjectFileImports(
       stringSlice(specifier, "file://".length),
       projectDir,
       adapter,
+      resolves,
     );
     if (address) mapSet(addresses, specifier, address);
   }

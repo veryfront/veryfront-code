@@ -465,7 +465,12 @@ async function writeModuleESM(
       rewritten = await rewriteMdxBoundaryImports(rewritten, projectDir, !sourceCapture);
     }
     if (!sourceCapture && context.isLocalProject) {
-      rewritten = await rewriteMdxProjectFileImports(rewritten, projectDir, adapter);
+      rewritten = await rewriteMdxProjectFileImports(
+        rewritten,
+        projectDir,
+        esmCacheDir,
+        adapter,
+      );
     }
     const effectiveReactVersion = effectiveContext.reactVersion ??
       effectiveContext.reactPeers?.versions.react ?? resolveInstalledReactRange() ??
