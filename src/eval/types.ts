@@ -206,8 +206,11 @@ export interface EvalUsage {
   cacheReadInputTokens?: number;
   reasoningTokens?: number;
   costUsd?: number;
+  /** Internal provider cost for input in USD. */
   providerInputCostUsd?: number;
+  /** Internal provider cost for output in USD. */
   providerOutputCostUsd?: number;
+  /** Internal provider cost in USD. */
   providerCostUsd?: number;
   veryfrontInputChargeUsd?: number;
   veryfrontOutputChargeUsd?: number;
@@ -713,8 +716,11 @@ export interface EvalUsageSummary {
   cacheReadInputTokens?: number;
   reasoningTokens?: number;
   costUsd?: number;
+  /** Internal provider cost for input in USD. */
   providerInputCostUsd?: number;
+  /** Internal provider cost for output in USD. */
   providerOutputCostUsd?: number;
+  /** Internal provider cost in USD. */
   providerCostUsd?: number;
   veryfrontInputChargeUsd?: number;
   veryfrontOutputChargeUsd?: number;
@@ -871,8 +877,11 @@ export interface EvalModelReportSummary {
   billableInputTokens?: number;
   billableOutputTokens?: number;
   costUsd?: number;
+  /** Internal provider cost for input in USD. */
   providerInputCostUsd?: number;
+  /** Internal provider cost for output in USD. */
   providerOutputCostUsd?: number;
+  /** Internal provider cost in USD. */
   providerCostUsd?: number;
   veryfrontInputChargeUsd?: number;
   veryfrontOutputChargeUsd?: number;
@@ -894,6 +903,7 @@ export interface EvalModelCandidateComparison {
   failedDelta: number;
   newFailedExamples: string[];
   groundednessScore?: number;
+  /** Fractional reduction in measured credits relative to the baseline. */
   costImprovementPct?: number;
   tokenImprovementPct?: number;
   latencyImprovementPct?: number;
@@ -934,6 +944,7 @@ export type EvalModelComparisonMetricName =
   | "totalTokens"
   | "billableInputTokens"
   | "billableOutputTokens"
+  /** @deprecated USD charge metrics are unmeasured. Use costCredits with credit thresholds. */
   | "costUsd"
   | "providerInputCostUsd"
   | "providerOutputCostUsd"
