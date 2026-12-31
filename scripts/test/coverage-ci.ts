@@ -585,53 +585,36 @@ export async function runShardBatches(
   report = writeShardReport,
   progressOptions?: CoverageProgressOptions,
 ): Promise<void> {
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    for (const batch of batches) {
-      await withCoverageProgress(
-        batch,
-        (progressDir, signal) =>
-          run(
-            buildDenoTestCommandArgs({
-              coverageDir,
-              files: batch,
-              parallel: shouldRunDenoBatchInParallel(true, batch),
-            }),
-            {
-              ...UNIT_COVERAGE_ENV,
-              VERYFRONT_COVERAGE_PROGRESS_DIR: progressDir,
-              VERYFRONT_COVERAGE_TIMEOUT_MS: String(
-                progressOptions?.timeoutMs ?? 120_000,
-              ),
-            },
-            signal,
-          ),
-        progressOptions,
-      );
-    }
-
-    // A worker can leave an incomplete profile even when all tests pass.
-    // Only malformed JSON warrants recollection. Test, I/O and report errors
-    // propagate immediately, including Deno's profile schema checks.
-    const malformed = malformedProfiles(coverageDir);
-    if (!malformed.length) return await report(coverageDir);
-
-    const message =
-      `Malformed coverage profiles in ${coverageDir} (attempt ${attempt}/2): ${
-        malformed.join(", ")
-      }`;
-    if (attempt === 2) throw new Error(message);
-
-    // Keep the entire first collection outside the report tree. Deno creates
-    // the original directory again when the next batch starts.
-    const saved = join(
-      dirname(coverageDir),
-      `invalid-coverage-${crypto.randomUUID()}`,
-    );
-    await Deno.rename(coverageDir, saved);
-    console.warn(
-      `${message}. Saved profiles in ${saved}. Collecting the entire shard again.`,
+  for (const batch of batches) {
+    await withCoverageProgress(
+      batch,
+      (progressDir, signal) =>
+        run(
+          buildDenoTestCommandArgs({
+            coverageDir,
+            files: batch,
+            parallel: shouldRunDenoBatchInParallel(true, batch),
+          }),
+          {
+            ...UNIT_COVERAGE_ENV,
+            VERYFRONT_COVERAGE_PROGRESS_DIR: progressDir,
+            VERYFRONT_COVERAGE_TIMEOUT_MS: String(
+              progressOptions?.timeoutMs ?? 120_000,
+            ),
+          },
+          signal,
+        ),
+      progressOptions,
     );
   }
+
+  const malformed = malformedProfiles(coverageDir);
+  if (malformed.length) {
+    throw new Error(
+      `Malformed coverage profiles in ${coverageDir}: ${malformed.join(", ")}`,
+    );
+  }
+  await report(coverageDir);
 }
 
 interface CoverageProgressOptions {

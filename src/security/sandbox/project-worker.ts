@@ -1830,6 +1830,9 @@ export class ProjectWorker {
             type: "error",
             id,
             error: serialized,
+            ...(readOwnDataProperty(message, "moduleFailed") === true
+              ? { moduleFailed: true }
+              : {}),
           });
         }
       }

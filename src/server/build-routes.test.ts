@@ -517,6 +517,23 @@ describe("server/build-routes", () => {
       assertEquals(paths, ["/", "/about", "/blog/posts"]);
     });
 
+    it("preserves nested app folders as literal route segments", async () => {
+      const adapter = createMockAdapter({
+        "/project/app/page.tsx": "export default function Home() {}",
+        "/project/app/shop/app/page.tsx": "export default function ShopApp() {}",
+        "/project/app/app/page.tsx": "export default function App() {}",
+      });
+      const routes = await collectAppRoutes(adapter, "/project");
+      assertEquals(routes.map((route) => route.path), ["/", "/app", "/shop/app"]);
+      assertEquals(routes[2]!.segments, ["shop", "app"]);
+      assertEquals(routes[2]!.segmentDirs, [
+        "/project/app",
+        "/project/app/shop",
+        "/project/app/shop/app",
+      ]);
+      assertEquals(routes[2]!.pageFile, "/project/app/shop/app/page.tsx");
+    });
+
     it("records correct segments for nested routes", async () => {
       const adapter = createMockAdapter({
         "/project/app/blog/posts/page.tsx": "export default function Posts() {}",
@@ -666,9 +683,8 @@ describe("server/build-routes", () => {
       assertEquals(routes.map((r) => r.path), ["/", "/about", "/docs", "/zebra"]);
     });
 
-    it("breaks route-path ties on the page file", async () => {
-      // A nested directory named `app` re-roots its subtree, so both page
-      // files below claim `/`. The tie must not be left to `readDir` order.
+    it("orders nested app pages independently of directory iteration order", async () => {
+      // A nested app folder has its own public path, regardless of readDir order.
       const forward = createMockAdapter({
         "/project/app/page.tsx": "export default function Home() {}",
         "/project/app/app/page.tsx": "export default function Nested() {}",
@@ -678,7 +694,7 @@ describe("server/build-routes", () => {
         "/project/app/page.tsx": "export default function Home() {}",
       });
 
-      const expected = ["/project/app/app/page.tsx", "/project/app/page.tsx"];
+      const expected = ["/project/app/page.tsx", "/project/app/app/page.tsx"];
       assertEquals((await collectAppRoutes(forward, "/project")).map((r) => r.pageFile), expected);
       assertEquals((await collectAppRoutes(reversed, "/project")).map((r) => r.pageFile), expected);
     });

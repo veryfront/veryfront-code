@@ -294,6 +294,7 @@ export interface FileSystemAdapter {
    * source has even one additional byte. They must not implement this by
    * materializing the whole object or by retaining a `byteLimit + 1` prefix.
    * Oversized sources reject with `RangeError`; other I/O failures propagate.
+   * Explicit source filenames must not fall back to another source ending.
    */
   readFileBytesWithinLimit?(path: string, byteLimit: number): Promise<Uint8Array>;
   /**

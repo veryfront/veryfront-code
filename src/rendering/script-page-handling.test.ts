@@ -166,7 +166,7 @@ describe("script-page app hydration paths", () => {
         const prefix = dependencyPinningCacheKey?.startsWith("on:")
           ? `/_vf_modules/_pins/${encodeURIComponent(dependencyPinningCacheKey)}`
           : "/_vf_modules";
-        assertEquals(importedUrls, [`${prefix}/${relativeAppPath.replace(/\.tsx$/, ".js")}`]);
+        assertEquals(importedUrls, [`${prefix}/${relativeAppPath}.js`]);
       });
     }
   }

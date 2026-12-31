@@ -254,6 +254,8 @@ export type ReleaseAssetTransform = (
     dev: boolean;
     ssr: boolean;
     reactVersion?: string;
+    /** Canonical module endpoint for generated project import addresses. */
+    moduleServerUrl?: string;
     /** Immutable dependency state shared by every transform in this build. */
     dependencyPinningSnapshot?: DependencyPinningSnapshot;
     /** Package source paired with dependencyPinningSnapshot. */
@@ -1131,7 +1133,9 @@ async function collectServerModuleImports(
         reason === jsonAttributeError && missingSpecifiers.includes(specifier)
       );
       if (invalid) {
-        throw new MissingServerImportsError(`'${invalid.specifier}': ${jsonAttributeError}`);
+        throw new MissingServerImportsError(
+          `'${diagnosticImportPath(invalid.specifier)}': ${jsonAttributeError}`,
+        );
       }
     }
     throw new MissingServerImportsError(describeMissingImports(missingSpecifiers));
@@ -1876,10 +1880,18 @@ function pushGap(gaps: string[], gap: string): void {
   gaps.push(boundedGap);
 }
 
+/** Keep project filenames in build diagnostics without disclosing URL parameters. */
+function diagnosticImportPath(specifier: string): string {
+  // A leading hash names a package import alias.
+  if (specifier.startsWith("#")) return "#" + splitSpecifierSuffix(specifier.slice(1)).path;
+  // Canonical module endpoints name project files, not host filesystem paths.
+  return splitSpecifierSuffix(specifier).path.replace(/^\/_vf_modules\//, "");
+}
+
 /** One line naming the imports a module could not resolve. */
 function describeMissingImports(specifiers: readonly string[]): string {
-  const unique = [...new Set(specifiers)];
-  const shown = unique.slice(0, 3).map((specifier) => `'${specifier}'`).join(", ");
+  const unique = [...new Set(specifiers.map(diagnosticImportPath))];
+  const shown = unique.slice(0, 3).map((path) => `'${path}'`).join(", ");
   const remaining = unique.length > 3 ? ` (+${unique.length - 3} more)` : "";
   return `cannot find ${shown}${remaining}`;
 }
@@ -2775,7 +2787,7 @@ async function buildFrameworkDependencies(
     if (normalizedSpecifier === null) return null;
     if (normalizedSpecifier.startsWith("./") || normalizedSpecifier.startsWith("../")) {
       const resolvedPath = await resolveRelativeFrameworkSourceImport(
-        normalizedSpecifier,
+        normalizedSpecifier.replace(/(\.(?:tsx?|jsx?|mjs|mdx))\.js$/, "$1"),
         fromSourcePath,
       );
       if (!resolvedPath) return null;
@@ -3559,6 +3571,8 @@ async function runBuildInner(
     let code: string;
     try {
       code = await transform(source, sourceFile, tempDir, transformAdapter, {
+        // Keep generated transport addresses distinct from authored filenames.
+        moduleServerUrl: "/_vf_modules",
         projectId: input.projectId,
         dev: false,
         ssr: false,

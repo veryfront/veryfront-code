@@ -2718,7 +2718,7 @@ describe("broker-local trusted runtime", () => {
         stream: new ReadableStream({
           start(value) {
             controller = value;
-            value.enqueue({ type: "text-delta", text: "start" });
+            value.enqueue({ type: "text-delta", text: "start!" });
             entered.resolve();
           },
         }),

@@ -528,7 +528,7 @@ function rewriteInternalModuleImportsSync(code: string, options: SSRRewriteOptio
     let rewrite: { target: SSRImportRewriteTarget; prefix: string } | null = null;
     if (specifier.startsWith("@/")) {
       rewrite = buildAliasRewrite(specifier.slice(2), options);
-    } else if (/^(?:\.\.?\/|\/)[^?#]+\.js$/.test(specifier)) {
+    } else if (/^(?:\.\.?\/|\/)[^?#]+\.m?js$/.test(specifier)) {
       rewrite = buildRelativeRewrite(specifier);
     }
     if (!rewrite) return null;
@@ -572,11 +572,12 @@ async function rewriteInternalModuleImportsAsync(
   for (let index = 0; index < parsed.imports.length; index++) {
     const imported = parsed.imports[index]!;
     const specifier = imported.specifier;
-    const rewrite = specifier.startsWith("@/")
-      ? buildAliasRewrite(specifier.slice(2), options)
-      : /^(?:\.\.?\/|\/)[^?#]+\.js$/.test(specifier)
-      ? buildRelativeRewrite(specifier)
-      : null;
+    let rewrite: { target: SSRImportRewriteTarget; prefix: string } | null = null;
+    if (specifier.startsWith("@/")) {
+      rewrite = buildAliasRewrite(specifier.slice(2), options);
+    } else if (/^(?:\.\.?\/|\/)[^?#]+\.m?js$/.test(specifier)) {
+      rewrite = buildRelativeRewrite(specifier);
+    }
     if (!rewrite) continue;
 
     const cacheBuster = await getCacheBusterAsync(rewrite.target, options);

@@ -71,3 +71,89 @@ describe("analyzeSourceCapabilities: a property whose value reads itself", () =>
     assertEquals(guarded, direct);
   });
 });
+
+describe("analyzeSourceCapabilities: module value classifications", () => {
+  it("retains classifications across supported source forms", async () => {
+    const sources = [
+      "import { getBuiltinModule as load } from 'node:process'; load('vm');",
+      "import { getBuiltinModule as load } from 'process'; load('vm');",
+      "import { getBuiltinModule as load } from 'node:process'; const alias = load; alias('vm');",
+      "import { getBuiltinModule as load } from 'node:process'; load(name);",
+      "import { 'getBuiltinModule' as load } from 'node:process'; load('vm');",
+      "export { getBuiltinModule } from 'node:process';",
+      "export { getBuiltinModule as load } from 'process';",
+      "export * from 'node:process';",
+      "const method = process.getBuiltinModule.call;",
+      "import { getBuiltinModule as load } from 'process'; use(load[key]);",
+      "export * as runtime from 'process';",
+      "import { getBuiltinModule as load } from 'process'; export { load };",
+      "['vm'].map(process.getBuiltinModule);",
+      "const load = process.getBuiltinModule; ['vm'].map(load);",
+      "const o = { load: process.getBuiltinModule }; o.load('vm');",
+      "const o = {}; o.load = process.getBuiltinModule; o.load('vm');",
+      "const use = (load) => load('vm'); use(process.getBuiltinModule);",
+      "const loads = [process.getBuiltinModule]; loads[0]('vm');",
+      "import { getBuiltinModule as load } from 'process'; use(load);",
+      "const { getBuiltinModule: load } = process; ['vm'].map(load);",
+      "import { getBuiltinModule as load } from 'process'; load.call(process, 'vm');",
+      "import { getBuiltinModule as load } from 'process'; (load as any)?.('vm');",
+      "import { getBuiltinModule as load } from 'process'; export default load;",
+      "export { default as runtime } from 'node:process';",
+      "export { 'getBuiltinModule' as load } from 'node:process';",
+    ];
+    for (const source of sources) {
+      assertEquals(await dynamicCodeGeneration(source), true, source);
+    }
+  });
+
+  it("retains module resolution classifications for value arguments", async () => {
+    for (
+      const source of [
+        "['vm'].map(require);",
+        "const load = require; ['vm'].map(load);",
+        "const use = (load) => load('vm'); use(require);",
+      ]
+    ) {
+      const analysis = await analyzeSourceCapabilities(source, {}, parser);
+      assert(analysis !== null, "source must parse");
+      assertEquals(analysis.hasUnconstrainedDynamicImport, true, source);
+    }
+  });
+
+  it("preserves supported fixed calls and inert source forms", async () => {
+    const sources = [
+      "process.getBuiltinModule('node:async_hooks');",
+      "process.getBuiltinModule('node:events');",
+      "process.getBuiltinModule?.('node:events');",
+      "process.getBuiltinModule.call(process, 'node:events');",
+      "const load = process.getBuiltinModule; load('node:events');",
+      "import { getBuiltinModule as load } from 'node:process'; load('node:events');",
+      "import { getBuiltinModule as load } from 'process'; load('node:events');",
+      "typeof process.getBuiltinModule === 'function' && process.getBuiltinModule('node:events');",
+      "const supported = !!process.getBuiltinModule;",
+      "const name = process.getBuiltinModule.name;",
+      "const arity = process.getBuiltinModule.length;",
+      "const load = process.getBuiltinModule; const name = load?.['name'];",
+      "import { getBuiltinModule as load } from 'process'; const arity = (load as any).length;",
+      "const load = process.getBuiltinModule; export const supported = typeof load === 'function';",
+      "import { getBuiltinModule as load } from 'elsewhere'; load('vm');",
+      "import type { getBuiltinModule as load } from 'node:process';",
+      "export type { getBuiltinModule } from 'node:process';",
+      "export { type getBuiltinModule } from 'node:process';",
+      "export { env } from 'node:process';",
+      "const require = (name) => name; ['vm'].map(require);",
+      "const source = { constructor: 'ordinary' }; const key = 'constructor'; const { [key]: value } = source; use(value);",
+      "require('node:events');",
+      "require.resolve('node:events');",
+      "const cache = require.cache;",
+      "const supported = typeof require === 'function';",
+      "import { type getBuiltinModule as Load } from 'node:process';",
+    ];
+    for (const source of sources) {
+      const analysis = await analyzeSourceCapabilities(source, {}, parser);
+      assert(analysis !== null, "source must parse");
+      assertEquals(analysis.hasDynamicCodeGeneration, false, source);
+      assertEquals(analysis.hasUnconstrainedDynamicImport, false, source);
+    }
+  });
+});

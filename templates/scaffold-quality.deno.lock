@@ -105,7 +105,6 @@
     "npm:unified@11.0.5": "11.0.5",
     "npm:unist-util-visit@5.1.0": "5.1.0",
     "npm:vfile@6.0.3": "6.0.3",
-    "npm:ws@8.23.0": "8.23.0",
     "npm:yaml@2.9.0": "2.9.0",
     "npm:zod@4.6.7": "4.6.7"
   },
@@ -3915,9 +3914,6 @@
       ],
       "bin": true
     },
-    "ws@8.23.0": {
-      "integrity": "sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ=="
-    },
     "xml-name-validator@5.0.0": {
       "integrity": "sha512-EvGK8EJ3DhaHfbRlETOWAS5pO9MZITeauHKJyb8wyajUfQUenkIg2MvLDTZ4T/TgIcm3HU0TFBgWWboAZ30UHg=="
     },
@@ -4238,7 +4234,7 @@
         "dependencies": [
           "jsr:@std/assert@1.0.19",
           "npm:@types/ws@8.18.1",
-          "npm:ws@8.23.0"
+          "npm:ws@8.23.4"
         ]
       },
       "extensions/ext-observability-opentelemetry": {

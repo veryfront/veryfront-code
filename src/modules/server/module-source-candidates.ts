@@ -30,7 +30,7 @@ export interface ModuleSourceCandidates {
   requestedExtension: string | null;
   /** The path exactly as requested, when it carries a known extension. */
   exactPath: string | null;
-  /** Fallback paths. The first existing file of the first matching group wins. */
+  /** Fallback paths for older addresses. A matching group must name only one file. */
   groups: string[][];
 }
 
@@ -56,7 +56,7 @@ export function readModuleSourceStem(basePath: string): string {
   return stem.startsWith("_vf_modules/") ? stem.slice("_vf_modules/".length) : stem;
 }
 
-/** List the project-relative files that `basePath` may resolve to. */
+/** List source candidates. An explicit source ending must resolve exactly. */
 export function listModuleSourceCandidates(
   basePath: string,
   requestedModulePath: string = basePath,
@@ -68,9 +68,7 @@ export function listModuleSourceCandidates(
   const fallback = requestedExtension !== null && requestedExtension !== "json"
     ? SOURCE_EXTENSIONS.filter((ext) => ext !== ".json")
     : SOURCE_EXTENSIONS;
-  const extensions = requestedExtension === "mjs"
-    ? [".mjs", ...fallback.filter((ext) => ext !== ".mjs")]
-    : fallback;
+  const extensions = requestedExtension === "mjs" ? [".mjs"] : fallback;
   const withExtensions = (path: string) => extensions.map((ext) => path + ext);
 
   return {
@@ -78,6 +76,10 @@ export function listModuleSourceCandidates(
     basePathExtension: known?.[0] ?? null,
     requestedExtension,
     exactPath: known ? basePath : null,
-    groups: listModuleSourceStems(stem).map(withExtensions),
+    // A native .mjs address also supports MJS directory barrels. Generated
+    // source-qualified references end in .js and remain exact-only.
+    groups: known && !(requestedExtension === "mjs" && requestedModulePath === basePath)
+      ? []
+      : listModuleSourceStems(stem).map(withExtensions),
   };
 }

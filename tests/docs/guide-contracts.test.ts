@@ -785,6 +785,10 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
     snippets: [
       "Platform login and provider authorization",
       "Credentials versus grants",
+      "Personal connections in account chat",
+      "GET /accounts/{account_id}/integrations/{integration_name}/connection-status",
+      "GET /connections?account_id={account_id}",
+      "DELETE /accounts/{account_id}/integrations/{integration_name}/connections/{connection_id}",
       "project_credentials",
       "missing_credentials",
       "VERYFRONT_HOST_ALLOW_LOCAL_INTEGRATION_CREDENTIALS",

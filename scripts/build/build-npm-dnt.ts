@@ -83,7 +83,7 @@ for (const path of Object.values(BROWSER_MODULE_REPLACEMENTS)) {
 }
 
 // Auto-derive esm.sh URL mappings from deno.json imports so versions stay in sync.
-// dnt ignores mappings it doesn't encounter, so including all is safe.
+// dnt rejects mappings that the npm entry graph does not reach.
 const esmShMappings = buildEsmShMappings(denoJson.imports as Record<string, string>);
 
 // npm range for the bare react/react-dom peer the emitted package imports (see
@@ -172,11 +172,6 @@ await build({
 			name: "react",
 			version: reactRange,
 			subPath: "jsx-runtime",
-		},
-		"./react/jsx-dev-runtime.ts": {
-			name: "react",
-			version: reactRange,
-			subPath: "jsx-dev-runtime",
 		},
 	},
 

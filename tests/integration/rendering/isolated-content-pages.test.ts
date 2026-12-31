@@ -16,12 +16,20 @@ import {
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join } from "#veryfront/compat/path";
+import { build } from "veryfront/extensions/bundler";
+import { createIsolatedPageEntrySource } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import {
   __resetPoolForTests,
+  getWorkerPool,
   isSSRIsolationEnabled,
 } from "#veryfront/security/sandbox/worker-pool.ts";
+import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
+import {
+  type IsolatedPageRenderInput,
+  renderPageInProjectWorker,
+} from "../../../src/rendering/orchestrator/isolated-page-render.ts";
 import { resolveSSRFailure } from "../../../src/rendering/ssr-outcome.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 
@@ -106,7 +114,7 @@ function render(
   extra: { studioEmbed?: boolean } = {},
 ): Promise<string> {
   return withRenderer(projectDir, slug, isolated, async (renderer, options) => {
-    const { html } = await renderer.renderPage(slug, {
+    const { html } = await renderer.renderPage(slug.split("?")[0]!, {
       ...options,
       ...extra,
       skipCacheCheck: true,
@@ -315,25 +323,314 @@ export { note };
     });
   });
 
-  it("refuses an MDX page that exports metadata", async () => {
-    const page = "\n\n# Page\n";
+  /** The metadata of an MDX page, and whether its document must show it. */
+  const METADATA: Array<[string, string, string]> = [
+    [
+      "a constant",
+      `export const metadata = { title: "It's <Own> & 100%", description: "Näme 🙂" };`,
+      ">It&#39;s &lt;Own&gt; &amp; 100%</title>",
+    ],
+    [
+      "a function of the address",
+      `export async function generateMetadata({ params, query, slug, path, frontmatter }) {
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  return { title: [params.name, query.tab, slug, frontmatter.title].join("|"),
+    description: path + String(frontmatter.date) };
+}`,
+      ">first|open|docs/first|Matter</title>",
+    ],
+    [
+      "both, with the function's on top",
+      `export const metadata = { title: "Constant", description: "Kept" };
+export const generateMetadata = () => ({ title: "Generated" });`,
+      ">Generated</title>",
+    ],
+    ["a shared module", `export * from "../../../lib/meta.ts";`, ">Shared</title>"],
+    [
+      "tags, dates, addresses and missing values",
+      `export const metadata = {
+  title: undefined,
+  og: { image: new URL("https://example.com/a.png?b=1&c=2"), published: new Date(0) },
+  meta: [{ name: "robots", content: "noindex" }],
+  links: [{ rel: "canonical", href: "/docs" }],
+  themeColor: null,
+  updated: new Date(1000),
+};`,
+      'content="noindex"',
+    ],
+    [
+      "a function that reads the module's other exports",
+      `export const metadata = { title: "Own" };
+export function generateMetadata() { return { title: this.metadata.title + "!" }; }`,
+      ">Own!</title>",
+    ],
+    [
+      "an object with a key that names the prototype",
+      `export const metadata = { title: "Own" };
+export const generateMetadata = () => JSON.parse('{ "__proto__": { "title": "Other" } }');`,
+      ">Own</title>",
+    ],
+    [
+      "a function that preloads",
+      `import { preconnect, preload } from "react-dom";
+
+export function generateMetadata() {
+  preconnect("https://example.com");
+  preload("https://example.com/a.css", { as: "style" });
+  return { title: "Preloaded" };
+}`,
+      ">Preloaded</title>",
+    ],
+    [
+      "values that are no objects",
+      `export const metadata = "text"; export const generateMetadata = () => null;`,
+      ">Matter</title>",
+    ],
+  ];
+
+  for (const [name, code, expected] of METADATA) {
+    it(`shows metadata from ${name} as the host does`, async () => {
+      await inProject({
+        "app/layout.tsx": ROOT_LAYOUT,
+        "lib/meta.ts": `${mark("shared")}export const metadata = { title: "Shared" };`,
+        "app/docs/[name]/page.mdx":
+          `---\ntitle: Matter\ndate: 2024-05-06\n---\n${code}\n\n# Page\n`,
+      }, async (projectDir) => {
+        const isolated = await render(projectDir, "docs/first?tab=open", true);
+        assertEquals(takeEvaluatedOnHost(), []);
+        assertStringIncludes(isolated, expected);
+        assertStringIncludes(isolated, "Page</h1>");
+        assertEquals(isolated, await render(projectDir, "docs/first?tab=open", false));
+      });
+    });
+  }
+
+  it("shows the metadata of an MDX page in a layout without a document", async () => {
+    await inProject({
+      "pages/guide.mdx": `export const metadata = { title: "Own" };\n\n# Page\n`,
+    }, async (projectDir) => {
+      const isolated = await render(projectDir, "guide", true);
+      assertStringIncludes(isolated, ">Own</title>");
+      assertEquals(isolated, await render(projectDir, "guide", false));
+    });
+  });
+
+  it("reads the metadata once per render", async () => {
     await inProject({
       "app/layout.tsx": ROOT_LAYOUT,
-      "lib/meta.ts": `export const metadata = { title: "Shared" };`,
-      "app/constant/page.mdx": `export const metadata = { title: "Own" };${page}`,
-      "app/generated/page.mdx": `export function generateMetadata() { return {}; }${page}`,
-      "app/shared/page.mdx": `export * from "../../lib/meta.ts";${page}`,
+      "app/guide/page.mdx": `export const calls = { total: 0 };
+export async function generateMetadata() {
+  calls.total++;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  return { title: "Read" };
+}
+
+calls: {calls.total}
+`,
     }, async (projectDir) => {
-      for (const slug of ["constant", "generated", "shared"]) {
-        const error = await assertRejects(
-          () => render(projectDir, slug, true),
-          Error,
-          undefined,
-          slug,
-        );
+      assertStringIncludes(await render(projectDir, "guide", true), "calls: <!-- -->1");
+    });
+  });
+
+  it("renders the page in the module that generateMetadata prepared", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/guide/page.mdx": `export const settings = { state: "missing" };
+export async function generateMetadata() {
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  settings.state = "loaded";
+  return { title: "Own" };
+}
+
+settings {settings.state}
+`,
+    }, async (projectDir) => {
+      Deno.env.set("WORKER_MAX_REQUESTS_PER_WORKER", "3");
+      try {
+        // Every other render needs a new worker between its two requests.
+        const pages = await withRenderer(projectDir, "guide", true, async (renderer, options) => {
+          const states = [];
+          for (let round = 0; round < 5; round++) {
+            const { html } = await renderer.renderPage("guide", {
+              ...options,
+              skipCacheCheck: true,
+              skipCachePersist: true,
+            });
+            states.push(/settings <!-- -->(\w+)/.exec(html)?.[1]);
+          }
+          return states;
+        });
+        assertEquals(pages, Array(5).fill("loaded"));
+      } finally {
+        Deno.env.delete("WORKER_MAX_REQUESTS_PER_WORKER");
+      }
+    });
+  });
+
+  /**
+   * Render `pages/guide.mdx` without a source generation, so in a worker of its
+   * own, with `content` as what the server compiled.
+   */
+  async function renderAlone(projectDir: string, content: string) {
+    await setIsolation(true);
+    let metadata: unknown;
+    const assembleIsolatedDocument = (
+      html: string,
+      _head: unknown,
+      context: { collectedMetadata: unknown },
+    ) => {
+      metadata = context.collectedMetadata;
+      return Promise.resolve({ html });
+    };
+    const path = join(projectDir, "pages/guide.mdx");
+    const input = {
+      slug: "guide",
+      pageInfo: { entity: { path, slug: "guide", content, frontmatter: {} } },
+      nestedLayouts: [],
+      options: {},
+      layoutDataMap: new Map(),
+      resolvedParams: {},
+      projectDir,
+      adapter: denoAdapter,
+      pageRenderer: { getRegisteredComponentNames: () => [] },
+      ssrOrchestrator: { assembleIsolatedDocument },
+    } as unknown as IsolatedPageRenderInput;
+    const { ssrResult } = await runWithExactSourceIntegrationPolicy(
+      { schemaVersion: 1, mode: "unrestricted" },
+      () => renderPageInProjectWorker(input),
+    );
+    return { document: JSON.stringify(ssrResult), metadata };
+  }
+
+  it("keeps a worker for one render until its page has rendered", async () => {
+    const source = `export const generateMetadata = () => ({ title: "Own" });\n\n# Page\n`;
+    await inProject({ "pages/guide.mdx": source }, async (projectDir) => {
+      const { document, metadata } = await renderAlone(projectDir, source);
+      assertStringIncludes(document, "Page</h1>");
+      assertEquals(metadata, { title: "Own" });
+      assertEquals(getWorkerPool().getStats().poolSize, 0);
+    });
+  });
+
+  it("builds a page without metadata without warnings", async () => {
+    const { warnings } = await build({
+      stdin: { contents: createIsolatedPageEntrySource("./page.md", ["./layout.mdx"]) },
+      bundle: true,
+      write: false,
+      format: "esm",
+      logLevel: "silent",
+      plugins: [{
+        name: "content-modules",
+        setup(plugin) {
+          plugin.onResolve({ filter: /^\.\// }, ({ path }) => ({ path, namespace: "content" }));
+          plugin.onResolve({ filter: /^react$/ }, () => ({ external: true }));
+          plugin.onLoad({ filter: /.*/, namespace: "content" }, () => ({
+            contents: "export default function MDXContent() { return null; }",
+          }));
+        },
+      }],
+    });
+    assertEquals((warnings ?? []).map(({ text }) => text), []);
+  });
+
+  it("refuses a page whose metadata the server did not expect", async () => {
+    await inProject({
+      "pages/guide.mdx": `export const metadata = { title: "Own" };\n\n# Page\n`,
+    }, async (projectDir) => {
+      const error = await assertRejects(() => renderAlone(projectDir, "# Page\n"), Error);
+      const failure = resolveSSRFailure(error, { isLocalProject: false });
+      assert(failure.kind === "overloaded", String(error));
+      assertStringIncludes(failure.error.message, "the way an MDX page exports its metadata");
+    });
+  });
+
+  it("renders pages without generateMetadata when every request has a new worker", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/text/page.mdx": "# About metadata\n",
+      "app/markdown/page.md": "# About metadata\n",
+      "app/constant/page.mdx": `export const metadata = { title: "Own" };\n\n# About metadata\n`,
+      "app/generated/page.mdx":
+        `export const generateMetadata = () => ({ title: "Own" });\n\n# About metadata\n`,
+    }, async (projectDir) => {
+      Deno.env.set("WORKER_MAX_REQUESTS_PER_WORKER", "1");
+      try {
+        for (const slug of ["text", "markdown", "constant"]) {
+          assertStringIncludes(await render(projectDir, slug, true), "About metadata</h1>");
+        }
+        const error = await assertRejects(() => render(projectDir, "generated", true), Error);
+        const failure = resolveSSRFailure(error, { isLocalProject: false });
+        assert(failure.kind === "overloaded", String(error));
+        assertStringIncludes(failure.error.message, "replaced after so few requests");
+      } finally {
+        Deno.env.delete("WORKER_MAX_REQUESTS_PER_WORKER");
+      }
+    });
+  });
+
+  it("shows the metadata of a page whose error component replaces it", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/error.tsx": `export default function Failed() { return <p>Failed</p>; }`,
+      "app/guide/page.mdx": `export const metadata = { title: "Own" };
+export const Broken = () => { throw new Error("Broken"); };
+
+<Broken />
+`,
+    }, async (projectDir) => {
+      const error = await assertRejects(() => render(projectDir, "guide", true), Error);
+      const failure = resolveSSRFailure(error, { isLocalProject: false });
+      assertStringIncludes(JSON.stringify(failure), ">Own</title>");
+    });
+  });
+
+  it("fails as the host does when the metadata of a page does", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/error.tsx": `export default function Failed() { return <p>Failed</p>; }`,
+      "app/thrown/page.mdx":
+        `export function generateMetadata() { throw new TypeError("No metadata"); }\n\n# Page\n`,
+      "app/rejected/page.mdx":
+        `export async function generateMetadata() { throw new TypeError("No metadata"); }\n\n# Page\n`,
+      "app/waiting/page.mdx":
+        `export function generateMetadata() { throw Promise.resolve("No metadata"); }\n\n# Page\n`,
+      "app/thenable/page.mdx": `export function generateMetadata() {
+  throw Object.assign(new Error("No metadata"), { then(resolve) { resolve(); } });
+}
+
+# Page
+`,
+    }, async (projectDir) => {
+      for (const slug of ["thrown", "rejected", "waiting", "thenable"]) {
+        for (const isolated of [false, true]) {
+          const error = await assertRejects(() => render(projectDir, slug, isolated), Error);
+          // The page never rendered, so its error component has nothing to replace.
+          assertEquals(resolveSSRFailure(error, { isLocalProject: false }).kind, "server-error");
+          if (slug !== "waiting") assertStringIncludes(String(error), "No metadata");
+          else assert(!String(error).includes("timed out"), String(error));
+        }
+      }
+    });
+  });
+
+  it("refuses metadata that cannot leave the project's process", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/function/page.mdx": `export const metadata = { title: () => "Own" };\n\n# Page\n`,
+      "app/map/page.mdx": `export const metadata = { og: new Map() };\n\n# Page\n`,
+      "app/cycle/page.mdx": `export function generateMetadata() {
+  const own = { title: "Own" };
+  return Object.assign(own, { own });
+}
+
+# Page
+`,
+    }, async (projectDir) => {
+      for (const slug of ["function", "map", "cycle"]) {
+        const error = await assertRejects(() => render(projectDir, slug, true), Error);
         const failure = resolveSSRFailure(error, { isLocalProject: false });
         assert(failure.kind === "overloaded", `${slug}: ${error}`);
-        assertStringIncludes(failure.error.message, "metadata exported by an MDX page");
+        assertStringIncludes(failure.error.message, "metadata values other than plain data");
       }
     });
   });

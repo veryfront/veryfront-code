@@ -1,3 +1,4 @@
+import { copyOutputSchemaParser } from "#veryfront/agent/output-schema.ts";
 import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { mapPrivateArray } from "#veryfront/security/private-array.ts";
 import type { AgentMiddleware, AgentResponse, Message } from "#veryfront/agent/types.ts";
@@ -324,14 +325,14 @@ export function cacheMiddleware(
         if (cached) {
           setActiveSpanAttributes({ "cache.hit": true, "cache.strategy": config.strategy });
 
-          return {
+          return copyOutputSchemaParser(cached, {
             ...cached,
             metadata: {
               ...cached.metadata,
               fromCache: true,
               cachedAt: Date.now(),
             },
-          };
+          });
         }
 
         setActiveSpanAttributes({ "cache.hit": false, "cache.strategy": config.strategy });

@@ -6,6 +6,7 @@ import { fromError } from "#veryfront/errors/legacy-error-codec.ts";
 import type { AgentContext, AgentResponse, Message } from "#veryfront/agent/types.ts";
 import {
   attachOutputSchemaParser,
+  getOutputSchemaParser,
   resolveAgentOutputSchema,
 } from "#veryfront/agent/output-schema.ts";
 import {
@@ -2747,6 +2748,31 @@ describe("securityMiddleware", () => {
       },
     });
   });
+
+  for (const shape of ["text", "undefined", "object"] as const) {
+    it(`retains schema parsing through repeated filtering of ${shape} responses`, async () => {
+      const middleware = securityMiddleware({ output: { filterPII: true } });
+      const schema = resolveAgentOutputSchema(
+        defineSchema((v) => v.object({ timestamp: v.number(), email: v.string() }))(),
+        "agent",
+      );
+      const value = { timestamp: 1700000000, email: "user@example.org" };
+      const fields: Partial<AgentResponse> = {};
+      if (shape === "object") fields.object = value;
+      if (shape === "undefined") fields.data = undefined;
+      const response = attachOutputSchemaParser({
+        ...createResponse(JSON.stringify(value)),
+        ...fields,
+      }, schema);
+      const parser = getOutputSchemaParser(response);
+      const context = createContext({ input: "Return contact details." });
+      const first = await middleware(context, () => Promise.resolve(response));
+      const second = await middleware(context, () => Promise.resolve(first));
+      assertEquals(getOutputSchemaParser(first), parser);
+      assertEquals(getOutputSchemaParser(second), parser);
+      assertEquals(JSON.parse(second.text), { timestamp: 1700000000, email: "[EMAIL]" });
+    });
+  }
 
   it("rejects a filtered structured object that no longer matches its output schema", async () => {
     const middleware = securityMiddleware({
