@@ -93,6 +93,7 @@ export class ReadOperations {
           ) ?? false
           : false;
       },
+      (files) => this.contextProvider?.getFileListAgeMs?.(files),
     );
   }
 

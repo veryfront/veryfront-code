@@ -975,7 +975,7 @@ describe("ReadOperations", () => {
       assertEquals(apiFetchCount, 0);
     });
 
-    const readIndexedReleaseFiles = async (immutableL1Ttl: number) => {
+    const readIndexedReleaseFiles = async (immutableL1Ttl: number, age: number | undefined) => {
       const cache = new FileCache({ enabled: true, ttl: 60000, maxSize: 100, immutableL1Ttl });
       const lookups: string[] = [];
       const getAsync = cache.getAsync.bind(cache);
@@ -1004,7 +1004,10 @@ describe("ReadOperations", () => {
         }),
         cache,
         new PathNormalizer(),
-        createReleaseContext("rel-indexed"),
+        {
+          ...createReleaseContext("rel-indexed"),
+          getFileListAgeMs: (listing: readonly unknown[]) => listing === files ? age : undefined,
+        },
         (path: string) => path,
         () => Promise.resolve(files),
         () => 1,
@@ -1037,7 +1040,7 @@ describe("ReadOperations", () => {
     };
 
     it("serves indexed release files from memory without a persistent cache lookup", async () => {
-      assertEquals(await readIndexedReleaseFiles(5_000), {
+      assertEquals(await readIndexedReleaseFiles(5_000, 4_999), {
         lookups: 0,
         writes: 0,
         apiFetchCount: 0,
@@ -1045,8 +1048,13 @@ describe("ReadOperations", () => {
     });
 
     it("keeps the persistent cache lookup while the immutable L1 tier is disabled", async () => {
-      const { lookups } = await readIndexedReleaseFiles(0);
+      const { lookups } = await readIndexedReleaseFiles(0, 0);
       assertEquals(lookups, 2);
+    });
+
+    it("consults the persistent cache for expired or unverified listings", async () => {
+      assertEquals((await readIndexedReleaseFiles(5_000, 5_000)).lookups, 2);
+      assertEquals((await readIndexedReleaseFiles(5_000, undefined)).lookups, 2);
     });
 
     it("still serves content cached under a name whose sibling the release holds", async () => {

@@ -24,7 +24,6 @@ export class FileListIndex {
   private indexSnapshotVersion: number | undefined;
   private indexSourceList: Array<FileListCacheEntry> | null = null;
   private indexBuiltAt = 0;
-  private indexBuiltAtMonotonic = 0;
   private indexFresh = false;
   private readyPromise: Promise<void> | null = null;
 
@@ -37,6 +36,7 @@ export class FileListIndex {
     private readonly isSourceInvalidated?: (
       contentContext?: ResolvedContentContext | null,
     ) => boolean,
+    private readonly getFileListAgeMs?: (files: readonly unknown[]) => number | undefined,
   ) {}
 
   setReadyPromise(promise: Promise<void>): void {
@@ -53,7 +53,6 @@ export class FileListIndex {
     this.indexSnapshotVersion = undefined;
     this.indexSourceList = null;
     this.indexBuiltAt = 0;
-    this.indexBuiltAtMonotonic = 0;
     this.indexFresh = false;
     logger.debug("Cleared file list index", { indexedWithContent });
   }
@@ -158,7 +157,10 @@ export class FileListIndex {
     maxAgeMs: number,
   ): string | undefined {
     if (maxAgeMs <= 0 || !this.isFreshFor(cacheKey, contentContext)) return undefined;
-    if (performance.now() - this.indexBuiltAtMonotonic >= maxAgeMs) return undefined;
+    // Matching or rebuilding an index does not reverify the listing's bytes.
+    if (!this.indexSourceList) return undefined;
+    const age = this.getFileListAgeMs?.(this.indexSourceList);
+    if (age === undefined || !(age >= 0 && age < maxAgeMs)) return undefined;
     return this.index!.get(normalizedPath);
   }
 
@@ -309,7 +311,6 @@ export class FileListIndex {
     ) {
       this.indexFresh = true;
       this.indexBuiltAt = Date.now();
-      this.indexBuiltAtMonotonic = performance.now();
       this.indexSourceList = fileList;
       return { content: currentIndex, paths: currentPathSet, fresh: true };
     }
@@ -335,7 +336,6 @@ export class FileListIndex {
     this.indexSnapshotVersion = stableSnapshotVersion;
     this.indexSourceList = fileList;
     this.indexBuiltAt = Date.now();
-    this.indexBuiltAtMonotonic = performance.now();
     this.indexFresh = true;
 
     const sampleFile = fileList.find((f) => /welcome/i.test(f.path));
