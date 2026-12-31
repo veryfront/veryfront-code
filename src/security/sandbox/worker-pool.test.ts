@@ -4917,7 +4917,7 @@ testSuite("WorkerPool - provisional renders", () => {
       return { provisional, result };
     };
     const renders = Array.from({ length: count }, (_, index) => execute(`page-${index}`));
-    const worker = controlled.workers.get("site")?.at(-1) as ControlledWorker;
+    const worker = controlled.workers.get("site#provisional")?.at(-1) as ControlledWorker;
     const finish = async (index: number) => {
       worker.complete(`page-${index}`);
       await renders[index]!.result;
@@ -5051,6 +5051,87 @@ testSuite("WorkerPool - provisional renders", () => {
     }
   });
 
+  it("keeps ordinary renders of the same project in a worker of their own", async () => {
+    const { pool, renders, worker, workers } = start(1);
+    try {
+      const request = makeSSRRequest("ordinary", { delivery: "string" });
+      const ordinary = pool.execute("site", ["/tmp"], request);
+      renders[0]!.provisional.discard();
+      await settleTurns();
+      const other = latestWorker(workers, "site");
+      assertEquals([worker.terminateCalls, other.terminateCalls], [1, 0]);
+      other.complete("ordinary");
+      assertEquals((await ordinary).type, "result");
+
+      pool.evictWorker("site");
+      assertEquals(other.terminateCalls, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("retires the workers of both kinds of renders for their caller", async () => {
+    const { pool, renders, worker, finish } = start(1);
+    try {
+      await finish(0);
+      renders[0]!.provisional.accept();
+      pool.evictWorker("site");
+      assertEquals(worker.terminateCalls, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("does not wait for accepted pages when none was accepted in the end", async () => {
+    const { pool, renders, worker, finish } = start(2);
+    try {
+      await finish(0);
+      renders[0]!.provisional.discard();
+      await settleTurns();
+      assertEquals(worker.terminateCalls, 0);
+      await finish(1);
+      renders[1]!.provisional.discard();
+      await settleTurns();
+      assertEquals(worker.terminateCalls, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("does not end a page that someone still waits for after 30 seconds", async () => {
+    using time = new FakeTime();
+    const { pool, renders, worker, finish } = start(2, { requestTimeoutMs: 120_000 });
+    try {
+      await finish(0);
+      renders[0]!.provisional.discard();
+      await time.tickAsync(45_000);
+      assertEquals(worker.terminateCalls, 0);
+      await finish(1);
+      assert(renders[1]!.provisional.accept());
+      await time.tickAsync(30_000);
+      assertEquals(worker.terminateCalls, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("takes no host services with a provisional render", async () => {
+    const { pool } = start(0);
+    try {
+      await assertRejects(
+        () =>
+          pool.execute("site", ["/tmp"], makeSSRRequest("page", { delivery: "string" }), {
+            provisional: new ProvisionalRender(),
+            hostServices: {},
+          }),
+        TypeError,
+        "host services",
+      );
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
   const rejection = async (result: Promise<unknown>) =>
     await assertRejects(() => result, WorkerPoolLimitError) as WorkerPoolLimitError;
 
@@ -5113,6 +5194,7 @@ testSuite("WorkerPool - provisional renders", () => {
     const limits = [
       { wanted: "other", limit: { maxPoolSize: 2 } },
       { wanted: "site", limit: { maxPoolSize: 9, maxWorkersPerProject: 1 } },
+      { wanted: "other", limit: { maxPoolSize: 2, maxQueuedRequestsPerProject: 0 } },
     ];
     for (const { wanted, limit } of limits) {
       const { pool, renders, worker, workers } = start(1, limit);
@@ -5133,21 +5215,25 @@ testSuite("WorkerPool - provisional renders", () => {
     }
   });
 
-  it("is the first of the idle workers to be replaced", async () => {
-    const { pool, workers, worker, renders, finish } = start(1, { maxPoolSize: 2 });
-    try {
-      const idle = ordinary(pool, "idle");
-      latestWorker(workers, "idle-api").complete("idle-request");
-      await idle;
-      await finish(0);
-      renders[0]!.provisional.accept();
-      ordinary(pool, "other");
-      assertEquals([worker.terminateCalls, latestWorker(workers, "idle-api").terminateCalls], [
-        1,
-        0,
-      ]);
-    } finally {
-      await pool.shutdown();
+  it("is replaced before any idle worker, busy or idle", async () => {
+    for (const busy of [true, false]) {
+      const { pool, workers, worker, renders, finish } = start(1, { maxPoolSize: 2 });
+      try {
+        const idle = ordinary(pool, "idle");
+        latestWorker(workers, "idle-api").complete("idle-request");
+        await idle;
+        if (!busy) {
+          await finish(0);
+          renders[0]!.provisional.accept();
+        }
+        ordinary(pool, "other");
+        assertEquals([worker.terminateCalls, latestWorker(workers, "idle-api").terminateCalls], [
+          1,
+          0,
+        ]);
+      } finally {
+        await pool.shutdown();
+      }
     }
   });
 

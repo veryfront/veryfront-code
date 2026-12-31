@@ -478,10 +478,14 @@ const HANDOVER_MEMORY_RESERVE = 0.1;
 const MAX_SUCCESSOR_ATTEMPTS = 3;
 const SUCCESSOR_RETRY_MS = 2_000;
 
-/** The key callers use for a worker, whether it is the first or a successor. */
+/** Keeps provisional renders in workers of their own: throwing one away can end the worker. */
+const PROVISIONAL_KEY_SUFFIX = "#provisional";
+
+/** The key callers use for a worker, whatever the pool added to it. */
 function callerWorkerKey(workerKey: string): string {
   const index = workerKey.lastIndexOf(SUCCESSOR_KEY_SEPARATOR);
-  return index === -1 ? workerKey : workerKey.slice(0, index);
+  const key = index === -1 ? workerKey : workerKey.slice(0, index);
+  return key.endsWith(PROVISIONAL_KEY_SUFFIX) ? key.slice(0, -PROVISIONAL_KEY_SUFFIX.length) : key;
 }
 
 /** The kind of work a worker does; thread limits are counted per kind. */
@@ -545,7 +549,7 @@ interface PoolEntry {
   /** A provisional render was thrown away: only what runs here finishes. */
   drains: boolean;
   /** Runs while accepted renders of a draining worker may still send requests. */
-  lingerTimer: ReturnType<typeof setTimeout> | undefined;
+  lingerTimer: ReturnType<typeof setInterval> | undefined;
   /** Successors started for this worker so far. */
   successorAttempts: number;
   /** No other one starts before this time. */
@@ -649,8 +653,10 @@ export interface WorkerExecuteOptions {
   /**
    * Makes a page render provisional: the caller decides later whether its
    * result counts, and may repeat it elsewhere. It never waits for a worker,
-   * and only a worker process takes it. A worker that takes them gets no other
-   * renders: throwing one away can stop the worker.
+   * and only a worker process takes it. These renders have workers of their own,
+   * as throwing one away can stop the worker. The caller must accept or discard
+   * each one, also when it fails. Not together with `hostServices`, which the
+   * worker calls without the gateway.
    */
   provisional?: ProvisionalRender;
   /**
@@ -1296,7 +1302,7 @@ export class WorkerPool {
     callerProjectKey?: string,
     kind: WorkerWorkKind = renderer ? "render" : "api",
     successorOf?: PoolEntry,
-    provisional = successorOf?.givesWay ?? false,
+    provisional = false,
   ): ProjectWorker {
     if (this.shuttingDown) {
       throw this.createOverloadError("Worker pool is shutting down");
@@ -1450,13 +1456,19 @@ export class WorkerPool {
   }
 
   private executeOnWorker(
-    projectId: string,
+    callerId: string,
     readPaths: string[],
     request: WorkerRequest,
     options: WorkerExecuteOptions,
-    callerKey = projectId,
+    callerKey = callerId,
   ): Promise<WorkerResponse> {
     const { provisional } = options;
+    if (provisional && options.hostServices) {
+      return Promise.reject(
+        new TypeError("A provisional render cannot use host services"),
+      );
+    }
+    const projectId = provisional ? `${callerId}${PROVISIONAL_KEY_SUFFIX}` : callerId;
     const signal = provisional
       ? AbortSignal.any([provisional.signal, ...(options.signal ? [options.signal] : [])])
       : options.signal;
@@ -2330,31 +2342,18 @@ export class WorkerPool {
     const slots = slotsOf(kind);
     if (isProjectWorkKind(kind) && slots === "other") this.ensureWorkLeavesWorker(projectKey);
     const limit = this.config.maxWorkersPerProject;
+    this.freeSlot(slots, limit, provisional, projectKey);
     if (this.countWorkers(slots, projectKey) >= limit) {
-      const victim = this.findIdleVictim((entry) =>
-        entry.projectKey === projectKey && slotsOf(entry.kind) === slots
+      throw new WorkerPoolLimitError(
+        "project_worker_limit",
+        `Project worker limit reached (${limit}); all of the project's workers are busy`,
       );
-      if (victim) this.retireVictim(...victim, "project_worker_limit");
-      if (this.countWorkers(slots, projectKey) >= limit) {
-        if (!provisional) this.endWorkerThatGivesWay(slots, projectKey);
-        throw new WorkerPoolLimitError(
-          "project_worker_limit",
-          `Project worker limit reached (${limit}); all of the project's workers are busy`,
-        );
-      }
     }
 
     if (provisional) this.requireMemoryForProvisional();
-    if (this.countWorkers(slots) < this.config.maxPoolSize) return;
-
-    const victim = this.findIdleVictim((entry) =>
-      slotsOf(entry.kind) === slots && (!provisional || entry.projectKey === projectKey)
-    );
-    if (victim) this.retireVictim(...victim, "capacity_lru");
-
+    this.freeSlot(slots, this.config.maxPoolSize, provisional, undefined, projectKey);
     const size = this.countWorkers(slots);
     if (size >= this.config.maxPoolSize) {
-      if (!provisional) this.endWorkerThatGivesWay(slots);
       throw new WorkerPoolLimitError(
         "pool_capacity",
         `Worker pool capacity reached (${size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
@@ -2363,18 +2362,40 @@ export class WorkerPool {
   }
 
   /**
-   * End a busy worker that only has provisional renders, so that a request which has
-   * no other place gets its slot. The caller of such a render can run it elsewhere.
+   * Make room for one more worker of the pool, or of the project. A worker that
+   * gives way ends for any other request, even while it is busy, and then an idle
+   * one is replaced. A provisional render only replaces what its project has idle.
    */
-  private endWorkerThatGivesWay(slots: ReturnType<typeof slotsOf>, projectKey?: string): void {
-    const inSlots = [...this.pool].filter(([, entry]) =>
-      slotsOf(entry.kind) === slots && !this.isBesideSlots(entry) &&
-      (projectKey === undefined || entry.projectKey === projectKey)
+  private freeSlot(
+    slots: ReturnType<typeof slotsOf>,
+    limit: number,
+    provisional: boolean,
+    ofProject: string | undefined,
+    projectKey = ofProject,
+  ): void {
+    if (this.countWorkers(slots, ofProject) < limit) return;
+    const eligible = (entry: PoolEntry) =>
+      slotsOf(entry.kind) === slots &&
+      (ofProject === undefined || entry.projectKey === ofProject);
+    const givingWay = provisional
+      ? undefined
+      : [...this.pool].find(([, entry]) =>
+        entry.givesWay && !entry.limitBreach && !entry.shutdown && !this.isBesideSlots(entry) &&
+        eligible(entry)
+      );
+    if (givingWay) {
+      this.breachWorker(...givingWay, gaveWay());
+      return;
+    }
+    const victim = this.findIdleVictim((entry) =>
+      eligible(entry) && (!provisional || entry.projectKey === projectKey)
     );
-    // One that is ending already frees a slot soon.
-    if (inSlots.some(([, entry]) => entry.givesWay && entry.limitBreach)) return;
-    const found = inSlots.find(([, entry]) => entry.givesWay && !entry.shutdown);
-    if (found) this.breachWorker(...found, gaveWay());
+    if (victim) {
+      this.retireVictim(
+        ...victim,
+        ofProject === undefined ? "capacity_lru" : "project_worker_limit",
+      );
+    }
   }
 
   /** A provisional render starts no worker that the runners' memory total may have no room for. */
@@ -2460,11 +2481,12 @@ export class WorkerPool {
     return false;
   }
 
-  /** Workers that hold these slots, of one project or of all. */
+  /** Workers that hold these slots, of one project or of all. One that gave way holds none. */
   private countWorkers(slots: ReturnType<typeof slotsOf>, projectKey?: string): number {
     let count = 0;
     for (const entry of this.pool.values()) {
       if (slotsOf(entry.kind) !== slots || this.isBesideSlots(entry)) continue;
+      if (entry.givesWay && (entry.limitBreach || entry.shutdown)) continue;
       if (projectKey === undefined || entry.projectKey === projectKey) count++;
     }
     return count;
@@ -2631,7 +2653,7 @@ export class WorkerPool {
   /** Whether to start this worker's successor now. */
   private needsSuccessor(entry: PoolEntry, callerKey: string): boolean {
     if (
-      isProjectWorkKind(entry.kind) || entry.warmUp || entry.retireOnIdle ||
+      isProjectWorkKind(entry.kind) || entry.givesWay || entry.warmUp || entry.retireOnIdle ||
       entry.successorAttempts >= MAX_SUCCESSOR_ATTEMPTS || Date.now() < entry.nextSuccessorAt ||
       this.disposableEntries.has(callerKey)
     ) return false;
@@ -2662,6 +2684,7 @@ export class WorkerPool {
     if (size === undefined) return !entry.isProjectProcess;
     let total = size;
     for (const other of this.pool.values()) {
+      if (other.givesWay) continue;
       const expected = other.warmUp?.from.runnerBytes ?? 0;
       total += Math.max(other.runnerBytes ?? size, expected);
     }
@@ -3391,7 +3414,9 @@ export class WorkerPool {
     entry.drains = true;
     if (lingers && !this.shuttingDown && entry.lingerTimer === undefined) {
       entry.lingerTimer = runOutsideRequests(() =>
-        setTimeout(() => {
+        setInterval(() => {
+          // A page that someone still waits for could be accepted and send, too.
+          if (entry.activeRequests > 0) return;
           void this.terminateEntry(entry);
           this.tryFinalizeRetirement(workerKey, entry);
         }, RENDER_LINGER_MS)
@@ -3402,7 +3427,7 @@ export class WorkerPool {
     if (lingers) return;
     // Every render still here was thrown away. Their callers hear of it first.
     queueMicrotask(() => {
-      if (this.isBusy(entry)) void this.terminateEntry(entry);
+      if (entry.lingerTimer !== undefined || this.isBusy(entry)) void this.terminateEntry(entry);
     });
   }
 
@@ -3461,7 +3486,7 @@ export class WorkerPool {
   private terminateEntry(entry: PoolEntry): Promise<void> {
     if (entry.shutdown) return entry.shutdown;
     clearTimeout(entry.idleTimer);
-    clearTimeout(entry.lingerTimer);
+    clearInterval(entry.lingerTimer);
     entry.lingerTimer = undefined;
 
     let workerShutdown: Promise<void>;
