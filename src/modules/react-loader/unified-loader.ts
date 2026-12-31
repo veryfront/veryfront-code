@@ -8,6 +8,7 @@ import { getProjectTmpDir } from "./temp-directory.ts";
 import type { ComponentMap, ComponentSource, LoadComponentOptions } from "./types.ts";
 import { resolveDependencyPinningSnapshot } from "#veryfront/transforms/esm/package-registry.ts";
 import { DEFAULT_REACT_VERSION, getReactImportMap } from "#veryfront/transforms/esm/react-cdn.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 type TransformedComponent = { name: string; code: string };
 type ComponentTransformer = typeof transformToESM;
@@ -139,7 +140,10 @@ async function importUnifiedComponents(
   tmpDir: string,
   components: TransformedComponent[],
 ): Promise<ComponentMap> {
-  const mod = await import(`file://${join(tmpDir, "entry.js")}?t=${Date.now()}`);
+  const mod = await withImportContextReset(
+    `file://${join(tmpDir, "entry.js")}?t=${Date.now()}`,
+    (address) => import(address),
+  );
 
   const result: ComponentMap = {};
   for (const { name } of components) {
