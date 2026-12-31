@@ -38,7 +38,9 @@
  * gets a successor, in a slot that is free. The successor takes one request,
  * and all new ones once it has finished that, or once the old worker stops
  * taking any. The old worker finishes what it runs. A project has at most one
- * handover per kind at a time.
+ * handover per kind at a time. A successor that fails is tried again after a
+ * pause, a few times. Meanwhile the old worker may pass its request and age
+ * limits by a tenth, but none of the other limits.
  *
  * Middleware keeps its worker while the handlers behind it run, and those may
  * need workers of their own. Its workers therefore have their own slots:
@@ -459,6 +461,13 @@ const SUCCESSOR_KEY_SEPARATOR = "#successor=";
  */
 const HANDOVER_SHARE = 0.9;
 
+/** How far a worker may pass those limits once a successor was started, as a share of them. */
+const HANDOVER_MARGIN = 0.1;
+
+/** Successors tried for one worker, and the pause after the first failure, which then doubles. */
+const MAX_SUCCESSOR_ATTEMPTS = 3;
+const SUCCESSOR_RETRY_MS = 2_000;
+
 /** The key callers use for a worker, whether it is the first or a successor. */
 function callerWorkerKey(workerKey: string): string {
   const index = workerKey.lastIndexOf(SUCCESSOR_KEY_SEPARATOR);
@@ -514,8 +523,10 @@ interface PoolEntry {
   retireOnIdle: boolean;
   /** Set while this worker prepares to take over from `from`. */
   warmUp?: { readonly from: PoolEntry; ready: boolean };
-  /** A successor was started once; a worker gets no second one. */
-  successorStarted: boolean;
+  /** Successors started for this worker so far. */
+  successorAttempts: number;
+  /** No other one starts before this time. */
+  nextSuccessorAt: number;
   /** A successor serves this worker's key; it only finishes what it runs. */
   handedOver: boolean;
   retirementRequested: boolean;
@@ -1334,7 +1345,8 @@ export class WorkerPool {
       streamsRender: false,
       overdueRequests: 0,
       retireOnIdle: false,
-      successorStarted: false,
+      successorAttempts: 0,
+      nextSuccessorAt: 0,
       handedOver: false,
       retirementRequested: false,
       releaseIdleListener: () => {},
@@ -2467,8 +2479,9 @@ export class WorkerPool {
   /** Whether to start this worker's successor now, in slots nobody else has to give up. */
   private needsSuccessor(entry: PoolEntry, callerKey: string): boolean {
     if (
-      isProjectWorkKind(entry.kind) || entry.successorStarted || entry.warmUp ||
-      entry.retireOnIdle || this.disposableEntries.has(callerKey)
+      isProjectWorkKind(entry.kind) || entry.warmUp || entry.retireOnIdle ||
+      entry.successorAttempts >= MAX_SUCCESSOR_ATTEMPTS || Date.now() < entry.nextSuccessorAt ||
+      this.disposableEntries.has(callerKey)
     ) return false;
     // One handover at a time, so a project never has more than one extra busy thread.
     for (const other of this.pool.values()) {
@@ -2488,8 +2501,8 @@ export class WorkerPool {
 
   /**
    * Start the worker that takes over from this one. Until it has answered its
-   * first request, this one serves on, within its own limits. If the successor
-   * cannot start, this worker is replaced when it reaches a limit.
+   * first request, this one serves on, a little past its request and age limits
+   * if need be. After the last failed attempt it is replaced at that point.
    */
   private startSuccessor(
     from: PoolEntry,
@@ -2498,7 +2511,7 @@ export class WorkerPool {
   ): void {
     const { free } = this.requestWorkerCandidates(callerKey);
     if (!free) return;
-    from.successorStarted = true;
+    from.successorAttempts++;
     let successor: PoolEntry | undefined;
     try {
       this.getOrCreateWorkerForAdmission(
@@ -2510,9 +2523,15 @@ export class WorkerPool {
       );
       successor = this.pool.get(free);
     } catch (error) {
+      this.pauseSuccessors(from);
       from.runInContext(() => logger.debug("Worker successor could not start", { error }));
     }
     if (successor) void this.warmUpSuccessor(from, successor);
+  }
+
+  /** After a successor failed, so that code which cannot start does not keep a CPU busy. */
+  private pauseSuccessors(from: PoolEntry): void {
+    from.nextSuccessorAt = Date.now() + SUCCESSOR_RETRY_MS * 2 ** (from.successorAttempts - 1);
   }
 
   private async warmUpSuccessor(from: PoolEntry, successor: PoolEntry): Promise<void> {
@@ -2520,7 +2539,8 @@ export class WorkerPool {
     successor.warmUp = warmUp;
     successor.healthCheckInFlight = true;
     try {
-      warmUp.ready = await successor.worker.isHealthy();
+      // A process can start slowly on a busy server, and the old worker serves meanwhile.
+      warmUp.ready = await successor.worker.isHealthy(this.config.requestTimeoutMs);
     } catch {
       /* expected: a successor that cannot answer is retired below */
     } finally {
@@ -3055,8 +3075,10 @@ export class WorkerPool {
   }
 
   private shouldRecycle(entry: PoolEntry): boolean {
-    return entry.worker.requestCount >= this.config.maxRequestsPerWorker ||
-      Date.now() - entry.createdAt >= this.config.maxWorkerAgeMs;
+    const share = entry.successorAttempts > 0 ? HANDOVER_MARGIN : 0;
+    const withMargin = (limit: number) => limit + Math.floor(limit * share);
+    return entry.worker.requestCount >= withMargin(this.config.maxRequestsPerWorker) ||
+      Date.now() - entry.createdAt >= withMargin(this.config.maxWorkerAgeMs);
   }
 
   private recycleReason(entry: PoolEntry): string {
@@ -3172,6 +3194,7 @@ export class WorkerPool {
     if (this.pool.get(projectId) !== entry) return true;
 
     this.pool.delete(projectId);
+    if (entry.warmUp) this.pauseSuccessors(entry.warmUp.from);
     entry.releaseIdleListener();
     this.pumpQueue();
     const shutdown = this.terminateEntry(entry);

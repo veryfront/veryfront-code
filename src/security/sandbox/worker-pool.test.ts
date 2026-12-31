@@ -219,6 +219,7 @@ class ControlledWorker {
   requestCount = 0;
   terminateCalls = 0;
   healthCheckCalls = 0;
+  healthCheckTimeoutMs?: number;
   healthCheckResult: boolean | Promise<boolean> = true;
   private pending = new Map<string, {
     resolve: (response: WorkerResponse) => void;
@@ -389,8 +390,9 @@ class ControlledWorker {
     return this.runnerCpuMs;
   }
 
-  async isHealthy(): Promise<boolean> {
+  async isHealthy(timeoutMs?: number): Promise<boolean> {
     this.healthCheckCalls++;
+    this.healthCheckTimeoutMs = timeoutMs;
     return await (this.behavior.healthy ?? this.healthCheckResult);
   }
 
@@ -2769,15 +2771,16 @@ testSuite("WorkerPool - per-project limits", () => {
       });
     }
 
-    it("hands over at the limit while the successor's first request still runs", async () => {
+    it("hands over a tenth past the limit while the successor's first request runs", async () => {
       const { run, workerOf, finish, long } = await nearLimit("api");
       const first = run("first");
-      const twentieth = run("r20");
+      const last = ["r20", "r21", "r22"].map((id) => [id, run(id)] as const);
       const next = run("next");
       await settleTurns();
-      assertEquals([workerOf("first"), workerOf("r20"), workerOf("next")], [1, 0, 1]);
+      assertEquals([workerOf("first"), workerOf("next")], [1, 1]);
+      assertEquals(last.map(([id]) => workerOf(id)), [0, 0, 0]);
       await finish("r19", long);
-      await finish("r20", twentieth);
+      for (const [id, running] of last) await finish(id, running);
       await finish("first", first);
       await finish("next", next);
       assertEquals(pool!.getStats().poolSize, 1);
@@ -2804,16 +2807,72 @@ testSuite("WorkerPool - per-project limits", () => {
       await broken.finish("r19", broken.long);
     });
 
-    it("hands over at the limit while the successor still starts", async () => {
+    it("gives a successor as long to start as a request may take", async () => {
+      const { all, finish, long } = await nearLimit("api", { requestTimeoutMs: 20_000 });
+      assertEquals(all()[1]!.healthCheckTimeoutMs, 20_000);
+      await finish("r19", long);
+    });
+
+    it("tries a failed successor again while the old worker serves", async () => {
+      using time = new FakeTime();
+      const behavior: ControlledWorkerBehavior = { healthy: Promise.resolve(false) };
+      const { run, all, workerOf, finish, long } = await nearLimit("api", {}, behavior);
+      assertEquals(all().map(({ terminateCalls }) => terminateCalls), [0, 1]);
+      delete behavior.healthy;
+      const served = [];
+      for (const [pause, id] of [[0, "r20"], [1_999, "r21"], [1, "r22"]] as const) {
+        await time.tickAsync(pause);
+        served.push([id, run(id)] as const);
+        await settleTurns();
+        assertEquals([workerOf(id), all().length], [0, id === "r22" ? 3 : 2]);
+      }
+      const first = run("first");
+      await settleTurns();
+      assertEquals(workerOf("first"), 2);
+      await finish("first", first);
+      await finish("next", run("next"));
+      for (const [id, running] of served) await finish(id, running);
+      await finish("r19", long);
+      assertEquals(all().map(({ terminateCalls }) => terminateCalls), [1, 1, 0]);
+    });
+
+    it("gives up after three successors and serves until a tenth past its age", async () => {
+      using time = new FakeTime();
+      const { run, all, workerOf, finish, long } = await nearLimit("api", {
+        maxRequestsPerWorker: 1_000,
+        maxWorkerAgeMs: 100_000,
+        requestTimeoutMs: 500_000,
+        healthCheckIntervalMs: 500_000,
+      }, { healthy: Promise.resolve(false) });
+      const started: number[] = [];
+      for (const [index, pause] of [90_000, 1_999, 1, 3_999, 1, 8_000, 5_999].entries()) {
+        await time.tickAsync(pause);
+        const id = `old${index}`;
+        const running = run(id);
+        await settleTurns();
+        assertEquals(workerOf(id), 0);
+        await finish(id, running);
+        started.push(all().length - 1);
+      }
+      assertEquals(started, [1, 1, 2, 2, 3, 3, 3]);
+      await finish("r19", long);
+      await time.tickAsync(1);
+      const next = run("next");
+      await settleTurns();
+      assertEquals([workerOf("next") > 0, all().length, all()[0]!.terminateCalls], [true, 5, 1]);
+      await finish("next", next);
+    });
+
+    it("hands over a tenth past the limit while the successor still starts", async () => {
       const { run, all, workerOf, finish, long } = await nearLimit("api", {}, {
         healthy: new Promise(() => {}),
       });
-      const twentieth = run("r20");
+      const last = ["r20", "r21", "r22"].map((id) => [id, run(id)] as const);
       const next = run("next");
       await settleTurns();
-      assertEquals([workerOf("r20"), workerOf("next"), all().length], [0, 1, 2]);
+      assertEquals([workerOf("r22"), workerOf("next"), all().length], [0, 1, 2]);
       await finish("r19", long);
-      await finish("r20", twentieth);
+      for (const [id, running] of last) await finish(id, running);
       await finish("next", next);
     });
 
@@ -2864,7 +2923,7 @@ testSuite("WorkerPool - per-project limits", () => {
       const { run, all, workerOf, finish, long } = await nearLimit("api", {}, {
         healthy: healthy.promise,
       });
-      const twentieth = run("r20");
+      const last = ["r20", "r21", "r22"].map((id) => [id, run(id)] as const);
       const next = run("next");
       await settleTurns();
       healthy.resolve(false);
@@ -2873,7 +2932,7 @@ testSuite("WorkerPool - per-project limits", () => {
       await settleTurns();
       assertEquals([workerOf("next"), workerOf("later"), all().length], [1, 1, 2]);
       await finish("r19", long);
-      await finish("r20", twentieth);
+      for (const [id, running] of last) await finish(id, running);
       await finish("next", next);
       await finish("later", later);
       assertEquals(pool!.getStats().poolSize, 1);
