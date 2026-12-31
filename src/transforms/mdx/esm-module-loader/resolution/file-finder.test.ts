@@ -235,6 +235,37 @@ describe("resolveModuleFile", () => {
     assertEquals(result?.sourceCode, "tsx source");
   });
 
+  it("skips directories named like the exact file or a fallback candidate", async () => {
+    const DIRECTORIES = new Set(["components/Widget.jsx", "components/Widget.tsx"]);
+    const read = (path: string): Promise<string> => {
+      if (path === "components/Widget.ts") return Promise.resolve("ts source");
+      if (DIRECTORIES.has(path)) return Promise.reject(new Error("Is a directory"));
+      return Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    };
+    const stat = (path: string) =>
+      DIRECTORIES.has(path)
+        ? Promise.resolve({
+          size: 0,
+          isFile: false,
+          isDirectory: true,
+          isSymlink: false,
+          mtime: null,
+        })
+        : Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    const adapter = {
+      ...mockAdapter,
+      fs: { ...mockAdapter.fs, stat, resolveFile: () => Promise.resolve(null) },
+    };
+    const readers = { project: read, framework: () => Promise.resolve("") };
+    const result = await resolveModuleFile(
+      "_vf_modules/components/Widget.jsx.js",
+      adapter,
+      undefined,
+      readers,
+    );
+    assertEquals(result?.sourceCode, "ts source");
+  });
+
   it("rejects source-qualified reads without an exact capability", async () => {
     let unboundedCalls = 0;
     const adapter = {

@@ -97,6 +97,13 @@ describe("source-qualified release imports", () => {
       resolveKnownModulePath("/_vf_modules/lib/data.json.js", new Set(["lib/data.tsx"])),
       null,
     );
+    assertEquals(
+      resolveKnownServerModulePath(
+        "/_vf_modules/lib/data.json.js",
+        new Set(["lib/data.json", "lib/data.tsx"]),
+      ),
+      "lib/data.json",
+    );
   });
 
   it("finds an alias import under src/ like the module server", () => {

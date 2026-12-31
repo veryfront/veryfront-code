@@ -103,7 +103,20 @@ export async function resolveModuleFile(
       : filePathWithoutJs;
     const readProjectFile = readers?.project ??
       (useLocalPath ? (path: string) => getLocalFs().readTextFile(path) : readExactProjectFile);
-    const exact = await tryReadFile(path, readProjectFile);
+    const statFile = (path: string) =>
+      useLocalPath ? getLocalFs().stat(path) : adapter.fs.stat(path);
+    // A directory named like a candidate is a miss, as in the module server.
+    // Ask the filesystem instead of reading the error code.
+    const readCandidate = async (path: string) => {
+      try {
+        return await tryReadFile(path, readProjectFile);
+      } catch (error) {
+        const info = await statFile(path).catch(() => undefined);
+        if (info?.isDirectory) return null;
+        throw error;
+      }
+    };
+    const exact = await readCandidate(path);
     if (exact) return exact;
     // The named file is missing. Probe the module server's candidates in its
     // order with the exact reader, so an index with another extension order
@@ -114,7 +127,7 @@ export async function resolveModuleFile(
       const fallbackPath = useLocalPath
         ? join(stripTrailingSlashes(projectDir), candidate)
         : candidate;
-      const result = await tryReadFile(fallbackPath, readProjectFile);
+      const result = await readCandidate(fallbackPath);
       if (result) return result;
     }
     return null;
