@@ -349,6 +349,20 @@ export default agent({
 });
 ```
 
+A Markdown agent declares them in its frontmatter:
+
+```md title="agents/triager.md"
+---
+name: Triager
+answers:
+  - Urgent
+  - Normal
+  - Low
+---
+
+Rate how urgent the support ticket is.
+```
+
 ```ts title="workflows/triage.ts"
 import { step, when, workflow } from "veryfront/workflow";
 
