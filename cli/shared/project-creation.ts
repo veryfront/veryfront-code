@@ -50,7 +50,11 @@ import type {
 } from "../../templates/types.ts";
 import { validateProjectName } from "./project-name.ts";
 import type { RemoteTemplate, RemoteTemplateFile } from "./remote-template.ts";
-import { STARTER_CONFIG_FILE, STARTER_CONFIG_SOURCE } from "./starter-config.ts";
+import {
+  ROOT_MIDDLEWARE_FILES,
+  STARTER_CONFIG_FILE,
+  STARTER_CONFIG_SOURCE,
+} from "./starter-config.ts";
 
 export interface CreateProjectRequest {
   name?: string;
@@ -805,9 +809,14 @@ export async function createProject(
   }
   assertProjectCreationFileSystemCapabilities(fs);
   // A config that is already there stays as it is, whatever the conflict policy:
-  // the generated one only holds defaults for a project that has none.
+  // the generated one only holds defaults for a new project. Root middleware that
+  // is already there may depend on the address as it was requested, so it keeps
+  // the framework defaults.
   if (
-    !assembly.remote && await findVeryfrontConfigFile(projectDir, (path) => fs.exists(path))
+    !assembly.remote && (
+      await findVeryfrontConfigFile(projectDir, (path) => fs.exists(path)) ||
+      (await findExistingPaths(projectDir, [...ROOT_MIDDLEWARE_FILES], fs)).length
+    )
   ) {
     assembly = {
       ...assembly,
