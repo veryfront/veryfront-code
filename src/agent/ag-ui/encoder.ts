@@ -109,13 +109,21 @@ export interface AgUiRunFinishedMetadata {
   reasoningTokens?: number;
   billableInputTokens?: number;
   billableOutputTokens?: number;
+  /** @deprecated Customer charges are reported in costCredits. */
   costUsd?: number;
+  /** Internal provider cost in USD. */
   providerInputCostUsd?: number;
+  /** Internal provider cost in USD. */
   providerOutputCostUsd?: number;
+  /** Internal provider cost in USD. */
   providerCostUsd?: number;
+  /** @deprecated Customer charges are reported in costCredits. */
   veryfrontInputChargeUsd?: number;
+  /** @deprecated Customer charges are reported in costCredits. */
   veryfrontOutputChargeUsd?: number;
+  /** @deprecated Customer charges are reported in costCredits. */
   veryfrontChargeUsd?: number;
+  /** @deprecated Customer charges are reported in costCredits. */
   veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: "gateway" | "missing" | "partial";
@@ -422,9 +430,6 @@ function applyResponseUsageBillingMetadata(
   if (typeof usage.billableOutputTokens === "number") {
     state.metadata.billableOutputTokens = usage.billableOutputTokens;
   }
-  if (typeof usage.costUsd === "number") {
-    state.metadata.costUsd = usage.costUsd;
-  }
   if (typeof usage.providerInputCostUsd === "number") {
     state.metadata.providerInputCostUsd = usage.providerInputCostUsd;
   }
@@ -433,18 +438,6 @@ function applyResponseUsageBillingMetadata(
   }
   if (typeof usage.providerCostUsd === "number") {
     state.metadata.providerCostUsd = usage.providerCostUsd;
-  }
-  if (typeof usage.veryfrontInputChargeUsd === "number") {
-    state.metadata.veryfrontInputChargeUsd = usage.veryfrontInputChargeUsd;
-  }
-  if (typeof usage.veryfrontOutputChargeUsd === "number") {
-    state.metadata.veryfrontOutputChargeUsd = usage.veryfrontOutputChargeUsd;
-  }
-  if (typeof usage.veryfrontChargeUsd === "number") {
-    state.metadata.veryfrontChargeUsd = usage.veryfrontChargeUsd;
-  }
-  if (typeof usage.veryfrontBilledUsd === "number") {
-    state.metadata.veryfrontBilledUsd = usage.veryfrontBilledUsd;
   }
   if (typeof usage.costCredits === "number") {
     state.metadata.costCredits = usage.costCredits;
@@ -455,10 +448,6 @@ function applyResponseProviderCostMetadata(
   state: AgUiEncoderState,
   metadata: AgentResponse["metadata"] | undefined,
 ): void {
-  const costUsd = metadata?.costUsd;
-  if (typeof costUsd === "number" && numberIsFinite(costUsd) && costUsd >= 0) {
-    state.metadata.costUsd = costUsd;
-  }
   const providerCostUsd = metadata?.providerCostUsd;
   if (
     typeof providerCostUsd === "number" && numberIsFinite(providerCostUsd) && providerCostUsd >= 0
@@ -478,40 +467,6 @@ function applyResponseProviderCostMetadata(
     providerOutputCostUsd >= 0
   ) {
     state.metadata.providerOutputCostUsd = providerOutputCostUsd;
-  }
-}
-
-function applyResponseVeryfrontCostMetadata(
-  state: AgUiEncoderState,
-  metadata: AgentResponse["metadata"] | undefined,
-): void {
-  const veryfrontChargeUsd = metadata?.veryfrontChargeUsd;
-  if (
-    typeof veryfrontChargeUsd === "number" && numberIsFinite(veryfrontChargeUsd) &&
-    veryfrontChargeUsd >= 0
-  ) {
-    state.metadata.veryfrontChargeUsd = veryfrontChargeUsd;
-  }
-  const veryfrontInputChargeUsd = metadata?.veryfrontInputChargeUsd;
-  if (
-    typeof veryfrontInputChargeUsd === "number" && numberIsFinite(veryfrontInputChargeUsd) &&
-    veryfrontInputChargeUsd >= 0
-  ) {
-    state.metadata.veryfrontInputChargeUsd = veryfrontInputChargeUsd;
-  }
-  const veryfrontOutputChargeUsd = metadata?.veryfrontOutputChargeUsd;
-  if (
-    typeof veryfrontOutputChargeUsd === "number" && numberIsFinite(veryfrontOutputChargeUsd) &&
-    veryfrontOutputChargeUsd >= 0
-  ) {
-    state.metadata.veryfrontOutputChargeUsd = veryfrontOutputChargeUsd;
-  }
-  const veryfrontBilledUsd = metadata?.veryfrontBilledUsd;
-  if (
-    typeof veryfrontBilledUsd === "number" && numberIsFinite(veryfrontBilledUsd) &&
-    veryfrontBilledUsd >= 0
-  ) {
-    state.metadata.veryfrontBilledUsd = veryfrontBilledUsd;
   }
 }
 
@@ -571,7 +526,6 @@ function applyResponseMetadata(
     state.metadata.finishReason = finishReason;
   }
   applyResponseProviderCostMetadata(state, metadata);
-  applyResponseVeryfrontCostMetadata(state, metadata);
   applyResponseAccountingMetadata(state, metadata);
   const costSource = metadata?.costSource;
   if (costSource === "gateway" || costSource === "missing" || costSource === "partial") {
@@ -607,14 +561,9 @@ function copyNumberMetadata(
     | "reasoningTokens"
     | "billableInputTokens"
     | "billableOutputTokens"
-    | "costUsd"
     | "providerInputCostUsd"
     | "providerOutputCostUsd"
     | "providerCostUsd"
-    | "veryfrontInputChargeUsd"
-    | "veryfrontOutputChargeUsd"
-    | "veryfrontChargeUsd"
-    | "veryfrontBilledUsd"
     | "costCredits"
     | "cacheCreationInputTokens"
     | "cacheCreation1hInputTokens"
@@ -666,14 +615,9 @@ function readMessageFinishUsageMetadata(
   copyNumberMetadata(metadata, usage, "reasoningTokens");
   copyNumberMetadata(metadata, usage, "billableInputTokens");
   copyNumberMetadata(metadata, usage, "billableOutputTokens");
-  copyNumberMetadata(metadata, usage, "costUsd");
   copyNumberMetadata(metadata, usage, "providerInputCostUsd");
   copyNumberMetadata(metadata, usage, "providerOutputCostUsd");
   copyNumberMetadata(metadata, usage, "providerCostUsd");
-  copyNumberMetadata(metadata, usage, "veryfrontInputChargeUsd");
-  copyNumberMetadata(metadata, usage, "veryfrontOutputChargeUsd");
-  copyNumberMetadata(metadata, usage, "veryfrontChargeUsd");
-  copyNumberMetadata(metadata, usage, "veryfrontBilledUsd");
   copyNumberMetadata(metadata, usage, "costCredits");
 
   const costSource = usage.costSource;
@@ -1305,9 +1249,6 @@ function copyFinalizeBillingMetadata(
   if (typeof metadata.billableOutputTokens === "number") {
     responseMetadata.billableOutputTokens = metadata.billableOutputTokens;
   }
-  if (typeof metadata.costUsd === "number") {
-    responseMetadata.costUsd = metadata.costUsd;
-  }
   if (typeof metadata.providerCostUsd === "number") {
     responseMetadata.providerCostUsd = metadata.providerCostUsd;
   }
@@ -1316,18 +1257,6 @@ function copyFinalizeBillingMetadata(
   }
   if (typeof metadata.providerOutputCostUsd === "number") {
     responseMetadata.providerOutputCostUsd = metadata.providerOutputCostUsd;
-  }
-  if (typeof metadata.veryfrontChargeUsd === "number") {
-    responseMetadata.veryfrontChargeUsd = metadata.veryfrontChargeUsd;
-  }
-  if (typeof metadata.veryfrontInputChargeUsd === "number") {
-    responseMetadata.veryfrontInputChargeUsd = metadata.veryfrontInputChargeUsd;
-  }
-  if (typeof metadata.veryfrontOutputChargeUsd === "number") {
-    responseMetadata.veryfrontOutputChargeUsd = metadata.veryfrontOutputChargeUsd;
-  }
-  if (typeof metadata.veryfrontBilledUsd === "number") {
-    responseMetadata.veryfrontBilledUsd = metadata.veryfrontBilledUsd;
   }
   if (typeof metadata.costCredits === "number") {
     responseMetadata.costCredits = metadata.costCredits;
@@ -1362,7 +1291,6 @@ function finalizeBillingUsage(metadata: AgUiRunFinishedMetadata) {
     ...(typeof metadata.billableOutputTokens === "number"
       ? { billableOutputTokens: metadata.billableOutputTokens }
       : {}),
-    ...(typeof metadata.costUsd === "number" ? { costUsd: metadata.costUsd } : {}),
     ...(typeof metadata.providerInputCostUsd === "number"
       ? { providerInputCostUsd: metadata.providerInputCostUsd }
       : {}),
@@ -1371,18 +1299,6 @@ function finalizeBillingUsage(metadata: AgUiRunFinishedMetadata) {
       : {}),
     ...(typeof metadata.providerCostUsd === "number"
       ? { providerCostUsd: metadata.providerCostUsd }
-      : {}),
-    ...(typeof metadata.veryfrontInputChargeUsd === "number"
-      ? { veryfrontInputChargeUsd: metadata.veryfrontInputChargeUsd }
-      : {}),
-    ...(typeof metadata.veryfrontOutputChargeUsd === "number"
-      ? { veryfrontOutputChargeUsd: metadata.veryfrontOutputChargeUsd }
-      : {}),
-    ...(typeof metadata.veryfrontChargeUsd === "number"
-      ? { veryfrontChargeUsd: metadata.veryfrontChargeUsd }
-      : {}),
-    ...(typeof metadata.veryfrontBilledUsd === "number"
-      ? { veryfrontBilledUsd: metadata.veryfrontBilledUsd }
       : {}),
     ...(typeof metadata.costCredits === "number" ? { costCredits: metadata.costCredits } : {}),
   };
