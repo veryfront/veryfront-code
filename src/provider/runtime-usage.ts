@@ -36,6 +36,7 @@ export interface RuntimeUsage {
   reasoningTokens?: number;
   billableInputTokens?: number;
   billableOutputTokens?: number;
+  /** Internal provider cost in USD, not a customer charge. */
   costUsd?: number;
   providerCostUsd?: number;
   providerInputCostUsd?: number;

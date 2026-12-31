@@ -194,6 +194,7 @@ type DirectGenerateUsage = {
   reasoningTokens?: number;
   billableInputTokens?: number;
   billableOutputTokens?: number;
+  /** Internal provider cost in USD, not a customer charge. */
   costUsd?: number;
   providerInputCostUsd?: number;
   providerOutputCostUsd?: number;
@@ -583,6 +584,7 @@ function normalizeUsage(usage: unknown): DirectGenerateUsage | undefined {
     reasoningTokens?: number;
     billableInputTokens?: number;
     billableOutputTokens?: number;
+    /** Internal provider cost in USD, not a customer charge. */
     costUsd?: number;
     providerInputCostUsd?: number;
     providerOutputCostUsd?: number;
