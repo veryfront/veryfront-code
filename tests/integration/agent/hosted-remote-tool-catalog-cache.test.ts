@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { waitFor } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { RemoteToolSource, ToolExecutionContext } from "#veryfront/tool";
 import { executeConfiguredTool, getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
@@ -155,6 +156,14 @@ function callRunTool(
     context,
     undefined,
     sources,
+  );
+}
+
+/** Wait until the listing and the access profile have been requested. */
+async function requestsSent(server: ReturnType<typeof createFakeServer>): Promise<void> {
+  await waitFor(
+    () => server.count("tools/list") > 0 && server.count(`tools/call ${PROFILE_TOOL}`) > 0,
+    { interval: 1, message: "The listing and the access profile were not requested" },
   );
 }
 
@@ -351,7 +360,7 @@ describe("hosted remote tool catalog per-run cache", () => {
 
     await withMockFetch(fakeFetch(server), async () => {
       const step = prepareStep(sources, context);
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await requestsSent(server);
       assertEquals(server.count("tools/list"), 1);
       assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
       release();
@@ -376,6 +385,8 @@ describe("hosted remote tool catalog per-run cache", () => {
     await withMockFetch(fakeFetch(server), async () => {
       let ended = false;
       const step = prepareStep(sources, context).finally(() => ended = true);
+      await requestsSent(server);
+      // Time for the failed listing to end if it does not wait.
       await new Promise((resolve) => setTimeout(resolve, 10));
       assertEquals(server.count("tools/list"), 1);
       assertEquals(ended, false);

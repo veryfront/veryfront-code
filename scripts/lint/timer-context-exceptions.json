@@ -1485,6 +1485,11 @@
     "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
   },
   {
+    "file": "src/platform/compat/http/request-async-scope.ts",
+    "source": "startTimer(\n      () => IntrinsicReflectApply(abort, controller, [reason]),\n      delay,\n    )",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling."
+  },
+  {
     "file": "src/platform/compat/process/command.ts",
     "source": "setInterval(() => {\n        if (processGroupHasMembers(pid)) {\n          restartChecks();\n          return;\n        }\n        onGroupEmpty();\n        // A chain of immediates can keep Deno running even the confirmation\n        // timers without polling the pipes. Such a turn is not idle. Check\n        // before scheduling our own immediate so we don't count it as work.\n        if (\n          budget.chunksReceived !== seenChunks ||\n          getNodeCompatibilityProcess()?.getActiveResourcesInfo?.().includes(\"Immediate\")\n        ) {\n          restartChecks();\n          return;\n        }\n        idleChecks += 1;\n        if (idleChecks < 2 || cancelDrainConfirmation !== undefined) return;\n        confirmDrainedThenRelease();\n      }, EXITED_CAPTURE_CHECK_MS)",
     "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."

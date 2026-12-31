@@ -1847,7 +1847,6 @@ describe("eval/agent-service", () => {
       agent_admission: {
         mode: "hosted",
         input_message_id: "33333333-3333-4333-8333-333333333333",
-        client_run_id: "run_studio_client",
       },
     });
     assertEquals(body.input.durable_root_run, undefined);

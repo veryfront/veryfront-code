@@ -42,6 +42,7 @@ import {
   clientClosedRequestResponse,
   isClientDisconnectedError,
 } from "#veryfront/platform/compat/http/client-disconnect.ts";
+import { createPagesFileService } from "./pages-file-service.ts";
 import { runWithRouteConsoleCapture } from "./route-console.ts";
 import type { HandlerContext } from "#veryfront/types";
 import {
@@ -1475,6 +1476,7 @@ function executePagesRouteIsolated(
   applicationIdentity: ApplicationIdentity | null,
   prepareAgentHandoff: PrepareAgentHandoff | undefined,
   projectKey?: string,
+  fs?: FileSystemAdapter,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
 
@@ -1495,11 +1497,13 @@ function executePagesRouteIsolated(
           ? null
           : snapshotApplicationIdentity(applicationIdentity);
 
+        const files = isLocalProject ? undefined : createPagesFileService(fs, projectDir);
         const workerResponse = await pool.execute(
           await resolveApiWorkerId(executionScopeId, semanticContext.generation),
           [projectDir],
           {
             type: "execute-pages-route",
+            ...(files ? { hostedFiles: true } : {}),
             ...(traceparent ? { traceparent } : {}),
             id: randomUUID(),
             module,
@@ -1526,7 +1530,7 @@ function executePagesRouteIsolated(
             // A client that goes away stops its request in the worker.
             signal: getRequestSignal(request),
             hostServices: withHostAgentModelService(
-              createProjectHostServices(projectDir, isLocalProject),
+              files ?? createProjectHostServices(projectDir, isLocalProject),
             ),
           },
         );
@@ -1642,6 +1646,7 @@ export function executePreparedPagesRoute(
   match: RouteMatch,
   pathname: string,
   options: PreparedRouteExecutionOptions,
+  fs?: FileSystemAdapter,
 ): Promise<Response> {
   return executePagesRouteIsolated(
     options.executionScopeId,
@@ -1655,6 +1660,7 @@ export function executePreparedPagesRoute(
     options.applicationIdentity ?? null,
     options.prepareAgentHandoff,
     options.projectKey,
+    fs,
   );
 }
 
@@ -1881,6 +1887,8 @@ export function executePagesRoute(
         routeOptions.allowHostProjectCodeExecution ? agentsAlreadyRegistered : undefined,
         // No project key: route options carry no project identity, so the
         // pool counts the request by its read roots.
+        undefined,
+        adapter.fs,
       );
     }
     return resolvePromise(

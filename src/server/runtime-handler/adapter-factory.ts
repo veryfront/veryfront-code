@@ -7,6 +7,7 @@
  * @module server/runtime-handler/adapter-factory
  */
 
+import { claimCacheSpaces } from "#veryfront/security/cache-storage.ts";
 import { requestRecord } from "../utils/request-record.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import { CACHE_INVARIANT_VIOLATION, getErrorMessage } from "#veryfront/errors";
@@ -51,6 +52,8 @@ import {
 import { isDocumentPathnameCandidate } from "../handlers/request/ssr/document-ownership.ts";
 
 import { prepareControlPlaneExecuteIngress } from "#veryfront/internal-agents/control-plane-auth.ts";
+
+const cacheSpaces = claimCacheSpaces();
 
 const baseLogger = getBaseLogger("SERVER");
 
@@ -462,7 +465,13 @@ export async function resolveAdapter(
     } else {
       effectiveConfig = await timeAsync(
         "config:load-project",
-        () => getConfig(effectiveProjectDir, effectiveAdapter),
+        () =>
+          cacheSpaces.run(
+            effectiveProjectDir === opts.projectDir
+              ? { own: true }
+              : { projectDir: effectiveProjectDir },
+            () => getConfig(effectiveProjectDir, effectiveAdapter),
+          ),
       );
       configOutcome = "local";
 
