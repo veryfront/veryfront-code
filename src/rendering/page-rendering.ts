@@ -289,14 +289,18 @@ function rethrowPageCompileError(error: unknown): never {
   throw error;
 }
 
-/** A local import is a URL, so `%20` in it stands for a space in the file name. */
+/**
+ * A local import is a URL, so `%20` in it stands for a space in the file name.
+ * A percent sign that starts no valid escape sequence belongs to the name.
+ */
 function decodeImportPath(path: string): string {
-  try {
-    return decodeURIComponent(path);
-  } catch (_) {
-    /* expected: a file name may contain a plain percent sign */
-    return path;
-  }
+  return path.replace(/(?:%[\da-f]{2})+/gi, (sequence) => {
+    try {
+      return decodeURIComponent(sequence);
+    } catch {
+      return sequence;
+    }
+  });
 }
 
 /**
@@ -326,6 +330,8 @@ async function resolvePageImport(
     if (hosted) throw error;
     return `${toFileUrl(target).href}${suffix}`;
   }
+  // An alias would end at these characters, so only a file URL can name the file.
+  if (/[?#]/.test(projectPath)) return `${toFileUrl(target).href}${suffix}`;
   // The alias drops a `.js` ending, which could select `value.ts` for
   // `value.js`. A module address with a second ending names that exact file.
   if (!hosted && projectPath.endsWith(".js") && await exists(target)) {

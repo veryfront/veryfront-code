@@ -22,6 +22,7 @@ const DATA = {
   "nested alias": `import { more } from "@/lib/more.ts";\nexport const value = more;`,
 };
 
+/** Other ways to name the imported file, which local projects accept. */
 const LOCAL_FORMS: Record<string, { specifier: string; files: Record<string, string> }> = {
   "a JavaScript file next to a TypeScript file": {
     specifier: "data.js",
@@ -37,6 +38,10 @@ const LOCAL_FORMS: Record<string, { specifier: string; files: Record<string, str
   "a file with an encoded space in its name": {
     specifier: "my%20data.ts",
     files: { "lib/my data.ts": DATA.flat },
+  },
+  "a file with a percent sign and an encoded space in its name": {
+    specifier: "100%%20data.ts",
+    files: { "lib/100% data.ts": DATA.flat },
   },
 };
 
@@ -85,15 +90,52 @@ async function renderLocalPage(
   }, { prefix: "vf-mdx-imports-" });
 }
 
+interface Case {
+  name: string;
+  render: () => Promise<void>;
+}
+
+function localFormCases(router: "app" | "pages", rsc: boolean): Case[] {
+  return Object.entries(LOCAL_FORMS).map(([form, { specifier, files }]) => ({
+    name: `load ${form} in a local project`,
+    render: () => {
+      const site = siteFiles(router, "");
+      const page = Object.keys(site)[0]!;
+      const source = site[page]!.replace("data.ts", specifier);
+      return renderLocalPage(router, rsc, { [page]: source, ...files });
+    },
+  }));
+}
+
+function importCases(router: "app" | "pages", rsc: boolean): Case[] {
+  return Object.entries(DATA).flatMap(([form, data]) => [
+    {
+      name: `load a ${form} import in a local project`,
+      render: () => renderLocalPage(router, rsc, siteFiles(router, data)),
+    },
+    ...(["preview", "production"] as const).map((environment) => ({
+      name: `load a ${form} import in a stored ${environment} site`,
+      render: () =>
+        withStoredSite({
+          name: `mdx-imports-${crypto.randomUUID().slice(0, 8)}`,
+          router,
+          environment,
+          rsc,
+          files: siteFiles(router, data),
+        }, async (request) => await assertRendered(await request("/text"))),
+    })),
+  ]);
+}
+
+const PROCESSORS = {
+  ContentProcessor: new MdxContentProcessor(),
+  CSSProcessor: new TailwindCSSProcessor(),
+};
+
 describe("relative imports in MDX pages", () => {
   const previous = new Map<string, unknown>();
   beforeAll(() => {
-    for (
-      const [name, processor] of [
-        ["ContentProcessor", new MdxContentProcessor()],
-        ["CSSProcessor", new TailwindCSSProcessor()],
-      ] as const
-    ) {
+    for (const [name, processor] of Object.entries(PROCESSORS)) {
       previous.set(name, tryResolve(name));
       register(name, processor);
     }
@@ -107,33 +149,13 @@ describe("relative imports in MDX pages", () => {
 
   for (const router of ROUTERS) {
     for (const rsc of [false, true]) {
-      for (const [form, { specifier, files }] of Object.entries(LOCAL_FORMS)) {
-        it(`load ${form} (${router} router, server components ${rsc ? "on" : "off"})`, async () => {
-          const site = siteFiles(router, "");
-          const page = Object.keys(site)[0]!;
-          const source = site[page]!.replace("data.ts", specifier);
-          await renderLocalPage(router, rsc, { [page]: source, ...files });
-        });
-      }
-      for (const [form, data] of Object.entries(DATA)) {
-        const variant = `${router} router, ${form}, server components ${rsc ? "on" : "off"}`;
-
-        it(`load in a local project (${variant})`, async () => {
-          await renderLocalPage(router, rsc, siteFiles(router, data));
-        });
-
-        for (const environment of ["preview", "production"] as const) {
-          it(`load in a stored ${environment} site (${variant})`, async () => {
-            await withStoredSite({
-              name: `mdx-imports-${crypto.randomUUID().slice(0, 8)}`,
-              router,
-              environment,
-              rsc,
-              files: siteFiles(router, data),
-            }, async (request) => await assertRendered(await request("/text")));
-          });
+      describe(`${router} router, server components ${rsc ? "on" : "off"}`, () => {
+        for (
+          const { name, render } of [...localFormCases(router, rsc), ...importCases(router, rsc)]
+        ) {
+          it(name, render);
         }
-      }
+      });
     }
   }
 });

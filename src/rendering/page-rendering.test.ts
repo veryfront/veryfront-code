@@ -215,6 +215,14 @@ describe("rendering/page-rendering", () => {
     }
   });
 
+  it("loads a local project file directly when an alias cannot hold its name", async () => {
+    const pageInfo = createMDXPageInfo('import Value from "../lib/a%23b.ts";\n\n<Value />');
+    const { serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project", {
+      isLocalProject: true,
+    });
+    assertStringIncludes(serverModuleCode, '"file:///project/lib/a%23b.ts"');
+  });
+
   it("preserves a precompiled browser bundle without leaking it into SSR", async () => {
     const pageInfo = createMDXPageInfo(
       [
