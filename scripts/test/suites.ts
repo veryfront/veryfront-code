@@ -283,6 +283,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/security/isolated-task-runs.test.ts",
   "tests/integration/security/isolated-workflow-runs.test.ts",
   "tests/integration/security/project-work.test.ts",
+  "tests/integration/security/sandbox/provisional-page-renders.test.ts",
   "tests/integration/security/sandbox/source-runner-npm.test.ts",
   // Both rebuild dist/framework-src by removing it first. Source runners
   // audit that tree before starting a worker and reject a disappearing path.

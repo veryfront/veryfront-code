@@ -5465,6 +5465,8 @@ describe("internal-agents/run-stream", () => {
       close() {},
       flush: () => Promise.resolve(),
       executeTool: () => Promise.reject(new Error("Unexpected tool execution")),
+      persistProjectEntry: () =>
+        Promise.reject(new Error("Custom runtimes cannot claim project entry")),
       persistRunEvent: () => Promise.resolve(undefined),
       appendMappedEvent({ event, payload }) {
         stored.push(coerceWireEvent(event, payload));

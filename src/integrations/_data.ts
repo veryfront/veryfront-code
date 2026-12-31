@@ -83492,7 +83492,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "twilio",
     "displayName": "Twilio",
     "icon": "twilio.svg",
-    "description": "Send SMS, WhatsApp messages, make calls, and manage communications with Twilio",
+    "description":
+      "Send SMS and WhatsApp messages, look up messages, list calls, and browse Twilio content templates",
     "auth": {
       "type": "basic",
       "requiredApis": [{
@@ -83528,6 +83529,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send SMS",
       "description": "Send SMS",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Messages.json",
@@ -83564,6 +83566,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send WhatsApp Message",
       "description": "Send WhatsApp message",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Messages.json",
@@ -83605,6 +83608,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Messages",
       "description": "List messages",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Messages.json",
@@ -83665,6 +83669,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Message",
       "description": "Get message",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Messages/{messageSid}.json",
@@ -83689,6 +83694,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Calls",
       "description": "List calls",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Calls.json",
@@ -83725,6 +83731,47 @@ export const connectors: IntegrationConfig[] = [
             "description": "Calls per page (max 1000)",
             "default": 20,
             "queryName": "PageSize",
+          },
+        },
+      },
+    }, {
+      "id": "twilio__list_content_templates",
+      "name": "List Content Templates",
+      "description": "List Twilio content templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://content.twilio.com/v1/Content",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Templates per page (integer from 1 to 1000, default 50)",
+            "queryName": "PageSize",
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Zero-based Page index from meta.next_page_url. Use page_token to advance to the next page.",
+            "queryName": "Page",
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Decoded PageToken value from meta.next_page_url. Keep the same page_size when continuing.",
+            "queryName": "PageToken",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["contents"],
+            "collectionName": "contents",
+            "itemFields": [{ "name": "sid" }, { "name": "friendly_name" }, { "name": "language" }],
+            "outputFields": [{ "name": "meta", "kind": "object" }],
+            "omitted": "template bodies, variables, and provider-specific payload fields",
           },
         },
       },

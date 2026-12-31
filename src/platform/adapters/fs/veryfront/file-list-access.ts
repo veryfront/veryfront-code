@@ -27,6 +27,8 @@ export interface ContentContextProvider {
    * answers `undefined` and earns no absence authority.
    */
   getFileListVerifiedAt?: (files: readonly unknown[]) => number | undefined;
+  /** Monotonic time since the verified listing read started, if known. */
+  getFileListAgeMs?: (files: readonly unknown[]) => number | undefined;
   /**
    * Start a forced listing read under the current request credential. The
    * returned ticket names the credential's listing key and the snapshot the

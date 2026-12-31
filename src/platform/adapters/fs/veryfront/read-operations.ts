@@ -93,6 +93,7 @@ export class ReadOperations {
           ) ?? false
           : false;
       },
+      (files) => this.contextProvider?.getFileListAgeMs?.(files),
     );
   }
 
@@ -797,6 +798,31 @@ export class ReadOperations {
         this.fileListIndex.isKnownMissing(candidate, fileListCacheKey, effectiveContentContext)
       );
       if (knownMissing) throw createNotFoundLikeError(normalizedPath);
+
+      // For the same reason, a name the indexed list holds with content needs
+      // no persistent cache lookup either: the list holds the release's bytes.
+      const indexed = isReadPathInvalidated(
+          this.contextProvider,
+          effectiveContentContext,
+          normalizedPath,
+        )
+        ? undefined
+        : this.fileListIndex.peekContent(
+          normalizedPath,
+          fileListCacheKey,
+          effectiveContentContext,
+          this.cache.getImmutableL1Ttl(),
+        );
+      if (indexed !== undefined) {
+        logContentMetric("FILE_LIST_HIT", {
+          path: normalizedPath,
+          mode: ctx?.sourceType ?? "unknown",
+          cacheKey,
+          isPreviewMode,
+        });
+        setRequestScopedFile(cacheKey, indexed);
+        return indexed;
+      }
     }
 
     const persistentCached = await this.getProductionPersistentCacheHit(

@@ -340,6 +340,8 @@ export interface RenderSSRRequest {
   consoleLevelMask?: number;
   /** Project skill metadata registered before the worker loads a project module. */
   skills?: WorkerSkillCatalog;
+  /** Names a provisional render to the gateway. The pool sets it. */
+  renderMark?: string;
 }
 
 /** Request values the framework providers expose to a worker-rendered page. */

@@ -25,6 +25,7 @@ import {
   WorkerEgressBlockedError,
 } from "./worker-egress-guard.ts";
 import type { WorkerEgressFetch } from "./worker-egress-types.ts";
+import { ProvisionalRender, ProvisionalRenderGate } from "./provisional-render.ts";
 import {
   ARRAY_WRITE_ROUTES,
   HEADER_METHODS,
@@ -582,6 +583,68 @@ describe("worker-egress-guard admission and shutdown", () => {
       broker.close();
       await Promise.all([broker.closed, settledRequests]);
       await targetServer.shutdown();
+    }
+  });
+
+  it("ends an undecided render whose request is over the admission limit", async () => {
+    const filled = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let targets = 0;
+    const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, async () => {
+      if (++targets === 32) filled.resolve();
+      await release.promise;
+      return new Response("done");
+    });
+    const gate = new ProvisionalRenderGate({ onClose: () => {}, onRefused: () => {} });
+    const broker = startWorkerEgressBroker(
+      { allowInternalEgress: true },
+      undefined,
+      "tcp",
+      undefined,
+      gate,
+    );
+    const render = new ProvisionalRender();
+    gate.add(render, () => true);
+    const send = (method: string) =>
+      guardedEgressFetch(`http://127.0.0.1:${server.addr.port}/`, { method }, {
+        options: { httpBroker: broker.config.httpBroker },
+      });
+    const reads = Promise.all(
+      Array.from({ length: 32 }, async () => await (await send("GET")).body?.cancel()),
+    );
+    try {
+      await Promise.race([filled.promise, reads]);
+      await assertRejects(() => send("GET"), WorkerEgressBlockedError, "admission limit");
+      assertEquals(render.state, "undecided");
+      await assertRejects(() => send("POST"), WorkerEgressBlockedError, "admission limit");
+      assertEquals(render.accept(), false);
+    } finally {
+      release.resolve();
+      await reads;
+      broker.close();
+      await broker.closed;
+      await server.shutdown();
+    }
+  });
+
+  it("ends an undecided render whose raw connection is over the limit", async () => {
+    const gate = new ProvisionalRenderGate({ onClose: () => {}, onRefused: () => {} });
+    const proxy = startWorkerEgressSocksProxy({}, undefined, undefined, gate);
+    const render = new ProvisionalRender();
+    gate.add(render, () => true);
+    const connect = () => Deno.connect({ hostname: "127.0.0.1", port: proxy.config.port });
+    const held = await Promise.all(Array.from({ length: 32 }, connect));
+    try {
+      // The proxy says nothing until a client speaks, so none of these counts yet.
+      assertEquals(render.state, "undecided");
+      const over = await connect();
+      await over.read(new Uint8Array(1)).catch(() => null);
+      closeTestConnection(over);
+      assertEquals(render.accept(), false);
+    } finally {
+      for (const connection of held) closeTestConnection(connection);
+      proxy.close();
+      await proxy.closed;
     }
   });
 

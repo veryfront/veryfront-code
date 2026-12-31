@@ -1471,8 +1471,10 @@ describe("file list fan-out", () => {
     };
     const listAllFiles = client.listAllFiles;
     let fetchCalledAt = 0;
+    let fetchStarted = 0;
     client.listAllFiles = async () => {
       fetchCalledAt = Date.now();
+      fetchStarted = performance.now();
       await new Promise((resolve) => setTimeout(resolve, 25));
       return await listAllFiles();
     };
@@ -1482,6 +1484,7 @@ describe("file list fan-out", () => {
         contextProvider: {
           getFileList: () => Promise<Array<{ path: string }> | undefined>;
           getFileListVerifiedAt: (files: readonly unknown[]) => number | undefined;
+          getFileListAgeMs: (files: readonly unknown[]) => number | undefined;
         };
       };
     };
@@ -1490,6 +1493,9 @@ describe("file list fan-out", () => {
     const warmed = await provider.getFileList();
     assertEquals(Array.isArray(warmed), true, "the warmup must return a listing");
     const verifiedAt = provider.getFileListVerifiedAt(warmed!);
+    const elapsed = performance.now() - fetchStarted;
+    assertEquals(provider.getFileListAgeMs(warmed!)! >= elapsed, true);
+    assertEquals(provider.getFileListAgeMs([...warmed!]), undefined);
     assertEquals(typeof verifiedAt, "number", "the retained warmup listing is dated");
     assertEquals(
       verifiedAt! <= fetchCalledAt,
@@ -1504,6 +1510,8 @@ describe("file list fan-out", () => {
 
     internals.clearRetainedFileList();
     const cached = await provider.getFileList();
+    assertEquals(provider.getFileListAgeMs(warmed!), undefined);
+    assertEquals(provider.getFileListAgeMs(cached!), undefined);
     assertEquals(Array.isArray(cached), true, "the listing is still cached");
     assertEquals(
       provider.getFileListVerifiedAt(cached!),

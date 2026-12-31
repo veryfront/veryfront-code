@@ -213,6 +213,15 @@ rebuild the browser code for an existing site. MDX layouts also support relative
 imports. For example, `../lib/counter.tsx` in `app/layout.mdx` or
 `pages/layout.mdx` resolves to `lib/counter.tsx`.
 
+Circular imports in files imported by an MDX page are not supported. The error
+names the import chain. Move shared values into a separate file to break the cycle.
+
+In local MDX module graphs, an import map can override a bare Node built-in
+specifier such as `fs`. Registry packages declared in `dependencies` or
+`devDependencies` can also take precedence over a bare built-in. Use
+`node:fs` to explicitly import the built-in, or an import map to point to a
+local replacement.
+
 For [data fetching](./data-fetching.md), export `getServerData` or
 `getStaticData` from a TSX page. MDX pages do not receive props from their
 own data functions. Use frontmatter for values stored with the page:

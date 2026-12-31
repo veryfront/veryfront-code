@@ -1,7 +1,7 @@
 # Veryfront Chat Primitives
 
 **Status**: Phase 5 Complete (Unstyled Primitives)
-**Module**: `veryfront/react/primitives`
+**Module**: `#veryfront/react/primitives` (internal, no package export)
 **Layer**: 2 (Unstyled - Maximum flexibility)
 
 ## Overview
@@ -206,8 +206,8 @@ import {
   MessageItem,
   MessageList,
   SubmitButton,
-} from "veryfront/react/primitives";
-import { useChat } from "veryfront/agent/react";
+} from "#veryfront/react/primitives/index.ts";
+import { useChat } from "veryfront/chat";
 
 export function DesignSystemChat() {
   const chat = useChat();
@@ -308,7 +308,7 @@ const StyledMessage = styled(MessageItem)`
 
 ```tsx
 import { Card } from "@/components/ui/card";
-import { ChatContainer, MessageList } from "veryfront/react/primitives";
+import { ChatContainer, MessageList } from "#veryfront/react/primitives/index.ts";
 
 <Card>
   <ChatContainer>

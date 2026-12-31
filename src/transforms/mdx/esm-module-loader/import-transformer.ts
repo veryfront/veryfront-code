@@ -1,3 +1,4 @@
+import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
 import { publishLocalModule } from "./cache/local-fs.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { getHttpBundleCacheDir } from "#veryfront/utils/cache-dir.ts";
@@ -16,7 +17,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  * @module build/transforms/mdx/esm-module-loader/import-transformer
  */
 
-import { fromFileUrl, join, toFileUrl } from "#veryfront/compat/path";
+import { dirname, fromFileUrl, join, resolve, toFileUrl } from "#veryfront/compat/path";
 import {
   projectModuleRelativePath,
   SERVER_JSX_IMPORT_SOURCE,
@@ -66,6 +67,10 @@ import { isWithinDirectory } from "#veryfront/utils/path-utils.ts";
 import { toCanonicalProjectRelativePath } from "#veryfront/utils/project-relative-path.ts";
 import { isContainedProjectAliasPath } from "#veryfront/transforms/shared/alias-containment.ts";
 import { parseImports, replaceSpecifiers } from "../../esm/lexer.ts";
+import {
+  isUnexportedFrameworkImport,
+  unexportedFrameworkImportError,
+} from "../../shared/unexported-framework-import.ts";
 import {
   ESBUILD_JSX_FACTORY,
   ESBUILD_JSX_FRAGMENT,
@@ -347,6 +352,17 @@ async function assertNoConfiguredServerExternalImports(
   }
 }
 
+/** Refuse the import by name. Left alone, it reaches the runtime unresolved. */
+async function assertNoUnexportedFrameworkImports(code: string): Promise<void> {
+  if (!stringIncludes(code, "veryfront/react")) return;
+  for (const imported of primordialArrayValues(await parseImports(code))) {
+    // A dynamic import (`d` is its position) fails only if it runs.
+    if (imported.d === -1 && imported.n && isUnexportedFrameworkImport(imported.n)) {
+      throw unexportedFrameworkImportError();
+    }
+  }
+}
+
 /**
  * Apply the existing MDX import-map behavior first, then pin remaining bare
  * dependencies with the parser-backed import rewriter. Flag-off code keeps
@@ -357,6 +373,7 @@ export async function rewriteMdxRootDependencyImports(
   importMap: ImportMapConfig,
   options: MdxRootDependencyRewriteOptions,
 ): Promise<string> {
+  await assertNoUnexportedFrameworkImports(code);
   await assertNoConfiguredServerExternalImports(code, options);
 
   const importMapped = transformImports(code, importMap);
@@ -737,6 +754,30 @@ export async function rewriteMdxProjectFileImports(
   return await replaceSpecifiers(code, (specifier) => mapGet(addresses, specifier) ?? null);
 }
 
+/** Resolve literal dynamic project imports without changing optional package imports. */
+async function rewriteDynamicProjectImports(
+  code: string,
+  filePath: string,
+  projectDir: string,
+): Promise<string | undefined> {
+  const addresses = new IntrinsicMap<string, string>();
+  for (const { n, d } of primordialArrayValues(await parseImports(code))) {
+    if (!n || d < 0 || !matches(PROJECT_SPECIFIER_PATTERN, n)) continue;
+    const { path: specifierPath, suffix } = splitSpecifierSuffix(n);
+    const path = stringStartsWith(specifierPath, "@/")
+      ? resolve(projectDir, stringSlice(specifierPath, 2))
+      : resolve(dirname(filePath), specifierPath);
+    if (!isWithinDirectory(projectDir, path)) continue;
+    const relative = toCanonicalProjectRelativePath(projectDir, path, "MDX dynamic import");
+    const address = stringEndsWith(relative, ".js") && !(await isFileOnDisk(path))
+      ? relative
+      : `${relative}.js`;
+    mapSet(addresses, n, `/_vf_modules/${address}${suffix}`);
+  }
+  if (mapSize(addresses) === 0) return undefined;
+  return await replaceSpecifiers(code, (specifier) => mapGet(addresses, specifier) ?? null);
+}
+
 /**
  * Run every transform callback under `parallelMap`, guaranteeing `cleanup`
  * runs when the map itself fails.
@@ -804,6 +845,7 @@ export async function transformJsxImports(
   projectDir?: string,
   reactPeers?: LocalReactPeerSnapshot,
   reactVersion?: string,
+  resolveProjectModules?: (code: string) => Promise<string>,
 ): Promise<string> {
   const { transform } = await import("veryfront/extensions/bundler");
 
@@ -874,13 +916,10 @@ export async function transformJsxImports(
   );
   unrefTimer(selectedArtifactHeartbeat);
   /**
-   * An oversized source rejects the whole transform, but `parallelMap` runs on
-   * `Promise.all`, which does not cancel siblings. Throwing out of the callback
-   * would return the error while those siblings kept writing artifacts that no
-   * prune pass ever followed, so the failure is carried out instead and rethrown
-   * once every callback has settled and the cleanup has run.
+   * Rethrow fatal failures after the sibling transforms settle and their
+   * artifacts are covered by the same prune pass.
    */
-  let admissionFailure: ModuleSourceLimitError | JsxCacheCapacityError | undefined;
+  let fatalFailure: { error: unknown } | undefined;
 
   type JsxImportTransformResult = {
     specifier: string;
@@ -895,9 +934,29 @@ export async function transformJsxImports(
       const sourceCode = await readJsxImportSource(filePath, adapter, projectDir);
       if (sourceCode === undefined) return null;
 
+      const dynamicProjectCode =
+        resolveProjectModules && isProjectSourceFile(filePath, projectDir) &&
+          matches(PROJECT_SPECIFIER_HINT_PATTERN, sourceCode)
+          ? await rewriteDynamicProjectImports(
+            await compileProjectSource(sourceCode, ext),
+            filePath,
+            projectDir!,
+          )
+          : undefined;
+      let projectCode: string | undefined;
+      if (resolveProjectModules && dynamicProjectCode !== undefined) {
+        try {
+          projectCode = await resolveProjectModules(dynamicProjectCode);
+        } catch (error) {
+          // The resolver already defers recoverable dynamic-import failures.
+          fatalFailure ??= { error };
+          return null;
+        }
+      }
+      const cacheSource = projectCode === undefined ? sourceCode : `${sourceCode}\0${projectCode}`;
       const transformedFileName = buildMdxJsxCacheFileName(
         filePath,
-        peerScope ? `${sourceCode}\0${peerScope}` : sourceCode,
+        peerScope ? `${cacheSource}\0${peerScope}` : cacheSource,
       );
       const transformedPath = join(esmCacheDir, transformedFileName);
 
@@ -947,13 +1006,15 @@ export async function transformJsxImports(
       };
       const loader = loaderMap[ext] ?? "tsx";
 
-      const result = await transform(sourceCode, {
-        loader,
-        jsx: "transform",
-        jsxFactory: ESBUILD_JSX_FACTORY,
-        jsxFragment: ESBUILD_JSX_FRAGMENT,
-        format: "esm",
-      });
+      const result = projectCode === undefined
+        ? await transform(sourceCode, {
+          loader,
+          jsx: "transform",
+          jsxFactory: ESBUILD_JSX_FACTORY,
+          jsxFragment: ESBUILD_JSX_FRAGMENT,
+          format: "esm",
+        })
+        : { code: projectCode };
 
       let transformed = result.code;
       if (!(await hasReactImport(transformed))) {
@@ -990,7 +1051,7 @@ export async function transformJsxImports(
       // be skipped: surface it the way the other MDX module limits do instead
       // of leaving an untransformed file:// specifier behind.
       if (error instanceof ModuleSourceLimitError || error instanceof JsxCacheCapacityError) {
-        admissionFailure ??= error;
+        fatalFailure ??= { error };
         return null;
       }
       logger.warn(
@@ -1013,7 +1074,7 @@ export async function transformJsxImports(
     );
 
     // Runs before the rethrow so the artifacts written by the siblings that kept
-    // going after the admission failure are still covered by a cleanup pass.
+    // going after the fatal failure are still covered by a cleanup pass.
     try {
       await pruneSupersededJsxArtifacts(esmCacheDir, writtenArtifacts);
     } catch {
@@ -1021,7 +1082,7 @@ export async function transformJsxImports(
       logger.debug(`${LOG_PREFIX_MDX_LOADER} Deferred JSX cache maintenance prune`);
     }
     await refreshSelectedArtifacts();
-    if (admissionFailure) throw admissionFailure;
+    if (fatalFailure) throw fatalFailure.error;
   } finally {
     hostClearInterval(selectedArtifactHeartbeat);
     // The initial sweep can finish while source reads or transforms are pending.

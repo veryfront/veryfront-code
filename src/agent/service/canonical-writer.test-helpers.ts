@@ -8,6 +8,7 @@ import writerContract from "../../../tests/fixtures/contracts/api-run-event-writ
 export async function runCanonicalWriterProgram(
   program: string,
   additionalInput: Record<string, unknown> = {},
+  binding?: { executorLeaseOwner?: string; workerGeneration?: Record<string, unknown> },
 ) {
   const keyPair = await crypto.subtle.generateKey(
     {
@@ -28,6 +29,7 @@ export async function runCanonicalWriterProgram(
   // The API stamps every run event writer token with the run events binding.
   const claims = {
     ...writerContract.payload,
+    ...binding,
     aud: RUN_EVENTS_BINDING.audience,
     projectId: "00000000-0000-4000-8000-000000000005",
     runId: "run-1",

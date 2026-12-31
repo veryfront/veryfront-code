@@ -316,9 +316,9 @@ describe("framework-source-resolver public entry keys", () => {
     assertEquals(isPublicFrameworkSourceKey("platform/env.js"), true);
     assertEquals(isPublicFrameworkSourceKey("react/runtime/core.ts"), true);
     assertEquals(
-      isPublicFrameworkSourceKey("react/public.js"),
-      true,
-      "the supported veryfront/react SSR override must remain loadable",
+      isPublicFrameworkSourceKey("react/index.js"),
+      false,
+      "the internal veryfront/react module must stay closed to projects",
     );
     assertEquals(
       isPublicFrameworkSourceKey("workflow/react/index.js"),

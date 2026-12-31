@@ -11,7 +11,13 @@ import * as React from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { JSDOM } from "npm:jsdom@28.0.0";
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { reportUnhandledError } from "./chat/hooks/report-unhandled-error.ts";
+import {
+  assert,
+  assertEquals,
+  assertStrictEquals,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { observeFetchRequestInit } from "#veryfront/testing/mock-fetch.ts";
 import {
@@ -489,6 +495,49 @@ describe("veryfront/chat hook behavior", () => {
       );
     } finally {
       restoreFetch();
+    }
+  });
+});
+
+describe("Chat hook callback failures", () => {
+  it("reports the original callback failure to the host when available", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "reportError");
+    const cause = { message: "save callback failed" };
+    let reported: unknown;
+    try {
+      Object.defineProperty(globalThis, "reportError", {
+        configurable: true,
+        value: (error: unknown) => {
+          reported = error;
+        },
+      });
+      reportUnhandledError(cause);
+      assertStrictEquals(reported, cause);
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, "reportError", descriptor);
+      else Reflect.deleteProperty(globalThis, "reportError");
+    }
+  });
+
+  it("defers unhandled failures and preserves Error identity without a host reporter", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "reportError");
+    const enqueue = globalThis.queueMicrotask;
+    const tasks: VoidFunction[] = [];
+    try {
+      Object.defineProperty(globalThis, "reportError", { configurable: true, value: undefined });
+      globalThis.queueMicrotask = (task) => {
+        tasks.push(task);
+      };
+      const cause = new TypeError("invalid input");
+      reportUnhandledError(cause);
+      reportUnhandledError("failed");
+      assertStrictEquals(tasks.length, 2);
+      assertStrictEquals(assertThrows(tasks[0]!, TypeError), cause);
+      assertThrows(tasks[1]!, Error, "failed");
+    } finally {
+      globalThis.queueMicrotask = enqueue;
+      if (descriptor) Object.defineProperty(globalThis, "reportError", descriptor);
+      else Reflect.deleteProperty(globalThis, "reportError");
     }
   });
 });

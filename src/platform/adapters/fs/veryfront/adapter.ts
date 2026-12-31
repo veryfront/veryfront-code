@@ -897,6 +897,7 @@ interface SourceListingStart {
   recoveryScope?: string;
   /** When this read started; a listing it produces is confirmed as of then. */
   startedAt?: number;
+  startedAtMonotonic?: number;
 }
 
 /** A forced published-listing read and the snapshot it started from. */
@@ -1129,6 +1130,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       retainedAt: number;
       /** When the listing read that produced `files` started. */
       verifiedAt: number;
+      startedAtMonotonic?: number;
     }
     | null = null;
   private readonly fileListRetentionMs: number;
@@ -1423,6 +1425,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       // Dated by when the read started, not by when it was applied: the
       // fetch and the mutation lock wait must not lengthen absence authority.
       verifiedAt: startedAt !== undefined && startedAt < retainedAt ? startedAt : retainedAt,
+      startedAtMonotonic: listing.startedAtMonotonic,
     };
   }
 
@@ -1528,6 +1531,14 @@ export class VeryfrontFSAdapter implements FSAdapter {
     // Per-releaseId fetcher registration is done in setContentContext when a
     // release context is resolved, ensuring the correct project-scoped token.
 
+    // A copy read from the cache has no verified fetch time.
+    const retainedListingFor = (files: readonly unknown[]) => {
+      const retained = this.retainedFileList;
+      return retained && retained.files === files &&
+          retained.snapshotVersion === this.#sourceSnapshotVersion
+        ? retained
+        : undefined;
+    };
     const contentContextGetter = {
       isProductionMode: () => this.contentContext?.sourceType !== "branch",
       getReleaseId: () => this.contentContext?.releaseId ?? null,
@@ -1549,14 +1560,10 @@ export class VeryfrontFSAdapter implements FSAdapter {
         });
         return cached?.files;
       },
-      // Only the retained listing records when it was fetched or applied. A
-      // listing read back from the cache carries no time, so it is unverified.
-      getFileListVerifiedAt: (files: readonly unknown[]) => {
-        const retained = this.retainedFileList;
-        return retained && retained.files === files &&
-            retained.snapshotVersion === this.#sourceSnapshotVersion
-          ? retained.verifiedAt
-          : undefined;
+      getFileListVerifiedAt: (files: readonly unknown[]) => retainedListingFor(files)?.verifiedAt,
+      getFileListAgeMs: (files: readonly unknown[]) => {
+        const start = retainedListingFor(files)?.startedAtMonotonic;
+        return start === undefined ? undefined : performanceNow() - start;
       },
       beginVerifiedFileList: (requestedContext?: ResolvedContentContext | null) =>
         this.#beginVerifiedFileList(requestedContext),
@@ -2614,6 +2621,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       readSequence: ++this.#sourceReadSequence,
       recoveryScope: this.#getBranchMissRecoveryScope(),
       startedAt: currentTime(),
+      startedAtMonotonic: performanceNow(),
     };
   }
 

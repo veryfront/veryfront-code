@@ -36,6 +36,7 @@ import {
   DEPENDENCY_NAMESPACE,
   isPackageInstalled,
 } from "./dependency-store-plugin.ts";
+import { isUnexportedFrameworkImport } from "#veryfront/transforms/shared/unexported-framework-import.ts";
 import { getDependencyStore } from "#veryfront/transforms/dependency-store/index.ts";
 import { createIsolatedPageEntrySource } from "./isolated-page-entry.ts";
 import {
@@ -44,6 +45,7 @@ import {
   BUNDLED_FRAMEWORK_SPECIFIERS,
   createPinnedDataPackagesPlugin,
   createWorkerRenderPlugin,
+  refuseUnexportedFrameworkImport,
   selectRenderPackageSource,
 } from "./worker-render-plugin.ts";
 import {
@@ -923,6 +925,26 @@ async function isProjectOwnFile(
   return ![logicalPath, readPath].some((file) => /(^|[\\/])node_modules[\\/]/i.test(file));
 }
 
+// Remote modules go through the same validator. Only a rejection of a file
+// owned by the project can be reused under its snapshot fingerprint.
+const projectSourceRejections = new WeakSet<Error>();
+
+function isProjectSourceRejection(error: unknown): error is Error {
+  return error instanceof Error && projectSourceRejections.has(error);
+}
+
+function recordProjectRejection(snapshot: ProjectSourceSnapshot, filePath: string) {
+  return async (error: unknown): Promise<never> => {
+    if (
+      isApiImportRejection(error) && error instanceof Error &&
+      await isProjectOwnFile(snapshot, filePath)
+    ) {
+      projectSourceRejections.add(error);
+    }
+    throw error;
+  };
+}
+
 /**
  * Whether a bundled file may be a CommonJS dependency, where a top-level
  * `return` is legal: a `.cjs` file, or a `.js` file under `node_modules`. A
@@ -1522,12 +1544,15 @@ class DataImportChecks {
     const index = bundle.indexOf(this.#prefix);
     if (index < 0) return;
     const id = Number.parseInt(bundle.slice(index + this.#prefix.length), 10);
-    throw createApiImportRejection(
+    const rejection = createApiImportRejection(
       `[API] handler build failed: ${
         this.#locations[id]
       }: unconstrained dynamic import cannot be allow-listed statically. ` +
         "Use a string literal in server code or move the import() into a browser event handler.",
     );
+    // Only computed imports in project-owned source receive these markers.
+    projectSourceRejections.add(rejection);
+    throw rejection;
   }
 }
 
@@ -1886,10 +1911,12 @@ function createInertComponentImportsPlugin(): Plugin {
       // render; a data module that shares a file with them gets the stub too.
       build.onResolve(
         { filter: /^veryfront\// },
-        (args) =>
-          BUNDLED_FRAMEWORK_SPECIFIERS.has(args.path)
+        (args) => {
+          if (isUnexportedFrameworkImport(args.path)) return refuseUnexportedFrameworkImport();
+          return BUNDLED_FRAMEWORK_SPECIFIERS.has(args.path)
             ? { path: args.path, namespace: INERT_REACT_NAMESPACE }
-            : undefined,
+            : undefined;
+        },
       );
       build.onResolve(
         { filter: /\.[A-Za-z0-9]+(?:\?.*)?$/ },
@@ -2129,9 +2156,13 @@ async function validateBundledLocalWorkerEntries(options: {
     });
   }
   if (scan.localWorkerSpecifiers.length > 0) {
-    throw createApiImportRejection(
+    const rejection = createApiImportRejection(
       "[API] handler build failed: local Worker modules are mutable after validation and cannot be started safely from an API route.",
     );
+    if (await isProjectOwnFile(sourceSnapshot, modulePath)) {
+      projectSourceRejections.add(rejection);
+    }
+    throw rejection;
   }
 }
 
@@ -2165,7 +2196,7 @@ async function validateBundledLocalWorkerGraph(options: {
       commonJS: mayBeCommonJSDependency(filePath),
       path: projectModuleLabel(filePath, projectDir),
       analyze,
-    });
+    }).catch(recordProjectRejection(sourceSnapshot, filePath));
     for (const specifier of scan.specifiers) {
       const localTarget = bundledWorkerImportTarget({
         specifier,
@@ -2517,6 +2548,13 @@ export function buildFailure(
   const message = `[API] handler build failed: ${
     formatBuildDiagnostic(errors[0], projectDir, workingDir)
   }`;
+  // The bundler wraps plugin errors. A position in the importing file alone
+  // cannot establish that its contents caused the failure.
+  if (errors.length > 0 && errors.every(({ detail }) => isProjectSourceRejection(detail))) {
+    const failure = createApiImportRejection(message);
+    projectSourceRejections.add(failure);
+    return failure;
+  }
   return errors.length > 0 &&
       errors.every((error) =>
         isApiImportRejection(error.detail) ||
@@ -2686,7 +2724,7 @@ function buildTranspiledModuleSourceUncached(options: {
         analyze,
         acceptVariableKeys: acceptVariableKeys &&
           await isProjectOwnFile(sourceSnapshot, resolvedPath),
-      });
+      }).catch(recordProjectRejection(sourceSnapshot, resolvedPath));
       await validateBundledLocalWorkerEntries({
         sourceSnapshot,
         projectDir,
@@ -2730,7 +2768,7 @@ function buildTranspiledModuleSourceUncached(options: {
                 analyze.analyzePatterns(contents, options),
             },
           ),
-        });
+        }).catch(recordProjectRejection(sourceSnapshot, filePath));
         await validateBundledLocalWorkerEntries({
           sourceSnapshot,
           projectDir,
@@ -3054,20 +3092,13 @@ const transpiledPageSources = createBuiltModuleCache();
 registerLRUCache("page-render-module-source-cache", transpiledPageSources);
 
 const TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES = 256;
-/**
- * A build can also fail for a reason outside the source snapshot, such as a
- * package registry that is unreachable, so a failure is remembered far more
- * briefly than a build.
- */
 const TRANSPILED_SOURCE_FAILURE_CACHE_TTL_MS = 30 * 1000;
 
 /**
- * Builds that failed. A handler for mutable source is created anew for every
- * request, so without this a route that cannot build runs its whole failing
- * build again on each one. A page's failure is not remembered: the next visit
- * builds it again.
+ * Reuse project source rejections so a broken route does not repeat the same
+ * build on every request. Pages always rebuild after a failure.
  */
-const transpiledModuleSourceFailures = new LRUCache<string, { readonly error: unknown }>({
+const transpiledModuleSourceFailures = new LRUCache<string, { readonly error: Error }>({
   maxEntries: TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES,
   ttlMs: TRANSPILED_SOURCE_FAILURE_CACHE_TTL_MS,
 });
@@ -3267,8 +3298,8 @@ async function startSharedBuild(options: {
       // error, so any refusal while this build ran rules the failure out.
       // Neither does a build that could not read the source.
       if (
-        sources !== transpiledPageSources &&
-        !(error instanceof ProjectBuildLimitError) && !isUnreadableSourceError(error) &&
+        sources !== transpiledPageSources && isProjectSourceRejection(error) &&
+        !isUnreadableSourceError(error) &&
         projectBuildLimitRefusalCount() === refusalsBefore && await stillCurrent()
       ) {
         transpiledModuleSourceFailures.set(key, { error });
