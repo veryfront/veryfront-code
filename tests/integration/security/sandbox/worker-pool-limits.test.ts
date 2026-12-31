@@ -143,6 +143,34 @@ testSuite("WorkerPool per-project limits on real workers", () => {
     await withTempDir((dirA) => withTempDir((dirB) => runScenario(dirA, dirB)));
   });
 
+  it("replaces a worker under constant load without a pause", async () => {
+    await withTempDir(async (dir) => {
+      // Without a queue, a moment without a worker would refuse a request.
+      const { pool, created } = createPool({
+        maxConcurrentRequestsPerWorker: 8,
+        maxQueuedRequestsPerProject: 0,
+        maxWorkersPerProject: 3,
+        maxWorkerThreadsPerProject: 1,
+        maxRequestsPerWorker: 50,
+      });
+      try {
+        let left = 200;
+        const visitor = async () => {
+          while (left-- > 0) {
+            const path = left % 3 === 0 ? "/slow" : "/ok";
+            const response = await pool.execute("project-a", [dir], request(dir, path));
+            assertEquals(response.type, "result");
+          }
+        };
+        await Promise.all([visitor(), visitor(), visitor(), visitor()]);
+        const starts = [...created.values()].reduce((sum, count) => sum + count, 0);
+        assert(starts >= 4, `expected at least four workers, got ${starts}`);
+      } finally {
+        await pool.shutdown();
+      }
+    }, { prefix: "vf-pool-handover-" });
+  });
+
   async function runScenario(dirA: string, dirB: string): Promise<void> {
     harness = createPool({
       maxWorkersPerProject: 2,

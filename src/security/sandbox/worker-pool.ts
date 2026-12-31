@@ -29,9 +29,16 @@
  * render), where `cpus` is the CPU budget the process may actually use (the
  * cgroup CFS quota in a container, see `cpu-budget.ts`), capped by
  * `maxWorkersPerProject`. Further requests share a busy thread or wait. Both
- * limits are per kind because those kinds call each other: a page's data
+ * limits are per kind because those kinds call each other (during a handover,
+ * described next, one more thread per kind may be busy): a page's data
  * function may call the project's own API, and a request must never wait for
  * a thread or an in-flight slot its own caller holds.
+ *
+ * Handover: near its request or age limit, an API, data or page render worker
+ * gets a successor, in a slot that is free. The successor takes one request,
+ * and all new ones once it has finished that, or once the old worker stops
+ * taking any. The old worker finishes what it runs. A project has at most one
+ * handover per kind at a time.
  *
  * Middleware keeps its worker while the handlers behind it run, and those may
  * need workers of their own. Its workers therefore have their own slots:
@@ -231,6 +238,7 @@ export interface WorkerPoolLimitConfig extends RouteStreamLimits {
    * Most busy worker threads one project may hold per kind of work (API,
    * data, page render). Defaults to `max(1, floor(cpus / 2))` of the process
    * CPU budget, capped by `maxWorkersPerProject`, which it must not exceed.
+   * During a handover to a successor, one more may be busy.
    */
   maxWorkerThreadsPerProject: number;
   /**
@@ -2553,7 +2561,8 @@ export class WorkerPool {
     if (this.pool.get(from.workerKey) !== from) return;
     from.handedOver = true;
     if (!from.retirementRequested) {
-      this.requestRetirement(from.workerKey, from, this.recycleReason(from));
+      const reason = this.shouldRecycle(from) ? this.recycleReason(from) : "handed_over";
+      this.requestRetirement(from.workerKey, from, reason);
     }
   }
 

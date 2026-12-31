@@ -3846,6 +3846,34 @@ testSuite("WorkerPool - log context", () => {
     assertEquals(projectsOf("Worker retired"), ["beta"]);
   });
 
+  it("names the handover as the reason a worker near its limit ends", async () => {
+    const { pool, workers } = createControlledPool({
+      maxRequestsPerWorker: 20,
+      maxConcurrentRequestsPerWorker: 8,
+      maxWorkersPerProject: 2,
+    });
+    const all = () => [...workers.values()].flat();
+    const run = (id: string) =>
+      pool.execute("scope-a", ["/tmp"], makeRequest(id), { projectKey: "project-a" });
+    const finish = async (id: string, running: Promise<unknown>) => {
+      all().find(({ requests }) => requests.some((request) => request.id === id))!.complete(id);
+      await running;
+      await settleTurns();
+    };
+    try {
+      for (let number = 1; number <= 18; number++) await finish(`r${number}`, run(`r${number}`));
+      const long = run("long");
+      await settleTurns();
+      await finish("first", run("first"));
+      await finish("long", long);
+      const reasons = entries.filter(({ message }) => message === "Worker retired")
+        .map(({ context }) => context?.reason);
+      assertEquals(reasons, ["handed_over"]);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
   it("admits a waiting request in its own context", async () => {
     const { pool, workers } = createControlledPool({
       maxPoolSize: 1,
