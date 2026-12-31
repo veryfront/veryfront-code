@@ -93,7 +93,9 @@ describe("where the pages of a project with a render stage render", () => {
     assertEquals(log(), withoutProcess("WORKER_ISOLATION_ENABLED"));
     await set(stages, "WORKER_ISOLATION_ENABLED");
     assertEquals(log(), withoutProcess("WORKER_ISOLATION_PROCESS"));
-    for (launcher of ["", "launcher", "/no/such/launcher"]) {
+    for (
+      launcher of ["", "launcher", "/no/such/launcher", "/usr/bin/env/x", "/usr/bin", "/etc/hosts"]
+    ) {
       await set(stages, "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS");
       assertEquals(log(), withoutProcess("WORKER_ISOLATION_PROCESS_LAUNCHER"));
     }

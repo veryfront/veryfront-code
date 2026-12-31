@@ -4,7 +4,7 @@
  * @module security/project-execution
  */
 
-import { statSync } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { readOwnDataProperty, requiresIsolatedProjectRuntime } from "./project-locality.ts";
 import { isIsolatedApiPreparationSupported } from "./sandbox/isolation-capability.ts";
@@ -69,16 +69,18 @@ export function findProjectProcessGap(): string | undefined {
   if (!getIsolationPosture().master) return "WORKER_ISOLATION_ENABLED";
   if (!getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false)) return WORKER_ISOLATION_PROCESS_ENV;
   const launcher = getHostEnv(PROJECT_RUNNER_LAUNCHER_ENV);
-  if (!launcher?.startsWith("/") || isMissingFile(launcher)) return PROJECT_RUNNER_LAUNCHER_ENV;
+  if (!launcher?.startsWith("/") || !isExecutableFile(launcher)) return PROJECT_RUNNER_LAUNCHER_ENV;
   return isProjectRunnerProcessSupported() ? undefined : "a runtime that can start processes";
 }
 
-/** Whether the file is known not to exist. One that can't be looked at may still start. */
-function isMissingFile(path: string): boolean {
+/** Whether the path is a file that this server can run. Unknown counts as no. */
+function isExecutableFile(path: string): boolean {
   try {
-    return !statSync(path).isFile();
-  } catch (error) {
-    return (error as { code?: unknown }).code === "ENOENT";
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch (_) {
+    // Missing, not executable or not readable: no process can start with it.
+    return false;
   }
 }
 

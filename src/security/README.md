@@ -641,7 +641,7 @@ a worker inside its process. Previews still render in the server, so the project
 is not separated from it; the startup log line "Project render stage" says so.
 
 `trial` and `enforced` need `WORKER_ISOLATION_ENABLED=1`,
-`WORKER_ISOLATION_PROCESS=1` and an existing `WORKER_ISOLATION_PROCESS_LAUNCHER`.
+`WORKER_ISOLATION_PROCESS=1` and a `WORKER_ISOLATION_PROCESS_LAUNCHER` that can be run.
 Without one of them, a trial tries no page (`not-tried`) and the server renders as
 before, while an enforced project's pages are refused with a 503. The startup log
 line then is an error and names the setting to fix. Other projects and the start

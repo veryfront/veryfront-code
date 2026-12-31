@@ -447,6 +447,9 @@ export default function Page({ value }) { ${run("page")} return <p>{value}</p>; 
           assertEquals([address, refused.status], [address, 503]);
           assertStringIncludes(await refused.text(), "a process of their own");
         }
+        const script = await visit("/_veryfront/pages/a.js", { cookie: "" });
+        await script.body?.cancel();
+        assertEquals([script.status, script.headers.get("cache-control")], [503, "no-store"]);
         // Neither in the server nor in a worker inside it.
         assertEquals([takeRuns(), execute.calls.length], [[], 0]);
 
