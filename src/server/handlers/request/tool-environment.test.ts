@@ -1,4 +1,5 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
+import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import "#veryfront/schemas/_test-setup.ts";
@@ -16,6 +17,20 @@ describe("tool environment requirements", () => {
       required: true,
       secret: false,
     }],
+  });
+
+  it("does not satisfy a project requirement with a host variable", async () => {
+    await withEnv({ EXAMPLE_REQUIRED: "host-value" }, () => {
+      assertEquals(
+        missingToolEnvironmentVariable(example),
+        "EXAMPLE_REQUIRED isn't set in the selected environment",
+      );
+      assertEquals(
+        runWithProjectEnv({}, () => missingToolEnvironmentVariable(example)),
+        "EXAMPLE_REQUIRED isn't set in the selected environment",
+      );
+      return Promise.resolve();
+    });
   });
 
   it("requires a value in the active project and ignores optional variables", () => {
