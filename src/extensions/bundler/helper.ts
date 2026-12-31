@@ -39,10 +39,7 @@ export function transform(
   return getBundler().transform({ ...options, code });
 }
 
-/**
- * Stop the bundler. Optional — extension teardown will also call this. Provided
- * so tests that previously called `esbuild.stop()` keep working.
- */
+/** Stop the bundler explicitly in tests. Extension teardown also stops it. */
 export async function stop(): Promise<void> {
   const b = getBundler();
   if (b.stop) await b.stop();

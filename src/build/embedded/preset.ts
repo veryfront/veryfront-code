@@ -103,18 +103,11 @@ export async function buildEmbeddedPreset(
       routeCounts.set(key, (routeCounts.get(key) ?? 0) + 1);
     }
 
-    // Every route path is published exactly once, first claim wins.
+    // The shell owns `/`. Compiling the root page again would publish a duplicate
+    // route at `embedded/app/.js` because its path relative to `app/` is empty.
     //
-    // `/` is seeded because it belongs to the bundled shell entry, which IS the
-    // root page when the project has one. Without the seed the root page was
-    // compiled a second time into a per-route artifact: that copy published `/`
-    // twice, and because a root page's path relative to `app/` is empty it landed
-    // on the dotfile `embedded/app/.js`.
-    //
-    // The gate spans app AND pages routes in automatic mode, so it also settles
-    // a collision that previously emitted duplicates. Explicit router modes
-    // discover only their configured directory; automatic mode lists app routes
-    // first and keeps pages routes as fallbacks, matching runtime precedence.
+    // First claim wins across both routers. In automatic mode app routes precede
+    // pages fallbacks, matching runtime precedence.
     const claimedPaths = new Set<string>(["/"]);
 
     for (const r of discovered) {

@@ -16,14 +16,9 @@ import { hashString } from "#veryfront/cache/hash.ts";
 export { MDX_MODULE_DEV_COMPILE_VARIANT };
 
 /**
- * Build the cache-variant segment shared by every MDX module cache key.
- *
- * `dev` decides minification, tree shaking and inline sourcemaps, so a
- * development artifact must never be reachable from a production key. Only the
- * development compile mode adds a segment: production keeps the production
- * artifact on the unsegmented key, and the cache namespace is rolled alongside
- * this change so the legacy development-compiled entries written under that key
- * cannot be read back.
+ * Development builds use different minification, tree shaking and source maps.
+ * Reserve the unsegmented key for production and isolate it from legacy caches
+ * that can contain development artifacts under the same key.
  */
 export function getMdxModuleCacheVariant(
   dependencyPinningCacheKey?: string,

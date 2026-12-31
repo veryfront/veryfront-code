@@ -1,15 +1,9 @@
 /**
- * Upstream WebSocket client for the proxy's renderer bridge.
+ * `WebSocketStream` accepts the project identity headers required by the
+ * renderer. `new WebSocket(url)` cannot set headers, and the renderer must
+ * never trust identity from a browser-controlled query string.
  *
- * `new WebSocket(url)` cannot set request headers, so the bridge used to move
- * the tenant identity into the query string -- where the renderer, correctly,
- * refuses to read it. This client speaks the same handshake through
- * `WebSocketStream`, which does accept headers, so the bridge hop can carry the
- * exact identity headers every other proxied request carries.
- *
- * The surface is deliberately `WebSocket`-shaped (`readyState`, `send`,
- * `close`, `onopen`/`onmessage`/`onerror`/`onclose` receiving real DOM events)
- * so the bridge wiring in `main.ts` is unchanged by the transport swap.
+ * Expose the `WebSocket` event and state interface the bridge expects.
  *
  * @module proxy/websocket-client
  */

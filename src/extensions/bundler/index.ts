@@ -31,11 +31,7 @@ export type {
   TypeScriptDecoratorOptions,
 } from "./bundler.ts";
 
-// Back-compat type aliases that the old top-level src/extensions/bundler.ts
-// re-exported under esbuild-flavoured names. Preserve them so consumers
-// importing `Plugin`, `PluginBuild`, `Message`, `ResolveResult`,
-// `BuildOptions`, `BuildResult` from `veryfront/extensions/bundler` keep
-// compiling without churn.
+// Keep the esbuild type names available to consumers of `veryfront/extensions/bundler`.
 export type {
   BundleOptions as BuildOptions,
   BundleResult as BuildResult,

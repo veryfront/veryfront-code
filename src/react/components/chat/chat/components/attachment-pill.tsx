@@ -172,7 +172,7 @@ export interface AttachmentPillContextValue {
   shimmerTitle: boolean;
   /** The secondary label line for the current state. */
   label: string;
-  /** Legacy dimming for the old `status="uploading"` API. */
+  /** Dim uploads indicated by the legacy `status="uploading"` prop. */
   legacyUploading: boolean;
   /** The state glyph for the icon box (null → render the extension text). */
   stateGlyph: React.ReactNode;
@@ -233,7 +233,6 @@ function AttachmentPillRoot({
     attachment.status === "uploading";
   const shimmerTitle = state === "uploading" || state === "processing";
   const label = getStateLabel(attachment, ext, mediaType);
-  // Legacy dimming only applies to the old `status` API (new states stay solid).
   const legacyUploading = !state && attachment.status === "uploading";
 
   // The left box shows a state glyph when a lifecycle `state` is set, otherwise

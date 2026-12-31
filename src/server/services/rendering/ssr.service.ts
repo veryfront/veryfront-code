@@ -543,11 +543,8 @@ export class SSRService implements SSRServiceLike {
         }
       case "not-found":
         if (isMissingProjectSourceError(error)) {
-          // This 404 used to be a 500, and the error report it raised was the
-          // only thing that made an unreadable release visible. Reclassifying it
-          // must not make it silent, so count it and say so once per request at
-          // a level Loki can alert on -- a routine deletion moves this a bounded
-          // number of times, an API-side regression moves it continuously.
+          // Count missing source separately from route misses and log once per request.
+          // A deletion causes a brief burst. Sustained 404s can indicate an API fault.
           recordSSRSourceUnavailable();
           logger.warn("Project source unavailable; served 404", {
             slug,

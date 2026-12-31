@@ -3300,13 +3300,7 @@ export function isWorkerIsolationEnabled(): boolean {
   return _apiIsolation;
 }
 
-/**
- * The one place that decides which realm a project API route executes in.
- *
- * `routing/api/handler.ts` and both sites in `routing/api/route-executor.ts`
- * used to recompute this independently, which is why patching only the handler
- * moved the failure instead of removing it.
- */
+/** The API handler and route executor must agree on the execution realm for each route. */
 export function isHostRealmApiExecution(allowHostProjectCodeExecution: boolean): boolean {
   return allowHostProjectCodeExecution === true && !isWorkerIsolationEnabled();
 }

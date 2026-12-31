@@ -41,10 +41,8 @@ function encodeOrigin(origin: string): string {
   const encoded = base64urlEncodeBytes(new TextEncoder().encode(origin));
   if (encoded.length <= MAX_INLINE_ORIGIN_IDENTITY_LENGTH) return encoded;
 
-  // Two domain-separated 64-bit hashes keep the synchronous cache-key builders
-  // bounded for pathological origins without returning to the collision-prone
-  // 32-bit digest used here previously. Normal origins remain losslessly encoded,
-  // and neither hash half is truncated.
+  // Encode ordinary origins losslessly. Two domain-separated 64-bit hashes
+  // bound the size of pathological keys without truncating either hash.
   return `hash-${hashString(`dependency-origin:a:${origin}`)}-${
     hashString(`dependency-origin:b:${origin}`)
   }`;

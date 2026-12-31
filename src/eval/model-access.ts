@@ -87,10 +87,9 @@ function statusDenial(status: number): EvalModelAccessDenial | undefined {
 }
 
 /**
- * Model gateway routes under a Veryfront API base URL: the vendor-neutral
- * OpenAI-, Anthropic- and Google-protocol routes, and the earlier
- * Anthropic-protocol prefix, which recorded failures from previous releases can still carry.
- * The retired vendor-scoped route is not one: this package no longer calls it.
+ * Match the OpenAI, Anthropic and Google protocol routes under a Veryfront
+ * API base URL. Recorded failures can also carry the legacy Anthropic
+ * prefix. Exclude vendor-scoped routes.
  */
 const GATEWAY_ROUTE_PREFIXES: readonly string[] = [
   "/ai/v1/",

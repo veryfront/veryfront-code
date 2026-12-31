@@ -16,10 +16,8 @@ export interface DeriveSecurityContextOptions {
   /**
    * The caller's runtime classification.
    *
-   * Security defaults no longer vary by environment: `security.csrf` resolves
-   * the same way everywhere so a mutation that works locally works after
-   * deploy. The option remains accepted, and validated, because callers pass
-   * it and an unrecognised or hostile option shape must still fail closed.
+   * Validate this option even though CSRF defaults are identical in every
+   * environment. Malformed or hostile options must fail closed.
    */
   productionDefaults?: boolean;
   /**
@@ -270,16 +268,9 @@ export function deriveSecurityContext(
   const normalized: SecurityConfig = Object.assign(Object.create(null), snapshot);
   normalized.cors ??= false;
 
-  // The CSRF default is environment independent. Filling it in only for
-  // production meant a browser mutation that omitted the double-submit header
-  // passed every local run and then answered 403 on the first deployed build,
-  // so the contract was discoverable only after deploy. Every environment now
-  // resolves the same value, and `security.csrf: false` is the one documented
-  // way to leave mutations unchecked.
-  //
-  // `readProductionDefaults` still runs: it rejects hostile option shapes
-  // before any of them can reach a security decision, and callers keep passing
-  // the option even though it no longer selects the CSRF default.
+  // Apply the same CSRF default locally and after deploy so missing double-submit
+  // headers surface during development. Only `security.csrf: false` opts out.
+  // Validate the caller's options before making any security decision.
   readProductionDefaults(options);
   normalized.csrf ??= true;
 

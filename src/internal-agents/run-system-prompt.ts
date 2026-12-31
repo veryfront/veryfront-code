@@ -1,12 +1,8 @@
 /**
  * Internal Agent Run System Prompt
  *
- * Composes the system prompt for project-runtime agent runs, mirroring the
- * hosted chat runtime's instruction assembly. Before this, internal runs used
- * the agent's authored instructions verbatim, so request-scoped agents (e.g.
- * Studio-created project agents) never learned the project reference, branch,
- * Studio environment context, or effective tool surface of the run they were
- * executing in and asked users for values the harness already knew.
+ * Include the run context so request-scoped agents can use project details
+ * the runtime already knows without asking the user.
  *
  * The composed prompt extends the agent's resolved base instructions (which
  * already include the factory's visible skill catalog) with:

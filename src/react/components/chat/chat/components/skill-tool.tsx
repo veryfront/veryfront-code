@@ -1,13 +1,6 @@
 /**
- * SkillTool — tool-call row for the `load_skill` skill tool.
- *
- * Rebuilt from the old `SkillBadge` pill into a tool-call ROW that reads as a
- * sibling of the other tool rows (see `tool-ui.tsx`). Forked dependency-light
- * from Studio's `LoadSkillTool` → `ChatTool` (no radix / cva-from-Studio / `@/`
- * imports, no licensed fonts). Variants are built with our private `ui/cva.ts`.
- *
- * Studio labels (from `toolConfigs` `load_skill`):
- *   loading → "Loading skill: X"  ·  loaded → "Loaded skill: X"
+ * Render `load_skill` with the shared tool row so interrupted child calls
+ * can display the same stopped state as other tools.
  *
  * @module react/components/chat/components/skill-tool
  */
@@ -87,9 +80,7 @@ function readSkillToolLabel(input: unknown): string {
 }
 
 /**
- * Derive `SkillTool` props from a skill tool-call part (`load_skill`,
- * `load_skill_reference`, `execute_skill_script`). Lets the message list route
- * skill parts to the `SkillTool` row rather than the old `SkillBadge` pill.
+ * Map `load_skill`, `load_skill_reference` and `execute_skill_script` parts to `SkillTool` props.
  */
 export function getSkillToolProps(
   tool: ChatToolPart | ChatDynamicToolPart,

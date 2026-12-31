@@ -702,11 +702,8 @@ export async function resolveAdapter(
       if (opts.req.signal.aborted && isHostedConfigRequestCancellation(error)) {
         throw error;
       }
-      // A release with no config file at all is an ordinary project shape, not
-      // a failure: the API answers 404 because there is nothing to serve. This
-      // used to be re-thrown with everything else, which turned every request
-      // for such a project into a 404. Fall through to defaults instead --
-      // the same outcome as a project whose config resolves to nothing.
+      // A release can omit its config file. Treat that 404 as a request for
+      // project defaults so the route itself remains available.
       if (hostedConfigAbsent) {
         // Defaults, not whatever a caller happened to pass in: a project with no
         // published config must not silently inherit another config's routes.

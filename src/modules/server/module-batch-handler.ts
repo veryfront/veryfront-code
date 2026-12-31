@@ -109,13 +109,8 @@ export interface BatchCacheProjectIdentity {
 }
 
 /**
- * Derives the cache key namespace a project's batch transforms are stored
- * under. Every key this module writes begins with `<projectKey>:`.
- *
- * Both the request path and `clearBatchCache` must derive the namespace here.
- * They previously disagreed: writes preferred `projectId` while deletion built
- * its prefix from `projectSlug`, so a project supplying an id stored entries
- * under that id and the deletion prefix matched nothing.
+ * Batch writes and `clearBatchCache` must use the same `<projectKey>:` prefix.
+ * Invalidating by slug misses entries keyed by project ID.
  */
 export function buildBatchCacheProjectKey(identity: BatchCacheProjectIdentity): string {
   return identity.projectId || identity.projectSlug || "default";

@@ -6,14 +6,8 @@ const BODYLESS_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 /**
  * Convert a Node `http.IncomingMessage` into a WHATWG `Request`.
  *
- * A Node request is a readable stream of body bytes. When a streaming body is
- * supplied to the `Request` constructor (e.g. under Node's built-in fetch /
- * undici), the spec requires `duplex: "half"` — without it the constructor
- * throws `TypeError: RequestInit: duplex option is required when sending a
- * body.`, which previously surfaced as a generic 500 for every POST/PUT/etc.
- *
- * Bodyless methods (`GET`/`HEAD`/`OPTIONS`) must not attach a body at all;
- * `OPTIONS` in particular is used for CORS preflights and carries no body.
+ * Node fetch requires `duplex: "half"` for streaming request bodies.
+ * Omit the stream for GET, HEAD and OPTIONS, including CORS preflights.
  */
 export function convertNodeRequestToWebRequest(
   req: NodeIncomingMessage,

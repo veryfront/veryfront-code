@@ -1,12 +1,8 @@
 /**
  * Route console capture.
  *
- * Project logs are structured log lines that carry the request's
- * `project_id`. A route handler's own `console.*` output used to reach only the
- * process stdout as plain text, so it never showed up in project logs. While a
- * host-realm route handler runs, its `console.log/info/warn/error/debug` calls
- * are written through the request's logger instead, tagged as route console
- * output.
+ * Route host-realm handlers' console output through the request logger so
+ * project logs include the request's `project_id` and the route console tag.
  *
  * Capture is scoped with AsyncLocalStorage, so concurrent requests from
  * different projects keep their own logger, and work the handler schedules
