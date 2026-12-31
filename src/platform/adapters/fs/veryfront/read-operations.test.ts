@@ -975,8 +975,8 @@ describe("ReadOperations", () => {
       assertEquals(apiFetchCount, 0);
     });
 
-    it("serves indexed release files from memory without a persistent cache lookup", async () => {
-      const cache = new FileCache({ enabled: true, ttl: 60000, maxSize: 100 });
+    const readIndexedReleaseFiles = async (immutableL1Ttl: number) => {
+      const cache = new FileCache({ enabled: true, ttl: 60000, maxSize: 100, immutableL1Ttl });
       const lookups: string[] = [];
       const getAsync = cache.getAsync.bind(cache);
       cache.getAsync = ((key: string) => {
@@ -1029,9 +1029,20 @@ describe("ReadOperations", () => {
       assertEquals(await read("agents/b.ts"), "agent b");
       assertEquals(await read("skills/s/SKILL.md"), "skill");
 
-      assertEquals(lookups.length, lookupsAfterIndexBuilt);
-      assertEquals(writes.length, writesAfterIndexBuilt);
-      assertEquals(apiFetchCount, 0);
+      return {
+        lookups: lookups.length - lookupsAfterIndexBuilt,
+        writes: writes.length - writesAfterIndexBuilt,
+        apiFetchCount,
+      };
+    };
+
+    it("serves indexed release files from memory without a persistent cache lookup", async () => {
+      assertEquals(await readIndexedReleaseFiles(5_000), { lookups: 0, writes: 0, apiFetchCount: 0 });
+    });
+
+    it("keeps the persistent cache lookup while the immutable L1 tier is disabled", async () => {
+      const { lookups } = await readIndexedReleaseFiles(0);
+      assertEquals(lookups, 2);
     });
 
     it("still serves content cached under a name whose sibling the release holds", async () => {
