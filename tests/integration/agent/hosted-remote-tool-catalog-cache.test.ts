@@ -158,6 +158,21 @@ function callRunTool(
   );
 }
 
+/** Resolve once `promise` settles, or fail with `message` after five seconds. */
+async function settlesWithin(promise: Promise<void>, message: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), 5_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 describe("hosted remote tool catalog per-run cache", () => {
   for (const admitted of [true, false]) {
     it(`reuses startup discovery through the first hosted call (admitted: ${admitted})`, async () => {
@@ -188,11 +203,20 @@ describe("hosted remote tool catalog per-run cache", () => {
       try {
         const order: string[] = [];
         const respond = fakeFetch(server);
+        let markProfileDispatched!: () => void;
+        const profileDispatched = new Promise<void>((resolve) => markProfileDispatched = resolve);
         await withMockFetch(async (input, init) => {
           // Observe the transport synchronously, before reading the request body yields.
           const body = init?.body;
           const message = typeof body === "string" ? JSON.parse(body) : undefined;
           if (message?.method === "tools/list") {
+            // A bound hosted run requests the profile before its catalog can answer.
+            if (admitted) {
+              await settlesWithin(
+                profileDispatched,
+                "the access profile was not requested while the catalog was listed",
+              );
+            }
             const response = await respond(input, init);
             order.push("catalog answered");
             return response;
@@ -201,6 +225,7 @@ describe("hosted remote tool catalog per-run cache", () => {
             return respond(input, init);
           }
           order.push("profile dispatched");
+          markProfileDispatched();
           const response = await respond(input, init);
           order.push("profile answered");
           return response;
