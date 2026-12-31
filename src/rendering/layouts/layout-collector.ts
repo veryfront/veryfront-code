@@ -3,7 +3,10 @@ import { rendererLogger } from "#veryfront/utils";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { EntityInfo, LayoutItem, MdxBundle } from "#veryfront/types";
 import type { VeryfrontConfig } from "#veryfront/config";
-import { getLayoutEntity } from "#veryfront/types/entities/getEntityInfo.ts";
+import {
+  type EntityResolutionOptions,
+  getLayoutEntity,
+} from "#veryfront/types/entities/getEntityInfo.ts";
 import { discoverNestedLayouts } from "./utils/discovery.ts";
 import { resolveRouterModeForPage } from "../router-detection.ts";
 import { LAYOUT_EXTENSIONS, type LayoutExtension } from "./types.ts";
@@ -349,7 +352,10 @@ export class LayoutCollector {
     this.compileMDX = options.compileMDX;
   }
 
-  async collectLayouts(pageInfo: EntityInfo): Promise<LayoutCollectionResult> {
+  async collectLayouts(
+    pageInfo: EntityInfo,
+    lookup?: EntityResolutionOptions,
+  ): Promise<LayoutCollectionResult> {
     return withSpan(
       SpanNames.LAYOUT_COLLECT,
       async () => {
@@ -385,7 +391,7 @@ export class LayoutCollector {
 
         const { layoutBundle, layoutPath, layoutName } = await withSpan(
           SpanNames.LAYOUT_COLLECT_NAMED,
-          () => this.collectNamedLayoutWithPath(resolvedPageInfo),
+          () => this.collectNamedLayoutWithPath(resolvedPageInfo, lookup),
           {
             "layout.page_path": pagePath,
             "layout.config_layout": this.config?.layout || "none",
@@ -464,7 +470,10 @@ export class LayoutCollector {
     return { layoutBundle: undefined, nestedLayouts };
   }
 
-  private async collectNamedLayoutWithPath(pageInfo: EntityInfo): Promise<{
+  private async collectNamedLayoutWithPath(
+    pageInfo: EntityInfo,
+    lookup: EntityResolutionOptions | undefined,
+  ): Promise<{
     layoutBundle: MdxBundle | undefined;
     layoutPath: string | undefined;
     layoutName: string | undefined;
@@ -488,7 +497,7 @@ export class LayoutCollector {
 
     const layoutInfo = await withSpan(
       SpanNames.LAYOUT_GET_ENTITY,
-      () => getLayoutEntity(this.projectDir, layoutName, this.adapter),
+      () => getLayoutEntity(this.projectDir, layoutName, this.adapter, lookup),
       { "layout.name": layoutName, "layout.project_dir": this.projectDir },
     );
 

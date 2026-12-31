@@ -66,6 +66,13 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
     `---\ndeep: ${"[".repeat(63)}${"]".repeat(63)}\n---\n\n# Deep\n`,
     "frontmatter values other than plain data",
   ],
+  "pages/aliases.md": [
+    `---\ntext: &text ${"x".repeat(190_000)}\nlist: [${
+      Array(90).fill("*text").join(", ")
+    }]\n---\n\n# Aliases\n`,
+    "frontmatter values other than plain data",
+  ],
+  "pages/long.md": ["word ".repeat(50_000), "a page longer than the check reads"],
   "pages/headings.md": [
     "# H\n".repeat(7_300),
     "frontmatter values other than plain data",
@@ -140,7 +147,9 @@ describe("rendering/isolated-page-check", () => {
         "pages/broken.tsx": ["a module that does not build"],
         "pages/data.tsx": [],
         "pages/deep.mdx": [UNSUPPORTED["pages/deep.mdx"]![1]],
+        "pages/aliases.md": [UNSUPPORTED["pages/aliases.md"]![1]],
         "pages/headings.md": [UNSUPPORTED["pages/headings.md"]![1]],
+        "pages/long.md": [UNSUPPORTED["pages/long.md"]![1]],
         "pages/index.tsx": [],
         "pages/inner.tsx": [UNSUPPORTED["pages/inner.tsx"]![1]],
         "pages/item/[id].tsx": [],
@@ -173,7 +182,10 @@ describe("rendering/isolated-page-check", () => {
   });
 
   it("takes no turn from the builds and lookups that requests need", async () => {
-    await inProject(FILES, async (projectDir, renderer) => {
+    const named = STORED["pages/named.mdx"]!;
+    const layout = STORED["layouts/custom.tsx"]!;
+    const files = { ...FILES, "pages/named.mdx": named, "layouts/custom.tsx": layout };
+    await inProject(files, async (projectDir, renderer) => {
       const requests = Promise.withResolvers<void>();
       const { maxConcurrentBuildsPerProject } = DEFAULT_PROJECT_BUILD_LIMITS;
       const builds = Array.from(
@@ -187,19 +199,39 @@ describe("rendering/isolated-page-check", () => {
         adapter: RuntimeAdapter;
         projectId?: string;
       };
-      const lookups = Array.from({ length: 4 }, () =>
-        withEntityResolutionAdmission(
-          projectDir,
-          adapter,
-          { scopeKey: projectId ?? projectDir },
-          (session) => session.awaitOperation(() => requests.promise),
-        ));
+      // Requests look up named layouts without a key of their own.
+      const lookups = [{ scopeKey: projectId ?? projectDir }, {}].flatMap((options) =>
+        Array.from({ length: 4 }, () =>
+          withEntityResolutionAdmission(
+            projectDir,
+            adapter,
+            options,
+            (session) => session.awaitOperation(() => requests.promise),
+          ))
+      );
       try {
-        assertEquals((await check(projectDir, renderer))["pages/index.tsx"], []);
+        const problems = await check(projectDir, renderer);
+        assertEquals(problems["pages/index.tsx"], []);
+        assertEquals(problems["pages/named.mdx"], []);
       } finally {
         requests.resolve();
         await Promise.all([...builds, ...lookups]);
       }
+    });
+  });
+
+  it("reads what an error component imports", async () => {
+    const files = {
+      "app/layout.tsx": "export default ({ children }) => <main>{children}</main>;\n",
+      "app/page.tsx": "export default () => <p>shown</p>;\n",
+      "app/error.tsx":
+        `"use client";\nimport Help from "../lib/help.mdx";\nexport default () => <Help />;\n`,
+      "lib/help.mdx": "# Help\n\n<Lost />\n",
+    };
+    await inProject(files, async (projectDir, renderer) => {
+      assertEquals(await check(projectDir, renderer), {
+        "app/page.tsx": ['the component "Lost" without an import in MDX'],
+      });
     });
   });
 

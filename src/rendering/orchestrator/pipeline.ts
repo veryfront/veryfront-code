@@ -283,6 +283,9 @@ const PRE_RESOLVED_DATA = Symbol("veryfront.preResolvedData");
 /** Page checks have turns of their own, so they take none from the project's visitors. */
 const PAGE_CHECK_LOOKUPS = "page-check";
 
+/** A page is compiled in one go, so a check leaves out one that would hold up visitors. */
+const MAX_CHECKED_PAGE_CHARS = 200_000;
+
 /** Bound on prepared page/layout module sources kept per pipeline. */
 const MAX_PREPARED_DATA_MODULES = 256;
 
@@ -1983,12 +1986,10 @@ export class RenderPipeline {
   ): Promise<string[] | undefined> {
     const { projectDir, adapter, config, pageRenderer, pageResolver } = this.config;
     const signal = options.abortSignal;
+    const lookup = { signal, scopeKey: PAGE_CHECK_LOOKUPS };
     let pageInfo: EntityInfo;
     try {
-      pageInfo = await pageResolver.resolvePage(file.slug, {
-        signal,
-        scopeKey: PAGE_CHECK_LOOKUPS,
-      });
+      pageInfo = await pageResolver.resolvePage(file.slug, lookup);
     } catch (error) {
       throwIfAborted(signal);
       if (error instanceof VeryfrontError && error.slug === "file-not-found") return undefined;
@@ -1996,6 +1997,9 @@ export class RenderPipeline {
     }
     if (pathHelper.resolve(projectDir, pageInfo.entity.path) !== file.path) {
       return ["an address that leads to another file"];
+    }
+    if ((pageInfo.entity.content?.length ?? 0) > MAX_CHECKED_PAGE_CHARS) {
+      return ["a page longer than the check reads"];
     }
 
     const dependencyPinningSource = options.dependencyPinningSource ??
@@ -2015,7 +2019,7 @@ export class RenderPipeline {
         projectDir,
       })
       ? EMPTY_LAYOUT_RESULT
-      : await this.config.layoutOrchestrator.collectLayouts(pageInfo, signal);
+      : await this.config.layoutOrchestrator.collectLayouts(pageInfo, signal, lookup);
     const clientBoundaries = await this.usesServerClientBoundaries(pageInfo, nestedLayouts);
     const pageOptions: RenderOptions = {
       ...this.withBoundaryMode({ ...options, dependencyPinningSource }, clientBoundaries),
