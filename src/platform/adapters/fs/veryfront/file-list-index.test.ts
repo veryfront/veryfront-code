@@ -445,7 +445,9 @@ describe("platform/adapters/fs/veryfront/file-list-index", () => {
       assertEquals(index.peekContent("a.ts", undefined, undefined, L1_TTL_MS), "content-a");
       assertEquals(index.peekContent("a.ts", undefined, undefined, 0), undefined, "tier disabled");
 
-      (index as unknown as { indexBuiltAt: number }).indexBuiltAt = Date.now() - (L1_TTL_MS + 1);
+      (index as unknown as { indexBuiltAtMonotonic: number }).indexBuiltAtMonotonic =
+        performance.now() -
+        (L1_TTL_MS + 1);
       assertEquals(index.peekContent("a.ts", undefined, undefined, L1_TTL_MS), undefined);
       assertEquals(index.isKnownMissing("b.ts"), true, "known-missing keeps its own limit");
     });

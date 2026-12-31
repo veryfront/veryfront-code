@@ -24,6 +24,7 @@ export class FileListIndex {
   private indexSnapshotVersion: number | undefined;
   private indexSourceList: Array<FileListCacheEntry> | null = null;
   private indexBuiltAt = 0;
+  private indexBuiltAtMonotonic = 0;
   private indexFresh = false;
   private readyPromise: Promise<void> | null = null;
 
@@ -52,6 +53,7 @@ export class FileListIndex {
     this.indexSnapshotVersion = undefined;
     this.indexSourceList = null;
     this.indexBuiltAt = 0;
+    this.indexBuiltAtMonotonic = 0;
     this.indexFresh = false;
     logger.debug("Cleared file list index", { indexedWithContent });
   }
@@ -155,18 +157,18 @@ export class FileListIndex {
     contentContext: ResolvedContentContext | null | undefined,
     maxAgeMs: number,
   ): string | undefined {
-    if (!this.isFreshFor(cacheKey, contentContext, maxAgeMs)) return undefined;
+    if (maxAgeMs <= 0 || !this.isFreshFor(cacheKey, contentContext)) return undefined;
+    if (performance.now() - this.indexBuiltAtMonotonic >= maxAgeMs) return undefined;
     return this.index!.get(normalizedPath);
   }
 
   private isFreshFor(
     cacheKey?: string,
     contentContext?: ResolvedContentContext | null,
-    maxAgeMs = INDEX_STALENESS_LIMIT_MS,
   ): boolean {
     if (!this.index || !this.pathSet || !this.indexFresh) return false;
     if (this.indexScopeKey !== (cacheKey ?? null)) return false;
-    if (Date.now() - this.indexBuiltAt >= maxAgeMs) return false;
+    if (Date.now() - this.indexBuiltAt >= INDEX_STALENESS_LIMIT_MS) return false;
     if (
       this.indexSnapshotVersion === undefined ||
       this.indexSnapshotVersion !== this.getSnapshotVersion?.()
@@ -307,6 +309,7 @@ export class FileListIndex {
     ) {
       this.indexFresh = true;
       this.indexBuiltAt = Date.now();
+      this.indexBuiltAtMonotonic = performance.now();
       this.indexSourceList = fileList;
       return { content: currentIndex, paths: currentPathSet, fresh: true };
     }
@@ -332,6 +335,7 @@ export class FileListIndex {
     this.indexSnapshotVersion = stableSnapshotVersion;
     this.indexSourceList = fileList;
     this.indexBuiltAt = Date.now();
+    this.indexBuiltAtMonotonic = performance.now();
     this.indexFresh = true;
 
     const sampleFile = fileList.find((f) => /welcome/i.test(f.path));
