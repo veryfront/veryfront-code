@@ -16,6 +16,7 @@ import { rewriteVeryfrontImports } from "./import-rewriter.ts";
 import {
   dynamicDependencyFailure,
   findNestedImports,
+  LocalModuleFetchError,
   toImportStringLiteral,
 } from "./nested-imports.ts";
 import { replaceSourceSpans, type SourceSpanReplacement } from "../utils/source-spans.ts";
@@ -224,7 +225,13 @@ export async function fetchModuleViaHTTP(
           },
           log,
           projectSlug,
-        ),
+        ).catch((error: unknown) => {
+          controller.signal.throwIfAborted();
+          if (error instanceof TypeError) {
+            throw new LocalModuleFetchError(error);
+          }
+          throw error;
+        }),
       {
         "http.method": "GET",
         "http.url": moduleUrlString,
