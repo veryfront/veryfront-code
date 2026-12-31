@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { MdxContentProcessor } from "@veryfront/ext-content-mdx";
 import { TailwindCSSProcessor } from "@veryfront/ext-css-tailwind";
 import { register, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
-import { getAdapter } from "#veryfront/platform/adapters/detect.ts";
+import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { mkdir, writeTextFile } from "#veryfront/platform/compat/fs.ts";
 import { SSRHandler } from "#veryfront/server/handlers/request/ssr/ssr.handler.ts";
 import { assertEquals, assertExists, assertStringIncludes } from "#veryfront/testing/assert.ts";
@@ -74,7 +74,7 @@ describe("relative imports in MDX pages", () => {
             }
             const context: HandlerContext = {
               projectDir,
-              adapter: await getAdapter(),
+              adapter: await runtime.get(),
               securityConfig: null,
               config: { router, experimental: { rsc } },
               isLocalProject: true,
