@@ -87,6 +87,8 @@ export function createProjectWorkerModuleLoader(
       loadWorkerAgentModule((work, options) =>
         work.op === "describe-module" ? requestModuleDescription(run) : run(work, {
           ...options,
+          // A tool invocation owns its module state and background work, including agent calls.
+          disposable: work.op === "call-tool",
           timeoutMs: work.op === "call-tool" ? TOOL_CALL_TIMEOUT_MS : PREPARATION_TIMEOUT_MS,
         })
       ),
