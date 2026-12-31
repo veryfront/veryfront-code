@@ -118,6 +118,14 @@ function admission(
     },
   );
 }
+function entryReceipt() {
+  return Promise.resolve(json({
+    run_id: childId,
+    latest_event_id: 2,
+    latest_external_event_sequence: 1,
+    appended_count: 1,
+  }));
+}
 function runner(send: typeof fetch, token = eventToken) {
   return createWorkflowAgentNodeRunner({
     runId: "run_parent",
@@ -365,6 +373,21 @@ describe("workflow agent child protocol", () => {
         assertEquals(body.input, { text: JSON.stringify(invocation.input) });
         return Promise.resolve(admission());
       }
+      if (url.endsWith(`/runs/${childId}/events`)) {
+        order.push("entry");
+        assertEquals(headers.get("Authorization"), "Bearer child-event");
+        assertEquals(body.events.length, 1);
+        const [event] = body.events;
+        assertEquals(event.type, "RUNTIME_EVENT_RECORDED");
+        assertEquals(event.kind, "runtime_context");
+        assertEquals(event.value.runId, childId);
+        const observations = body.runtime_observations.observations;
+        assertEquals(observations.length, 1);
+        assertEquals(observations[0].kind, "execution_entry");
+        assertEquals(observations[0].event_index, 0);
+        assertExists(observations[0].occurrence_id);
+        return entryReceipt();
+      }
       assertEquals(url, `https://api.example.test/runs/${childId}/finalize`);
       order.push("finalize");
       assertEquals(headers.get("Authorization"), "Bearer child-invocation");
@@ -381,9 +404,39 @@ describe("workflow agent child protocol", () => {
       },
     });
     assertEquals(result.output, { text: "brief" });
-    assertEquals(order, ["start", "admit", "execute", "finalize", "finish"]);
+    assertEquals(order, ["start", "admit", "entry", "execute", "finalize", "finish"]);
     assertEquals(getActiveHostedRunEventWriterCapability(), undefined);
   });
+
+  for (const status of [403, 503]) {
+    it(`requires a child entry acknowledgement before execution after HTTP ${status}`, async () => {
+      const entries: string[] = [];
+      let executions = 0;
+      const send: typeof fetch = (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === `/runs/${parentId}/events`) return Promise.resolve(json({}));
+        if (path === "/runs") return Promise.resolve(admission());
+        const body = requestJsonBody(init);
+        if (path === `/runs/${childId}/events`) {
+          entries.push(body.runtime_observations.observations[0].occurrence_id);
+          if (entries.length === 1) return Promise.resolve(json({}, status));
+          return entryReceipt();
+        }
+        return Promise.resolve(json({ id: childId, status: body.status }));
+      };
+      const result = await runner(send)({
+        ...invocation,
+        execute: () => {
+          executions++;
+          return Promise.resolve({ success: true, output: "brief", executionTime: 1 });
+        },
+      });
+      assertEquals(result.success, status === 503);
+      assertEquals(executions, status === 503 ? 1 : 0);
+      assertEquals(entries.length, status === 503 ? 2 : 1);
+      assertEquals(new Set(entries).size, 1);
+    });
+  }
 
   for (
     const stored of [
@@ -693,6 +746,7 @@ describe("workflow agent child protocol", () => {
     let persisted: { code: string; message: string } | undefined;
     const send: typeof fetch = (url, init) => {
       const path = new URL(String(url)).pathname;
+      if (String(url).endsWith(`/runs/${childId}/events`)) return entryReceipt();
       if (path === `/runs/${parentId}/events`) return Promise.resolve(json({}));
       if (path === "/runs") return Promise.resolve(admission());
       assertEquals(path, `/runs/${childId}/finalize`);
@@ -732,6 +786,7 @@ describe("workflow agent child protocol", () => {
       const finishes: string[] = [];
       const send: typeof fetch = (url, init) => {
         const path = new URL(String(url)).pathname;
+        if (String(url).endsWith(`/runs/${childId}/events`)) return entryReceipt();
         if (path === `/runs/${parentId}/events`) {
           const event = requestJsonBody(init).events[0];
           if (event.type === "STEP_FINISHED") finishes.push(event.status);
@@ -899,6 +954,20 @@ describe("workflow agent child protocol", () => {
     );
     assertEquals(result.success, true);
     assertEquals([model.callCount, toolExecutions], [2, 1]);
+    const contexts = events.filter((event) => event.kind === "runtime_context");
+    assertEquals(contexts.length, 1);
+    assertExists(contexts[0]);
+    const context = contexts[0].value as Record<string, string>;
+    assertEquals(context.runId, childId);
+    assertExists(context.currentTimeUtc);
+    assertEquals(context.currentDateUtc, context.currentTimeUtc.slice(0, 10));
+    assertEquals(context.runStartedAtUtc, context.currentTimeUtc);
+    for (const prompt of model.systemPrompts()) {
+      assertEquals(prompt.includes(`run_id: ${childId}`), true);
+      assertEquals(prompt.includes(`current_time_utc: ${context.currentTimeUtc}`), true);
+      assertEquals(prompt.includes(`current_date_utc: ${context.currentDateUtc}`), true);
+      assertEquals(prompt.includes(`run_started_at_utc: ${context.runStartedAtUtc}`), true);
+    }
     assertEquals(
       events.filter((event) => event.type === "TEXT_MESSAGE_CONTENT").map((event) => event.delta),
       ["Looking up", "Finished brief"],
@@ -1418,6 +1487,7 @@ describe("workflow agent child protocol", () => {
     const finishes: unknown[] = [];
     const send: typeof fetch = (url, init) => {
       const body = requestJsonBody(init);
+      if (String(url).endsWith(`/runs/${childId}/events`)) return entryReceipt();
       if (String(url).endsWith(`/runs/${parentId}/events`)) {
         if (body.events[0].type === "STEP_FINISHED") finishes.push(...body.events);
         return Promise.resolve(json({}));
@@ -1478,6 +1548,7 @@ describe("workflow agent child protocol", () => {
       let finishAttempts = 0;
       const send: typeof fetch = (url, init) => {
         const body = requestJsonBody(init);
+        if (String(url).endsWith(`/runs/${childId}/events`)) return entryReceipt();
         if (String(url).endsWith(`/runs/${parentId}/events`)) {
           if (body.events[0].type === "STEP_STARTED") return Promise.resolve(json({}));
           finishAttempts++;

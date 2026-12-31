@@ -160,7 +160,7 @@ export function createWorkflowAgentNodeRunner(binding: {
           projectId: binding.projectId,
           apiUrl: binding.apiUrl,
           fetch: send,
-          restoreAgentResponse: true,
+          observeExecutionEntry: true,
         },
         (signal) => runWithWorkflowChildInference(child, signal, invocation.execute),
         invocation.signal,

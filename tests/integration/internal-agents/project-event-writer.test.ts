@@ -481,3 +481,30 @@ it("does not resume serialized public or capture writes after a permanent acknow
     }
   });
 });
+
+it("cancels the project entry retry before its persistence deadline", async () => {
+  const started = Promise.withResolvers<void>();
+  let attempts = 0;
+  await withMockFetch(async () => {
+    attempts++;
+    started.resolve();
+    return new Response("retry", { status: 503 });
+  }, async () => {
+    const { result, controller } = writer();
+    try {
+      const currentTimeUtc = new Date().toISOString();
+      const entry = result.persistProjectEntry!({
+        runId: id,
+        currentTimeUtc,
+        currentDateUtc: currentTimeUtc.slice(0, 10),
+        runStartedAtUtc: currentTimeUtc,
+      });
+      await started.promise;
+      controller.abort(new Error("entry cancelled"));
+      await assertRejects(() => entry, Error, "entry cancelled");
+      assertEquals(attempts, 1);
+    } finally {
+      result.close();
+    }
+  });
+});
