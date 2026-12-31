@@ -658,8 +658,35 @@ function formatScore(score: number, bound?: number): string {
   return String(rounded === bound ? score : rounded);
 }
 
-function judgeMissReason(score: number): string {
-  return `The judge did not pass the answer. Score: ${formatScore(score)}.`;
+/** Keep the judge's own explanation. A miss without one still gets a reason. */
+function judgeExplanation(
+  judged: { score: number; explanation?: string },
+  pass: boolean,
+): string | undefined {
+  if (judged.explanation) return judged.explanation;
+  return pass
+    ? undefined
+    : `The judge did not pass the answer. Score: ${formatScore(judged.score)}.`;
+}
+
+function thresholdMissReason(
+  score: number,
+  { min, max }: EvalMetricThreshold,
+  shortfall?: string,
+): string {
+  if (min !== undefined && score < min) {
+    const reason = `Score ${formatScore(score, min)} is below the minimum of ${min}.`;
+    return shortfall ? `${shortfall} ${reason}` : reason;
+  }
+  return `Score ${formatScore(score, max)} is above the maximum of ${max}.`;
+}
+
+function jsonMissReason(actual: unknown, expected: unknown): string {
+  if (expected === undefined) return "There is no expected JSON to compare the answer with.";
+  if (actual === INVALID_JSON_TEXT) {
+    return "Expected a JSON answer, but the answer is not valid JSON.";
+  }
+  return `Expected the answer to equal the JSON ${elide(String(stableStringify(expected)))}.`;
 }
 
 function withSeverity(
@@ -694,16 +721,12 @@ function withSeverity(
       const maxPass = normalizedThreshold.max === undefined ||
         next.score <= normalizedThreshold.max;
       const thresholdPass = minPass && maxPass;
-      const { min, max } = normalizedThreshold;
-      const missedThreshold = !minPass
-        ? `${shortfall ? `${shortfall} ` : ""}Score ${
-          formatScore(next.score, min)
-        } is below the minimum of ${min}.`
-        : `Score ${formatScore(next.score, max)} is above the maximum of ${max}.`;
       return {
         ...next,
         pass: next.pass === undefined ? thresholdPass : next.pass && thresholdPass,
-        ...(thresholdPass || next.explanation ? {} : { explanation: missedThreshold }),
+        ...(thresholdPass || next.explanation ? {} : {
+          explanation: thresholdMissReason(next.score, normalizedThreshold, shortfall),
+        }),
       };
     },
     gate(nextThreshold?: EvalMetricThreshold) {
@@ -889,12 +912,13 @@ export const metrics = {
         }
         const pass = actual.value !== INVALID_JSON_TEXT && expected !== INVALID_JSON_TEXT &&
           stableStringify(actual.value) === stableStringify(expected);
-        const missReason = expected === undefined
-          ? "There is no expected JSON to compare the answer with."
-          : actual.value === INVALID_JSON_TEXT
-          ? "Expected a JSON answer, but the answer is not valid JSON."
-          : `Expected the answer to equal the JSON ${elide(String(stableStringify(expected)))}.`;
-        return scoreResult("answer.jsonMatch", "answer", "gate", pass, missReason);
+        return scoreResult(
+          "answer.jsonMatch",
+          "answer",
+          "gate",
+          pass,
+          jsonMissReason(actual.value, expected),
+        );
       }, options as Record<string, unknown>);
     },
 
@@ -951,8 +975,7 @@ export const metrics = {
         });
 
         const pass = judged.pass ?? judged.score > 0;
-        const explanation = judged.explanation ||
-          (pass ? undefined : judgeMissReason(judged.score));
+        const explanation = judgeExplanation(judged, pass);
         return {
           name: "answer.groundedness",
           family: "answer",
@@ -1438,8 +1461,7 @@ export const metrics = {
         });
         assertFiniteEvalNumber(judged.score, "judge.rubric score", { min: 0, max: 1 });
         const pass = judged.pass ?? judged.score > 0;
-        const explanation = judged.explanation ||
-          (pass ? undefined : judgeMissReason(judged.score));
+        const explanation = judgeExplanation(judged, pass);
 
         return {
           name: "judge.rubric",

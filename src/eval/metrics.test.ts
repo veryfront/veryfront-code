@@ -1132,7 +1132,7 @@ describe("eval/metrics failure reasons", () => {
     const builtIn = Object.entries(metrics).flatMap(([family, factories]) =>
       Object.keys(factories).map((name) => `${family}.${name}`)
     );
-    assertEquals(Object.keys(MISS_CASES).sort(), builtIn.sort());
+    assertEquals(new Set(Object.keys(MISS_CASES)), new Set(builtIn));
   });
 
   for (const [name, { metric, record, label, explanation }] of Object.entries(MISS_CASES)) {
