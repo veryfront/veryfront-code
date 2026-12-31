@@ -5546,6 +5546,8 @@ export class AgentRuntime {
             reasoningTokens: response.usage.reasoningTokens,
             billableInputTokens: response.usage.billableInputTokens,
             billableOutputTokens: response.usage.billableOutputTokens,
+            // These four USD fields are internal provider costs, not customer charges.
+            // Customer-facing usage uses costCredits.
             costUsd: response.usage.costUsd,
             providerInputCostUsd: response.usage.providerInputCostUsd,
             providerOutputCostUsd: response.usage.providerOutputCostUsd,
