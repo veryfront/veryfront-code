@@ -1009,6 +1009,35 @@ describe("ServerDataFetcher", () => {
         );
       });
 
+      it("keeps serving after refusals for lack of room, not after failures", async () => {
+        const { modulePath, projectDir: dir } = await writeIsolatedPage(
+          `export async function getServerData({ url }) {
+             if (url.searchParams.has("fail")) throw new Error("page data failed");
+             await new Promise((resolve) => setTimeout(resolve, 200));
+             return { props: {} };
+           }
+           export default function Page() { return null; }`,
+        );
+        const visit = (query = "") => {
+          const url = new URL(`http://localhost/test${query}`);
+          const headers = { "x-project-id": `refusals-${dir}` };
+          const request = new Request(url, { headers });
+          return isolatedFetch(modulePath, dir, createContext({ url, request }));
+        };
+        const visits = await Promise.allSettled(Array.from({ length: 40 }, () => visit()));
+        const refused = visits.filter((result) =>
+          result.status === "rejected" && result.reason.slug === "service-overloaded"
+        );
+        assertEquals(refused.length >= 5, true);
+        assertEquals(refused.length, visits.filter(({ status }) => status === "rejected").length);
+        assertEquals((await visit()).props, {});
+
+        for (let count = 0; count < 5; count++) {
+          await assertRejects(() => visit("?fail"), Error, "page data failed");
+        }
+        await assertRejects(() => visit(), Error, "Circuit breaker");
+      });
+
       it("does not expose infrastructure headers to isolated server-data hooks", async () => {
         const { modulePath, projectDir: dir } = await writeIsolatedPage(
           `export function getServerData(context) {

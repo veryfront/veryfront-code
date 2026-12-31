@@ -81,6 +81,8 @@ interface ControlledWorkerBehavior {
   completeStreamsSynchronously?: boolean;
   notifyIdleOnSubscription?: boolean;
   shutdownCompletion?: Promise<void>;
+  /** What workers answer to a health check. */
+  healthy?: Promise<boolean>;
   /** Mirror ProjectWorker: fail a stream with a plain error after requestTimeoutMs. */
   streamTimeout?: boolean;
 }
@@ -389,7 +391,7 @@ class ControlledWorker {
 
   async isHealthy(): Promise<boolean> {
     this.healthCheckCalls++;
-    return await this.healthCheckResult;
+    return await (this.behavior.healthy ?? this.healthCheckResult);
   }
 
   terminate(): void {
@@ -2695,6 +2697,131 @@ testSuite("WorkerPool - per-project limits", () => {
     worker.complete("cancelled");
     await settleTurns();
     assertEquals(worker.terminateCalls, 1);
+  });
+
+  describe("a worker close to its request limit", () => {
+    const KINDS = {
+      api: makeRequest,
+      data: makeDataRequest,
+      render: (id: string) => makeSSRRequest(id, { delivery: "string" }),
+    };
+
+    /** A pool whose only worker has answered 18 of its 20 requests and runs "r19". */
+    async function nearLimit(
+      kind: keyof typeof KINDS,
+      config: Parameters<typeof createControlledPool>[0] = {},
+      behavior: ControlledWorkerBehavior = {},
+      neighbour?: (created: WorkerPool) => Promise<unknown>,
+    ) {
+      const { pool: created, workers } = createControlledPool({
+        maxRequestsPerWorker: 20,
+        maxConcurrentRequestsPerWorker: 8,
+        maxWorkersPerProject: 2,
+        maxWorkerThreadsPerProject: 1,
+        ...config,
+      }, behavior);
+      await pool?.shutdown();
+      pool = created;
+      const run = (id: string) => created.execute("scope-a", ["/tmp"], KINDS[kind](id));
+      const all = () => [...workers.values()].flat();
+      const workerOf = (id: string) =>
+        all().findIndex(({ requests }) => requests.some((request) => request.id === id));
+      const finish = async (id: string, running: Promise<unknown>) => {
+        all()[workerOf(id)]!.complete(id);
+        await running;
+        await settleTurns();
+      };
+      if (neighbour) await finish("neighbour", neighbour(created));
+      for (let number = 1; number <= 18; number++) {
+        await finish(`r${number}`, run(`r${number}`));
+      }
+      const long = run("r19");
+      await settleTurns();
+      return { run, all, workerOf, finish, long };
+    }
+
+    for (const kind of ["api", "data", "render"] as const) {
+      it(`hands ${kind} requests to a successor once that has answered`, async () => {
+        const { run, all, workerOf, finish, long } = await nearLimit(kind);
+        const first = run("first");
+        const meanwhile = run("meanwhile");
+        await settleTurns();
+        assertEquals([workerOf("first"), workerOf("meanwhile")], [1, 0]);
+        await finish("first", first);
+        const later = ["a", "b", "c"].map((id) => [id, run(id)] as const);
+        await settleTurns();
+        assertEquals(later.map(([id]) => workerOf(id)), [1, 1, 1]);
+        await finish("meanwhile", meanwhile);
+        assertEquals(all()[0]!.terminateCalls, 0);
+        await finish("r19", long);
+        assertEquals(all()[0]!.terminateCalls, 1);
+        for (const [id, running] of later) await finish(id, running);
+        // The successor gets one of its own, under the key that is free again.
+        for (let number = 1; number <= 15; number++) await finish(`n${number}`, run(`n${number}`));
+        const next = run("next");
+        await settleTurns();
+        const ran = all()[workerOf("next")]!.requests.map(({ id }) => id);
+        assertEquals([ran, all().length], [["next"], 3]);
+        await finish("next", next);
+        assertEquals(pool!.getStats().poolSize, 1);
+      });
+    }
+
+    it("hands over at the limit while the successor's first request still runs", async () => {
+      const { run, workerOf, finish, long } = await nearLimit("api");
+      const first = run("first");
+      const twentieth = run("r20");
+      const next = run("next");
+      await settleTurns();
+      assertEquals([workerOf("first"), workerOf("r20"), workerOf("next")], [1, 0, 1]);
+      await finish("r19", long);
+      await finish("r20", twentieth);
+      await finish("first", first);
+      await finish("next", next);
+      assertEquals(pool!.getStats().poolSize, 1);
+    });
+
+    it("serves on when the successor does not start or fails its first request", async () => {
+      const sick = await nearLimit("api", {}, { healthy: Promise.resolve(false) });
+      assertEquals([sick.all().length, sick.all()[1]!.terminateCalls], [2, 1]);
+      const twentieth = sick.run("r20");
+      await settleTurns();
+      assertEquals([sick.workerOf("r20"), sick.all().length], [0, 2]);
+      await sick.finish("r20", twentieth);
+      await sick.finish("r19", sick.long);
+
+      const broken = await nearLimit("api");
+      const first = broken.run("first");
+      broken.all()[1]!.failModule("first");
+      await first;
+      await settleTurns();
+      const other = broken.run("r20");
+      await settleTurns();
+      assertEquals([broken.workerOf("r20"), broken.all().length], [0, 2]);
+      await broken.finish("r20", other);
+      await broken.finish("r19", broken.long);
+    });
+
+    it("takes no slot from anyone for a successor", async () => {
+      const alone = await nearLimit("api", { maxWorkersPerProject: 1 });
+      assertEquals(alone.all().length, 1);
+      await alone.finish("r19", alone.long);
+
+      const neighbour = (created: WorkerPool) =>
+        created.execute("scope-b", ["/tmp"], makeRequest("neighbour"));
+      const full = await nearLimit("api", { maxPoolSize: 2 }, {}, neighbour);
+      assertEquals(full.all().length, 2);
+      assertEquals(full.all()[0]!.terminateCalls, 0);
+      await full.finish("r19", full.long);
+    });
+
+    it("stops both workers when their scope is evicted", async () => {
+      const { all, finish, long } = await nearLimit("api");
+      pool!.evictWorkerScope("scope-a");
+      await finish("r19", long);
+      assertEquals(all().map(({ terminateCalls }) => terminateCalls), [1, 1]);
+      assertEquals(pool!.getStats().poolSize, 0);
+    });
   });
 
   it("removes a retired successor when its streamed render ends", async () => {

@@ -445,6 +445,12 @@ const nativeRealPathSync = typeof Deno !== "undefined" &&
 /** Separates a worker key from the number of the worker that succeeds it. */
 const SUCCESSOR_KEY_SEPARATOR = "#successor=";
 
+/**
+ * The share of its request and age limits after which a worker's successor
+ * starts. The worker keeps serving until the successor has answered once.
+ */
+const HANDOVER_SHARE = 0.9;
+
 /** The key callers use for a worker, whether it is the first or a successor. */
 function callerWorkerKey(workerKey: string): string {
   const index = workerKey.lastIndexOf(SUCCESSOR_KEY_SEPARATOR);
@@ -498,6 +504,12 @@ interface PoolEntry {
   overdueRequests: number;
   /** A failed import stays cached until this multiplexed worker becomes idle. */
   retireOnIdle: boolean;
+  /** Set while this worker prepares to take over from `from`. */
+  warmUp?: { readonly from: PoolEntry; ready: boolean };
+  /** A successor was started once; a worker gets no second one. */
+  successorStarted: boolean;
+  /** A successor serves this worker's key; it only finishes what it runs. */
+  handedOver: boolean;
   retirementRequested: boolean;
   retirementReason?: string;
   releaseIdleListener: () => void;
@@ -1314,6 +1326,8 @@ export class WorkerPool {
       streamsRender: false,
       overdueRequests: 0,
       retireOnIdle: false,
+      successorStarted: false,
+      handedOver: false,
       retirementRequested: false,
       releaseIdleListener: () => {},
       idleTimeoutMs: undefined,
@@ -1484,36 +1498,54 @@ export class WorkerPool {
     );
   }
 
-  /** The current worker, a spare key, and the least busy worker with a cached failure. */
+  /**
+   * The current worker, a spare key, the least busy worker with a cached
+   * failure, and a successor that has not taken over yet.
+   */
   private requestWorkerCandidates(callerKey: string) {
     let free: string | undefined;
     let current: PoolEntry | undefined;
     let draining: PoolEntry | undefined;
+    let warming: PoolEntry | undefined;
+    let settled = false;
     for (let number = 1; number <= this.config.maxWorkersPerProject; number++) {
       const key = number === 1 ? callerKey : `${callerKey}${SUCCESSOR_KEY_SEPARATOR}${number}`;
       const entry = this.pool.get(key);
       if (!entry) {
         free ??= key;
+      } else if (entry.warmUp && !entry.retirementRequested) {
+        warming = entry;
+      } else if (entry.handedOver || settled) {
+        continue;
       } else if (entry.retirementRequested || !entry.retireOnIdle) {
         current = entry;
-        if (entry.activeRequests > 0 || entry.retirementRequested) break;
+        settled = entry.activeRequests > 0 || entry.retirementRequested;
       } else if (!draining || entry.activeRequests < draining.activeRequests) {
         draining = entry;
       }
     }
-    return { current, free, draining };
+    return { current, free, draining, warming };
   }
 
   /**
    * Prefer a fresh worker after a failed import. A busy API or data worker
    * still costs a thread, even while its stream waits for I/O. If there is
    * no spare thread or slot, multiplex on that worker until it goes idle.
-   * Request-count and age limits bound admission even under continuous traffic.
+   * Request-count and age limits bound admission even under continuous traffic;
+   * a successor started before those limits takes over once it has answered.
    * Normal admission still checks permissions, lifecycle and request limits.
    */
   private requestWorkerKey(callerKey: string, kind: WorkerWorkKind): string {
     if (kind !== "api" && kind !== "data" && kind !== "render") return callerKey;
-    const { current, free, draining } = this.requestWorkerCandidates(callerKey);
+    const { current, free, draining, warming } = this.requestWorkerCandidates(callerKey);
+    if (warming) {
+      const serving = current ?? draining;
+      if (!serving || this.isTerminal(serving)) return warming.workerKey;
+      // Its first request loads the module, so the others stay where they are.
+      if (warming.warmUp?.ready && warming.activeRequests === 0 && !serving.retirementRequested) {
+        return warming.workerKey;
+      }
+    }
     if (!draining || current?.retirementRequested || current?.activeRequests) {
       return current?.workerKey ?? callerKey;
     }
@@ -2230,12 +2262,13 @@ export class WorkerPool {
   /**
    * Busy worker threads a project holds for one kind of work. A worker that
    * only finishes work its successor no longer takes is left out, or the
-   * successor could not start.
+   * successor could not start. So is a successor that has not taken over.
    */
   private countProjectBusyThreads(projectKey: string, kind: WorkerWorkKind): number {
     let count = 0;
     for (const entry of this.pool.values()) {
       if (isProjectWorkKind(entry.kind) && entry.retirementRequested) continue;
+      if (entry.handedOver || entry.warmUp) continue;
       if (entry.projectKey === projectKey && entry.kind === kind && entry.activeRequests > 0) {
         count++;
       }
@@ -2350,6 +2383,7 @@ export class WorkerPool {
     kind: WorkerWorkKind,
     needsWholeWorker = false,
   ): PoolEntry {
+    this.handOverIfDue(callerKey);
     // Chosen at admission, so queued work follows a worker that retires meanwhile.
     const projectId = isProjectWorkKind(kind)
       ? this.workerKeyForWork(callerKey)
@@ -2377,7 +2411,10 @@ export class WorkerPool {
     // that wakes an idle worker or starts a new one does.
     const joinsBusyWorker = reusable && existing.activeRequests > 0;
     const threadLimit = this.config.maxWorkerThreadsPerProject;
-    if (!joinsBusyWorker && this.countProjectBusyThreads(projectKey, kind) >= threadLimit) {
+    if (
+      !joinsBusyWorker && !existing?.warmUp &&
+      this.countProjectBusyThreads(projectKey, kind) >= threadLimit
+    ) {
       throw new WorkerPoolLimitError(
         "project_thread_limit",
         `Project busy worker thread limit reached (${threadLimit})`,
@@ -2410,7 +2447,96 @@ export class WorkerPool {
     const now = Date.now();
     entry.lastAccessedAt = now;
     entry.busySince ??= now;
+    if (this.needsSuccessor(entry, callerKey)) this.startSuccessor(entry, callerKey, renderer);
     return entry;
+  }
+
+  /** Whether to start this worker's successor now, in slots nobody else has to give up. */
+  private needsSuccessor(entry: PoolEntry, callerKey: string): boolean {
+    if (
+      isProjectWorkKind(entry.kind) || entry.successorStarted || entry.warmUp ||
+      entry.retireOnIdle || this.disposableEntries.has(callerKey)
+    ) return false;
+    const requests = Math.floor(this.config.maxRequestsPerWorker * HANDOVER_SHARE);
+    const age = this.config.maxWorkerAgeMs * HANDOVER_SHARE;
+    const isDue = requests > 0 && entry.worker.requestCount >= requests ||
+      age > 0 && Date.now() - entry.createdAt >= age;
+    return isDue &&
+      this.countWorkers("other", entry.projectKey) < this.config.maxWorkersPerProject &&
+      this.countWorkers("other") < this.config.maxPoolSize;
+  }
+
+  /**
+   * Start the worker that takes over from this one. Until it has answered its
+   * first request, this one serves on, within its own limits. If the successor
+   * cannot start, this worker is replaced when it reaches a limit.
+   */
+  private startSuccessor(
+    from: PoolEntry,
+    callerKey: string,
+    renderer: IsolatedSsrRendererAdmission | undefined,
+  ): void {
+    const { free } = this.requestWorkerCandidates(callerKey);
+    if (!free) return;
+    from.successorStarted = true;
+    let successor: PoolEntry | undefined;
+    try {
+      this.getOrCreateWorkerForAdmission(
+        free,
+        from.readPaths,
+        renderer,
+        from.projectKey,
+        from.kind,
+      );
+      successor = this.pool.get(free);
+    } catch (error) {
+      from.runInContext(() => logger.debug("Worker successor could not start", { error }));
+    }
+    if (successor) void this.warmUpSuccessor(from, successor);
+  }
+
+  private async warmUpSuccessor(from: PoolEntry, successor: PoolEntry): Promise<void> {
+    const warmUp = { from, ready: false };
+    successor.warmUp = warmUp;
+    successor.healthCheckInFlight = true;
+    try {
+      warmUp.ready = await successor.worker.isHealthy();
+    } catch {
+      /* expected: a successor that cannot answer is retired below */
+    } finally {
+      successor.healthCheckInFlight = false;
+    }
+    if (this.pool.get(successor.workerKey) !== successor) return;
+    if (!warmUp.ready) this.requestRetirement(successor.workerKey, successor, "not_ready");
+    else if (successor.retirementRequested) {
+      this.tryFinalizeRetirement(successor.workerKey, successor);
+    }
+    this.pumpQueue();
+  }
+
+  /** A ready successor whose first request takes long still takes over at the limit. */
+  private handOverIfDue(callerKey: string): void {
+    const { warming } = this.requestWorkerCandidates(callerKey);
+    if (warming?.warmUp?.ready && this.shouldRecycle(warming.warmUp.from)) {
+      this.handOver(warming);
+    }
+  }
+
+  private handOver(successor: PoolEntry): void {
+    const from = successor.warmUp?.from;
+    if (!from) return;
+    if (this.pool.get(from.workerKey) !== from) {
+      successor.warmUp = undefined;
+      return;
+    }
+    // One that stopped, or that retires after a failed import, takes over nothing.
+    if (
+      successor.retirementRequested || successor.retireOnIdle || this.isTerminal(successor) ||
+      from.retirementRequested
+    ) return;
+    successor.warmUp = undefined;
+    from.handedOver = true;
+    this.requestRetirement(from.workerKey, from, this.recycleReason(from));
   }
 
   /**
@@ -2923,6 +3049,7 @@ export class WorkerPool {
       entry.busySince = null;
     }
     try {
+      this.handOver(entry);
       this.stopOverdueWorker(entry);
       this.settleCompletedRequest(projectId, entry);
     } finally {

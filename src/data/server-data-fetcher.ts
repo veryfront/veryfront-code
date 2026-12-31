@@ -38,11 +38,24 @@ import {
 import { requireKnownProjectEnv } from "./project-env.ts";
 import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
 import type { ProjectEnvSnapshot } from "#veryfront/platform/compat/process/project-env-contract.ts";
-import { INITIALIZATION_ERROR, PROJECT_EXECUTION_UNAVAILABLE } from "#veryfront/errors";
+import {
+  INITIALIZATION_ERROR,
+  PROJECT_EXECUTION_UNAVAILABLE,
+  SERVICE_OVERLOADED,
+  VeryfrontError,
+} from "#veryfront/errors";
 import { readBodyBytesWithLimit } from "#veryfront/security/input-validation/limits.ts";
 import { createApplicationRequestHeaders } from "#veryfront/security/http/application-request.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { snapshotApplicationIdentity } from "#veryfront/security/application-auth/identity.ts";
+
+/**
+ * Whether the server had no room for the request, so none of the project's
+ * code ran. An error of that code never has this type here.
+ */
+function isOverloadRefusal(error: unknown): boolean {
+  return error instanceof VeryfrontError && error.slug === SERVICE_OVERLOADED.slug;
+}
 
 /**
  * Options for isolated data fetching through Worker pool.
@@ -337,8 +350,8 @@ export class ServerDataFetcher {
               throw error;
             }
           }, {
-            isNeutralError: () =>
-              options?.repeatsFailure === true ||
+            isNeutralError: (error) =>
+              options?.repeatsFailure === true || useIsolation && isOverloadRefusal(error) ||
               context.signal?.aborted === true && !(context.signal.reason instanceof TimeoutError),
           });
 
