@@ -464,7 +464,7 @@ export interface AgentConfig<TOutput = any> {
    * in complete answers. Set to `false` to disable them. Streamed answers are
    * masked only with `{ output: { filterStreamedPII: true } }`. Sub-agents that
    * have no own setting take that option over. Older frameworks running a separate
-   * project run need an explicit setting. Reasoning text is never masked.
+   * project run need an explicit setting. With the option on, reasoning text is masked too.
    */
   security?: false | AgentSecurityConfig;
 }

@@ -3312,6 +3312,39 @@ describe("ext-llm-anthropic/anthropic-request-builder", () => {
     }]);
   });
 
+  it("omits earlier reasoning that carries no signature", () => {
+    const prompt = [{
+      role: "user",
+      content: [{ type: "text", text: "Think" }],
+    }, {
+      role: "assistant",
+      content: [
+        { type: "reasoning", text: "think [EMAIL]" },
+        { type: "reasoning", text: "signed", signature: "sig-kept" },
+        { type: "text", text: "Done." },
+      ],
+    }, {
+      role: "user",
+      content: [{ type: "text", text: "Again" }],
+    }] as unknown as RuntimePromptMessage[];
+
+    const body = buildAnthropicMessagesRequest(
+      "claude-sonnet-4-6",
+      "anthropic",
+      { prompt, maxOutputTokens: 64 },
+      false,
+      createWarningCollector(),
+    );
+
+    assertEquals(body.messages[1], {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "signed", signature: "sig-kept" },
+        { type: "text", text: "Done." },
+      ],
+    });
+  });
+
   it("replays hidden signed thinking with canonical assistant content on resume", () => {
     const rawAssistantContent = [{
       type: "thinking",
