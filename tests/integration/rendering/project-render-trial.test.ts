@@ -224,6 +224,84 @@ export default function Page({ value }) {
     });
   });
 
+  it("keeps the worker's page for addresses with left-out params unless it takes the query", async () => {
+    const plain = (body: string, head = "") =>
+      `${head}export default function Page() { ${body} }\n`;
+    const files = {
+      "pages/plain.tsx": plain("return <p>shown</p>;"),
+      "pages/path.tsx": plain(
+        "return <p>shown {useRouter().pathname}</p>;",
+        'import { useRouter } from "veryfront/router";\n',
+      ),
+      "pages/query.tsx": plain(
+        'return <p>shown {useRouter().query.utm_source ?? "none"}</p>;',
+        'import { useRouter } from "veryfront/router";\n',
+      ),
+      "pages/context.tsx": plain(
+        'return <p>shown {usePageContext().query.utm_source ?? "none"}</p>;',
+        'import { usePageContext } from "veryfront/context";\n',
+      ),
+      // The worker has no router until this page renders in it.
+      "pages/late.tsx": 'import { lazy } from "react";\n' +
+        'const Late = lazy(() => import("../ui/late.tsx"));\n' +
+        plain("return <Late />;"),
+      "ui/late.tsx": 'import { useRouter } from "veryfront/router";\n' +
+        "export default function Late() {\n  const { pathname, query } = useRouter();\n" +
+        '  return <p>{`shown ${pathname} `}<b>{query.utm_source ?? "none"}</b></p>;\n}\n',
+      "pages/data.tsx": "export const getServerData = () => ({ props: {} });\n" +
+        plain("return <p>shown</p>;"),
+    };
+    await inStage("trial-query", "trial", files, async ({ visit, outcomes }) => {
+      const pool = getWorkerPool();
+      const execute = pool.execute.bind(pool);
+      const rendered: string[] = [];
+      using _count = stub(pool, "execute", (...args: Parameters<typeof execute>) => {
+        const request = args[2];
+        if (request.type === "render-ssr") rendered.push(request.pageModulePath);
+        return execute(...args);
+      });
+      const seen: Record<string, boolean> = {};
+      for (const name of ["late", "plain", "path", "query", "context", "data"]) {
+        const text = name === "late" ? "shown /late <" : "shown";
+        await assertShown(await visit(`/${name}`, { cookie: "" }), text);
+        rendered.length = 0;
+        const html = await assertShown(
+          await visit(`/${name}?utm_source=ad`, { cookie: "" }),
+          "shown",
+        );
+        // Other pages can render in the background.
+        seen[name] = !rendered.some((path) => path.endsWith(`/pages/${name}.tsx`));
+        assertEquals(html.includes(">none<"), false, name);
+      }
+      assertEquals(seen, {
+        late: false,
+        plain: true,
+        path: true,
+        query: false,
+        context: false,
+        data: false,
+      });
+      assertEquals(outcomes.filter((outcome) => !outcome.endsWith(" rendered")), []);
+    });
+  });
+
+  it("renders a page again that fails without a context that loads late", async () => {
+    const files = {
+      // Fails without the router, which the worker gets only while this renders.
+      "pages/throws.tsx": 'import { lazy } from "react";\n' +
+        'const Late = lazy(() => import("../ui/throws.tsx"));\n' +
+        "export default () => <Late />;\n",
+      "ui/throws.tsx": 'import { useRouter } from "veryfront/router";\n' +
+        "export default function Late() {\n  const { pathname } = useRouter();\n" +
+        '  if (pathname !== "/throws") throw new Error("no router");\n' +
+        "  return <p>{`shown ${pathname}`}</p>;\n}\n",
+    };
+    await inStage("trial-late", "trial", files, async ({ visit, outcomes }) => {
+      await assertShown(await visit("/throws"), "shown /throws");
+      assertEquals(outcomes, ["pages/throws.tsx rendered"]);
+    });
+  });
+
   it("answers as before when the page fails in both", async () => {
     const files = { "pages/broken.tsx": page("broken", 'throw new Error("always");') };
     await inStage("trial-broken", "trial", files, async ({ visit, outcomes }) => {

@@ -429,6 +429,8 @@ export interface WorkerSSRWireResult {
   html: string;
   /** Head registrations of a page rendered from prepared modules. */
   head?: IsolatedHeadRegistration[];
+  /** No component of the page took the query. Absent when that is not known. */
+  ignoresQuery?: true;
 }
 
 /** @internal Bounded worker-side SSR output failure. */
@@ -479,6 +481,8 @@ export interface WorkerSSRResultResponse {
   html: string;
   /** Validated head registrations of a page rendered from prepared modules. */
   head?: IsolatedHeadRegistration[];
+  /** No component of the page took the query. Absent when that is not known. */
+  ignoresQuery?: true;
 }
 
 export interface WorkerResultResponse {

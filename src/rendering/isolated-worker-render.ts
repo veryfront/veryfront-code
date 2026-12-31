@@ -180,7 +180,7 @@ export class ProjectRenderError extends Error {
  */
 export async function renderPreparedModuleInWorker(
   input: WorkerRenderInput,
-): Promise<{ html: string; head: readonly IsolatedHeadRegistration[] }> {
+): Promise<{ html: string; head: readonly IsolatedHeadRegistration[]; ignoresQuery: boolean }> {
   const { admission, budget, signal } = input;
   const pool = getWorkerPool();
   const readPaths = [input.projectDir];
@@ -259,5 +259,9 @@ export async function renderPreparedModuleInWorker(
   if (response.type !== "ssr-result") {
     throw new Error(`Unexpected worker response type: ${response.type}`);
   }
-  return { html: response.html, head: response.head ?? [] };
+  return {
+    html: response.html,
+    head: response.head ?? [],
+    ignoresQuery: response.ignoresQuery === true,
+  };
 }
