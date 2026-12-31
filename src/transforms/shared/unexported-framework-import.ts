@@ -18,7 +18,8 @@ export function isUnexportedFrameworkImport(specifier: string): boolean {
 
 /** What to tell the author of such an import. */
 export function unexportedFrameworkImportMessage(importer?: string): string {
-  return `Cannot import "${UNEXPORTED_SPECIFIER}"${importer ? ` (in ${importer})` : ""}. ` +
+  const where = importer ? ` (in ${importer})` : "";
+  return `Cannot import "${UNEXPORTED_SPECIFIER}"${where}. ` +
     `Veryfront does not export this path. Import each name from the path that exports it, ` +
     `for example "veryfront/head", "veryfront/router", "veryfront/chat" or "veryfront/mdx".`;
 }
