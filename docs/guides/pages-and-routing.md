@@ -256,6 +256,11 @@ export default function DocsLayout({ children }: { children: React.ReactNode }) 
 }
 ```
 
+`MDXProvider` applies during server rendering and browser hydration in both
+routers. Use the provider from `veryfront/mdx`. Supply named components such as
+`Card` in the same map to use `<Card />` in MDX without an import. An explicit
+page `components` prop overrides the provider map.
+
 Nested providers inherit entries from outer providers. A nearer provider wins
 for duplicate keys. Call `useMDXComponents(localOverrides)` when a component
 needs the effective map; local entries take final precedence.

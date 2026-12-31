@@ -147,6 +147,7 @@ describe("transforms/mdx/compiler/mdx-compiler", () => {
             target: "browser",
             baseUrl: "https://cdn.example.com",
             studioEmbed: true,
+            providerImportSource: "veryfront/mdx",
           },
           "every compile argument must reach the ContentProcessor unchanged",
         );
