@@ -627,7 +627,8 @@ function createCopyImportResolver(esmCacheDir: string): CopyImportResolver {
     return (await import(toFileUrl(path).href)).resolve as (specifier: string) => string;
   };
   return async (specifier) => {
-    const resolve = await (loading ??= load());
+    loading ??= load();
+    const resolve = await loading;
     let found: string;
     try {
       found = resolve(specifier);
