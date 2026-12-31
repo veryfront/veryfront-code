@@ -1542,12 +1542,15 @@ class DataImportChecks {
     const index = bundle.indexOf(this.#prefix);
     if (index < 0) return;
     const id = Number.parseInt(bundle.slice(index + this.#prefix.length), 10);
-    throw createApiImportRejection(
+    const rejection = createApiImportRejection(
       `[API] handler build failed: ${
         this.#locations[id]
       }: unconstrained dynamic import cannot be allow-listed statically. ` +
         "Use a string literal in server code or move the import() into a browser event handler.",
     );
+    // Only computed imports in project-owned source receive these markers.
+    projectSourceRejections.add(rejection);
+    throw rejection;
   }
 }
 
@@ -2149,9 +2152,13 @@ async function validateBundledLocalWorkerEntries(options: {
     });
   }
   if (scan.localWorkerSpecifiers.length > 0) {
-    throw createApiImportRejection(
+    const rejection = createApiImportRejection(
       "[API] handler build failed: local Worker modules are mutable after validation and cannot be started safely from an API route.",
     );
+    if (await isProjectOwnFile(sourceSnapshot, modulePath)) {
+      projectSourceRejections.add(rejection);
+    }
+    throw rejection;
   }
 }
 

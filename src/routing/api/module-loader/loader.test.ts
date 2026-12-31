@@ -1,5 +1,4 @@
 // @veryfront-test runtime-guarded-deno
-import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { recordDefaultImports } from "#veryfront/config/import-map-provenance.ts";
 import { validateHTTPImports } from "./http-validator.ts";
@@ -719,7 +718,7 @@ const adapter: RuntimeAdapter = {
   },
   fs: {
     readFile: fs.readTextFile.bind(fs),
-    readFileBytesWithinLimit: denoAdapter.fs.readFileBytesWithinLimit!.bind(denoAdapter.fs),
+    readFileBytesWithinLimit: fs.readFileBytesWithinLimit!.bind(fs),
     writeFile: fs.writeTextFile.bind(fs),
     exists: fs.exists.bind(fs),
     async *readDir(path: string) {
@@ -1735,6 +1734,80 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assert(afterFailure > 0);
       await assertRejects(build, Error, "could not parse");
       assertEquals(reads(helper), afterFailure);
+    });
+
+    it("remembers a project Worker rejection across requests", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "route.ts");
+      await fs.writeTextFile(join(projectDir, "worker.ts"), 'self.postMessage("ready");');
+      await fs.writeTextFile(
+        modulePath,
+        'export const GET = () => new Worker("./worker.ts", { type: "module" });',
+      );
+      const { adapter, reads } = snapshotAdapter({
+        fingerprint: "one",
+        identity: "branch:local-worker",
+      });
+      const build = () =>
+        prepareHandlerModule({ projectDir, modulePath, adapter, config: undefined });
+
+      await assertRejects(build, Error, "mutable after validation");
+      const afterFailure = reads(modulePath);
+      assert(afterFailure > 0);
+      await assertRejects(build, Error, "mutable after validation");
+      assertEquals(reads(modulePath), afterFailure);
+    });
+
+    for (const projectOwned of [true, false]) {
+      it(`${projectOwned ? "remembers" : "retries"} a Worker rejection in ${projectOwned ? "a project import" : "an installed package"}`, async () => {
+        __clearTranspiledModuleSourceCacheForTests();
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "route.ts");
+        const helper = projectOwned ? "helper.ts" : "node_modules/worker-package/helper.ts";
+        if (!projectOwned) {
+          await fs.mkdir(join(projectDir, "node_modules/worker-package"), { recursive: true });
+        }
+        await fs.writeTextFile(join(projectDir, "worker.ts"), 'self.postMessage("ready");');
+        await fs.writeTextFile(
+          join(projectDir, helper),
+          'export const start = () => new Worker("./worker.ts", { type: "module" });',
+        );
+        await fs.writeTextFile(modulePath, `export { start as GET } from "./${helper}";`);
+        const { adapter, reads } = snapshotAdapter({
+          fingerprint: "one",
+          identity: `branch:worker-import-${projectOwned}`,
+        });
+        const build = () =>
+          prepareHandlerModule({ projectDir, modulePath, adapter, config: undefined });
+
+        await assertRejects(build, Error, "mutable after validation");
+        const afterFailure = reads(modulePath);
+        assert(afterFailure > 0);
+        await assertRejects(build, Error, "mutable after validation");
+        assertEquals(reads(modulePath) === afterFailure, projectOwned);
+      });
+    }
+
+    it("remembers a retained computed import rejection across requests", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "page.tsx");
+      await fs.writeTextFile(
+        modulePath,
+        "export const getServerData = (target: string) => import(target); export default () => null;",
+      );
+      const { adapter, reads } = snapshotAdapter({
+        fingerprint: "one",
+        identity: "branch:data-import",
+      });
+      const build = () => prepareDataModule({ projectDir, modulePath, adapter, config: undefined });
+
+      await assertRejects(build, Error, "unconstrained dynamic import");
+      const afterFailure = reads(modulePath);
+      assert(afterFailure > 0);
+      await assertRejects(build, Error, "unconstrained dynamic import");
+      assertEquals(reads(modulePath), afterFailure);
     });
 
     it("retries an unchanged handler after its analysis worker fails", async () => {
