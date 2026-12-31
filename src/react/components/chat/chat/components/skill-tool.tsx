@@ -1,6 +1,13 @@
 /**
- * Render `load_skill` with the shared tool row so interrupted child calls
- * can display the same stopped state as other tools.
+ * SkillTool — tool-call row for the `load_skill` skill tool.
+ *
+ * Rebuilt from the old `SkillBadge` pill into a tool-call ROW that reads as a
+ * sibling of the other tool rows (see `tool-ui.tsx`). Forked dependency-light
+ * from Studio's `LoadSkillTool` → `ChatTool` (no radix / cva-from-Studio / `@/`
+ * imports, no licensed fonts). Variants are built with our private `ui/cva.ts`.
+ *
+ * Studio labels (from `toolConfigs` `load_skill`):
+ *   loading → "Loading skill: X"  ·  loaded → "Loaded skill: X"
  *
  * @module react/components/chat/components/skill-tool
  */

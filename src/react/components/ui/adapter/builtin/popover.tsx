@@ -1,13 +1,14 @@
 /**
- * AnchoredRoot supplies the positioning wrapper for this adapter only.
- * Other popover engines can anchor directly on the trigger.
+ * AnchoredRoot supplies the positioning wrapper. Under the Popover *contract*,
+ * a parts-based engine (Base UI) can anchor directly on the trigger.
  *
  * @module react/components/ui/adapter/builtin/popover
  */
 import { createAnchoredSurfaceParts } from "../../anchored-surface.tsx";
 import type { PopoverParts } from "../contract.ts";
 
-// Keep a separate context so closing a nested menu leaves the popover open.
+// Keep per-skin context isolation (a nested menu must not close an enclosing
+// popover).
 const parts = createAnchoredSurfaceParts();
 
 export const builtinPopover: PopoverParts = {
