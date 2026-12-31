@@ -287,6 +287,9 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/security/project-work.test.ts",
   "tests/integration/security/sandbox/provisional-page-renders.test.ts",
   "tests/integration/security/sandbox/source-runner-npm.test.ts",
+  // Spins a worker for a full second under a 256 MiB budget and expects the wall-time
+  // limit to stop it, so a peer's allocation in that second ends it on memory instead.
+  "tests/integration/security/sandbox/worker-pool-limits.test.ts",
   // Both rebuild dist/framework-src by removing it first. Source runners
   // audit that tree before starting a worker and reject a disappearing path.
   "tests/integration/transforms/framework-capture-binary.test.ts",
