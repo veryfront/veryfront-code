@@ -66,7 +66,7 @@ function calleeNames(callee: unknown): string[] {
   if (!isNode(callee)) return [];
   const name = nameOf(callee);
   if (name !== undefined) return [name];
-  if (!/MemberExpression$/.test(callee.type)) return [];
+  if (!callee.type.endsWith("MemberExpression")) return [];
   const property = nameOf(callee.property);
   return [...calleeNames(callee.object).slice(0, 1), ...(property ? [property] : [])];
 }
@@ -89,74 +89,91 @@ function onlyReads(options: unknown): boolean {
 const isFunction = (node: ASTNode) =>
   /^(?:Arrow)?Function(?:Expression|Declaration)$|^(?:Object|Class)Method$/.test(node.type);
 
+function visitChildren(node: ASTNode, owner: string, project: ProjectFacts): void {
+  for (const [key, child] of Object.entries(node)) {
+    if (key !== "loc" && !key.endsWith("Comments")) visit(child, owner, project);
+  }
+}
+
+function visitImport(node: ASTNode, _owner: string, project: ProjectFacts): void {
+  if (node.importKind === "type" || RENDER_IMPORT.test(nameOf(node.source) ?? "")) return;
+  for (const specifier of node.specifiers as ASTNode[]) {
+    project.packageNames.add(nameOf(specifier.local) ?? "");
+  }
+}
+
+function visitDefaultExport(node: ASTNode, _owner: string, project: ProjectFacts): void {
+  const exported = node.declaration as ASTNode;
+  const name = nameOf(exported) ?? nameOf(exported.id) ?? DEFAULT_EXPORT;
+  factsOf(project, name).component = true;
+  visitChildren(node, name, project);
+}
+
+function visitAttribute(node: ASTNode, owner: string, project: ProjectFacts): void {
+  const expression = (node.value as ASTNode | undefined)?.expression;
+  const handles = isNode(expression) && isFunction(expression);
+  if (handles && BROWSER_ATTRIBUTE.test(nameOf(node.name) ?? "")) return;
+  visitChildren(node, owner, project);
+}
+
+function visitNamedValue(node: ASTNode, owner: string, project: ProjectFacts): void {
+  const name = nameOf(node.id ?? node.key);
+  const value = node.init ?? node.value;
+  if (name === undefined || !isNode(value)) return visitChildren(node, owner, project);
+  // The name stands for the function, or for a value made with these calls.
+  visit(value, name, project);
+  if (!isFunction(value)) visit(value, owner, project);
+}
+
+function visitCall(node: ASTNode, owner: string, project: ProjectFacts): void {
+  const names = calleeNames(node.callee);
+  if (names.length === 1 && BROWSER_HOOKS.has(names[0]!)) return;
+  const facts = factsOf(project, owner);
+  for (const name of names) facts.uses.add(name);
+  const called = names.at(-1);
+  if (called !== "fetch" && called !== "Request") return visitChildren(node, owner, project);
+  const [, options] = node.arguments as unknown[];
+  if (!onlyReads(options)) facts.writes = true;
+  visit(node.arguments, owner, project);
+}
+
+function visitTemplateCall(node: ASTNode, owner: string, project: ProjectFacts): void {
+  for (const name of calleeNames(node.tag)) factsOf(project, owner).uses.add(name);
+  visitChildren(node, owner, project);
+}
+
+function visitIdentifier(node: ASTNode, owner: string, project: ProjectFacts): void {
+  // Under another name, its calls can no longer be told apart.
+  if (node.name === "fetch") factsOf(project, owner).writes = true;
+}
+
+const VISITORS = new Map<string, (node: ASTNode, owner: string, project: ProjectFacts) => void>([
+  ["ImportDeclaration", visitImport],
+  ["ExportDefaultDeclaration", visitDefaultExport],
+  ["JSXAttribute", visitAttribute],
+  ["VariableDeclarator", visitNamedValue],
+  ["ObjectProperty", visitNamedValue],
+  ["ClassProperty", visitNamedValue],
+  ["CallExpression", visitCall],
+  ["OptionalCallExpression", visitCall],
+  ["NewExpression", visitCall],
+  ["TaggedTemplateExpression", visitTemplateCall],
+  ["Identifier", visitIdentifier],
+]);
+
+/** Note what `value` does under `owner`, the nearest function with a name. */
 function visit(value: unknown, owner: string, project: ProjectFacts): void {
   if (Array.isArray(value)) {
     for (const item of value) visit(item, owner, project);
     return;
   }
   if (!isNode(value)) return;
-  const node = value;
-  const children = (inside = owner) => {
-    for (const [key, child] of Object.entries(node)) {
-      if (key !== "loc" && !key.endsWith("Comments")) visit(child, inside, project);
-    }
-  };
-
-  switch (node.type) {
-    case "ImportDeclaration":
-      if (node.importKind === "type" || RENDER_IMPORT.test(nameOf(node.source) ?? "")) return;
-      for (const specifier of node.specifiers as ASTNode[]) {
-        project.packageNames.add(nameOf(specifier.local) ?? "");
-      }
-      return;
-    case "ExportDefaultDeclaration": {
-      const name = nameOf(node.declaration) ?? nameOf((node.declaration as ASTNode).id);
-      if (name !== undefined) factsOf(project, name).component = true;
-      return children(name ?? DEFAULT_EXPORT);
-    }
-    case "JSXAttribute": {
-      const expression = (node.value as ASTNode | undefined)?.expression;
-      const handles = isNode(expression) && isFunction(expression);
-      if (handles && BROWSER_ATTRIBUTE.test(nameOf(node.name) ?? "")) return;
-      break;
-    }
-    case "Identifier":
-      // Under another name, its calls can no longer be told apart.
-      if (node.name === "fetch") factsOf(project, owner).writes = true;
-      return;
-    case "VariableDeclarator":
-    case "ObjectProperty":
-    case "ClassProperty": {
-      const name = nameOf(node.id ?? node.key);
-      const initial = node.init ?? node.value;
-      if (name === undefined || !isNode(initial)) break;
-      // The name stands for the function, or for a value made with these calls.
-      visit(initial, name, project);
-      if (!isFunction(initial)) visit(initial, owner, project);
-      return;
-    }
-    case "CallExpression":
-    case "OptionalCallExpression":
-    case "NewExpression": {
-      const names = calleeNames(node.callee);
-      if (names.length === 1 && BROWSER_HOOKS.has(names[0]!)) return;
-      const facts = factsOf(project, owner);
-      for (const name of names) facts.uses.add(name);
-      const [, options] = node.arguments as unknown[];
-      const requests = names.at(-1) === "fetch" || names.at(-1) === "Request";
-      if (!requests) break;
-      if (!onlyReads(options)) facts.writes = true;
-      return visit(node.arguments, owner, project);
-    }
-    case "TaggedTemplateExpression":
-      for (const name of calleeNames(node.tag)) factsOf(project, owner).uses.add(name);
-      break;
-  }
-
-  if (!isFunction(node)) return children();
-  const name = nameOf(node.id ?? node.key) ?? owner;
-  if (node.async === true) factsOf(project, name).async = true;
-  children(name);
+  const visitor = VISITORS.get(value.type);
+  if (visitor) return visitor(value, owner, project);
+  if (!isFunction(value)) return visitChildren(value, owner, project);
+  const name = nameOf(value.id ?? value.key) ?? owner;
+  if (value.async === true) factsOf(project, name).async = true;
+  visitChildren(value, name, project);
 }
 
 /** The names that reach one of `found` through the functions they use. */
