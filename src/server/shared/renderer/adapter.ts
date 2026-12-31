@@ -486,6 +486,7 @@ class RendererAdapterImpl implements RendererAdapter {
         projectDir: this.ctx.projectDir,
         mode: this.ctx.mode,
         mdxCacheAdapter,
+        isLocalProject: this.ctx.isLocalProject,
       });
 
       return compiler.compileMDX(content, frontmatter, filePath);

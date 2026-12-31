@@ -209,7 +209,9 @@ We build tools for developers.
 You can import project components by alias or relative path, with or without the
 file extension. For example, in `pages/doc.mdx`, both `@/lib/counter` and
 `../lib/counter.tsx` resolve to `lib/counter.tsx`. Publish a new release to
-rebuild the browser code for an existing site.
+rebuild the browser code for an existing site. MDX layouts also support relative
+imports. For example, `../lib/counter.tsx` in `app/layout.mdx` or
+`pages/layout.mdx` resolves to `lib/counter.tsx`.
 
 For [data fetching](./data-fetching.md), export `getServerData` or
 `getStaticData` from a TSX page. MDX pages do not receive props from their

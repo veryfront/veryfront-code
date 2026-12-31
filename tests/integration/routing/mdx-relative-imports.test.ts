@@ -123,11 +123,29 @@ function siteFiles(router: "app" | "pages", data: string): Record<string, string
   };
 }
 
+function layoutFiles(router: "app" | "pages", data: string): Record<string, string> {
+  const page = router === "app" ? "app/text/page.mdx" : "pages/text.mdx";
+  return {
+    [page]: "# Text",
+    [`${router}/layout.mdx`]: [
+      'import { value } from "../lib/data.ts";',
+      "",
+      "<div>",
+      "  <p>Value {value}</p>",
+      "  {props.children}",
+      "</div>",
+    ].join("\n"),
+    "lib/data.ts": data,
+    "lib/more.ts": `export const more = "${VALUE}";`,
+  };
+}
+
 async function assertRendered(response: Response | null | undefined): Promise<void> {
   assertExists(response);
   const html = (await response.text()).replaceAll("<!-- -->", "");
   assertEquals(response.status, 200);
   assertStringIncludes(html, `<p>Value ${VALUE}</p>`);
+  assertStringIncludes(html, "Text</h1>");
 }
 
 /** Render `/text` of a project that lies in a folder, as local development does. */
@@ -175,21 +193,26 @@ function localFormCases(router: "app" | "pages", rsc: boolean): Case[] {
   }));
 }
 
-function importCases(router: "app" | "pages", rsc: boolean): Case[] {
+function importCases(
+  router: "app" | "pages",
+  rsc: boolean,
+  kind: "page" | "layout",
+): Case[] {
+  const filesFor = kind === "page" ? siteFiles : layoutFiles;
   return Object.entries(DATA).flatMap(([form, data]) => [
     {
-      name: `load a ${form} import in a local project`,
-      render: () => renderLocalPage(router, rsc, siteFiles(router, data)),
+      name: `load a ${form} ${kind} import in a local project`,
+      render: () => renderLocalPage(router, rsc, filesFor(router, data)),
     },
     ...(["preview", "production"] as const).map((environment) => ({
-      name: `load a ${form} import in a stored ${environment} site`,
+      name: `load a ${form} ${kind} import in a stored ${environment} site`,
       render: () =>
         withStoredSite({
           name: `mdx-imports-${crypto.randomUUID().slice(0, 8)}`,
           router,
           environment,
           rsc,
-          files: siteFiles(router, data),
+          files: filesFor(router, data),
         }, async (request) => await assertRendered(await request("/text"))),
     })),
   ]);
@@ -200,7 +223,7 @@ const PROCESSORS = {
   CSSProcessor: new TailwindCSSProcessor(),
 };
 
-describe("relative imports in MDX pages", () => {
+describe("relative imports in MDX pages and layouts", () => {
   const previous = new Map<string, unknown>();
   beforeAll(() => {
     for (const [name, processor] of Object.entries(PROCESSORS)) {
@@ -219,7 +242,11 @@ describe("relative imports in MDX pages", () => {
     for (const rsc of [false, true]) {
       describe(`${router} router, server components ${rsc ? "on" : "off"}`, () => {
         for (
-          const { name, render } of [...localFormCases(router, rsc), ...importCases(router, rsc)]
+          const { name, render } of [
+            ...localFormCases(router, rsc),
+            ...importCases(router, rsc, "page"),
+            ...importCases(router, rsc, "layout"),
+          ]
         ) {
           it(name, render);
         }

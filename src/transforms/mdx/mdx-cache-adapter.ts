@@ -39,35 +39,31 @@ export class MDXCacheAdapter {
     this.mode = options.mode;
   }
 
-  // Bump the version whenever compiled output for the same source changes,
-  // so entries written by an older compiler are not served. v3: MDX bodies
-  // declare a `frontmatter` binding, and the key covers the frontmatter
-  // seeded into it.
   private getCacheKey(contentHash: string): string {
-    return `mdx:v3:${this.mode}:${contentHash}`;
+    return `mdx:v4:${this.mode}:${contentHash}`;
   }
 
   private getTTL(): number | undefined {
     return getBundleManifestTTL(this.config, this.mode);
   }
 
-  /**
-   * Hash the inputs that determine the compiled body: the source and the
-   * frontmatter seeded into the compile. The compiled body embeds that
-   * frontmatter, so the same source compiled with different frontmatter must
-   * not share an entry.
-   */
-  computeHash(content: string, frontmatter?: Record<string, unknown>): Promise<string> {
-    return computeHash(JSON.stringify([content, frontmatter ?? {}]));
+  /** Hash the source, embedded frontmatter and any source-specific compilation scope. */
+  computeHash(
+    content: string,
+    frontmatter?: Record<string, unknown>,
+    scope?: string,
+  ): Promise<string> {
+    return computeHash(JSON.stringify([content, frontmatter ?? {}, scope]));
   }
 
   async getCachedBundle(
     content: string,
     frontmatter?: Record<string, unknown>,
     filePath?: string,
+    scope?: string,
   ): Promise<MDXCompilationResult | undefined> {
     try {
-      const contentHash = await this.computeHash(content, frontmatter);
+      const contentHash = await this.computeHash(content, frontmatter, scope);
       const cacheKey = this.getCacheKey(contentHash);
 
       const metadata = await this.manifestStore.getBundleMetadata(cacheKey);
@@ -133,6 +129,7 @@ export class MDXCacheAdapter {
     bundle: MDXCompilationResult,
     filePath?: string,
     frontmatter?: Record<string, unknown>,
+    scope?: string,
   ): Promise<void> {
     if (!bundle.compiledCode) {
       logger.debug("No compiled code to cache", { filePath });
@@ -140,7 +137,7 @@ export class MDXCacheAdapter {
     }
 
     try {
-      const contentHash = await this.computeHash(content, frontmatter);
+      const contentHash = await this.computeHash(content, frontmatter, scope);
       const cacheKey = this.getCacheKey(contentHash);
 
       const bundleCode: BundleCode = { code: bundle.compiledCode };
@@ -180,9 +177,13 @@ export class MDXCacheAdapter {
     }
   }
 
-  async invalidateBundle(content: string, frontmatter?: Record<string, unknown>): Promise<void> {
+  async invalidateBundle(
+    content: string,
+    frontmatter?: Record<string, unknown>,
+    scope?: string,
+  ): Promise<void> {
     try {
-      const contentHash = await this.computeHash(content, frontmatter);
+      const contentHash = await this.computeHash(content, frontmatter, scope);
       const cacheKey = this.getCacheKey(contentHash);
 
       await this.manifestStore.deleteBundle(cacheKey);
