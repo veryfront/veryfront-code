@@ -26,8 +26,11 @@ function scopeName(): string | undefined {
 
 /** Register runtime-started callbacks while `scope` is active. */
 async function watchCallbacks(scope: string): Promise<() => Promise<Record<string, unknown>>> {
+  const release = Promise.withResolvers<void>();
+  const connected = Promise.withResolvers<void>();
   const server = net.createServer((socket) => {
-    setTimeout(() => socket.end("x"), 60);
+    connected.resolve();
+    void release.promise.then(() => socket.end("x"));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as net.AddressInfo;
@@ -35,15 +38,6 @@ async function watchCallbacks(scope: string): Promise<() => Promise<Record<strin
   const pending: Promise<void>[] = [];
 
   runWithProjectEnv({ SCOPE: scope }, () => {
-    const signal = AbortSignal.timeout(80);
-    pending.push(
-      new Promise((resolve) => {
-        signal.addEventListener("abort", () => {
-          seen.abort = scopeName() ?? null;
-          resolve();
-        });
-      }),
-    );
     const client = net.connect(port, "127.0.0.1");
     pending.push(
       new Promise((resolve) => {
@@ -55,8 +49,22 @@ async function watchCallbacks(scope: string): Promise<() => Promise<Record<strin
       }),
     );
   });
+  await connected.promise;
 
   return async () => {
+    // Collection starts only after the caller has awaited every import and reset.
+    runWithProjectEnv({ SCOPE: scope }, () => {
+      const signal = AbortSignal.timeout(0);
+      pending.push(
+        new Promise((resolve) => {
+          signal.addEventListener("abort", () => {
+            seen.abort = scopeName() ?? null;
+            resolve();
+          });
+        }),
+      );
+    });
+    release.resolve();
     await Promise.all(pending);
     await new Promise<void>((resolve) => server.close(() => resolve()));
     return seen;
