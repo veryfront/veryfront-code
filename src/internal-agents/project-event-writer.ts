@@ -136,17 +136,17 @@ export function createProjectEventWriter(input: {
     if (closed) throw new Error("Project event writer is closed");
     if (!signal) throw new Error("Project writer lifetime is unbound");
     const aborted = Apply(IsAborted, signal, []) as boolean;
-    const snapshot = await mirror.flush(
-      {
-        abortSignal: deadline
-          ? Apply(AbortSignalAny, AbortSignal, [[signal, deadline]]) as AbortSignal
-          : aborted
-          ? Apply(AbortSignalTimeout, AbortSignal, [30_000]) as AbortSignal
-          : signal,
-        waitForRetries: true,
-        throwOnTimeoutRetry: deadline !== undefined,
-      },
-    );
+    let abortSignal = signal;
+    if (deadline) {
+      abortSignal = Apply(AbortSignalAny, AbortSignal, [[signal, deadline]]) as AbortSignal;
+    } else if (aborted) {
+      abortSignal = Apply(AbortSignalTimeout, AbortSignal, [30_000]) as AbortSignal;
+    }
+    const snapshot = await mirror.flush({
+      abortSignal,
+      waitForRetries: true,
+      throwOnTimeoutRetry: deadline !== undefined,
+    });
     if (!aborted) assertActive();
     if (snapshot.disabled || snapshot.pendingEventCount !== 0) {
       throw new Error("Project event append failed");
