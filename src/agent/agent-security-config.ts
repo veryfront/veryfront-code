@@ -23,6 +23,8 @@ export interface AgentSecurityConfig {
   };
 }
 
+type SecuritySetting = false | AgentSecurityConfig | undefined;
+
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const getPrototypeOf = Object.getPrototypeOf;
 const objectHasOwn = Object.hasOwn;
@@ -76,7 +78,7 @@ function readSetting(
  */
 export function readAgentSecurityConfig(
   security: unknown,
-): { config: false | AgentSecurityConfig | undefined; ignored: string[] } {
+): { config: SecuritySetting; ignored: string[] } {
   if (security === undefined || security === false) return { config: security, ignored: [] };
   if (!isObject(security)) return { config: undefined, ignored: ["security"] };
   const { setting, ignored } = readSetting(security, "security", "output");
@@ -114,7 +116,7 @@ function activeProject(): string | undefined {
 
 /** Whether streamed answers are masked, or `undefined` if the agent does not set it. */
 export function readStreamMasking(
-  security: false | AgentSecurityConfig | undefined,
+  security: SecuritySetting,
 ): boolean | undefined {
   return security === false ? false : security?.output?.filterStreamedPII;
 }

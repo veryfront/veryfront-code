@@ -655,7 +655,7 @@ function readJsonDocument(text: string): JsonDocument | undefined {
   }
   const document: JsonDocument = { text, strings: [], numbers: [], objects: [] };
   const open: number[] = [];
-  const token = /"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?|-?\d[\d.eE+-]*|[{}]/g;
+  const token = /"[^"\\]*(?:\\.[^"\\]*)*"|-?\d[^\s,\]}]*|[{}]/g;
   let match = applyRegExp(regexpExec, token, [text]) as RegExpExecArray | null;
   while (match) {
     addJsonToken(document, open, match);
@@ -672,14 +672,21 @@ function addJsonToken(document: JsonDocument, open: number[], match: RegExpExecA
   } else if (first === CLOSING_BRACE) {
     open.length--;
   } else if (first === QUOTE) {
-    const end = match.index + match[0].length - (match[1]?.length ?? 0);
-    const value = privateJsonParse(privateTextSlice(document.text, match.index, end)) as string;
-    const object = match[1] === undefined ? undefined : open[open.length - 1]!;
+    const end = match.index + match[0].length;
+    const value = privateJsonParse(match[0]) as string;
+    const object = isFollowedByColon(document.text, end) ? open[open.length - 1]! : undefined;
     if (object !== undefined) pushPrivateArray(document.objects[object]!, document.strings.length);
     pushPrivateArray(document.strings, { start: match.index, end, value, object });
   } else {
     pushPrivateArray(document.numbers, textToNumber(match[0]));
   }
+}
+
+/** In valid JSON, only an object key has a colon after it. */
+function isFollowedByColon(text: string, end: number): boolean {
+  const colon = /\s*:/y;
+  colon.lastIndex = end;
+  return applyRegExp(regexpExec, colon, [text]) !== null;
 }
 
 /** Put masked strings in their place. An unchanged string keeps its spelling. */

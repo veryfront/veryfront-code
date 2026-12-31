@@ -277,6 +277,15 @@ function readSourceSecurity(
   }
 }
 
+function securityField(
+  document: Record<string, unknown>,
+  agentId: string,
+  projectId: string | undefined,
+): Pick<RuntimeAgentMarkdownDefinition, "security"> {
+  const security = readSourceSecurity(document, agentId, projectId);
+  return security === undefined ? {} : { security };
+}
+
 /**
  * Code cannot be evaluated here, so a sub-agent whose source mentions `security`
  * may have a setting that this run does not apply.
@@ -326,8 +335,6 @@ export function toRuntimeAgentDefinitionFromAgentDocument(
   const maxSteps = readNumber(document, "max_steps");
   const parallelToolCalls = readOwn(document, "parallel_tool_calls");
 
-  const security = readSourceSecurity(document, expectedAgentId, projectId);
-
   return {
     id: expectedAgentId,
     name: readString(document, "name") ?? expectedAgentId,
@@ -337,7 +344,7 @@ export function toRuntimeAgentDefinitionFromAgentDocument(
     ...(temperature === undefined ? {} : { temperature }),
     ...(maxSteps === undefined ? {} : { maxSteps }),
     ...(typeof parallelToolCalls === "boolean" ? { parallelToolCalls } : {}),
-    ...(security === undefined ? {} : { security }),
+    ...securityField(document, expectedAgentId, projectId),
     ...(isRecord(thinking) && typeof thinking.enabled === "boolean"
       ? {
         thinking: {
