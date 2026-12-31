@@ -73,7 +73,68 @@ async function assertResolvedModuleFile(
   );
 }
 
+function sourceGraph(source?: string) {
+  let reads = 0;
+  const adapter = {
+    ...mockAdapter,
+    fs: {
+      ...mockAdapter.fs,
+      getSourceSnapshotIdentity: () => "release:project:one",
+      getSourceSnapshotVersion: () => 1,
+    },
+  };
+  const readers = {
+    project: (path: string) => {
+      reads++;
+      if (path.startsWith("src/") && path.endsWith(".tsx")) return Promise.resolve(source ?? path);
+      return Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    },
+    framework: () => Promise.resolve(""),
+  };
+  const load = async (id: number) => {
+    const path = `lib/Tool${id}.tsx`;
+    const result = await resolveModuleFile(`_vf_modules/${path}.js`, adapter, undefined, readers);
+    assertEquals(result?.sourceCode, source ?? `src/${path}`);
+  };
+  return { load, reads: () => reads };
+}
+
 describe("resolveModuleFile", () => {
+  it("retains all src fallbacks resolved concurrently on the first load", async () => {
+    const { load, reads } = sourceGraph();
+    const batch = () => Promise.all(Array.from({ length: 16 }, (_, id) => load(id)));
+    await batch();
+    const cold = reads();
+    assertEquals(cold > 16, true);
+    await batch();
+    assertEquals(reads() - cold, 0, "warm concurrent storage calls");
+  });
+
+  it("reuses src fallbacks across a graph larger than one batch", async () => {
+    const { load, reads } = sourceGraph();
+    for (let id = 0; id < 17; id++) await load(id);
+    const cold = reads();
+    assertEquals(cold > 17, true);
+    for (let id = 0; id < 17; id++) await load(id);
+    assertEquals(reads() - cold, 0, "warm sequential storage calls");
+  });
+
+  it("evicts the least recently read source when the byte budget fills", async () => {
+    // Eight 1.9 Mi-character sources fit in 32 MiB at two bytes per character.
+    const { load, reads } = sourceGraph("x".repeat(1_990_000));
+    for (let id = 0; id < 7; id++) await load(id);
+    await Promise.all([load(7), load(7)]);
+    const full = reads();
+    await load(0);
+    assertEquals(reads(), full, "duplicate inserts occupy one entry");
+    await load(8);
+    const afterEviction = reads();
+    await load(0);
+    assertEquals(reads(), afterEviction, "recently used source survives");
+    await load(1);
+    assertEquals(reads() > afterEviction, true, "least recently used source is read again");
+  });
+
   it("caches source-qualified src fallback bytes per project, release and snapshot", async () => {
     let identity = "release:project-a:one";
     let version = 1;

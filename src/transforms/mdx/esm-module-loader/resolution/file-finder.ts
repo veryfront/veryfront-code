@@ -11,7 +11,12 @@ import { getLocalFs } from "../cache/index.ts";
 import { canonicalizeContainedModulePath } from "./module-path.ts";
 import { listModuleSourceCandidates } from "#veryfront/modules/server/module-source-candidates.ts";
 import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
-import { MAX_MDX_MODULE_CODE_BYTES, ModuleSourceLimitError } from "../module-fetcher/limits.ts";
+import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
+import {
+  MAX_MDX_MODULE_CODE_BYTES,
+  MAX_MDX_MODULE_GRAPH_ENTRIES,
+  ModuleSourceLimitError,
+} from "../module-fetcher/limits.ts";
 import { scopeToRequestAuthority } from "#veryfront/platform/adapters/fs/veryfront/request-authority.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 
@@ -54,19 +59,13 @@ const FRAMEWORK_PREFIX = "_veryfront/";
 
 // Source snapshots make admitted bytes reusable across loads. Local files
 // without snapshot metadata are read again so edits remain immediately visible.
-const sourceFiles = new WeakMap<object, Map<string, FileResolutionResult>>();
-const MAX_SOURCE_FILES_PER_FILESYSTEM = 16;
+const sourceFiles = new WeakMap<object, LRUCache<string, FileResolutionResult>>();
 
 async function sourceKey(
   normalizedPath: string,
   adapter: RuntimeAdapter,
   projectDir?: string,
 ): Promise<string | undefined> {
-  const path = canonicalizeContainedModulePath(normalizedPath);
-  if (!path || path.replace(/^_vf_modules\//, "").startsWith(FRAMEWORK_PREFIX)) return undefined;
-  if (!/\.(?:[cm]?[jt]sx?|mdx?)$/.test(path.replace(/\?.*$/s, "").replace(/\.js$/, ""))) {
-    return undefined;
-  }
   const fs = adapter.fs;
   if (!fs.getSourceSnapshotIdentity || !fs.getSourceSnapshotVersion) return undefined;
   try {
@@ -78,7 +77,7 @@ async function sourceKey(
       await fs.getSourceSnapshotIdentity() !== identity ||
       await fs.getSourceSnapshotVersion() !== version
     ) return undefined;
-    return scopeToRequestAuthority(JSON.stringify([projectDir, identity, version, path]));
+    return scopeToRequestAuthority(JSON.stringify([projectDir, identity, version, normalizedPath]));
   } catch {
     // Unavailable snapshot metadata disables reuse, not the source read.
     return undefined;
@@ -92,17 +91,22 @@ async function readCachedSourceFile(
   read: () => Promise<FileResolutionResult | null>,
 ): Promise<FileResolutionResult | null> {
   const key = await sourceKey(normalizedPath, adapter, projectDir);
-  const cache = sourceFiles.get(adapter.fs);
-  const cached = key === undefined ? undefined : cache?.get(key);
+  if (key === undefined) return read();
+
+  // Publish one cache before parallel imports start reading from this filesystem.
+  let cache = sourceFiles.get(adapter.fs);
+  if (!cache) {
+    cache = new LRUCache<string, FileResolutionResult>({
+      maxEntries: 2 * MAX_MDX_MODULE_GRAPH_ENTRIES,
+      maxSizeBytes: 32 * 1024 * 1024,
+    });
+    sourceFiles.set(adapter.fs, cache);
+  }
+  const cached = cache.get(key);
   if (cached) return { ...cached };
   const result = await read();
-  if (result && key !== undefined && await sourceKey(normalizedPath, adapter, projectDir) === key) {
-    const entries = cache ?? new Map<string, FileResolutionResult>();
-    if (entries.size >= MAX_SOURCE_FILES_PER_FILESYSTEM) {
-      entries.delete(entries.keys().next().value!);
-    }
-    entries.set(key, { ...result });
-    sourceFiles.set(adapter.fs, entries);
+  if (result && await sourceKey(normalizedPath, adapter, projectDir) === key) {
+    cache.set(key, { ...result });
   }
   return result;
 }
@@ -150,7 +154,7 @@ export async function resolveModuleFile(
 
   const hasKnownExt = /\.(?:[cm]?[jt]sx?|mdx?)$/.test(filePathWithoutJs);
   if (!isFramework && hasKnownExt) {
-    return await readCachedSourceFile(normalizedPath, adapter, projectDir, async () => {
+    return await readCachedSourceFile(normalized, adapter, projectDir, async () => {
       // The exact file always wins. Index resolvers and directory fallbacks can
       // substitute a sibling, so read that file directly first. An import with
       // another ending (`./X.jsx` for `X.tsx`) falls back like the server render.
