@@ -37,12 +37,15 @@
  * Handover: near its request or age limit, an API, data or page render worker
  * gets a successor. The successor takes one request, and all new ones once it
  * has finished that, or once the old worker stops taking any. The old worker
- * finishes what it runs. Until then the two hold one slot between them, so
- * that a handover never costs other work its worker. A project has at most one
- * handover per kind at a time, and the pool `maxWorkersPerProject` in all.
- * Memory and CPU limits count both workers. A successor that fails before it took a request
- * is tried again after a pause, a few times. Meanwhile the old worker may pass
- * its request and age limits by a tenth, but none of the other limits.
+ * finishes what it runs. Until then the two hold one slot between them, so that
+ * a handover never costs other work its worker. A project has at most one
+ * handover per kind at a time, and the pool one for every five of
+ * `maxPoolSize`, or one if that is less. Budgets of one worker apply to both. A
+ * runner process gets a successor only while the total memory has clear room
+ * for one, and other runners are retired for the total as without it. A
+ * successor that fails before it took a request is tried again after a pause, a
+ * few times. Meanwhile the old worker may pass its request and age limits by a
+ * tenth, but none of the other limits.
  *
  * Middleware keeps its worker while the handlers behind it run, and those may
  * need workers of their own. Its workers therefore have their own slots:
@@ -465,6 +468,10 @@ const HANDOVER_SHARE = 0.9;
 
 /** How far a worker may pass those limits once a successor was started, as a share of them. */
 const HANDOVER_MARGIN = 0.1;
+/** Handovers at a time in the whole pool, as a share of its size. At least one. */
+const HANDOVER_POOL_SHARE = 0.2;
+/** The share of the runners' memory total a successor has to leave free. */
+const HANDOVER_MEMORY_RESERVE = 0.1;
 
 /** Successors tried for one worker, and the pause after the first failure, which then doubles. */
 const MAX_SUCCESSOR_ATTEMPTS = 3;
@@ -556,6 +563,8 @@ interface PoolEntry {
   attributedMemoryBytes: number;
   /** When the current CPU window of this worker's runner began, or null before the first reading. */
   cpuWindowStartedAt: number | null;
+  /** What its runner counted for in the memory total at the last sample. */
+  runnerBytes: number | undefined;
   /** CPU milliseconds the runner had reported when that window began. */
   cpuMsAtWindowStart: number;
   /** The limit this worker breached; set once, before termination. */
@@ -1368,6 +1377,7 @@ export class WorkerPool {
       busyMsInInterval: 0,
       attributedMemoryBytes: 0,
       cpuWindowStartedAt: null,
+      runnerBytes: undefined,
       cpuMsAtWindowStart: 0,
       limitBreach: null,
       breached: Promise.withResolvers<never>(),
@@ -2096,11 +2106,8 @@ export class WorkerPool {
       if (growth === undefined) continue;
       if (growth <= this.config.workerMemoryBudgetBytes) {
         if (measured && bytes !== undefined) {
-          measured.push({
-            projectId,
-            entry,
-            bytes: Math.min(bytes, growth + RUNNER_START_MEMORY_LIMIT_BYTES),
-          });
+          entry.runnerBytes = Math.min(bytes, growth + RUNNER_START_MEMORY_LIMIT_BYTES);
+          measured.push({ projectId, entry, bytes: entry.runnerBytes });
         }
         continue;
       }
@@ -2174,11 +2181,13 @@ export class WorkerPool {
   private enforceRunnerMemoryTotal(measured: MeasuredRunner[]): void {
     const budget = this.config.runnerMemoryTotalBudgetBytes;
     if (budget === 0) return;
+    // The second worker of a handover must not cost any other its place.
+    const counted = measured.filter(({ entry }) => !this.isBesideSlots(entry));
     let total = 0;
-    for (const { bytes } of measured) total += bytes;
+    for (const { bytes } of counted) total += bytes;
     if (total <= budget) return;
 
-    const idle = measured
+    const idle = counted
       .filter(({ projectId, entry }) =>
         this.pool.get(projectId) === entry && !entry.retirementRequested && !this.isBusy(entry)
       )
@@ -2192,7 +2201,7 @@ export class WorkerPool {
     }
     const detail = {
       retired,
-      runners: measured.length,
+      runners: counted.length,
       budgetMiB: Math.round(budget / MIB),
       remainingMiB: Math.round(total / MIB),
     };
@@ -2283,9 +2292,7 @@ export class WorkerPool {
   /** Free a worker's slot. An unused successor goes too, or it would take the slot over. */
   private retireVictim(workerKey: string, entry: PoolEntry, reason: string): void {
     for (const [key, other] of [...this.pool]) {
-      if (other.warmUp?.from === entry && other.activeRequests === 0) {
-        this.requestRetirement(key, other, reason);
-      }
+      if (other.warmUp?.from === entry) this.requestRetirement(key, other, reason);
     }
     this.requestRetirement(workerKey, entry, reason);
   }
@@ -2341,6 +2348,14 @@ export class WorkerPool {
         (entry.retirementRequested || this.pool.get(warmUp.from.workerKey) === warmUp.from);
   }
 
+  /** Whether a request that this worker would have runs on its successor. */
+  private successorServes(entry: PoolEntry): boolean {
+    for (const other of this.pool.values()) {
+      if (other.warmUp?.from === entry && other.activeRequests > 0) return true;
+    }
+    return false;
+  }
+
   /** Workers that hold these slots, of one project or of all. */
   private countWorkers(slots: ReturnType<typeof slotsOf>, projectKey?: string): number {
     let count = 0;
@@ -2362,12 +2377,13 @@ export class WorkerPool {
   ): [string, PoolEntry] | undefined {
     const slots = new Map<string, number>();
     for (const entry of this.pool.values()) {
+      if (this.isBesideSlots(entry)) continue;
       slots.set(entry.projectKey, (slots.get(entry.projectKey) ?? 0) + 1);
     }
     let best: [string, PoolEntry] | undefined;
     for (const [projectId, entry] of this.pool) {
       if (!eligible(entry) || this.isBesideSlots(entry)) continue;
-      if (!this.isTerminal(entry) && this.isBusy(entry)) continue;
+      if (!this.isTerminal(entry) && (this.isBusy(entry) || this.successorServes(entry))) continue;
       if (!best) {
         best = [projectId, entry];
         continue;
@@ -2517,7 +2533,26 @@ export class WorkerPool {
     const age = this.config.maxWorkerAgeMs * HANDOVER_SHARE;
     const isDue = requests > 0 && entry.worker.requestCount >= requests ||
       age > 0 && Date.now() - entry.createdAt >= age;
-    return isDue && handovers < this.config.maxWorkersPerProject;
+    const maximum = Math.max(1, Math.floor(this.config.maxPoolSize * HANDOVER_POOL_SHARE));
+    return isDue && handovers < maximum && this.hasMemoryForSuccessor(entry);
+  }
+
+  /**
+   * Whether the runners' memory total has clear room for a successor that grows
+   * to the size of this worker. A runner not measured yet counts as much.
+   */
+  private hasMemoryForSuccessor(entry: PoolEntry): boolean {
+    const budget = this.config.runnerMemoryTotalBudgetBytes;
+    if (budget === 0) return true;
+    const size = entry.runnerBytes;
+    // Without a runner process of its own a worker is not part of that total.
+    if (size === undefined) return !entry.isProjectProcess;
+    let total = size;
+    for (const other of this.pool.values()) {
+      const expected = other.warmUp?.from.runnerBytes ?? 0;
+      total += Math.max(other.runnerBytes ?? size, expected);
+    }
+    return total <= budget * (1 - HANDOVER_MEMORY_RESERVE);
   }
 
   /**
@@ -2760,7 +2795,7 @@ export class WorkerPool {
     const active = new Map<string, number>();
     for (const entry of this.pool.values()) {
       const key = share(entry);
-      slots.set(key, (slots.get(key) ?? 0) + 1);
+      if (!this.isBesideSlots(entry)) slots.set(key, (slots.get(key) ?? 0) + 1);
       if (entry.activeRequests > 0) {
         active.set(key, (active.get(key) ?? 0) + entry.activeRequests);
       }
