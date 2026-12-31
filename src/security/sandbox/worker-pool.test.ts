@@ -505,13 +505,13 @@ testSuite("WorkerPool", () => {
   let pool: WorkerPool;
 
   beforeEach(() => {
-    pool = new WorkerPool({
+    pool = createControlledPool({
       maxPoolSize: 3,
       idleTimeoutMs: 1_000,
       requestTimeoutMs: 5_000,
       healthCheckIntervalMs: 60_000,
       maxRequestsPerWorker: 100,
-    });
+    }).pool;
   });
 
   afterEach(async () => {
@@ -525,6 +525,7 @@ testSuite("WorkerPool", () => {
 
     const stats = pool.getStats();
     assertEquals(stats.poolSize, 1);
+    assertInstanceOf(worker, ControlledWorker);
   });
 
   it("passes the resolved internal-egress decision to every worker", async () => {
