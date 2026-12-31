@@ -69,15 +69,18 @@ export function publishWorkerRenderReact(react: unknown): void {
   });
 }
 
+function sharedContext(key: string): { Provider?: unknown } | undefined {
+  return (globalThis as Record<symbol, unknown>)[symbolFor(key)] as
+    | { Provider?: unknown }
+    | undefined;
+}
+
 function hasContext(key: string): boolean {
-  return (globalThis as Record<symbol, unknown>)[symbolFor(key)] !== undefined;
+  return sharedContext(key) !== undefined;
 }
 
 function contextProvider(key: string): unknown {
-  const context = (globalThis as Record<symbol, unknown>)[symbolFor(key)] as
-    | { Provider?: unknown }
-    | undefined;
-  return context?.Provider;
+  return sharedContext(key)?.Provider;
 }
 
 function createCommitToken(taken: Map<string, string>): string {

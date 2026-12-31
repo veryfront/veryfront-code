@@ -175,7 +175,6 @@ export type {
 
 // =============================================================================
 // React Hooks (re-exported for convenience)
-// Note: For tree-shaking, prefer importing from 'veryfront/workflow/react'
 // =============================================================================
 export {
   useApproval,

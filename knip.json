@@ -30,7 +30,6 @@
     "src/modules/{import-map,loader-shared,manifest,react-loader,react-loader/ssr-module-loader,server}/index.ts",
     "src/platform/polyfills/*.ts",
     "src/provider/**/_*smoke-test.ts",
-    "src/react/public.ts",
     "src/rendering/client/index.ts",
     "src/rendering/client/{router,prefetch,hmr-runtime,browser-stubs/*}.ts",
     "src/rendering/rsc/client-{boot,dom}.ts",

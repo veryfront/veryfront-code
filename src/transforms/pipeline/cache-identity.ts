@@ -506,8 +506,8 @@ export async function computePipelineConfigIdentity(
     studioEmbed,
     dev,
   });
-  // v7 distinguishes authored double endings from generated module addresses.
-  let identity = "veryfront:transform-pipeline:v7;";
+  // The MDX provider import participates in compiled module identity.
+  let identity = "veryfront:transform-pipeline:v8;";
   if (
     readOwnDataProperty(input, "experimentalDecorators", "Transform pipeline identity") === true
   ) {

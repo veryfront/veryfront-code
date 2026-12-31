@@ -8,7 +8,12 @@
  * @module transforms/shared/source-diagnostics
  */
 
-import { isWithinDirectory } from "#veryfront/utils/path-utils.ts";
+import {
+  isAbsolutePath,
+  isWithinDirectory,
+  joinPath,
+  normalizePath,
+} from "#veryfront/utils/path-utils.ts";
 
 const ESBUILD_SOURCE_DIAGNOSTIC = Symbol.for(
   "veryfront.bundler.esbuild-source-diagnostic",
@@ -83,8 +88,15 @@ export function recordProjectSourceDiagnostic<T extends Error>(
 ): T {
   if (
     (!isEsbuildSourceDiagnostic(cause) && !isParserSourceDiagnostic(cause)) ||
-    !filePath || !projectDir || !/\.(?:tsx?|jsx?|[cm][jt]s)$/.test(filePath) ||
-    !isWithinDirectory(projectDir, filePath)
+    !filePath || !projectDir || !/\.(?:tsx?|jsx?|[cm][jt]s)$/.test(filePath)
+  ) return error;
+  // Stored sources use project-relative paths; local sources use absolute paths.
+  const sourcePath = normalizePath(
+    isAbsolutePath(filePath) ? filePath : joinPath(projectDir, filePath),
+  );
+  if (
+    !isWithinDirectory(projectDir, sourcePath) ||
+    sourcePath.split("/").includes("node_modules")
   ) return error;
   // The compiler can report a source position when the runtime chose the
   // wrong decorator mode. That is not proof of a syntax error in the project.

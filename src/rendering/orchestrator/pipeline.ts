@@ -110,12 +110,14 @@ import {
   startRenderTrial,
   type TrialRenderOptions,
 } from "../project-render-trial.ts";
+import { getProjectRenderStage } from "../project-render-stage.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
 import { findAppRouterComponents } from "./isolated-app-router.ts";
 import {
   assertIsolatedRenderSupported,
+  buildForLaterVisits,
   renderPageInProjectWorker,
 } from "./isolated-page-render.ts";
 import type {
@@ -1613,9 +1615,23 @@ export class RenderPipeline {
         );
       };
       const isolatedStart = performance.now();
-      const isolatedOutput = isolatedRender
-        ? { value: await renderIsolated() }
-        : await trial?.run(renderIsolated, options?.abortSignal);
+      const isolatedOutput = isolatedRender ? { value: await renderIsolated() } : await trial?.run(
+        renderIsolated,
+        options?.abortSignal,
+        buildForLaterVisits({
+          pageInfo,
+          nestedLayouts: layoutResult.nestedLayouts,
+          projectDir: this.config.projectDir,
+          adapter: this.config.adapter,
+          config: this.config.config,
+          pageRenderer: this.config.pageRenderer,
+          options: {
+            clientBoundaries,
+            studioEmbed: mergedOptions.studioEmbed,
+            dependencyPinningDependencies: mergedOptions.dependencyPinningDependencies,
+          },
+        }),
+      );
       if (isolatedOutput) {
         const { ssrResult, pageBundle, ignoresQuery } = isolatedOutput.value;
         // The worker watched the router. Without its word the page counts as dependent.
@@ -2094,6 +2110,7 @@ export class RenderPipeline {
       pageInfo.resolvedRouter ? { ...directories, router: pageInfo.resolvedRouter } : directories,
     );
     return await checkIsolatedPage({
+      lasting: getProjectRenderStage(options.projectId) === "trial",
       pageInfo,
       nestedLayouts,
       layoutBundle,

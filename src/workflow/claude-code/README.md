@@ -938,14 +938,14 @@ worker:
 ```typescript
 // src/workflow/worker/run-entrypoint.ts
 import { RunExecutor } from "../executor/run-executor.ts";
-import { createRedisBackend } from "../backends/redis.ts";
+import { RedisBackend } from "veryfront/workflow";
 import { RedisEventPublisher, streamingClaudeCodeAgent } from "../claude-code/index.ts";
 
 const REDIS_URL = Deno.env.get("REDIS_URL")!;
 const CONCURRENCY = parseInt(Deno.env.get("WORKER_CONCURRENCY") || "2");
 
 // Create Redis backend for run queue
-const backend = createRedisBackend({ url: REDIS_URL });
+const backend = new RedisBackend({ url: REDIS_URL });
 
 // Create run executor
 const executor = new RunExecutor({
@@ -1003,12 +1003,12 @@ Deno.addSignalListener("SIGTERM", async () => {
 ```typescript
 // app/api/agent/start/route.ts
 import type { APIContext } from "veryfront";
-import { createRedisBackend } from "veryfront/workflow/backends/redis";
+import { RedisBackend } from "veryfront/workflow";
 
 export async function POST(ctx: APIContext) {
   const { task, mode, maxIterations } = await ctx.body();
 
-  const backend = createRedisBackend({
+  const backend = new RedisBackend({
     url: Deno.env.get("REDIS_URL")!,
   });
 

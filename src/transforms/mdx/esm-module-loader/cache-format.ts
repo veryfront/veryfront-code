@@ -188,6 +188,8 @@ export function buildMdxEsmCacheSchemaSample() {
     // cache identity (all of them development-compiled) cannot be served to a
     // production render. `cache-format.test.ts` fails if this line is dropped.
     devCompileVariant: MDX_MODULE_DEV_COMPILE_VARIANT,
+    mdxProviderImportSource: "veryfront/mdx",
+    mdxProviderContext: "veryfront.react.mdx-contexts",
     // Older writers published authored JavaScript under the address now
     // reserved for its sibling. Keep their persisted indexes out of this namespace.
     sourcePath: mdxSourceModulePath(CACHE_SCHEMA_SAMPLE_SOURCE_PATH),
@@ -239,6 +241,7 @@ export function buildMdxEsmCacheSchemaSample() {
 
 function buildFrameworkVfModuleCacheSchemaSample() {
   return {
+    mdxProviderContext: "veryfront.react.mdx-contexts",
     moduleFile: formatFrameworkVfModuleCacheFileName(
       CACHE_NAMESPACE_SENTINEL,
       hashCodeHex("/_vf_modules/_veryfront/react/runtime/core.js"),
@@ -303,8 +306,15 @@ export function buildMdxEsmPathCacheKey(
   );
 }
 
-export function buildMdxEsmModuleFileName(contentHash: string): string {
+const TRANSIENT_MODULE_PREFIX = `vfmod-${MDX_ESM_CACHE_NAMESPACE}-transient-`;
+
+export function buildMdxEsmModuleFileName(contentHash: string, transient = false): string {
+  if (transient) return `${TRANSIENT_MODULE_PREFIX}${contentHash}.mjs`;
   return formatMdxEsmModuleFileName(MDX_ESM_CACHE_NAMESPACE, contentHash);
+}
+
+export function isTransientMdxModuleFileName(fileName: string): boolean {
+  return stringStartsWith(fileName, TRANSIENT_MODULE_PREFIX);
 }
 
 export function buildMdxEsmModuleRecoveryCacheKey(

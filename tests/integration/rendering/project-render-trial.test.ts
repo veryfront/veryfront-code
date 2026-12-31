@@ -14,6 +14,8 @@ import {
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { __setIsolatedRenderCheckSinkForTests } from "../../../src/rendering/orchestrator/isolated-page-check.ts";
 import { PROJECT_RENDER_STAGES_ENV } from "../../../src/rendering/project-render-stage.ts";
+import { __clearTranspiledModuleSourceCacheForTests } from "#veryfront/routing/api/module-loader/loader.ts";
+import { __setServerLoadForTests, __spareBuildForTests } from "#veryfront/rendering/spare-build.ts";
 import {
   __resetRenderTrialsForTests,
   __setRenderTrialSinkForTests,
@@ -52,6 +54,7 @@ describe("rendering/project-render-trial", () => {
     Deno.env.delete(RENDER_TRIAL_TIMEOUT_ENV);
     __setIsolatedRenderCheckSinkForTests(undefined);
     __setRenderTrialSinkForTests(undefined);
+    __setServerLoadForTests(undefined);
     __resetRenderTrialsForTests();
     Reflect.deleteProperty(globalThis, "__renderTrialServer");
     takeRuns();
@@ -74,6 +77,12 @@ describe("rendering/project-render-trial", () => {
     // Builds on a busy machine take longer than visitors would wait.
     if (!Deno.env.get(RENDER_TRIAL_TIMEOUT_ENV)) Deno.env.set(RENDER_TRIAL_TIMEOUT_ENV, "10000");
     Deno.env.set(PROJECT_RENDER_STAGES_ENV, `${name}-pages-production:${stage}`);
+    // The machine that runs the tests may be busy.
+    __setServerLoadForTests({
+      hasVisitors: () => false,
+      heapUsedPercent: () => 0,
+      cpuShare: () => Promise.resolve(0),
+    });
     __setIsolatedRenderCheckSinkForTests(() => checked.resolve());
     __setRenderTrialSinkForTests((_message, { projectId, page, outcome, reason }) => {
       // A page that the test before rendered in the background can end only now.
@@ -86,7 +95,12 @@ describe("rendering/project-render-trial", () => {
       environment: "production" as const,
       rsc: false,
       allHandlers: true,
-      files: { "pages/index.tsx": page("home"), "pages/layout.tsx": LAYOUT, ...files },
+      files: {
+        // Renders in the background too, so it doesn't note its runs.
+        "pages/index.tsx": "export default () => <p>shown</p>;\n",
+        "pages/layout.tsx": LAYOUT,
+        ...files,
+      },
     };
     await withStoredSite(site, async (request: SiteRequest) => {
       const visit = (address: string, headers: Record<string, string> = {}) =>
@@ -98,6 +112,8 @@ describe("rendering/project-render-trial", () => {
       assertStringIncludes(await (await visit("/")).text(), "shown");
       await checked.promise;
       takeRuns();
+      await __spareBuildForTests();
+      outcomes.length = 0;
       await test({ visit, outcomes });
     });
   }
@@ -136,6 +152,13 @@ export default () => <p>item {useRouter().params.id}</p>;\n`,
       }
       assertEquals([takeRuns(), outcomes], [["data"], []]);
       Deno.env.set(PROJECT_RENDER_STAGES_ENV, "trial-same-pages-production:trial");
+      // The check kept no builds for a project that was not on trial.
+      for (const address of addresses) {
+        await (await visit(address)).body?.cancel();
+        await __spareBuildForTests();
+      }
+      takeRuns();
+      outcomes.length = 0;
       for (const address of addresses) {
         assertEquals(
           lasting(await assertShown(await visit(address), "<main>")),
@@ -343,6 +366,31 @@ throw result;`,
       });
     });
   }
+
+  it("tries a page with the build of the check, or else after a later one", async () => {
+    await inStage("trial-build", "trial", { "pages/a.tsx": page("a") }, async (trial) => {
+      const { visit, outcomes } = trial;
+      await assertShown(await visit("/a"), "shown");
+      assertEquals([takeRuns(), outcomes.splice(0)], [[], ["pages/a.tsx rendered"]]);
+      // It outlives the builds that visitors wait for.
+      const now = Date.now;
+      Date.now = () => now() + 30 * 60_000;
+      try {
+        await assertShown(await visit("/a"), "shown");
+      } finally {
+        Date.now = now;
+      }
+      assertEquals([takeRuns(), outcomes.splice(0)], [[], []]);
+      __clearTranspiledModuleSourceCacheForTests();
+      // Nobody waits for the build.
+      await assertShown(await visit("/a"), "shown");
+      const waited = [takeRuns(), outcomes.splice(0)];
+      assertEquals(waited, [["a"], ["pages/a.tsx not-built build-follows"]]);
+      await __spareBuildForTests();
+      await assertShown(await visit("/a"), "shown");
+      assertEquals([takeRuns(), outcomes], [[], []]);
+    });
+  });
 
   it("leaves a file that is no page to the server", async () => {
     const files = { "pages/text.ts": 'export default () => new Response("plain");\n' };

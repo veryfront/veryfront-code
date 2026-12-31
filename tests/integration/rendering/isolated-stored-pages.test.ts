@@ -114,3 +114,75 @@ describe("rendering/isolated-stored-pages", () => {
     }
   }
 });
+
+describe("MDX providers in stored pages", () => {
+  afterEach(async () => {
+    for (const flag of FLAGS) Deno.env.delete(flag);
+    await __resetPoolForTests();
+  });
+
+  for (const router of ["pages", "app"] as const) {
+    for (const isolated of [false, true]) {
+      it(`${router}: supplies MDX components with isolation ${isolated}`, async () => {
+        for (const flag of FLAGS) {
+          if (isolated) Deno.env.set(flag, "1");
+          else Deno.env.delete(flag);
+        }
+        await __resetPoolForTests();
+        const wrapper = `import { MDXProvider } from "veryfront/mdx";
+export default ({ children }) => <MDXProvider components={{ h1: "h2", Card: "aside" }}>{children}</MDXProvider>;`;
+        const wrapperPath = router === "pages" && !isolated
+          ? "components/app.tsx"
+          : `${router}/layout.tsx`;
+        await withStoredSite({
+          name: `mdx-provider-${isolated ? "worker" : "host"}`,
+          router,
+          environment: "production",
+          rsc: false,
+          files: {
+            [router === "app" ? "app/page.mdx" : "pages/index.mdx"]:
+              "# Heading\n\n<Card>Card body</Card>\n",
+            [wrapperPath]: wrapper,
+          },
+        }, async (request) => {
+          const response = await runWithExactSourceIntegrationPolicy(
+            { schemaVersion: 1, mode: "unrestricted" },
+            () => request("/", "GET", { accept: "text/html" }),
+          );
+          const html = await response.text();
+          assertEquals(response.status, 200);
+          assertStringIncludes(html, '<h2 id="heading">Heading</h2>');
+          assertStringIncludes(html, "<aside>Card body</aside>");
+        });
+      });
+    }
+  }
+});
+
+describe("MDX in the server component endpoint", () => {
+  for (const route of ["direct", "imported"]) {
+    it(`renders a plain ${route} MDX page without a provider`, () =>
+      withStoredSite({
+        name: `mdx-rsc-${route}`,
+        router: "app",
+        environment: "production",
+        rsc: true,
+        files: {
+          "app/layout.tsx":
+            "export default ({ children }) => <html><body>{children}</body></html>;",
+          "app/direct/page.mdx": "# Heading\n",
+          "app/imported/page.tsx": `import Note from "../../content/note.mdx";
+export default () => <Note />;`,
+          "content/note.mdx": "# Heading\n",
+        },
+      }, async (request) => {
+        const response = await request(`/_veryfront/rsc/render/${route}`);
+        assertEquals(response.status, 200);
+        const heading = '<h1 id="heading">Heading</h1>';
+        assertEquals((await response.json()).html, heading);
+        const stream = await request(`/_veryfront/rsc/stream/${route}`);
+        assertEquals(stream.status, 200);
+        assertStringIncludes(await stream.text(), JSON.stringify(heading));
+      }));
+  }
+});

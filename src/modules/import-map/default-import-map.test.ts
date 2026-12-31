@@ -27,7 +27,6 @@ describe("modules/import-map/default-import-map", () => {
     it("should include Veryfront framework mappings", () => {
       const imports = getImports();
 
-      assert("veryfront/react" in imports, "should have 'veryfront/react' mapping");
       assert("veryfront/head" in imports, "should have 'veryfront/head' mapping");
       assert("veryfront/router" in imports, "should have 'veryfront/router' mapping");
       assert("veryfront/context" in imports, "should have 'veryfront/context' mapping");
@@ -51,7 +50,6 @@ describe("modules/import-map/default-import-map", () => {
           "veryfront/head",
           "veryfront/markdown",
           "veryfront/mdx",
-          "veryfront/react",
           "veryfront/react/context",
           "veryfront/react/fonts",
           "veryfront/react/head",
@@ -65,15 +63,6 @@ describe("modules/import-map/default-import-map", () => {
       assertEquals(
         imports["veryfront/ui"],
         "/_vf_modules/_veryfront/react/components/ui/index.js?ssr=true",
-      );
-    });
-
-    it("should map veryfront/react to the browser public barrel", () => {
-      const imports = getImports();
-
-      assertEquals(
-        imports["veryfront/react"],
-        "/_vf_modules/_veryfront/react/public.js?ssr=true",
       );
     });
 

@@ -4457,6 +4457,13 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "totalElements" }],
     "omitted": "review comment bodies, customer contact details, and survey payloads",
   },
+  "twilio__list_content_templates": {
+    "collectionKeys": ["contents"],
+    "collectionName": "contents",
+    "itemFields": [{ "name": "sid" }, { "name": "friendly_name" }, { "name": "language" }],
+    "outputFields": [{ "name": "meta", "kind": "object" }],
+    "omitted": "template bodies, variables, and provider-specific payload fields",
+  },
   "twilio__list_messages": {
     "collectionKeys": ["messages"],
     "collectionName": "messages",

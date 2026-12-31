@@ -1,3 +1,5 @@
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import type { AgentRunEventSink } from "#veryfront/runtime/model-call-context.ts";
 import { getActiveRunEventSinks } from "#veryfront/runtime/run-event-sink-context.ts";
 import { getRuntimeObservationWriterBinding } from "#veryfront/runtime/runtime-observation-carrier.ts";
 import { getLocalEvalIdentity } from "#veryfront/runtime/local-eval-context.ts";
@@ -21,16 +23,38 @@ export type AgentRunRuntimeContext = Readonly<{
   runId?: string;
 }>;
 
+// Writer scopes are unique to an admission, even when a run ID is reused on retry.
+const hostedContexts = createPrivateWeakStore<object, AgentRunRuntimeContext>();
+
+/** @internal Persist the same UTC facts that the hosted agent will use for inference. */
+export function captureHostedAgentRuntimeContext(
+  sink: AgentRunEventSink,
+): AgentRunRuntimeContext {
+  const writer = getRuntimeObservationWriterBinding(sink);
+  if (!writer) throw new Error("Missing hosted agent writer");
+  writer.assertActive();
+  const context = hostedContexts.get(writer.scope) ??
+    createRuntimeContext(new Date(), writer.scope.canonicalRunId);
+  hostedContexts.set(writer.scope, context);
+  return context;
+}
+
 /** Capture the immutable UTC snapshot for one agent run. */
 export function captureAgentRunRuntimeContext(now = new Date()): AgentRunRuntimeContext {
-  const runStartedAtUtc = now.toISOString();
   const mandatory = getActiveRunEventSinks().mandatory;
   const writer = getRuntimeObservationWriterBinding(mandatory);
   writer?.assertActive();
+  const hostedContext = writer && hostedContexts.get(writer.scope);
+  if (hostedContext) return hostedContext;
   // Hosted runs bind a capture writer only with exact model-call capture enabled;
   // the persisting sink still carries its run's canonical id without it.
   const runId = writer?.scope.canonicalRunId ?? getRunIdentity(mandatory) ??
     getScopedRunIdentity() ?? getLocalEvalIdentity();
+  return createRuntimeContext(now, runId);
+}
+
+function createRuntimeContext(now: Date, runId?: string): AgentRunRuntimeContext {
+  const runStartedAtUtc = now.toISOString();
   return Object.freeze({
     currentTimeUtc: runStartedAtUtc,
     currentDateUtc: privateTextSlice(runStartedAtUtc, 0, 10),

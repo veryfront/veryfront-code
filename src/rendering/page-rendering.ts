@@ -15,7 +15,10 @@ import { flattenRouteParams } from "#veryfront/routing";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { compileServerContent } from "#veryfront/transforms/mdx/compiler/server-content.ts";
 import { isMdxSyntaxError } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
-import { markProjectComponentDiagnostic } from "#veryfront/errors/tenant-classification.ts";
+import {
+  isTenantSourceBuildError,
+  markProjectComponentDiagnostic,
+} from "#veryfront/errors/tenant-classification.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import type { DependencyPinningSourceInput } from "#veryfront/transforms/esm/package-registry.ts";
@@ -527,7 +530,11 @@ export function handleMDXPage(
 
         throw RENDER_ERROR.create({
           detail: `Failed to import MDX page via ESM: ${getErrorMessage(error)}`,
-          context: { slug, error },
+          context: {
+            slug,
+            error,
+            ...(isTenantSourceBuildError(error) ? { tenantBuildFailure: true } : {}),
+          },
         });
       }
     },

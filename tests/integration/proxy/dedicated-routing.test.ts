@@ -1,5 +1,6 @@
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertMatch, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { getFreePort } from "../../_helpers/utils.ts";
 
 const namespace = "veryfront-server-2847395106";
 const ordinaryHost = `${namespace}.${namespace}.svc.cluster.local`;
@@ -44,13 +45,6 @@ async function loopbackPort80Refuses(): Promise<boolean> {
   } catch (error) {
     return error instanceof Deno.errors.ConnectionRefused;
   }
-}
-
-function freePort(): number {
-  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
-  const { port } = listener.addr as Deno.NetAddr;
-  listener.close();
-  return port;
 }
 
 function serveLoopback(handler: (request: Request) => Response) {
@@ -129,10 +123,69 @@ interface RunningProxy {
   request(domain: string, init?: RequestInit & { path?: string }): Promise<Response>;
 }
 
+async function stderrTail(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder();
+  let tail = "";
+  for await (const chunk of stream) {
+    tail = (tail + decoder.decode(chunk, { stream: true })).slice(-2000);
+  }
+  return (tail + decoder.decode()).slice(-2000);
+}
+
+async function waitForProxy(port: number, signal: AbortSignal): Promise<boolean> {
+  while (!signal.aborted) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/_proxy/ready`, { signal });
+      const body = await response.json();
+      if (response.ok && body.service === "veryfront-proxy" && body.status === "ready") {
+        return !signal.aborted;
+      }
+    } catch {
+      // The port may still be unbound or answering for a different server.
+    }
+    if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return false;
+}
+
+async function startProxy(env: Record<string, string>, nextPort: typeof getFreePort) {
+  const deadline = AbortSignal.timeout(60_000);
+  for (let attempt = 1;; attempt++) {
+    const port = await nextPort();
+    const child = new Deno.Command(Deno.execPath(), {
+      args: ["run", "--no-check", "-A", "--unstable-net", "src/proxy/main.ts"],
+      env: { ...env, VERYFRONT_PROXY_URL: `http://127.0.0.1:${port}` },
+      stdout: "null",
+      stderr: "piped",
+    }).spawn();
+    const stderr = stderrTail(child.stderr);
+    const exited = new AbortController();
+    void child.status.then(() => exited.abort());
+    const stop = async () => {
+      if (!exited.signal.aborted) child.kill("SIGKILL");
+      await child.status;
+      return await stderr;
+    };
+
+    // A competing listener can accept the probe without ever answering it.
+    const signal = AbortSignal.any([deadline, exited.signal]);
+    if (await waitForProxy(port, signal)) return { port, stop };
+
+    const tail = await stop();
+    const collision = /AddrInUse|EADDRINUSE|address already in use/i.test(tail);
+    if (collision && attempt < 3 && !deadline.aborted) continue;
+    const reason = deadline.aborted ? "timed out" : `exited with code ${(await child.status).code}`;
+    throw new Error(
+      `Proxy on port ${port} ${reason} before readiness (attempt ${attempt}):\n${tail}`,
+    );
+  }
+}
+
 async function withProxy(
   mode: string,
   run: (proxy: RunningProxy) => Promise<void>,
   pools?: string,
+  nextPort = getFreePort,
 ) {
   const sharedRequests: string[] = [];
   const api = serveLoopback(answerControlPlane);
@@ -141,11 +194,8 @@ async function withProxy(
     return new Response("shared");
   });
   const forward = startForwardProxy();
-  const port = freePort();
-  const child = new Deno.Command(Deno.execPath(), {
-    args: ["run", "--no-check", "-A", "--unstable-net", "src/proxy/main.ts"],
-    env: {
-      VERYFRONT_PROXY_URL: `http://127.0.0.1:${port}`,
+  try {
+    const proxy = await startProxy({
       VERYFRONT_PROXY_API_BASE_URL: `http://127.0.0.1:${api.port}`,
       VERYFRONT_API_INTERNAL_URL: `http://127.0.0.1:${api.port}`,
       VERYFRONT_PROXY_API_CLIENT_ID: "client",
@@ -158,10 +208,20 @@ async function withProxy(
       NODE_ENV: "test",
       CACHE_TYPE: "memory",
       LOG_LEVEL: "error",
-    },
-    stdout: "null",
-    stderr: "null",
-  }).spawn();
+    }, nextPort);
+    try {
+      await run({ sharedRequests, dedicatedRequests: forward.seen, ...proxyClient(proxy.port) });
+    } finally {
+      await proxy.stop();
+    }
+  } finally {
+    await forward.close();
+    await api.server.shutdown();
+    await shared.server.shutdown();
+  }
+}
+
+function proxyClient(port: number) {
   const request: RunningProxy["request"] = async (domain, { path = "/", ...init } = {}) => {
     const client = Deno.createHttpClient({ allowHost: true });
     try {
@@ -198,27 +258,7 @@ async function withProxy(
     }
     return received.split("\r\n")[0]!;
   };
-  try {
-    const deadline = performance.now() + 60_000;
-    while (true) {
-      try {
-        const ready = await fetch(`http://127.0.0.1:${port}/_proxy/ready`);
-        await ready.body?.cancel();
-        if (ready.ok) break;
-      } catch {
-        // Not listening yet.
-      }
-      if (performance.now() > deadline) throw new Error("The proxy did not start");
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    await run({ sharedRequests, dedicatedRequests: forward.seen, request, upgrade });
-  } finally {
-    child.kill("SIGKILL");
-    await child.status;
-    await forward.close();
-    await api.server.shutdown();
-    await shared.server.shutdown();
-  }
+  return { request, upgrade };
 }
 
 // Exercise the proxy's idempotent retry with a bounded body. The transport
@@ -238,6 +278,53 @@ const webSocketHeaders = {
 };
 
 describe("proxy dedicated routing", () => {
+  it("starts on a fresh port when another server takes the first port", async () => {
+    const occupied = serveLoopback(() => new Response("busy", { status: 503 }));
+    let attempts = 0;
+    try {
+      await withProxy(
+        "",
+        async ({ request }) => {
+          assertEquals(await (await request("unassigned.example.test")).text(), "shared");
+        },
+        undefined,
+        async () => ++attempts === 1 ? occupied.port : await getFreePort(),
+      );
+      assertEquals(attempts, 2);
+    } finally {
+      await occupied.server.shutdown();
+    }
+  });
+
+  it("reports the proxy bind error after three occupied ports", async () => {
+    const occupied = serveLoopback(() => new Response("another server"));
+    let attempts = 0;
+    try {
+      const error = await assertRejects(
+        () =>
+          withProxy("", () => Promise.reject(new Error("Unexpected readiness")), undefined, () => {
+            attempts++;
+            return Promise.resolve(occupied.port);
+          }),
+        Error,
+        "exited with code",
+      );
+      assertMatch(String(error), /AddrInUse|EADDRINUSE|address already in use/i);
+      assertEquals(attempts, 3);
+    } finally {
+      await occupied.server.shutdown();
+    }
+  });
+
+  it("surfaces unrelated startup errors on the first attempt", async () => {
+    const error = await assertRejects(
+      () => withProxy("", () => Promise.reject(new Error("Unexpected readiness")), "invalid"),
+      Error,
+      "Invalid VERYFRONT_FRAMEWORK_POOLS configuration",
+    );
+    assertMatch(String(error), /before readiness \(attempt 1\)/);
+  });
+
   it("pins an assigned release to its verified Service without a generic fallback", async () => {
     const pools = JSON.stringify([[CURRENT, "http://current.pool.test"]]);
     await withProxy("true", async ({ request, sharedRequests, dedicatedRequests }) => {

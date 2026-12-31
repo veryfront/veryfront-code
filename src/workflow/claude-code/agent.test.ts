@@ -1,6 +1,13 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  __resetLoggerConfigForTests,
+  __subscribeLogRecordEmitter,
+  type LogEntry,
+  LogLevel,
+  setLogLevel,
+} from "#veryfront/utils/logger/logger.ts";
 import type { ClaudeCodeMode } from "./types.ts";
 
 const TEST_CWD = "/veryfront-test/workspace";
@@ -171,6 +178,39 @@ describe("resolvePermissionMode (via executeAgent)", () => {
 });
 
 describe("executeAgent result mapping", () => {
+  it("labels the Claude Code SDK's internal provider cost in the debug log", async () => {
+    const mock = createMockSDK([{
+      type: "result",
+      subtype: "success",
+      result: "done",
+      num_turns: 2,
+      total_cost_usd: 0.0125,
+      duration_ms: 345,
+    }]);
+    const completions: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (entry.component === "agent-sdk" && entry.message === "Complete:") {
+        completions.push(entry);
+      }
+    });
+    mock.install();
+    try {
+      setLogLevel(LogLevel.INFO);
+      const { executeAgent } = await import("./agent.ts");
+      await executeAgent("test task", { cwd: TEST_CWD, debug: true });
+
+      assertEquals(completions.map((entry) => entry.context), [{
+        turns: 2,
+        claudeCodeSdkInternalProviderCostUsd: 0.0125,
+        duration: 345,
+      }]);
+    } finally {
+      unsubscribe();
+      __resetLoggerConfigForTests();
+      mock.uninstall();
+    }
+  });
+
   it("reports a non-success subtype as a failure and tracks its tool use", async () => {
     const mock = createMockSDK([
       {

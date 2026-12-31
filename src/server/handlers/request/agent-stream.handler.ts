@@ -212,6 +212,7 @@ import { getHostedConfig, type VeryfrontConfig } from "#veryfront/config/loader.
 import {
   capturePlatformDependencySource,
   getVerifiedPlatformToolDependencies,
+  isOperatorLeaseOnlyWriter,
   registerPlatformDependencyOwner,
   verifyOperatorRunTerminalToken,
 } from "#veryfront/agent/service/auth.ts";
@@ -2011,19 +2012,26 @@ export class AgentStreamHandler extends BaseHandler {
           IntrinsicReflectApply(JsonParse, JSON, [rawBody]).projectEventPersistence,
         );
       }
+      const writerProjectId = executionProject?.projectId ?? ctx.projectId;
+      const leaseOnly = !!(projectEventPersistence && runEventAppendToken && writerProjectId) &&
+        await isOperatorLeaseOnlyWriter({
+          token: runEventAppendToken,
+          projectId: writerProjectId,
+          runId: payload.runId,
+        });
       const createEventWriter = (
         cursor: { latestEventId: number; latestExternalEventSequence: number },
       ) => {
         if (!projectEventPersistence || payload.managedRecoveryAdmission || !runEventAppendToken) {
           throw new Error("Invalid project event writer admission");
         }
-        const projectId = executionProject?.projectId ?? ctx.projectId;
-        if (!projectId) throw new Error("Project writer requires an exact project");
+        if (!writerProjectId) throw new Error("Project writer requires an exact project");
         return createProjectEventWriter({
           apiUrl: resolveVeryfrontApiBaseUrlFromHostEnv(),
           runId: payload.runId,
           canonicalRunId: projectEventPersistence.canonicalRunId,
-          projectId,
+          projectId: writerProjectId,
+          leaseOnly,
           threadId: payload.threadId,
           token: runEventAppendToken,
           latestEventId: cursor.latestEventId,

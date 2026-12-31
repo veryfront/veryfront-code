@@ -1,9 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { VeryfrontError } from "#veryfront/errors";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { fingerprintImportMap } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { transformResolvedModuleSource } from "./source-transform.ts";
 
 const noopLog = {
@@ -14,6 +16,111 @@ const noopLog = {
 } as const;
 
 describe("module-fetcher/source-transform", () => {
+  async function transformBuiltinSource(
+    source: string,
+    imports: Record<string, string> = {},
+    dependencies: Record<string, string> | string = {},
+    capturedDependencies?: Readonly<Record<string, string>>,
+  ): Promise<string> {
+    const adapter = createMockAdapter();
+    adapter.fs.files.set(
+      "/project/package.json",
+      typeof dependencies === "string" ? dependencies : JSON.stringify({ dependencies }),
+    );
+    return await transformResolvedModuleSource({
+      sourceCode: source,
+      actualFilePath: "/project/lib/data.tsx",
+      projectDir: "/project",
+      projectId: "project-1",
+      normalizedPath: "_vf_modules/lib/data.tsx.js",
+      projectSlug: "docs",
+      dev: false,
+      adapter,
+      log: noopLog,
+      dependencyPinningDependencies: capturedDependencies,
+      loadImportMap: () => Promise.resolve({ imports }),
+      transformToEsm: (code) => Promise.resolve(code),
+      cacheHttpImportsToLocal: (code) => Promise.resolve({ code }),
+    });
+  }
+
+  it("normalizes bare built-ins in imports, re-exports and dynamic imports with JSX", async () => {
+    const source = `import fs from "fs";
+export { readFile } from "fs/promises";
+import "path";
+export const load = () => import("path/posix");
+export const view = <p>text</p>;
+const example = 'import fs from "fs"';`;
+    assertEquals(
+      await transformBuiltinSource(source),
+      source.replace('from "fs"', 'from "node:fs"')
+        .replace('from "fs/promises"', 'from "node:fs/promises"')
+        .replace('import "path"', 'import "node:path"')
+        .replace('import("path/posix")', 'import("node:path/posix")'),
+    );
+  });
+
+  it("preserves project import-map overrides of builtin names", async () => {
+    const source = `import fs from "fs"; export { readFile } from "fs/promises";`;
+    assertEquals(
+      await transformBuiltinSource(source, { fs: "npm:memfs", "fs/": "npm:memfs/" }, "null"),
+      source,
+    );
+  });
+
+  it("uses project packages before bare built-ins", async () => {
+    assertEquals(
+      await transformBuiltinSource(`import fs from "fs"; import("fs/promises");`, {}, {
+        fs: "1.0.0",
+      }),
+      `import fs from "npm:fs@1.0.0"; import("npm:fs@1.0.0/promises");`,
+    );
+  });
+
+  it("uses the captured dependency declarations even when the manifest changed", async () => {
+    const source = `import fs from "fs"; import path from "path";`;
+    assertEquals(
+      await transformBuiltinSource(source, {}, { fs: "2.0.0", path: "1.0.0" }, { fs: "1.0.0" }),
+      `import fs from "npm:fs@1.0.0"; import path from "node:path";`,
+    );
+  });
+
+  it("uses the registry package named by an npm alias", async () => {
+    assertEquals(
+      await transformBuiltinSource(`import fs from "fs"; import("fs/promises");`, {}, {
+        fs: "npm:@example/fs@^1.0.0",
+      }),
+      `import fs from "npm:@example/fs@^1.0.0"; import("npm:@example/fs@^1.0.0/promises");`,
+    );
+  });
+
+  for (
+    const declaration of [
+      "workspace:*",
+      "file:../fs",
+      "link:../fs",
+      "git+https://example.test/owner/fs.git",
+      "owner/fs#main",
+    ]
+  ) {
+    it(`uses the built-in when a declaration cannot resolve through npm (${declaration})`, async () => {
+      assertEquals(
+        await transformBuiltinSource(`import fs from "fs";`, {}, { fs: declaration }),
+        `import fs from "node:fs";`,
+      );
+    });
+  }
+
+  for (const manifest of ['{"dependencies": {},}', "null", '{"dependencies":{"fs":null}}']) {
+    it(`identifies package.json when its contents are invalid (${manifest})`, async () => {
+      await assertRejects(
+        () => transformBuiltinSource(`import fs from "fs";`, {}, manifest),
+        VeryfrontError,
+        "package.json",
+      );
+    });
+  }
+
   it("recursively transforms public framework entries before caching them", async () => {
     const calls: string[] = [];
     const importMap = { imports: {} };

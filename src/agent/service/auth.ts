@@ -602,15 +602,26 @@ async function readOperatorWriterDependencies(input: HostedServiceRunEventAppend
         [RUN_EVENTS_BINDING],
       )
     ) return undefined;
+    const lease = read("executorLeaseOwner") ?? read("detachedLeaseOwner");
     const claim = read("platformToolDependencies");
     const agentId = read("agentId");
     return {
       ...(typeof agentId === "string" && agentId.length > 0 ? { agentId } : {}),
+      ...(read("workerGeneration") === undefined && typeof lease === "string" && lease.length > 0
+        ? { leaseOnly: true }
+        : {}),
       dependencies: claim === undefined ? undefined : readPlatformToolDependencies(claim),
     };
   } catch {
     return undefined;
   }
+}
+
+/** Only a verified legacy lease may omit worker-generation execution observations. */
+export async function isOperatorLeaseOnlyWriter(input: HostedServiceRunEventAppendTokenInput) {
+  const writer = await readOperatorWriterDependencies(input);
+  return writer !== undefined &&
+    readOwnDataProperty(writer, "leaseOnly", "Operator writer", false) === true;
 }
 
 async function getAuthProvider(

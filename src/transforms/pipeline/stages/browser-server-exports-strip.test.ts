@@ -34,6 +34,18 @@ function occurrences(haystack: string, name: string): number {
   return haystack.match(new RegExp(`\\b${name}\\b`, "g"))?.length ?? 0;
 }
 
+async function stripWithWarnings(code: string) {
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+  try {
+    const result = await stripServerOnlyExports(code, "/srv/projects/site/app/shared/page.tsx");
+    return { result, warnings };
+  } finally {
+    console.warn = original;
+  }
+}
+
 async function assertUnsafeServerDestructuring(code: string): Promise<VeryfrontError> {
   const error = await assertRejects(
     () => stripServerOnlyExports(code, "pages/unsafe-destructuring.tsx"),
@@ -251,6 +263,55 @@ describe("browser-server-exports-strip", () => {
       assertNotIncludes(result, "hashOf");
       assertStringIncludes(result, "getServerData");
       assertNotIncludes(result, "../lib/uses-crypto.js");
+    });
+
+    it("warns once when an emptied data function also has a browser export", async () => {
+      for (const hook of ["getServerData", "getStaticData", "getStaticPaths"]) {
+        for (const direct of [true, false]) {
+          const declaration = `${direct ? "export " : ""}function renderLabel()`;
+          const clause = `export { ${direct ? "" : "renderLabel, "}renderLabel as ${hook} };`;
+          const { result, warnings } = await stripWithWarnings(
+            `${declaration} { return "private label"; }\n${clause}`,
+          );
+
+          assertEquals(result, `${declaration} {\n  throw new Error("server-only");\n}\n${clause}`);
+          assertEquals(warnings.length, 1);
+          const warning = warnings[0] ?? "";
+          assertStringIncludes(warning, "renderLabel");
+          assertStringIncludes(warning, "empty in the browser");
+          assertStringIncludes(warning, "separately");
+          assertStringIncludes(warning, "app/shared/page.tsx");
+          assertNotIncludes(warning, "/srv");
+          assertNotIncludes(warning, "private label");
+        }
+      }
+    });
+
+    it("names a shared function once even with multiple browser and data aliases", async () => {
+      const { warnings } = await stripWithWarnings(
+        `const { renderLabel } = { renderLabel: () => "label" };
+export { renderLabel, renderLabel as label };
+export { renderLabel as getServerData, renderLabel as getStaticData };`,
+      );
+
+      assertEquals(warnings.length, 1);
+      assertStringIncludes(warnings[0] ?? "", "renderLabel");
+      assertNotIncludes(warnings[0] ?? "", "__vfServerOnly");
+    });
+
+    it("does not warn for data functions with no other local value export", async () => {
+      for (
+        const code of [
+          `export function getServerData() { return null; }`,
+          `function load() { return null; }
+export { load as getStaticData, load as getStaticPaths, type load as Loader };
+export type { load };
+export { load as label } from "./other.ts";`,
+          `import { load } from "./other.ts"; export { load, load as getServerData };`,
+        ]
+      ) {
+        assertEquals((await stripWithWarnings(code)).warnings, []);
+      }
     });
 
     it("empties a hook declared before a separate export clause", async () => {

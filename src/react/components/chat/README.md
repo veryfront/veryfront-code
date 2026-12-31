@@ -47,11 +47,11 @@ with `deno task docs` (CI pins Deno 2.9.7 — put it first on `PATH`).
 
 ## Barrels and the parity rule
 
-Three barrels re-export this code, and their export sets are deliberately
+Two barrels re-export this code, and their export sets are deliberately
 _different_. The rule is identity on the shared subset, not one union:
 
 - `veryfront/chat` → [`src/chat/index.ts`](../../../chat/index.ts) — the only
-  one of the three in `deno.json`'s `exports`, so the only one a consumer
+  one of the two in `deno.json`'s `exports`, so the only one a consumer
   project can import. A curated public surface: it takes components from
   [`chat.tsx`](./chat.tsx), adds names that don't live in this directory at all
   (`useChat`, `useAgent`, `useCompletion`, `useStreaming`, `useVoiceInput` from
@@ -62,18 +62,15 @@ _different_. The rule is identity on the shared subset, not one union:
   [`index.ts`](./index.ts) — internal import-map aliases over the same
   [`chat.tsx`](./chat.tsx), plus this directory's theme, token, style-provider
   and color-mode exports that the public surface withholds.
-- [`../../public.ts`](../../public.ts) — the browser barrel served as
-  `veryfront/react` by the generated import map. Also internal: not in
-  `deno.json`'s `exports`.
 
 What is actually enforced, and where:
 
-- **Presence in all three**, for one named subset only:
+- **Presence in both**, for one named subset only:
   `CompoundChatRuntimeExport` in
   [`../../chat-barrels.check.ts`](../../chat-barrels.check.ts) lists the 32
   names (the `ChatInput` leaves, `AgentAvatar`, `ChatEmptyState`,
   `ChatMessagesSkeleton`, `mergeProps`, the headless hooks) that must exist in
-  every barrel; that file also cross-checks `Reasoning`/`ToolCall`, the
+  both barrels; that file also cross-checks `Reasoning`/`ToolCall`, the
   conversation type family, and `ChatInputRootProps` compatibility.
   `deno task lint:chat-ratchets` type-checks it.
 - **Identity** — the same function object, not just the same name — for the ten
@@ -87,13 +84,13 @@ What is actually enforced, and where:
   `veryfront/chat` equals a literal array, so adding or removing a public export
   fails until that array is updated.
 
-So a new export does not automatically belong in all three — pick the surface.
+So a new export does not automatically belong in both — pick the surface.
 Public chat API goes in `src/chat/index.ts` plus its `expectedRuntimeExports`
 entry; something only the React components need belongs in the components
 barrel alone. Either way re-export it from the module that defines it rather
 than re-wrapping — every barrel reading the same source file is what keeps the
 shared names identical — and if it is part of a compound, add it to
-`CompoundChatRuntimeExport` so all three stay in step.
+`CompoundChatRuntimeExport` so both stay in step.
 
 Sub-parts are attached with `Object.assign` (`Chat.Root`, `Message.Content`,
 `ChatInput.Send`, …). The composability lint and
