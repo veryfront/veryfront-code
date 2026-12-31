@@ -19,10 +19,11 @@
  * is the caller's `projectKey` (the host-resolved project id) or, without
  * one, the request's read roots.
  *
- * CPU: a worker is one thread with one event loop. API and data workers
- * multiplex their requests: a request awaiting I/O (a stream, an upstream
- * call, a call back into the same project) yields the thread to the others.
- * Page render workers serve one request at a time. What the CPU budget caps
+ * CPU: a worker is one thread with one event loop. API, data and page render
+ * workers multiplex their requests: a request awaiting I/O (a stream, an
+ * upstream call, a call back into the same project) yields the thread to the
+ * others. Only a streamed page render has its worker to itself, because
+ * cancelling it stops the worker. What the CPU budget caps
  * is the number of busy worker threads: by default a project may keep
  * `max(1, floor(cpus / 2))` threads busy per kind of work (API, data, page
  * render), where `cpus` is the CPU budget the process may actually use (the
@@ -152,8 +153,6 @@ const stringTrim = String.prototype.trim;
 const numberFromString = Number;
 const numberIsSafeInteger = Number.isSafeInteger;
 const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
-/** Page render workers keep their single-request wire protocol. */
-const RENDER_WORKER_REQUEST_CAPACITY = 1;
 const HOST_HEAP_EVICTION_THRESHOLD_PERCENT = 70;
 const HOST_HEAP_EVICTION_FRACTION = 0.25;
 const WORKER_POOL_CONFIG_KEYS = new Set([
@@ -235,8 +234,8 @@ export interface WorkerPoolLimitConfig extends RouteStreamLimits {
    */
   maxWorkerThreadsPerProject: number;
   /**
-   * Most requests one API or data worker runs at once on its thread
-   * (default: 8). Page render workers always run one.
+   * Most requests one API, data or page render worker runs at once on its thread
+   * (default: 8). A streamed page render has its worker to itself.
    */
   maxConcurrentRequestsPerWorker: number;
   /** Most requests one project may have queued; 0 disables queueing (default: 8). */
@@ -481,6 +480,8 @@ interface MeasuredRunner {
 type RunInContext = ReturnType<typeof captureRequestContext>;
 
 interface PoolEntry {
+  /** A streamed render runs, which shares its worker with no other request. */
+  streamsRender: boolean;
   /** The key this worker is pooled under, including any successor suffix. */
   workerKey: string;
   worker: ProjectWorker;
@@ -1310,6 +1311,7 @@ export class WorkerPool {
       runInContext: captureRequestContext(),
       isProjectProcess: runner === "process" && permissions.import === false,
       activeRequests: 0,
+      streamsRender: false,
       overdueRequests: 0,
       retireOnIdle: false,
       retirementRequested: false,
@@ -1510,7 +1512,7 @@ export class WorkerPool {
    * Normal admission still checks permissions, lifecycle and request limits.
    */
   private requestWorkerKey(callerKey: string, kind: WorkerWorkKind): string {
-    if (kind !== "api" && kind !== "data") return callerKey;
+    if (kind !== "api" && kind !== "data" && kind !== "render") return callerKey;
     const { current, free, draining } = this.requestWorkerCandidates(callerKey);
     if (!draining || current?.retirementRequested || current?.activeRequests) {
       return current?.workerKey ?? callerKey;
@@ -1575,6 +1577,7 @@ export class WorkerPool {
       renderer,
       projectKeyOf(projectId, normalizeReadPaths(readPaths)),
       "render",
+      true,
     );
 
     // Armed before the worker starts its own stream timeout, so with equal
@@ -2254,10 +2257,8 @@ export class WorkerPool {
   }
 
   /** In-flight request capacity of one worker. */
-  private workerRequestCapacity(entry: PoolEntry): number {
-    return entry.rendererModuleUrl !== null || entry.kind === "render"
-      ? RENDER_WORKER_REQUEST_CAPACITY
-      : this.config.maxConcurrentRequestsPerWorker;
+  private workerRequestCapacity(entry: PoolEntry, needsWholeWorker: boolean): number {
+    return needsWholeWorker || entry.streamsRender ? 1 : this.config.maxConcurrentRequestsPerWorker;
   }
 
   /** Workers that hold these slots, of one project or of all. */
@@ -2347,6 +2348,7 @@ export class WorkerPool {
     renderer: IsolatedSsrRendererAdmission | undefined,
     projectKey: string,
     kind: WorkerWorkKind,
+    needsWholeWorker = false,
   ): PoolEntry {
     // Chosen at admission, so queued work follows a worker that retires meanwhile.
     const projectId = isProjectWorkKind(kind)
@@ -2355,13 +2357,14 @@ export class WorkerPool {
     const existing = this.pool.get(projectId);
     const reusable = existing !== undefined &&
       this.canReuseFor(existing, readPaths, renderer);
-    if (reusable && existing.activeRequests >= this.workerRequestCapacity(existing)) {
-      throw new WorkerPoolLimitError(
-        "worker_busy",
-        `Worker active request capacity reached (${existing.activeRequests}/${
-          this.workerRequestCapacity(existing)
-        })`,
-      );
+    if (reusable) {
+      const capacity = this.workerRequestCapacity(existing, needsWholeWorker);
+      if (existing.activeRequests >= capacity) {
+        throw new WorkerPoolLimitError(
+          "worker_busy",
+          `Worker active request capacity reached (${existing.activeRequests}/${capacity})`,
+        );
+      }
     }
     const activeLimit = this.config.maxActiveRequestsPerProject;
     if (this.countProjectActive(projectKey, kind) >= activeLimit) {
@@ -2393,7 +2396,7 @@ export class WorkerPool {
         "Worker changed while the request was being admitted",
       );
     }
-    const capacity = this.workerRequestCapacity(entry);
+    const capacity = this.workerRequestCapacity(entry, needsWholeWorker);
     if (entry.activeRequests >= capacity) {
       throw new WorkerPoolLimitError(
         "worker_busy",
@@ -2402,6 +2405,7 @@ export class WorkerPool {
     }
 
     entry.activeRequests++;
+    if (needsWholeWorker) entry.streamsRender = true;
     clearTimeout(entry.idleTimer);
     const now = Date.now();
     entry.lastAccessedAt = now;
@@ -2695,8 +2699,9 @@ export class WorkerPool {
         this.markPreparedModuleCapacityReached(projectId, entry);
       }
       if (response.type === "error" && response.moduleFailed) {
-        if (entry.kind === "api" || entry.kind === "data") entry.retireOnIdle = true;
-        else this.requestRetirement(projectId, entry, "module_failed");
+        if (entry.kind === "api" || entry.kind === "data" || entry.kind === "render") {
+          entry.retireOnIdle = true;
+        } else this.requestRetirement(projectId, entry, "module_failed");
       }
       if (response.type === "route-stream") bodyEnded = response.completion;
       return response;
@@ -2912,6 +2917,7 @@ export class WorkerPool {
 
   private completeRequest(projectId: string, entry: PoolEntry): void {
     if (entry.activeRequests > 0) entry.activeRequests--;
+    if (entry.activeRequests === 0) entry.streamsRender = false;
     if (entry.activeRequests === 0 && entry.busySince !== null) {
       entry.busyMsInInterval += Date.now() - Math.max(entry.busySince, this.lastMemorySampleAt);
       entry.busySince = null;

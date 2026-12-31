@@ -347,7 +347,7 @@ const MAX_SSR_WIRE_TOKEN_CHARS = 256;
 function containUnhandledWorkerFault(event: Event): void {
   apply(eventPreventDefault, event, []);
   if (survivesUnhandledFaults) {
-    // One forgotten promise must not stop the other work this worker runs.
+    // One forgotten promise must not stop the other work or pages this worker runs.
     logUnhandledProjectFault();
     return;
   }
@@ -3766,6 +3766,7 @@ async function renderPreparedPage(
   req: RenderSSRRequest,
   renderer: Readonly<IsolatedSsrRenderer>,
 ): Promise<{ stream: ReadableStream<Uint8Array>; head: () => IsolatedHeadRegistration[] }> {
+  survivesUnhandledFaults = true;
   const react = renderer.react;
   if (!react || !req.pageModule || !req.layoutModules || !req.pageRender) {
     throw new NativeError(
@@ -4533,25 +4534,24 @@ function snapshotControlMessageId(value: unknown): string {
 }
 
 /**
- * Start one request. API, data and method-inspection requests run
- * concurrently: every piece of per-request state they use (env, identity,
- * source policy, trace scope) is passed in the request or held in an
- * AsyncLocalStorage scope, so while one awaits I/O another can run. Page
- * renders keep their serialized queue, because their wire protocol pairs one
- * open execution with one request.
+ * Start one request. API, data and method-inspection requests and renders of
+ * prepared pages run concurrently: every piece of per-request state they use
+ * (env, identity, source policy, trace scope, page head) is passed in the
+ * request or held in an AsyncLocalStorage scope, so while one awaits I/O
+ * another can run. Other renders keep their serialized queue.
  */
 function enqueueWorkerRequest(
   request: WorkerRequest,
   ssrExecution?: SSRExecutionContext,
 ): void {
-  if (request.type !== "render-ssr") {
+  if (request.type !== "render-ssr" || request.pageModule) {
     // Project code may mutate Promise.prototype after its first import, so
     // invoke the captured intrinsic directly.
     // A finished request can no longer use a host service result.
     const finish = (): void => {
       abandonWorkerHostCalls(request.id);
     };
-    apply(promiseThen, processWorkerRequest(request), [finish, finish]);
+    apply(promiseThen, processWorkerRequest(request, ssrExecution), [finish, finish]);
     return;
   }
   requestQueue = apply(promiseThen, requestQueue, [

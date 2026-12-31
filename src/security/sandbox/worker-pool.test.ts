@@ -188,6 +188,11 @@ function makeSSRRequest(
   };
 }
 
+/** Lets the pool admit what it can and hand over what has settled. */
+async function settleTurns(): Promise<void> {
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+}
+
 class ControlledWorker {
   readonly projectId: string;
   readonly allowInternalEgress: boolean | undefined;
@@ -2644,17 +2649,78 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals(worker.terminateCalls, 1);
   });
 
-  it("keeps a page render worker to one request at a time", async () => {
+  it("runs page renders at once on one worker, up to its limit", async () => {
+    const controlled = createControlledPool({
+      maxConcurrentRequestsPerWorker: 2,
+      maxQueuedRequestsPerProject: 1,
+    });
+    pool = controlled.pool;
+    const ids = ["r-1", "r-2", "r-3"];
+    const renders = ids.map((id) =>
+      pool!.execute("render-a", ["/tmp"], makeSSRRequest(id, { delivery: "string" }))
+    );
+    await settleTurns();
+    const worker = latestWorker(controlled.workers, "render-a");
+    assertEquals(worker.requests.map(({ id }) => id), ["r-1", "r-2"]);
+    worker.complete("r-2");
+    await renders[1];
+    await settleTurns();
+    assertEquals(worker.requests.map(({ id }) => id), ids);
+    worker.complete("r-1");
+    worker.complete("r-3");
+    await Promise.all(renders);
+    assertEquals(controlled.workers.size, 1);
+  });
+
+  it("keeps other page renders running after one module fails or is cancelled", async () => {
     const controlled = createControlledPool({ maxConcurrentRequestsPerWorker: 8 });
     pool = controlled.pool;
-    const stream = pool.executeStream("render-a", ["/tmp"], makeSSRRequest("r-1"));
-    assertThrows(
-      () => pool!.executeStream("render-a", ["/tmp"], makeSSRRequest("r-2")),
-      VeryfrontError,
-      "active request capacity reached (1/1)",
-    );
-    latestWorker(controlled.workers, "render-a").completeStream("r-1");
+    const cancel = new AbortController();
+    const render = (id: string, signal?: AbortSignal) =>
+      pool!.execute("render-a", ["/tmp"], makeSSRRequest(id, { delivery: "string" }), { signal });
+    const broken = render("broken");
+    const cancelled = render("cancelled", cancel.signal);
+    const healthy = render("healthy");
+    await settleTurns();
+    const worker = latestWorker(controlled.workers, "render-a");
+    worker.failModule("broken");
+    assertEquals((await broken).type, "error");
+    cancel.abort(new Error("visitor left"));
+    await assertRejects(() => cancelled, Error, "visitor left");
+    assertEquals(worker.terminateCalls, 0);
+    worker.complete("healthy");
+    await healthy;
+    assertEquals(worker.terminateCalls, 0);
+    // The failed import goes with the worker once nothing runs on it.
+    worker.complete("cancelled");
+    await settleTurns();
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("gives a streamed page render a worker of its own", async () => {
+    const controlled = createControlledPool({
+      maxConcurrentRequestsPerWorker: 8,
+      maxQueuedRequestsPerProject: 1,
+    });
+    pool = controlled.pool;
+    const text = (id: string) => makeSSRRequest(id, { delivery: "string" });
+    const first = pool.execute("render-a", ["/tmp"], text("text-1"));
+    await settleTurns();
+    const worker = latestWorker(controlled.workers, "render-a");
+    const refused = () => pool!.executeStream("render-a", ["/tmp"], makeSSRRequest("stream"));
+    assertThrows(refused, VeryfrontError, "active request capacity reached (1/1)");
+    worker.complete("text-1");
+    await first;
+
+    const stream = pool.executeStream("render-a", ["/tmp"], makeSSRRequest("stream-1"));
+    const waiting = pool.execute("render-a", ["/tmp"], text("text-2"));
+    await settleTurns();
+    assertEquals(worker.requests.map(({ id }) => id), ["text-1", "stream-1"]);
+    worker.completeStream("stream-1");
     await new Response(stream).arrayBuffer();
+    await settleTurns();
+    worker.complete("text-2");
+    await waiting;
   });
 
   it("admits the project running the fewest requests first when several are queued", async () => {
