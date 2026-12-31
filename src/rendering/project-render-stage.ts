@@ -5,7 +5,9 @@
  * `<project id>:check`. It is empty by default. Under `check` pages render as
  * before, and each release's pages are checked once in the background. Under
  * `trial` the pages that passed also render in the project's worker, and in
- * this process when that fails (`project-render-trial.ts`).
+ * this process when that fails (`project-render-trial.ts`). Under `enforced`
+ * they render only there, as with `WORKER_ISOLATION_SSR` for every project
+ * (`ssr-isolation-gate.ts`).
  *
  * @module rendering/project-render-stage
  */
@@ -14,7 +16,7 @@ import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 
 export const PROJECT_RENDER_STAGES_ENV = "WORKER_ISOLATION_SSR_PROJECTS";
 
-const STAGES = ["check", "trial"] as const;
+const STAGES = ["check", "trial", "enforced"] as const;
 export type ProjectRenderStage = (typeof STAGES)[number];
 
 /** A project listed without a stage this version knows, or twice, has none. */

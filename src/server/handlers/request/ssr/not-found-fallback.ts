@@ -100,7 +100,7 @@ export async function tryNotFoundFallback(
       tryLoadReservedInDirs;
 
     const dirs = await collectAncestorDirs(searchBase, appRoot);
-    if (isHostPageRenderingRefused()) {
+    if (isHostPageRenderingRefused(ctx.projectId)) {
       const file = await findNotFoundFile(ctx, dirs);
       if (!file) return null;
       const markup = await createIsolatedFallbackRender(req, ctx, {

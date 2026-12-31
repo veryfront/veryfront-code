@@ -101,7 +101,6 @@ import { DataFetcher, type FetchDataOptions } from "#veryfront/data/index.ts";
 import { selectDataFunctionFor, selectsServerData } from "#veryfront/data/data-fetcher.ts";
 import {
   isDataIsolationEnabled,
-  isSSRIsolationEnabled,
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { environmentCacheSuffix } from "../environment-cache-suffix.ts";
@@ -112,7 +111,7 @@ import {
 } from "../project-render-trial.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
-import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
+import { projectExecutionUnavailableDetail, rendersOnlyInWorker } from "../ssr-isolation-gate.ts";
 import { findAppRouterComponents } from "./isolated-app-router.ts";
 import {
   assertIsolatedRenderSupported,
@@ -308,8 +307,8 @@ const MAX_PREPARED_DATA_MODULES = 256;
  * Isolated SSR implies isolated data: fetching data on the host would import
  * the very module SSR isolation keeps out of the host realm.
  */
-function isIsolatedDataPath(): boolean {
-  return isDataIsolationEnabled() || isSSRIsolationEnabled();
+function isIsolatedDataPath(projectId: string | undefined): boolean {
+  return isDataIsolationEnabled() || rendersOnlyInWorker(projectId);
 }
 
 type InternalRenderOptions = RenderOptions & {
@@ -772,7 +771,7 @@ export class RenderPipeline {
     options: RenderOptions | undefined,
   ): Promise<PreparedWorkerModule> {
     // The page renders in the worker with these versions, so its data does too.
-    const dependencies = isSSRIsolationEnabled()
+    const dependencies = rendersOnlyInWorker(options?.projectId)
       ? options?.dependencyPinningDependencies
       : undefined;
     const prepare = () =>
@@ -986,7 +985,7 @@ export class RenderPipeline {
       return { params, pageProps, layoutProps };
     }
 
-    if (isIsolatedDataPath()) {
+    if (isIsolatedDataPath(options?.projectId)) {
       const dataResults = await this.fetchIsolatedModuleData(
         modulesToLoad,
         dataContext,
@@ -1436,7 +1435,7 @@ export class RenderPipeline {
       );
       options = this.withBoundaryMode(options, clientBoundaries);
 
-      const isolatedRender = isSSRIsolationEnabled();
+      const isolatedRender = rendersOnlyInWorker(options?.projectId);
       const internalPreResolvedData = (options as InternalRenderOptions | undefined)?.[
         PRE_RESOLVED_DATA
       ];
@@ -1915,7 +1914,7 @@ export class RenderPipeline {
     }
 
     setupSSRGlobals();
-    if (!isSSRIsolationEnabled()) this.prefetchReactRuntime(options);
+    if (!rendersOnlyInWorker(options?.projectId)) this.prefetchReactRuntime(options);
 
     if (this.config.mode === "development") {
       clearSSRModuleCacheForProject(projectId, { preserveActiveTransforms: true });
@@ -2149,7 +2148,7 @@ export class RenderPipeline {
     queryReads: QueryReads,
     options?: RenderOptions,
   ): Promise<PageDataResponse> {
-    const isolatedRender = isSSRIsolationEnabled();
+    const isolatedRender = rendersOnlyInWorker(options?.projectId);
     setupSSRGlobals();
     const dependencyPinningSource = options?.dependencyPinningSource ??
       this.getDependencyPinningSource();
@@ -2376,7 +2375,7 @@ export class RenderPipeline {
 
     try {
       // An isolated page is only compiled here, never imported.
-      const bundleResult = isSSRIsolationEnabled()
+      const bundleResult = rendersOnlyInWorker(options?.projectId)
         ? await prepareMDXPageBundles(pageInfo, this.config.projectDir, {
           studioEmbed: options?.studioEmbed,
           abortSignal: options?.abortSignal,
@@ -2538,7 +2537,7 @@ export class RenderPipeline {
       // The page cannot be rendered here, or not now: its data without styles
       // would be cached as a good answer.
       if (
-        isSSRIsolationEnabled() &&
+        rendersOnlyInWorker(options?.projectId) &&
         (projectExecutionUnavailableDetail(error) !== undefined ||
           error instanceof WorkerPoolLimitError)
       ) {

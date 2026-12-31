@@ -61,7 +61,7 @@ describe("rendering/project-render-trial", () => {
   /** Serve a stored project in the given stage once the check of its release is done. */
   async function inStage(
     name: string,
-    stage: "trial" | "check",
+    stage: "trial" | "check" | "enforced",
     files: Record<string, string>,
     test: (trial: Trial) => Promise<void>,
   ): Promise<void> {
@@ -265,6 +265,72 @@ throw result;`,
       });
     });
   }
+
+  it("renders an enforced project's pages only in its worker", async () => {
+    const files = {
+      "pages/data.tsx": `export const getServerData = () => { ${
+        run("data")
+      } return { props: { value: "loaded" } }; };
+export default function Page({ value }) { ${run("page")} return <p>{value}</p>; }\n`,
+      "pages/fails.tsx": page("fails", `if (!(${IN_SERVER})) throw new Error("only there");`),
+      "pages/500.tsx": page("error page"),
+      "pages/404.tsx": page("missing page"),
+      "components/Card.mdx": `# Card <>{${IN_SERVER} ? "server" : "worker"}</>\n`,
+    };
+    await inStage("only-worker", "enforced", files, async ({ visit, outcomes }) => {
+      await assertShown(await visit("/data"), "loaded");
+      for (const _visit of [1, 2]) {
+        const failed = await visit("/fails");
+        assertEquals(failed.status, 500);
+        assertStringIncludes(await failed.text(), "error page");
+      }
+      const missing = await visit("/nowhere");
+      assertEquals(missing.status, 404);
+      assertStringIncludes(await missing.text(), "missing page");
+      assertEquals((await visit("/@components/Card.mdx")).status, 503);
+      await assertShown(await visit("/_veryfront/data/data.json"), "loaded");
+      assertEquals([takeRuns(), outcomes], [[], []]);
+
+      // Another project of the same server is not affected.
+      Deno.env.set(PROJECT_RENDER_STAGES_ENV, "other:enforced");
+      await assertShown(await visit("/data"), "loaded");
+      assertEquals(takeRuns(), ["data", "page"]);
+
+      // Without its worker the page is refused.
+      Deno.env.set(PROJECT_RENDER_STAGES_ENV, "only-worker-pages-production:enforced");
+      using _full = stub(
+        getWorkerPool(),
+        "execute",
+        () => Promise.reject(new WorkerPoolLimitError("project_queue_full", "full")),
+      );
+      const refused = await visit("/data");
+      await refused.body?.cancel();
+      assertEquals(refused.status, 503);
+      assertEquals(takeRuns(), []);
+    });
+  });
+
+  it("renders an enforced project's previews only in its worker, too", async () => {
+    Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
+    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    Deno.env.set(PROJECT_RENDER_STAGES_ENV, "enforced-pages-preview:enforced");
+    await withStoredSite({
+      name: "enforced",
+      router: "pages",
+      environment: "preview",
+      files: { "pages/index.tsx": page("home") },
+    }, async (request) => {
+      const visit = () => request("/", "GET", { accept: "text/html" });
+      await assertShown(
+        await runWithExactSourceIntegrationPolicy(
+          { schemaVersion: 1, mode: "unrestricted" },
+          visit,
+        ),
+        "home",
+      );
+      assertEquals(takeRuns(), []);
+    });
+  });
 
   it("leaves a file that is no page to the server", async () => {
     const files = { "pages/text.ts": 'export default () => new Response("plain");\n' };

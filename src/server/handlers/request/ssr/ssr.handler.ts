@@ -640,7 +640,7 @@ export class SSRHandler extends BaseHandler {
         const overlayWins = failure.kind === "runtime" && isSSRBuildFailure(failure.error);
         if (overlayWins) return;
         // The error page would wait for the same worker pool that is out of room.
-        if (failure.kind === "overloaded" && isHostPageRenderingRefused()) return;
+        if (failure.kind === "overloaded" && isHostPageRenderingRefused(ctx.projectId)) return;
         return (await this.tryCustomErrorFallback(
           applicationRequest,
           ctx,

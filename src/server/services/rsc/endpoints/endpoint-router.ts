@@ -148,7 +148,11 @@ export async function handleRSCEndpoint(
   // the generation-owned isolated RSC graph is connected to the worker
   // renderer, requests without an explicit host capability must not fall back
   // to the host realm. Page isolation refuses them even with that capability.
-  const refusal = rscServerExecutionRefusal(sub, allowHostProjectCodeExecution === true);
+  const refusal = rscServerExecutionRefusal(
+    sub,
+    allowHostProjectCodeExecution === true,
+    projectId,
+  );
   if (refusal !== undefined) {
     const unavailable = createErrorResponseFromDefinition(
       PROJECT_EXECUTION_UNAVAILABLE,
@@ -359,13 +363,17 @@ export async function handleRSCEndpoint(
 }
 
 /** Why this runtime must not serve the endpoint; `undefined` when it may. */
-function rscServerExecutionRefusal(sub: string, hostGranted: boolean): string | undefined {
+function rscServerExecutionRefusal(
+  sub: string,
+  hostGranted: boolean,
+  projectId: string | undefined,
+): string | undefined {
   if (!isRscServerExecutionEndpoint(sub)) return undefined;
   if (!hostGranted) {
     return "RSC server execution requires a dedicated isolated project runtime";
   }
   // The bare stream endpoint answers with fixed framework markup.
-  if (sub === "stream" || !isHostPageRenderingRefused()) return undefined;
+  if (sub === "stream" || !isHostPageRenderingRefused(projectId)) return undefined;
   return SSR_ISOLATION_UNAVAILABLE_DETAIL;
 }
 

@@ -98,7 +98,7 @@ export async function tryErrorPageFallback(
 
     const specificPage = STATUS_PAGES.get(statusCode) ?? null;
 
-    if (isHostPageRenderingRefused()) {
+    if (isHostPageRenderingRefused(ctx.projectId)) {
       const render = createIsolatedFallbackRender(req, ctx, {
         dependencySnapshot,
         nonce: builder.nonce,

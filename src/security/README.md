@@ -627,6 +627,10 @@ repeated. Requests with GET or HEAD can be sent twice. The log line "Render
 trial" has each page's outcome. The server still runs the project's code, so a
 trial separates nothing.
 
+With `<project id>:enforced` every page of the project, also in previews,
+renders only in its worker, as `WORKER_ISOLATION_SSR=1` does for all projects.
+Nothing is rendered in the server instead. Both need `WORKER_ISOLATION_ENABLED=1`.
+
 `WORKER_ISOLATION_SSR=1` renders pages in the project's own worker
 (`rendering/orchestrator/isolated-page-render.ts`). The host keeps routing, page
 and layout resolution, the hydration bundle (a source transform), document

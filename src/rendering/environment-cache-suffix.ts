@@ -5,9 +5,9 @@
  */
 
 import { requireKnownProjectEnv } from "#veryfront/data/project-env.ts";
-import { isSSRIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
 import { getProjectRenderStage } from "./project-render-stage.ts";
+import { rendersOnlyInWorker } from "./ssr-isolation-gate.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 
@@ -30,7 +30,7 @@ const PROCESS_SECRET = crypto.randomUUID();
 export async function environmentCacheSuffix(
   target?: { projectId?: string; environment?: string },
 ): Promise<string> {
-  const isolated = isSSRIsolationEnabled();
+  const isolated = rendersOnlyInWorker(target?.projectId);
   if (!isolated && !triesPages(target)) return "";
   let projectEnv: ReturnType<typeof requireKnownProjectEnv>;
   try {

@@ -63,7 +63,7 @@ export class SnippetHandler extends BaseHandler {
     }
 
     const requiresIsolatedRuntime = requiresIsolatedProjectRuntime(ctx);
-    if (requiresIsolatedRuntime || isHostPageRenderingRefused()) {
+    if (requiresIsolatedRuntime || isHostPageRenderingRefused(ctx.projectId)) {
       return this.respond(
         buildProjectExecutionUnavailableResponse(this.helpers, req, ctx, {
           detail: requiresIsolatedRuntime
