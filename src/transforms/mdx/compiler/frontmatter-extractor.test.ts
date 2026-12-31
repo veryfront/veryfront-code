@@ -74,14 +74,32 @@ Body`;
       assertEquals(result.frontmatter.category, null);
     });
 
-    it("should remove extracted export lines from body", () => {
+    it("should preserve extracted export declarations in the body", () => {
       const content = `export const title = "Test";
 # Heading`;
       const result = extractFrontmatter(content);
 
-      assertEquals(result.body.includes("export const title"), false);
+      assertEquals(result.body, content);
       assertEquals(result.body.includes("# Heading"), true);
     });
+
+    for (const fence of ["```", "~~~~", "  ```"]) {
+      it(`ignores literal exports inside ${JSON.stringify(fence)} code fences`, () => {
+        const content = [
+          fence + "js",
+          'export const title = "Example";',
+          fence.trim().length > 3 ? "```" : "~~~",
+          "export const draft = true;",
+          fence.trim(),
+          "",
+          'export const title = "Page";',
+        ].join("\n");
+        const result = extractFrontmatter(content);
+
+        assertEquals(result.body, content);
+        assertEquals(result.frontmatter, { title: "Page" });
+      });
+    }
 
     it("should handle content with both YAML and export constants", () => {
       const content = `---

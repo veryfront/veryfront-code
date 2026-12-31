@@ -57,6 +57,35 @@ describe("compileMdx frontmatter binding", () => {
     assertEquals(text, "Questions/More");
   });
 
+  it("renders exported literals while retaining them as frontmatter", async () => {
+    const { text, frontmatter } = await compileAndRender([
+      'export const title = "Page";',
+      "export const count = 42;",
+      "export const published = true;",
+      "export const draft = false;",
+      "export const category = null;",
+      "",
+      "<p>{title}/{count}/{String(published)}/{String(draft)}/{String(category)}</p>",
+    ].join("\n"));
+
+    assertEquals(text, "Page/42/true/false/null");
+    assertEquals(frontmatter, {
+      title: "Page",
+      count: 42,
+      published: true,
+      draft: false,
+      category: null,
+    });
+  });
+
+  it("renders export declarations in code fences without collecting metadata", async () => {
+    const sample = 'export const title = "Example";';
+    const { text, frontmatter } = await compileAndRender("```js\n" + sample + "\n```");
+
+    assertEquals(text, sample + "\n");
+    assertEquals(frontmatter, {});
+  });
+
   it("binds an empty object when the page has no frontmatter", async () => {
     const { text } = await compileAndRender("{JSON.stringify(frontmatter)}\n");
     assertEquals(text, "{}");

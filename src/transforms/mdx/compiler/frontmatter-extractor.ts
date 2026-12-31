@@ -58,22 +58,33 @@ function parseExportValue(rawValue: string): unknown {
 
 function extractExportConstants(body: string): { body: string; exports: Record<string, unknown> } {
   const exportRegex =
-    /^export\s+const\s+(\w+)\s*=\s*(['"`][^'"`\n]*['"`]|\d+(?:\.\d+)?|true|false|null)\s*(?:;\s*)?$/gm;
+    /^export[ \t]+const[ \t]+(\w+)[ \t]*=[ \t]*(['"`][^'"`\n]*['"`]|\d+(?:\.\d+)?|true|false|null)[ \t]*;?[ \t]*$/;
 
   const exports: Record<string, unknown> = {};
-  let cleanedBody = body;
-  let match: RegExpExecArray | null;
+  let fence: string | undefined;
+  for (const line of body.split(/\r?\n/)) {
+    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      // A closing fence uses the same character and at least the opening length.
+      if (
+        delimiter && delimiter[1]![0] === fence[0] &&
+        delimiter[1]!.length >= fence.length && delimiter[2]!.trim() === ""
+      ) fence = undefined;
+      continue;
+    }
+    if (delimiter && (delimiter[1]![0] === "~" || !delimiter[2]!.includes("`"))) {
+      fence = delimiter[1];
+      continue;
+    }
 
-  while ((match = exportRegex.exec(body)) !== null) {
+    const match = exportRegex.exec(line);
+    if (!match) continue;
     const key = match[1];
     const rawValue = match[2];
-    if (!key || !rawValue) continue;
-
-    exports[key] = parseExportValue(rawValue);
-    cleanedBody = cleanedBody.replace(match[0], "");
+    if (key && rawValue) exports[key] = parseExportValue(rawValue);
   }
 
-  return { body: cleanedBody, exports };
+  return { body, exports };
 }
 
 export function extractFrontmatter(
