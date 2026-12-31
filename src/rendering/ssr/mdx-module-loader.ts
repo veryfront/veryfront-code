@@ -8,6 +8,7 @@ import { registerCache } from "#veryfront/utils/memory/index.ts";
 import { MDX_RENDERER_MAX_ENTRIES, MDX_RENDERER_TTL_MS } from "#veryfront/utils/constants/cache.ts";
 import { isBrowserEnvironment } from "#veryfront/platform/compat/runtime.ts";
 import type { MDXModule } from "./types.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 const logger = rendererLogger.component("mdx");
 
@@ -48,7 +49,8 @@ export async function loadMDXModule(modulePath: string): Promise<MDXModule> {
     const cached = mdxModuleCache.get(key);
     if (cached) return cached;
 
-    const module = (await import(modulePath)) as MDXModule;
+    const module = (await withImportContextReset(modulePath, (address) =>
+      import(address))) as MDXModule;
     validateMDXModule(module, { modulePath });
     mdxModuleCache.set(key, module);
 
@@ -82,7 +84,8 @@ async function loadAndCacheModule(
   key: string,
   context: Record<string, unknown>,
 ): Promise<MDXModule> {
-  const module = (await import(modulePath)) as MDXModule;
+  const module =
+    (await withImportContextReset(modulePath, (address) => import(address))) as MDXModule;
   validateMDXModule(module, context);
   mdxModuleCache.set(key, module);
   return module;

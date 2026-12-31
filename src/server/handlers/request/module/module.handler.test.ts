@@ -195,6 +195,8 @@ describe("server/handlers/request/module/module.handler", () => {
       );
 
       assertEquals(result.response?.status, 410);
+      assertEquals(result.response?.headers.get("cache-control"), "no-store");
+      assertEquals(result.response?.body, null);
       assertEquals(await result.response?.text(), "");
     });
 
@@ -207,6 +209,7 @@ describe("server/handlers/request/module/module.handler", () => {
       );
 
       assertEquals(result.response?.status, 405);
+      assertEquals(result.response?.headers.get("cache-control"), "no-store");
       assertEquals(result.response?.headers.get("allow"), "GET, HEAD");
     });
   });
