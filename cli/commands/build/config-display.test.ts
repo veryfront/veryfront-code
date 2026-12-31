@@ -131,10 +131,8 @@ describe("build/config-display", () => {
     });
   });
 
-  // Regression: the section break after the dry-run notice was emitted as
-  // `cliLogger.info("")`. The CLI logger preset renders every message as
-  // `  <glyph> <message>`, so an empty message printed a bare "  ● " line
-  // between the notice and "Building...". Same defect the routes command had.
+  // The CLI logger prefixes every message with a glyph; section separators
+  // must not send an empty message through it.
   describe("section separators under the CLI logger preset", () => {
     it("separates the dry-run notice without a bare glyph line", () => {
       const lines = captureCliPresetLines(() => {

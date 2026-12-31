@@ -4,17 +4,11 @@
  *
  * The runtime threads a render mode (`dev`, `mode`, `isLocalProject`) from the
  * request down through SSR component loading, the transform pipeline, the
- * module server, and the RSC renderer. Every one of those seams used to give
- * the flag a development-favouring default, so a call site that forgot to pass
- * it silently got development semantics on a hosted production render:
- * unminified and untree-shaken output, raw transform errors returned to a
- * browser, the whole rendered tree serialized into the RSC payload, and local
- * filesystem paths in a hydration manifest.
+ * module server, and the RSC renderer. A development-favouring default can
+ * expose unminified output, raw transform errors, the full RSC tree, and local
+ * filesystem paths during a hosted render.
  *
- * The fix for the value is to default toward production. The fix for the bug
- * class is this check: a default may not resolve to development, so a future
- * seam that forgets to thread the flag degrades safely instead of quietly
- * downgrading production.
+ * Defaults must resolve toward production so an omitted flag degrades safely.
  *
  * Prefer making the flag a required field over defaulting it at all. Where the
  * call-site count allows that, `deno task typecheck` rejects the omission

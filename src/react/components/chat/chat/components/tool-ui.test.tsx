@@ -835,8 +835,6 @@ describe("ToolCall", () => {
 
     assertStringIncludes(html, "Instructions");
     assertStringIncludes(html, "Fetch the five newest open cases and redact PII.");
-    // Themed via tokens, like the main-chat disclosure it now reuses (which
-    // carries the foreground token, not the softer one the old markup used).
     assertStringIncludes(html, "text-[var(--foreground)]");
     assertEquals(html.includes("text-black"), false);
     assertEquals(html.includes("text-white"), false);

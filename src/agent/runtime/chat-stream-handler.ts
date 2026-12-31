@@ -1380,10 +1380,9 @@ export function processStreamInternal(
     );
   }
 
-  // Production legacy streams previously received status parts from the
-  // provider wrappers. After Gate 2 the extensions emit raw streams, so the
-  // legacy compatibility boundary reinstates the wrapper for source-opened
-  // streams only; pre-opened results keep their historical unwrapped shape.
+  // Legacy streams expect status parts from the provider wrappers, but the
+  // extensions emit raw streams, so the legacy compatibility boundary adds the
+  // wrapper for source-opened streams only; pre-opened results stay unwrapped.
   const requiredFinishPolicy = callbacks?.streamRequiresFinish
     ? resolveRuntimeLifecyclePolicy(callbacks)
     : undefined;

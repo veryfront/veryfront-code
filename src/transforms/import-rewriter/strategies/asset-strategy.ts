@@ -71,18 +71,9 @@ function usageExample(publicUrl: string): string {
 }
 
 /**
- * Reject `import logo from "@/assets/logo.svg"`.
- *
- * Veryfront serves static assets from `public/` at the root path; it has no
- * asset-import model, so there is nothing to rewrite such a specifier to.
- * Previously the alias and relative strategies fell through to their
- * "no extension, add .js" branch and emitted `assets/logo.svg.js`, so the
- * failure surfaced as:
- *
- *     Module not found "file:///_vf_modules/assets/logo.svg.js"
- *
- * naming a file the author never wrote, in a directory that does not exist.
- * Failing here instead names the real file and the supported alternative.
+ * Reject asset imports before alias or relative resolution can append `.js`
+ * to a path such as `assets/logo.svg`. The diagnostic should name the actual
+ * asset and direct the author to serve it from `public/` at the root URL.
  */
 export class AssetStrategy implements ImportRewriteStrategy {
   readonly name = "asset";

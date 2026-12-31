@@ -192,13 +192,8 @@ describe("styles-builder CSS provider sessions", () => {
   });
 
   it("serves unminified CSS when minification is requested without an optimizer", async () => {
-    // Replaces an earlier "fails closed" assertion. Failing closed is right for
-    // a correctness or security property. Minification is neither -- it is a
-    // size optimization whose absence still yields a working page, and no
-    // first-party package registers an engine while the production shell always
-    // asks for minify:true. The old stance could therefore only ever fire as an
-    // outage: every hosted render and every release asset build, including a
-    // freshly scaffolded project, failed on it.
+    // The production shell requests minification even on a default install
+    // without an optimizer. Unminified CSS must still work.
     installProcessor(createProcessor("missing-optimizer"));
 
     const session = acquireCSSGenerationSession(true);

@@ -98,9 +98,7 @@ export const DEFAULT_INCLUDES = [
  * V8 flags baked into the full binary at compile time.
  *
  * Compiled binaries ignore the DENO_V8_FLAGS environment variable at runtime,
- * so a deployment's `--max-old-space-size` setting never reached the release
- * binary: every heap OOM over 30 days died at V8's ~2 GiB default while the
- * manifest verifiably set a higher limit.
+ * so heap limits must be set at compile time rather than in deployment env.
  * `deno compile --v8-flags` serializes the flags into the binary's trailer
  * (`"v8_flags":[...]`), which is the only channel through which a compiled
  * artifact gets them. The baked value is final -- a runtime DENO_V8_FLAGS
@@ -231,10 +229,8 @@ export function createCompileArgs(options: CompileBinaryOptions): string[] {
 /**
  * Names the worker entries a compiled binary is missing.
  *
- * Every include-list check answers "did we ask for this?", which the binary
- * that crash-looped production would have passed -- it was asked for by nobody
- * and no test noticed. This answers "did it actually ship?", which is the only
- * question whose answer differs between a working and a broken binary.
+ * Inspect the compiled artifact rather than the include list: an omitted
+ * worker can pass include-list checks while remaining unavailable at runtime.
  *
  * Matches the embedded VFS entry (`"n":"<file>"`) rather than worker body
  * symbols. `dist/framework-src` ships a renamed copy of the same source as a

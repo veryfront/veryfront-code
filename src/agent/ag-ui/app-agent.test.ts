@@ -1,10 +1,10 @@
 /**
  * The agent an app chats with when its route names none.
  *
- * The `ai-agent` starter used to repeat `"assistant"` in the chat page, the
- * AG-UI route and the tab title, so a project whose agent carries another id
- * published a chat that answered 404 and rendered blank. A route that names no
- * agent resolves it from the project instead.
+ * A hardcoded agent id such as `"assistant"` in the chat page, the AG-UI route
+ * and the tab title makes a project whose agent carries another id publish a
+ * chat that answers 404 and renders blank. A route that names no agent resolves
+ * it from the project instead.
  *
  * @module agent/ag-ui/app-agent.test
  */

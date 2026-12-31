@@ -146,10 +146,9 @@ describe("resolveProdHydrationModulePath", () => {
   });
 
   it("falls back to the serving runtime when a hosted release has no build output at all", async () => {
-    // The hosted API-backed fs lists nonexistent directories as empty instead
-    // of throwing (directory-operations.ts), and hosted release file trees
-    // carry no dist/ output. This is the exact production incident of
-    // 2026-08-18: every hosted release render must not fail closed here.
+    // Hosted releases contain no dist/ output. Their API-backed filesystem
+    // returns an empty list for a missing directory, so an empty result
+    // must allow rendering to continue.
     assertEquals(
       await resolveProdHydrationModulePath({
         fs: releaseFileSystem([]),

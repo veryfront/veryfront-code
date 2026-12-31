@@ -565,8 +565,8 @@ describe("pullCommand", () => {
     const originalApiToken = getEnv("VERYFRONT_API_TOKEN");
 
     try {
-      // A multi-project repository takes the `projects` fallback below the
-      // resolver, which used to pair the ambient token with this apiUrl.
+      // Exercise the multi-project fallback: it must not pair an ambient
+      // token with a repository-configured API URL.
       await Deno.writeTextFile(
         join(tempDir, "veryfront.json"),
         JSON.stringify({

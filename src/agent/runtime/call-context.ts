@@ -737,12 +737,11 @@ function appendSkillContextBlock(
 /**
  * The host's environment facts without the blocks this call renders itself.
  *
- * Dedup used to read the instructions alone, so a host that restated a runtime
- * fact got it stated twice: Studio sent its own `<project_context>` beside the
- * runtime's for every chat turn, and an agent definition or an AG-UI caller
- * that copied that shape still does. Two `<project_context>` elements in one
- * message leave the model two project references to choose between, and the
- * host's copy can name a stale project or branch
+ * A host can restate a runtime fact, such as an agent definition or an AG-UI
+ * caller that sends its own `<project_context>` beside the runtime's. Two
+ * `<project_context>` elements in one message leave the model two project
+ * references to choose between, and the host's copy can name a stale project
+ * or branch
  * (veryfront-issue-inbox#987).
  *
  * The runtime's block is authoritative, so the duplicate goes and the rest of

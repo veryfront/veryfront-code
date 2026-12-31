@@ -163,8 +163,7 @@ describe("release module response cache", () => {
   });
 
   it("builds cache keys within the distributed backend's allowed charset", () => {
-    // Request paths that previously produced HTTP 400 "Cache key contains
-    // invalid characters" from api-cache-backend (issue #5559).
+    // The API cache backend rejects raw paths containing these characters (#5559).
     for (
       const modulePath of [
         "@vite/env",

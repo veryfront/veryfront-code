@@ -5616,7 +5616,7 @@ describe("chat-stream-handler provider-executed tool finalization", () => {
   });
 });
 
-// Codex P1 on veryfront-code#4516: the replay relay writes a PUBLIC RunError, so
+// The replay relay writes a PUBLIC RunError, so
 // a non-provider failure must not carry its own message across. A persistence
 // error can contain a database URL or an internal path, which AGENTS.md forbids
 // in user-facing output.

@@ -1,32 +1,14 @@
 /**
- * Shared test helper: activates the `@veryfront/ext-css-tailwind` extension so
- * core tests that exercise the Tailwind compile path can resolve the
- * `CSSProcessor` contract. That extension is `builtin-deferred` in
- * `first-party-defaults.ts`, so composing it here mirrors what a real install
- * has.
+ * Import this helper for its side effect when testing the Tailwind compile path.
+ * It activates the deferred `CSSProcessor` supplied by `@veryfront/ext-css-tailwind`.
  *
- * This helper deliberately registers NOTHING ELSE. It used to also register a
- * no-op `CSSOptimizationEngine` whenever none was present, which quietly gave
- * every importing suite a capability that no shipped install has:
- * `ext-css-lightning` is `selection: "explicit", rootNpm: false`. The result
- * was that `css-compile.test.ts` and `build-executor.test.ts` stayed green
- * across 100+ steps while every single deploy failed with
- * `Missing extension for contract "CSSOptimizationEngine"`.
+ * Keep the fixture aligned with a default install. `ext-css-lightning` is opt-in.
+ * A global optimizer stub would hide missing `CSSOptimizationEngine` handling.
+ * Tests that need an optimizer must call `installTestCSSOptimizationEngine` or
+ * `withTestCSSOptimizationEngine` explicitly.
  *
- * The rule this encodes: a fixture must compose the extension set the product
- * actually ships. Over-composing turns a suite into a test of a configuration
- * no user has. A test that needs an optimiser must install one explicitly with
- * `installTestCSSOptimizationEngine` / `withTestCSSOptimizationEngine`, so the
- * dependency is visible at the call site.
- *
- * Import this module (for side effects) from any test that exercises the
- * Tailwind compile path via `getCompiler` / `generateTailwindCSS` /
- * `getProjectCSS`.
- *
- * E2E tests that boot the production server via `startProductionServer`
- * must call `registerTailwindExtension()` AFTER server start, because
- * bootstrap's `orchestrateExtensions` runs `teardownAll()` → `reset()`
- * which wipes the top-level registration done at import time.
+ * Call `registerTailwindExtension()` after `startProductionServer()` in E2E tests
+ * because bootstrap resets the extension registry.
  *
  * @module html/styles-builder/__tests__/css-processor-setup
  */

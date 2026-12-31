@@ -1,6 +1,6 @@
 import { rendererLogger } from "#veryfront/utils";
 import { DEFAULT_PREFETCH_DELAY_MS } from "#veryfront/config";
-import { findAnchorElement, isInternalLink } from "./dom-utils.ts";
+import { findAnchorElement, isInternalLink, isPageHref } from "./dom-utils.ts";
 
 const logger = rendererLogger.component("veryfront");
 
@@ -30,6 +30,8 @@ export class NavigationHandlers {
   createClickHandler(callbacks: NavigationCallbacks) {
     return (event: MouseEvent) => {
       if (!(event.target instanceof HTMLElement)) return;
+      // The browser opens these in a new tab or window, or saves the page.
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 
       const anchor = findAnchorElement(event.target);
       if (!anchor || !isInternalLink(anchor)) return;
@@ -56,7 +58,7 @@ export class NavigationHandlers {
       if (event.target.tagName !== "A") return;
 
       const href = event.target.getAttribute("href");
-      if (!href || href.startsWith("http") || href.startsWith("#")) return;
+      if (!href || !isPageHref(href)) return;
 
       if (!this.shouldPrefetchOnHover(event.target)) return;
       if (this.prefetchQueue.has(href)) return;

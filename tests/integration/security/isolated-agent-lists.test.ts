@@ -7,7 +7,9 @@
  */
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
-import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { afterAll, afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { stop as stopEsbuild } from "veryfront/extensions/bundler";
+import { __setProjectBuildLimiterForTests } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import {
@@ -292,6 +294,7 @@ async function useWorkers(wrap: (execute: Execute) => Execute = (execute) => exe
     },
   });
   pool.execute = wrap(pool.execute.bind(pool) as Execute);
+  pool.executeDisposable = wrap(pool.executeDisposable.bind(pool) as Execute);
   __setWorkerPoolForTests(pool);
 }
 
@@ -318,6 +321,11 @@ function projectRanHere(): boolean {
 }
 
 describe("a project described by its own worker", () => {
+  afterAll(async () => {
+    __setProjectBuildLimiterForTests(undefined)?.close();
+    await stopEsbuild();
+  });
+
   beforeEach(async () => {
     setEnv("WORKER_ISOLATION_ENABLED", "1");
     setEnv("WORKER_ISOLATION_AGENTS", "1");

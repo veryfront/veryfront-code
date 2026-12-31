@@ -59,9 +59,8 @@ export function stripLeadingEmptyObjectPlaceholder(rawArgs: string): string {
  *
  * Empirically, overlaps of 1-3 characters are almost always coincidental
  * in streamed JSON (e.g. `"`, `,`, `":`, `,"`). Accepting them as dedup
- * causes silent character drops - the exact pathology observed in staging
- * on 2026-04-15 where `create_file` tool calls arrived at the classifier
- * with 2-5 chars missing from the middle of the buffer. Requiring at
+ * causes silent character drops: `create_file` tool calls arrive at the
+ * classifier with 2-5 chars missing from the middle of the buffer. Requiring at
  * least 4 chars of overlap makes false matches vanishingly unlikely while
  * still honoring the real "retransmitted content-suffix" case pinned by
  * the existing "overlapping suffix dedup" regression test (which relies

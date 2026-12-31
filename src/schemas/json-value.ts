@@ -265,8 +265,8 @@ function snapshotBoundedJsonWithSize(
   let activePath: SnapshotPathNode | undefined;
   try {
     const activeAncestors = new NativeSet<object>();
-    const stack = createWorkList<SnapshotFrame>();
-    stack[0] = { kind: "visit", value, depth: 0, path: undefined };
+    const stack: SnapshotStack = { frames: createWorkList(), size: 1 };
+    stack.frames[0] = { kind: "visit", value, depth: 0, path: undefined };
     const maxKeyBytes = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_KEY_BYTES;
     const containerPolicy: SnapshotContainerPolicy = {
       maxNodes,
@@ -361,10 +361,9 @@ function snapshotBoundedJsonWithSize(
         containerPolicy,
       );
     };
-    while (stack.length > 0) {
-      const frame = stack.length === 0 ? undefined : stack[stack.length - 1];
-      if (!frame) break;
-      stack.length -= 1;
+    while (stack.size > 0) {
+      const frame = stack.frames[--stack.size]!;
+      stack.frames[stack.size] = undefined;
       if (frame.kind === "exit") {
         reflectApply(setDelete, activeAncestors, [frame.value]);
         continue;
@@ -390,10 +389,29 @@ interface SnapshotContainerPolicy {
   readonly detachPrototypes: boolean;
 }
 
+interface SnapshotStack {
+  readonly frames: (SnapshotFrame | undefined)[];
+  size: number;
+}
+
+// Reserve child visits in reverse stack order. Capture descriptors left to
+// right before descending into any child, even for stateful proxies. Reuse
+// the private buffer across siblings instead of resizing it for every pop.
+function reserveChildren(
+  stack: SnapshotStack,
+  exitFrame: Extract<SnapshotFrame, { kind: "exit" }>,
+  count: number,
+): number {
+  stack.frames[stack.size++] = exitFrame;
+  stack.size += count;
+  if (stack.size > stack.frames.length) stack.frames.length = stack.size;
+  return stack.size - 1;
+}
+
 function snapshotArray(
   value: unknown[],
   frame: SnapshotVisitFrame,
-  stack: SnapshotFrame[],
+  stack: SnapshotStack,
   activeAncestors: Set<object>,
   addSerializedBytes: (amount: number) => boolean,
   assign: (frame: SnapshotVisitFrame, canonical: BoundedJsonValue) => void,
@@ -418,38 +436,33 @@ function snapshotArray(
     return invalidSnapshotPath(frame.path);
   }
 
-  const values = createWorkList<unknown>();
+  const canonical: BoundedJsonValue[] = [];
+  if (detachPrototypes) objectSetPrototypeOf(canonical, null);
+  canonical.length = length;
+  const last = reserveChildren(stack, { kind: "exit", value }, length);
   for (let index = 0; index < length; index++) {
     const descriptor = reflectGetOwnPropertyDescriptor(value, `${index}`);
     if (!descriptor || !("value" in descriptor) || descriptor.enumerable !== true) {
       return invalidSnapshotPath(appendSnapshotPath(frame.path, index));
     }
-    values[values.length] = descriptor.value;
-  }
-
-  const canonical: BoundedJsonValue[] = [];
-  if (detachPrototypes) objectSetPrototypeOf(canonical, null);
-  canonical.length = length;
-  assign(frame, canonical);
-  reflectApply(setAdd, activeAncestors, [value]);
-  stack[stack.length] = { kind: "exit", value };
-  for (let index = values.length - 1; index >= 0; index--) {
-    stack[stack.length] = {
+    stack.frames[last - index] = {
       kind: "visit",
-      value: values[index],
+      value: descriptor.value,
       depth: frame.depth + 1,
       parent: canonical,
       key: index,
       path: appendSnapshotPath(frame.path, index),
     };
   }
+  assign(frame, canonical);
+  reflectApply(setAdd, activeAncestors, [value]);
   return null;
 }
 
 function snapshotObject(
   value: object,
   frame: SnapshotVisitFrame,
-  stack: SnapshotFrame[],
+  stack: SnapshotStack,
   activeAncestors: Set<object>,
   addSerializedBytes: (amount: number) => boolean,
   assign: (frame: SnapshotVisitFrame, canonical: BoundedJsonValue) => void,
@@ -470,7 +483,9 @@ function snapshotObject(
     return invalidSnapshotPath(frame.path);
   }
 
-  const values = createWorkList<unknown>();
+  const canonical: { [key: string]: BoundedJsonValue } = {};
+  if (detachPrototypes) objectSetPrototypeOf(canonical, null);
+  const last = reserveChildren(stack, { kind: "exit", value }, ownKeys.length);
   for (let index = 0; index < ownKeys.length; index++) {
     const key = ownKeys[index] as string;
     const childPath = appendSnapshotPath(frame.path, key);
@@ -483,24 +498,17 @@ function snapshotObject(
     if (!descriptor || !("value" in descriptor) || descriptor.enumerable !== true) {
       return invalidSnapshotPath(childPath);
     }
-    values[values.length] = descriptor.value;
-  }
-
-  const canonical: { [key: string]: BoundedJsonValue } = {};
-  if (detachPrototypes) objectSetPrototypeOf(canonical, null);
-  assign(frame, canonical);
-  reflectApply(setAdd, activeAncestors, [value]);
-  stack[stack.length] = { kind: "exit", value };
-  for (let index = values.length - 1; index >= 0; index--) {
-    stack[stack.length] = {
+    stack.frames[last - index] = {
       kind: "visit",
-      value: values[index],
+      value: descriptor.value,
       depth: frame.depth + 1,
       parent: canonical,
-      key: ownKeys[index] as string,
-      path: appendSnapshotPath(frame.path, ownKeys[index] as string),
+      key,
+      path: childPath,
     };
   }
+  assign(frame, canonical);
+  reflectApply(setAdd, activeAncestors, [value]);
   return null;
 }
 

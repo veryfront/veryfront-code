@@ -243,7 +243,7 @@ export interface WorkerPoolLimitConfig extends RouteStreamLimits {
   maxQueuedRequestsPerProject: number;
   /** Most requests queued across all projects (default: 64). */
   maxQueuedRequests: number;
-  /** Longest a queued request waits for admission (default: 10_000). */
+  /** Admission timeout (default: 10_000). Disposable work shares its own deadline with the queue. */
   queueTimeoutMs: number;
   /**
    * Wall-time budget of one admitted request; on expiry the project's worker
@@ -1009,6 +1009,7 @@ export class WorkerPool {
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
   private readonly queue: QueuedAdmission[] = [];
+  private readonly disposableEntries = new Map<string, Set<PoolEntry>>();
   private queueSequence = 0;
   private pumping = false;
   private pumpAgain = false;
@@ -1337,6 +1338,7 @@ export class WorkerPool {
       this.handleWorkerIdle(projectId, entry);
     });
     this.pool.set(projectId, entry);
+    this.disposableEntries.get(callerWorkerKey(projectId))?.add(entry);
 
     logger.debug("Worker created", {
       ...describeWorkerKey(projectId, projectKey),
@@ -1358,6 +1360,16 @@ export class WorkerPool {
     request: WorkerRequest,
     options: WorkerExecuteOptions = {},
   ): Promise<WorkerResponse> {
+    return this.executeOnWorker(projectId, readPaths, request, options);
+  }
+
+  private executeOnWorker(
+    projectId: string,
+    readPaths: string[],
+    request: WorkerRequest,
+    options: WorkerExecuteOptions,
+    callerKey = projectId,
+  ): Promise<WorkerResponse> {
     const { signal } = options;
     let callerProjectKey: string | undefined;
     try {
@@ -1378,7 +1390,7 @@ export class WorkerPool {
           : undefined;
         const admittedReadPaths = renderer ? [...readPaths, ...renderer.readPaths] : readPaths;
         const projectKey = callerProjectKey ??
-          projectKeyOf(projectId, normalizeReadPaths(readPaths));
+          projectKeyOf(callerKey, normalizeReadPaths(readPaths));
         const kind = workKindOf(request);
         const canRetryCapacity = hasPreparedModule(request);
         let capacityRolloverConsumed = false;
@@ -1403,7 +1415,13 @@ export class WorkerPool {
           }
 
           let entry: PoolEntry;
+          let queuedAt: number | undefined;
           try {
+            // A private worker cannot multiplex slow calls. Let them queue within
+            // the call budget, subject to the same queue, CPU and worker limits.
+            const callBudget = isWork && this.disposableEntries.has(projectId)
+              ? request.timeoutMs
+              : undefined;
             const admitted = this.acquire(
               projectId,
               admittedReadPaths,
@@ -1411,7 +1429,9 @@ export class WorkerPool {
               projectKey,
               kind,
               signal,
+              callBudget,
             );
+            if (callBudget !== undefined && admitted instanceof Promise) queuedAt = Date.now();
             // Immediate admission stays synchronous so the worker receives the
             // request in the caller's turn; only queued admissions await.
             entry = admitted instanceof Promise ? await admitted : admitted;
@@ -1438,6 +1458,7 @@ export class WorkerPool {
             signal,
             options.hostServices,
             options.waitForStop,
+            queuedAt,
           );
 
           if (response.type !== "prepared-module-capacity") return response;
@@ -1650,6 +1671,33 @@ export class WorkerPool {
       releaseAdmission();
       releaseReader();
       throw error;
+    }
+  }
+
+  /** Runs one request in a fresh worker and stops it before returning to the caller. */
+  async executeDisposable(
+    projectId: string,
+    readPaths: string[],
+    request: Extract<WorkerRequest, { type: "run-work" }>,
+    options: WorkerExecuteOptions = {},
+  ): Promise<WorkerResponse> {
+    const workerId = `work-ephemeral-${crypto.randomUUID()}`;
+    const entries = new Set<PoolEntry>();
+    this.disposableEntries.set(workerId, entries);
+    try {
+      return await this.executeOnWorker(workerId, readPaths, request, {
+        ...options,
+        waitForStop: true,
+      }, projectId);
+    } finally {
+      try {
+        for (const entry of entries) {
+          this.requestRetirement(entry.workerKey, entry, "explicit");
+          await this.terminateEntry(entry);
+        }
+      } finally {
+        this.disposableEntries.delete(workerId);
+      }
     }
   }
 
@@ -2372,6 +2420,7 @@ export class WorkerPool {
     projectKey: string,
     kind: WorkerWorkKind,
     signal?: AbortSignal,
+    queueTimeoutMs = this.config.queueTimeoutMs,
   ): PoolEntry | Promise<PoolEntry> {
     let waitReason: Error;
     try {
@@ -2424,15 +2473,17 @@ export class WorkerPool {
         settled: false,
         retireAfterAdmission: false,
       };
-      queued.timer = setTimeout(() => {
-        this.settleQueued(queued);
-        reject(
-          new WorkerPoolLimitError(
-            "queue_timeout",
-            `Request waited ${this.config.queueTimeoutMs}ms for a worker without admission`,
-          ),
-        );
-      }, this.config.queueTimeoutMs);
+      queued.timer = runOutsideRequests(() =>
+        setTimeout(() => {
+          this.settleQueued(queued);
+          reject(
+            new WorkerPoolLimitError(
+              "queue_timeout",
+              `Request waited ${queueTimeoutMs}ms for a worker without admission`,
+            ),
+          );
+        }, queueTimeoutMs)
+      );
       // A cancelled request leaves the queue and is never admitted.
       if (signal) {
         const onAbort = () => {
@@ -2588,6 +2639,7 @@ export class WorkerPool {
     signal: AbortSignal | undefined,
     hostServices?: WorkerHostServices,
     waitForStop = false,
+    queuedAt?: number,
   ): Promise<WorkerResponse> {
     const release = Promise.withResolvers<never>();
     release.promise.catch(ignoreSettlement);
@@ -2624,6 +2676,13 @@ export class WorkerPool {
     };
     try {
       signal?.throwIfAborted();
+      if (queuedAt !== undefined && request.type === "run-work") {
+        const timeoutMs = request.timeoutMs - Math.max(0, Date.now() - queuedAt);
+        if (timeoutMs <= 0) {
+          throw new WorkerPoolLimitError("queue_timeout", "Tool deadline expired during admission");
+        }
+        request = { ...request, timeoutMs };
+      }
       signal?.addEventListener("abort", onAbort, { once: true });
       const response = await this.runAdmitted(
         projectId,
@@ -2644,8 +2703,27 @@ export class WorkerPool {
     } finally {
       signal?.removeEventListener("abort", onAbort);
       const settled = released ? workerSettled?.then(() => lingers) : lingers;
+      // A disposable call keeps its admission until the private worker has stopped.
+      if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) {
+        if (settled !== undefined) await this.waitForCleanup(settled);
+        await this.terminateEntry(entry);
+        this.disposableEntries.get(callerWorkerKey(projectId))?.delete(entry);
+      }
       this.completeAfter(projectId, entry, bodyEnded ?? settled);
       if (waitForStop) await settled;
+    }
+  }
+
+  /** Let the abort handler finish, even if the worker has yet to acknowledge cancellation. */
+  private async waitForCleanup(settled: Promise<void>): Promise<void> {
+    const grace = Promise.withResolvers<void>();
+    const timer = runOutsideRequests(() =>
+      setTimeout(grace.resolve, this.config.streamCancelGraceMs)
+    );
+    try {
+      await Promise.race([settled, grace.promise]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -2917,6 +2995,8 @@ export class WorkerPool {
   }
 
   private tryFinalizeRetirement(projectId: string, entry: PoolEntry): boolean {
+    // Hold disposable admission until the runner's asynchronous shutdown has finished.
+    if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) return false;
     if (this.pool.get(projectId) !== entry) return true;
     if (!this.isTerminal(entry) && this.isBusy(entry)) return false;
 
@@ -3300,13 +3380,7 @@ export function isWorkerIsolationEnabled(): boolean {
   return _apiIsolation;
 }
 
-/**
- * The one place that decides which realm a project API route executes in.
- *
- * `routing/api/handler.ts` and both sites in `routing/api/route-executor.ts`
- * used to recompute this independently, which is why patching only the handler
- * moved the failure instead of removing it.
- */
+/** The API handler and route executor must agree on the execution realm for each route. */
 export function isHostRealmApiExecution(allowHostProjectCodeExecution: boolean): boolean {
   return allowHostProjectCodeExecution === true && !isWorkerIsolationEnabled();
 }

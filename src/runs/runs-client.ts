@@ -724,8 +724,7 @@ export class VeryfrontRunsClient {
   }
 }
 
-// `get()` was the name of `getRun()` before 0.1.1296 and returned the flat run record. The
-// types no longer declare it; deployed projects can still call it.
+// Deployed projects can call the untyped `get()` alias and expect a flat run record.
 Object.defineProperty(VeryfrontRunsClient.prototype, "get", {
   configurable: true,
   writable: true,

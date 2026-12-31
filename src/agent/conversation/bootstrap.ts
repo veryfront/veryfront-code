@@ -380,7 +380,7 @@ export async function bootstrapConversationAgentRun(input: {
   runtimeTargetEnvironmentId?: string | null;
   branchId?: string | null;
 }): Promise<BootstrapConversationAgentRunResult> {
-  // Standalone self-admission was removed. Fail before any conversation or
+  // There is no standalone self-admission. Fail before any conversation or
   // message write so a missing capability cannot leave an orphaned handoff.
   const admitRun = input.admitRun;
   if (!admitRun) {
