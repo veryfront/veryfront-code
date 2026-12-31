@@ -28,9 +28,6 @@ const MAX_MODULE_BASE_URL_LENGTH = MAX_MODULE_PATH_LENGTH * 2;
 /** Precomputed regex for absolute paths containing a source directory */
 const ABSOLUTE_SOURCE_PATH_PATTERN = new RegExp(`/${SOURCE_PATH_PATTERN.source}`);
 
-/** Precomputed regex for relative paths starting with a source directory */
-const RELATIVE_SOURCE_PATH_PATTERN = new RegExp(`^${SOURCE_PATH_PATTERN.source}`);
-
 type ReleaseAssetGlobal = typeof globalThis & {
   __veryfrontReleaseAssetModules?: unknown;
   __veryfrontStudioEmbed?: boolean;
@@ -129,7 +126,8 @@ function resolveReleaseAssetModuleUrl(path: string): string | null {
     return null;
   }
 
-  const key = normalizeReleaseAssetModulePath(path);
+  const normalized = normalizeReleaseAssetModulePath(path);
+  const key = MODULE_SERVER_PATH_PATTERN.test(path) ? normalized.replace(/\.js$/, "") : normalized;
   const exactUrl = readOwnReleaseAssetUrl(releaseAssetModules, key);
   if (exactUrl) return exactUrl;
 
@@ -137,13 +135,14 @@ function resolveReleaseAssetModuleUrl(path: string): string | null {
   // through to a sibling extension can execute code that was not requested.
   if (AUTHORED_SOURCE_EXT_PATTERN.test(key)) return null;
 
+  let match: string | null = null;
   for (const ext of RELEASE_ASSET_SOURCE_SUFFIXES) {
-    const candidate = key + ext;
-    const candidateUrl = readOwnReleaseAssetUrl(releaseAssetModules, candidate);
-    if (candidateUrl) return candidateUrl;
+    const candidate = readOwnReleaseAssetUrl(releaseAssetModules, key + ext);
+    if (!candidate) continue;
+    if (match) return null;
+    match = candidate;
   }
-
-  return null;
+  return match;
 }
 
 interface ModulePathParts {
@@ -166,9 +165,6 @@ function stripModuleServerPrefix(path: string): string {
 
 function normalizeModuleIdentity(key: string): string {
   if (JAVASCRIPT_SOURCE_EXT_PATTERN.test(key)) return key;
-  if (AUTHORED_SOURCE_EXT_PATTERN.test(key)) {
-    return key.replace(AUTHORED_SOURCE_EXT_PATTERN, ".js");
-  }
   return `${key}.js`;
 }
 
@@ -181,8 +177,7 @@ function normalizeExistingModuleRequestPath(path: string): string {
 
 function normalizeLogicalModulePath(path: string): string {
   const parts = splitModulePathSuffix(path);
-  const match = parts.path.match(ABSOLUTE_SOURCE_PATH_PATTERN) ??
-    parts.path.match(RELATIVE_SOURCE_PATH_PATTERN);
+  const match = parts.path.startsWith("/") ? ABSOLUTE_SOURCE_PATH_PATTERN.exec(parts.path) : null;
 
   if (!match) return `${stripModuleServerPrefix(parts.path)}${parts.suffix}`;
   return `${match[1]}/${match[2]}.${match[3]}${parts.suffix}`;
@@ -192,7 +187,7 @@ function normalizeLogicalModuleRequestPath(path: string): string {
   const parts = splitModulePathSuffix(normalizeLogicalModulePath(path));
   const key = stripModuleServerPrefix(parts.path);
 
-  return `${normalizeModuleIdentity(key)}${parts.suffix}`;
+  return `${key}.js${parts.suffix}`;
 }
 
 export function getModuleServerUrl(): string {
@@ -316,7 +311,8 @@ export function getPathToModuleUrlScript(): string {
         return null;
       }
 
-      const key = normalizeReleaseAssetModulePath(path);
+      const normalized = normalizeReleaseAssetModulePath(path);
+      const key = moduleServerPathPattern.test(path) ? normalized.replace(/\\.js$/, '') : normalized;
       const exactUrl = readOwnReleaseAssetUrl(releaseAssetModules, key);
       if (exactUrl) return exactUrl;
 
@@ -326,18 +322,16 @@ export function getPathToModuleUrlScript(): string {
       if (authoredSourceExtensionPattern.test(key)) return null;
 
       const extensions = ${JSON.stringify(RELEASE_ASSET_SOURCE_SUFFIXES)};
+      let match = null;
       for (const ext of extensions) {
-        const candidate = key + ext;
-        const candidateUrl = readOwnReleaseAssetUrl(releaseAssetModules, candidate);
-        if (candidateUrl) return candidateUrl;
+        const candidate = readOwnReleaseAssetUrl(releaseAssetModules, key + ext);
+        if (!candidate) continue;
+        if (match) return null;
+        match = candidate;
       }
-
-      return null;
+      return match;
     }
 
-    const authoredSourceExtensionPattern = new RegExp(${
-    JSON.stringify(AUTHORED_SOURCE_EXT_PATTERN.source)
-  });
     const javascriptSourceExtensionPattern = new RegExp(${
     JSON.stringify(JAVASCRIPT_SOURCE_EXT_PATTERN.source)
   });
@@ -356,9 +350,6 @@ export function getPathToModuleUrlScript(): string {
 
     function normalizeModuleIdentity(key) {
       if (javascriptSourceExtensionPattern.test(key)) return key;
-      if (authoredSourceExtensionPattern.test(key)) {
-        return key.replace(authoredSourceExtensionPattern, '.js');
-      }
       return key + '.js';
     }
 
@@ -375,8 +366,7 @@ export function getPathToModuleUrlScript(): string {
       `(${SOURCE_DIRS.join("|")})/(.+)\\.(${SOURCE_EXTENSIONS.join("|")})$`,
     )
   });
-      let match = parts.path.match(new RegExp('/' + pattern.source));
-      match = match || parts.path.match(new RegExp('^' + pattern.source));
+      const match = parts.path.startsWith('/') ? new RegExp('/' + pattern.source).exec(parts.path) : null;
       if (!match) return stripModuleServerPrefix(parts.path) + parts.suffix;
       return match[1] + '/' + match[2] + '.' + match[3] + parts.suffix;
     }
@@ -384,7 +374,7 @@ export function getPathToModuleUrlScript(): string {
     function normalizeLogicalModuleRequestPath(path) {
       const parts = splitModulePathSuffix(normalizeLogicalModulePath(path));
       const key = stripModuleServerPrefix(parts.path);
-      return normalizeModuleIdentity(key) + parts.suffix;
+      return key + '.js' + parts.suffix;
     }
 
     function pathToModuleUrl(path, baseUrl) {

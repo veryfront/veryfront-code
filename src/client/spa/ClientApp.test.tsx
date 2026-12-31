@@ -15,8 +15,8 @@ async function writeModule(
   source: string,
 ): Promise<void> {
   // The file URL fixture models the module server after source compilation:
-  // authored source paths are requested through one canonical `.js` endpoint.
-  const compiledPath = relativePath.replace(/\.(?:tsx|ts|jsx|mdx|md)$/, ".js");
+  // authored source paths retain their filename before the transport suffix.
+  const compiledPath = `${relativePath}.js`;
   const filePath = `${tempDir}/${compiledPath}`;
   const directory = filePath.slice(0, filePath.lastIndexOf("/"));
   await mkdir(directory, { recursive: true });

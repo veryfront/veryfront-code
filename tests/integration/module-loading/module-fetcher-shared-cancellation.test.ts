@@ -8,7 +8,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { afterAll, afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
-import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { __injectCachesForTests } from "#veryfront/transforms/esm/transform-cache.ts";
 import { clearModulePathCache } from "#veryfront/transforms/mdx/esm-module-loader/cache/index.ts";
 import {
@@ -64,32 +64,26 @@ async function step(promise: Promise<void>, name: string): Promise<void> {
  */
 function createSlowProject() {
   const sourceByPath = new Map<string, string>([
-    ["/virtual/page.ts", `import { a } from "./a.js"; export const page = [a];`],
-    ["/virtual/a.ts", `export const a = "a";`],
+    ["page.ts", `import { a } from "./a.js"; export const page = [a];`],
+    ["a.ts", `export const a = "a";`],
   ]);
   const reads: string[] = [];
   const entryReadStarted = Promise.withResolvers<void>();
   const releaseEntryRead = Promise.withResolvers<void>();
 
-  const adapter = {
-    env: { get: (_key: string) => undefined },
-    fs: {
-      resolveFile: (path: string) => {
-        const candidate = `/virtual/${path}.ts`;
-        return Promise.resolve(sourceByPath.has(candidate) ? candidate : null);
-      },
-      readFile: async (path: string) => {
-        if (path.startsWith("/virtual/")) reads.push(path);
-        if (path === "/virtual/page.ts") {
-          entryReadStarted.resolve();
-          await releaseEntryRead.promise;
-        }
-        const source = sourceByPath.get(path);
-        if (source === undefined) throw new Error(`File not found: ${path}`);
-        return source;
-      },
-    },
-  } as unknown as RuntimeAdapter;
+  const adapter = createMockAdapter();
+  for (const [path, source] of sourceByPath) adapter.fs.files.set(path, source);
+  adapter.fs.resolveFile = (path: string) =>
+    Promise.resolve(sourceByPath.has(`${path}.ts`) ? `${path}.ts` : null);
+  const readExact = adapter.fs.readFileBytesWithinLimit!.bind(adapter.fs);
+  adapter.fs.readFileBytesWithinLimit = async (path: string, byteLimit: number) => {
+    reads.push(path);
+    if (path === "page.ts") {
+      entryReadStarted.resolve();
+      await releaseEntryRead.promise;
+    }
+    return await readExact(path, byteLimit);
+  };
 
   return {
     adapter,
@@ -161,7 +155,7 @@ describe("module fetcher shared resolution cancellation", () => {
     assertEquals(followerOutcome.status, "fulfilled");
     assert(followerOutcome.status === "fulfilled" && typeof followerOutcome.value === "string");
     assertEquals(
-      project.reads.filter((path) => path === "/virtual/page.ts").length,
+      project.reads.filter((path) => path === "page.ts").length,
       1,
       "the follower reuses the shared resolution instead of starting over",
     );
@@ -173,37 +167,31 @@ describe("module fetcher shared resolution cancellation", () => {
     // waits for x only. When the first render is aborted, y is cancelled (no
     // one else waits for it), but x must still resolve for the second render.
     const sourceByPath = new Map<string, string>([
-      ["/virtual/x.ts", `import { m } from "./m.js"; export const x = [m];`],
-      ["/virtual/y.ts", `import { m } from "./m.js"; export const y = [m];`],
-      ["/virtual/m.ts", `export const m = "m";`],
+      ["x.ts", `import { m } from "./m.js"; export const x = [m];`],
+      ["y.ts", `import { m } from "./m.js"; export const y = [m];`],
+      ["m.ts", `export const m = "m";`],
     ]);
     const xReadStarted = Promise.withResolvers<void>();
     const firstMReadStarted = Promise.withResolvers<void>();
     const releaseFirstMRead = Promise.withResolvers<void>();
     releases.push(() => releaseFirstMRead.resolve());
     let mReads = 0;
-    const adapter = {
-      env: { get: (_key: string) => undefined },
-      fs: {
-        resolveFile: (path: string) => {
-          const candidate = `/virtual/${path}.ts`;
-          return Promise.resolve(sourceByPath.has(candidate) ? candidate : null);
-        },
-        readFile: async (path: string) => {
-          if (path === "/virtual/x.ts") {
-            xReadStarted.resolve();
-            await firstMReadStarted.promise;
-          }
-          if (path === "/virtual/m.ts" && mReads++ === 0) {
-            firstMReadStarted.resolve();
-            await releaseFirstMRead.promise;
-          }
-          const source = sourceByPath.get(path);
-          if (source === undefined) throw new Error(`File not found: ${path}`);
-          return source;
-        },
-      },
-    } as unknown as RuntimeAdapter;
+    const adapter = createMockAdapter();
+    for (const [path, source] of sourceByPath) adapter.fs.files.set(path, source);
+    adapter.fs.resolveFile = (path: string) =>
+      Promise.resolve(sourceByPath.has(`${path}.ts`) ? `${path}.ts` : null);
+    const readExact = adapter.fs.readFileBytesWithinLimit!.bind(adapter.fs);
+    adapter.fs.readFileBytesWithinLimit = async (path: string, byteLimit: number) => {
+      if (path === "x.ts") {
+        xReadStarted.resolve();
+        await firstMReadStarted.promise;
+      }
+      if (path === "m.ts" && mReads++ === 0) {
+        firstMReadStarted.resolve();
+        await releaseFirstMRead.promise;
+      }
+      return await readExact(path, byteLimit);
+    };
 
     // Learn when x's resolution has joined y's in-flight fetch of m.
     const xJoinedM = Promise.withResolvers<void>();

@@ -912,7 +912,7 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
       );
 
       const mdxPathCacheKey = buildMdxEsmPathCacheKey(
-        "_vf_modules/components/VerifiedMdxStaleCache.js",
+        "_vf_modules/components/VerifiedMdxStaleCache.tsx.js",
         undefined,
         getMdxModuleCacheVariant(
           undefined,
@@ -1004,7 +1004,7 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
       );
 
       const mdxPathCacheKey = buildMdxEsmPathCacheKey(
-        "_vf_modules/components/ColdMdxStaleCache.js",
+        "_vf_modules/components/ColdMdxStaleCache.tsx.js",
         undefined,
         getMdxModuleCacheVariant(
           undefined,
@@ -1103,7 +1103,7 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
       );
 
       const mdxPathCacheKey = buildMdxEsmPathCacheKey(
-        "_vf_modules/components/BranchMdxStaleCache.js",
+        "_vf_modules/components/BranchMdxStaleCache.tsx.js",
         undefined,
         getMdxModuleCacheVariant(
           undefined,
