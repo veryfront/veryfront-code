@@ -141,7 +141,8 @@ describe("page renders that overlap in one project worker", () => {
 
   it("keep their own visitor, page head and log", async () => {
     await inProject(async (projectDir) => {
-      const names = ["ada", "bob"];
+      // The page has a random hexadecimal ID, which can contain a name such as "ada".
+      const names = ["zoe", "bob"];
       const visits = await Promise.all(names.map((name) => visit(projectDir, name)));
       for (const [index, name] of names.entries()) {
         const { html, printed } = visits[index]!;
