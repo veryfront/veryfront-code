@@ -6,7 +6,7 @@ versions are listed at
 
 ## Unreleased
 
-### Set eval budgets in credits
+### Changed: Set eval budgets in credits
 
 Use `costCredits` for model comparison policies and recalculate your limits
 in credits. Legacy customer USD constraints fail as unmeasured, and USD
