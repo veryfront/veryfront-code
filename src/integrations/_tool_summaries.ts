@@ -1262,6 +1262,46 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "page" }],
     "omitted": "ticket descriptions, conversations, and provider-specific payload fields",
   },
+  "front__list_channels": {
+    "collectionKeys": ["_results"],
+    "collectionName": "channels",
+    "itemFields": [
+      { "name": "id" },
+      { "name": "name" },
+      { "name": "address" },
+      { "name": "type" },
+      { "name": "is_private" },
+    ],
+    "outputFields": [{ "name": "_pagination", "kind": "object" }],
+    "omitted": "settings, links, and provider-specific payload fields",
+  },
+  "front__list_contact_conversations": {
+    "collectionKeys": ["_results"],
+    "collectionName": "conversations",
+    "itemFields": [{ "name": "id" }, { "name": "subject" }, { "name": "status" }, {
+      "name": "created_at",
+    }, { "name": "is_private" }],
+    "outputFields": [{ "name": "_pagination", "kind": "object" }],
+    "omitted": "assignee/recipient objects, tags, links, and provider-specific payload fields",
+  },
+  "front__list_contacts": {
+    "collectionKeys": ["_results"],
+    "collectionName": "contacts",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "description" }, {
+      "name": "is_private",
+    }, { "name": "updated_at" }],
+    "outputFields": [{ "name": "_pagination", "kind": "object" }],
+    "omitted": "handles, links, lists, custom fields, and provider-specific payload fields",
+  },
+  "front__list_conversation_comments": {
+    "collectionKeys": ["_results"],
+    "collectionName": "comments",
+    "itemFields": [{ "name": "id" }, { "name": "body" }, { "name": "posted_at" }, {
+      "name": "is_pinned",
+    }],
+    "outputFields": [{ "name": "_pagination", "kind": "object" }],
+    "omitted": "author objects, attachments, links, and provider-specific payload fields",
+  },
   "front__list_conversation_messages": {
     "collectionKeys": ["_results"],
     "collectionName": "messages",
@@ -1292,6 +1332,15 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "is_private" }],
     "outputFields": [{ "name": "_pagination", "kind": "object" }],
     "omitted": "links and provider-specific payload fields",
+  },
+  "front__list_tags": {
+    "collectionKeys": ["_results"],
+    "collectionName": "tags",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "highlight" }, {
+      "name": "is_private",
+    }],
+    "outputFields": [{ "name": "_pagination", "kind": "object" }],
+    "omitted": "descriptions, links, and provider-specific payload fields",
   },
   "front__list_teammates": {
     "collectionKeys": ["_results"],
