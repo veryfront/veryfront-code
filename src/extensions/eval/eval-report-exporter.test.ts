@@ -37,7 +37,7 @@ function createReport(): EvalReport {
           failed: 0,
           skipped: 0,
           passRate: 1,
-          label: 'Answer contained "the private launch codename"',
+          label: 'Answer contains "the private launch codename"',
         },
       ],
     },
@@ -87,7 +87,7 @@ function createReport(): EvalReport {
             pass: true,
             explanation: "The private answer matched.",
             evidence: { output: "The plan changed.", reference: "Plan update" },
-            label: 'Answer contained "the private launch codename"',
+            label: 'Answer contains "the private launch codename"',
           },
         ],
         checks: [],
@@ -532,6 +532,49 @@ describe("EvalReportExporterRegistry", () => {
     assertEquals(gateFailure.evidence, failingCitationMetric.evidence);
   });
 
+  it("needs evidence access to export a built-in reason or a gate failure label", () => {
+    const failing: EvalMetricResult = {
+      name: "answer.contains",
+      family: "answer",
+      severity: "gate",
+      score: 0,
+      pass: false,
+      label: 'Answer contains "secret codename"',
+      explanation: 'Expected "secret codename" in the answer.',
+    };
+    const judged: EvalMetricResult = {
+      name: "judge.rubric",
+      family: "judge",
+      severity: "gate",
+      score: 0,
+      pass: false,
+      explanation: "The tone is wrong.",
+    };
+    const report = createReport();
+    const record = report.records[0];
+    assert(record);
+    record.metrics = [failing, judged];
+    report.summary.gateFailures = [failing, judged].map((result) => ({
+      ...result,
+      recordId: record.id,
+      exampleId: record.exampleId,
+      repetition: record.repetition,
+      severity: "gate",
+    }));
+
+    const explanationsOnly = redactEvalReportForExport(report, { includeMetricExplanations: true });
+    assert(!JSON.stringify(explanationsOnly).includes("secret codename"));
+    assertEquals(explanationsOnly.records[0]?.metrics?.[1]?.explanation, "The tone is wrong.");
+    assertEquals(explanationsOnly.summary.gateFailures?.[1]?.explanation, "The tone is wrong.");
+
+    const both = redactEvalReportForExport(report, {
+      includeMetricExplanations: true,
+      includeMetricEvidence: true,
+    });
+    assertEquals(both.summary.gateFailures?.[0]?.label, failing.label);
+    assertEquals(both.summary.gateFailures?.[0]?.explanation, failing.explanation);
+  });
+
   it("keeps full record fields only when export redaction explicitly allows them", () => {
     const redacted = redactEvalReportForExport(createReport(), {
       includeInputs: true,
@@ -586,12 +629,12 @@ describe("EvalReportExporterRegistry", () => {
     });
     assertEquals(
       record.metrics?.[0]?.label,
-      'Answer contained "the private launch codename"',
+      'Answer contains "the private launch codename"',
       "metric label must survive when includeMetricEvidence allows evidence",
     );
     assertEquals(
       redacted.summary.metrics[0]?.label,
-      'Answer contained "the private launch codename"',
+      'Answer contains "the private launch codename"',
       "summary metric label must survive when includeMetricEvidence allows evidence",
     );
     assertEquals(redacted.dataset, {

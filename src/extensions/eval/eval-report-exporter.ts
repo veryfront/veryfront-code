@@ -15,6 +15,7 @@ import type {
   EvalReport,
   EvalReportExportRedaction,
 } from "#veryfront/eval/types.ts";
+import { reasonQuotesEvidence } from "#veryfront/eval/metric-reasons.ts";
 import { assertRegistrationMethod, captureRegistrationId } from "../runtime-validation.ts";
 import { describeThrownValue } from "../safe-value.ts";
 
@@ -152,13 +153,26 @@ function redactRecord(
   return redacted;
 }
 
+/**
+ * A built-in check's failure reason can quote expected text, references, or source names. That is
+ * the same class of detail as `evidence`, so allowing explanations alone does not export it.
+ */
+function keepsExplanation(
+  result: Pick<EvalMetricResult, "name" | "pass" | "explanation">,
+  redaction: EvalReportExportRedaction,
+): boolean {
+  if (!redaction.includeMetricExplanations) return false;
+  return redaction.includeMetricEvidence === true || result.pass !== false ||
+    !reasonQuotesEvidence(result);
+}
+
 function redactMetricResults(
   results: EvalMetricResult[],
   redaction: EvalReportExportRedaction,
 ): EvalMetricResult[] {
   return results.map((result) => {
     const redacted: EvalMetricResult = { ...result };
-    if (!redaction.includeMetricExplanations) {
+    if (!keepsExplanation(result, redaction)) {
       delete redacted.explanation;
     }
     if (!redaction.includeMetricEvidence) {
@@ -178,11 +192,12 @@ function redactGateFailures(
 ): EvalGateFailureSummary[] {
   return gateFailures.map((failure) => {
     const redacted: EvalGateFailureSummary = { ...failure };
-    if (!redaction.includeMetricExplanations) {
+    if (!keepsExplanation({ ...failure, pass: false }, redaction)) {
       delete redacted.explanation;
     }
     if (!redaction.includeMetricEvidence) {
       delete redacted.evidence;
+      delete redacted.label;
     }
     return redacted;
   });

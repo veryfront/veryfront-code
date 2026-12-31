@@ -231,6 +231,7 @@ function createResultFailure(
     name: result.name,
     family: result.family,
     severity: result.severity === "budget" ? "budget" : "gate",
+    ...(result.label !== undefined ? { label: result.label } : {}),
     ...(result.explanation ? { explanation: result.explanation } : {}),
     ...(result.evidence ? { evidence: result.evidence } : {}),
   };

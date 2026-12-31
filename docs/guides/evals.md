@@ -146,6 +146,11 @@ gate failures, failed examples, flake classification for repeated examples,
 duration aggregates, and usage totals. Use `results.jsonl` when you need the
 full input, output, trace, and per-record metric evidence.
 
+Each gate failure names the check in `label` and says why it failed in
+`explanation`, for example `Expected "15.21" in the answer.` Long expected
+values are shortened. To match a check across reports, use `name`, `family`,
+and `severity`. The wording of `label` and `explanation` can change.
+
 ## Tool evals
 
 Use `evalTool` when the target is one tool and the eval should avoid agent
@@ -884,6 +889,11 @@ exporters can group runs without seeing source paths, and
 `includeDatasetHash: true` opts back into the deterministic content hash for
 destinations trusted to correlate dataset content. Use `metadataAllowlist`
 only for metadata keys the destination is allowed to receive.
+
+A built-in check's failure reason can quote expected text or source names. To
+export it, set both `includeMetricExplanations` and `includeMetricEvidence`.
+Explanations from judges and custom metrics need only
+`includeMetricExplanations`.
 
 Runtime monitoring
 remains separate: use `veryfront/extensions/observability` and the OpenTelemetry

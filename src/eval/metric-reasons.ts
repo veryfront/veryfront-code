@@ -1,0 +1,84 @@
+/**
+ * One-line reasons for a failed built-in check.
+ *
+ * A reason quotes what the check expected and says what was wrong. It never repeats the whole
+ * answer, and every quoted value is shortened, so a report stays small and readable.
+ *
+ * @module
+ */
+
+import type { EvalMetricResult, EvalMetricThreshold } from "./types.ts";
+
+/** Longest expected value quoted in a reason before it is shortened. */
+const MAX_VALUE_LENGTH = 80;
+
+/** Most names listed in a reason before the rest are counted. */
+const MAX_LISTED_NAMES = 3;
+
+/** The reason a citation check gives when the record has no citations. It quotes no value. */
+export const NO_CITATIONS_REASON = "No structured citations were found on the eval record.";
+
+/** Shorten a value to one bounded line without splitting a surrogate pair. */
+function shorten(value: string): string {
+  // The slice bounds the work on a very long value. Control characters never lengthen the result.
+  const line = value.slice(0, MAX_VALUE_LENGTH + 1).replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ");
+  if (line.length <= MAX_VALUE_LENGTH) return line;
+  return `${line.slice(0, MAX_VALUE_LENGTH - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
+
+/** Quote text as one bounded line. */
+export function quoteReasonText(value: string): string {
+  return `"${shorten(value)}"`;
+}
+
+/** Render serialized JSON or a pattern as one bounded line, without quotes. */
+export function formatReasonValue(value: string): string {
+  return shorten(value);
+}
+
+/** Quote a list of names, counting those past the first few. */
+export function listReasonNames(names: string[]): string {
+  const unique = [...new Set(names)];
+  const listed = unique.slice(0, MAX_LISTED_NAMES).map(quoteReasonText).join(", ");
+  const hidden = unique.length - MAX_LISTED_NAMES;
+  return hidden > 0 ? `${listed} and ${hidden} more` : listed;
+}
+
+/** Render a count with its noun, adding "s" unless the count is one. */
+export function countReasonItems(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/** Round a measured value, unless rounding would hide that it differs from its limit. */
+export function formatReasonNumber(value: number, limit: number): string {
+  const rounded = Number(value.toFixed(3));
+  return String(rounded === limit ? value : rounded);
+}
+
+/** Say which end of a threshold a score missed, or `undefined` when it is inside the range. */
+export function describeThresholdMiss(
+  score: number,
+  { min, max }: EvalMetricThreshold,
+): string | undefined {
+  if (min !== undefined && !(score >= min)) {
+    return `Score ${formatReasonNumber(score, min)} is below the minimum of ${min}.`;
+  }
+  if (max !== undefined && !(score <= max)) {
+    return `Score ${formatReasonNumber(score, max)} is above the maximum of ${max}.`;
+  }
+  return undefined;
+}
+
+/**
+ * Whether a failed result's explanation is a built-in reason that can quote expected values or
+ * source names. Such a reason holds the same class of detail as the result's evidence.
+ *
+ * Judge reasons are written by the judge. Operations reasons hold only measurements and limits.
+ */
+export function reasonQuotesEvidence(
+  result: Pick<EvalMetricResult, "name" | "explanation">,
+): boolean {
+  if (result.explanation === NO_CITATIONS_REASON) return false;
+  return /^(?:answer\.(?:exactMatch|contains|regex|jsonMatch)|agent\.(?:noFailedTools|calledTool|notCalledTool|toolCallCount)|knowledge\.(?:recallAtK|precisionAtK|mrr|citationPrecision|citationRecall)|expect\.(?:outputContains|noFailedTools|calledTool|notCalledTool|toolCallCount))$/
+    .test(result.name);
+}
