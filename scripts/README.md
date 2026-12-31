@@ -51,6 +51,28 @@ immutable artifact.
 
 ## lint/
 
+Install Knip with `npm ci --prefix scripts/metrics` at the repository root.
+The separate package keeps analysis tools out of the npm snapshot that Deno
+embeds in the compiled runtime. Run
+`npm run metrics:dead-code`. Knip exits with a nonzero status when it finds
+unused files, exports, types, or package dependencies. For a machine-readable
+report, run `npm run --silent metrics:dead-code -- --reporter json`.
+
+`scripts/metrics/knip.mjs` extends `knip.json` with exports and local aliases from
+the Deno workspace manifests. Knip follows imports from the CLI router and
+command entry modules to their helpers. The entry list also covers the
+specialized loaders in [the module guide](../src/modules/README.md) and
+the public import paths enforced by `scripts/lint/ban-deep-imports.ts`.
+Add entry points loaded by name to `knip.json`.
+
+The dependency count covers the root `package.json`, which currently declares
+no dependencies. Run `deno task audit` to check the Deno workspace and
+Storybook for known vulnerabilities. Knip does not count unused Deno import
+map entries or extension dependencies.
+
+Check registries, build inputs, and external consumers before removing a
+finding. Keep public API, SDK, CLI, and template surfaces intact.
+
 | Script                           | Task                             | Purpose                                                                                    |
 | -------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------ |
 | `audit-core-deps.ts`             | `lint:core-deps`                 | Prevents root `npm:` literals and direct third-party imports from leaking into core source |
