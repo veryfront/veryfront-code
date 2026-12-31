@@ -103,6 +103,21 @@ describe("hydration-script-builder/runtime/module-urls", () => {
       );
     });
 
+    it("separates components of different releases, but not of an id that builds share", () => {
+      assertEquals(
+        componentCacheKey("layouts/a.tsx", {
+          dependencyPinningCacheKey: "on:sha-a",
+          releaseId: "one",
+        }),
+        "layouts/a.tsx|vf_pins|on:sha-a|vf_release|one",
+      );
+      assertEquals(componentCacheKey("layouts/a.tsx", { releaseId: null }), "layouts/a.tsx");
+      assertEquals(
+        componentCacheKey("layouts/a.tsx", { releaseId: "standalone-dev" }),
+        "layouts/a.tsx",
+      );
+    });
+
     it("uses the bare path when pinning is off", () => {
       assertEquals(
         componentCacheKey("app/layout.tsx", { dependencyPinningCacheKey: "off" }),

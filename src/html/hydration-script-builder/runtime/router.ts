@@ -1110,8 +1110,9 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     path: string,
   ): Promise<void> {
     if (!pageData || pageData.requiresFullDocumentNavigation) return;
-    if (pageData.releaseId && window.__veryfrontSetReleaseId) {
-      window.__veryfrontSetReleaseId(pageData.releaseId);
+    // A list without a release id must not join the current release's.
+    if ((pageData.releaseId || pageData.releaseAssetModules) && window.__veryfrontSetReleaseId) {
+      window.__veryfrontSetReleaseId(pageData.releaseId ?? null);
     }
     if (pageData.releaseAssetModules && window.__veryfrontSetReleaseAssetModules) {
       window.__veryfrontSetReleaseAssetModules(pageData.releaseAssetModules);
