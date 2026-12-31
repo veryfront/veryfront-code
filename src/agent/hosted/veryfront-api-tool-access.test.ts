@@ -444,6 +444,55 @@ describe("createCachedVeryfrontApiToolVisibility", () => {
     assertEquals(fetches(), 2);
   });
 
+  it("shares a prefetched profile only with the same scope and operation name", async () => {
+    const requested: string[] = [];
+    const response = Promise.withResolvers<void>();
+    const { source, fetches } = profileSource({ onFetch: () => response.promise });
+    const tracked: RemoteToolSource = {
+      ...source,
+      executeTool: (name, args, context) => {
+        requested.push(name);
+        return source.executeTool(name, args, context);
+      },
+    };
+    const visibility = createCachedVeryfrontApiToolVisibility();
+    const input = {
+      source: tracked,
+      projectId: "project-1",
+      context: { authToken: "a" },
+      profileToolName: "veryfront__get_tool_access_profile",
+    };
+
+    visibility.prefetch(input);
+    visibility.prefetch(input);
+    assertEquals(fetches(), 1);
+    const shared = visibility(input);
+    response.resolve();
+    assertEquals((await shared)("create_server"), true);
+    visibility.prefetch(input);
+    assertEquals(fetches(), 1);
+
+    const legacy = await visibility({ ...input, profileToolName: "get_tool_access_profile" });
+    assertEquals(legacy("create_server"), true);
+    assertEquals(requested, [
+      "veryfront__get_tool_access_profile",
+      "get_tool_access_profile",
+    ]);
+  });
+
+  it("fetches the profile again after a failed prefetch", async () => {
+    let failing = true;
+    const { source, fetches } = profileSource({ fail: () => failing });
+    const visibility = createCachedVeryfrontApiToolVisibility();
+    const input = { source, projectId: "project-1", context: { authToken: "a" } };
+
+    await visibility.prefetch(input).settled;
+    assertEquals(fetches(), 1);
+    failing = false;
+    assertEquals((await visibility(input))("create_server"), true);
+    assertEquals(fetches(), 2);
+  });
+
   it("refreshes a cached profile that expires during catalog validation", async () => {
     const { source, fetches } = profileSource();
     const visibility = createCachedVeryfrontApiToolVisibility();

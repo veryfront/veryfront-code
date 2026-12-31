@@ -282,29 +282,16 @@ function buildConversationAgentRunUsage(
 type HostedTerminalMetadata = NonNullable<HostedLifecycleTerminalState["metadata"]>;
 
 /**
- * Billing fields carried through the terminal projection.
- *
- * They sit beside `usage` rather than inside it, matching the `ChatMessageMetadata`
- * the hosted finalizer passes in. This projection is a whitelist by design, so they
- * have to be named here to survive it -- and they have to survive it because the
- * hosted agent run span is finalized from the projected state
- * (src/agent/hosted/agent-run-lifecycle.ts). While they were dropped here, that span
- * could report tokens but never spend, no matter what the span's own types allowed.
- *
- * `usageCaptureStatus` is deliberately absent: it is projected separately below,
- * because it also gates whether a metadata block is emitted at all.
+ * The hosted run span reads billing fields alongside `usage` in terminal metadata.
+ * Customer charges are reported in credits. The projection handles `usageCaptureStatus`
+ * separately because it also determines whether to emit metadata.
  */
 const HOSTED_TERMINAL_BILLING_KEYS = [
   "billableInputTokens",
   "billableOutputTokens",
-  "costUsd",
-  "providerInputCostUsd",
-  "providerOutputCostUsd",
-  "providerCostUsd",
-  "veryfrontInputChargeUsd",
-  "veryfrontOutputChargeUsd",
-  "veryfrontChargeUsd",
-  "veryfrontBilledUsd",
+  "providerInputCostUsd", // Internal provider cost for input tokens.
+  "providerOutputCostUsd", // Internal provider cost for output tokens.
+  "providerCostUsd", // Total internal provider cost.
   "costCredits",
   "costSource",
   "billingMode",

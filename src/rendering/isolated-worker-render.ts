@@ -202,8 +202,8 @@ export async function renderPreparedModuleInWorker(
 
   // What is left of the deadline bounds the render itself. Past it, or when
   // the request is aborted, this request is cancelled in the pool: queued,
-  // it leaves the queue; running, its own worker is stopped, so a spinning
-  // render does not keep holding it. No other request's worker is touched.
+  // it leaves the queue; running alone, its worker is stopped, so a spinning
+  // render does not keep holding it. Other renders on that worker go on.
   const renderBudgetMs = budget.remainingMs();
   if (renderBudgetMs <= 0) throw budget.timeoutError();
   const cancel = new AbortController();
