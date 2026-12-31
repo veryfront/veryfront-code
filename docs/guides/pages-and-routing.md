@@ -287,7 +287,9 @@ client-side navigation. A page without `getServerData` sees an empty object.
 Pages and components render on the server first, then run in the browser too, so
 their code is sent to the browser. Read private values in `getServerData` or an
 API route instead. Anything a page file exports can reach the browser, so keep
-secrets in files that only the server loads.
+secrets in files that only the server loads. A login check in root middleware
+doesn't change this: [page code is public](./middleware.md#page-code-is-public),
+also the text of an MDX page.
 
 Code at the top level of a page file runs in the browser too, also when only a
 data function uses its result. To keep setup on the server, call it inside the
