@@ -115,7 +115,8 @@ export const DENO_SUITE_PROFILES: Readonly<
       "tests/integration/compiled-binary-e2e.module-load-guard.test.ts," +
       "tests/integration/compiled-binary-e2e.shard-1.test.ts," +
       "tests/integration/compiled-binary-e2e.shard-2.test.ts," +
-      "tests/integration/compiled-binary-e2e.shard-3.test.ts",
+      "tests/integration/compiled-binary-e2e.shard-3.test.ts," +
+      "tests/integration/compiled-binary-e2e.zod.test.ts",
     ],
   },
   "integration:cli": {
