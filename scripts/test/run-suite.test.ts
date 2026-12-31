@@ -630,7 +630,9 @@ describe("suite planning parity", () => {
       suites.map((suite) => planSuiteFiles({ suite })),
     );
     const shards = await Promise.all(
-      [1, 2, 3, 4, 5, 6].map((index) => planIntegrationShard({ index, total: 6 })),
+      [1, 2, 3, 4, 5, 6].map((index) =>
+        planIntegrationShard({ index, total: 6 })
+      ),
     );
     for (const [offset, suite] of suites.entries()) {
       const files = shards.flatMap((plans) =>
@@ -715,7 +717,9 @@ describe("suite planning parity", () => {
 
   it("balances current integration measurements within one minute", async () => {
     const plans = await Promise.all(
-      [1, 2, 3, 4, 5, 6].map((index) => planIntegrationShard({ index, total: 6 })),
+      [1, 2, 3, 4, 5, 6].map((index) =>
+        planIntegrationShard({ index, total: 6 })
+      ),
     );
     assertEquals(DENO_SUITE_PROFILES["integration:cli"].maxFilesPerProcess, 25);
     assertEquals(
