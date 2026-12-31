@@ -16,25 +16,36 @@ function snapshotOf(readFile: (path: string) => Promise<string>) {
 }
 
 describe("routing/api/module-loader/project-source-snapshot", () => {
-  it("measures the file that a hosted read takes for a name without an ending", async () => {
-    const path = `${PROJECT_DIR}/virtual-entry`;
-    const reads: string[] = [];
+  it("measures the file that a hosted read takes", async () => {
     const missing = () => Promise.reject(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
-    const fs = {
-      getUnderlyingAdapter: () => fs,
-      isVeryfrontAdapter: () => true,
-      isMultiProjectMode: () => false,
-      readFile: (file: string) => Promise.resolve(String(reads.push(file))),
-      stat: (file: string) =>
-        file === `${path}.tsx` ? Promise.resolve({ size: 11, isDirectory: false }) : missing(),
-    };
-    const adapter = { fs } as unknown as RuntimeAdapter;
-    const short = await createProjectSourceSnapshot(PROJECT_DIR, adapter, { maxFileBytes: 10 });
-    await assertRejects(() => short.readTextFile(path), RangeError);
-    assertEquals([short.hasRefusedLongFile(), reads], [true, []]);
-    const long = await createProjectSourceSnapshot(PROJECT_DIR, adapter, { maxFileBytes: 11 });
-    await long.readTextFile(path);
-    assertEquals([long.hasRefusedLongFile(), reads], [false, [path]]);
+    for (
+      const [path, sizes] of [
+        ["entry", { "entry.tsx": 11, "entry.ts": 1 }],
+        ["entry", { "entry": 11, "entry.tsx": 1 }],
+        ["entry.js", { "entry.tsx": 11 }],
+        ["entry.mjs", { "entry.mjs.ts": 11 }],
+      ] as [string, Record<string, number>][]
+    ) {
+      const reads: string[] = [];
+      const fs = {
+        getUnderlyingAdapter: () => fs,
+        isVeryfrontAdapter: () => true,
+        isMultiProjectMode: () => false,
+        readFile: (file: string) => Promise.resolve(String(reads.push(file))),
+        stat: (file: string) => {
+          const size = sizes[file.slice(PROJECT_DIR.length + 1)];
+          return size === undefined ? missing() : Promise.resolve({ size, isDirectory: false });
+        },
+      };
+      const adapter = { fs } as unknown as RuntimeAdapter;
+      const file = `${PROJECT_DIR}/${path}`;
+      const short = await createProjectSourceSnapshot(PROJECT_DIR, adapter, { maxFileBytes: 10 });
+      await assertRejects(() => short.readTextFile(file), RangeError);
+      assertEquals([short.hasRefusedLongFile(), reads], [true, []]);
+      const long = await createProjectSourceSnapshot(PROJECT_DIR, adapter, { maxFileBytes: 11 });
+      await long.readTextFile(file);
+      assertEquals([long.hasRefusedLongFile(), reads], [false, [file]]);
+    }
   });
 
   it("tries the typed filename only after a missing JavaScript file", async () => {

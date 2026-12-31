@@ -238,14 +238,16 @@ export async function createProjectSourceSnapshot(
   }
 
   /**
-   * The size of the file that reading `path` gives. A hosted read may take a
-   * file with another ending, which `stat` does not look for.
+   * The size of the file that reading `path` gives. Without a file of that name,
+   * a hosted read takes one with another ending, which `stat` does not look for.
    */
   async function sizeOf(path: string): Promise<number> {
     const { fs } = adapter;
-    const candidates = isExtendedFSAdapter(fs)
-      ? identityCandidates(path, stripKnownExtension(path, READ_OPERATION_EXTENSION_PRIORITY))
-      : [path];
+    const candidates = [path];
+    if (isExtendedFSAdapter(fs)) {
+      const stem = stripKnownExtension(path, READ_OPERATION_EXTENSION_PRIORITY);
+      candidates.push(...READ_OPERATION_EXTENSION_PRIORITY.map((extension) => stem + extension));
+    }
     for (const candidate of candidates) {
       try {
         const info = await fs.stat(candidate);
