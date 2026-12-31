@@ -12,6 +12,8 @@ versions are listed at
 rendered by the server and hydrated in the browser, in both routers. Existing
 providers whose overrides had no effect now apply them. Pages without a
 provider keep the same markup. Explicit page `components` still take precedence.
+Releases built before this version apply the provider in the browser too, without
+a new deployment.
 
 ### Changed: Set eval budgets in credits
 
