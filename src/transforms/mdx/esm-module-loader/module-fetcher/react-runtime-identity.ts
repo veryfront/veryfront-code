@@ -7,6 +7,24 @@ import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-pa
 import { captureSSRReactRuntimeIdentity } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import type { ModuleFetcherContext } from "../types.ts";
+import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
+import { join } from "#veryfront/compat/path";
+import { hashCodeHex } from "#veryfront/utils/hash-utils.ts";
+import { MAX_MDX_MODULE_CODE_BYTES } from "./limits.ts";
+
+async function localManifestScope(context: ModuleFetcherContext): Promise<string> {
+  if (!context.isLocalProject || context.dependencyPinningCacheKey?.startsWith("on:")) return "";
+  const path = join(context.projectDir, "package.json");
+  if (!(await context.adapter.fs.exists(path))) return "\0manifest:missing";
+  const manifest = await captureBoundedTextReader(context.adapter.fs).readUtf8(
+    path,
+    MAX_MDX_MODULE_CODE_BYTES,
+    "Project package manifest",
+  );
+  // Unpinned built-in rewrites still depend on the project's declarations.
+  // Fingerprint raw contents so validation stays with the transform that needs it.
+  return `\0manifest:${hashCodeHex(manifest.content)}`;
+}
 
 /** Capture one effective version/scope pair for a top-level fetch graph. */
 export function getModuleFetcherReactRuntimeIdentity(
@@ -34,12 +52,16 @@ export function getModuleFetcherRuntimeScope(
   const scope = Promise.all([
     getModuleFetcherReactRuntimeIdentity(context).scope,
     projectUsesExperimentalDecorators(context.projectDir, context.adapter),
-  ]).then(([reactScope, experimentalDecorators]) => {
+    localManifestScope(context),
+  ]).then(([reactScope, experimentalDecorators, manifestScope]) => {
     const scope = serverClientBoundaryCacheScope(
       reactScope,
       usesServerClientBoundaries(context.dependencyPinningSource),
     );
-    return experimentalDecorators ? `${scope ?? ""}\0experimental-decorators` : scope;
+    const compilerScope = experimentalDecorators
+      ? `${scope ?? ""}\0experimental-decorators`
+      : scope;
+    return manifestScope ? `${compilerScope ?? ""}${manifestScope}` : compilerScope;
   });
   moduleRuntimeScopes.set(context, scope);
   return scope;
