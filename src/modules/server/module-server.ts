@@ -1521,18 +1521,12 @@ async function findSourceFile(
   ) return null;
 
   if (candidates.exactPath !== null) {
-    const fullPath = join(projectDir, candidates.exactPath);
-    try {
-      const stat = await secureFs.stat(fullPath);
-      if (stat?.isFile) {
-        logger.debug("Found file with existing extension", {
-          basePath,
-          resolvedPath: fullPath,
-        });
-        return { path: fullPath, isFrameworkFile: false };
-      }
-    } catch (_) {
-      /* expected: file may not exist at this path */
+    // Only a missing file may fall back: any other failure throws, so another
+    // source is never served in place of the one the address names.
+    const path = await findFirstExistingFile(secureFs, [join(projectDir, candidates.exactPath)]);
+    if (path) {
+      logger.debug("Found file with existing extension", { basePath, resolvedPath: path });
+      return { path, isFrameworkFile: false };
     }
   }
 

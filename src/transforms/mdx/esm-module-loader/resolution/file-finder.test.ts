@@ -172,13 +172,30 @@ describe("resolveModuleFile", () => {
           fallback?.sourceCode ?? null,
           // The index here only knows Counter.tsx, and a `.mjs` import names
           // only `.mjs` files.
-          (indexed && extension === ".tsx") || extension === ".mjs"
-            ? null
-            : "server sibling",
+          (indexed && extension === ".tsx") || extension === ".mjs" ? null : "server sibling",
         );
       });
     }
   }
+
+  it("strips a Markdown ending before falling back", async () => {
+    const read = (path: string): Promise<string> =>
+      path === "/project/components/Note.tsx"
+        ? Promise.resolve("tsx source")
+        : Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    const adapter = {
+      ...mockAdapter,
+      fs: { ...mockAdapter.fs, readFile: read, resolveFile: undefined },
+    };
+    const readers = { project: read, framework: () => Promise.resolve("") };
+    const result = await resolveModuleFile(
+      "_vf_modules/components/Note.md.js",
+      adapter,
+      "/project",
+      readers,
+    );
+    assertEquals(result?.sourceCode, "tsx source");
+  });
 
   it("rejects source-qualified reads without an exact capability", async () => {
     let unboundedCalls = 0;

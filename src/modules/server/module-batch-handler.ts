@@ -63,6 +63,7 @@ import {
 } from "#veryfront/transforms/esm/package-registry.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { buildServerExternalPackagesIdentity } from "#veryfront/config/server-external-packages.ts";
+import { listModuleSourceCandidates } from "./module-source-candidates.ts";
 
 const logger = serverLogger.component("module-batch");
 const DEPENDENCY_PIN_PATTERN = /^on:[A-Za-z0-9._-]+$/;
@@ -87,8 +88,6 @@ const transformCache = new LRUCache<string, string>({
 // Register cache for monitoring
 registerLRUCache("module-batch-transform-cache", transformCache);
 
-const EXTENSIONS = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".mdx", ".md"] as const;
-
 // Extensions including .src for compiled binary embedded sources
 const FRAMEWORK_EXTENSIONS = [
   ".tsx.src",
@@ -103,20 +102,18 @@ const FRAMEWORK_EXTENSIONS = [
 
 /**
  * Source files for a batch address, in lookup order. Framework addresses with
- * a source ending name exactly one file. A project file with the exact name
- * wins; otherwise the stem is tried in the order the server render uses.
+ * a source ending name exactly one file. Project addresses use the module
+ * server's candidates: the exact file first, then the lookup order.
  */
 function batchSourceCandidates(modulePath: string, framework = false): string[] {
   const basePath = modulePath.replace(/\.js$/, "");
-  const ending = /\.(?:tsx?|jsx?|mjs|mdx?)(?:\.src)?$/.exec(basePath)?.[0];
-  if (ending && framework) {
-    return basePath.endsWith(".src") ? [basePath] : [basePath + ".src", basePath];
+  if (!framework) {
+    const { exactPath, groups } = listModuleSourceCandidates(basePath, modulePath);
+    return [...new Set([...(exactPath === null ? [] : [exactPath]), ...groups.flat()])];
   }
-  const stem = ending ? basePath.slice(0, -ending.length) : basePath;
-  // A native .mjs import names only .mjs files, as in the module server.
-  const extensions = ending === ".mjs" ? [".mjs"] : framework ? FRAMEWORK_EXTENSIONS : EXTENSIONS;
-  const fallback = extensions.map((ext) => stem + ext);
-  return ending ? [basePath, ...fallback.filter((path) => path !== basePath)] : fallback;
+  if (/\.(?:tsx?|jsx?|mjs|mdx?)\.src$/.test(basePath)) return [basePath];
+  if (/\.(?:tsx?|jsx?|mjs|mdx?)$/.test(basePath)) return [basePath + ".src", basePath];
+  return FRAMEWORK_EXTENSIONS.map((ext) => basePath + ext);
 }
 
 async function findBatchProjectSource(

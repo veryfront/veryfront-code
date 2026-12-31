@@ -107,7 +107,7 @@ export async function resolveModuleFile(
     if (exact || filePathWithoutJs.endsWith(".mjs")) return exact;
   }
   const filePathWithoutExt = hasKnownExt
-    ? filePathWithoutJs.replace(/\.(tsx|ts|jsx|js|mdx)$/, "")
+    ? filePathWithoutJs.replace(/\.(?:[cm]?[jt]sx?|mdx?)$/, "")
     : filePathWithoutJs;
 
   if (!isFramework && adapter.fs.resolveFile) {

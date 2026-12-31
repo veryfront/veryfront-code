@@ -29,7 +29,9 @@ it("tries the exact file first, then the lookup order", () => {
 });
 
 it("never falls back from a JSON address to a script", () => {
-  const candidates = listModuleSourceCandidates("lib/a.json", "lib/a.json");
-  assertEquals(candidates.exactPath, "lib/a.json");
-  assertEquals(candidates.groups, []);
+  for (const requested of ["lib/a.json", "lib/a.json.js"]) {
+    const candidates = listModuleSourceCandidates("lib/a.json", requested);
+    assertEquals(candidates.exactPath, "lib/a.json");
+    assertEquals(candidates.groups, []);
+  }
 });

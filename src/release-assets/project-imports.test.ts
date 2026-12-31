@@ -65,6 +65,13 @@ describe("source-qualified release imports", () => {
     );
   });
 
+  it("never resolves a JSON module address to a script", () => {
+    assertEquals(
+      resolveKnownModulePath("/_vf_modules/lib/data.json.js", new Set(["lib/data.tsx"])),
+      null,
+    );
+  });
+
   it("finds an alias import under src/ like the module server", () => {
     assertEquals(
       resolveKnownModulePath(

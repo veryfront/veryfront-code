@@ -70,6 +70,8 @@ export function resolveKnownModulePathWithExtensions(
   if (knownPaths.has(sourcePath)) return sourcePath;
 
   const ownExtension = extensions.find((ext) => sourcePath.endsWith(ext));
+  // JSON is data, so a JSON module address never falls back to a script.
+  if (isModuleAddress && sourcePath.endsWith(".json")) return null;
   const withoutExt = ownExtension ? sourcePath.slice(0, -ownExtension.length) : sourcePath;
   // A script address never resolves to JSON.
   const existingExtension = bareScript ? ".js" : ownExtension;

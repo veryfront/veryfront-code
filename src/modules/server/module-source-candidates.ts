@@ -86,7 +86,7 @@ export function listModuleSourceCandidates(
     requestedExtension,
     exactPath: known ? basePath : null,
     // JSON is data, so a JSON address never falls back to a script.
-    groups: requestedExtension === "json" && known
+    groups: known?.[1] === "json"
       ? []
       : listModuleSourceStems(stem).map(withExtensions),
   };

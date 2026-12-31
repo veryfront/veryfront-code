@@ -1110,6 +1110,14 @@ describe(
         // A native .mjs import names only .mjs files.
         const mjs = await handleModuleBatch(createBatchRequest("page.mjs.js"), options);
         assertEquals(mjs.status, 404);
+        // The same folders as the module server, such as src/.
+        adapter.fs.files.set(
+          "/test-project/src/widgets/W.tsx",
+          'export const marker = "src-file";',
+        );
+        const src = await handleModuleBatch(createBatchRequest("widgets/W.tsx.js"), options);
+        assertEquals(src.status, 200);
+        assertStringIncludes(await src.text(), "src-file");
       });
 
       it("does not reuse an unchanged root transform after a preview child changes", async () => {
