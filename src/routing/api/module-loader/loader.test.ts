@@ -1391,6 +1391,67 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(route.sha256 === first.sha256, false);
     });
 
+    it("builds a page once, with its stylesheets, for the same layouts and content", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const file = async (name: string, source: string) => {
+        await fs.writeTextFile(join(projectDir, name), source);
+        return join(projectDir, name);
+      };
+      const modulePath = await file("page.tsx", "export default () => null;");
+      const layout = await file(
+        "layout.tsx",
+        `import "./layout.css";\nexport default ({ children }) => children;`,
+      );
+      const other = await file("other.tsx", "export default ({ children }) => children;");
+      await file("layout.css", "p { color: red; }");
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-page" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const prepare = (
+        layoutPaths: string[],
+        frontmatter: Record<string, unknown>,
+        more: { studioEmbed?: boolean; background?: boolean } = {},
+      ) =>
+        prepareRenderModule({
+          projectDir,
+          modulePath,
+          adapter: counted,
+          config: undefined,
+          layoutPaths,
+          background: more.background,
+          content: new Map([[modulePath, { frontmatter, studioEmbed: more.studioEmbed }]]),
+        });
+      const isBuilt = async (...args: Parameters<typeof prepare>) => {
+        const before = reads(modulePath);
+        const { stylesheets } = await prepare(...args);
+        const css = await Promise.all(stylesheets.map(({ read }) => read?.()));
+        assertEquals(css, args[0].includes(layout) ? ["p { color: red; }"] : []);
+        return reads(modulePath) > before;
+      };
+      const day = new Date(0);
+
+      assertEquals(await isBuilt([layout], { title: "one", day }), true);
+      assertEquals(await isBuilt([layout], { title: "one", day: new Date(0) }), false);
+      // Each of these can compile or compose to something else.
+      const changed: Parameters<typeof prepare>[] = [
+        [[layout], { title: "two", day }],
+        [[layout], { title: "one", day: day.toJSON() }],
+        [[layout], { title: "one", day }, { studioEmbed: true }],
+        [[other], { title: "one", day }],
+        [[other, layout], { title: "one", day }],
+        [[layout, other], { title: "one", day }],
+      ];
+      for (const args of changed) {
+        assertEquals(await isBuilt(...args), true);
+        assertEquals(await isBuilt(...args), false);
+      }
+      const background = { background: true };
+      assertEquals(await isBuilt([layout], { title: "one", day }, background), true);
+      assertEquals(await isBuilt([layout], { title: "one", day }, background), true);
+      snapshot.fingerprint = "fingerprint-2";
+      assertEquals(await isBuilt([layout], { title: "one", day }), true);
+    });
+
     it("does not reuse a component built with other package versions", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();

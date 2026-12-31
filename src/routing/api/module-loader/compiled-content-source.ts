@@ -21,6 +21,48 @@ export interface ContentCompileInput {
   studioEmbed?: boolean;
 }
 
+/** Deeper frontmatter is not named by a key, so its page is built each time. */
+const MAX_KEY_DEPTH = 64;
+
+function keyText(text: string): string {
+  return `${text.length}:${text}`;
+}
+
+/** Names a frontmatter value, or `undefined` for one that is not plain data. */
+function valueKey(value: unknown, depth = 0): string | undefined {
+  if (value === null || value === undefined || typeof value === "boolean") return `(${value})`;
+  if (typeof value === "number") return `(${Object.is(value, -0) ? "-0" : value})`;
+  if (typeof value === "string") return `"${keyText(value)}`;
+  if (typeof value !== "object" || depth === MAX_KEY_DEPTH) return undefined;
+  if (value instanceof Date) return `@${value.getTime()};`;
+  const isList = Array.isArray(value);
+  const prototype = Object.getPrototypeOf(value);
+  if (!isList && prototype !== Object.prototype && prototype !== null) return undefined;
+  let key = isList ? `[${value.length};` : "{";
+  for (const [name, item] of Object.entries(value)) {
+    const itemKey = valueKey(item, depth + 1);
+    if (itemKey === undefined) return undefined;
+    key += keyText(name) + itemKey;
+  }
+  return `${key}}`;
+}
+
+/**
+ * Names everything `inputs` adds to a build, so two builds share a name only
+ * when they compile alike. `undefined` when a value cannot be named.
+ */
+export function contentInputsKey(
+  inputs: ReadonlyMap<string, ContentCompileInput> = new Map(),
+): string | undefined {
+  let key = "";
+  for (const [path, { frontmatter, studioEmbed }] of inputs) {
+    const frontmatterKey = valueKey(frontmatter);
+    if (frontmatterKey === undefined) return undefined;
+    key += `${keyText(path)}${studioEmbed === true ? "+" : "-"}${frontmatterKey}`;
+  }
+  return key;
+}
+
 /** A Markdown or MDX file that exists but does not compile. */
 export class ContentCompileError extends Error {}
 
