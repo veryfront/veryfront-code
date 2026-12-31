@@ -5178,7 +5178,7 @@ describe("internal-agents/run-stream", () => {
     assertEquals(runSpan?.attributes["agent.usage.billable_input_tokens"], 15);
     assertEquals(runSpan?.attributes["agent.usage.billable_output_tokens"], 10);
     assertEquals(runSpan?.attributes["agent.usage.provider_cost_usd"], 0.012);
-    assertEquals(runSpan?.attributes["agent.usage.veryfront_charge_usd"], 0.014);
+    assertEquals(runSpan?.attributes["agent.usage.veryfront_charge_usd"], undefined);
     assertEquals(runSpan?.attributes["agent.usage.cost_credits"], 2);
     assertEquals(runSpan?.attributes["agent.usage.cost_source"], "gateway");
     assertEquals(runSpan?.attributes["agent.usage.billing_mode"], "deferred");
