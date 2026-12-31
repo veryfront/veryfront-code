@@ -730,7 +730,6 @@ async function rewriteDynamicProjectImports(
   code: string,
   filePath: string,
   projectDir: string,
-  resolveModules: (code: string) => Promise<string>,
 ): Promise<string | undefined> {
   const addresses = new IntrinsicMap<string, string>();
   for (const { n, d } of primordialArrayValues(await parseImports(code))) {
@@ -746,9 +745,7 @@ async function rewriteDynamicProjectImports(
     mapSet(addresses, n, `/_vf_modules/${address}`);
   }
   if (mapSize(addresses) === 0) return undefined;
-  return await resolveModules(
-    await replaceSpecifiers(code, (specifier) => mapGet(addresses, specifier) ?? null),
-  );
+  return await replaceSpecifiers(code, (specifier) => mapGet(addresses, specifier) ?? null);
 }
 
 /**
@@ -889,13 +886,10 @@ export async function transformJsxImports(
   );
   unrefTimer(selectedArtifactHeartbeat);
   /**
-   * An oversized source rejects the whole transform, but `parallelMap` runs on
-   * `Promise.all`, which does not cancel siblings. Throwing out of the callback
-   * would return the error while those siblings kept writing artifacts that no
-   * prune pass ever followed, so the failure is carried out instead and rethrown
-   * once every callback has settled and the cleanup has run.
+   * Rethrow fatal failures after the sibling transforms settle and their
+   * artifacts are covered by the same prune pass.
    */
-  let admissionFailure: ModuleSourceLimitError | JsxCacheCapacityError | undefined;
+  let fatalFailure: { error: unknown } | undefined;
 
   type JsxImportTransformResult = {
     specifier: string;
@@ -910,15 +904,25 @@ export async function transformJsxImports(
       const sourceCode = await readJsxImportSource(filePath, adapter, projectDir);
       if (sourceCode === undefined) return null;
 
-      const projectCode = resolveProjectModules && isProjectSourceFile(filePath, projectDir) &&
+      const dynamicProjectCode =
+        resolveProjectModules && isProjectSourceFile(filePath, projectDir) &&
           matches(PROJECT_SPECIFIER_HINT_PATTERN, sourceCode)
-        ? await rewriteDynamicProjectImports(
-          await compileProjectSource(sourceCode, ext),
-          filePath,
-          projectDir!,
-          resolveProjectModules,
-        )
-        : undefined;
+          ? await rewriteDynamicProjectImports(
+            await compileProjectSource(sourceCode, ext),
+            filePath,
+            projectDir!,
+          )
+          : undefined;
+      let projectCode: string | undefined;
+      if (resolveProjectModules && dynamicProjectCode !== undefined) {
+        try {
+          projectCode = await resolveProjectModules(dynamicProjectCode);
+        } catch (error) {
+          // The resolver already defers recoverable dynamic-import failures.
+          fatalFailure ??= { error };
+          return null;
+        }
+      }
       const cacheSource = projectCode === undefined ? sourceCode : `${sourceCode}\0${projectCode}`;
       const transformedFileName = buildMdxJsxCacheFileName(
         filePath,
@@ -1017,7 +1021,7 @@ export async function transformJsxImports(
       // be skipped: surface it the way the other MDX module limits do instead
       // of leaving an untransformed file:// specifier behind.
       if (error instanceof ModuleSourceLimitError || error instanceof JsxCacheCapacityError) {
-        admissionFailure ??= error;
+        fatalFailure ??= { error };
         return null;
       }
       logger.warn(
@@ -1040,7 +1044,7 @@ export async function transformJsxImports(
     );
 
     // Runs before the rethrow so the artifacts written by the siblings that kept
-    // going after the admission failure are still covered by a cleanup pass.
+    // going after the fatal failure are still covered by a cleanup pass.
     try {
       await pruneSupersededJsxArtifacts(esmCacheDir, writtenArtifacts);
     } catch {
@@ -1048,7 +1052,7 @@ export async function transformJsxImports(
       logger.debug(`${LOG_PREFIX_MDX_LOADER} Deferred JSX cache maintenance prune`);
     }
     await refreshSelectedArtifacts();
-    if (admissionFailure) throw admissionFailure;
+    if (fatalFailure) throw fatalFailure.error;
   } finally {
     hostClearInterval(selectedArtifactHeartbeat);
     // The initial sweep can finish while source reads or transforms are pending.
