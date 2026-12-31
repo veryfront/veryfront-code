@@ -30,7 +30,7 @@ const CASES = [
   { chosen: "components/X/index.tsx", other: "src/components/X.tsx" },
 ];
 
-/** The named path under `src/`, which only browser modules and MDX look up. */
+/** Extensionless imports that browser modules and MDX look up under `src/`. */
 const SOURCE_FOLDER_CASES = [
   { chosen: "src/components/X.tsx", other: "X.tsx" },
   { chosen: "src/components/X/index.tsx", other: "X.tsx" },
@@ -124,7 +124,7 @@ describe("imports of a file or a folder with its name", () => {
         });
       });
 
-      // The server render and release builds don't look under `src/`.
+      // Server rendering and release builds require a source ending for this fallback.
       if (underSource) continue;
 
       it(`renders ${name} on the server`, async () => {
@@ -191,6 +191,23 @@ describe("imports of a file or a folder with its name", () => {
         assertStringIncludes(await response.text(), "MARK(src/components/X.ts)");
       }
     });
+  });
+
+  it("builds a release with a qualified alias under src", async () => {
+    await registerBuildExtensions();
+    const chosen = "src/components/X.tsx";
+    const release = await buildRelease({
+      config: {} as VeryfrontConfig,
+      files: projectFiles("@/components/X.tsx", [chosen]),
+    });
+    try {
+      const { modules } = release.manifest;
+      assertEquals(Object.keys(modules).sort(), ["pages/index.tsx", chosen]);
+      const page = release.uploads.find((code) => code.includes("title:"));
+      assertStringIncludes(page ?? "", modules[chosen]!.contentHash);
+    } finally {
+      await release.dispose();
+    }
   });
 
   it("keeps the files of a release when only a file under src/ matches", async () => {
