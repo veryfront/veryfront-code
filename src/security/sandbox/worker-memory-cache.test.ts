@@ -78,6 +78,33 @@ describe("installMemoryCacheStorage", () => {
     assertEquals(await cache.matchAll(), []);
   });
 
+  it("stores nothing from a batch that has a response it cannot store", async () => {
+    const cache = await memoryCaches().open("c");
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (input) =>
+      Promise.resolve(
+        new Response("x", {
+          headers: String(input instanceof Request ? input.url : input).endsWith("/b")
+            ? { vary: "*" }
+            : {},
+        }),
+      );
+    try {
+      await assertRejects(() => cache.addAll([URL_A, "https://project.example/b"]), TypeError);
+      assertEquals(await cache.keys(), []);
+      await cache.add(URL_A);
+      assertEquals((await cache.keys()).map((request) => request.url), [URL_A]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("rejects instead of throwing for a request it cannot read", async () => {
+    const cache = await memoryCaches().open("c");
+    const pending = [cache.match("not a url"), cache.delete("not a url"), cache.keys("not a url")];
+    for (const promise of pending) await assertRejects(() => promise, TypeError);
+  });
+
   it("refuses what the Cache API does not store", async () => {
     const cache = await memoryCaches().open("c");
     await assertRejects(

@@ -60,22 +60,45 @@ function toResponse(entry: StoredEntry): Response {
   });
 }
 
+/** Check a request and response the way `Cache.put` does, and read the body. */
+async function toEntry(request: RequestInfo | URL, response: Response): Promise<StoredEntry> {
+  const stored = toRequest(request);
+  const scheme = new URL(stored.url).protocol;
+  if (scheme !== "http:" && scheme !== "https:") {
+    throw new TypeError("Cache.put: request URL must be http or https");
+  }
+  if (stored.method !== "GET") throw new TypeError("Cache.put: request method must be GET");
+  if (response.status === 206) {
+    throw new TypeError("Cache.put: partial responses cannot be stored");
+  }
+  if (varyNames(response.headers).includes("*")) {
+    throw new TypeError("Cache.put: a response that varies on * cannot be stored");
+  }
+  if (response.bodyUsed) throw new TypeError("Cache.put: response body is already used");
+  return {
+    request: new Request(stored.url, { headers: stored.headers }),
+    status: response.status,
+    statusText: response.statusText,
+    headers: [...response.headers],
+    body: response.body === null ? null : new Uint8Array(await response.arrayBuffer()),
+  };
+}
+
 class MemoryCache implements Cache {
   #entries: StoredEntry[] = [];
 
-  match(request: RequestInfo | URL, options?: CacheQueryOptions): Promise<Response | undefined> {
-    return this.matchAll(request, options).then((responses) => responses[0]);
+  async match(
+    request: RequestInfo | URL,
+    options?: CacheQueryOptions,
+  ): Promise<Response | undefined> {
+    return (await this.matchAll(request, options))[0];
   }
 
-  matchAll(
+  async matchAll(
     request?: RequestInfo | URL,
     options?: CacheQueryOptions,
   ): Promise<readonly Response[]> {
-    const query = request === undefined ? undefined : toRequest(request);
-    const found = query === undefined
-      ? this.#entries
-      : this.#entries.filter((entry) => matches(entry, query, options));
-    return Promise.resolve(found.map(toResponse));
+    return this.#find(request, options).map(toResponse);
   }
 
   async add(request: RequestInfo | URL): Promise<void> {
@@ -83,82 +106,72 @@ class MemoryCache implements Cache {
   }
 
   async addAll(requests: Iterable<RequestInfo>): Promise<void> {
-    const pairs = await Promise.all(Array.from(requests, async (item) => {
+    // Every response is checked and read before the cache changes, so a
+    // failed batch stores nothing.
+    const entries = await Promise.all(Array.from(requests, async (item) => {
       const request = toRequest(item);
       const response = await fetch(request);
       if (!response.ok) {
         throw new TypeError(`Cache.addAll: ${request.url} answered ${response.status}`);
       }
-      return [request, response] as const;
+      return await toEntry(request, response);
     }));
-    for (const [request, response] of pairs) await this.put(request, response);
+    for (const entry of entries) this.#store(entry);
   }
 
   async put(request: RequestInfo | URL, response: Response): Promise<void> {
-    const stored = toRequest(request);
-    const scheme = new URL(stored.url).protocol;
-    if (scheme !== "http:" && scheme !== "https:") {
-      throw new TypeError("Cache.put: request URL must be http or https");
-    }
-    if (stored.method !== "GET") throw new TypeError("Cache.put: request method must be GET");
-    if (response.status === 206) {
-      throw new TypeError("Cache.put: partial responses cannot be stored");
-    }
-    if (varyNames(response.headers).includes("*")) {
-      throw new TypeError("Cache.put: a response that varies on * cannot be stored");
-    }
-    if (response.bodyUsed) throw new TypeError("Cache.put: response body is already used");
-    const body = response.body === null ? null : new Uint8Array(await response.arrayBuffer());
-    const entry: StoredEntry = {
-      request: new Request(stored.url, { headers: stored.headers }),
-      status: response.status,
-      statusText: response.statusText,
-      headers: [...response.headers],
-      body,
-    };
-    this.#entries = this.#entries.filter((existing) => !matches(existing, stored));
-    this.#entries.push(entry);
+    this.#store(await toEntry(request, response));
   }
 
-  delete(request: RequestInfo | URL, options?: CacheQueryOptions): Promise<boolean> {
+  async delete(request: RequestInfo | URL, options?: CacheQueryOptions): Promise<boolean> {
     const query = toRequest(request);
     const before = this.#entries.length;
     this.#entries = this.#entries.filter((entry) => !matches(entry, query, options));
-    return Promise.resolve(this.#entries.length !== before);
+    return this.#entries.length !== before;
   }
 
-  keys(request?: RequestInfo | URL, options?: CacheQueryOptions): Promise<readonly Request[]> {
-    const query = request === undefined ? undefined : toRequest(request);
-    const found = query === undefined
-      ? this.#entries
-      : this.#entries.filter((entry) => matches(entry, query, options));
-    return Promise.resolve(found.map((entry) => entry.request.clone()));
+  async keys(
+    request?: RequestInfo | URL,
+    options?: CacheQueryOptions,
+  ): Promise<readonly Request[]> {
+    return this.#find(request, options).map((entry) => entry.request.clone());
+  }
+
+  #find(request: RequestInfo | URL | undefined, options?: CacheQueryOptions): StoredEntry[] {
+    if (request === undefined) return this.#entries;
+    const query = toRequest(request);
+    return this.#entries.filter((entry) => matches(entry, query, options));
+  }
+
+  #store(entry: StoredEntry): void {
+    this.#entries = this.#entries.filter((existing) => !matches(existing, entry.request));
+    this.#entries.push(entry);
   }
 }
 
 class MemoryCacheStorage implements CacheStorage {
   #caches = new Map<string, MemoryCache>();
 
-  open(name: string): Promise<Cache> {
+  async open(name: string): Promise<Cache> {
     const key = String(name);
     let cache = this.#caches.get(key);
     if (!cache) {
       cache = new MemoryCache();
       this.#caches.set(key, cache);
     }
-    return Promise.resolve(cache);
+    return cache;
   }
 
-  has(name: string): Promise<boolean> {
-    return Promise.resolve(this.#caches.has(String(name)));
+  async has(name: string): Promise<boolean> {
+    return this.#caches.has(String(name));
   }
 
-  delete(name: string): Promise<boolean> {
-    return Promise.resolve(this.#caches.delete(String(name)));
+  async delete(name: string): Promise<boolean> {
+    return this.#caches.delete(String(name));
   }
 
-  keys(): Promise<string[]> {
-    return Promise.resolve([...this.#caches.keys()]);
+  async keys(): Promise<string[]> {
+    return [...this.#caches.keys()];
   }
 
   async match(
