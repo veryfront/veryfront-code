@@ -385,8 +385,20 @@ it("carries inherited stream masking into managed runtime preparation", async ()
     forwardedProps: { runtimeOverrides: { filterStreamedPII: true } },
   });
   try {
-    assertEquals(result.started?.prepare, { ...result.started?.prepare, filterStreamedPII: true });
+    assertEquals(result.started?.prepare.filterStreamedPII, true);
   } finally {
     await result.close();
+  }
+});
+
+it("omits invalid stream masking hints from managed runtime preparation", async () => {
+  for (const filterStreamedPII of [false, "true"]) {
+    const result = await fixture({ forwardedProps: { runtimeOverrides: { filterStreamedPII } } });
+    try {
+      assert(result.started);
+      assertEquals(Object.hasOwn(result.started.prepare, "filterStreamedPII"), false);
+    } finally {
+      await result.close();
+    }
   }
 });
