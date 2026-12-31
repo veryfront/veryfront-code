@@ -1090,6 +1090,28 @@ describe("eval CLI command helpers", () => {
     });
   });
 
+  it("marks credits missing when an agent response has only legacy charges", () => {
+    const response = {
+      text: "done",
+      messages: [],
+      status: "completed",
+      toolCalls: [],
+      usage: {
+        promptTokens: 12,
+        completionTokens: 5,
+        totalTokens: 17,
+        veryfrontChargeUsd: 0.0025,
+      },
+    } satisfies AgentResponse;
+
+    assertEquals(normalizeUsage(response), {
+      inputTokens: 12,
+      outputTokens: 5,
+      totalTokens: 17,
+      costSource: "missing",
+    });
+  });
+
   it("preserves agent tool input and output in eval traces", () => {
     const response = {
       text: "done",

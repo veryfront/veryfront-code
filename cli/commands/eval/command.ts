@@ -7,6 +7,7 @@ import { INVALID_ARGUMENT } from "veryfront/errors";
 import { generateAgentInvocation } from "../../../src/agent/request-calls.ts";
 import { runWithEvalMockToolScope } from "../../../src/agent/runtime/eval-mock-tool-scope.ts";
 import { runWithEvalEnvironmentContext } from "../../../src/agent/runtime/eval-environment-context-scope.ts";
+import { resolveEvalUsageCostSource } from "../../../src/eval/runner.ts";
 import { resolveEvalCaseEnvironmentContext } from "../../../src/eval/validation.ts";
 import { MAX_TIMER_DELAY_MS, normalizeTimerDurationMs } from "../../../src/utils/timer.ts";
 import type { Agent, AgentResponse } from "veryfront/agent";
@@ -761,6 +762,7 @@ export function createEvalToolExecutionContext(
 }
 
 export function normalizeUsage(response: AgentResponse) {
+  const costSource = response.usage && resolveEvalUsageCostSource(response.usage);
   return response.usage
     ? {
       inputTokens: response.usage.promptTokens,
@@ -800,7 +802,7 @@ export function normalizeUsage(response: AgentResponse) {
       ...(response.usage.costCredits !== undefined
         ? { costCredits: response.usage.costCredits }
         : {}),
-      ...(response.usage.costSource !== undefined ? { costSource: response.usage.costSource } : {}),
+      ...(costSource !== undefined ? { costSource } : {}),
       ...(response.usage.billingMode !== undefined
         ? { billingMode: response.usage.billingMode }
         : {}),

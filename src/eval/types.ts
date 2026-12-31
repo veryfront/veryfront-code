@@ -205,7 +205,7 @@ export interface EvalUsage {
   cacheCreation1hInputTokens?: number;
   cacheReadInputTokens?: number;
   reasoningTokens?: number;
-  /** Internal provider cost in USD. */
+  /** Legacy USD cost total retained for adapter compatibility. */
   costUsd?: number;
   /** Internal provider cost for input in USD. */
   providerInputCostUsd?: number;
