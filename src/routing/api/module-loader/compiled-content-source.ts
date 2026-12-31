@@ -31,6 +31,7 @@ function sizeOf(value: unknown): number {
 
 /** Whether `value` is an object literal, a list or a Date, without a JSON form of its own. */
 function isPlainObject(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
   const prototype = Object.getPrototypeOf(value);
   if (prototype === Date.prototype) return Reflect.ownKeys(value).length === 0;
   return (prototype === null || prototype === Object.prototype || prototype === Array.prototype) &&
