@@ -316,8 +316,9 @@ export async function prepareIsolatedPageModules(
     }
   };
   // Before the build, so a content page that does not compile fails with the
-  // compiler's own error.
-  const contentBundle = isContentModulePath(pagePath)
+  // compiler's own error. A build for later visits leaves that to the render, as
+  // this would not give way to visitors.
+  const contentBundle = isContentModulePath(pagePath) && !input.giveWay
     ? (await within(prepareMDXPageBundles(input.pageInfo, input.projectDir, {
       studioEmbed: input.options.studioEmbed,
       abortSignal: signal,

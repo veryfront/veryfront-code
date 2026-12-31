@@ -391,6 +391,16 @@ function takeTurns(giveWay: () => Promise<void>): TakeTurn {
   };
 }
 
+function buildGivingWay(
+  build: ModuleBuild,
+  analyze: SourceAnalyzer,
+  giveWay: (signal: AbortSignal) => Promise<void>,
+  signal: AbortSignal,
+): Promise<BuiltModule> {
+  const wait = () => giveWay(signal);
+  return build(withGiveWay(analyze, wait), takeTurns(wait));
+}
+
 function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
@@ -432,11 +442,8 @@ function prepareWorkerModule(
         }, (build, startedAt) =>
           getProjectBuildLimiter().run(
             background || giveWay ? backgroundBuildKey(projectKey) : projectKey,
-            ({ analyze, signal }) => {
-              if (!giveWay) return build(analyze);
-              const wait = () => giveWay(signal);
-              return build(withGiveWay(analyze, wait), takeTurns(wait));
-            },
+            ({ analyze, signal }) =>
+              giveWay ? buildGivingWay(build, analyze, giveWay, signal) : build(analyze),
             startedAt,
           ));
         // Not part of the build: requests with and without an environment share one.
@@ -3546,11 +3553,12 @@ async function buildTranspiledModuleSource(
         return { source, stylesheets: built, length };
       },
     );
+  const store = isPage ? transpiledPageSources : transpiledModuleSources;
   const { source, stylesheets } = reusable || !scope
     ? await reuseTranspiledModuleSource(
       options.adapter,
       scope,
-      isPage ? transpiledPageSources : transpiledModuleSources,
+      store,
       runBuild,
       build,
       options,
