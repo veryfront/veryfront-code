@@ -2872,6 +2872,34 @@ testSuite("WorkerPool - per-project limits", () => {
     });
   });
 
+  it("stops a worker once only cancelled page renders are left on it", async () => {
+    const controlled = createControlledPool({
+      maxConcurrentRequestsPerWorker: 8,
+      streamCancelGraceMs: 20,
+    });
+    pool = controlled.pool;
+    const cancel = new AbortController();
+    const render = (id: string, signal?: AbortSignal) =>
+      pool!.execute("render-a", ["/tmp"], makeSSRRequest(id, { delivery: "string" }), { signal });
+    const stuck = ["stuck-1", "stuck-2"].map((id) => render(id, cancel.signal));
+    const healthy = render("healthy");
+    await settleTurns();
+    const worker = latestWorker(controlled.workers, "render-a");
+    cancel.abort(new Error("render timed out"));
+    for (const call of stuck) await assertRejects(() => call, Error, "render timed out");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const joined = render("joined");
+    await settleTurns();
+    assertEquals([worker.terminateCalls, worker.requests.length], [0, 4]);
+    worker.complete("healthy");
+    await healthy;
+    worker.complete("joined");
+    await joined;
+    await settleTurns();
+    assertEquals(worker.terminateCalls, 1);
+    assertEquals(pool.getStats().poolSize, 0);
+  });
+
   it("removes a retired successor when its streamed render ends", async () => {
     const controlled = createControlledPool({
       maxConcurrentRequestsPerWorker: 8,
