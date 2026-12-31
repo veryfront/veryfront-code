@@ -121,8 +121,7 @@ describe("control-plane signature: veryfront-api contract", () => {
     assertEquals(await verifyApiStyleRequest(), true);
   });
 
-  // 0.1.1189 (#3251) added these claims; veryfront-api kept minting the old set
-  // and every run against a protected environment was 302'd to sign-in.
+  // Both sides need the same claims to avoid redirecting protected runs to sign-in (#3251).
   it("rejects a JWS missing request_method", async () => {
     assertEquals(await verifyApiStyleRequest({ request_method: undefined }), false);
   });

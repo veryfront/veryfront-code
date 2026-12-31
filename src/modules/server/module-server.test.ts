@@ -1796,8 +1796,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
         }
         await Deno.writeTextFile(`${projectDir}/${path}`, privateSource);
       }
-      // This was previously considered an extra framework lookup directory,
-      // which could misclassify tenant source as framework-owned.
+      // Treating this directory as a framework root would trust tenant source.
       await Deno.mkdir(`${projectDir}/src`, { recursive: true });
       await Deno.writeTextFile(
         `${projectDir}/src/security-review-src-alias.ts`,

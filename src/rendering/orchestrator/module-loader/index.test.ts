@@ -2374,12 +2374,8 @@ describe("module-loader/loadModule build-failure tagging", () => {
     );
   });
 
-  // A relative import that resolves to nothing is dropped by
-  // `resolveModuleDependencies` and survives into the built module as authored,
-  // so the failure only surfaces at `import()` time as ERR_MODULE_NOT_FOUND —
-  // after the self-heal rebuild has already retried it. That rejection used to
-  // leave `loadModule` untagged, so a tenant typo in an import path was
-  // reported at error level forever.
+  // Unresolved relative imports survive the build verbatim. The rejection
+  // surfaces at import() after the self-heal retry and still belongs to the project.
   it("tags a missing local static import as a tenant build failure", async () => {
     await withModuleLoaderFixture(
       {

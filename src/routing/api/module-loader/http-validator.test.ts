@@ -529,8 +529,7 @@ describe("routing/api/module-loader/http-validator", () => {
 
   describe("validateHTTPImports", () => {
     it("does not bundle a parsed module for slashes alone", async () => {
-      // Regular expressions and division no longer force bundling: with an AST
-      // the import edges are exact, so the textual slash ambiguity is moot.
+      // The AST distinguishes division and regular expressions from import edges.
       const parsed = await validateHTTPImports(
         `const pattern = /import\\("https:\\/\\/evil.example\\/x.js"\\)/;` +
           ` export const GET = (req: Request) => new Response(String(4 / 2), { status: 200 });`,

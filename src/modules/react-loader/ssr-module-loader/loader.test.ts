@@ -170,13 +170,11 @@ function assertCycleReportedPromptly(started: number): void {
   );
 }
 
-// Sanitizers stay off for one verified reason: the terminal cross-project fetch
-// case deliberately abandons an in-flight registry fetch, so http-cache.ts is
-// still holding a retryWithBackoff timer, an op_fetch_send and its
-// fetchCancelHandle when the suite ends. Per-case overrides do not help because
-// Deno reports the leak against the whole describe. The shared esbuild service
-// used to leak here too; afterAll(stopEsbuild) closes that one, so do not widen
-// this override any further.
+// The terminal cross-project case abandons an in-flight registry fetch.
+// Deno reports its retry timer, op_fetch_send and fetchCancelHandle against
+// the entire suite, so per-case sanitizer overrides cannot isolate it.
+// Keep the exception limited to these resources. afterAll(stopEsbuild)
+// closes the shared esbuild service.
 const TEST_REACT_RUNTIME_SCOPE = await getSSRReactRuntimeCacheScope();
 function buildSSRModuleCacheKey(
   ...args: Parameters<typeof buildUnscopedSSRModuleCacheKey>
@@ -2089,11 +2087,9 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
       );
 
       assertStrictEquals(error, fetchError);
-      // The cold path used to swallow this into `missingDependencies`, finish
-      // the transform, and publish a module whose cross-project specifier was
-      // never rewritten. Nothing may reach the cache when the fetch is terminal.
-      // Scoped to this project's keys rather than asserting on total cache size,
-      // so a late write from an earlier test cannot turn this into a flake.
+      // A terminal fetch leaves the cross-project specifier unresolved, so the
+      // module must never reach the cache. Check only this project's keys to
+      // exclude late writes from other tests.
       assertEquals(
         [...globalModuleCache.keys()].filter((key) => isKeyForProject(key, projectId)),
         [],
@@ -2440,8 +2436,7 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
   });
 
   it("reports an import cycle with its chain instead of waiting on itself", async () => {
-    // The cycle used to wait on its own in-progress transform until the 45 s
-    // wait deadline, without naming the cycle.
+    // Waiting on the cycle's own transform would hide the cycle behind a timeout.
     clearSSRModuleCache();
     const projectDir = await makeTempDir({ prefix: "vf-ssr-import-cycle-" });
     try {

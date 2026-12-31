@@ -314,10 +314,8 @@ describe(
     });
 
     /**
-     * Both applicators compile the layout themselves, so the mode pair they
-     * forward decides whether the SSR output carries Studio Navigator node
-     * positions. The parameter used to be optional, every caller resolved to
-     * production, and no case here compiled a TSX layout in development at all.
+     * Both applicators compile layouts themselves. Their render mode controls
+     * whether SSR includes Studio Navigator node positions.
      */
     describe("TSX layouts under each render mode pair", () => {
       for (

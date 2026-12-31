@@ -688,9 +688,8 @@ describe("ServerDataFetcher", () => {
   });
 
   describe("thrown control results", () => {
-    // `throw notFound()` reads naturally and is what people coming from other
-    // frameworks reach for. It used to reach the SSR error handler as a plain
-    // object, get stringified to "[object Object]", and return a 500.
+    // SSR must recognize a thrown notFound() object before generic error
+    // handling can stringify it as `[object Object]` and return 500.
     it("treats a thrown notFound() as a 404 result", async () => {
       const fetcher = new ServerDataFetcher();
       const pageModule: PageWithData = {
@@ -783,8 +782,7 @@ describe("ServerDataFetcher", () => {
         },
       };
 
-      // The breaker's failureThreshold is 5, so the sixth call is the one that
-      // used to fail fast.
+      // The sixth call crosses the breaker's threshold of five failures.
       for (let i = 0; i < 6; i++) {
         const result = await fetcher.fetch(notFoundPage, context);
         assertEquals(result.notFound, true, `call ${i + 1} should still reach getServerData`);

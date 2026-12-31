@@ -71,10 +71,8 @@ describe("rendering/rsc/client-module-strategy", () => {
   });
 
   it("uses the fs strategy only for local projects", () => {
-    // Only the server-trusted `isLocalProject` signal unlocks the dev-only
-    // `/_veryfront/fs/` handler. Preview mode (which can be reached via
-    // trusted proxy headers) no longer implies dev-file availability — the
-    // fs handler was narrowed to local projects under VULN-SRV-1/2.
+    // Only the trusted `isLocalProject` flag permits `/_veryfront/fs/` reads.
+    // Preview mode is also available through proxy headers (VULN-SRV-1/2).
     assertEquals(determineClientModuleStrategy({ isLocalProject: true }), "fs");
     assertEquals(
       determineClientModuleStrategy({ isLocalProject: true, environment: "production" }),

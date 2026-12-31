@@ -25,11 +25,7 @@ import {
 } from "./hydration-data.ts";
 import { createRouterRuntime, type RouterRuntime } from "./router.ts";
 
-// The router used to be a template string evaluated with `new Function`, whose
-// free variables (window, document, fetch, React, the providers, loadComponent,
-// setTimeout/clearTimeout, getNavigationStore) were passed in as parameters.
-// Those are now the module's declared dependencies, so this harness injects the
-// same stubs the string-surgery harness did — against the real shipped code.
+// Inject browser and provider stubs into the same router module the client loads.
 
 interface FetchCall {
   url: string;
@@ -357,8 +353,7 @@ function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
     createRoot: () => ({ render() {} }),
     importModule: options.importModuleImpl ?? (() => Promise.resolve({} as ModuleNamespace)),
     useRouterFromModule: () => ({}),
-    // Timers are stubbed out so no navigation leaves a live timer behind, the
-    // same way the old `new Function` harness did. Only work for "right after this" runs.
+    // Run only immediate callbacks so navigation leaves no live timers.
     setTimeout: (callback: () => void, delay?: number) => {
       const isPause = options.repeatsRequests === true && (delay === 500 || delay === 1000);
       if (delay === 0 || isPause) queueMicrotask(callback);

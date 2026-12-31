@@ -1,29 +1,11 @@
 /**
- * Regression: a freshly scaffolded project must complete a release asset build
- * with the extension set it actually ships with.
+ * Build scaffolds with the extensions a default install provides. Tailwind
+ * and esbuild are built in, but `@veryfront/ext-css-lightning` is opt-in.
+ * Assert that no optimizer is registered before each build so a shared stub
+ * cannot hide an accidental dependency on `CSSOptimizationEngine`.
  *
- * `npm create veryfront@latest` scaffolds a project that composes no
- * `CSSOptimizationEngine`. That contract lives only in
- * `@veryfront/ext-css-lightning`, which `first-party-defaults.ts` marks
- * `selection: "explicit"`. CSS *optimisation* is optional; CSS *generation*
- * (`ext-css-tailwind`) and bundling (`ext-bundler-esbuild`) are builtin. A
- * release that ships unminified CSS is valid: the asset is content-hashed and
- * its `cssPipelineIdentity` records `unminified`, so no cache can serve a
- * stale minified entry in its place.
- *
- * This suite therefore composes only builtins a real install has, and asserts
- * before every build that no `CSSOptimizationEngine` is registered, so it
- * cannot quietly start testing a configuration no user runs. That is exactly
- * how the bug escaped: `css-processor-setup.ts` used to register a stub
- * optimiser for every importing suite, so `css-compile.test.ts` and
- * `build-executor.test.ts` stayed green across 100+ steps while every deploy
- * failed with:
- *
- *   Missing extension for contract "CSSOptimizationEngine"
- *
- * Verified by mutation: re-arming the strict `resolve()` in
- * `acquireCSSGenerationSession` fails all seven scaffolds here and leaves
- * those two suites green.
+ * Unminified CSS is valid. Its content hash and `cssPipelineIdentity` must
+ * distinguish it from a minified cache entry.
  *
  * @module release-assets/scaffolded-project-build.test
  */
@@ -592,20 +574,11 @@ describe("release assets: scaffolded project build", () => {
       assertEquals(result.state, "ready");
       assertEquals(rec.states.map(({ state }) => state), []);
 
-      // Project pages are served with `script-src 'self' 'nonce-...'
-      // https://esm.sh` — no 'unsafe-eval'. A published JS asset containing
-      // `new Function` throws EvalError in the browser and kills hydration
-      // before first paint, leaving the page on its skeleton loaders.
+      // Inspect the published bytes. A build can succeed even when a chunk uses
+      // `new Function`, which the page's CSP blocks during hydration.
       //
-      // This asserts the shipped bytes, not the import graph, because the
-      // build succeeds either way: before the fix these scaffolds published
-      // platform/compat/dynamic-import.ts as its own chunk and every test here
-      // still passed.
-      //
-      // Browser JS only exists where the scaffold crosses the client boundary.
-      // A fully server-rendered template (`minimal`) must publish zero JS
-      // assets now that App Router server modules stay out of release assets;
-      // publishing any would regress that confidentiality boundary.
+      // A fully server-rendered scaffold such as `minimal` must publish no JS.
+      // Server modules must stay outside the browser asset set.
       const declaresClientBoundary = sources.some(({ path, content }) =>
         hasUseClientDirective(content, path)
       );

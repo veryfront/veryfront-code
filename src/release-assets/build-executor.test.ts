@@ -3998,10 +3998,8 @@ describe("release asset build executor", () => {
   });
 
   it("never admits a module whose transform failed", async () => {
-    // Previously this failed the whole build. It no longer does -- a broken page
-    // costs only its own route -- but the safety half still holds: the module
-    // that failed must never reach the manifest, so the browser-module endpoint
-    // keeps refusing it.
+    // A broken page costs only its own route. Keep its module out of the
+    // manifest so the browser endpoint refuses it.
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
       { path: "pages/index.tsx", content: "export default () => null;" },
@@ -6531,13 +6529,9 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       // earlier revision of this test said otherwise and was wrong.
       assertEquals(result.success, true, specifier);
 
-      // Used to fail the release. It no longer does, and that is the point: a
-      // text match is not knowledge that the build needs the file. The same
-      // check could not tell a real import from one inside a comment, a string
-      // or an MDX fence, so ordinary source could block a project's releases.
-      // Unresolvable means the CSS is not merged, not that the release is
-      // refused. Genuine missing-CSS detection belongs on the resolved module
-      // graph, over transformed code, where the lexer can be trusted.
+      // A textual CSS match can come from a comment, string or MDX fence.
+      // Ignore unresolved matches here. Only the resolved module graph can
+      // establish whether a stylesheet is required.
       assertExists(rec.manifest, specifier);
       assertEquals(compileCalls > 0, true, specifier);
     }

@@ -262,20 +262,11 @@ if (isDeno) {
       }
     });
 
-    // Native delivery of a child-file creation to a non-recursive directory
-    // watch is not reliable on every host. On macOS arm64 the FSEvents-backed
-    // watcher intermittently never delivers it, so this observation times out
-    // at its five-second deadline on a loaded machine (upstream report:
-    // https://github.com/denoland/deno/issues/11373).
-    //
-    // The owner decision of 2026-12-14 on veryfront-issue-inbox#3096 is to
-    // keep the native observation, with its deadline and exact-path assertion
-    // unchanged, on the platform where delivery is known to be reliable —
-    // Linux CI — rather than on every platform the diagnosis did not cover.
-    // That is an allowlist on purpose: Windows is excluded because nothing
-    // establishes native delivery there, not because it is known to be
-    // unreliable. The native-to-exposed path mapping macOS exercises is
-    // covered deterministically by the injected-watcher test below.
+    // Observe native delivery only on Linux CI, where non-recursive watches
+    // reliably report new child files (veryfront-issue-inbox#3096). macOS arm64
+    // can miss the event under load (https://github.com/denoland/deno/issues/11373).
+    // Delivery on Windows is unconfirmed. The injected watcher below tests path
+    // mapping independently of native delivery.
     const nativeWatchDeliveryIsReliable = Deno.build.os === "linux";
 
     it("uses the native watcher and surfaces observed paths", {
