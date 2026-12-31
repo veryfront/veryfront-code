@@ -84,77 +84,85 @@ import {
   rewriteUnboundCommonJsDynamicRequire,
   usesUnboundCommonJsModule,
 } from "#veryfront/routing/api/module-loader/source-capability-analyzer.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
+import {
+  AbortControllerPrototypeAbort,
+  ArrayIsArray,
+  CryptoRandomUUID,
+  DecodeURIComponent,
+  EncodeURIComponent,
+  EventTargetPrototypeAddEventListener,
+  EventTargetPrototypeRemoveEventListener,
+  IntrinsicAbortController,
+  IntrinsicCrypto,
+  IntrinsicErrorPrototype,
+  IntrinsicJSON,
+  IntrinsicMap,
+  IntrinsicObjectPrototype,
+  IntrinsicPromise,
+  IntrinsicSet,
+  IntrinsicString,
+  IntrinsicTextDecoder,
+  IntrinsicTypeError,
+  IntrinsicURL,
+  IntrinsicWeakMap,
+  IntrinsicWeakSet,
+  JSONParse,
+  JSONStringify,
+  mapClear,
+  mapDelete,
+  mapForEach,
+  mapGet,
+  mapSet,
+  MathMin,
+  NumberPrototypeToString,
+  ObjectCreate,
+  ObjectDefineProperty,
+  ObjectFreeze,
+  ObjectGetOwnPropertyDescriptor,
+  ObjectGetPrototypeOf,
+  ObjectIsFrozen,
+  PromisePrototypeThen,
+  PromiseReject,
+  PromiseResolve,
+  PromiseWithResolvers,
+  ReflectApply,
+  ReflectDeleteProperty,
+  ReflectGet,
+  reflectGet,
+  ReflectOwnKeys,
+  ReflectSet,
+  RegExpPrototypeExec,
+  type RuntimeReflectionRecord,
+  setAdd,
+  setHas,
+  SetPrototypeAdd,
+  SetPrototypeForEach,
+  SetPrototypeHas,
+  stringEndsWith,
+  stringIncludes,
+  stringIndexOf,
+  StringPrototypeEndsWith,
+  StringPrototypeIncludes,
+  StringPrototypeIndexOf,
+  StringPrototypeReplaceAll,
+  StringPrototypeSlice,
+  StringPrototypeSplit,
+  StringPrototypeStartsWith,
+  StringPrototypeToLowerCase,
+  StringPrototypeTrim,
+  stringSlice,
+  stringStartsWith,
+  SymbolSpecies,
+  SymbolToPrimitive,
+  SymbolToStringTag,
+  TextDecoderPrototypeDecode,
+  weakMapGet,
+  weakMapSet,
+  weakSetAdd,
+  weakSetHas,
+} from "./loader-intrinsics.ts";
 
-// Capture the collection and reflection intrinsics before trusted executable
-// project configuration can mutate the shared host realm. Hosted configuration
-// crosses a tenant boundary later in the same process, so its cache identity,
-// singleflight state, and immutable result must not depend on ambient methods.
-const IntrinsicMap = Map;
-const IntrinsicSet = Set;
-const ArrayIsArray = Array.isArray;
-const IntrinsicPromise = Promise;
-const IntrinsicString = String;
-const IntrinsicTypeError = TypeError;
-const IntrinsicJSON = JSON;
-const IntrinsicTextDecoder = TextDecoder;
-const IntrinsicErrorPrototype = Error.prototype;
-const IntrinsicObjectPrototype = Object.prototype;
-const IntrinsicWeakMap = WeakMap;
-const IntrinsicWeakSet = WeakSet;
-const IntrinsicAbortController = AbortController;
-const IntrinsicURL = URL;
-const EncodeURIComponent = encodeURIComponent;
-const JSONParse = JSON.parse;
-const JSONStringify = JSON.stringify;
-const DecodeURIComponent = decodeURIComponent;
-const IntrinsicCrypto = crypto;
-const CryptoRandomUUID = crypto.randomUUID;
-const AbortControllerPrototypeAbort = AbortController.prototype.abort;
-const EventTargetPrototypeAddEventListener = EventTarget.prototype.addEventListener;
-const EventTargetPrototypeRemoveEventListener = EventTarget.prototype.removeEventListener;
-const MapPrototypeClear = Map.prototype.clear;
-const MapPrototypeDelete = Map.prototype.delete;
-const MapPrototypeForEach = Map.prototype.forEach;
-const MapPrototypeGet = Map.prototype.get;
-const MapPrototypeSet = Map.prototype.set;
-const MathMin = Math.min;
-const NumberPrototypeToString = Number.prototype.toString;
-const ObjectCreate = Object.create;
-const ObjectDefineProperty = Object.defineProperty;
-const ObjectFreeze = Object.freeze;
-const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-const ObjectGetPrototypeOf = Object.getPrototypeOf;
-const ObjectIsFrozen = Object.isFrozen;
-const PromisePrototypeThen = Promise.prototype.then;
-const PromiseReject = Promise.reject;
-const PromiseResolve = Promise.resolve;
-const PromiseWithResolvers = Promise.withResolvers;
-const ReflectApply = Reflect.apply;
-const RegExpPrototypeExec = RegExp.prototype.exec;
-const ReflectGet = Reflect.get;
-const ReflectSet = Reflect.set;
-const StringPrototypeIncludes = String.prototype.includes;
-const StringPrototypeIndexOf = String.prototype.indexOf;
-const StringPrototypeEndsWith = String.prototype.endsWith;
-const StringPrototypeReplaceAll = String.prototype.replaceAll;
-const StringPrototypeSlice = String.prototype.slice;
-const StringPrototypeSplit = String.prototype.split;
-const StringPrototypeStartsWith = String.prototype.startsWith;
-const StringPrototypeToLowerCase = String.prototype.toLowerCase;
-const StringPrototypeTrim = String.prototype.trim;
-const SetPrototypeAdd = Set.prototype.add;
-const SetPrototypeForEach = Set.prototype.forEach;
-const SetPrototypeHas = Set.prototype.has;
-const ReflectDeleteProperty = Reflect.deleteProperty;
-const ReflectOwnKeys = Reflect.ownKeys;
-const SymbolToPrimitive = Symbol.toPrimitive;
-const SymbolSpecies = Symbol.species;
-const SymbolToStringTag = Symbol.toStringTag;
-const TextDecoderPrototypeDecode = TextDecoder.prototype.decode;
-const WeakMapPrototypeGet = WeakMap.prototype.get;
-const WeakMapPrototypeSet = WeakMap.prototype.set;
-const WeakSetPrototypeAdd = WeakSet.prototype.add;
-const WeakSetPrototypeHas = WeakSet.prototype.has;
 const processDescriptor = isNode
   ? ObjectGetOwnPropertyDescriptor(globalThis, "process")
   : undefined;
@@ -249,8 +257,6 @@ const CONFIG_BUNDLE_ENTRY_SPECIFIER = "veryfront:project-config-entry";
 const CONFIG_BUNDLE_SHIM_NAMESPACE = "veryfront-config-shim";
 const CONFIG_BUNDLE_REQUIRE_NAMESPACE = "veryfront-config-require";
 
-type RuntimeReflectionRecord = Record<PropertyKey, unknown>;
-
 function isNodeBuiltinPackageName(specifier: string): boolean {
   return ReflectApply(SetPrototypeHas, NODE_BUILTIN_PACKAGE_NAMES, [specifier]) as boolean;
 }
@@ -280,78 +286,8 @@ function ownKeys(value: object): PropertyKey[] {
   return ReflectApply(ReflectOwnKeys, Reflect, [value]) as PropertyKey[];
 }
 
-function stringStartsWith(value: string, search: string): boolean {
-  return ReflectApply(StringPrototypeStartsWith, value, [search]) as boolean;
-}
-
-function stringIncludes(value: string, search: string): boolean {
-  return ReflectApply(StringPrototypeIncludes, value, [search]) as boolean;
-}
-
-function stringEndsWith(value: string, search: string): boolean {
-  return ReflectApply(StringPrototypeEndsWith, value, [search]) as boolean;
-}
-
-function stringIndexOf(value: string, search: string, position?: number): number {
-  return ReflectApply(StringPrototypeIndexOf, value, [search, position]) as number;
-}
-
-function stringSlice(value: string, start: number, end?: number): string {
-  return ReflectApply(StringPrototypeSlice, value, [start, end]) as string;
-}
-
-function reflectGet(value: RuntimeReflectionRecord, key: PropertyKey): unknown {
-  return ReflectApply(ReflectGet, Reflect, [value, key]) as unknown;
-}
-
-function mapGet<K, V>(map: Map<K, V>, key: K): V | undefined {
-  return ReflectApply(MapPrototypeGet, map, [key]) as V | undefined;
-}
-
-function mapSet<K, V>(map: Map<K, V>, key: K, value: V): void {
-  ReflectApply(MapPrototypeSet, map, [key, value]);
-}
-
-function mapDelete<K, V>(map: Map<K, V>, key: K): boolean {
-  return ReflectApply(MapPrototypeDelete, map, [key]) as boolean;
-}
-
-function mapClear<K, V>(map: Map<K, V>): void {
-  ReflectApply(MapPrototypeClear, map, []);
-}
-
 function mapSize<K, V>(map: Map<K, V>): number {
   return ReflectApply(intrinsicMapSizeGetter, map, []) as number;
-}
-
-function mapForEach<K, V>(
-  map: Map<K, V>,
-  callback: (value: V, key: K) => void,
-): void {
-  ReflectApply(MapPrototypeForEach, map, [callback]);
-}
-
-function weakMapGet<K extends object, V>(
-  map: WeakMap<K, V>,
-  key: K,
-): V | undefined {
-  return ReflectApply(WeakMapPrototypeGet, map, [key]) as V | undefined;
-}
-
-function weakMapSet<K extends object, V>(
-  map: WeakMap<K, V>,
-  key: K,
-  value: V,
-): void {
-  ReflectApply(WeakMapPrototypeSet, map, [key, value]);
-}
-
-function weakSetHas<T extends object>(set: WeakSet<T>, value: T): boolean {
-  return ReflectApply(WeakSetPrototypeHas, set, [value]) as boolean;
-}
-
-function weakSetAdd<T extends object>(set: WeakSet<T>, value: T): void {
-  ReflectApply(WeakSetPrototypeAdd, set, [value]);
 }
 
 function createNullPrototypeDescriptor(): PropertyDescriptor {
@@ -3886,14 +3822,6 @@ function readDataDescriptorString(
   return typeof descriptor.value === "string" ? descriptor.value : undefined;
 }
 
-function setAdd<T>(set: Set<T>, value: T): Set<T> {
-  return ReflectApply(SetPrototypeAdd, set, [value]) as Set<T>;
-}
-
-function setHas<T>(set: Set<T>, value: T): boolean {
-  return ReflectApply(SetPrototypeHas, set, [value]) as boolean;
-}
-
 function readAccessorString(
   value: RuntimeReflectionRecord,
   key: PropertyKey,
@@ -4389,7 +4317,10 @@ export async function loadConfigFromTempFile(
       tempFile,
       await rewriteSource(processedSource),
     );
-    const configModule = await import(loadUrl(tempFile));
+    const configModule = await withImportContextReset(
+      loadUrl(tempFile),
+      (address) => import(address),
+    );
     return selectConfigModuleValue(configModule);
   } finally {
     await fs.remove(tempDir, { recursive: true });
@@ -5518,7 +5449,10 @@ function getStagedConfigDynamicImportBridgeKey(): Promise<string> {
           : ReflectApply(IntrinsicString, undefined, [specifier]) as string;
         const resolver = await resolverFor(moduleUrl);
         const resolved = await resolver(stringSpecifier);
-        return options === undefined ? await import(resolved) : await import(resolved, options);
+        return await withImportContextReset(
+          resolved,
+          (address) => options === undefined ? import(address) : import(address, options),
+        );
       };
       ObjectDefineProperty(globalThis, bridgeKey, {
         configurable: false,
@@ -8866,8 +8800,9 @@ async function loadAndMergeConfig(
     "t",
     `${Date.now()}-${ReflectApply(CryptoRandomUUID, IntrinsicCrypto, []) as string}`,
   );
-  const configModule = await import(
-    ReflectApply(intrinsicUrlHrefGetter, configUrl, []) as string
+  const configModule = await withImportContextReset(
+    ReflectApply(intrinsicUrlHrefGetter, configUrl, []) as string,
+    (address) => import(address),
   );
   return { config: validateAndMergeConfig(selectConfigModuleValue(configModule)) };
 }

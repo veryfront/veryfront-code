@@ -668,6 +668,8 @@ export class ProjectWorker {
   private controlPort: MessagePort | null = null;
   private workerGeneration: string | null = null;
   private readonly pending = new PendingRequests();
+  /** The runners that said they load a page, or answered for one. */
+  private readonly pageWorkers = new WeakSet<object>();
   /** Logs of the last requests, whose project code can print after its result. */
   private readonly recentConsoles = new Map<
     string,
@@ -1485,9 +1487,12 @@ export class ProjectWorker {
     return completion.promise;
   }
 
-  /** Whether a request can have reached project code: a runner reports before it loads any. */
+  /**
+   * Whether a request can have reached project code: a runner says so before it loads a page.
+   * That only tells failures apart. It proves nothing, because it comes from the runner.
+   */
   private runsProjectCode(worker: Worker | ProjectRunnerProcess | null): () => boolean {
-    return () => !(worker instanceof ProjectRunnerProcess) || worker.hasReported;
+    return () => !(worker instanceof ProjectRunnerProcess) || this.pageWorkers.has(worker);
   }
 
   private closeControlPort(): void {
@@ -1532,6 +1537,11 @@ export class ProjectWorker {
       return;
     }
 
+    // An answer counts too: the worker has started and dealt with the page.
+    const isSSRMessage = isSSRWireMessage(data);
+    if ((type === "page-code" || isSSRMessage) && this.worker) this.pageWorkers.add(this.worker);
+    if (type === "page-code") return;
+
     if (type === "pong") {
       const id = readOwnDataProperty(data, "id");
       if (typeof id !== "string") {
@@ -1551,7 +1561,7 @@ export class ProjectWorker {
       return;
     }
 
-    if (isSSRWireMessage(data)) {
+    if (isSSRMessage) {
       this.handleSSRWireMessage(data);
       return;
     }
@@ -1799,7 +1809,14 @@ export class ProjectWorker {
         return;
       }
       this.updateIdleStatus();
-      pending.resolve({ type: "ssr-result", id, html, ...(head ? { head } : {}) });
+      const ignoresQuery = readOwnDataProperty(message, "ignoresQuery") === true;
+      pending.resolve({
+        type: "ssr-result",
+        id,
+        html,
+        ...(head ? { head } : {}),
+        ...(ignoresQuery ? { ignoresQuery } : {}),
+      });
       return;
     }
 

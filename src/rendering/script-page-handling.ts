@@ -47,6 +47,7 @@ import {
   localScriptAddress,
 } from "#veryfront/modules/package-copies.ts";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 const logger = rendererLogger.component("script");
 
@@ -502,7 +503,10 @@ async function importFromTempFile(
   await fs.writeTextFile(tempFile, code);
 
   try {
-    return (await import(createFileUrl(tempFile, "production"))) as ScriptPageModule;
+    return (await withImportContextReset(
+      createFileUrl(tempFile, "production"),
+      (address) => import(address),
+    )) as ScriptPageModule;
   } finally {
     await fs.remove(tempDir, { recursive: true });
   }
@@ -535,8 +539,9 @@ async function loadScriptModule(
   if (await awaitAbortable(fs.exists(normalizedPath), signal)) {
     logger.debug(`File exists locally, using direct import: ${normalizedPath}`);
     const url = createFileUrl(normalizedPath, mode);
-    return (await import(
-      folder ? localScriptAddress(url, projectDir, folder) : url
+    return (await withImportContextReset(
+      folder ? localScriptAddress(url, projectDir, folder) : url,
+      (address) => import(address),
     )) as ScriptPageModule;
   }
 

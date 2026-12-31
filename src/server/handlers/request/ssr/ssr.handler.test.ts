@@ -942,7 +942,7 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
           problem.type,
           "https://veryfront.com/docs/code/guides/errors#project-execution-unavailable",
         );
-        assertStringIncludes(problem.detail ?? "", "WORKER_ISOLATION_SSR");
+        assertStringIncludes(problem.detail ?? "", "render only in its worker");
         assertStringIncludes(problem.detail ?? "", "MDX pages");
         assertEquals(renderCalls, 1);
       } finally {

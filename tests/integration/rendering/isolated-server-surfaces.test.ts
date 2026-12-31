@@ -15,6 +15,7 @@ import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join } from "#veryfront/compat/path";
 import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { PROJECT_RENDER_STAGES_ENV } from "#veryfront/rendering/project-render-stage.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import { MarkdownPreviewHandler } from "#veryfront/server/handlers/preview/markdown-preview.handler.ts";
 import { RSCHandler } from "#veryfront/server/handlers/request/rsc/index.ts";
@@ -101,7 +102,7 @@ function assertRefused(result: { status?: number; body: string }): void {
   assertEquals(result.status, 503);
   const problem = JSON.parse(result.body) as { type?: string; detail?: string };
   assertStringIncludes(problem.type ?? "", "#project-execution-unavailable");
-  assertStringIncludes(problem.detail ?? "", "WORKER_ISOLATION_SSR");
+  assertStringIncludes(problem.detail ?? "", "pages render only in its worker");
 }
 
 describe(
@@ -209,6 +210,28 @@ describe(
           }),
         );
       });
+
+      for (
+        const [named, context] of [
+          ["id", {}],
+          ["slug", { projectId: undefined, projectSlug: "isolated-server-surfaces" }],
+        ] as const
+      ) {
+        it(`refuses a release of an enforced project known by its ${named}`, async () => {
+          Deno.env.set(PROJECT_RENDER_STAGES_ENV, "isolated-server-surfaces:enforced");
+          const visit = (resolvedEnvironment: "preview" | "production") =>
+            answer(new RSCHandler(), "/_veryfront/rsc/render", {
+              isolated: false,
+              context: { ...context, resolvedEnvironment },
+            });
+          try {
+            assertRefused(await visit("production"));
+            assertEquals((await visit("preview")).status, 200);
+          } finally {
+            Deno.env.delete(PROJECT_RENDER_STAGES_ENV);
+          }
+        });
+      }
 
       it("keeps endpoints that run no project code", async () => {
         for (const endpoint of ["client.js", "dom.js", "probe", "manifest", "page", "stream"]) {

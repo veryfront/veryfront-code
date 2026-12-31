@@ -33,6 +33,7 @@ import { isProjectInDependencyPinningCohort } from "#veryfront/transforms/esm/de
 import { RSC_DEPENDENCY_PINNING_HEADER } from "#veryfront/rendering/rsc/constants.ts";
 import {
   isHostPageRenderingRefused,
+  type PageRenderTarget,
   SSR_ISOLATION_UNAVAILABLE_DETAIL,
 } from "#veryfront/rendering/ssr-isolation-gate.ts";
 import type { RSCDevServerHandler } from "../orchestrators/index.ts";
@@ -105,6 +106,7 @@ export async function handleRSCEndpoint(
     projectDir,
     projectId,
     projectSlug,
+    renderTarget,
     contentSourceId,
     releaseId,
     branch,
@@ -148,7 +150,11 @@ export async function handleRSCEndpoint(
   // the generation-owned isolated RSC graph is connected to the worker
   // renderer, requests without an explicit host capability must not fall back
   // to the host realm. Page isolation refuses them even with that capability.
-  const refusal = rscServerExecutionRefusal(sub, allowHostProjectCodeExecution === true);
+  const refusal = rscServerExecutionRefusal(
+    sub,
+    allowHostProjectCodeExecution === true,
+    renderTarget,
+  );
   if (refusal !== undefined) {
     const unavailable = createErrorResponseFromDefinition(
       PROJECT_EXECUTION_UNAVAILABLE,
@@ -359,13 +365,17 @@ export async function handleRSCEndpoint(
 }
 
 /** Why this runtime must not serve the endpoint; `undefined` when it may. */
-function rscServerExecutionRefusal(sub: string, hostGranted: boolean): string | undefined {
+function rscServerExecutionRefusal(
+  sub: string,
+  hostGranted: boolean,
+  target: PageRenderTarget | undefined,
+): string | undefined {
   if (!isRscServerExecutionEndpoint(sub)) return undefined;
   if (!hostGranted) {
     return "RSC server execution requires a dedicated isolated project runtime";
   }
   // The bare stream endpoint answers with fixed framework markup.
-  if (sub === "stream" || !isHostPageRenderingRefused()) return undefined;
+  if (sub === "stream" || !isHostPageRenderingRefused(target)) return undefined;
   return SSR_ISOLATION_UNAVAILABLE_DETAIL;
 }
 

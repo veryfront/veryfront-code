@@ -519,6 +519,7 @@ function createRuntimeAgentConfig(input: PreparedHostedRuntimeAgentOptions): Age
     ...(input.options.knowledgeSearchFirst !== undefined
       ? { knowledgeSearchFirst: input.options.knowledgeSearchFirst }
       : {}),
+    ...(input.options.security !== undefined ? { security: input.options.security } : {}),
     ...(input.options.toolApproval !== undefined
       ? { toolApproval: input.options.toolApproval }
       : {}),

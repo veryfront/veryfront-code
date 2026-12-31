@@ -1,5 +1,9 @@
+import {
+  __registerLogRecordEmitter,
+  __resetLogRecordEmitterForTests,
+} from "#veryfront/utils/logger/logger.ts";
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { API_AGENT_SOURCE_DOCUMENTS as DOCS } from "./fixtures/api-agent-source-documents.fixture.ts";
 import {
@@ -340,6 +344,77 @@ describe("project agent definition document fields", () => {
       assert(error instanceof HostedChildAgentResolutionError, JSON.stringify(allowedModels));
       assertEquals(error.code, "CHILD_AGENT_SOURCE_UNSUPPORTED");
     }
+  });
+
+  it("reads the streaming mask from the agent source and rejects an invalid one", () => {
+    const read = (source: string, source_path: string) =>
+      toRuntimeAgentDefinitionFromAgentDocument(
+        { ...DOCS.tool_ids_typescript, source, source_path },
+        DOCS.tool_ids_typescript.id,
+      ).security;
+    const masked = { output: { filterStreamedPII: true } };
+    const markdown = (value: string) =>
+      `---\nsecurity:\n  output:\n    filterStreamedPII: ${value}\n---\nAnswer.`;
+    assertEquals(read(markdown("true"), "agents/a.md"), masked);
+    assertEquals(read(markdown("false"), "agents/a.md"), { output: { filterStreamedPII: false } });
+    assertEquals(read("Answer.", "agents/a.md"), undefined);
+    assertEquals(
+      read("agent({ security: { output: { filterStreamedPII: true } } })", "agents/a.ts"),
+      masked,
+    );
+    assertEquals(read("agent({})", "agents/a.ts"), undefined);
+    assertThrows(
+      () => read(markdown('"yes"'), "agents/a.md"),
+      HostedChildAgentResolutionError,
+      "filterStreamedPII",
+    );
+  });
+
+  const code = "agents/a.ts";
+  const sourceCases: Array<[source: string | null, path: string, warns: boolean]> = [
+    [null, code, false],
+    ["agent({ ...shared })", code, false],
+    ["agent({ securityLevel: 1 })", code, false],
+    ["Answer.", "agents/a.md", false],
+    ["agent({ security: SECURITY })", code, true],
+    ["agent({ security: false })", code, true],
+    ["make({ security: STRICT })", code, true],
+    ["vf.agent({ security: STRICT })", code, true],
+    ["const a = agent({}); a.config.security = STRICT;", code, true],
+    ["Object.assign(config, { security: STRICT }); agent(config)", code, true],
+    ['const s = (u) => u.replace(/^https?:\\/\\//, ""); agent({ security: STRICT })', code, true],
+    ['const s = (u) => u.replace(/\\)/g, ""); agent({ security: STRICT })', code, true],
+    ["agent({ system: `a ${`it's`} b`, security: STRICT })", code, true],
+  ];
+  sourceCases.forEach(([source, source_path, warns], index) => {
+    it(`${warns ? "warns" : "is silent"} about the security of ${JSON.stringify(source)}`, async () => {
+      const warnings: string[] = [];
+      __registerLogRecordEmitter((entry) => {
+        if (entry.level === "warn") warnings.push(entry.message);
+      });
+      try {
+        const id = `source-security-${index}`;
+        const read = (projectId: string) =>
+          fetchHostedProjectAgentDefinition({
+            apiUrl: "https://api.example.com",
+            authToken: "token-1",
+            projectId,
+            agentId: id,
+            fetch: stubFetch(
+              Response.json({ ...DOCS.tool_ids_typescript, id, source, source_path }),
+              [],
+            ),
+          });
+        const definition = await read("project-a");
+        await read("project-a");
+        assertEquals(definition.security, undefined);
+        assertEquals(warnings.length, warns ? 1 : 0);
+        await read("project-b");
+        assertEquals(warnings.length, warns ? 2 : 0);
+      } finally {
+        __resetLogRecordEmitterForTests();
+      }
+    });
   });
 
   it("maps parallel_tool_calls and rejects a non-boolean value", () => {

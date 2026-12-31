@@ -849,6 +849,9 @@ describe("routing/api/module-loader/esbuild-plugin", () => {
           (async () => new Response("cdn unavailable", { status: 599 })) as typeof fetch,
         );
         assertEquals("errors" in (second as Record<string, unknown>), true);
+        const { errors } = second as { errors: Array<{ text: string; detail?: unknown }> };
+        assertEquals(errors[0]?.text, "Failed to fetch locked remote module https://esm.sh: 599");
+        assertEquals(isApiImportRejection(errors[0]?.detail), true);
         assertEquals(
           await Deno.stat(legacyCacheDir).then(
             () => true,

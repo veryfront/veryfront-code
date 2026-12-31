@@ -63,6 +63,7 @@ import {
 } from "#veryfront/transforms/esm/package-registry.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { buildServerExternalPackagesIdentity } from "#veryfront/config/server-external-packages.ts";
+import { listModuleSourceCandidates } from "./module-source-candidates.ts";
 
 const logger = serverLogger.component("module-batch");
 const DEPENDENCY_PIN_PATTERN = /^on:[A-Za-z0-9._-]+$/;
@@ -87,8 +88,6 @@ const transformCache = new LRUCache<string, string>({
 // Register cache for monitoring
 registerLRUCache("module-batch-transform-cache", transformCache);
 
-const EXTENSIONS = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".mdx", ".md"] as const;
-
 // Extensions including .src for compiled binary embedded sources
 const FRAMEWORK_EXTENSIONS = [
   ".tsx.src",
@@ -101,24 +100,30 @@ const FRAMEWORK_EXTENSIONS = [
   ".js", // Regular sources for dev mode
 ] as const;
 
-/** Qualified transport addresses name exactly one source file. */
-function batchSourceCandidates(modulePath: string, framework = false): string[] {
+/**
+ * Framework files for a batch address, in lookup order. An address with a
+ * source ending names exactly one file.
+ */
+function batchFrameworkCandidates(modulePath: string): string[] {
   const basePath = modulePath.replace(/\.js$/, "");
-  if (/\.(?:tsx?|jsx?|mjs|mdx?)(?:\.src)?$/.test(basePath)) {
-    return framework && !basePath.endsWith(".src") ? [basePath + ".src", basePath] : [basePath];
-  }
-  return (framework ? FRAMEWORK_EXTENSIONS : EXTENSIONS).map((ext) => basePath + ext);
+  if (/\.(?:tsx?|jsx?|mjs|mdx?)\.src$/.test(basePath)) return [basePath];
+  if (/\.(?:tsx?|jsx?|mjs|mdx?)$/.test(basePath)) return [basePath + ".src", basePath];
+  return FRAMEWORK_EXTENSIONS.map((ext) => basePath + ext);
 }
 
+/** Find the project file for a batch address like the module server, group by group. */
 async function findBatchProjectSource(
   modulePath: string,
   projectDir: string,
   secureFs: ReturnType<typeof createSecureFs>,
 ): Promise<string | null> {
-  const paths = batchSourceCandidates(modulePath).map((path) => join(projectDir, path));
-  const matches = (await Promise.all(paths.map((path) => findFirstExistingFile(secureFs, [path]))))
-    .filter((path): path is string => path !== null);
-  return matches.length === 1 ? matches[0] ?? null : null;
+  const basePath = modulePath.replace(/\.js$/, "");
+  const { exactPath, groups } = listModuleSourceCandidates(basePath, modulePath);
+  for (const group of exactPath === null ? groups : [[exactPath], ...groups]) {
+    const path = await findFirstExistingFile(secureFs, group.map((file) => join(projectDir, file)));
+    if (path) return path;
+  }
+  return null;
 }
 
 /** Identity a batch transform is cached under. */
@@ -537,7 +542,7 @@ async function loadModuleSource(
   for (const lookupDir of frameworkLookupDirs) {
     const frameworkPath = await findFirstExistingFile(
       platformFs,
-      batchSourceCandidates(modulePath, true).map((path) => join(lookupDir, path)),
+      batchFrameworkCandidates(modulePath).map((path) => join(lookupDir, path)),
     );
     if (frameworkPath) {
       return {
@@ -635,7 +640,7 @@ async function readBatchTargetSource(
   const frameworkLookupDirs = getFrameworkSourceLookupDirs();
   const platformFs = createFileSystem();
   for (const lookupDir of frameworkLookupDirs) {
-    for (const path of batchSourceCandidates(modulePath, true)) {
+    for (const path of batchFrameworkCandidates(modulePath)) {
       const frameworkPath = join(lookupDir, path);
       try {
         const stat = await platformFs.stat(frameworkPath);

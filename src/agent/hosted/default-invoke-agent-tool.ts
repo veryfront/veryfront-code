@@ -1,3 +1,10 @@
+import {
+  type AgentSecurityConfig,
+  readStreamMasking,
+  warnAboutAgentSecurityOnce,
+  withCallerStreamMasking,
+} from "#veryfront/agent/agent-security-config.ts";
+import { filterOutputPII } from "#veryfront/agent/middleware/security/validator.ts";
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import {
   renamedPlatformToolNameCounterpart,
@@ -83,6 +90,7 @@ import {
   executeHostedLocalChildInvoke,
   type HostedDurableChildExecutionOptions,
   type HostedDurableChildInvokeResult,
+  type HostedDurableChildSuccess,
 } from "./durable-child-fork-execution.ts";
 import type { HostedChildRunIdentifiers } from "./child-status.ts";
 import {
@@ -154,6 +162,8 @@ export type DefaultHostedChildAgentExecutionConfig = {
   model?: string;
   temperature?: number;
   parallelToolCalls?: boolean;
+  /** Protections authored on the target agent. */
+  security?: AgentSecurityConfig;
   maxSteps?: number;
   thinking?: HostedChildForkToolInput["thinking"];
   toolNames?: string[];
@@ -240,6 +250,8 @@ export type DefaultHostedInvokeAgentToolOptions<TContext extends DefaultHostedIn
     trace: DefaultHostedInvokeAgentTrace;
     setTraceAttributes: (attributes: DefaultHostedInvokeAgentTraceAttributes) => void;
     createBashTool: AgentServiceSandboxToolsOptions["createBashTool"];
+    /** Protections of the calling agent. A child can take over its streaming masking. */
+    inheritedSecurity?: AgentSecurityConfig;
     /** Whether `resolveModelId` names models that run through Veryfront Cloud. */
     hostedModel?: boolean;
     resolveModelId: (model: string) => string;
@@ -789,6 +801,10 @@ async function executeForkTask<TContext extends DefaultHostedInvokeAgentContext>
       ...(runtimeOptions.childConfig?.parallelToolCalls === undefined
         ? {}
         : { parallelToolCalls: runtimeOptions.childConfig.parallelToolCalls }),
+      security: withCallerStreamMasking(
+        runtimeOptions.childConfig?.security,
+        options.inheritedSecurity,
+      ),
       toolCallId: execution.toolCallId,
       contextModel: scopedOptions.context.model,
       defaultModel: options.defaultModel ?? DEFAULT_USER_AGENT_MODEL,
@@ -970,6 +986,27 @@ export async function executeDefaultHostedInvokeAgentTool<
   );
 }
 
+function withMaskedAnswer<TLocalResult extends ChildRunExecutionResult>(
+  success: HostedDurableChildSuccess<TLocalResult>,
+): HostedDurableChildSuccess<TLocalResult> {
+  const { fullResultText } = success.snapshot;
+  if (typeof fullResultText !== "string") return success;
+  return {
+    ...success,
+    snapshot: { ...success.snapshot, fullResultText: maskAnswer(fullResultText) },
+  };
+}
+
+/** The answer of a sub-agent can be JSON. Keep it valid where that is possible. */
+function maskAnswer(text: string): string {
+  try {
+    return filterOutputPII(text, true);
+  } catch {
+    // JSON with a card number as a number cannot be masked and stay valid.
+    return filterOutputPII(text);
+  }
+}
+
 async function executeDefaultHostedInvokeAgentToolWithCapability<
   TContext extends DefaultHostedInvokeAgentContext,
 >(
@@ -1045,6 +1082,7 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
     };
     let resolution: ReturnType<typeof loadChildExecution> | undefined;
     const resolveChildExecution = () => resolution ??= loadChildExecution();
+    const callerMasksStreams = readStreamMasking(options.inheritedSecurity) === true;
     const sourceIntegrationPolicy = getRuntimeSourceIntegrationPolicyFromContext(executionContext);
     const durableInvokeRecorder = createHostedDurableChildInvokeTraceRecorder({
       traceBase: {
@@ -1158,17 +1196,35 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
         },
         buildSetupFailureResult: (failure) => durableInvokeRecorder.recordSetupFailure(failure),
         buildTerminalFailureResult: (failure) =>
-          durableInvokeRecorder.recordTerminalFailure(failure),
+          durableInvokeRecorder.recordTerminalFailure(
+            callerMasksStreams
+              ? { ...failure, terminalErrorMessage: filterOutputPII(failure.terminalErrorMessage) }
+              : failure,
+          ),
         buildSuccessResult: (success) =>
           durableInvokeRecorder.recordSuccess(success, { resultMode: input.result_mode }),
+        // This answer comes from another run, which may not have masked it.
         buildReplayedSuccessResult: (success) =>
-          durableInvokeRecorder.recordSuccess(success, { resultMode: input.result_mode }),
+          durableInvokeRecorder.recordSuccess(
+            callerMasksStreams ? withMaskedAnswer(success) : success,
+            { resultMode: input.result_mode },
+          ),
         runtime: {
           bootstrapChildRun: (bootstrap) =>
             bootstrapHostedChildRunWithSelection(bootstrap, {
               signal: abortSignal,
               overrides: resolvedInput,
               publishParentRunEvents: options.context.publishParentRunEvents,
+              onAdmitted: () => {
+                if (!callerMasksStreams) return;
+                warnAboutAgentSecurityOnce(
+                  childAgentId,
+                  "runs as its own project run, so it does not take over the streaming masking " +
+                    "of the agent that starts it. It needs its own setting: set " +
+                    "security.output.filterStreamedPII to true in this sub-agent.",
+                  targetProjectId ?? undefined,
+                );
+              },
               resolveTools: async () => {
                 const failure = await resolveChildExecution();
                 if (failure || !childConfig || childConfig.localHostTools) return undefined;

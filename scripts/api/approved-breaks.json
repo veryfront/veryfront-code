@@ -692,5 +692,25 @@
     "digests": {
       "./oauth#OAuthCallbackHandlerOptions changed": "98565355c62a"
     }
+  },
+  {
+    "reason": "AgentConfig.security accepts an object with output settings alongside false, including the optional output.filterStreamedPII.",
+    "migration": "Existing configurations stay valid. If you read agent.config.security, handle an object as well as false.",
+    "breaks": [
+      "./agent#AgentConfig changed"
+    ],
+    "digests": {
+      "./agent#AgentConfig changed": "53997bf3979a"
+    }
+  },
+  {
+    "reason": "Agent refers to AgentConfig, whose security setting accepts an object alongside false. Agent itself has no further change.",
+    "migration": "Follow the AgentConfig.security guidance. The earlier guidance for agent.respond still applies.",
+    "breaks": [
+      "./agent#Agent changed"
+    ],
+    "digests": {
+      "./agent#Agent changed": "c4f0ae6b1c8c"
+    }
   }
 ]

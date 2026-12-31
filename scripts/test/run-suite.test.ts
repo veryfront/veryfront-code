@@ -237,6 +237,8 @@ describe("worker memory accounting", () => {
     const tasks = "tests/integration/security/isolated-task-runs.test.ts";
     const workflows =
       "tests/integration/security/isolated-workflow-runs.test.ts";
+    const limits =
+      "tests/integration/security/sandbox/worker-pool-limits.test.ts";
     const peer = "tests/integration/runs/canonical-v1-read.test.ts";
     const isolated = [
       ...WORKER_POOL_UNIT_FILES,
@@ -257,6 +259,7 @@ describe("worker memory accounting", () => {
       inline,
       ragStore,
       handoff,
+      limits,
     ];
     for (const limit of [50, 100, null]) {
       assertEquals(
@@ -1539,5 +1542,18 @@ describe("Deno suite child termination diagnostics", () => {
       },
     );
     assertEquals(events, []);
+  });
+});
+
+describe("suite mutable Error tracing", () => {
+  it("preserves the suite profile while omitting optional hostile-global tracing", () => {
+    for (const suite of ["unit:parallel", "unit:serial", "unit:cwd"] as const) {
+      const args = buildDenoSuiteCommandArgs(suite, [
+        "src/server/handlers/request/project-run-execute.handler.test.ts",
+      ]);
+      assertEquals(args.includes("--trace-leaks"), false);
+      assertEquals(args.includes("--preload=src/testing/preload.ts"), true);
+      assertEquals(args.some((arg) => arg.includes("sanitize")), false);
+    }
   });
 });

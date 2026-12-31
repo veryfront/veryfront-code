@@ -3,7 +3,11 @@
  *
  * `WORKER_ISOLATION_SSR_PROJECTS` lists projects with a stage, such as
  * `<project id>:check`. It is empty by default. Under `check` pages render as
- * before, and each release's pages are checked once in the background.
+ * before, and each release's pages are checked once in the background. Under
+ * `trial` the pages that passed also render in the project's worker, and in
+ * this process when that fails (`project-render-trial.ts`). Under `enforced`
+ * the pages of releases render only there, as with `WORKER_ISOLATION_SSR` for every project
+ * (`ssr-isolation-gate.ts`).
  *
  * @module rendering/project-render-stage
  */
@@ -12,12 +16,13 @@ import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 
 export const PROJECT_RENDER_STAGES_ENV = "WORKER_ISOLATION_SSR_PROJECTS";
 
-const STAGES = ["check"] as const;
+const STAGES = ["check", "trial", "enforced"] as const;
 export type ProjectRenderStage = (typeof STAGES)[number];
 
-/** A project listed without a stage this version knows, or twice, has none. */
+/** A project listed without a stage this version knows, or twice, has none and goes to `ignored`. */
 export function parseProjectRenderStages(
   value: string | undefined,
+  ignored: string[] = [],
 ): ReadonlyMap<string, ProjectRenderStage> {
   const listed = new Map<string, string | undefined>();
   for (const entry of value?.split(",") ?? []) {
@@ -29,6 +34,7 @@ export function parseProjectRenderStages(
   for (const [projectId, listedStage] of listed) {
     const stage = STAGES.find((known) => known === listedStage);
     if (stage) stages.set(projectId, stage);
+    else ignored.push(projectId);
   }
   return stages;
 }

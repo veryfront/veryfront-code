@@ -418,6 +418,9 @@ describe("merge quality gate workflow", () => {
         `${bin}/qlty`,
         `#!/bin/sh
 if [ "$1" = --version ]; then echo "qlty ${version} macos-arm64"; exit 0; fi
+mkdir -p .qlty
+echo config > .qlty/qlty.toml
+for name in logs out plugin_cachedir results; do ln -s "$XDG_CACHE_HOME" ".qlty/$name"; done
 echo "$@"
 exit 7
 `,
@@ -428,6 +431,11 @@ exit 7
       assertEquals(
         decode(result.stdout),
         `check --upstream ${base} --no-progress --no-upgrade-check`,
+      );
+      // Sandbox tests refuse a repository root that holds links leaving it.
+      assertEquals(
+        (await Array.fromAsync(Deno.readDir(`${dir}/.qlty`))).map(({ name }) => name),
+        ["qlty.toml"],
       );
 
       await run("git add -f scripts/ci/install-qlty.sh");

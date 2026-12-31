@@ -42,12 +42,19 @@ export interface RuntimeUsage {
    * the other. Customer-facing usage uses `costCredits`.
    */
   costUsd?: number;
+  /** Total internal provider cost in USD. */
   providerCostUsd?: number;
+  /** Internal provider cost for input in USD. */
   providerInputCostUsd?: number;
+  /** Internal provider cost for output in USD. */
   providerOutputCostUsd?: number;
+  /** @deprecated Use `costCredits` for customer charges. */
   veryfrontChargeUsd?: number;
+  /** @deprecated Use `costCredits` for customer charges. */
   veryfrontInputChargeUsd?: number;
+  /** @deprecated Use `costCredits` for customer charges. */
   veryfrontOutputChargeUsd?: number;
+  /** @deprecated Use `costCredits` for customer charges. */
   veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: RuntimeUsageCostSource;

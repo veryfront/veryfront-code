@@ -230,10 +230,8 @@ describe("page data with pages rendered in the project worker", () => {
         const host = await pageData(projectDir, slug, false);
         assertEquals(host.errorPath, "app/error.tsx");
         assert(takeEvaluatedOnHost().includes("page"));
-        // The worker doesn't report which params a page reads, so only the host can tell.
-        const { ignoresLeftOutParams, ...hostData } = host;
-        assertEquals(ignoresLeftOutParams, true);
-        assertEquals(isolated, hostData);
+        assertEquals(host.ignoresLeftOutParams, true);
+        assertEquals(isolated, host);
       }
     });
   });

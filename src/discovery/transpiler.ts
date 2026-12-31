@@ -49,6 +49,7 @@ import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfron
 import { loadDiscoveryRuntimeModules } from "./runtime-modules.ts";
 import { isExplicitHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
 import { LOCKFILE_CLIENTS, type PackageClient } from "#veryfront/utils/package-client.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 type TranspileCacheEntry = {
   /** Content hashes of every file esbuild bundled into the module besides the entry. */
@@ -2997,7 +2998,7 @@ export async function importModule(
     let module: unknown;
     try {
       await context.assertCurrent?.();
-      module = await import(moduleUrl.href);
+      module = await withImportContextReset(moduleUrl.href, (address) => import(address));
     } catch (error) {
       // A deferred import reached at module scope: the reason is already
       // classified, so it is reported rather than rethrown unrecognised.

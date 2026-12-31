@@ -211,6 +211,9 @@ export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
 const PROJECT_CODE_MARKER_TEST =
   "tests/integration/security/project-code-marker.test.ts";
 
+const MUTABLE_ERROR_TEST =
+  "src/server/handlers/request/project-run-execute.handler.test.ts";
+
 /**
  * Files that need a process of their own.
  *
@@ -227,6 +230,7 @@ const PROJECT_CODE_MARKER_TEST =
  * that file fails.
  */
 const PROCESS_ISOLATED_TEST_FILES = new Set([
+  MUTABLE_ERROR_TEST,
   // Reads the source tree twice; CLI startup fixtures create and remove source
   // copies there. Finish their batches before this audit walks and reads paths.
   "tests/integration/ci/process-isolated-cwd.test.ts",
@@ -266,6 +270,9 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/rendering/isolated-page-packages.test.ts",
   "tests/integration/rendering/isolated-page-render.test.ts",
   "tests/integration/rendering/overlapping-page-renders.test.ts",
+  "tests/integration/rendering/project-render-stage-target.test.ts",
+  "tests/integration/rendering/project-render-trial-outcomes.test.ts",
+  "tests/integration/rendering/project-render-trial.test.ts",
   "tests/integration/rendering/pipeline-worker-isolation.test.ts",
   "tests/integration/security/isolated-admitted-agent-api-route.test.ts",
   "tests/integration/security/isolated-agent-api-route.test.ts",
@@ -285,6 +292,9 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/security/project-work.test.ts",
   "tests/integration/security/sandbox/provisional-page-renders.test.ts",
   "tests/integration/security/sandbox/source-runner-npm.test.ts",
+  // Spins a worker for a full second under a 256 MiB budget and expects the wall-time
+  // limit to stop it, so a peer's allocation in that second ends it on memory instead.
+  "tests/integration/security/sandbox/worker-pool-limits.test.ts",
   // Both rebuild dist/framework-src by removing it first. Source runners
   // audit that tree before starting a worker and reject a disappearing path.
   "tests/integration/transforms/framework-capture-binary.test.ts",
@@ -292,6 +302,15 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/semantic-unit-boundary/cli/scaffold/missing-parent-race.test.ts",
   "tests/integration/semantic-unit-boundary/cli/shared/project-api-url.test.ts",
 ]);
+
+/** Keep optional stack capture out of the isolated test that replaces global Error. */
+export function denoLeakTraceFlags(files: readonly string[]): string[] {
+  // Deno's timer stack capture constructs the mutable global Error after scheduling.
+  // A non-callable Error makes tracing throw before the caller can clear its timer.
+  return files.length === 1 && files[0] === MUTABLE_ERROR_TEST
+    ? []
+    : ["--trace-leaks"];
+}
 
 /** Whether a test file runs alone in its own Deno process. */
 export function isProcessIsolatedTestFile(file: string): boolean {

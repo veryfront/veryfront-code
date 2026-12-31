@@ -11,6 +11,7 @@ import {
   parseRenderCacheKey,
 } from "#veryfront/cache/keys.ts";
 import { getReadyManifestForRender } from "#veryfront/release-assets/manifest-cache.ts";
+import { unnamedEnvironment } from "../ssr-isolation-gate.ts";
 
 export type RenderEnvironment = "preview" | "production";
 
@@ -84,9 +85,10 @@ export function createRenderContext(
     throw INVALID_ARGUMENT.create({ detail: "RenderContext requires projectSlug or projectId" });
   }
 
-  const environment: RenderEnvironment = ctx.requestContext?.mode ?? "preview";
-  const branch = ctx.requestContext?.branch ?? null;
   const projectId = ctx.projectId ?? ctx.projectSlug!;
+  const environment: RenderEnvironment = ctx.requestContext?.mode ??
+    unnamedEnvironment(projectId, ctx.resolvedEnvironment);
+  const branch = ctx.requestContext?.branch ?? null;
   const projectSlug = ctx.projectSlug ?? ctx.projectId!;
   const isLocal = !!ctx.isLocalProject;
 

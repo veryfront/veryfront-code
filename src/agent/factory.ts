@@ -89,6 +89,7 @@ import {
 import { normalizeAgentDelegateIds } from "./runtime/agent-delegation-names.ts";
 import { readEvalEnvironmentContext } from "./runtime/eval-environment-context-scope.ts";
 import { normalizeEagerLoadingConfig } from "./eager-loading-config.ts";
+import { normalizeAgentSecurityConfig } from "./agent-security-config.ts";
 import {
   assertActsForPersonWithinAgent,
   listActsForPeopleCapabilities,
@@ -714,6 +715,7 @@ function createAgent<TOutput = never>(
   }
 
   const id = config.id ?? generateAgentId();
+  const security = normalizeAgentSecurityConfig(config.security, id);
   const actsForPeople = snapshotActsForPeople(config.actsForPeople, id);
   const delegates = config.tools === false
     ? undefined
@@ -751,6 +753,7 @@ function createAgent<TOutput = never>(
       ? {}
       : { providerTools: resolveProviderToolsConfiguration(config) }),
     model: resolveConfiguredAgentModel(config.model),
+    ...(config.security === undefined ? {} : { security }),
     ...(actsForPeople === undefined ? {} : { actsForPeople }),
   };
   lockAgentSharing(publicConfig, sharing);

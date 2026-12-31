@@ -11,6 +11,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { AgentSecurityConfig } from "../agent-security-config.ts";
 import type { CreateSandboxBashTool } from "#veryfront/sandbox";
 import {
   type ApplicationErrorContext,
@@ -49,7 +50,7 @@ import {
   veryfrontStudioMcpServer,
 } from "./veryfront-cloud-agent-service.ts";
 import type { NodeVeryfrontCloudAgentServiceOptions } from "./veryfront-cloud-agent-service.ts";
-import { createAgentRuntime } from "./cloud-agent-chat-execution.ts";
+import { buildLocalTools, createAgentRuntime } from "./cloud-agent-chat-execution.ts";
 import { createInvokeAgentTool } from "./cloud-agent-child-tools.ts";
 import { createEphemeralAgentWithRuntimeOptions } from "#veryfront/agent/factory.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
@@ -2035,6 +2036,7 @@ Deno.test("hosted child execution config resolves steering against the target pr
     model: "openai/gpt-5.4",
     temperature: 0.35,
     parallelToolCalls: false,
+    security: { output: { filterStreamedPII: true } },
   };
   const steeringLookups: Array<{
     projectId: string;
@@ -2073,6 +2075,7 @@ Deno.test("hosted child execution config resolves steering against the target pr
   assertEquals(config?.model, "openai/gpt-5.4");
   assertEquals(config?.temperature, 0.35);
   assertEquals(config?.parallelToolCalls, false);
+  assertEquals(config?.security, { output: { filterStreamedPII: true } });
   assert(Array.isArray(config?.system));
   assertEquals(config.system[0]?.providerOptions, {
     anthropic: { cacheControl: { type: "ephemeral", ttl: "1h" } },
@@ -2303,6 +2306,152 @@ Deno.test("hosted child execution config reads a same-ID agent in another projec
   assertEquals(config.toolNames, []);
   assert(!systemIncludes(config.system, "LOCAL DEPLOYMENT INSTRUCTIONS"));
 });
+
+Deno.test("a child without a readable setting takes over only its caller's streaming masking", async () => {
+  const masked = { output: { filterStreamedPII: true } };
+  const unmasked = { output: { filterStreamedPII: false } };
+  const document = API_AGENT_SOURCE_DOCUMENTS.tool_ids_typescript;
+  for (
+    const [source, caller, expected] of [
+      ["agent({ security: SECURITY })", masked, masked],
+      ["agent({ security: SECURITY })", undefined, undefined],
+      ["agent({ security: SECURITY })", unmasked, undefined],
+      [null, masked, masked],
+      ["agent({ security: false })", masked, masked],
+      ["agent({})", masked, masked],
+      ["agent({})", { ...masked, other: 1 }, masked],
+      // Code that names the option is masked, whatever its value.
+      ["agent({ security: { output: { filterStreamedPII: on } } })", undefined, masked],
+      ["---\nname: A\n---\nAnswer.", masked, masked],
+      [
+        "---\nsecurity: { output: { filterStreamedPII: false } }\n---\nAnswer.",
+        masked,
+        unmasked,
+      ],
+    ] as const
+  ) {
+    const config = await withMockFetch(
+      () =>
+        Promise.resolve(Response.json({
+          ...document,
+          source,
+          source_path: source?.startsWith("---") ? "agents/a.md" : "agents/a.ts",
+        })),
+      () =>
+        veryfrontCloudAgentServiceInternals.resolveHostedChildAgentExecutionConfig(
+          {
+            options: { mcpServers: [] },
+            infrastructure: { getConfig: () => ({ VERYFRONT_API_URL: "https://api.example.com" }) },
+            discoveryResult: { agents: new Map() },
+            projectSteeringByAgentId: new Map([[document.id, {
+              getProjectInstructions: () => Promise.resolve(""),
+              getSkillsConfig: () => Promise.resolve([]),
+            }]]),
+            trace: (_name: string, operation: () => unknown) => operation(),
+          } as never,
+          {
+            authToken: "token-1",
+            projectId: "target-project",
+            branchId: null,
+            agentId: "veryfront",
+          },
+          document.id,
+          "target-project",
+          undefined,
+          caller as AgentSecurityConfig | undefined,
+        ),
+    );
+    assertEquals(config?.security, expected, `${source} with ${JSON.stringify(caller)}`);
+  }
+});
+
+for (
+  const [security, expected] of [
+    [undefined, "Contact user@example.org"],
+    [{ output: { filterStreamedPII: true } }, "Contact [EMAIL]"],
+  ] as const
+) {
+  Deno.test(`a child without its own definition runs with its caller's security ${JSON.stringify(security)}`, async () => {
+    using _catalog = useServedCatalogForTests();
+    clearModelProviders();
+    const answer = () =>
+      scriptedModel([{
+        parts: [
+          { type: "text-delta", text: "Contact user@" },
+          { type: "text-delta", text: "example.org" },
+          { type: "finish", finishReason: "stop" },
+        ],
+      }]);
+    registerModelProvider("veryfront-cloud", answer);
+    const context = {
+      options: {
+        createBashTool,
+        mcpServers: [],
+        createRemoteToolSource: () => ({
+          id: "empty",
+          listTools: () => Promise.resolve([]),
+          executeTool: () => Promise.reject(new Error("No remote tools")),
+        }),
+      },
+      infrastructure: {
+        getConfig: () => ({
+          VERYFRONT_API_URL: "https://93.184.216.34",
+          VERYFRONT_MCP_URL: "https://93.184.216.34/mcp",
+        }),
+        logger: {
+          debug: () => undefined,
+          info: () => undefined,
+          warn: () => undefined,
+          error: () => undefined,
+        },
+        setActiveSpanAttributes: () => undefined,
+      },
+      discoveryResult: { agents: new Map(), tools: new Map() },
+      defaultAgentId: "root-agent",
+      projectSteeringByAgentId: new Map([["root-agent", {
+        createLoadSkillTool: () =>
+          tool({
+            id: "load_skill",
+            description: "Load a skill.",
+            inputSchema: defineSchema((v) => v.object({}))(),
+            execute: () => ({ ok: true }),
+          }),
+      }]]),
+      trace: (_name: string, operation: () => unknown) => operation(),
+    } as never;
+    try {
+      const tools = buildLocalTools(
+        context,
+        {
+          projectId: null,
+          authToken: "token-1",
+          instructions: "Answer.",
+          model: "openai/gpt-5.4-mini",
+          ...(security === undefined ? {} : { security }),
+        } as never,
+        {
+          authToken: "token-1",
+          projectId: "",
+          branchId: null,
+          agentId: "root-agent",
+          model: "openai/gpt-5.4-mini",
+        } as never,
+      );
+      const result = await withMockFetch(
+        () => Promise.resolve(new Response(null, { status: 404 })),
+        async () =>
+          await tools.invoke_agent!.execute!({
+            agent_id: "helper",
+            description: "Find the contact.",
+            prompt: "Contact?",
+          }, { toolCallId: "tool-call-1" } as never),
+      );
+      assert(JSON.stringify(result).includes(expected), JSON.stringify(result));
+    } finally {
+      clearModelProviders();
+    }
+  });
+}
 
 Deno.test("hosted invoke_agent pins the deployment project before a project switch", () => {
   const context = {

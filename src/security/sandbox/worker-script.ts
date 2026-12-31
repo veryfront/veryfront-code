@@ -13,6 +13,7 @@
 // Capture host-environment primordials before any project module is imported.
 import "#veryfront/platform/compat/process/env.ts";
 import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 import "#veryfront/observability/index.ts";
 import { createWorkerTraceRecorder } from "#veryfront/observability/tracing/worker-trace-recorder.ts";
 
@@ -39,6 +40,7 @@ import type {
   WorkerAgentHandoffResponse,
   WorkerDataResultResponse,
   WorkerErrorResponse,
+  WorkerPageCode,
   WorkerPreparedModuleCapacityResponse,
   WorkerRequest,
   WorkerResultResponse,
@@ -89,7 +91,7 @@ import {
   resolve as resolvePath,
   sep as PATH_SEP,
 } from "node:path";
-import { types as nodeUtilTypes } from "node:util";
+import { isProxy } from "#veryfront/platform/compat/primordials/proxy.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
 import {
@@ -129,7 +131,11 @@ import type { ProjectWorkHandler } from "./project-work-handler.ts";
 import { installWorkerConsole, runWithWorkerConsole } from "./worker-console.ts";
 import { withoutServerOnlyVariables } from "./worker-project-env.ts";
 import { createWorkerExitControls } from "./worker-exit-controls.ts";
-import { composeIsolatedPage, publishWorkerRenderReact } from "./worker-page-render.ts";
+import {
+  composeIsolatedPage,
+  MAX_CONTEXT_REPEATS,
+  publishWorkerRenderReact,
+} from "./worker-page-render.ts";
 import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
 import { snapshotApplicationIdentity } from "#veryfront/security/application-auth/identity.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
@@ -166,6 +172,20 @@ import {
   settleWorkerHostCall,
   settleWorkerRequestHolds,
 } from "./worker-host-call.ts";
+import {
+  arrayElement,
+  type DataRecord,
+  includesExpectedKey,
+  invalidWorkerRequest,
+  MAX_WORKER_RECORD_ENTRIES,
+  MAX_WORKER_VALUE_CHARS,
+  readDataProperty,
+  readOptionalDataProperty,
+  requireDenseArray,
+  requirePlainDataRecord,
+  requireRecordShape,
+  requireString,
+} from "./worker-request-validation.ts";
 
 installWorkerConsole((message) => sendControlMessage(message));
 
@@ -192,7 +212,6 @@ const objectKeys = Object.keys;
 const ownKeys = Reflect.ownKeys;
 const isArray = Array.isArray;
 const NativeDate = Date;
-const isProxy = nodeUtilTypes.isProxy;
 const NativeAbortController = AbortController;
 const abortControllerAbort = AbortController.prototype.abort;
 const abortControllerSignalGetter = getOwnPropertyDescriptor(AbortController.prototype, "signal")!
@@ -214,7 +233,6 @@ const NativeURLSearchParams = URLSearchParams;
 const nativeTypeErrorPrototype = NativeTypeError.prototype;
 const nativeErrorStackGetter = getOwnPropertyDescriptor(new NativeError(), "stack")?.get;
 const objectPrototype = Object.prototype;
-const arrayPrototype = Array.prototype;
 const uint8ArrayPrototype = NativeUint8Array.prototype;
 const typedArrayPrototype = getPrototypeOf(uint8ArrayPrototype);
 const typedArrayBufferGetter = typedArrayPrototype
@@ -304,8 +322,6 @@ const MAX_WORKER_URL_CHARS = 64 * 1024;
 const MAX_WORKER_HEADER_COUNT = 1_024;
 const MAX_WORKER_HEADER_FIELD_CHARS = 64 * 1024;
 const MAX_WORKER_HEADER_UTF8_BYTES = 1024 * 1024;
-const MAX_WORKER_RECORD_ENTRIES = 4_096;
-const MAX_WORKER_VALUE_CHARS = 1024 * 1024;
 const MAX_WORKER_STRING_COLLECTION_VALUES = 16_384;
 const MAX_WORKER_STRING_COLLECTION_UTF8_BYTES = 4 * 1024 * 1024;
 const MAX_WORKER_PROJECT_ENV_UTF8_BYTES = 1024 * 1024;
@@ -691,7 +707,7 @@ async function initializeIsolatedSsrRenderer(): Promise<Readonly<IsolatedSsrRend
 
   let rendererModule: unknown;
   try {
-    rendererModule = await import(moduleUrl);
+    rendererModule = await withImportContextReset(moduleUrl, (address) => import(address));
   } catch (cause) {
     throw rendererBoundaryError("import", cause);
   }
@@ -750,8 +766,6 @@ function getIsolatedSsrRenderer(): Promise<Readonly<IsolatedSsrRenderer>> {
 // Trusted Control-Channel Request Snapshots
 // ---------------------------------------------------------------------------
 
-type DataRecord = Record<string, unknown>;
-
 interface DataSnapshotBudget {
   nodes: number;
   utf8Bytes: number;
@@ -762,16 +776,6 @@ interface StringSnapshotBudget {
   utf8Bytes: number;
   maxValues: number;
   maxUtf8Bytes: number;
-}
-
-function invalidWorkerRequest(field: string): never {
-  const isSourceIntegrationPolicy = field === "sourceIntegrationPolicy" ||
-    apply(stringStartsWith, field, ["sourceIntegrationPolicy."]);
-  throw new NativeTypeError(
-    isSourceIntegrationPolicy
-      ? "Invalid source integration policy manifest"
-      : `Invalid worker request ${field}`,
-  );
 }
 
 function encodeUtf8(value: string): Uint8Array {
@@ -787,172 +791,6 @@ function byteLengthOf(bytes: Uint8Array): number {
 
 function matches(pattern: RegExp, value: string): boolean {
   return apply(regexpTest, pattern, [value]) as boolean;
-}
-
-function requireString(
-  value: unknown,
-  field: string,
-  maxChars = MAX_WORKER_VALUE_CHARS,
-  allowEmpty = true,
-): string {
-  if (
-    typeof value !== "string" ||
-    value.length > maxChars ||
-    (!allowEmpty && value.length === 0)
-  ) {
-    return invalidWorkerRequest(field);
-  }
-  return value;
-}
-
-function requirePlainDataRecord(
-  value: unknown,
-  field: string,
-  maxEntries = MAX_WORKER_RECORD_ENTRIES,
-): { record: DataRecord; keys: string[] } {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    isProxy(value) ||
-    isArray(value)
-  ) {
-    return invalidWorkerRequest(field);
-  }
-
-  const prototype = getPrototypeOf(value);
-  if (prototype !== objectPrototype && prototype !== null) {
-    return invalidWorkerRequest(field);
-  }
-
-  const record = value as DataRecord;
-  const keys = objectKeys(record);
-  const reflectedKeys = ownKeys(record);
-  if (keys.length > maxEntries || reflectedKeys.length !== keys.length) {
-    return invalidWorkerRequest(field);
-  }
-
-  for (let index = 0; index < keys.length; index++) {
-    const key = keys[index]!;
-    const descriptor = getOwnPropertyDescriptor(record, key);
-    if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) {
-      return invalidWorkerRequest(field);
-    }
-  }
-
-  return { record, keys };
-}
-
-function includesExpectedKey(
-  expected: readonly string[],
-  key: string,
-): boolean {
-  for (let index = 0; index < expected.length; index++) {
-    if (expected[index] === key) return true;
-  }
-  return false;
-}
-
-function requireRecordShape(
-  value: unknown,
-  required: readonly string[],
-  optional: readonly string[],
-  field: string,
-): DataRecord {
-  const { record, keys } = requirePlainDataRecord(
-    value,
-    field,
-    required.length + optional.length,
-  );
-
-  if (keys.length < required.length) return invalidWorkerRequest(field);
-
-  for (let index = 0; index < keys.length; index++) {
-    const key = keys[index]!;
-    if (
-      !includesExpectedKey(required, key) &&
-      !includesExpectedKey(optional, key)
-    ) {
-      return invalidWorkerRequest(field);
-    }
-  }
-  for (let index = 0; index < required.length; index++) {
-    const key = required[index]!;
-    if (!getOwnPropertyDescriptor(record, key)) {
-      return invalidWorkerRequest(field);
-    }
-  }
-
-  return record;
-}
-
-function readDataProperty(record: DataRecord, key: string): unknown {
-  const descriptor = getOwnPropertyDescriptor(record, key);
-  if (!descriptor || !("value" in descriptor)) {
-    return invalidWorkerRequest(key);
-  }
-  return descriptor.value;
-}
-
-function readOptionalDataProperty(
-  record: DataRecord,
-  key: string,
-): { present: false } | { present: true; value: unknown } {
-  const descriptor = getOwnPropertyDescriptor(record, key);
-  if (!descriptor) return { present: false };
-  if (!("value" in descriptor)) return invalidWorkerRequest(key);
-  return { present: true, value: descriptor.value };
-}
-
-function requireDenseArray(
-  value: unknown,
-  field: string,
-  maxLength = MAX_WORKER_RECORD_ENTRIES,
-): unknown[] {
-  if (
-    !isArray(value) ||
-    isProxy(value) ||
-    getPrototypeOf(value) !== arrayPrototype
-  ) {
-    return invalidWorkerRequest(field);
-  }
-
-  const lengthDescriptor = getOwnPropertyDescriptor(value, "length");
-  const length = lengthDescriptor && "value" in lengthDescriptor
-    ? lengthDescriptor.value
-    : undefined;
-  if (
-    typeof length !== "number" ||
-    !numberIsSafeInteger(length) ||
-    length < 0 ||
-    length > maxLength
-  ) {
-    return invalidWorkerRequest(field);
-  }
-
-  const keys = objectKeys(value);
-  const reflectedKeys = ownKeys(value);
-  if (keys.length !== length || reflectedKeys.length !== length + 1) {
-    return invalidWorkerRequest(field);
-  }
-  for (let index = 0; index < length; index++) {
-    if (keys[index] !== NativeString(index)) {
-      return invalidWorkerRequest(field);
-    }
-    const descriptor = getOwnPropertyDescriptor(value, keys[index]!);
-    if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) {
-      return invalidWorkerRequest(field);
-    }
-  }
-
-  return value as unknown[];
-}
-
-function arrayElement(values: unknown[], index: number, field: string): unknown {
-  const descriptor = getOwnPropertyDescriptor(values, NativeString(index));
-  if (!descriptor || !("value" in descriptor)) {
-    return invalidWorkerRequest(field);
-  }
-  return descriptor.value;
 }
 
 function defineDataProperty(
@@ -2910,7 +2748,10 @@ export async function loadModule(modulePath: string): Promise<Record<string, unk
     | undefined;
   if (cached) return cached;
 
-  const mod = await import(`file://${modulePath}`) as Record<string, unknown>;
+  const mod = await withImportContextReset(
+    `file://${modulePath}`,
+    (address) => import(address),
+  ) as Record<string, unknown>;
   apply(mapSet, moduleCache, [modulePath, mod]);
   return mod;
 }
@@ -3100,7 +2941,10 @@ export async function loadPreparedModule(
     `&vf-context=${semanticContextHash}&sha256=${prepared.sha256}`;
   const pending = (async () => {
     try {
-      const module = await import(moduleUrl) as Record<string, unknown>;
+      const module = await withImportContextReset(
+        moduleUrl,
+        (address) => import(address),
+      ) as Record<string, unknown>;
       return options.kind === "page" ? module : validatePreparedRouteModule(module);
     } catch (error) {
       throw wrapPreparedModuleFailure(error, prepared.sha256);
@@ -3814,12 +3658,15 @@ async function consumeSSRByteStream(
 
 /**
  * Render a page from host-prepared modules: nothing is imported from disk, and
- * React is the renderer's own instance, published before any module runs.
+ * React is the renderer's own instance, published before any module runs. The
+ * first render in a worker can load the framework's contexts too late to provide
+ * them. It is then repeated, at most once for each context.
  */
 async function renderPreparedPage(
   req: RenderSSRRequest,
   renderer: Readonly<IsolatedSsrRenderer>,
-): Promise<{ stream: ReadableStream<Uint8Array>; head: () => IsolatedHeadRegistration[] }> {
+  execution: SSRExecutionContext,
+): Promise<SSRRenderOutput> {
   survivesUnhandledFaults = true;
   const react = renderer.react;
   if (!react || !req.pageModule || !req.layoutModules || !req.pageRender) {
@@ -3855,24 +3702,35 @@ async function renderPreparedPage(
     );
   }
 
-  const composed = composeIsolatedPage(
-    react as Parameters<typeof composeIsolatedPage>[0],
-    page,
-    req.pageProps,
-    layouts,
-    req.layoutProps,
-    req.pageRender,
-  );
-  const stream = await renderer.renderToReadableStream(composed.element, {
-    identifierPrefix: "vf",
-    ...(req.pageRender.nonce ? { nonce: req.pageRender.nonce } : {}),
-  });
-  return { stream, head: composed.headRegistrations };
+  for (let repeats = 0;; repeats++) {
+    const composed = composeIsolatedPage(
+      react as Parameters<typeof composeIsolatedPage>[0],
+      page,
+      req.pageProps,
+      layouts,
+      req.layoutProps,
+      req.pageRender,
+    );
+    try {
+      const stream = await renderer.renderToReadableStream(composed.element, {
+        identifierPrefix: "vf",
+        ...(req.pageRender.nonce ? { nonce: req.pageRender.nonce } : {}),
+      });
+      const html = await collectSSRStream(stream, execution);
+      const missesContext = composed.missesContext();
+      if (missesContext && repeats < MAX_CONTEXT_REPEATS) continue;
+      const ignoresQuery = !missesContext && !composed.tookQuery();
+      return { html, head: composed.headRegistrations(), ignoresQuery };
+    } catch (error) {
+      if (repeats >= MAX_CONTEXT_REPEATS || !composed.missesContext()) throw error;
+    }
+  }
 }
 
 interface SSRRenderOutput {
   html: string | null;
   head?: IsolatedHeadRegistration[];
+  ignoresQuery?: boolean;
 }
 
 async function renderSSR(
@@ -3881,15 +3739,17 @@ async function renderSSR(
 ): Promise<SSRRenderOutput> {
   assertIsolatedSsrDependencySnapshotSupported(req);
   const renderer = await getIsolatedSsrRenderer();
+  // Until here only the framework ran. The host tells a failed start from a failed page by it.
+  if (req.renderMark !== undefined) {
+    sendControlMessage({ type: "page-code" } satisfies WorkerPageCode);
+  }
   if (req.pageModule) {
     // Head registrations return with the string result; frame delivery has
     // no channel for them, so it would silently drop the page head.
     if (execution.delivery !== "string") {
       throw new NativeError("Prepared page rendering requires string delivery");
     }
-    const prepared = await renderPreparedPage(req, renderer);
-    const html = await collectSSRStream(prepared.stream, execution);
-    return { html, head: prepared.head() };
+    return await renderPreparedPage(req, renderer, execution);
   }
   const createElement = renderer.createElement;
   const renderToReadableStream = renderer.renderToReadableStream;
@@ -3986,7 +3846,7 @@ async function processSSRWorkerRequest(
       throw new NativeError("Worker egress guard is not initialized");
     }
     // A streamed render has no request log, so what it prints stays on the console.
-    const { html, head } = await runWithWorkerConsole(
+    const { html, head, ignoresQuery } = await runWithWorkerConsole(
       request.id,
       () => runWithRenderMark(request.renderMark, () => handleRenderSSR(request, execution)),
       request.consoleLevelMask ?? 0,
@@ -4012,6 +3872,7 @@ async function processSSRWorkerRequest(
         sequence: 0,
         html,
         ...(head ? { head } : {}),
+        ...(ignoresQuery ? { ignoresQuery } : {}),
       };
       sendControlMessage(result);
     }

@@ -14,6 +14,7 @@ import { register, tryResolve as tryResolveContract } from "#veryfront/extension
 import { importFirstPartyExtensionModule } from "#veryfront/extensions/first-party-import.ts";
 import { IsolatedSsrRendererProviderName } from "#veryfront/extensions/rendering/index.ts";
 import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import type { ProvisionalRender } from "#veryfront/security/sandbox/provisional-render.ts";
 import type {
   IsolatedHeadRegistration,
   IsolatedPageRenderContext,
@@ -33,8 +34,8 @@ const PREPARED_MODULE_CAPACITY_MESSAGE = "prepared-module retention capacity";
 /** A typed 503 naming what isolated rendering cannot serve yet. */
 export function isolatedRenderUnsupported(feature: string): Error {
   return PROJECT_EXECUTION_UNAVAILABLE.create({
-    detail: `WORKER_ISOLATION_SSR renders pages in the project worker, which does not ` +
-      `support ${feature} yet; the page fails closed instead of rendering on the host`,
+    detail: `This project's pages render only in its worker, which does not support ` +
+      `${feature} yet; the page fails closed instead of rendering on the host`,
   });
 }
 
@@ -159,6 +160,8 @@ export interface WorkerRenderInput {
   /** The caller may send more requests and removes a worker of its own afterwards. */
   keepWorker?: boolean;
   signal?: AbortSignal;
+  /** Set when the caller may throw the result away and render the page elsewhere. */
+  provisional?: ProvisionalRender;
 }
 
 /** What a project's component threw, including its sanitized worker stack. */
@@ -177,7 +180,7 @@ export class ProjectRenderError extends Error {
  */
 export async function renderPreparedModuleInWorker(
   input: WorkerRenderInput,
-): Promise<{ html: string; head: readonly IsolatedHeadRegistration[] }> {
+): Promise<{ html: string; head: readonly IsolatedHeadRegistration[]; ignoresQuery: boolean }> {
   const { admission, budget, signal } = input;
   const pool = getWorkerPool();
   const readPaths = [input.projectDir];
@@ -214,6 +217,7 @@ export async function renderPreparedModuleInWorker(
   const execute = () =>
     pool.execute(admission.workerId, readPaths, renderRequest(), {
       signal: cancel.signal,
+      ...(input.provisional ? { provisional: input.provisional } : {}),
       // The host-owned worker scope names the project; the shared base
       // directory of a hosted runtime does not.
       projectKey: input.workerScope === "" ? undefined : input.workerScope,
@@ -255,5 +259,9 @@ export async function renderPreparedModuleInWorker(
   if (response.type !== "ssr-result") {
     throw new Error(`Unexpected worker response type: ${response.type}`);
   }
-  return { html: response.html, head: response.head ?? [] };
+  return {
+    html: response.html,
+    head: response.head ?? [],
+    ignoresQuery: response.ignoresQuery === true,
+  };
 }

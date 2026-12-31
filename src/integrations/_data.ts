@@ -27621,7 +27621,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Front",
     "icon": "front.svg",
     "description":
-      "Read Front shared-inbox conversations and messages and send replies on behalf of your team",
+      "Read and triage Front shared-inbox conversations, draft and send replies, comment, tag, and manage contacts",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -27646,6 +27646,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Conversations",
       "description": "List conversations",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api2.frontapp.com/conversations",
@@ -27697,6 +27698,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Conversation",
       "description": "Get conversation",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api2.frontapp.com/conversations/{conversationId}",
@@ -27714,6 +27716,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Conversation Messages",
       "description": "List conversation messages",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api2.frontapp.com/conversations/{conversationId}/messages",
@@ -27760,6 +27763,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Reply to Conversation",
       "description": "Reply and archive conversation by default",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api2.frontapp.com/conversations/{conversationId}/messages",
@@ -27812,6 +27816,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Conversation",
       "description": "Update conversation",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://api2.frontapp.com/conversations/{conversationId}",
@@ -27848,6 +27853,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Conversations",
       "description": "Search conversations",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api2.frontapp.com/conversations/search/{query}",
@@ -27893,6 +27899,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Teammates",
       "description": "List teammates",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api2.frontapp.com/teammates",
@@ -27913,6 +27920,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Inboxes",
       "description": "List inboxes",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api2.frontapp.com/inboxes",
@@ -27937,6 +27945,563 @@ export const connectors: IntegrationConfig[] = [
             "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "is_private" }],
             "outputFields": [{ "name": "_pagination", "kind": "object" }],
             "omitted": "links and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "front__create_draft",
+      "name": "Create Draft Reply",
+      "description": "Create unsent draft reply",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api2.frontapp.com/conversations/{conversationId}/drafts",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Conversation ID to draft a reply in, e.g. cnv_55c8c149",
+            "required": true,
+          },
+        },
+        "body": {
+          "body": {
+            "type": "string",
+            "description": "Body of the draft (HTML supported for email)",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Body of the draft (HTML supported for email)",
+            },
+            "required": true,
+          },
+          "to": {
+            "type": "array",
+            "description": "Recipient handles (e.g. email addresses) for when the draft is sent",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Recipient handles (e.g. email addresses) for when the draft is sent",
+            },
+          },
+          "cc": {
+            "type": "array",
+            "description": "Recipient handles who get a copy once the draft is sent",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Recipient handles who get a copy once the draft is sent",
+            },
+          },
+          "bcc": {
+            "type": "array",
+            "description": "Recipient handles who get a blind copy once the draft is sent",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Recipient handles who get a blind copy once the draft is sent",
+            },
+          },
+          "subject": { "type": "string", "description": "Subject of the draft (email only)" },
+          "channel_id": {
+            "type": "string",
+            "description":
+              "Channel ID the draft would be sent from, e.g. cha_123 (see List Channels)",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 1,
+              "description":
+                "Channel ID the draft would be sent from, e.g. cha_123 (see List Channels)",
+            },
+            "required": true,
+          },
+          "author_id": {
+            "type": "string",
+            "description":
+              "ID of the teammate the draft is attributed to, e.g. tea_123; when omitted it is attributed to the API token",
+          },
+          "mode": {
+            "type": "string",
+            "description":
+              "shared (the default, visible to teammates with access to the conversation) or private (visible to its author only)",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["private", "shared"],
+              "description":
+                "shared (the default, visible to teammates with access to the conversation) or private (visible to its author only)",
+            },
+            "default": "shared",
+          },
+        },
+      },
+    }, {
+      "id": "front__list_channels",
+      "name": "List Channels",
+      "description": "List sending channels",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api2.frontapp.com/channels",
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["_results"],
+            "collectionName": "channels",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "address" }, {
+              "name": "type",
+            }, { "name": "is_private" }],
+            "outputFields": [{ "name": "_pagination", "kind": "object" }],
+            "omitted": "settings, links, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "front__list_conversation_comments",
+      "name": "List Conversation Comments",
+      "description": "List internal conversation comments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api2.frontapp.com/conversations/{conversationId}/comments",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Conversation ID, e.g. cnv_55c8c149",
+            "required": true,
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["_results"],
+            "collectionName": "comments",
+            "itemFields": [{ "name": "id" }, { "name": "body" }, { "name": "posted_at" }, {
+              "name": "is_pinned",
+            }],
+            "outputFields": [{ "name": "_pagination", "kind": "object" }],
+            "omitted": "author objects, attachments, links, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "front__add_comment",
+      "name": "Add Comment",
+      "description": "Add internal conversation comment",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api2.frontapp.com/conversations/{conversationId}/comments",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Conversation ID to comment on, e.g. cnv_55c8c149",
+            "required": true,
+          },
+        },
+        "body": {
+          "body": {
+            "type": "string",
+            "description": "Comment text (Markdown supported)",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Comment text (Markdown supported)",
+            },
+            "required": true,
+          },
+          "author_id": {
+            "type": "string",
+            "description":
+              "ID of the teammate the comment is attributed to, e.g. tea_123; when omitted it is attributed to the API token",
+          },
+          "is_pinned": { "type": "boolean", "description": "Pin the comment in the conversation" },
+        },
+      },
+    }, {
+      "id": "front__list_tags",
+      "name": "List Tags",
+      "description": "List tags",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api2.frontapp.com/tags",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Max number of results per page (up to 100)",
+            "default": 25,
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Token from the previous response's _pagination.next URL to fetch the next page",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["_results"],
+            "collectionName": "tags",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "highlight" }, {
+              "name": "is_private",
+            }],
+            "outputFields": [{ "name": "_pagination", "kind": "object" }],
+            "omitted": "descriptions, links, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "front__create_tag",
+      "name": "Create Tag",
+      "description": "Create tag",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api2.frontapp.com/tags",
+        "body": {
+          "name": {
+            "type": "string",
+            "description": "Name of the tag",
+            "inputSchema": { "type": "string", "minLength": 1, "description": "Name of the tag" },
+            "required": true,
+          },
+          "description": { "type": "string", "description": "Description of the tag" },
+          "highlight": {
+            "type": "string",
+            "description": "Highlight colour of the tag",
+            "inputSchema": {
+              "type": "string",
+              "enum": [
+                "grey",
+                "pink",
+                "red",
+                "orange",
+                "yellow",
+                "green",
+                "light-blue",
+                "blue",
+                "purple",
+              ],
+              "description": "Highlight colour of the tag",
+            },
+          },
+          "is_visible_in_conversation_lists": {
+            "type": "boolean",
+            "description": "Show the tag in conversation lists",
+          },
+        },
+      },
+    }, {
+      "id": "front__add_conversation_tags",
+      "name": "Add Conversation Tags",
+      "description": "Add conversation tags",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api2.frontapp.com/conversations/{conversationId}/tags",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Conversation ID to tag, e.g. cnv_55c8c149",
+            "required": true,
+          },
+        },
+        "body": {
+          "tag_ids": {
+            "type": "array",
+            "description": 'Tag IDs to add, e.g. ["tag_123"]',
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 },
+              "description": 'Tag IDs to add, e.g. ["tag_123"]',
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "front__remove_conversation_tags",
+      "name": "Remove Conversation Tags",
+      "description": "Remove conversation tags",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api2.frontapp.com/conversations/{conversationId}/tags",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Conversation ID to untag, e.g. cnv_55c8c149",
+            "required": true,
+          },
+        },
+        "body": {
+          "tag_ids": {
+            "type": "array",
+            "description": 'Tag IDs to remove, e.g. ["tag_123"]',
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 },
+              "description": 'Tag IDs to remove, e.g. ["tag_123"]',
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "front__list_contacts",
+      "name": "List Contacts",
+      "description": "List contacts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api2.frontapp.com/contacts",
+        "params": {
+          "updated_after": {
+            "type": "number",
+            "in": "query",
+            "description": "Only contacts updated after this Unix time in seconds",
+            "queryName": "q[updated_after]",
+          },
+          "updated_before": {
+            "type": "number",
+            "in": "query",
+            "description": "Only contacts updated before this Unix time in seconds",
+            "queryName": "q[updated_before]",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Max number of results per page (up to 100)",
+            "default": 25,
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Token from the previous response's _pagination.next URL to fetch the next page",
+          },
+          "sort_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Field used to sort the contacts: created_at or updated_at",
+          },
+          "sort_order": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort order: asc or desc",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["_results"],
+            "collectionName": "contacts",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "description" }, {
+              "name": "is_private",
+            }, { "name": "updated_at" }],
+            "outputFields": [{ "name": "_pagination", "kind": "object" }],
+            "omitted": "handles, links, lists, custom fields, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "front__get_contact",
+      "name": "Get Contact",
+      "description": "Get contact",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api2.frontapp.com/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Contact ID (e.g. crd_123) or a resource alias such as alt:email:ada@example.com",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "front__create_contact",
+      "name": "Create Contact",
+      "description": "Create contact",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api2.frontapp.com/contacts",
+        "body": {
+          "handles": {
+            "type": "array",
+            "description":
+              'Handles for the contact, e.g. [{"handle":"ada@example.com","source":"email"}]',
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["handle", "source"],
+                "additionalProperties": false,
+                "properties": {
+                  "handle": { "type": "string", "minLength": 1 },
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "twitter",
+                      "email",
+                      "phone",
+                      "facebook",
+                      "intercom",
+                      "front_chat",
+                      "custom",
+                    ],
+                  },
+                },
+              },
+              "description":
+                'Handles for the contact, e.g. [{"handle":"ada@example.com","source":"email"}]',
+            },
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Contact name" },
+          "description": { "type": "string", "description": "Contact description" },
+          "links": {
+            "type": "array",
+            "description": 'Links for the contact, e.g. ["https://example.com"]',
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": 'Links for the contact, e.g. ["https://example.com"]',
+            },
+          },
+          "list_names": {
+            "type": "array",
+            "description": "Contact list names the contact belongs to; creates missing lists",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Contact list names the contact belongs to; creates missing lists",
+            },
+          },
+          "custom_fields": {
+            "type": "object",
+            "description":
+              'Custom field values keyed by the field name defined in Front, e.g. {"Plan":"Pro"}',
+          },
+        },
+      },
+    }, {
+      "id": "front__update_contact",
+      "name": "Update Contact",
+      "description": "Update contact",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api2.frontapp.com/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Contact ID (e.g. crd_123) or a resource alias such as alt:email:ada@example.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Contact name" },
+          "description": { "type": "string", "description": "Contact description" },
+          "links": {
+            "type": "array",
+            "description":
+              'Links for the contact, e.g. ["https://example.com"]; replaces the existing links',
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description":
+                'Links for the contact, e.g. ["https://example.com"]; replaces the existing links',
+            },
+          },
+          "list_names": {
+            "type": "array",
+            "description":
+              "Contact list names the contact belongs to; replaces the existing lists and creates missing ones",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description":
+                "Contact list names the contact belongs to; replaces the existing lists and creates missing ones",
+            },
+          },
+          "custom_fields": {
+            "type": "object",
+            "description":
+              'Custom field values keyed by the field name defined in Front, e.g. {"Plan":"Pro"}; replaces all custom fields',
+          },
+        },
+      },
+    }, {
+      "id": "front__list_contact_conversations",
+      "name": "List Contact Conversations",
+      "description": "List contact conversations",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api2.frontapp.com/contacts/{contactId}/conversations",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Contact ID (e.g. crd_123) or a resource alias such as alt:email:ada@example.com",
+            "required": true,
+          },
+          "statuses": {
+            "type": "string[]",
+            "in": "query",
+            "description":
+              "Only conversations in these statuses: assigned, unassigned, archived or trashed",
+            "queryName": "q[statuses]",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Max number of results per page (up to 100)",
+            "default": 25,
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Token from the previous response's _pagination.next URL to fetch the next page",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["_results"],
+            "collectionName": "conversations",
+            "itemFields": [{ "name": "id" }, { "name": "subject" }, { "name": "status" }, {
+              "name": "created_at",
+            }, { "name": "is_private" }],
+            "outputFields": [{ "name": "_pagination", "kind": "object" }],
+            "omitted":
+              "assignee/recipient objects, tags, links, and provider-specific payload fields",
           },
         },
       },
@@ -79168,7 +79733,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "square",
     "displayName": "Square",
     "icon": "square.svg",
-    "description": "Read payments, orders, customers, catalog, and locations from Square",
+    "description":
+      "Read Square payments, refunds, orders, customers, catalog objects, locations, and merchant details",
     "auth": {
       "type": "oauth2",
       "provider": "square",
@@ -79205,6 +79771,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payments",
       "description": "List payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://connect.squareup.com/v2/payments",
@@ -79273,6 +79840,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://connect.squareup.com/v2/payments/{paymentId}",
@@ -79298,6 +79866,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Orders",
       "description": "Search orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://connect.squareup.com/v2/orders/search",
@@ -79333,6 +79902,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://connect.squareup.com/v2/customers",
@@ -79374,6 +79944,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Locations",
       "description": "List locations",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://connect.squareup.com/v2/locations",
@@ -79393,6 +79964,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Catalog",
       "description": "List catalog",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://connect.squareup.com/v2/catalog/list",
@@ -79414,6 +79986,388 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "Pagination cursor from a previous response",
+          },
+        },
+      },
+    }, {
+      "id": "square__list_refunds",
+      "name": "List Refunds",
+      "description": "List payment refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/refunds",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "begin_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Start of the refund creation window in RFC 3339 format",
+          },
+          "end_time": {
+            "type": "string",
+            "in": "query",
+            "description": "End of the refund creation window in RFC 3339 format",
+          },
+          "updated_at_begin_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Start of the refund update window in RFC 3339 format",
+          },
+          "updated_at_end_time": {
+            "type": "string",
+            "in": "query",
+            "description": "End of the refund update window in RFC 3339 format",
+          },
+          "sort_field": {
+            "type": "string",
+            "in": "query",
+            "description": "Timestamp to sort by, CREATED_AT or UPDATED_AT",
+          },
+          "sort_order": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort direction, ASC or DESC",
+          },
+          "location_id": { "type": "string", "in": "query", "description": "Square location ID" },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "Refund status, such as COMPLETED or PENDING",
+          },
+          "source_type": {
+            "type": "string",
+            "in": "query",
+            "description": "Payment source type, such as CARD or CASH",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Refunds per page, up to 100",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "square__get_refund",
+      "name": "Get Refund",
+      "description": "Get a Square refund by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/refunds/{refundId}",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Square refund ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "refund" },
+      },
+    }, {
+      "id": "square__get_order",
+      "name": "Get Order",
+      "description": "Get a Square order by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/orders/{orderId}",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Square order ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "order" },
+      },
+    }, {
+      "id": "square__get_customer",
+      "name": "Get Customer",
+      "description": "Get a Square customer by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/customers/{customerId}",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Square customer ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "customer" },
+      },
+    }, {
+      "id": "square__batch_retrieve_orders",
+      "name": "Batch Retrieve Orders",
+      "description": "Retrieve up to 100 orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://connect.squareup.com/v2/orders/batch-retrieve",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+        },
+        "body": {
+          "order_ids": {
+            "type": "array",
+            "description": "One to 100 Square order IDs",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "minItems": 1,
+              "maxItems": 100,
+            },
+            "required": true,
+          },
+          "location_id": {
+            "type": "string",
+            "description": "Limit the lookup to a Square location ID",
+          },
+        },
+      },
+    }, {
+      "id": "square__search_customers",
+      "name": "Search Customers",
+      "description": "Search customers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://connect.squareup.com/v2/customers/search",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+        },
+        "body": {
+          "query": {
+            "type": "object",
+            "description": "Square CustomerQuery with filter and sort criteria",
+          },
+          "count": {
+            "type": "boolean",
+            "description": "Include the total number of matching customers",
+          },
+          "limit": { "type": "number", "description": "Customers per page, from 1 to 100" },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor from the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "square__list_customer_groups",
+      "name": "List Customer Groups",
+      "description": "List Square customer groups",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/customers/groups",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Customer groups per page, from 1 to 50",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "square__list_customer_segments",
+      "name": "List Customer Segments",
+      "description": "List Square customer segments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/customers/segments",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Customer segments per page, from 1 to 50",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "square__get_catalog_object",
+      "name": "Get Catalog Object",
+      "description": "Get catalog object",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/catalog/object/{objectId}",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "objectId": {
+            "type": "string",
+            "in": "path",
+            "description": "Square catalog object ID",
+            "required": true,
+          },
+          "include_related_objects": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include objects referenced by the returned catalog objects",
+          },
+          "catalog_version": {
+            "type": "number",
+            "in": "query",
+            "description": "Version of the catalog to read",
+          },
+        },
+      },
+    }, {
+      "id": "square__search_catalog_objects",
+      "name": "Search Catalog Objects",
+      "description": "Search catalog objects",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://connect.squareup.com/v2/catalog/search",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+        },
+        "body": {
+          "object_types": {
+            "type": "array",
+            "description": "Catalog object types, such as ITEM or CATEGORY",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "query": {
+            "type": "object",
+            "description": "Square CatalogQuery with one filter, such as text_query or exact_query",
+          },
+          "include_related_objects": {
+            "type": "boolean",
+            "description": "Include objects referenced by the returned catalog objects",
+          },
+          "include_deleted_objects": {
+            "type": "boolean",
+            "description": "Include deleted catalog objects",
+          },
+          "begin_time": {
+            "type": "string",
+            "description": "Return objects updated after this RFC 3339 timestamp",
+          },
+          "limit": { "type": "number", "description": "Catalog objects per page" },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor from the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "square__list_merchants",
+      "name": "List Merchants",
+      "description": "List connected merchants",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/merchants",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "cursor": {
+            "type": "number",
+            "in": "query",
+            "description": "Pagination cursor from the previous response",
           },
         },
       },

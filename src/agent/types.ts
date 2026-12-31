@@ -5,6 +5,7 @@
 import type { ModelRuntime } from "#veryfront/provider/types.ts";
 import type { Tool, ToolApprovalPolicy, ToolExecutionContext } from "#veryfront/tool";
 import type { AgentToolApprovalRule } from "./tool-approval-rules.ts";
+import type { AgentSecurityConfig } from "./agent-security-config.ts";
 import type { ActsForPeopleDeclaration } from "#veryfront/tool/acts-for-person.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
@@ -452,8 +453,14 @@ export interface AgentConfig<TOutput = any> {
    * ```
    */
   suggestions?: SuggestionsConfig;
-  /** Set to false to disable the default security middleware */
-  security?: false;
+  /**
+   * Default protections: prompt injection blocking, and masking of personal data
+   * in complete answers. Set to `false` to disable them. Streamed answers are
+   * masked only with `{ output: { filterStreamedPII: true } }`. Sub-agents that
+   * run inside this agent take that option over. A sub-agent that runs as its own
+   * project run needs its own. Reasoning text is never masked.
+   */
+  security?: false | AgentSecurityConfig;
 }
 
 /** Configuration used by resolved agent. */

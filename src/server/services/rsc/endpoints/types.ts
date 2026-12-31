@@ -1,6 +1,7 @@
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { DependencyPinningSourceInput } from "#veryfront/transforms/esm/package-registry.ts";
+import type { PageRenderTarget } from "#veryfront/rendering/ssr-isolation-gate.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 
 export interface ActionBody {
@@ -30,6 +31,8 @@ export interface RSCEndpointParams {
   pathname: string;
   projectDir: string;
   projectId?: string;
+  /** The project and environment that decide where the page may render. */
+  renderTarget?: PageRenderTarget;
   projectSlug?: string;
   contentSourceId?: string;
   releaseId?: string;

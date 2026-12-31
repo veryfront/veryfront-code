@@ -42,6 +42,8 @@ export function isTraversableServerModule(
   return !/\.d\.(?:ts|mts|cts)$/.test(path);
 }
 
+const SCRIPT_EXTENSIONS = new Set([".tsx", ".ts", ".jsx", ".js", ".mjs", ".mdx", ".md"]);
+
 export function resolveKnownModulePathWithExtensions(
   path: string,
   knownPaths: Set<string>,
@@ -59,28 +61,48 @@ export function resolveKnownModulePathWithExtensions(
   if (normalized.startsWith("_veryfront/")) return null;
   // Only module endpoint addresses carry a transport suffix. Authored filenames
   // may themselves have multiple endings and must retain their exact identity.
-  // Generated addresses retain the source ending before the transport suffix.
-  // They must never fall back to another source with the same stem.
-  if (isModuleAddress && /\.(tsx?|jsx?|mjs|mdx)\.js$/.test(normalized)) {
-    const sourcePath = normalized.slice(0, -3);
-    return knownPaths.has(sourcePath) ? sourcePath : null;
+  // Addresses keep the source ending before the transport suffix. The exact
+  // file wins; an import with another ending falls back like the server render.
+  // A bare `.js` module address is the transport suffix of an import without
+  // ending, so it resolves in lookup order like the module server.
+  const qualified = isModuleAddress && /\.(tsx?|jsx?|mjs|mdx?|json)\.js$/.test(normalized);
+  const bareScript = isModuleAddress && !qualified && normalized.endsWith(".js");
+  const sourcePath = qualified || bareScript ? normalized.slice(0, -3) : normalized;
+  // The transport of an import without ending names no file by itself, so an
+  // extensionless file never shadows the module it stands for.
+  if (!bareScript && knownPaths.has(sourcePath)) return sourcePath;
+  // A script address never falls back to a file of another kind, such as a
+  // stylesheet.
+  const isScriptAddress = qualified || bareScript ||
+    (isModuleAddress && /\.(?:tsx?|jsx?|mjs|mdx?|json)$/.test(sourcePath));
+  if (isScriptAddress && !extensions.some((ext) => SCRIPT_EXTENSIONS.has(ext))) {
+    return null;
   }
-  if (knownPaths.has(normalized)) return normalized;
 
-  const existingExtension = extensions.find((ext) => normalized.endsWith(ext));
-  const withoutExt = existingExtension
-    ? normalized.slice(0, -existingExtension.length)
-    : normalized;
-  const fallbackExtensions = existingExtension !== undefined && existingExtension !== ".json"
-    ? extensions.filter((ext) => ext !== ".json")
-    : extensions;
-  for (const ext of fallbackExtensions) {
-    const candidate = `${withoutExt}${ext}`;
-    if (knownPaths.has(candidate)) return candidate;
+  // A module address names its source ending even where this resolver does
+  // not admit it (`X.md.js`), so its stem follows the module server's rules.
+  const ownExtension = isModuleAddress
+    ? /\.(?:tsx?|jsx?|mjs|mdx?)$/.exec(sourcePath)?.[0]
+    : extensions.find((ext) => sourcePath.endsWith(ext));
+  // JSON is data, so a JSON module address never falls back to a script.
+  if (isModuleAddress && sourcePath.endsWith(".json")) return null;
+  const withoutExt = ownExtension ? sourcePath.slice(0, -ownExtension.length) : sourcePath;
+  // A script address never resolves to JSON.
+  const existingExtension = bareScript ? ".js" : ownExtension;
+  let fallbackExtensions = extensions;
+  if (existingExtension === ".mjs") {
+    // A native .mjs import names only .mjs files, as in the module server.
+    fallbackExtensions = [".mjs"];
+  } else if (existingExtension !== undefined && existingExtension !== ".json") {
+    fallbackExtensions = extensions.filter((ext) => ext !== ".json");
   }
-  for (const ext of fallbackExtensions) {
-    const candidate = `${withoutExt}/index${ext}`;
-    if (knownPaths.has(candidate)) return candidate;
+  // An import names a file or the index of its folder, never a file elsewhere.
+  const stems = [withoutExt, `${withoutExt}/index`];
+  for (const stem of stems) {
+    for (const ext of fallbackExtensions) {
+      const candidate = `${stem}${ext}`;
+      if (knownPaths.has(candidate)) return candidate;
+    }
   }
 
   return null;

@@ -1,5 +1,11 @@
 import type { HandlerContext, HandlerResult } from "../../types.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
+import { PROJECT_EXECUTION_UNAVAILABLE } from "#veryfront/errors";
+import { getWorkerOnlyLimit } from "#veryfront/rendering/capacity-error.ts";
+import {
+  pageRenderTargetOf,
+  projectExecutionUnavailableDetail,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import { getRendererForProject } from "../../../shared/renderer-factory.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -115,6 +121,32 @@ export function handleDataEndpoint(
           ctx.securityConfig,
         );
         if (unavailable) return respond(unavailable);
+        // The page itself is refused with the same detail.
+        const refusal = projectExecutionUnavailableDetail(e);
+        if (refusal !== undefined) {
+          serverLogger.warn("[data-endpoint] Page data refused", { pathname, detail: refusal });
+          const { title: error, status } = PROJECT_EXECUTION_UNAVAILABLE;
+          const refused = createResponseBuilder(ctx)
+            .withCORS(req, ctx.securityConfig?.cors)
+            .withSecurity(ctx.securityConfig ?? undefined, req)
+            .withCache("no-store");
+          applySnapshotResponseHeaders(refused.headers);
+          return respond(refused.json({ error, detail: refusal, status }, status));
+        }
+        const limit = getWorkerOnlyLimit(e, pageRenderTargetOf(ctx));
+        if (limit !== undefined) {
+          const { title: error, status, reason, retryAfterSeconds } = limit;
+          serverLogger.warn("[data-endpoint] Page data limited", { pathname, reason, status });
+          const limited = createResponseBuilder(ctx)
+            .withCORS(req, ctx.securityConfig?.cors)
+            .withSecurity(ctx.securityConfig ?? undefined, req)
+            .withCache("no-store");
+          if (retryAfterSeconds !== undefined) {
+            limited.headers.set("retry-after", String(retryAfterSeconds));
+          }
+          applySnapshotResponseHeaders(limited.headers);
+          return respond(limited.json({ error, status }, status));
+        }
         const errorMessage = getErrorMessage(e);
         const isNotFound = resolveSSRControlOutcome(e)?.kind === "not-found";
         const status = isNotFound ? 404 : 500;
