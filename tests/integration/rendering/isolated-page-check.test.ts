@@ -19,7 +19,7 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { parallelMap } from "#veryfront/utils/parallel.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { realpath, stat, symlink } from "node:fs/promises";
-import { FILE_NOT_FOUND } from "#veryfront/errors";
+import { DYNAMIC_ROUTE_ERROR, FILE_NOT_FOUND, INVALID_ROUTE_FILE } from "#veryfront/errors";
 import { MAX_WORKER_MODULE_SOURCE_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { runInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
@@ -292,9 +292,61 @@ describe("rendering/isolated-page-check", () => {
     const release = { projectId: "trial", releaseId: "release" };
     assertEquals(logged, [
       { ...release, pageCount: 1, readyCount: 0, incomplete: true, uncheckedCount: 1 },
-      { ...release, page: "pages/index.tsx", checked: false },
+      { ...release, page: "pages/index.tsx", checked: false, failure: "service-overloaded" },
       { ...release, pageCount: 1, readyCount: 1 },
     ]);
+  });
+
+  it("reports invalid content and conflicting routes as page problems", async () => {
+    const mdx = "<Unclosed>\n";
+    const yaml = "---\ntitle: [\n---\n\n# Page\n";
+    const component = "export default () => null;";
+    await inProject({
+      "pages/tag.mdx": mdx,
+      "pages/header.mdx": yaml,
+      "pages/tagged/layout.mdx": mdx,
+      "pages/tagged/index.tsx": component,
+      "pages/nested/layout.mdx": yaml,
+      "pages/nested/index.tsx": component,
+      "pages/a.tsx": component,
+      "pages/a.mdx": "# Page",
+      "pages/named.mdx": "---\nlayout: custom\n---\n\n# Page\n",
+      "layouts/custom.tsx": component,
+      "layouts/custom.mdx": "# Layout",
+    }, async (projectDir, renderer) => {
+      const layout = ["layouts or packages that cannot be read"];
+      const route = ["an address that does not lead to one page"];
+      assertEquals(await check(projectDir, renderer), {
+        "pages/tag.mdx": ["a module that does not build"],
+        "pages/header.mdx": ["a module that does not build"],
+        "pages/tagged/index.tsx": layout,
+        "pages/nested/index.tsx": layout,
+        "pages/a.tsx": route,
+        "pages/a.mdx": route,
+        "pages/named.mdx": layout,
+      });
+    });
+  });
+
+  it("leaves route adapter faults unchecked and logs only their kind", async () => {
+    for (const fault of [INVALID_ROUTE_FILE, DYNAMIC_ROUTE_ERROR]) {
+      const logged = await checkRelease({ "pages/index.tsx": PAGE }, async (visit, pipeline) => {
+        const { pageResolver } = Reflect.get(pipeline, "config");
+        using _lookup = stub(
+          pageResolver,
+          "resolvePage",
+          () => Promise.reject(fault.create({ detail: "private adapter detail" })),
+        );
+        await visit();
+      });
+      assertEquals(logged.at(-1), {
+        projectId: "trial",
+        releaseId: "release",
+        page: "pages/index.tsx",
+        checked: false,
+        failure: fault.slug,
+      });
+    }
   });
 
   it("leaves a failed source read unchecked and checks the next page", async () => {
@@ -339,7 +391,7 @@ describe("rendering/isolated-page-check", () => {
       logged,
       Array.from({ length: 3 }, () => [
         { ...release, pageCount: 1, readyCount: 0, incomplete: true, uncheckedCount: 1 },
-        { ...release, page: "pages/index.tsx", checked: false },
+        { ...release, page: "pages/index.tsx", checked: false, failure: "Error" },
       ]).flat(),
     );
   });

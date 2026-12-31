@@ -38,7 +38,12 @@ import {
 } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { assertInProject } from "../page-resolution/project-containment.ts";
 import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
-import { checkIsolatedPage, type IsolatedPageCheckResult } from "./isolated-page-check.ts";
+import {
+  checkIsolatedPage,
+  failedPageCheck,
+  type IsolatedPageCheckResult,
+  pageLookupProblem,
+} from "./isolated-page-check.ts";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
 import {
   listProjectPageFiles,
@@ -1976,12 +1981,7 @@ export class RenderPipeline {
         if (problems) results.push({ path: file.path, problems });
       } catch (error) {
         throwIfAborted(signal);
-        const invalidLayout = error instanceof RangeError ||
-          (error instanceof VeryfrontError && error.slug === "layout-not-found");
-        results.push({
-          path: file.path,
-          problems: invalidLayout ? ["layouts or packages that cannot be read"] : null,
-        });
+        results.push(failedPageCheck(file.path, error));
       }
     }
     return results;
@@ -2004,8 +2004,7 @@ export class RenderPipeline {
       pageInfo = await pageResolver.resolvePage(file.slug, lookup);
     } catch (error) {
       throwIfAborted(signal);
-      if (error instanceof VeryfrontError && error.slug === "file-not-found") return undefined;
-      throw error;
+      return pageLookupProblem(error);
     }
     if (pathHelper.resolve(projectDir, pageInfo.entity.path) !== file.path) {
       return ["an address that leads to another file"];
