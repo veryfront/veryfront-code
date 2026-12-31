@@ -2257,8 +2257,8 @@ export class WorkerPool {
   }
 
   /** In-flight request capacity of one worker. */
-  private workerRequestCapacity(entry: PoolEntry, needsWholeWorker: boolean): number {
-    return needsWholeWorker || entry.streamsRender ? 1 : this.config.maxConcurrentRequestsPerWorker;
+  private workerRequestCapacity(entry: PoolEntry): number {
+    return entry.streamsRender ? 1 : this.config.maxConcurrentRequestsPerWorker;
   }
 
   /** Workers that hold these slots, of one project or of all. */
@@ -2358,7 +2358,7 @@ export class WorkerPool {
     const reusable = existing !== undefined &&
       this.canReuseFor(existing, readPaths, renderer);
     if (reusable) {
-      const capacity = this.workerRequestCapacity(existing, needsWholeWorker);
+      const capacity = needsWholeWorker ? 1 : this.workerRequestCapacity(existing);
       if (existing.activeRequests >= capacity) {
         throw new WorkerPoolLimitError(
           "worker_busy",
@@ -2396,7 +2396,7 @@ export class WorkerPool {
         "Worker changed while the request was being admitted",
       );
     }
-    const capacity = this.workerRequestCapacity(entry, needsWholeWorker);
+    const capacity = needsWholeWorker ? 1 : this.workerRequestCapacity(entry);
     if (entry.activeRequests >= capacity) {
       throw new WorkerPoolLimitError(
         "worker_busy",
