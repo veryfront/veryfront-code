@@ -579,7 +579,6 @@ export class SSRModuleLoader {
     mode: TransformCapacityErrorMode,
     operation: () => Promise<T>,
     signal?: AbortSignal,
-    graph?: DependencyHashCache,
   ): Promise<T> {
     const useSemaphore = getMaxConcurrentTransforms() > 0;
     const projectId = this.options.projectId;
@@ -596,11 +595,11 @@ export class SSRModuleLoader {
 
     // Dev queues on the global semaphore instead of failing the render, so a
     // burst of concurrent refreshes is slower rather than an error page.
-    // Production keeps the short deadline for new graphs and the global pool.
+    // Production keeps the short deadline as multi-tenant back-pressure.
     const acquireTimeoutMs = getTransformAcquireTimeoutMs(dev);
 
     if (
-      !await tryAcquireTransformSlot(projectId, acquireTimeoutMs, bypassProjectLimit, signal, graph)
+      !await tryAcquireTransformSlot(projectId, acquireTimeoutMs, bypassProjectLimit, signal)
     ) {
       throw createTransformCapacityError(
         mode,
@@ -1475,7 +1474,6 @@ export class SSRModuleLoader {
             "build",
             async () => await finishTransform(await compile(sharedSignal), dependencies),
             sharedSignal,
-            dependencyHashCache,
           );
         }
 

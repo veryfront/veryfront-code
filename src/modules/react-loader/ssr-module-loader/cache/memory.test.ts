@@ -1,7 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { FakeTime } from "#std/testing/time";
-import { createDependencyHashCache } from "#veryfront/cache/dependency-graph.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   acquireTransformSlot,
@@ -204,27 +203,45 @@ describe("modules/react-loader/ssr-module-loader/cache/memory", () => {
       }
     });
 
-    it("keeps the deadline for a competing graph and cancels admitted siblings", async () => {
+    it("restarts the wait while the project keeps getting slots", async () => {
       const previousLimit = Deno.env.get("SSR_TRANSFORM_PER_PROJECT_LIMIT");
       Deno.env.set("SSR_TRANSFORM_PER_PROJECT_LIMIT", "1");
       resetState();
       using time = new FakeTime();
-      const projectId = "queued-graphs";
-      const controller = new AbortController();
-      const graph = createDependencyHashCache();
-      const acquire = (owner: typeof graph) =>
-        tryAcquireTransformSlot(projectId, 100, false, controller.signal, owner);
+      const projectId = "progressing-project";
       try {
         assertEquals(acquireTransformSlot(projectId), true);
-        const first = acquire(graph);
-        const sibling = acquire(graph);
-        const competing = acquire(createDependencyHashCache());
+        const waiters = Array.from({ length: 4 }, () => tryAcquireTransformSlot(projectId, 100));
+        const results: boolean[] = [];
+        waiters.forEach((waiter, index) => waiter.then((acquired) => results[index] = acquired));
+        for (let i = 0; i < 4; i++) {
+          await time.tickAsync(60);
+          releaseTransformSlot(projectId);
+        }
+        await time.tickAsync(0);
+        assertEquals(results, [true, true, true, true]);
+      } finally {
+        if (previousLimit === undefined) Deno.env.delete("SSR_TRANSFORM_PER_PROJECT_LIMIT");
+        else Deno.env.set("SSR_TRANSFORM_PER_PROJECT_LIMIT", previousLimit);
+        resetState();
+      }
+    });
+
+    it("gives up when the project makes no progress", async () => {
+      const previousLimit = Deno.env.get("SSR_TRANSFORM_PER_PROJECT_LIMIT");
+      Deno.env.set("SSR_TRANSFORM_PER_PROJECT_LIMIT", "1");
+      resetState();
+      using time = new FakeTime();
+      const projectId = "stalled-project";
+      try {
+        assertEquals(acquireTransformSlot(projectId), true);
+        const first = tryAcquireTransformSlot(projectId, 100);
+        const second = tryAcquireTransformSlot(projectId, 100);
+        await time.tickAsync(60);
         releaseTransformSlot(projectId);
         assertEquals(await first, true);
         await time.tickAsync(101);
-        assertEquals(await competing, false);
-        controller.abort(new Error("render cancelled"));
-        await assertRejects(() => sibling, Error, "render cancelled");
+        assertEquals(await second, false);
         releaseTransformSlot(projectId);
         assertEquals(getTransformStats().activeProjects.has(projectId), false);
       } finally {
