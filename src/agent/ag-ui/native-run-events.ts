@@ -12,9 +12,9 @@ const SetPrototypeHas = Set.prototype.has;
  *
  * The API accepts these eight occurrences under their native names, so this
  * module owns the list once: the wire name a live SSE frame carries, the stored
- * type a durable record carries, and the legacy AG-UI `Custom` name each one
- * replaces. Both encoders build their frames
- * here, so the live and durable shapes cannot drift apart.
+ * type a durable record carries, and the corresponding legacy AG-UI `Custom`
+ * name. Both encoders build their frames here, so the live and durable
+ * shapes cannot drift apart.
  */
 
 /** One native run event: its wire name, stored type, and the custom name it replaces. */

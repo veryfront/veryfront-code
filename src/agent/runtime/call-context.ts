@@ -739,9 +739,9 @@ function appendSkillContextBlock(
  *
  * A host can restate a runtime fact, such as an agent definition or an AG-UI
  * caller that sends its own `<project_context>` beside the runtime's. Two
- * `<project_context>` elements in one
- * message leave the model two project references to choose between, and the
- * host's copy can name a stale project or branch
+ * `<project_context>` elements in one message leave the model two project
+ * references to choose between, and the host's copy can name a stale project
+ * or branch
  * (veryfront-issue-inbox#987).
  *
  * The runtime's block is authoritative, so the duplicate goes and the rest of

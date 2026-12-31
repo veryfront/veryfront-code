@@ -104,8 +104,8 @@ export const getCreateInputRequestRequestSchema = defineSchema((v) =>
     title: v.string(),
     description: v.string().optional(),
     fields: v.array(getHumanInputFieldSchema()).min(1),
-    // The contract DSL exposes `.datetime()` without an offset option, so a
-    // timestamp's UTC offset is not enforced here.
+    // The contract DSL exposes `.datetime()` without an offset option, so only
+    // UTC timestamps ending in `Z` are accepted.
     expires_at: v.string().datetime(),
     metadata: v.record(v.string(), v.unknown()).optional(),
   })

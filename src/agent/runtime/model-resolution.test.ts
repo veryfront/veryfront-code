@@ -182,10 +182,10 @@ describe("agent/runtime/model-resolution", () => {
 
   it("resolves the default agent model through Veryfront Cloud with no vendor key, without hitting NOT_SUPPORTED", () => {
     // #4611's isRetiredVeryfrontCloudModelId guard rejects gateway-retired
-    // ids, so DEFAULT_AGENT_MODEL must not be one. A hosted agent with no explicit model and
-    // no direct vendor key falls through resolveConfiguredAgentModel() to
-    // DEFAULT_AGENT_MODEL (see src/internal-agents/run-stream.ts), and that
-    // value then reaches Veryfront Cloud's own resolver
+    // ids, so DEFAULT_AGENT_MODEL must not be one. A hosted agent with no
+    // explicit model or direct vendor key falls through
+    // resolveConfiguredAgentModel() to DEFAULT_AGENT_MODEL (see
+    // src/internal-agents/run-stream.ts), and that value reaches the resolver
     // (resolveVeryfrontCloudModelId) as an explicit "provider/model" string,
     // which must not throw NOT_SUPPORTED.
     let resolved: string | undefined;

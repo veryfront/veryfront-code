@@ -411,17 +411,13 @@ describe("agent/data-stream", () => {
       // delta starts with `","name":"y"}` the concatenation is lossless:
       // `{"a":"x"","name":"y"}` — invalid JSON that the downstream parser
       // will reject loudly. That is strictly better than silently dropping
-      // the leading `"` of the delta (the production corruption observed
-      // in staging). LOSSLESS concat is the invariant.
+      // the leading `"` of the delta. Lossless concatenation is the invariant.
       const merged = mergeToolInputDelta('{"a":"x"', '","name":"y"}');
       assertEquals(merged, '{"a":"x"","name":"y"}');
     });
 
     it('does not drop ": " when the previous delta ended mid-key', () => {
-      // Exact shape of the staging corruption: buffer ends with `"path"`,
-      // next delta starts with `: "plans/..."`. Naive overlap dedup would
-      // false-match the single trailing `"` of `"path"` against the first
-      // character of the delta and drop it.
+      // Preserve the delimiter between the key and its value across deltas.
       const merged = mergeToolInputDelta(
         '{"project_reference": "13c888cc-ad7f-40af-81bf-d939fc922713", "path"',
         ': "plans/ai-code-review-bots-research.md"}',

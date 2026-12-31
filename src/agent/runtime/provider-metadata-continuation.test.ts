@@ -281,8 +281,6 @@ describe("agent provider metadata continuation", () => {
     assertEquals(model.callCount, 2);
     assertEquals(reconciledSuppressions, [{ id: "stale-1", name: "missing_tool" }]);
     assertEquals(readAssistantProviderMetadata(model.calls[1]), providerMetadata);
-    // Previously unasserted: the fake's mistyped `delta:` reply never reached
-    // the stream; the typed helper makes the reply observable.
     assertStringIncludes(body, "Done");
     assertEquals(body.includes("test-thought-signature"), false);
   });
