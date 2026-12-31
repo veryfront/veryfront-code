@@ -9,6 +9,7 @@ import {
 import { DIRECTORY_PREFIXES, LOG_PREFIX_MDX_LOADER, MODULE_EXTENSIONS } from "../constants.ts";
 import { getLocalFs } from "../cache/index.ts";
 import { canonicalizeContainedModulePath } from "./module-path.ts";
+import { listModuleSourceCandidates } from "#veryfront/modules/server/module-source-candidates.ts";
 import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
 import { MAX_MDX_MODULE_CODE_BYTES, ModuleSourceLimitError } from "../module-fetcher/limits.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
@@ -93,15 +94,43 @@ export async function resolveModuleFile(
 
   const hasKnownExt = /\.(?:[cm]?[jt]sx?|mdx?)$/.test(filePathWithoutJs);
   if (!isFramework && hasKnownExt) {
-    // Source-qualified addresses name one file. Index resolvers and directory
-    // fallbacks can substitute a sibling, so read that file directly.
+    // The exact file always wins. Index resolvers and directory fallbacks can
+    // substitute a sibling, so read that file directly first. An import with
+    // another ending (`./X.jsx` for `X.tsx`) falls back like the server render.
     const useLocalPath = projectDir !== undefined && !adapter.fs.resolveFile;
     const path = useLocalPath
       ? join(stripTrailingSlashes(projectDir), filePathWithoutJs)
       : filePathWithoutJs;
     const readProjectFile = readers?.project ??
       (useLocalPath ? (path: string) => getLocalFs().readTextFile(path) : readExactProjectFile);
-    return await tryReadFile(path, readProjectFile);
+    const statFile = (path: string) =>
+      useLocalPath ? getLocalFs().stat(path) : adapter.fs.stat(path);
+    // A directory named like a candidate is a miss, as in the module server.
+    // Ask the filesystem instead of reading the error code.
+    const readCandidate = async (path: string) => {
+      try {
+        return await tryReadFile(path, readProjectFile);
+      } catch (error) {
+        const info = await statFile(path).catch(() => undefined);
+        if (info?.isDirectory) return null;
+        throw error;
+      }
+    };
+    const exact = await readCandidate(path);
+    if (exact) return exact;
+    // The named file is missing. Probe the module server's candidates in its
+    // order with the exact reader, so an index with another extension order
+    // cannot pick a different file than the browser gets.
+    const { groups } = listModuleSourceCandidates(filePathWithoutJs, rawPath.replace(/\?.*$/s, ""));
+    const fallbacks = new Set(groups.flat().filter((candidate) => !candidate.endsWith(".src")));
+    for (const candidate of fallbacks) {
+      const fallbackPath = useLocalPath
+        ? join(stripTrailingSlashes(projectDir), candidate)
+        : candidate;
+      const result = await readCandidate(fallbackPath);
+      if (result) return result;
+    }
+    return null;
   }
   const filePathWithoutExt = hasKnownExt
     ? filePathWithoutJs.replace(/\.(tsx|ts|jsx|js|mdx)$/, "")

@@ -108,12 +108,21 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
             adapter: denoAdapter,
             ...runtime,
           });
-          assertEquals(child.status, clientExt === "js" ? 404 : 200);
+          assertEquals(child.status, 200);
           const childBody = await child.text();
-          if (clientExt !== "js") assertStringIncludes(childBody, "client-marker");
-          assertEquals(childBody.includes("sibling-marker"), false);
+          if (clientExt === "js") {
+            // `./counter.js` keeps the TypeScript convention and shares its
+            // address with `./counter`, so it resolves in lookup order (.jsx
+            // before .js). Release addresses must not change, so this stays.
+            assertStringIncludes(childBody, "sibling-marker");
+          } else {
+            assertStringIncludes(childBody, "client-marker");
+            assertEquals(childBody.includes("sibling-marker"), false);
+          }
         }
-        const legacy = await serveModule(
+        // An address without the source ending resolves in lookup order.
+        // Client references always carry their ending, so they stay exact.
+        const unqualified = await serveModule(
           new Request("http://localhost:3000/_vf_modules/components/counter.js"),
           {
             projectId: "test",
@@ -122,8 +131,8 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
             ...runtime,
           },
         );
-        assertEquals(legacy.status, 404);
-        assertEquals((await legacy.text()).includes("sibling-marker"), false);
+        assertEquals(unqualified.status, 200);
+        assertStringIncludes(await unqualified.text(), "sibling-marker");
       } finally {
         await Deno.remove(projectDir, { recursive: true });
       }
@@ -131,7 +140,7 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
   }
 }
 
-it("retains unambiguous older references and never substitutes for a missing exact source", async () => {
+it("serves older references and falls back in lookup order for a missing exact source", async () => {
   const dir = await makeTempDir();
   try {
     await Deno.mkdir(`${dir}/components`);
@@ -150,13 +159,13 @@ it("retains unambiguous older references and never substitutes for a missing exa
       assertEquals(response.status, 200);
       assertStringIncludes(await response.text(), "only-marker");
     }
-    for (const address of ["only.ts.js", "only.js.js"]) {
+    for (const address of ["only.ts.js", "only.js.js", "only.jsx.js"]) {
       const response = await serveModule(
         new Request(`http://localhost/_vf_modules/components/${address}`),
         options,
       );
-      assertEquals(response.status, 404);
-      assertEquals((await response.text()).includes("only-marker"), false);
+      assertEquals(response.status, 200);
+      assertStringIncludes(await response.text(), "only-marker");
     }
   } finally {
     await Deno.remove(dir, { recursive: true });

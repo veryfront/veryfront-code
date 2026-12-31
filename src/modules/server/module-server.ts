@@ -358,6 +358,8 @@ interface SourceLookupContext {
   allowReservedProjectFallback?: boolean;
   /** Framework addresses may also be answered from the project's `src/` folder. */
   isLocalProject?: boolean;
+  /** Look files up in the folder order that hosted releases use. */
+  hostedRelease?: boolean;
 }
 
 export interface ModuleServerOptions {
@@ -805,8 +807,10 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             projectSlug,
             branch,
             releaseId: options.releaseId!,
-            // Do not reuse responses selected by the older filename policy.
-            runtimeVersion: `${VERSION}:source-filenames-v1`,
+            // Do not reuse responses selected by another filename policy.
+            runtimeVersion: `${VERSION}:source-filenames-v2${
+              requiresProductionManifestAdmission ? ":hosted" : ""
+            }`,
             reactVersion: state.reactVersion,
             dependencyPinningCacheKey: state.dependencyPinningCacheKey,
             moduleServerOrigin: url.origin,
@@ -878,6 +882,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
                 reactVersion: dependencyState?.reactVersion ??
                   explicitReactVersion ?? REACT_DEFAULT_VERSION,
                 allowReservedProjectFallback: !requiresProductionManifestAdmission,
+                hostedRelease: requiresProductionManifestAdmission,
                 isLocalProject: options.isLocalProject,
               },
               modulePath,
@@ -1418,7 +1423,11 @@ async function findSourceFile(
 
   logger.debug("findSourceFile called", { projectDir, basePath });
 
-  const candidates = listModuleSourceCandidates(basePath, requestedModulePath);
+  const candidates = listModuleSourceCandidates(
+    basePath,
+    requestedModulePath,
+    context.hostedRelease,
+  );
   const basePathWithoutExt = candidates.stem;
 
   const isFrameworkPath = basePathWithoutExt.startsWith("_veryfront/");
@@ -1441,6 +1450,7 @@ async function findSourceFile(
     basePathExtension: candidates.basePathExtension,
     requestedExtension: candidates.requestedExtension,
     reactVersion,
+    hostedRelease: context.hostedRelease,
   });
 
   // Check embedded polyfills first (no filesystem access needed).
@@ -1521,32 +1531,18 @@ async function findSourceFile(
   ) return null;
 
   if (candidates.exactPath !== null) {
-    const fullPath = join(projectDir, candidates.exactPath);
-    try {
-      const stat = await secureFs.stat(fullPath);
-      if (stat?.isFile) {
-        logger.debug("Found file with existing extension", {
-          basePath,
-          resolvedPath: fullPath,
-        });
-        return { path: fullPath, isFrameworkFile: false };
-      }
-    } catch (_) {
-      /* expected: file may not exist at this path */
+    // Only a missing file may fall back: any other failure throws, so another
+    // source is never served in place of the one the address names.
+    const path = await findFirstExistingFile(secureFs, [join(projectDir, candidates.exactPath)]);
+    if (path) {
+      logger.debug("Found file with existing extension", { basePath, resolvedPath: path });
+      return { path, isFrameworkFile: false };
     }
   }
 
   // Project file lookups (using secureFs which may go through FSAdapter in proxy mode)
   for (const group of candidates.groups) {
-    // Older references omit the source ending. They are safe only when a
-    // single source can answer the address, regardless of extension priority.
-    const matches = (await Promise.all(group.map(async (file) =>
-      await findFirstExistingFile(secureFs, [join(projectDir, file)])
-    ))).filter((path): path is string =>
-      path !== null
-    );
-    if (matches.length > 1) return null;
-    const path = matches[0];
+    const path = await findFirstExistingFile(secureFs, group.map((file) => join(projectDir, file)));
     if (!path) continue;
     logger.debug("Found file", { basePath, resolvedPath: path });
     return { path, isFrameworkFile: false };

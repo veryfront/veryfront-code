@@ -19,7 +19,7 @@ const SOURCE_EXTENSIONS = [
 ];
 const KNOWN_EXTENSION = /\.(json|tsx|ts|jsx|js|mjs|mdx|md)(\.src)?$/;
 const STRIPPED_PREFIXES = ["components/", "pages/", "lib/", "app/", "src/"];
-const COMMON_DIRECTORIES = ["components", "app", "pages", "lib", "src"];
+const COMMON_DIRECTORIES = ["components", "app", "pages", "lib"];
 
 export interface ModuleSourceCandidates {
   /** The address without a leading slash, module prefix or known extension. */
@@ -30,7 +30,11 @@ export interface ModuleSourceCandidates {
   requestedExtension: string | null;
   /** The path exactly as requested, when it carries a known extension. */
   exactPath: string | null;
-  /** Fallback paths for older addresses. A matching group must name only one file. */
+  /**
+   * Fallback paths, tried after `exactPath`. The first existing file of the
+   * first matching group wins, in the order the server render resolves an
+   * import. The file found then passes the same browser checks as any other.
+   */
   groups: string[][];
 }
 
@@ -38,16 +42,19 @@ export function getSourceExtensions(): string[] {
   return [...SOURCE_EXTENSIONS];
 }
 
-/** List what `stem` can be found as. Each is a path without its extension. */
-export function listModuleSourceStems(stem: string): string[] {
-  return [
-    stem,
-    ...STRIPPED_PREFIXES
-      .filter((prefix) => stem.startsWith(prefix))
-      .map((prefix) => stem.slice(prefix.length)),
-    `${stem}/index`,
-    ...COMMON_DIRECTORIES.map((dir) => `${dir}/${stem}`),
-  ];
+/**
+ * List what `stem` can be found as. Each is a path without its extension.
+ * The named path comes first, also under `src/`, before files elsewhere.
+ * Hosted releases keep their own order, so that a release finds the files it was built with.
+ */
+export function listModuleSourceStems(stem: string, hostedRelease = false): string[] {
+  const elsewhere = STRIPPED_PREFIXES
+    .filter((prefix) => stem.startsWith(prefix))
+    .map((prefix) => stem.slice(prefix.length));
+  const common = COMMON_DIRECTORIES.map((dir) => `${dir}/${stem}`);
+  return hostedRelease
+    ? [stem, ...elsewhere, `${stem}/index`, ...common, `src/${stem}`]
+    : [stem, `${stem}/index`, `src/${stem}`, `src/${stem}/index`, ...elsewhere, ...common];
 }
 
 /** Read the path without its extension, as `listModuleSourceCandidates` does. */
@@ -56,10 +63,15 @@ export function readModuleSourceStem(basePath: string): string {
   return stem.startsWith("_vf_modules/") ? stem.slice("_vf_modules/".length) : stem;
 }
 
-/** List source candidates. An explicit source ending must resolve exactly. */
+/**
+ * List source candidates. A file with the exact name always wins. Otherwise an
+ * import as the author wrote it (`./X`, `./X.jsx` for `X.tsx`, or `@/X.tsx`
+ * for `src/X.tsx`) falls back to the next file in lookup order.
+ */
 export function listModuleSourceCandidates(
   basePath: string,
   requestedModulePath: string = basePath,
+  hostedRelease = false,
 ): ModuleSourceCandidates {
   const known = KNOWN_EXTENSION.exec(basePath);
   const requestedExtension = KNOWN_EXTENSION.exec(requestedModulePath)?.[1] ?? known?.[1] ?? null;
@@ -68,7 +80,8 @@ export function listModuleSourceCandidates(
   const fallback = requestedExtension !== null && requestedExtension !== "json"
     ? SOURCE_EXTENSIONS.filter((ext) => ext !== ".json")
     : SOURCE_EXTENSIONS;
-  const extensions = requestedExtension === "mjs" ? [".mjs"] : fallback;
+  // A native .mjs import names only .mjs files, qualified or not.
+  const extensions = requestedExtension === "mjs" || known?.[1] === "mjs" ? [".mjs"] : fallback;
   const withExtensions = (path: string) => extensions.map((ext) => path + ext);
 
   return {
@@ -76,10 +89,12 @@ export function listModuleSourceCandidates(
     basePathExtension: known?.[0] ?? null,
     requestedExtension,
     exactPath: known ? basePath : null,
-    // A native .mjs address also supports MJS directory barrels. Generated
-    // source-qualified references end in .js and remain exact-only.
-    groups: known && !(requestedExtension === "mjs" && requestedModulePath === basePath)
-      ? []
-      : listModuleSourceStems(stem).map(withExtensions),
+    // JSON is data, so a JSON address never falls back to a script.
+    groups: known?.[1] === "json" ? [] : listModuleSourceStems(stem, hostedRelease).map((path) =>
+      // The exact name also comes first under `src/`.
+      known && !hostedRelease && path === `src/${stem}`
+        ? [...new Set([`${path}.${known[1]}`, ...withExtensions(path)])]
+        : withExtensions(path)
+    ),
   };
 }

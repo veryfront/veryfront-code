@@ -124,6 +124,7 @@ async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
       sources,
       config: scope.config,
       rscEnabled: isRSCEnabled(scope.config),
+      hostedRelease: Boolean(scope.releaseId),
       ...(latestKey === null ? {} : {
         looseFilesFor: scope.isStandalone ? "addresses" : "imports",
         previous: latest.get(latestKey),

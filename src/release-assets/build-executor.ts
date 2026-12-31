@@ -3756,6 +3756,7 @@ async function runBuildInner(
     sources: { paths: knownPaths, read: (path) => Promise.resolve(sourceByPath.get(path)!) },
     config: releaseConfig,
     rscEnabled: releaseRscEnabled,
+    hostedRelease: true,
   });
   if (!browserModules.complete || browserModules.provisional) {
     throw new Error("Release browser modules could not be listed");

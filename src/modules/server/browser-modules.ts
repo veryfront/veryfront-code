@@ -211,6 +211,8 @@ export interface BrowserModuleInput {
    * that code completes without a fixed folder. Releases have no loose files.
    */
   looseFilesFor?: "imports" | "addresses";
+  /** True for a hosted release, which looks files up in its own folder order. */
+  hostedRelease?: boolean;
   /** The project's last list. Keeps its loose files while a server file does not compile. */
   previous?: BrowserModules;
 }
@@ -1007,14 +1009,20 @@ interface ProjectFiles {
   paths: ReadonlySet<string>;
   /** The paths without their extensions. */
   stems: ReadonlySet<string>;
+  hostedRelease: boolean;
   /** Files found so far, by the path that names them. */
   found: Record<Audience, Map<string, string[]>>;
 }
 
-function readProjectFiles(paths: ReadonlySet<string>): ProjectFiles {
+function readProjectFiles(paths: ReadonlySet<string>, hostedRelease = false): ProjectFiles {
   // Embedded sources have two extensions, such as `.tsx.src`.
   const stems = [...paths].map((path) => path.replace(/\.[^./]+(?:\.src)?$/, ""));
-  return { paths, stems: new Set(stems), found: { browser: new Map(), server: new Map() } };
+  return {
+    paths,
+    stems: new Set(stems),
+    hostedRelease,
+    found: { browser: new Map(), server: new Map() },
+  };
 }
 
 function findFiles(path: string, project: ProjectFiles, audience: Audience): string[] {
@@ -1029,7 +1037,8 @@ function listServerHelpers(basePath: string): string[] {
   return SERVER_ONLY_EXTENSIONS.flatMap((ext) => [basePath + ext, `${basePath}/index${ext}`]);
 }
 
-function searchFiles(path: string, { paths, stems }: ProjectFiles, audience: Audience): string[] {
+function searchFiles(path: string, project: ProjectFiles, audience: Audience): string[] {
+  const { paths, stems, hostedRelease } = project;
   const found = new Set<string>();
   if (paths.has(path)) found.add(path);
 
@@ -1040,12 +1049,19 @@ function searchFiles(path: string, { paths, stems }: ProjectFiles, audience: Aud
   const basePath = requested.replace(/\.m?js$/, "");
   // Most addresses in text name no file. Listing every candidate for them is slow.
   const canExist = paths.has(basePath) ||
-    listModuleSourceStems(readModuleSourceStem(basePath)).some((stem) => stems.has(stem));
+    listModuleSourceStems(readModuleSourceStem(basePath), hostedRelease).some((stem) =>
+      stems.has(stem)
+    );
   if (!canExist) return [...found];
-  const { exactPath, groups } = listModuleSourceCandidates(basePath, requested);
+  const { exactPath, groups } = listModuleSourceCandidates(basePath, requested, hostedRelease);
   if (exactPath !== null && paths.has(exactPath)) return [...found.add(exactPath)];
   const matches = groups.map((group) => group.filter((candidate) => paths.has(candidate)))
     .find((group) => group.length > 0) ?? [];
+  // An address that keeps its ending names that file first, also under `src/`.
+  const exactInSource = `src/${path}`;
+  if (!hostedRelease && matches[0]?.startsWith("src/") && paths.has(exactInSource)) {
+    found.add(exactInSource);
+  }
   // Server loaders prefer other extensions than the module server, so each can be the one.
   for (const match of audience === "server" ? matches : matches.slice(0, 1)) found.add(match);
   const helpers = audience === "server" ? listServerHelpers(basePath) : [];
@@ -1359,7 +1375,7 @@ class BrowserModuleCollector {
   constructor(input: BrowserModuleInput) {
     this.#input = input;
     this.#paths = input.sources.paths;
-    this.#project = readProjectFiles(this.#paths);
+    this.#project = readProjectFiles(this.#paths, this.#input.hostedRelease);
     this.#sortedPaths = [...this.#paths].sort(compareCodeUnits);
   }
 
@@ -1652,7 +1668,7 @@ class BrowserModuleCollector {
       files.push(...findByStart(this.#sortedPaths, start));
       // The browser loads the files in the other folders itself.
       if (browserStarts?.has(start)) continue;
-      for (const stem of listModuleSourceStems(start).slice(1)) {
+      for (const stem of listModuleSourceStems(start, this.#input.hostedRelease).slice(1)) {
         const found = findByStart(this.#sortedPaths, stem);
         files.push(...(stem === "" ? found.filter((path) => !path.includes("/")) : found));
       }
@@ -1987,7 +2003,7 @@ class BrowserModuleCollector {
     for (const target of findImportable(this.#sortedPaths, start)) this.#add(target, audience);
     if (audience === "server" || !this.#input.looseFilesFor) return;
     // A lookup finds a name that is missing in this folder in some other folders.
-    for (const stem of listModuleSourceStems(start).slice(1)) {
+    for (const stem of listModuleSourceStems(start, this.#input.hostedRelease).slice(1)) {
       for (const path of findImportable(this.#sortedPaths, stem)) {
         if (!SCRIPT_FILE.test(path) || (stem === "" && path.includes("/"))) continue;
         // The browser resolves the imports of the file from the address it asked for.

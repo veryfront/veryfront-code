@@ -164,11 +164,107 @@ describe("resolveModuleFile", () => {
         assertEquals(result?.sourceCode, "client source");
         sourcePresent = false;
         reads.length = 0;
-        assertEquals(await resolveModuleFile(path, adapter, "/project", readers), null);
-        assertEquals(reads, [indexed ? source : `/project/${source}`]);
+        // A missing exact file falls back in lookup order, as an authored
+        // `./Counter.jsx` import of `Counter.tsx` does in the server render.
+        const fallback = await resolveModuleFile(path, adapter, "/project", readers);
+        assertEquals(reads[0], indexed ? source : `/project/${source}`);
+        assertEquals(
+          fallback?.sourceCode ?? null,
+          // A `.mjs` import names only `.mjs` files.
+          extension === ".mjs" ? null : "server sibling",
+        );
       });
     }
   }
+
+  for (const indexed of [false, true]) {
+    it(`falls back to .mjs and under src/ like the module server (indexed=${indexed})`, async () => {
+      const root = indexed ? "" : "/project/";
+      const files: Record<string, string> = {
+        [`${root}components/Widget.mjs`]: "mjs source",
+        [`${root}components/Widget.mdx`]: "mdx source",
+        [`${root}src/lib/Tool.mjs`]: "src mjs source",
+      };
+      const read = (path: string): Promise<string> =>
+        path in files
+          ? Promise.resolve(files[path]!)
+          : Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+      const adapter = {
+        ...mockAdapter,
+        fs: {
+          ...mockAdapter.fs,
+          readFile: read,
+          // An index that prefers .mdx must not decide the fallback.
+          resolveFile: indexed ? () => Promise.resolve("components/Widget.mdx") : undefined,
+        },
+      };
+      const readers = { project: read, framework: () => Promise.resolve("") };
+      const widget = await resolveModuleFile(
+        "_vf_modules/components/Widget.jsx.js",
+        adapter,
+        "/project",
+        readers,
+      );
+      assertEquals(widget?.sourceCode, "mjs source");
+      const tool = await resolveModuleFile(
+        "_vf_modules/lib/Tool.mjs.js",
+        adapter,
+        "/project",
+        readers,
+      );
+      assertEquals(tool?.sourceCode, "src mjs source");
+    });
+  }
+
+  it("strips a Markdown ending before falling back", async () => {
+    const read = (path: string): Promise<string> =>
+      path === "/project/components/Note.tsx"
+        ? Promise.resolve("tsx source")
+        : Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    const adapter = {
+      ...mockAdapter,
+      fs: { ...mockAdapter.fs, readFile: read, resolveFile: undefined },
+    };
+    const readers = { project: read, framework: () => Promise.resolve("") };
+    const result = await resolveModuleFile(
+      "_vf_modules/components/Note.md.js",
+      adapter,
+      "/project",
+      readers,
+    );
+    assertEquals(result?.sourceCode, "tsx source");
+  });
+
+  it("skips directories named like the exact file or a fallback candidate", async () => {
+    const DIRECTORIES = new Set(["components/Widget.jsx", "components/Widget.tsx"]);
+    const read = (path: string): Promise<string> => {
+      if (path === "components/Widget.ts") return Promise.resolve("ts source");
+      if (DIRECTORIES.has(path)) return Promise.reject(new Error("Is a directory"));
+      return Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    };
+    const stat = (path: string) =>
+      DIRECTORIES.has(path)
+        ? Promise.resolve({
+          size: 0,
+          isFile: false,
+          isDirectory: true,
+          isSymlink: false,
+          mtime: null,
+        })
+        : Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    const adapter = {
+      ...mockAdapter,
+      fs: { ...mockAdapter.fs, stat, resolveFile: () => Promise.resolve(null) },
+    };
+    const readers = { project: read, framework: () => Promise.resolve("") };
+    const result = await resolveModuleFile(
+      "_vf_modules/components/Widget.jsx.js",
+      adapter,
+      undefined,
+      readers,
+    );
+    assertEquals(result?.sourceCode, "ts source");
+  });
 
   it("rejects source-qualified reads without an exact capability", async () => {
     let unboundedCalls = 0;
@@ -207,7 +303,7 @@ describe("resolveModuleFile", () => {
         mockAdapter,
       ),
       null,
-      "an explicit missing source must not resolve its sibling ending",
+      "framework references name exactly one file",
     );
   });
 
