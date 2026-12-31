@@ -135,6 +135,14 @@ const TEXT_ANSWERS: Record<string, { text: string; error: string }> = {
     })`,
     error: "WorkerEgressBlockedError",
   },
+  "open a web cache": {
+    text: `return caches.open("pages")`,
+    error: "The Cache API is not available here",
+  },
+  "look in every web cache": {
+    text: `return CacheStorage.prototype.match.call(caches, "https://example.com/")`,
+    error: "The Cache API is not available here",
+  },
   "start a worker with more rights": {
     text: `return new Promise((resolve, reject) => {
       const url = "data:text/javascript," + encodeURIComponent(
@@ -426,6 +434,9 @@ try {
         `return JSON.stringify([Deno.env.toObject(), {...process.env}, Deno.env.has("VERYFRONT_API_INTERNAL_PASS")])`,
       );
       assertEquals(environment.value, "[{},{},false]", JSON.stringify(environment));
+
+      const check = await run(`return [typeof caches, "caches" in globalThis].join()`);
+      assertEquals(check.value, "object,true", JSON.stringify(check));
 
       const others: string[] = [];
       for (const [name, { text, error }] of Object.entries(TEXT_ANSWERS)) {

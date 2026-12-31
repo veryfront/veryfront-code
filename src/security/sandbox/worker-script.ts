@@ -77,6 +77,7 @@ import {
   type WorkerEgressHttpBrokerConfig,
   type WorkerEgressSocksProxyConfig,
 } from "./worker-egress-guard.ts";
+import { refuseWorkerCacheApi } from "./worker-cache-api.ts";
 import {
   basename,
   dirname,
@@ -4987,6 +4988,7 @@ function handleWorkerBootstrapMessage(
   ]);
 
   installWorkerEgressGuard(options);
+  refuseWorkerCacheApi();
   // Agents live in the host realm; this worker hands their requests back.
   enableHostAgentHandoff();
   // The local RAG store writes files; the host runs it for this worker.
