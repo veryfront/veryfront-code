@@ -54,7 +54,6 @@ function repeatedList(value: string, count: number): string {
   return new Array<string>(count).fill(value).join(",");
 }
 
-
 describe("evaluateDeclarativeConfig", () => {
   it("evaluates a representative documented configuration as a frozen snapshot", async () => {
     const snapshot = await evaluateDeclarativeConfig({
