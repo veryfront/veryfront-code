@@ -42,13 +42,21 @@ export type HostedChatRuntimeFinishPart = {
     };
     billableInputTokens?: number;
     billableOutputTokens?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     costUsd?: number;
+    /** Internal provider cost for input in USD. Report `costCredits` to customers. */
     providerInputCostUsd?: number;
+    /** Internal provider cost for output in USD. Report `costCredits` to customers. */
     providerOutputCostUsd?: number;
+    /** Total internal provider cost in USD. Report `costCredits` to customers. */
     providerCostUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontInputChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontOutputChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontBilledUsd?: number;
     costCredits?: number;
     costSource?: "gateway" | "missing" | "partial";
