@@ -84,6 +84,7 @@ import {
   rewriteUnboundCommonJsDynamicRequire,
   usesUnboundCommonJsModule,
 } from "#veryfront/routing/api/module-loader/source-capability-analyzer.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 // Capture the collection and reflection intrinsics before trusted executable
 // project configuration can mutate the shared host realm. Hosted configuration
@@ -4389,7 +4390,10 @@ export async function loadConfigFromTempFile(
       tempFile,
       await rewriteSource(processedSource),
     );
-    const configModule = await import(loadUrl(tempFile));
+    const configModule = await withImportContextReset(
+      loadUrl(tempFile),
+      (address) => import(address),
+    );
     return selectConfigModuleValue(configModule);
   } finally {
     await fs.remove(tempDir, { recursive: true });
@@ -5518,7 +5522,10 @@ function getStagedConfigDynamicImportBridgeKey(): Promise<string> {
           : ReflectApply(IntrinsicString, undefined, [specifier]) as string;
         const resolver = await resolverFor(moduleUrl);
         const resolved = await resolver(stringSpecifier);
-        return options === undefined ? await import(resolved) : await import(resolved, options);
+        return await withImportContextReset(
+          resolved,
+          (address) => options === undefined ? import(address) : import(address, options),
+        );
       };
       ObjectDefineProperty(globalThis, bridgeKey, {
         configurable: false,
@@ -8866,8 +8873,9 @@ async function loadAndMergeConfig(
     "t",
     `${Date.now()}-${ReflectApply(CryptoRandomUUID, IntrinsicCrypto, []) as string}`,
   );
-  const configModule = await import(
-    ReflectApply(intrinsicUrlHrefGetter, configUrl, []) as string
+  const configModule = await withImportContextReset(
+    ReflectApply(intrinsicUrlHrefGetter, configUrl, []) as string,
+    (address) => import(address),
   );
   return { config: validateAndMergeConfig(selectConfigModuleValue(configModule)) };
 }

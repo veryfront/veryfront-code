@@ -87,6 +87,7 @@ import {
 } from "#veryfront/cache/dependency-graph.ts";
 import { getMdxModuleCacheVariant } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/cache-keys.ts";
 import { composeAbortSignals } from "#veryfront/extensions/abort-signal.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 const logger = rendererLogger.component("ssr-module-loader");
 const CACHE_FILE_MISSING_PREFIX = "Cache file missing:";
@@ -688,7 +689,7 @@ export class SSRModuleLoader {
         SpanNames.SSR_DYNAMIC_IMPORT,
         // The artifact path already includes its content hash. Importing it with
         // a query creates a second instance alongside dependency imports.
-        () => import(`file://${cacheEntry.tempPath}`),
+        () => withImportContextReset(`file://${cacheEntry.tempPath}`, (address) => import(address)),
         { "ssr.file": fileName },
       )) as Record<string, unknown>;
     } catch (importError) {
@@ -717,8 +718,9 @@ export class SSRModuleLoader {
             hash,
             file: logPath(filePath),
           });
-          return (await import(
-            `file://${cacheEntry.tempPath}?v=${cacheEntry.contentHash}&retry=1`
+          return (await withImportContextReset(
+            `file://${cacheEntry.tempPath}?v=${cacheEntry.contentHash}&retry=1`,
+            (address) => import(address),
           )) as Record<string, unknown>;
         }
 
@@ -753,8 +755,9 @@ export class SSRModuleLoader {
                 recovered: recovered.recovered.slice(0, 5),
                 retryTempPath,
               });
-              return (await import(
-                `file://${retryTempPath}?v=${cacheEntry.contentHash}&retry=1`
+              return (await withImportContextReset(
+                `file://${retryTempPath}?v=${cacheEntry.contentHash}&retry=1`,
+                (address) => import(address),
               )) as Record<string, unknown>;
             }
           } catch (recoveryError) {

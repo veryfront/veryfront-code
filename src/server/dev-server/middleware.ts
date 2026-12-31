@@ -20,6 +20,7 @@ import { getEsbuildLoader, getExtension, isWithinDirectory } from "#veryfront/ut
 import { generateRequestId } from "#veryfront/utils/request-id.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
 import { isExplicitHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 export type MiddlewareFunction = MiddlewareHandler;
 
@@ -444,7 +445,10 @@ async function loadMiddlewareFromVirtualFS(
 
   try {
     await fs.writeTextFile(tempFile, js);
-    const middlewareModule = await import(`file://${tempFile}?v=${Date.now()}`);
+    const middlewareModule = await withImportContextReset(
+      `file://${tempFile}?v=${Date.now()}`,
+      (address) => import(address),
+    );
     return normalizeMiddlewareExport(middlewareModule, strictExport, sourceFile);
   } finally {
     await fs.remove(tempDir, { recursive: true });
@@ -475,7 +479,10 @@ async function loadMiddlewareFromRealFS(
 
   try {
     await fs.writeTextFile(tempFile, js);
-    const middlewareModule = await import(`file://${tempFile}?v=${Date.now()}`);
+    const middlewareModule = await withImportContextReset(
+      `file://${tempFile}?v=${Date.now()}`,
+      (address) => import(address),
+    );
     return normalizeMiddlewareExport(middlewareModule, strictExport, sourceFile);
   } finally {
     await fs.remove(tempFile).catch(() => {});

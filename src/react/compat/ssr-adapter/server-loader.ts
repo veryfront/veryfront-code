@@ -22,6 +22,7 @@ import {
   type LocalReactPeerSnapshot,
   resolveInstalledReactRange,
 } from "#veryfront/platform/compat/react-paths.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 const logger = rendererLogger.component("server-loader");
 
@@ -166,14 +167,14 @@ async function loadFromCachedHttpModule<T>(
     reactPeers,
   );
   if (localPath) {
-    const module = await import(localPath);
+    const module = await withImportContextReset(localPath, (address) => import(address));
     if (label === "React") validateReactRuntimeVersion(module.default ?? module, reactVersion);
     return module as T;
   }
   const cacheDir = getHttpBundleCacheDir();
   const cachedPath = await cacheModuleToLocal(url, cacheDir, reactVersion);
   logger.debug(`Loading ${label} from cached HTTP module`, { cachedPath });
-  return (await import(cachedPath)) as T;
+  return (await withImportContextReset(cachedPath, (address) => import(address))) as T;
 }
 
 const encodeCachePart = JSON.stringify;

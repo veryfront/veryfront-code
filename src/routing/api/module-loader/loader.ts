@@ -135,6 +135,7 @@ import { registerLRUCache } from "#veryfront/cache/registry.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env/storage.ts";
 import { currentRequestContext } from "#veryfront/platform/request-context-access.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 export {
   generateCompiledBinaryRequireShim,
   getNodeExternalPackagesToResolve,
@@ -716,12 +717,12 @@ function loadTSModuleDirect(modulePath: string, revision: string): Promise<APIRo
     : `file://${modulePath}${cacheBuster}`;
 
   logger.debug(`Direct import (Deno): ${pathHelper.basename(modulePath)}`);
-  return import(url);
+  return withImportContextReset(url, (address) => import(address));
 }
 
 /** Directly import a JavaScript route, keyed by revision so an edit is not served from the module cache. */
 function loadJSModule(modulePath: string, revision: string): Promise<APIRoute> {
-  return import(`file://${modulePath}?v=${revision}`);
+  return withImportContextReset(`file://${modulePath}?v=${revision}`, (address) => import(address));
 }
 
 /**
@@ -3690,7 +3691,10 @@ async function importModuleFromCode(
     }
 
     await fs.writeTextFile(tempFile, transformedCode);
-    return await import(`file://${tempFile}?v=${Date.now()}`);
+    return await withImportContextReset(
+      `file://${tempFile}?v=${Date.now()}`,
+      (address) => import(address),
+    );
   } catch (e: unknown) {
     // The message, not the stack: its frames name host-absolute paths.
     logger.error(`dynamic import failed: ${redactedErrorMessage(e)}`);
@@ -3756,7 +3760,8 @@ async function registerVfModules(specifiers: Iterable<string>): Promise<void> {
     }
 
     try {
-      modules[specifier] = await import(specifier) as Record<string, unknown>;
+      const module = await withImportContextReset(specifier, (address) => import(address));
+      modules[specifier] = module as Record<string, unknown>;
       logger.debug(`[API] Registered module ${specifier} on globalThis`);
     } catch (e) {
       logger.warn(`[API] Failed to register ${specifier}: ${e}`);
