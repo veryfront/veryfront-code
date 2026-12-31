@@ -79,9 +79,8 @@ for (const testCase of CASES) {
         // Preview serves only files that a page loads.
         await Deno.writeTextFile(
           `${projectDir}/pages/index.tsx`,
-          testCase.specifiers.map((specifier, index) =>
-            `import X${index} from "${specifier}";`
-          ).join("\n") + "\nexport default X0;\n",
+          testCase.specifiers.map((specifier, index) => `import X${index} from "${specifier}";`)
+            .join("\n") + "\nexport default X0;\n",
         );
         for (const specifier of testCase.specifiers) {
           const rewritten = await rewriteWithImportRewriteCore({
