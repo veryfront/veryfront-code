@@ -2436,8 +2436,7 @@ export function processStreamInternal(
                 ...(typedPart.totalUsage.billableOutputTokens !== undefined
                   ? { billableOutputTokens: typedPart.totalUsage.billableOutputTokens }
                   : {}),
-                // Forward internal provider costs and deprecated charge USD fields for compatibility.
-                // Customer charges use costCredits.
+                // Forward internal provider costs and customer charges in credits.
                 ...(typedPart.totalUsage.costUsd !== undefined
                   ? { costUsd: typedPart.totalUsage.costUsd }
                   : {}),
@@ -2449,18 +2448,6 @@ export function processStreamInternal(
                   : {}),
                 ...(typedPart.totalUsage.providerCostUsd !== undefined
                   ? { providerCostUsd: typedPart.totalUsage.providerCostUsd }
-                  : {}),
-                ...(typedPart.totalUsage.veryfrontInputChargeUsd !== undefined
-                  ? { veryfrontInputChargeUsd: typedPart.totalUsage.veryfrontInputChargeUsd }
-                  : {}),
-                ...(typedPart.totalUsage.veryfrontOutputChargeUsd !== undefined
-                  ? { veryfrontOutputChargeUsd: typedPart.totalUsage.veryfrontOutputChargeUsd }
-                  : {}),
-                ...(typedPart.totalUsage.veryfrontChargeUsd !== undefined
-                  ? { veryfrontChargeUsd: typedPart.totalUsage.veryfrontChargeUsd }
-                  : {}),
-                ...(typedPart.totalUsage.veryfrontBilledUsd !== undefined
-                  ? { veryfrontBilledUsd: typedPart.totalUsage.veryfrontBilledUsd }
                   : {}),
                 ...(typedPart.totalUsage.costCredits !== undefined
                   ? { costCredits: typedPart.totalUsage.costCredits }
