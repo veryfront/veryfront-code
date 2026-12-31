@@ -155,6 +155,11 @@ describe("streamed assistant PII", () => {
       "An unmatched `` delimiter.\n\nCall [PHONE]",
     ],
     ["a+1555-1234567", "a[PHONE]"],
+    [
+      "````js\n```\nconst n = +15551234567;\n````\nCall +4915112345678",
+      "````js\n```\nconst n = +15551234567;\n````\nCall [PHONE]",
+    ],
+    ["``code ` +15551234567`` Call +4915112345678", "``code ` +15551234567`` Call [PHONE]"],
     ["+15551234567", "[PHONE]"],
     ["+4915112345678", "[PHONE]"],
     ["+442079460958", "[PHONE]"],

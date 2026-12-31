@@ -310,9 +310,6 @@ function compactPhonePattern(): RegExp {
   const end = String.raw`(?![\w+-])(?!\.\d)`;
   const number = String.raw`\+[1-9]\d{7,14}${end}`;
   const tokens = [
-    String.raw`\x60{3}[\s\S]*?(?:\x60{3}|(?![\s\S]))`,
-    String.raw`\x60{2}[^\n]*?\x60{2}`,
-    String.raw`\x60[^\x60\n]*\x60`,
     String.raw`\bhttps?://[^\s<>"\x60]*`,
     String.raw`^\+(?![1-9]\d{7,14}${end})[^\n]*`,
     String.raw`(?<![\w/?.=&+-])(${number})`,
@@ -322,11 +319,47 @@ function compactPhonePattern(): RegExp {
 
 const COMPACT_PHONE = privateMatcher(compactPhonePattern());
 
+interface CodeSpan {
+  start: number;
+  end: number;
+}
+
+const CODE_DELIMITERS = privateMatcher(/\x60+|\n/g);
+
+/** Read delimiter runs once, so even long fences take linear time. */
+function compactCodeSpans(input: string): CodeSpan[] {
+  const spans: CodeSpan[] = [];
+  let start = 0;
+  let delimiter = 0;
+  CODE_DELIMITERS.lastIndex = 0;
+  let match = applyRegExp(regexpExec, CODE_DELIMITERS, [input]) as RegExpExecArray | null;
+  while (match) {
+    const length = match[0].length;
+    if (match[0] === "\n") {
+      if (delimiter < 3) delimiter = 0;
+    } else if (!delimiter) {
+      start = match.index;
+      delimiter = length;
+    } else if (length === delimiter || (delimiter >= 3 && length >= delimiter)) {
+      pushPrivateArray(spans, { start, end: match.index + length });
+      delimiter = 0;
+    }
+    match = applyRegExp(regexpExec, CODE_DELIMITERS, [input]) as RegExpExecArray | null;
+  }
+  if (delimiter >= 3) pushPrivateArray(spans, { start, end: input.length });
+  return spans;
+}
+
 function maskCompactPhones(input: string): string {
+  const spans = compactCodeSpans(input);
+  let span = 0;
   COMPACT_PHONE.lastIndex = 0;
   return applyRegExp(regexpReplace, COMPACT_PHONE, [
     input,
-    (match: string, phone: string | undefined) => phone ? "[PHONE]" : match,
+    (match: string, phone: string | undefined, offset: number) => {
+      while (span < spans.length && spans[span]!.end <= offset) span++;
+      return phone && !(span < spans.length && spans[span]!.start <= offset) ? "[PHONE]" : match;
+    },
   ]) as string;
 }
 
@@ -903,7 +936,9 @@ export function createStreamingPIIFilter(json = false) {
         }
         if (ticks) {
           if (!codeDelimiter) codeDelimiter = ticks;
-          else if (ticks === codeDelimiter) codeDelimiter = 0;
+          else if (ticks === codeDelimiter || (codeDelimiter >= 3 && ticks >= codeDelimiter)) {
+            codeDelimiter = 0;
+          }
           ticks = 0;
         }
         if (lineStart && code === 43) addedLine = true;
