@@ -118,7 +118,7 @@ it("defaultHostedInvokeAgentInputSchema accepts child-agent selection", () => {
 });
 
 it("defaultHostedInvokeAgentInputSchema accepts a model call that omits description", () => {
-  // Shape of a real model call that the runtime used to refuse before any child run started.
+  // Shape of a real model call, which must reach the child run.
   const modelCall = {
     prompt: "Synthesize the child findings in the root voice.",
     context: { source: "notes" },

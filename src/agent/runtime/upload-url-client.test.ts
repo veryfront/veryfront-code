@@ -41,9 +41,8 @@ Deno.test("getRuntimeUploadUrl fetches project-scoped signed upload URLs", async
 });
 
 // veryfront-api serves a signed upload URL only under a project
-// (`GET /projects/{project}/uploads/{upload}/url`). The runtime used to fall
-// back to `GET /uploads/{upload}/url`, which the API does not have, so the
-// request always answered 404.
+// (`GET /projects/{project}/uploads/{upload}/url`). There is no
+// `GET /uploads/{upload}/url`, so a projectless request could only answer 404.
 for (const projectId of [undefined, null, ""]) {
   Deno.test(
     `getRuntimeUploadUrl refuses an upload without a project and sends no request (projectId: ${

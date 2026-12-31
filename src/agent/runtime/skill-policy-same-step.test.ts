@@ -9,11 +9,10 @@ import type { AgentConfig } from "../types.ts";
 import { scriptedModel, type ScriptedTurn } from "./model-runtime.test-helpers.ts";
 import type { RuntimeToolFilterConfig } from "./runtime-tool-config.ts";
 
-// Asserting on message text would pin wording that no longer exists: the
-// same-step gate and the allowed-tools policy check are both gone, so their
-// literals can never appear and an `includes(...) === false` assertion passes
-// no matter what the runtime does. These assert that no tool error surfaced at
-// all, which catches any future blocking however it is phrased.
+// An `includes(...) === false` assertion on a specific error message passes no
+// matter what the runtime does once that message is never produced. These
+// assert that no tool error surfaced at all, which catches any blocking however
+// it is phrased.
 
 type RuntimeMode = "generate" | "stream";
 
