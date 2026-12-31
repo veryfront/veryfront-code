@@ -171,13 +171,14 @@ describe("llm/generate", () => {
     }
   });
 
-  it("redacts a blocked value in both text and object", async () => {
+  it("redacts a blocked value in both text and object when enabled", async () => {
     const stub = stubProvider('{"city":"ada@example.com"}');
     try {
       const result = await generate({
         input: "where",
         model: "stub/stub",
         outputSchema: SCHEMA,
+        security: { pii: true },
       });
       assertEquals(result.text, '{"city":"[EMAIL]"}');
       assertEquals(result.object, { city: "[EMAIL]" });
@@ -186,39 +187,41 @@ describe("llm/generate", () => {
     }
   });
 
-  it("keeps contact values in text and object when security is false", async () => {
-    const stub = stubProvider('{"city":"ada@example.com"}');
-    try {
-      const result = await generate({
-        input: "where",
-        model: "stub/stub",
-        outputSchema: SCHEMA,
-        security: false,
-      });
-      assertEquals(result.text, '{"city":"ada@example.com"}');
-      assertEquals(result.object, { city: "ada@example.com" });
-      assertEquals(
-        "security" in (stub.calls[0] ?? {}),
-        false,
-        "security configures the agent and must not reach the provider call",
-      );
-      assertEquals(
-        agentRegistry.getAllIds(),
-        [],
-        "the ephemeral agent must stay unregistered when security is false",
-      );
-    } finally {
-      stub.dispose();
-    }
-  });
+  for (const security of [undefined, {}, { pii: false }, false] as const) {
+    it(`keeps contact values with security=${JSON.stringify(security)}`, async () => {
+      const stub = stubProvider('{"city":"ada@example.com"}');
+      try {
+        const result = await generate({
+          input: "where",
+          model: "stub/stub",
+          outputSchema: SCHEMA,
+          security,
+        });
+        assertEquals(result.text, '{"city":"ada@example.com"}');
+        assertEquals(result.object, { city: "ada@example.com" });
+        assertEquals(
+          "security" in (stub.calls[0] ?? {}),
+          false,
+          "security configures the agent and must not reach the provider call",
+        );
+        assertEquals(
+          agentRegistry.getAllIds(),
+          [],
+          "the ephemeral agent must stay unregistered when security is false",
+        );
+      } finally {
+        stub.dispose();
+      }
+    });
+  }
 
-  it("accepts only false as a security value", () => {
+  it("rejects true as a security value", () => {
     // Compile-time only: deno check fails if the @ts-expect-error goes unused.
     // The function is never called, so no model request is made.
     const typeCheckOnly = () =>
       generate({
         input: "hi",
-        // @ts-expect-error security only accepts false; omit it to keep the default.
+        // @ts-expect-error security accepts false or an options object.
         security: true,
       });
     assertEquals(typeof typeCheckOnly, "function");

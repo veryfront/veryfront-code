@@ -452,8 +452,11 @@ export interface AgentConfig<TOutput = any> {
    * ```
    */
   suggestions?: SuggestionsConfig;
-  /** Set to false to disable the default security middleware */
-  security?: false;
+  /**
+   * Prompt-injection blocking is enabled by default. Set `pii: true` to mask
+   * personal data in answers, or false to disable the default security middleware.
+   */
+  security?: false | { pii?: boolean };
 }
 
 /** Configuration used by resolved agent. */

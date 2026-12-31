@@ -889,8 +889,8 @@ if (!("__vfAgentFactory" in globalThis)) {
  *
  * The security middleware does not impose any input character limit: agent
  * input (latest user message plus conversation history and structured tool
- * results) can be arbitrarily large. Prompt-injection pattern blocking and
- * output PII filtering still apply.
+ * results) can be arbitrarily large. Prompt-injection pattern blocking remains enabled;
+ * output PII filtering applies only with `security: { pii: true }`.
  */
 export function resolveSecurityMiddleware(
   config: Pick<AgentConfig, "security" | "middleware">,
@@ -902,7 +902,7 @@ export function resolveSecurityMiddleware(
         blockedPatterns: COMMON_BLOCKED_PATTERNS.promptInjection,
       },
       output: {
-        filterPII: true,
+        filterPII: config.security?.pii === true,
       },
     }),
     ...(config.middleware ?? []),

@@ -5238,14 +5238,17 @@ export class AgentRuntime {
             const result = await inFlight;
             // Direct runtimes (including hosted runs) can complete without
             // factory middleware or provider deltas, e.g. a terminal tool.
-            let response =
-              this.config.security !== false && (terminalCompleted || !streamedResponseText)
-                ? await securityMiddleware({ output: { filterPII: true } })(
-                  agentContext,
-                  async () => result,
-                )
-                : result;
-            if (this.config.security !== false && (terminalCompleted || !streamedResponseText)) {
+            let response = this.config.security !== false && this.config.security?.pii === true &&
+                (terminalCompleted || !streamedResponseText)
+              ? await securityMiddleware({ output: { filterPII: true } })(
+                agentContext,
+                async () => result,
+              )
+              : result;
+            if (
+              this.config.security !== false && this.config.security?.pii === true &&
+              (terminalCompleted || !streamedResponseText)
+            ) {
               response = copyOutputSchemaParser(response, {
                 ...response,
                 messages: mapPrivateArray(response.messages, (message) => {
@@ -7664,7 +7667,7 @@ export class AgentRuntime {
       while (true) {
         try {
           await processStream(streamSource, state, stepController, encoder, stepTextPartId, {
-            filterPII: this.config.security !== false,
+            filterPII: this.config.security !== false && this.config.security?.pii === true,
             structuredOutput: outputSchema !== undefined,
             onChunk: deferredRecoveryOutput === undefined ? callbacks?.onChunk : (chunk) => {
               if (releasedDeferredRecoveryOutput) {

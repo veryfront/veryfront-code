@@ -793,9 +793,24 @@ listed model for each override or omit the override to use the default.
 
 ## Mask personal data in answers
 
-By default, agents replace recognized email addresses with `[EMAIL]` in
-assistant text. They also mask phone numbers, US Social Security numbers
-and supported card numbers.
+Agents keep complete and streamed answers unchanged by default. To mask
+personal data without disabling the prompt injection check, set
+`security: { pii: true }` on your agent:
+
+```ts
+import { agent } from "veryfront/agent";
+
+const assistant = agent({
+  id: "support",
+  system: "Answer support questions.",
+  security: { pii: true },
+});
+```
+
+When enabled, masking replaces recognized email addresses with `[EMAIL]`,
+phone numbers with `[PHONE]`, US Social Security numbers with `[SSN]`, and
+supported card numbers with `[CREDIT_CARD]`. It applies to both `generate()`
+and `stream()`.
 
 When you call `stream()`, the agent holds text that could be part of a
 match, even if the provider splits an address across chunks. The stream,
@@ -807,8 +822,9 @@ With `outputSchema`, the agent holds each complete JSON text segment before
 sending it. It masks string values and preserves keys, numbers and booleans,
 so numeric fields such as timestamps stay valid for their schema.
 
-Set `security: false` on the agent to keep the original text. This also
-disables the default prompt injection check. Use it only with trusted input.
+Omit `security` or set `security: { pii: false }` to keep original answer text
+and retain the default prompt injection check. Set `security: false` only to
+disable the default security middleware, including that input check.
 
 ## Non-streaming response
 
@@ -849,10 +865,11 @@ const { text } = await generate({
 It runs one step with no tools, skills or memory, and takes the same
 `outputSchema` an agent does.
 
-Like an agent, `generate` blocks prompt injection in its input and masks PII
-such as email addresses in its output by default. Pass `security: false` to
-keep those values, for example when you extract contact details. This turns off
-both protections, so only use it on input you trust.
+Like an agent, `generate` blocks prompt injection in its input and keeps
+answer text unchanged by default. Pass `security: { pii: true }` to mask
+personal data in the answer, including string values in structured output.
+`security: false` disables the default security middleware, including the
+input check.
 
 Use an agent when you need a registered ID, tools, memory across turns or a
 dynamic system prompt. To restrict it to one tool-free turn:

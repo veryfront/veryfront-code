@@ -262,7 +262,7 @@ describe("agent output schema", () => {
       assertEquals(response.object.tempC, 12);
     });
 
-    it("should apply default output filtering to structured objects", async () => {
+    it("should apply opted-in output filtering to structured objects", async () => {
       const calls: ModelRuntimeCallOptions[] = [];
       const model = createRecordingModel(
         '{"city":"john@example.com","tempC":12}',
@@ -270,6 +270,7 @@ describe("agent output schema", () => {
       );
       const weather = agent({
         id: "weather-generate-filtered-object",
+        security: { pii: true },
         system: "You report weather.",
         outputSchema: getTemperatureSchema(),
         resolveModelTransport: () => Promise.resolve({ model }),

@@ -335,8 +335,8 @@ describe("resolveSecurityMiddleware", () => {
     assertEquals(result.text, "ok");
   });
 
-  it("security middleware filters PII from output", async () => {
-    const middleware = resolveSecurityMiddleware({});
+  it("security middleware filters PII from output when enabled", async () => {
+    const middleware = resolveSecurityMiddleware({ security: { pii: true } });
     const securityFn = middleware[0]!;
 
     const context: AgentContext = {
@@ -2704,6 +2704,7 @@ describe("resolveSecurityMiddleware", () => {
     };
 
     const childAgent = agent({
+      security: { pii: true },
       model: "hosted/middleware-stream-tool",
       system: "Return a test response.",
       resolveModelTransport: async () => ({ model }),

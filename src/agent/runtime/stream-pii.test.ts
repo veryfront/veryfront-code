@@ -63,6 +63,7 @@ describe("streamed assistant PII", () => {
     const model = scriptedModel([{ text: "unused" }]);
     const email = "user@example.org";
     const runtime = new AgentRuntime("cached-answer", {
+      security: { pii: true },
       model: model.modelId,
       system: "Answer the question.",
       resolveModelTransport: async () => ({ model }),
@@ -119,7 +120,7 @@ describe("streamed assistant PII", () => {
           const config = {
             model: model.modelId,
             system: "Answer.",
-            ...(disabled ? { security: false as const } : {}),
+            security: disabled ? false as const : { pii: true },
             outputSchema: defineSchema((v) =>
               v.object({ timestamp: v.number(), email: v.string() })
             )(),
@@ -166,6 +167,7 @@ describe("streamed assistant PII", () => {
       }]);
       Object.defineProperty(model, "runtimeCapabilities", { value: { structuredOutput: true } });
       const assistant = agent({
+        security: { pii: true },
         model: model.modelId,
         system: "Answer.",
         tools: false,
@@ -224,7 +226,7 @@ describe("streamed assistant PII", () => {
         tools: false,
         skills: false,
         memory: { type: "conversation" },
-        ...(disabled ? { security: false as const } : {}),
+        security: disabled ? false as const : { pii: true },
         resolveModelTransport: async () => ({ model }),
       });
       const observed: string[] = [];

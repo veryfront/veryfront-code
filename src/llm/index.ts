@@ -45,6 +45,7 @@
 
 import { createEphemeralAgent } from "#veryfront/agent/factory.ts";
 import type {
+  AgentConfig,
   AgentOutputSchema,
   AgentResponse,
   InferAgentOutputSchema,
@@ -68,10 +69,10 @@ export interface GenerateInput<
   /** Cancels the call when it aborts. */
   signal?: AbortSignal;
   /**
-   * Set to false to disable the default security middleware (prompt-injection
-   * blocking and PII output filtering), as an agent's `security` does.
+   * Set `pii: true` to mask personal data in answers. Prompt-injection blocking
+   * is enabled by default. Set false to disable the default security middleware.
    */
-  security?: false;
+  security?: AgentConfig["security"];
 }
 
 /**
