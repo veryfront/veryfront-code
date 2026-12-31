@@ -75,6 +75,16 @@ describe("source-qualified release imports", () => {
     );
   });
 
+  it("does not let an extensionless file shadow a module", () => {
+    assertEquals(
+      resolveKnownModulePath(
+        "/_vf_modules/lib/widget.js",
+        new Set(["lib/widget", "lib/widget.tsx"]),
+      ),
+      "lib/widget.tsx",
+    );
+  });
+
   it("never resolves a JSON module address to a script", () => {
     assertEquals(
       resolveKnownModulePath("/_vf_modules/lib/data.json.js", new Set(["lib/data.tsx"])),

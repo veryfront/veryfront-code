@@ -67,7 +67,9 @@ export function resolveKnownModulePathWithExtensions(
   const qualified = isModuleAddress && /\.(tsx?|jsx?|mjs|mdx)\.js$/.test(normalized);
   const bareScript = isModuleAddress && !qualified && normalized.endsWith(".js");
   const sourcePath = qualified || bareScript ? normalized.slice(0, -3) : normalized;
-  if (knownPaths.has(sourcePath)) return sourcePath;
+  // The transport of an import without ending names no file by itself, so an
+  // extensionless file never shadows the module it stands for.
+  if (!bareScript && knownPaths.has(sourcePath)) return sourcePath;
 
   // A module address names its source ending even where this resolver does
   // not admit it (`X.md.js`), so its stem follows the module server's rules.

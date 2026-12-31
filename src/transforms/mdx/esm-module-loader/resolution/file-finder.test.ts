@@ -170,43 +170,51 @@ describe("resolveModuleFile", () => {
         assertEquals(reads[0], indexed ? source : `/project/${source}`);
         assertEquals(
           fallback?.sourceCode ?? null,
-          // The index here only knows Counter.tsx, and a `.mjs` import names
-          // only `.mjs` files.
-          (indexed && extension === ".tsx") || extension === ".mjs" ? null : "server sibling",
+          // A `.mjs` import names only `.mjs` files.
+          extension === ".mjs" ? null : "server sibling",
         );
       });
     }
   }
 
-  it("falls back to .mjs and under src/ like the module server", async () => {
-    const files: Record<string, string> = {
-      "/project/components/Widget.mjs": "mjs source",
-      "/project/src/lib/Tool.mjs": "src mjs source",
-    };
-    const read = (path: string): Promise<string> =>
-      path in files
-        ? Promise.resolve(files[path]!)
-        : Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
-    const adapter = {
-      ...mockAdapter,
-      fs: { ...mockAdapter.fs, readFile: read, resolveFile: undefined },
-    };
-    const readers = { project: read, framework: () => Promise.resolve("") };
-    const widget = await resolveModuleFile(
-      "_vf_modules/components/Widget.jsx.js",
-      adapter,
-      "/project",
-      readers,
-    );
-    assertEquals(widget?.sourceCode, "mjs source");
-    const tool = await resolveModuleFile(
-      "_vf_modules/lib/Tool.mjs.js",
-      adapter,
-      "/project",
-      readers,
-    );
-    assertEquals(tool?.sourceCode, "src mjs source");
-  });
+  for (const indexed of [false, true]) {
+    it(`falls back to .mjs and under src/ like the module server (indexed=${indexed})`, async () => {
+      const root = indexed ? "" : "/project/";
+      const files: Record<string, string> = {
+        [`${root}components/Widget.mjs`]: "mjs source",
+        [`${root}components/Widget.mdx`]: "mdx source",
+        [`${root}src/lib/Tool.mjs`]: "src mjs source",
+      };
+      const read = (path: string): Promise<string> =>
+        path in files
+          ? Promise.resolve(files[path]!)
+          : Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+      const adapter = {
+        ...mockAdapter,
+        fs: {
+          ...mockAdapter.fs,
+          readFile: read,
+          // An index that prefers .mdx must not decide the fallback.
+          resolveFile: indexed ? () => Promise.resolve("components/Widget.mdx") : undefined,
+        },
+      };
+      const readers = { project: read, framework: () => Promise.resolve("") };
+      const widget = await resolveModuleFile(
+        "_vf_modules/components/Widget.jsx.js",
+        adapter,
+        "/project",
+        readers,
+      );
+      assertEquals(widget?.sourceCode, "mjs source");
+      const tool = await resolveModuleFile(
+        "_vf_modules/lib/Tool.mjs.js",
+        adapter,
+        "/project",
+        readers,
+      );
+      assertEquals(tool?.sourceCode, "src mjs source");
+    });
+  }
 
   it("strips a Markdown ending before falling back", async () => {
     const read = (path: string): Promise<string> =>
