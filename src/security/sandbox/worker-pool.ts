@@ -1513,8 +1513,8 @@ export class WorkerPool {
       const entry = this.pool.get(key);
       if (!entry) {
         free ??= key;
-      } else if (entry.warmUp && !entry.retirementRequested) {
-        warming = entry;
+      } else if (entry.warmUp) {
+        if (!entry.retirementRequested) warming = entry;
       } else if (entry.handedOver || settled) {
         continue;
       } else if (entry.retirementRequested || !entry.retireOnIdle) {
@@ -1542,12 +1542,12 @@ export class WorkerPool {
       const serving = current ?? draining;
       if (!serving || this.isTerminal(serving)) return warming.workerKey;
       // Its first request loads the module, so the others stay where they are.
-      if (warming.warmUp?.ready && warming.activeRequests === 0 && !serving.retirementRequested) {
-        return warming.workerKey;
-      }
+      if (warming.warmUp?.ready && warming.activeRequests === 0) return warming.workerKey;
     }
     if (!draining || current?.retirementRequested || current?.activeRequests) {
-      return current?.workerKey ?? callerKey;
+      if (current) return current.workerKey;
+      // A worker that has handed over takes nothing, even without its successor.
+      return this.pool.get(callerKey)?.handedOver ? free ?? callerKey : callerKey;
     }
     const project = draining.projectKey;
     if (this.countProjectBusyThreads(project, kind) >= this.config.maxWorkerThreadsPerProject) {
@@ -2457,6 +2457,13 @@ export class WorkerPool {
       isProjectWorkKind(entry.kind) || entry.successorStarted || entry.warmUp ||
       entry.retireOnIdle || this.disposableEntries.has(callerKey)
     ) return false;
+    // One handover at a time, so a project never has more than one extra busy thread.
+    for (const other of this.pool.values()) {
+      if (
+        other.projectKey === entry.projectKey && other.kind === entry.kind &&
+        (other.handedOver || other.warmUp)
+      ) return false;
+    }
     const requests = Math.floor(this.config.maxRequestsPerWorker * HANDOVER_SHARE);
     const age = this.config.maxWorkerAgeMs * HANDOVER_SHARE;
     const isDue = requests > 0 && entry.worker.requestCount >= requests ||
@@ -2507,36 +2514,42 @@ export class WorkerPool {
       successor.healthCheckInFlight = false;
     }
     if (this.pool.get(successor.workerKey) !== successor) return;
-    if (!warmUp.ready) this.requestRetirement(successor.workerKey, successor, "not_ready");
-    else if (successor.retirementRequested) {
+    if (!warmUp.ready && successor.warmUp === warmUp) {
+      this.requestRetirement(successor.workerKey, successor, "not_ready");
+    } else if (successor.retirementRequested) {
       this.tryFinalizeRetirement(successor.workerKey, successor);
     }
     this.pumpQueue();
   }
 
-  /** A ready successor whose first request takes long still takes over at the limit. */
+  /**
+   * Once the old worker takes no more requests, its successor takes over
+   * without an answer of its own, as a replacement always did.
+   */
   private handOverIfDue(callerKey: string): void {
     const { warming } = this.requestWorkerCandidates(callerKey);
-    if (warming?.warmUp?.ready && this.shouldRecycle(warming.warmUp.from)) {
+    const from = warming?.warmUp?.from;
+    if (!warming || !from) return;
+    if (this.isTerminal(warming)) {
+      this.requestRetirement(warming.workerKey, warming, "terminal");
+    } else if (from.retirementRequested || this.isTerminal(from) || this.shouldRecycle(from)) {
       this.handOver(warming);
     }
   }
 
   private handOver(successor: PoolEntry): void {
     const from = successor.warmUp?.from;
-    if (!from) return;
-    if (this.pool.get(from.workerKey) !== from) {
-      successor.warmUp = undefined;
-      return;
-    }
     // One that stopped, or that retires after a failed import, takes over nothing.
     if (
-      successor.retirementRequested || successor.retireOnIdle || this.isTerminal(successor) ||
-      from.retirementRequested
+      !from || successor.retirementRequested || successor.retireOnIdle ||
+      this.isTerminal(successor)
     ) return;
     successor.warmUp = undefined;
+    if (this.pool.get(from.workerKey) !== from) return;
     from.handedOver = true;
-    this.requestRetirement(from.workerKey, from, this.recycleReason(from));
+    if (!from.retirementRequested) {
+      this.requestRetirement(from.workerKey, from, this.recycleReason(from));
+    }
   }
 
   /**
@@ -3043,13 +3056,15 @@ export class WorkerPool {
 
   private completeRequest(projectId: string, entry: PoolEntry): void {
     if (entry.activeRequests > 0) entry.activeRequests--;
+    // A streamed render does not tell whether its modules loaded.
+    const answered = !entry.streamsRender;
     if (entry.activeRequests === 0) entry.streamsRender = false;
     if (entry.activeRequests === 0 && entry.busySince !== null) {
       entry.busyMsInInterval += Date.now() - Math.max(entry.busySince, this.lastMemorySampleAt);
       entry.busySince = null;
     }
     try {
-      this.handOver(entry);
+      if (answered) this.handOver(entry);
       this.stopOverdueWorker(entry);
       this.settleCompletedRequest(projectId, entry);
     } finally {

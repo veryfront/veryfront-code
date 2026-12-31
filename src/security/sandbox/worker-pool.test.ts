@@ -2802,6 +2802,54 @@ testSuite("WorkerPool - per-project limits", () => {
       await broken.finish("r19", broken.long);
     });
 
+    it("hands over at the limit while the successor still starts", async () => {
+      const { run, all, workerOf, finish, long } = await nearLimit("api", {}, {
+        healthy: new Promise(() => {}),
+      });
+      const twentieth = run("r20");
+      const next = run("next");
+      await settleTurns();
+      assertEquals([workerOf("r20"), workerOf("next"), all().length], [0, 1, 2]);
+      await finish("r19", long);
+      await finish("r20", twentieth);
+      await finish("next", next);
+    });
+
+    it("starts another worker when the successor is gone before the old one ends", async () => {
+      const { run, all, workerOf, finish, long } = await nearLimit("api");
+      await finish("first", run("first"));
+      all()[1]!.status = "crashed";
+      const next = run("next");
+      await settleTurns();
+      assertEquals(workerOf("next") > 0, true);
+      assertEquals([all().length, all()[0]!.terminateCalls], [3, 0]);
+      await finish("next", next);
+      await finish("r19", long);
+    });
+
+    it("serves on when a waiting successor crashed", async () => {
+      const { run, all, workerOf, finish, long } = await nearLimit("api");
+      all()[1]!.status = "crashed";
+      const twentieth = run("r20");
+      await settleTurns();
+      assertEquals([workerOf("r20"), all().length], [0, 2]);
+      await finish("r20", twentieth);
+      await finish("r19", long);
+    });
+
+    it("prepares one successor at a time", async () => {
+      const { run, all, workerOf, finish, long } = await nearLimit("api", {
+        maxWorkersPerProject: 3,
+      });
+      await finish("first", run("first"));
+      for (let number = 2; number <= 18; number++) await finish(`n${number}`, run(`n${number}`));
+      const busy = run("n19");
+      await settleTurns();
+      assertEquals([workerOf("n19"), all().length], [1, 2]);
+      await finish("n19", busy);
+      await finish("r19", long);
+    });
+
     it("takes no slot from anyone for a successor", async () => {
       const alone = await nearLimit("api", { maxWorkersPerProject: 1 });
       assertEquals(alone.all().length, 1);
