@@ -622,7 +622,10 @@ the render fails, sends anything else or takes longer than
 server renders the page itself with the data already loaded, and keeps doing so
 for the rest of the release in that process. A page whose render did not get to
 its code, for example because no worker was free, is tried again on a later
-visit. Redirects, not-found results and refusals are answers and are not
+visit. A trial neither replaces another project's worker nor waits for a place,
+and its worker ends when another request needs the place or the memory. If a check
+refuses to start the worker, the server renders the page, and the log says
+`start-refused`. Redirects, not-found results and refusals are answers and are not
 repeated. Requests with GET or HEAD can be sent twice. The log line "Render
 trial" has each page's outcome. The server still runs the project's code, so a
 trial separates nothing.

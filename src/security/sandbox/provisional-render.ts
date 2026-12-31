@@ -54,6 +54,11 @@ export class ProvisionalRender {
     return this.#end.signal;
   }
 
+  /** Whether a worker was given the render. Until then no project code can have run for it. */
+  get dispatched(): boolean {
+    return this.#gates.size > 0;
+  }
+
   /** Whether project code may have run for this render. */
   get begun(): boolean {
     this.#begun ||= this.#hasBegun?.() ?? false;

@@ -73,7 +73,9 @@ type TrialOutcome =
   | "rendered"
   /** The worker did not get to the page's code. The page can be tried again. */
   | "not-started"
-  /** Another page ended the worker. The page can be tried again. */
+  /** The page was not handed to a worker, because a check refused to start one. */
+  | "start-refused"
+  /** The worker ended for something else. The page can be tried again. */
   | "interrupted"
   /** This process rendered the page, and does so from now on. */
   | "failed"
@@ -182,7 +184,7 @@ export class RenderTrial {
         provisional.accept();
         throw error;
       }
-      if (isAnswer(error, provisional.begun) && provisional.accept()) throw error;
+      if (isAnswer(error, provisional.dispatched) && provisional.accept()) throw error;
       this.#classify(error, provisional);
     }
     provisional.discard();
@@ -207,11 +209,13 @@ export class RenderTrial {
       this.#fail("interrupted", "other-page-sends", phase);
     } else if (provisional.state === "refused") {
       this.#fail("failed", "sends-while-rendering", phase);
-    } else if (wasInterrupted(error)) {
+    } else if (wasInterrupted(error, begun)) {
       this.#fail("interrupted", failureReason(error), phase);
-    } else if (!begun && isLimit(error)) {
-      // A worker that does not start in time would only be started again.
-      if (error instanceof TimeoutError) this.record.pausedUntil = Date.now() + PAUSE_MS;
+    } else if (isRefusal(error) && !provisional.dispatched) {
+      this.#fail("start-refused", failureReason(error), phase);
+    } else if (!begun && (provisional.dispatched || isLimit(error))) {
+      // A worker that does not start, or not in time, would only be started again.
+      if (!isOverload(error)) this.record.pausedUntil = Date.now() + PAUSE_MS;
       this.#fail("not-started", failureReason(error), phase);
     } else {
       this.#fail("failed", failureReason(error), phase);
@@ -219,7 +223,7 @@ export class RenderTrial {
   }
 
   #fail(outcome: TrialOutcome, reason: string, phase: TrialPhase): void {
-    if (outcome === "failed") this.record.kept.add(this.input.path);
+    if (outcome === "failed" || outcome === "start-refused") this.record.kept.add(this.input.path);
     this.#failure = { outcome, reason };
     const { projectSlug } = this.input;
     if (projectSlug) failures.set(projectSlug, { at: Date.now(), phase });
@@ -233,24 +237,35 @@ export class RenderTrial {
 
 /**
  * A result that the page or a security check decided on. Rendering again would not change it.
- * A refusal before the page's code is about the worker, which this process doesn't need.
+ * A refusal before any worker had the page is about the worker, which this process
+ * doesn't need. The host knows that by itself. In doubt the refusal counts.
  */
-function isAnswer(error: unknown, begun: boolean): boolean {
-  if (isSSRControlOutcome(error)) return true;
-  return begun && error instanceof VeryfrontError && (error.status === 401 || error.status === 403);
+function isAnswer(error: unknown, dispatched: boolean): boolean {
+  return isSSRControlOutcome(error) || dispatched && isRefusal(error);
+}
+
+/** A check of this server refused. What the page's own code throws is a {@link ProjectRenderError}. */
+function isRefusal(error: unknown): boolean {
+  return error instanceof VeryfrontError && (error.status === 401 || error.status === 403);
 }
 
 /**
- * Whether another request of the worker ended it. Memory and CPU time belong to
+ * Whether the worker ended for another request, its own or one that needed its place. Memory and CPU time belong to
  * all of its requests, so this page could be the reason for those limits.
  */
-function wasInterrupted(error: unknown): boolean {
-  return error instanceof WorkerPoolLimitError && error.slug === "project-worker-restarted" &&
-    error.reason !== "memory_budget" && error.reason !== "cpu_budget";
+function wasInterrupted(error: unknown, begun: boolean): boolean {
+  if (!(error instanceof WorkerPoolLimitError)) return false;
+  if (error.reason === "pool_capacity") return begun;
+  if (error.slug !== "project-worker-restarted") return false;
+  return error.reason !== "memory_budget" && error.reason !== "cpu_budget";
 }
 
 function isLimit(error: unknown): boolean {
-  return error instanceof TimeoutError || error instanceof WorkerPoolLimitError ||
+  return error instanceof TimeoutError || isOverload(error);
+}
+
+function isOverload(error: unknown): boolean {
+  return error instanceof WorkerPoolLimitError ||
     error instanceof ProjectBuildLimitError ||
     // A worker that is about to be replaced refuses with this.
     (error instanceof VeryfrontError && error.slug === "service-overloaded");

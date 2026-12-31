@@ -4909,12 +4909,15 @@ testSuite("WorkerPool - provisional renders", () => {
     );
     const execute = (id: string, provisional = new ProvisionalRender()) => {
       const request = makeSSRRequest(id, { delivery: "string" });
-      const result = controlled.pool.execute("site", ["/tmp"], request, { provisional });
+      const result = controlled.pool.execute("site", ["/tmp"], request, {
+        provisional,
+        projectKey: "site",
+      });
       result.catch(() => {});
       return { provisional, result };
     };
     const renders = Array.from({ length: count }, (_, index) => execute(`page-${index}`));
-    const worker = latestWorker(controlled.workers, "site");
+    const worker = controlled.workers.get("site")?.at(-1) as ControlledWorker;
     const finish = async (index: number) => {
       worker.complete(`page-${index}`);
       await renders[index]!.result;
@@ -5029,7 +5032,7 @@ testSuite("WorkerPool - provisional renders", () => {
     const mib = 1024 * 1024;
     const limits = [
       start(2, {}, { getHeapUsedPercent: () => 75 }),
-      start(2, { runnerMemoryTotalBudgetBytes: 100 * mib }),
+      start(2, { runnerMemoryTotalBudgetBytes: 150 * mib }),
     ];
     for (const { pool, renders, worker, finish } of limits) {
       try {
@@ -5045,6 +5048,126 @@ testSuite("WorkerPool - provisional renders", () => {
       } finally {
         await pool.shutdown();
       }
+    }
+  });
+
+  const rejection = async (result: Promise<unknown>) =>
+    await assertRejects(() => result, WorkerPoolLimitError) as WorkerPoolLimitError;
+
+  const ordinary = (pool: WorkerPool, project: string, id = `${project}-request`) => {
+    const result = pool.execute(`${project}-api`, ["/tmp"], makeRequest(id), {
+      projectKey: project,
+    });
+    result.catch(() => {});
+    return result;
+  };
+
+  it("does not take the place of another project's idle worker", async () => {
+    const { pool, workers, execute } = start(0, { maxPoolSize: 1 });
+    try {
+      const other = ordinary(pool, "other");
+      const worker = latestWorker(workers, "other-api");
+      worker.complete("other-request");
+      await other;
+      const { provisional, result } = execute("page");
+      const error = await rejection(result);
+      assertEquals([error.reason, provisional.dispatched], ["pool_capacity", false]);
+      assertEquals(worker.terminateCalls, 0);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("takes the place of an idle worker of its own project", async () => {
+    const { pool, workers, execute } = start(0, { maxPoolSize: 1 });
+    try {
+      const own = ordinary(pool, "site");
+      const worker = latestWorker(workers, "site-api");
+      worker.complete("site-request");
+      await own;
+      const { provisional } = execute("page");
+      assertEquals([provisional.dispatched, worker.terminateCalls], [true, 1]);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("starts no worker that the runners' memory may have no room for", async () => {
+    const { pool, workers, execute } = start(0, { runnerMemoryTotalBudgetBytes: 300 * 1024 ** 2 });
+    try {
+      const other = ordinary(pool, "other");
+      const worker = latestWorker(workers, "other-api");
+      worker.runnerMemoryBytes = 200 * 1024 ** 2;
+      sampleMemory(pool);
+      const { provisional, result } = execute("page");
+      const error = await rejection(result);
+      assertEquals([error.reason, provisional.dispatched], ["pool_capacity", false]);
+      worker.complete("other-request");
+      await other;
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("gives its place to a request that has no other", async () => {
+    const limits = [
+      { wanted: "other", limit: { maxPoolSize: 2 } },
+      { wanted: "site", limit: { maxPoolSize: 9, maxWorkersPerProject: 1 } },
+    ];
+    for (const { wanted, limit } of limits) {
+      const { pool, renders, worker, workers } = start(1, limit);
+      try {
+        const busy = ordinary(pool, "busy");
+        const request = ordinary(pool, wanted, "wanted");
+        const error = await rejection(renders[0]!.result);
+        assertEquals([error.reason, worker.terminateCalls], ["pool_capacity", 1]);
+        await settleTurns();
+        latestWorker(workers, `${wanted}-api`).complete("wanted");
+        assertEquals((await request).type, "result");
+        assertEquals(latestWorker(workers, "busy-api").terminateCalls, 0);
+        latestWorker(workers, "busy-api").complete("busy-request");
+        await busy;
+      } finally {
+        await pool.shutdown();
+      }
+    }
+  });
+
+  it("is the first of the idle workers to be replaced", async () => {
+    const { pool, workers, worker, renders, finish } = start(1, { maxPoolSize: 2 });
+    try {
+      const idle = ordinary(pool, "idle");
+      latestWorker(workers, "idle-api").complete("idle-request");
+      await idle;
+      await finish(0);
+      renders[0]!.provisional.accept();
+      ordinary(pool, "other");
+      assertEquals([worker.terminateCalls, latestWorker(workers, "idle-api").terminateCalls], [
+        1,
+        0,
+      ]);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("ends before any idle worker when the runners need too much memory", async () => {
+    const mib = 1024 * 1024;
+    const { pool, workers, worker, renders } = start(1, {
+      runnerMemoryTotalBudgetBytes: 200 * mib,
+    });
+    try {
+      const idle = ordinary(pool, "idle");
+      latestWorker(workers, "idle-api").complete("idle-request");
+      await idle;
+      latestWorker(workers, "idle-api").runnerMemoryBytes = 150 * mib;
+      worker.runnerMemoryBytes = 100 * mib;
+      sampleMemory(pool);
+      const error = await rejection(renders[0]!.result);
+      assertEquals([error.reason, worker.terminateCalls], ["pool_capacity", 1]);
+      assertEquals(latestWorker(workers, "idle-api").terminateCalls, 0);
+    } finally {
+      await pool.shutdown();
     }
   });
 

@@ -1,7 +1,13 @@
+import { FakeTime } from "#std/testing/time";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
-import { PERMISSION_DENIED, SECURITY_VIOLATION, SERVICE_OVERLOADED } from "#veryfront/errors";
+import {
+  PERMISSION_DENIED,
+  SECURITY_VIOLATION,
+  SERVICE_OVERLOADED,
+  TIMEOUT_ERROR,
+} from "#veryfront/errors";
 import { redirect } from "#veryfront/data/helpers.ts";
 import {
   ProvisionalRender,
@@ -158,6 +164,11 @@ describe("rendering/project-render-trial", () => {
       reason: "project-worker-restarted (wall_time_budget)",
       again: true,
     });
+    assertEquals(await tryWith(new WorkerPoolLimitError("pool_capacity", "gave way"), true), {
+      outcome: "interrupted",
+      reason: "service-overloaded (pool_capacity)",
+      again: true,
+    });
     // The page itself could be the reason for these.
     for (const limit of ["memory_budget", "cpu_budget"] as const) {
       assertEquals(await tryWith(new WorkerPoolLimitError(limit, "over"), true), {
@@ -177,28 +188,42 @@ describe("rendering/project-render-trial", () => {
     assertEquals(recentRenderTrialFailure("other", 1_000), undefined);
   });
 
-  it("does not try a release again at once after its worker did not start in time", async () => {
-    assertEquals(await tryWith(new TimeoutError("render", 1), false), {
-      outcome: "not-started",
-      reason: "timeout",
-      again: false,
-    });
+  it("does not try a release again at once after its worker did not start", async () => {
+    const errors = [
+      { error: new TimeoutError("render", 1), reason: "timeout" },
+      { error: TIMEOUT_ERROR.create({ detail: "worker" }), reason: "timeout-error" },
+      { error: new Error("exited"), reason: "error" },
+    ];
+    using time = new FakeTime();
+    for (const { error, reason } of errors) {
+      assertEquals(await tryWith(error, false), { outcome: "not-started", reason, again: false });
+      time.tick(30_000);
+      assert(startRenderTrial(PAGE));
+    }
   });
 
   it("keeps a page here that the worker does not support", async () => {
-    assertEquals(await tryWith(isolatedRenderUnsupported("something"), false), {
+    assertEquals(await tryWith(isolatedRenderUnsupported("something"), true), {
       outcome: "failed",
       reason: "project-execution-unavailable",
       again: false,
     });
   });
 
-  it("renders a page here when a check refuses its worker, not the page", async () => {
-    assertEquals(await tryWith(SECURITY_VIOLATION.create({ detail: "worker" }), false), {
-      outcome: "failed",
-      reason: "security-violation",
-      again: false,
-    });
+  it("renders a page here when a check refuses to start its worker", async () => {
+    const refused = SECURITY_VIOLATION.create({ detail: "worker" });
+    const trial = startRenderTrial(PAGE)!;
+    assertEquals(await trial.run(fail(refused)), undefined);
+    trial.renderedHere();
+    assertEquals([logged[0]?.outcome, logged[0]?.reason], ["start-refused", "security-violation"]);
+    assertEquals(startRenderTrial(PAGE), undefined);
+  });
+
+  it("takes a refusal for the page's once a worker had the page, whatever the worker reports", async () => {
+    const refused = SECURITY_VIOLATION.create({ detail: "page" });
+    const trial = startRenderTrial(PAGE)!;
+    assertEquals(await assertRejects(() => trial.run(inWorker(fail(refused), false))), refused);
+    assertEquals(logged, []);
   });
 
   it("passes on what the page or a security check decided", async () => {
