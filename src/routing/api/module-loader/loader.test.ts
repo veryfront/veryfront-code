@@ -1519,22 +1519,39 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals([await isBuilt(), await isBuilt()], [true, false]);
     });
 
-    it("fails a page that cannot build once while the snapshot is unchanged", async () => {
+    it("builds a page on the next visit after a package download failed", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();
       const modulePath = join(projectDir, "page.tsx");
-      await fs.writeTextFile(modulePath, "export default () => <p>;");
+      // Downloads are kept on disk, so each run asks for a package of its own.
+      const url = `https://esm.sh/vf-page-retry-${crypto.randomUUID()}@1.0.0`;
+      await fs.writeTextFile(
+        modulePath,
+        `import { label } from "${url}";\nexport default () => label;`,
+      );
       const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-page-failure" };
       const { adapter: counted, reads } = snapshotAdapter(snapshot);
       const prepare = () => prepareRenderModule({ projectDir, modulePath, adapter: counted });
 
-      const error = await assertRejects(prepare);
-      const readsPerBuild = reads(modulePath);
-      assertEquals(String(await assertRejects(prepare)), String(error));
-      assertEquals(reads(modulePath), readsPerBuild);
-      await fs.writeTextFile(modulePath, "export default () => null;");
-      snapshot.fingerprint = "fingerprint-2";
-      await prepare();
+      await withMockFetch(
+        () => Promise.resolve(new Response("unavailable", { status: 503 })),
+        async () => {
+          await assertRejects(prepare);
+        },
+      );
+      const code = `export const label = "downloaded";`;
+      await withMockFetch(
+        () =>
+          Promise.resolve(
+            new Response(code, { headers: { "content-type": "application/javascript" } }),
+          ),
+        async () => {
+          assertMatch((await prepare()).module.source, /downloaded/);
+          const readsPerBuild = reads(modulePath);
+          await prepare();
+          assertEquals(reads(modulePath), readsPerBuild);
+        },
+      );
     });
 
     it("does not reuse a component built with other package versions", async () => {

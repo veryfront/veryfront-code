@@ -3062,7 +3062,8 @@ const TRANSPILED_SOURCE_FAILURE_CACHE_TTL_MS = 30 * 1000;
 /**
  * Builds that failed. A handler for mutable source is created anew for every
  * request, so without this a route that cannot build runs its whole failing
- * build again on each one.
+ * build again on each one. A page's failure is not remembered: the next visit
+ * builds it again.
  */
 const transpiledModuleSourceFailures = new LRUCache<string, { readonly error: unknown }>({
   maxEntries: TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES,
@@ -3204,6 +3205,7 @@ async function reuseTranspiledModuleSource(
         // error, so any refusal while this build ran rules the failure out.
         // Neither does a build that could not read the source.
         if (
+          sources !== transpiledPageSources &&
           !(error instanceof ProjectBuildLimitError) && !isUnreadableSourceError(error) &&
           projectBuildLimitRefusalCount() === refusalsBefore && await stillCurrent()
         ) {
