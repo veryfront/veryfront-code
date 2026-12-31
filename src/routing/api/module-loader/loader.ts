@@ -63,6 +63,7 @@ import {
   type LocalWorkerSpecifier,
   restrictedRuntimeModuleReason,
   type SourceAnalyzer,
+  urlParserForm,
   type ValidatedModuleScan,
   validateHTTPImports,
   validateModuleSpecifierHosts,
@@ -1108,6 +1109,8 @@ export function isBareModuleSpecifier(specifier: string): boolean {
   ) {
     return false;
   }
+  // A name the URL parser would read differently is not one an import map resolves.
+  if (urlParserForm(specifier) !== specifier) return false;
   return !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(specifier);
 }
 
@@ -1612,18 +1615,18 @@ function createImportMapPlugin(options: {
           return build.resolve(resolvedPath, { resolveDir: projectDir, kind: args.kind });
         }
 
+        // Apply the same restrictions to aliases before choosing a resolver.
+        const restrictedReason = restrictedRuntimeModuleReason(resolvedPath);
+        if (restrictedReason !== null) {
+          return {
+            errors: [{
+              text: restrictedReason,
+              detail: createApiImportRejection(restrictedReason),
+            }],
+          };
+        }
+
         if (/^(?:npm|jsr|node):/.test(resolvedPath)) {
-          // The bundled route resolves an externalized target at runtime, so
-          // a mapping onto a restricted runtime module must fail here.
-          const restrictedReason = restrictedRuntimeModuleReason(resolvedPath);
-          if (restrictedReason !== null) {
-            return {
-              errors: [{
-                text: restrictedReason,
-                detail: createApiImportRejection(restrictedReason),
-              }],
-            };
-          }
           return { path: resolvedPath, external: true };
         }
 

@@ -9,7 +9,11 @@
 
 import { relative } from "#veryfront/compat/path";
 import { resolve } from "#veryfront/extensions/contracts.ts";
-import { VeryfrontError } from "#veryfront/errors";
+import { isApiImportRejection } from "#veryfront/errors/api-import-rejection.ts";
+import { isProjectComponentDiagnostic } from "#veryfront/errors/tenant-classification.ts";
+import { isMdxSyntaxError } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
+import { isRouteTraversalLimit } from "#veryfront/types/entities/getEntityInfo.ts";
+import { fromError, VeryfrontError } from "#veryfront/errors";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
 import type { PageBundle } from "#veryfront/types";
@@ -19,6 +23,9 @@ import {
   ensureIsolatedSsrRendererProvider,
   unsupportedImportRefusal,
 } from "../isolated-worker-render.ts";
+import { isUnreadableSourceError } from "#veryfront/routing/api/module-loader/project-source-snapshot.ts";
+import { projectBuildLimitRefusalCount } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import { isCapacityError } from "../capacity-error.ts";
 import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
 import { allIsolatedRenderBlockers } from "./isolated-render-blockers/index.ts";
 import {
@@ -28,12 +35,10 @@ import {
 } from "./isolated-page-render.ts";
 import type { IsolatedRenderSupportInput } from "./isolated-render-blockers/types.ts";
 
-export interface IsolatedPageCheckResult {
-  /** The page's file. */
-  readonly path: string;
-  /** What keeps the page out of the project worker. Empty when it can render there. */
-  readonly problems: readonly string[];
-}
+/** Empty problems for a ready page, null when the check could not decide. */
+export type IsolatedPageCheckResult =
+  | { readonly path: string; readonly problems: readonly string[] }
+  | { readonly path: string; readonly problems: null; readonly failure: string };
 
 export interface IsolatedPageCheckInput extends IsolatedPageModulesInput {
   layoutBundle: IsolatedRenderSupportInput["layoutBundle"];
@@ -114,14 +119,54 @@ function missingComponent(sources: ReadonlyMap<string, string>): string | undefi
   return undefined;
 }
 
+function checkUnavailable(error: unknown): boolean {
+  return isCapacityError(error) || isUnreadableSourceError(error);
+}
+
+// A layout can fail in frontmatter extraction before the compiler marks a diagnostic.
+function invalidContent(error: unknown): boolean {
+  return isProjectComponentDiagnostic(error) || isMdxSyntaxError(error);
+}
+
+/** Adapter errors also use the route category, so require a conflict or a traversal limit. */
+function invalidRoute(error: unknown): boolean {
+  return isRouteTraversalLimit(error) ||
+    (error instanceof VeryfrontError && error.slug === "route-conflict");
+}
+
+/** A file missing from the router is not a page. Other lookup failures may be temporary. */
+export function pageLookupProblem(error: unknown): string[] | undefined {
+  if (checkUnavailable(error)) throw error;
+  if (error instanceof VeryfrontError && error.slug === "file-not-found") return undefined;
+  if (invalidRoute(error)) return ["an address that does not lead to one page"];
+  throw error;
+}
+
+function failureKind(error: unknown): string {
+  if (error instanceof VeryfrontError) return error.slug;
+  return error instanceof Error ? error.name : "unknown";
+}
+
+/** Classify failures outside the page build, including layout discovery and compilation. */
+export function failedPageCheck(path: string, error: unknown): IsolatedPageCheckResult {
+  if (
+    !checkUnavailable(error) &&
+    (error instanceof RangeError || invalidContent(error) || invalidRoute(error) ||
+      (error instanceof VeryfrontError && error.slug === "layout-not-found"))
+  ) {
+    return { path, problems: ["layouts or packages that cannot be read"] };
+  }
+  return { path, problems: null, failure: failureKind(error) };
+}
+
 /**
- * What keeps this page out of the project worker. Rejects only when the check
- * itself was cancelled.
+ * Return page problems. Let the release check handle failures of the check itself.
  */
 export async function checkIsolatedPage(
   input: IsolatedPageCheckInput,
 ): Promise<string[]> {
   const signal = input.options.abortSignal;
+  const refusals = projectBuildLimitRefusalCount();
   try {
     const blockers = await allIsolatedRenderBlockers(input);
     if (blockers.length > 0) return blockers;
@@ -158,11 +203,17 @@ export async function checkIsolatedPage(
     throwIfAborted(signal);
     const refusal = unsupportedImportRefusal(error) ?? error;
     const detail = projectExecutionUnavailableDetail(refusal);
-    // The refusal names the feature inside a sentence for the developer.
-    const feature = detail === undefined
-      ? "a module that does not build"
-      : /does not support (.+) yet;/s.exec(detail)?.[1] ?? detail;
-    return [feature];
+    if (detail !== undefined) return [/does not support (.+) yet;/s.exec(detail)?.[1] ?? detail];
+    // A parser refusal identifies invalid source even if an optional config read also failed.
+    if (isApiImportRejection(error)) return ["a module that does not build"];
+    if (checkUnavailable(error)) throw error;
+    if (invalidContent(error)) return ["a module that does not build"];
+    // A bundler can wrap a build limit in an ordinary compilation error.
+    if (projectBuildLimitRefusalCount() !== refusals) throw error;
+    const componentLimit = error instanceof VeryfrontError &&
+      error.slug === "component-error" && error.cause instanceof RangeError;
+    if (componentLimit || fromError(error)?.type === "api") return ["a module that does not build"];
+    throw error;
   }
 }
 
@@ -175,9 +226,7 @@ export function logIsolatedRenderCheckFailure(
   release: { projectId: string | undefined; releaseId: string },
   error: unknown,
 ): void {
-  let failure = error instanceof Error ? error.name : "unknown";
-  if (error instanceof VeryfrontError) failure = error.slug;
-  sink("Isolated render check failed", { ...release, failure });
+  sink("Isolated render check failed", { ...release, failure: failureKind(error) });
 }
 
 /** Text without paths, and quoted names without a scheme or a drive. */
@@ -199,19 +248,26 @@ export function logIsolatedRenderCheck(
   release: { projectId: string | undefined; releaseId: string },
   pages: readonly IsolatedPageCheckResult[],
   projectDir: string,
+  incomplete = false,
 ): void {
-  const ready = pages.filter(({ problems }) => problems.length === 0);
+  const ready = pages.filter(({ problems }) => problems?.length === 0);
+  const uncheckedCount = pages.filter(({ problems }) => problems === null).length;
   sink("Isolated render check", {
     ...release,
     pageCount: pages.length,
     readyCount: ready.length,
+    ...(incomplete || uncheckedCount ? { incomplete: true } : {}),
+    ...(uncheckedCount ? { uncheckedCount } : {}),
   });
-  for (const { path, problems } of pages) {
-    if (problems.length > 0) {
+  for (const result of pages) {
+    const { path, problems } = result;
+    if (problems === null || problems.length > 0) {
       sink("Isolated render check of a page", {
         ...release,
         page: relative(projectDir, path),
-        problems: problems.map(loggableProblem),
+        ...(problems === null
+          ? { checked: false, failure: result.failure }
+          : { problems: problems.map(loggableProblem) }),
       });
     }
   }

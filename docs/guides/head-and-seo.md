@@ -166,7 +166,9 @@ Content here.
 The framework automatically injects `title` and `description` from frontmatter into the `<head>`.
 
 A plain exported value, such as `export const order = 1`, counts as frontmatter
-too. All frontmatter is sent to the browser.
+too. All frontmatter is sent to the browser, and
+[anyone can read it](./middleware.md#page-code-is-public), also on a page behind a
+login.
 
 ## Verify it worked
 

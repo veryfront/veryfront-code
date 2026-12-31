@@ -183,6 +183,7 @@ import {
   runWithProjectEnv,
 } from "../project-env/index.ts";
 import { markProjectEnvUnavailable } from "#veryfront/platform/compat/process/project-env-contract.ts";
+import { claimCacheSpaces } from "#veryfront/security/cache-storage.ts";
 import { runWithTrustedProjectEnv } from "../project-env/storage.ts";
 import { SCANNER_PATH_PATTERN } from "#veryfront/utils/constants/security.ts";
 import { projectMiddlewareRuntime, runInProjectFilesystemContext } from "./project-middleware.ts";
@@ -201,6 +202,8 @@ import {
   isAssignedToHost,
 } from "#veryfront/security/host-execution-policy.ts";
 import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
+
+const cacheSpaces = claimCacheSpaces();
 
 // Re-export from dedicated module for lightweight imports
 export { parseProxyEnvironment, type ProxyEnvironment } from "./proxy-environment.ts";
@@ -1408,27 +1411,43 @@ export function createVeryfrontHandler(
             requestMetricsIncremented = true;
           }
 
+          // The project that this server is for keeps the caches of the process.
+          const folderOwner = ctx.projectDir === projectDir
+            ? { own: true }
+            : { projectDir: ctx.projectDir };
+          const cacheOwner = cacheSpaces.requiresProject()
+            ? {
+              projectId: ctx.projectId,
+              projectSlug: ctx.projectSlug,
+              environmentId: ctx.environmentId,
+              environmentName: ctx.environmentName,
+              mode: envRes.resolvedEnvironment,
+              branch: reqCtx.branch,
+            }
+            : folderOwner;
+
           return runProjectHttpTracing(
             runtimeContext.projectTraceConfig,
             { projectId: ctx.projectId, environmentId: ctx.environmentId },
             request,
             () =>
-              executeProjectApplicationRequest({
-                request,
-                url,
-                ctx,
-                apiHandler,
-                handleApplicationAuthRequest,
-                registry,
-                sourceIntegrationPolicy,
-                isProxyMode,
-                projectSlug: projectRes.projectSlug,
-                runInFilesystemContext,
-                runInRequestProjectEnv,
-                onFrameworkOwnedPreflight: markFrameworkOwnedPreflight,
-                onMiddlewareStart: markProjectMiddlewareStarted,
-                logDebug,
-              }),
+              cacheSpaces.answer(cacheOwner, () =>
+                executeProjectApplicationRequest({
+                  request,
+                  url,
+                  ctx,
+                  apiHandler,
+                  handleApplicationAuthRequest,
+                  registry,
+                  sourceIntegrationPolicy,
+                  isProxyMode,
+                  projectSlug: projectRes.projectSlug,
+                  runInFilesystemContext,
+                  runInRequestProjectEnv,
+                  onFrameworkOwnedPreflight: markFrameworkOwnedPreflight,
+                  onMiddlewareStart: markProjectMiddlewareStarted,
+                  logDebug,
+                })),
           );
         };
 
@@ -1582,7 +1601,8 @@ export function createVeryfrontHandler(
     const sealed = sealIngressCredentials(incoming);
     // A separate project server reads the address itself.
     const request = opts.hostedHttp ? sealed : readPageDataRequest(sealed);
-    const response = await handler(request);
+    // Nothing of an earlier request may name the project of this one.
+    const response = await cacheSpaces.run({}, () => handler(request));
     return request === sealed ? response : keepOutOfCaches(response);
   };
 

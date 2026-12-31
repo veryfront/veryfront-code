@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { dirname, fromFileUrl } from "#veryfront/compat/path";
-import { validateHTTPImports } from "./http-validator.ts";
+import { urlParserForm, validateHTTPImports } from "./http-validator.ts";
 import {
   __setSourceCapabilityParserLoaderForTests,
   type ImportMetaLocator,
@@ -527,7 +527,51 @@ describe("routing/api/module-loader/http-validator", () => {
     }
   });
 
+  it("normalizes only the characters ignored by URL parsing", () => {
+    assertEquals(urlParserForm("\u0000 \u001f"), "");
+    assertEquals(urlParserForm("\u001f a\tb\nc\rd e \u0000"), "abcd e");
+    assertEquals(urlParserForm("\u00a0a\u001fb\u00a0"), "\u00a0a\u001fb\u00a0");
+  });
+
   describe("validateHTTPImports", () => {
+    it("uses the same project import rules for static and lazy modules", async () => {
+      const file = new URL("../../../utils/html-escape.ts", import.meta.url).href;
+      const names = [
+        "#veryfront/utils/html-escape.ts",
+        file,
+        ` ${file}`,
+        file.replace("file:", "fi\\tle:"),
+        ` #veryfront/utils/html-escape.ts`,
+      ];
+      for (const name of names) {
+        for (
+          const source of [
+            `import "${name}";`,
+            `export * from "${name}";`,
+            `export const load = () => import("${name}");`,
+          ]
+        ) {
+          const error = await assertRejects(
+            () => validateHTTPImports(source, [], { path: "api/route.ts" }),
+            Error,
+            "api/route.ts: Use a public Veryfront import",
+          );
+          assert(error instanceof Error && !error.message.includes(file));
+        }
+      }
+    });
+
+    it("preserves public imports and project aliases", async () => {
+      const names = ["veryfront", "veryfront/utils/html-escape", "#project/utils", "./helper.ts"];
+      for (const name of names) {
+        const scan = await validateHTTPImports(
+          `import "${name}"; export const load = () => import("${name}");`,
+          [],
+        );
+        assertEquals(scan.specifiers, [name, name]);
+      }
+    });
+
     it("does not bundle a parsed module for slashes alone", async () => {
       // The AST distinguishes division and regular expressions from import edges.
       const parsed = await validateHTTPImports(

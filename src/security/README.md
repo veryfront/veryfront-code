@@ -607,6 +607,12 @@ isolation:
 published agents run in the shared process, as project agents already do there
 under the execution override.
 
+`WORKER_ISOLATION_SSR_PROJECTS` accepts a comma-separated list of
+`<project id>:check` entries. It defaults to empty. On a visit to a listed
+project's production release, the server checks its pages in the background
+and logs readiness without changing how visitors receive pages. An incomplete
+check can run again on a later visit, up to three attempts per release per process.
+
 `WORKER_ISOLATION_SSR=1` renders pages in the project's own worker
 (`rendering/orchestrator/isolated-page-render.ts`). The host keeps routing, page
 and layout resolution, the hydration bundle (a source transform), document

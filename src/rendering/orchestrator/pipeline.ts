@@ -36,7 +36,14 @@ import {
   isLongContent,
   runInBackground,
 } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
-import { checkIsolatedPage, type IsolatedPageCheckResult } from "./isolated-page-check.ts";
+import { assertInProject } from "../page-resolution/project-containment.ts";
+import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
+import {
+  checkIsolatedPage,
+  failedPageCheck,
+  type IsolatedPageCheckResult,
+  pageLookupProblem,
+} from "./isolated-page-check.ts";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
 import {
   listProjectPageFiles,
@@ -1949,28 +1956,32 @@ export class RenderPipeline {
     return collectModulesToLoad(pagePath, isComponentPage, type !== null, nestedLayouts);
   }
 
-  /**
-   * Check every page of the project, one after the other, without running its
-   * code. Rejects when the pages cannot all be listed or the check is
-   * cancelled, so a result always covers the whole project.
-   */
-  async checkIsolatedRender(options: RenderOptions = {}): Promise<IsolatedPageCheckResult[]> {
+  /** Keep completed pages available to the queue even if the next page never settles. */
+  async checkIsolatedRender(
+    options: RenderOptions = {},
+    results: IsolatedPageCheckResult[] = [],
+  ): Promise<IsolatedPageCheckResult[]> {
     const { projectDir, adapter, config } = this.config;
     const signal = options.abortSignal;
     const files = await listProjectPageFiles({ projectDir, adapter, config, signal });
-    const results: IsolatedPageCheckResult[] = [];
+    // Import rewriting and dependency pinning may open these outside the module graph.
+    for (const name of ["deno.json", "package.json"]) {
+      throwIfAborted(signal);
+      try {
+        await assertInProject(adapter, projectDir, pathHelper.join(projectDir, name));
+      } catch (error) {
+        if (!isCanonicalNotFoundError(error)) throw error;
+      }
+    }
     for (const file of files) {
       throwIfAborted(signal);
       try {
         const problems = await runInBackground(() => this.checkPageFile(file, options));
-        if (problems) results.push({ path: file.path, problems });
-      } catch {
-        // One page that cannot be read, such as a missing layout, does not end the check.
         throwIfAborted(signal);
-        results.push({
-          path: file.path,
-          problems: ["layouts or packages that cannot be read"],
-        });
+        if (problems) results.push({ path: file.path, problems });
+      } catch (error) {
+        throwIfAborted(signal);
+        results.push(failedPageCheck(file.path, error));
       }
     }
     return results;
@@ -1993,8 +2004,7 @@ export class RenderPipeline {
       pageInfo = await pageResolver.resolvePage(file.slug, lookup);
     } catch (error) {
       throwIfAborted(signal);
-      if (error instanceof VeryfrontError && error.slug === "file-not-found") return undefined;
-      return ["an address that does not lead to one page"];
+      return pageLookupProblem(error);
     }
     if (pathHelper.resolve(projectDir, pageInfo.entity.path) !== file.path) {
       return ["an address that leads to another file"];

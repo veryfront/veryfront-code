@@ -33,6 +33,7 @@ import type {
   SerializedDataResult,
   SerializedError,
   SerializedPagesContext,
+  SerializedPagesFileInfo,
   SerializedRequest,
   SerializedResponse,
   WorkerAgentHandoffResponse,
@@ -69,6 +70,7 @@ import {
   MAX_WORKER_SSR_CHUNK_BYTES,
   MAX_WORKER_SSR_OUTPUT_BYTES,
   MAX_WORKER_SSR_OUTPUT_CHUNKS,
+  PAGES_FILE_SERVICE,
   PROJECT_WORK_KINDS,
 } from "./worker-types.ts";
 import {
@@ -77,6 +79,7 @@ import {
   type WorkerEgressHttpBrokerConfig,
   type WorkerEgressSocksProxyConfig,
 } from "./worker-egress-guard.ts";
+import { refuseWorkerCacheApi } from "./worker-cache-api.ts";
 import {
   basename,
   dirname,
@@ -187,6 +190,7 @@ const objectEntries = Object.entries;
 const objectKeys = Object.keys;
 const ownKeys = Reflect.ownKeys;
 const isArray = Array.isArray;
+const NativeDate = Date;
 const isProxy = nodeUtilTypes.isProxy;
 const NativeAbortController = AbortController;
 const abortControllerAbort = AbortController.prototype.abort;
@@ -2072,7 +2076,14 @@ function readRouteWorkerRequest(
         "projectDir",
         "sourceIntegrationPolicy",
       ],
-    ["projectEnv", "applicationIdentity", "traceparent", "skills", "consoleLevelMask"],
+    [
+      "projectEnv",
+      "applicationIdentity",
+      "traceparent",
+      "skills",
+      "consoleLevelMask",
+      ...(kind === "execute-pages-route" ? ["hostedFiles"] : []),
+    ],
     "payload",
   );
   const applicationIdentity = readOptionalDataProperty(
@@ -2498,9 +2509,14 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
       envelope,
       type,
     );
+    const hostedFiles = readOptionalDataProperty(request, "hostedFiles");
+    if (hostedFiles.present && typeof hostedFiles.value !== "boolean") {
+      return invalidWorkerRequest("hostedFiles");
+    }
     return {
       type,
       ...snapshotRouteWorkerRequestHead(request),
+      ...(hostedFiles.present && hostedFiles.value === true ? { hostedFiles: true } : {}),
       context: snapshotPagesContext(readDataProperty(request, "context")),
       projectDir: requireString(
         readDataProperty(request, "projectDir"),
@@ -3401,6 +3417,28 @@ async function fetchModuleData(
   };
 }
 
+function hostedPagesFs() {
+  const readFile = (path: string) =>
+    callWorkerHost(PAGES_FILE_SERVICE, { operation: "readFile", path });
+  return {
+    readFile,
+    readTextFile: readFile,
+    exists: (path: string) => callWorkerHost(PAGES_FILE_SERVICE, { operation: "exists", path }),
+    async stat(path: string) {
+      const info = await callWorkerHost(PAGES_FILE_SERVICE, {
+        operation: "stat",
+        path,
+      }) as SerializedPagesFileInfo;
+      return { ...info, mtime: info.mtime === null ? null : new NativeDate(info.mtime) };
+    },
+    async *readDir(path: string) {
+      const entries = await callWorkerHost(PAGES_FILE_SERVICE, { operation: "readDir", path });
+      if (!isArray(entries)) throw new NativeError("Invalid Pages directory listing");
+      yield* entries;
+    },
+  };
+}
+
 async function handlePagesRoute(
   req: ExecutePagesRouteRequest,
   signal: AbortSignal,
@@ -3481,7 +3519,7 @@ async function handlePagesRoute(
         json: createWorkerJsonResponse,
         body: createBodyReader(request),
         text: createWorkerTextResponse,
-        fs: workerFs,
+        fs: req.hostedFiles ? hostedPagesFs() : workerFs,
         env,
         identity: req.applicationIdentity,
         applicationIdentity: req.applicationIdentity,
@@ -4436,7 +4474,10 @@ async function processWorkerRequest(
       return routed;
     };
     const executeRoute = () => runWithRequestEnvironment(request.projectEnv, runRoute);
-    const outcome = await runWithWorkerHostCalls(
+    const withHostCalls = request.type === "execute-pages-route" && request.hostedFiles
+      ? runWithQueuedWorkerHostCalls
+      : runWithWorkerHostCalls;
+    const outcome = await withHostCalls(
       request.id,
       () =>
         runWithWorkerConsole(request.id, async () => {
@@ -4987,6 +5028,7 @@ function handleWorkerBootstrapMessage(
   ]);
 
   installWorkerEgressGuard(options);
+  refuseWorkerCacheApi();
   // Agents live in the host realm; this worker hands their requests back.
   enableHostAgentHandoff();
   // The local RAG store writes files; the host runs it for this worker.
