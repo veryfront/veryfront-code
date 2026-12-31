@@ -50,7 +50,7 @@ export interface TransformModuleToServableOptions {
   /**
    * SSR import-rewrite options. Required when `isSSR=true` (the transform
    * throws otherwise, so an SSR module can never be served un-rewritten).
-   * Pass `projectSlug`/`branch` or `crossProjectRef` plus a `resolveCacheBuster`.
+   * Pass `projectSlug`/`branch` plus a `resolveCacheBuster`.
    */
   ssrRewriteOptions?: SSRRewriteOptions;
   /**

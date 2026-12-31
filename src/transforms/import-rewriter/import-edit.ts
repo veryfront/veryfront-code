@@ -123,15 +123,14 @@ function restoreMaskedUrls(result: string, urlMap: Map<string, string>): string 
   return result.replace(/__VFURL_\d+__/g, (placeholder) => urlMap.get(placeholder) ?? placeholder);
 }
 
-function buildComputedDynamicImportHelper(name: string, isSSR: boolean): string {
+function buildComputedDynamicImportHelper(name: string): string {
   return `
 function ${name}(value, parentUrl, modulePath) {
   if (typeof value !== "string") return value;
   const isRelative = value.startsWith("./") || value.startsWith("../");
-  const isProjectAlias = value.startsWith("@/");
   const isRootModule = value.startsWith("/_vf_modules/");
   const isAbsoluteUrl = /^https?:\\/\\//i.test(value) || value.startsWith("//");
-  if (!isRelative && !isProjectAlias && !isRootModule && !isAbsoluteUrl) return value;
+  if (!isRelative && !isRootModule && !isAbsoluteUrl) return value;
 
   try {
     const parent = new URL(parentUrl);
@@ -147,29 +146,13 @@ function ${name}(value, parentUrl, modulePath) {
 
     const modulePrefix = "/_vf_modules/";
     const anchor = modulePrefix + "_pins/" + encodeURIComponent(cacheKey) + "/";
-    const crossProjectMatch = base.pathname.match(
-      /^\\/_vf_modules\\/_pins\\/[^/]+\\/(_cross\\/[^/]+\\/@\\/)/
-    );
-    const crossProjectRoot = crossProjectMatch
-      ? anchor + crossProjectMatch[1]
-      : undefined;
-    if (isProjectAlias) {
-      if (!crossProjectRoot) return value;
-      const target = new URL(crossProjectRoot + value.slice(2), parent.origin);
-      ${isSSR ? 'target.searchParams.set("ssr", "true");' : ""}
-      return target.pathname.startsWith(crossProjectRoot)
-        ? target.pathname + target.search + target.hash
-        : modulePrefix + "_pins/invalid";
-    }
 
     const target = new URL(value, isRelative ? base : parent);
     if (target.origin !== parent.origin) return value;
     if (!target.pathname.startsWith(modulePrefix)) return value;
 
     if (isRelative) {
-      const requiredRoot = crossProjectRoot ?? anchor;
-      ${isSSR ? 'target.searchParams.set("ssr", "true");' : ""}
-      return target.pathname.startsWith(requiredRoot)
+      return target.pathname.startsWith(anchor)
         ? target.pathname + target.search + target.hash
         : modulePrefix + "_pins/invalid";
     }
@@ -193,7 +176,6 @@ function ${name}(value, parentUrl, modulePath) {
     }
     target.pathname = anchor + targetPath;
     target.searchParams.delete("pins");
-    ${isSSR ? 'target.searchParams.set("ssr", "true");' : ""}
     return target.pathname + target.search + target.hash;
   } catch {
     return value;
@@ -211,7 +193,6 @@ function ${name}(value, parentUrl, modulePath) {
 export function applyComputedDynamicImportPinning(
   parsed: ParsedImportEdits,
   modulePath?: string,
-  options: { ssr?: boolean } = {},
 ): string {
   const pending = parsed.computedDynamicImports.filter((imp) =>
     !parsed.maskedCode
@@ -243,7 +224,7 @@ export function applyComputedDynamicImportPinning(
   }
   chunks.push(
     parsed.maskedCode.slice(cursor),
-    `\n${buildComputedDynamicImportHelper(helperName, options.ssr === true)}\n`,
+    `\n${buildComputedDynamicImportHelper(helperName)}\n`,
   );
   const result = chunks.join("");
   return restoreMaskedUrls(result, parsed.urlMap);

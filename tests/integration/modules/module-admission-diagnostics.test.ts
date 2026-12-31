@@ -1,8 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
-import { IMPORT_SPECIFIER_LIMIT, MDX_SOURCE_LIMIT } from "#veryfront/errors";
+import { IMPORT_SPECIFIER_LIMIT } from "#veryfront/errors";
 import { createCacheBackend } from "#veryfront/cache/backend.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { makeTempDirWithOptions, withEnv } from "#veryfront/testing/deno-compat.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
@@ -28,29 +27,6 @@ Deno.test("module admission returns a public MDX size diagnostic", async () => {
     assertStringIncludes(
       await response.text(),
       "MDX source exceeds 262144 characters. Split the content into smaller documents.",
-    );
-  } finally {
-    await stop();
-    await Deno.remove(projectDir, { recursive: true });
-  }
-});
-
-Deno.test("cross-project MDX returns the same public size diagnostic", async () => {
-  await ensureDefaultParserContracts();
-  const projectDir = await makeTempDirWithOptions({ prefix: "vf-cross-admission-" });
-  try {
-    const response = await withMockFetch(
-      () => Promise.resolve(new Response("x".repeat(262145))),
-      () =>
-        serveModule(
-          new Request("http://localhost/_vf_modules/_cross/reference/@/page.mdx"),
-          { projectId: "cross-admission", projectDir, adapter: denoAdapter, dev: false },
-        ),
-    );
-    assertEquals(response.status, MDX_SOURCE_LIMIT.status);
-    assertEquals(
-      await response.text(),
-      '// Transform Error\nthrow new Error("MDX source exceeds 262144 characters. Split the content into smaller documents.");',
     );
   } finally {
     await stop();
