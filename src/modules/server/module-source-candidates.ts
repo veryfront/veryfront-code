@@ -45,19 +45,16 @@ export function getSourceExtensions(): string[] {
 /**
  * List what `stem` can be found as. Each is a path without its extension.
  * The named path comes first, also under `src/`, before files elsewhere.
- * A hosted release keeps `src/` last, so the files it contains stay the same.
+ * Hosted releases keep their own order, so that a release finds the files it was built with.
  */
 export function listModuleSourceStems(stem: string, hostedRelease = false): string[] {
-  return [
-    stem,
-    `${stem}/index`,
-    ...(hostedRelease ? [] : [`src/${stem}`, `src/${stem}/index`]),
-    ...STRIPPED_PREFIXES
-      .filter((prefix) => stem.startsWith(prefix))
-      .map((prefix) => stem.slice(prefix.length)),
-    ...COMMON_DIRECTORIES.map((dir) => `${dir}/${stem}`),
-    ...(hostedRelease ? [`src/${stem}`] : []),
-  ];
+  const elsewhere = STRIPPED_PREFIXES
+    .filter((prefix) => stem.startsWith(prefix))
+    .map((prefix) => stem.slice(prefix.length));
+  const common = COMMON_DIRECTORIES.map((dir) => `${dir}/${stem}`);
+  return hostedRelease
+    ? [stem, ...elsewhere, `${stem}/index`, ...common, `src/${stem}`]
+    : [stem, `${stem}/index`, `src/${stem}`, `src/${stem}/index`, ...elsewhere, ...common];
 }
 
 /** Read the path without its extension, as `listModuleSourceCandidates` does. */

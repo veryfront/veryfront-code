@@ -235,6 +235,29 @@ describe("imports of a file or a folder with its name", () => {
     }
   });
 
+  it("keeps the folder order of a release for a script address", async () => {
+    await registerBuildExtensions();
+    const release = await buildRelease({
+      config: {} as VeryfrontConfig,
+      files: {
+        "pages/index.tsx": SCRIPT_PAGE.replace("components/X.js", "src/components/X.js"),
+        "components/X.tsx": component("components/X.tsx"),
+        "src/components/X/index.tsx": component("src/components/X/index.tsx"),
+      },
+    });
+    try {
+      assertEquals(Object.keys(release.manifest.modules).sort(), [
+        "components/X.tsx",
+        "pages/index.tsx",
+      ]);
+      const { status, body } = await requestModule(release, "src/components/X.tsx", "production");
+      assertEquals(status, 200);
+      assertStringIncludes(body, "MARK(components/X.tsx)");
+    } finally {
+      await release.dispose();
+    }
+  });
+
   it("answers only files that pages load when a release lists more", async () => {
     await registerBuildExtensions();
     const extra = "src/components/X/index.tsx";

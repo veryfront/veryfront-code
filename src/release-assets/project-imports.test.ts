@@ -95,7 +95,16 @@ describe("source-qualified release imports", () => {
 
   it("never resolves a script address to a stylesheet", () => {
     const known = new Set(["components/Button.css", "lib/Card.css"]);
-    for (const address of ["components/Button.js", "Card.js", "components/Button.tsx.js"]) {
+    for (
+      const address of [
+        "components/Button.js",
+        "Card.js",
+        "components/Button.tsx.js",
+        "components/Button.tsx",
+        "components/Button.mdx",
+        "lib/Card.json",
+      ]
+    ) {
       assertEquals(
         resolveKnownModulePathWithExtensions(`/_vf_modules/${address}`, known, [".css"]),
         null,

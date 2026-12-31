@@ -73,7 +73,9 @@ export function resolveKnownModulePathWithExtensions(
   if (!bareScript && knownPaths.has(sourcePath)) return sourcePath;
   // A script address never falls back to a file of another kind, such as a
   // stylesheet.
-  if ((qualified || bareScript) && !extensions.some((ext) => SCRIPT_EXTENSIONS.has(ext))) {
+  const isScriptAddress = qualified || bareScript ||
+    (isModuleAddress && /\.(?:tsx?|jsx?|mjs|mdx?|json)$/.test(sourcePath));
+  if (isScriptAddress && !extensions.some((ext) => SCRIPT_EXTENSIONS.has(ext))) {
     return null;
   }
 

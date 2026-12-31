@@ -101,28 +101,29 @@ const FRAMEWORK_EXTENSIONS = [
 ] as const;
 
 /**
- * Source files for a batch address, in lookup order. Framework addresses with
- * a source ending name exactly one file. Project addresses use the module
- * server's candidates: the exact file first, then the lookup order.
+ * Framework files for a batch address, in lookup order. An address with a
+ * source ending names exactly one file.
  */
-function batchSourceCandidates(modulePath: string, framework = false): string[] {
+function batchFrameworkCandidates(modulePath: string): string[] {
   const basePath = modulePath.replace(/\.js$/, "");
-  if (!framework) {
-    const { exactPath, groups } = listModuleSourceCandidates(basePath, modulePath);
-    return [...new Set([...(exactPath === null ? [] : [exactPath]), ...groups.flat()])];
-  }
   if (/\.(?:tsx?|jsx?|mjs|mdx?)\.src$/.test(basePath)) return [basePath];
   if (/\.(?:tsx?|jsx?|mjs|mdx?)$/.test(basePath)) return [basePath + ".src", basePath];
   return FRAMEWORK_EXTENSIONS.map((ext) => basePath + ext);
 }
 
+/** Find the project file for a batch address like the module server, group by group. */
 async function findBatchProjectSource(
   modulePath: string,
   projectDir: string,
   secureFs: ReturnType<typeof createSecureFs>,
 ): Promise<string | null> {
-  const paths = batchSourceCandidates(modulePath).map((path) => join(projectDir, path));
-  return await findFirstExistingFile(secureFs, paths);
+  const basePath = modulePath.replace(/\.js$/, "");
+  const { exactPath, groups } = listModuleSourceCandidates(basePath, modulePath);
+  for (const group of exactPath === null ? groups : [[exactPath], ...groups]) {
+    const path = await findFirstExistingFile(secureFs, group.map((file) => join(projectDir, file)));
+    if (path) return path;
+  }
+  return null;
 }
 
 /** Identity a batch transform is cached under. */
@@ -541,7 +542,7 @@ async function loadModuleSource(
   for (const lookupDir of frameworkLookupDirs) {
     const frameworkPath = await findFirstExistingFile(
       platformFs,
-      batchSourceCandidates(modulePath, true).map((path) => join(lookupDir, path)),
+      batchFrameworkCandidates(modulePath).map((path) => join(lookupDir, path)),
     );
     if (frameworkPath) {
       return {
@@ -639,7 +640,7 @@ async function readBatchTargetSource(
   const frameworkLookupDirs = getFrameworkSourceLookupDirs();
   const platformFs = createFileSystem();
   for (const lookupDir of frameworkLookupDirs) {
-    for (const path of batchSourceCandidates(modulePath, true)) {
+    for (const path of batchFrameworkCandidates(modulePath)) {
       const frameworkPath = join(lookupDir, path);
       try {
         const stat = await platformFs.stat(frameworkPath);

@@ -1120,6 +1120,23 @@ describe(
         assertStringIncludes(await src.text(), "src-file");
       });
 
+      it("looks no further once a batch file is found", async () => {
+        const adapter = createMockAdapter();
+        adapter.fs.files.set("/test-project/widgets/W.tsx", "export const found = true;");
+        const probed: string[] = [];
+        const stat = adapter.fs.stat.bind(adapter.fs);
+        adapter.fs.stat = (path: string) => {
+          probed.push(path);
+          return stat(path);
+        };
+        const response = await handleModuleBatch(
+          createBatchRequest("widgets/W.js"),
+          createOptions({ adapter }),
+        );
+        assertEquals(response.status, 200);
+        assertEquals(probed.some((path) => path.includes("/src/")), false);
+      });
+
       it("does not reuse an unchanged root transform after a preview child changes", async () => {
         clearBatchCache();
         const originalFlag = getHostEnv(DEPENDENCY_PINNING_ENV_FLAG);
