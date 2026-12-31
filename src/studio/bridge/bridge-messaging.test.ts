@@ -117,7 +117,7 @@ Deno.test("isFromStudio: rejects tenant and hosted development subdomains", () =
   resetAll();
   assertEquals(isFromStudio(makeEvent("https://project.preview.veryfront.org")), false);
   assertEquals(isFromStudio(makeEvent("https://project.production.veryfront.com")), false);
-  // studio.* subdomains are not deployed and are no longer trusted.
+  // Exclude undeployed studio.* subdomains from trusted origins.
   assertEquals(isFromStudio(makeEvent("https://studio.veryfront.com")), false);
   assertEquals(isFromStudio(makeEvent("https://studio.veryfront.org")), false);
 });

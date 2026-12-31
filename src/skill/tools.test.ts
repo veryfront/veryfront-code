@@ -1091,11 +1091,8 @@ Do work.`,
 
 describe("load_skill orchestration contract", () => {
   it("is stated by both the factory and hosted load_skill tools", async () => {
-    // Regression for the blocker found reviewing the <available_skills> trim.
-    // Two tools expose load_skill: this one, which the `agent()` factory
-    // registers, and the hosted `createRuntimeLoadSkillTool`. The skills block
-    // no longer carries orchestration policy, so a tool whose description
-    // omits it would leave that agent with the policy in no prompt at all.
+    // The skills block omits orchestration policy. Both the agent factory
+    // and hosted runtime must supply it through their load_skill descriptions.
     const { RUNTIME_LOAD_SKILL_DESCRIPTION } = await import(
       "#veryfront/agent/runtime/load-skill-tool.ts"
     );

@@ -1,14 +1,7 @@
 /**
- * Regression: a stylesheet that failed to build must never look like a
- * stylesheet that succeeded.
- *
- * `/_vf_styles/styles.css` serves the preview and dev shell (production goes
- * through the release manifest or `/_vf/css/<hash>.css`). Both of its error
- * paths answer 200 `text/css`, which is the only way the browser will render
- * the diagnostic. The outer catch, though, used to answer with a bare comment:
- * zero rules, no visible signal, indistinguishable from a project that simply
- * has no styles. The page rendered completely unstyled and nothing in the
- * browser said why.
+ * Both preview stylesheet failure paths must return 200 `text/css` for the
+ * browser to display the diagnostic. A response with only a CSS comment
+ * looks identical to an intentionally empty stylesheet.
  *
  * @module server/handlers/dev/styles-css-error-response.test
  */
@@ -165,8 +158,7 @@ function effectiveCSS(css: string): string {
 
 describe("server/handlers/dev/styles-css error responses", () => {
   it("shows a visible diagnostic when the stylesheet cannot be built at all", async () => {
-    // Source listing failure: reaches the handler's outermost catch, the path
-    // that previously answered with a bare `/* StylesCSSHandler error: ... */`.
+    // A listing failure reaches the outer catch before compilation.
     const response = await serve(
       makeAdapter(
         '@import "tailwindcss";',

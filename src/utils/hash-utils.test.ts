@@ -258,8 +258,7 @@ describe("hash-utils", () => {
 
   describe("cacheNamespaceSegment", () => {
     it("separates identifiers whose 32-bit hashCodeHex digests collide", () => {
-      // These SSR cache namespace keys previously used hashCodeHex, letting
-      // two content sources with colliding ids share one cache directory.
+      // Colliding source IDs must not share an SSR cache directory.
       assertEquals(hashCodeHex("preview-58x4ga9b"), hashCodeHex("preview-5icz6rpk"));
       assertNotEquals(
         cacheNamespaceSegment("preview-58x4ga9b"),

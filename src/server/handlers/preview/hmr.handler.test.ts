@@ -349,11 +349,8 @@ describe("server/handlers/preview/hmr.handler", () => {
     it(
       "IGNORES x-forwarded-host: localhost when dispatch-JWS is present but unverifiable (Codex P1 regression)",
       async () => {
-        // A direct-access attacker can attach any value to x-veryfront-dispatch-jws
-        // because the proxy does not strip that header on ingress. Prior to the
-        // fix, mere presence unlocked forwarded-header trust and re-opened the
-        // localhost short-circuit. The handler must now cryptographically verify
-        // the JWS before promoting the request to proxy-trusted.
+        // A direct caller controls x-veryfront-dispatch-jws. Verify its signature
+        // before trusting forwarded headers or allowing the localhost shortcut.
         const handler = new HMRHandler();
         const req = new Request("http://evil.example.com/_ws", {
           headers: {

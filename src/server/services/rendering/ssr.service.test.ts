@@ -755,10 +755,8 @@ describe("server/services/rendering/ssr.service", () => {
       });
 
       it("counts an unreadable project source so the 404 is not silent", async () => {
-        // The old 500 raised a Sentry event per request. Dropping that must not
-        // leave an API-side regression invisible, so the condition is counted:
-        // an ordinary route miss stays uncounted, a source that cannot be read
-        // moves the counter.
+        // Count unreadable source separately so API faults remain visible without
+        // counting ordinary route misses.
         resetMetrics();
         const adapter = createMockRendererAdapter({
           renderPage: () => {
@@ -1613,8 +1611,6 @@ describe("server/services/rendering/ssr.service", () => {
           makeRenderOptions(),
         );
         assertEquals(result.status, 503);
-        // Overload used to reach the handler re-encoded as a generic
-        // server-error; the outcome union keeps it distinguishable.
         assertEquals(result.failure?.kind, "overloaded");
         assertEquals(result.cacheStrategy, "no-cache");
         assertEquals(result.isStreaming, false);
