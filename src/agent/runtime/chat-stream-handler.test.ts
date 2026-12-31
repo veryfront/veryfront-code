@@ -2304,6 +2304,50 @@ describe("chat-stream-handler", () => {
       assertEquals(reportedUsage, { promptTokens: 10, completionTokens: 5, totalTokens: 15 });
     });
 
+    it("forwards credits and provider costs without customer charge USD fields", async () => {
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      let reportedUsage: Record<string, unknown> | undefined;
+      const result = createMockResult([
+        {
+          type: "finish",
+          finishReason: "stop",
+          totalUsage: {
+            inputTokens: 10,
+            outputTokens: 5,
+            costCredits: 0,
+            costUsd: 0.03,
+            providerInputCostUsd: 0.01,
+            providerOutputCostUsd: 0.02,
+            providerCostUsd: 0.03,
+            veryfrontInputChargeUsd: 0.04,
+            veryfrontOutputChargeUsd: 0.05,
+            veryfrontChargeUsd: 0.09,
+            veryfrontBilledUsd: 0.09,
+          },
+        },
+      ]);
+
+      await processStream(result, state, controller, encoder, "t", {
+        onUsage: (usage) => {
+          reportedUsage = usage;
+        },
+      });
+
+      const expectedUsage = {
+        promptTokens: 10,
+        completionTokens: 5,
+        totalTokens: 15,
+        costCredits: 0,
+        costUsd: 0.03,
+        providerInputCostUsd: 0.01,
+        providerOutputCostUsd: 0.02,
+        providerCostUsd: 0.03,
+      };
+      assertEquals(state.usage, expectedUsage);
+      assertEquals(reportedUsage, expectedUsage);
+    });
+
     it("handles finish with null usage", async () => {
       const { controller, encoder } = createSSECollector();
       const state = createStreamState();
