@@ -78,6 +78,10 @@ interface HarnessOptions {
   hasMiddleware?: boolean;
   /** Runs the pause before a request is repeated, which the harness leaves out otherwise. */
   repeatsRequests?: boolean;
+  /** Collects what the router leaves for "right after this" instead of running it. */
+  laterTasks?: Array<() => void>;
+  /** Collects the time limits of requests, which never pass otherwise. */
+  timeouts?: Array<{ delay: number; stop: () => void }>;
   routerRuntimeExportsNavigationStore?: boolean;
 }
 
@@ -355,7 +359,12 @@ function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
     useRouterFromModule: () => ({}),
     // Run only immediate callbacks so navigation leaves no live timers.
     setTimeout: (callback: () => void, delay?: number) => {
-      const isPause = options.repeatsRequests === true && (delay === 500 || delay === 1000);
+      const isPause = options.repeatsRequests === true &&
+        (delay === 500 || delay === 1000);
+      if ((delay === 10_000 || delay === 60_000) && options.timeouts) {
+        return options.timeouts.push({ delay, stop: callback });
+      }
+      if (delay === 0 && options.laterTasks) return options.laterTasks.push(callback);
       if (delay === 0 || isPause) queueMicrotask(callback);
       return 0;
     },
@@ -691,78 +700,84 @@ describe("hydration-script-builder/runtime/router", () => {
     assertEquals(harness.renderedRouterParams(), { id: "7" });
   });
 
-  it("opens the page of the last click while another one is on its way", async () => {
-    const answer = (json: () => Promise<unknown>) => ({
-      ok: true,
-      status: 200,
-      headers: { get: () => null },
-      json,
+  for (const hasMiddleware of [true, false]) {
+    it(`opens the page of the last click while another one is on its way, middleware: ${hasMiddleware}`, async () => {
+      const answer = (json: () => Promise<unknown>) => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json,
+      });
+      const never = new Promise<never>(() => {});
+      // The first page stops before its answer, within it, or fails to load its code.
+      for (const kind of ["no answer", "endless answer", "failed code", "endless code"]) {
+        const urls: string[] = [];
+        let failImport = () => {};
+        const harness = createRouterHarness({
+          hasMiddleware,
+          fetchImpl: (url) => {
+            urls.push(url);
+            if (!url.includes("/one")) {
+              return Promise.resolve(
+                answer(() => Promise.resolve({ pagePath: "page", params: {} })),
+              );
+            }
+            if (kind === "no answer") return never;
+            return Promise.resolve(
+              answer(() =>
+                kind === "endless answer"
+                  ? never
+                  : Promise.resolve({ pagePath: "broken", params: {}, isolatedClientPage: true })
+              ),
+            );
+          },
+          importModuleImpl: () =>
+            new Promise((_, reject) => {
+              failImport = () => reject(new Error("broken"));
+            }),
+        });
+        harness.window.__veryfrontHydrationComplete?.();
+        if (hasMiddleware) await learnAboutMiddleware(harness);
+        void harness.runtime.navigateSPA("/one");
+        for (let step = 0; step < 60; step++) await Promise.resolve();
+        void harness.runtime.navigateSPA("/one");
+        void harness.runtime.navigateSPA("/two");
+        void harness.runtime.navigateSPA("/three");
+        if (kind === "failed code") failImport();
+        for (let step = 0; step < 60; step++) await Promise.resolve();
+
+        const pages = ["/_veryfront/page-data/one.json", "/_veryfront/page-data/three.json"];
+        assertEquals(urls, pages, kind);
+        assertEquals(harness.historyCalls.at(-1), { method: "push", href: "/three" }, kind);
+        assertEquals(harness.window.location.href, "https://veryfront.test/", kind);
+      }
     });
-    const never = new Promise<never>(() => {});
-    // The first page stops before its answer, within it, or fails to load its code.
-    for (const kind of ["no answer", "endless answer", "failed code", "endless code"]) {
-      const urls: string[] = [];
-      let failImport = () => {};
+  }
+
+  for (const hasMiddleware of [true, false]) {
+    it(`goes back while a click on the same page is on its way, middleware: ${hasMiddleware}`, async () => {
+      let count = 0;
       const harness = createRouterHarness({
-        hasMiddleware: true,
-        fetchImpl: (url) => {
-          urls.push(url);
-          if (!url.includes("/one")) {
-            return Promise.resolve(answer(() => Promise.resolve({ pagePath: "page", params: {} })));
-          }
-          if (kind === "no answer") return never;
-          return Promise.resolve(
-            answer(() =>
-              kind === "endless answer"
-                ? never
-                : Promise.resolve({ pagePath: "broken", params: {}, isolatedClientPage: true })
-            ),
-          );
-        },
-        importModuleImpl: () =>
-          new Promise((_, reject) => {
-            failImport = () => reject(new Error("broken"));
+        hasMiddleware,
+        pathname: "/guide",
+        search: "?a=1",
+        fetchImpl: () =>
+          ++count === 1 ? new Promise(() => {}) : Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: () => Promise.resolve({ pagePath: "page", params: {} }),
           }),
       });
       harness.window.__veryfrontHydrationComplete?.();
-      await learnAboutMiddleware(harness);
-      void harness.runtime.navigateSPA("/one");
+      if (hasMiddleware) await learnAboutMiddleware(harness);
+      void harness.runtime.navigateSPA("/guide?a=1");
+      await harness.listeners.popstate?.[0]?.({ state: null } as unknown as RuntimeEvent);
       for (let step = 0; step < 60; step++) await Promise.resolve();
-      void harness.runtime.navigateSPA("/one");
-      void harness.runtime.navigateSPA("/two");
-      void harness.runtime.navigateSPA("/three");
-      if (kind === "failed code") failImport();
-      for (let step = 0; step < 60; step++) await Promise.resolve();
-
-      const pages = ["/_veryfront/page-data/one.json", "/_veryfront/page-data/three.json"];
-      assertEquals(urls, pages, kind);
-      assertEquals(harness.historyCalls.at(-1), { method: "push", href: "/three" }, kind);
-      assertEquals(harness.window.location.href, "https://veryfront.test/", kind);
-    }
-  });
-
-  it("goes back while a click on the same page is on its way", async () => {
-    let count = 0;
-    const harness = createRouterHarness({
-      hasMiddleware: true,
-      pathname: "/guide",
-      search: "?a=1",
-      fetchImpl: () =>
-        ++count === 1 ? new Promise(() => {}) : Promise.resolve({
-          ok: true,
-          status: 200,
-          headers: { get: () => null },
-          json: () => Promise.resolve({ pagePath: "page", params: {} }),
-        }),
+      assertEquals(count, 2);
+      assertEquals(harness.historyCalls, []);
     });
-    harness.window.__veryfrontHydrationComplete?.();
-    await learnAboutMiddleware(harness);
-    void harness.runtime.navigateSPA("/guide?a=1");
-    await harness.listeners.popstate?.[0]?.({ state: null } as unknown as RuntimeEvent);
-    for (let step = 0; step < 60; step++) await Promise.resolve();
-    assertEquals(count, 2);
-    assertEquals(harness.historyCalls, []);
-  });
+  }
 
   for (
     const { hasMiddleware, tries } of [
@@ -793,15 +808,17 @@ describe("hydration-script-builder/runtime/router", () => {
     });
   }
 
-  it("names a page without its query when going back", async () => {
-    const harness = createRouterHarness({ hasMiddleware: true, pathname: "/list", search: "?q=1" });
-    harness.window.__veryfrontHydrationComplete?.();
-    await learnAboutMiddleware(harness);
-    await harness.runtime.navigateSPA("/item");
-    await harness.listeners.popstate?.[0]?.({ state: null } as unknown as RuntimeEvent);
-    assertEquals(harness.fetchCalls.at(-1)?.url, "/_veryfront/page-data/list.json?q=1");
-    assertEquals(harness.router.pathname, "/list");
-  });
+  for (const hasMiddleware of [true, false]) {
+    it(`names a page without its query when going back, middleware: ${hasMiddleware}`, async () => {
+      const harness = createRouterHarness({ hasMiddleware, pathname: "/list", search: "?q=1" });
+      harness.window.__veryfrontHydrationComplete?.();
+      if (hasMiddleware) await learnAboutMiddleware(harness);
+      await harness.runtime.navigateSPA("/item");
+      await harness.listeners.popstate?.[0]?.({ state: null } as unknown as RuntimeEvent);
+      assertEquals(harness.fetchCalls.at(-1)?.url, "/_veryfront/page-data/list.json?q=1");
+      assertEquals(harness.router.pathname, "/list");
+    });
+  }
 
   for (const hasMiddleware of [false, true]) {
     it(`keeps the document across replicas with middleware=${hasMiddleware}`, async () => {
@@ -848,167 +865,175 @@ describe("hydration-script-builder/runtime/router", () => {
     }
   });
 
-  it("ignores a newer build in the answer of a stopped navigation", async () => {
-    const answers: Array<() => void> = [];
-    const harness = createRouterHarness({
-      hasMiddleware: true,
-      fetchImpl: (url) => {
-        const isFirst = url.includes("/one");
-        const data = {
-          pagePath: "page",
-          params: {},
-          buildVersion: { framework: "1", serverStart: isFirst ? 2 : 1 },
-        };
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          headers: { get: () => null },
-          json: () =>
-            isFirst
-              ? new Promise((resolve) => answers.push(() => resolve(data)))
-              : Promise.resolve(data),
-        });
-      },
-    });
-    harness.window.__veryfrontHydrationComplete?.();
-    await learnAboutMiddleware(harness);
-    await harness.runtime.navigateSPA("/start");
-    void harness.runtime.navigateSPA("/one");
-    for (let step = 0; step < 30; step++) await Promise.resolve();
-    void harness.runtime.navigateSPA("/two");
-    for (let step = 0; step < 60; step++) await Promise.resolve();
-    assertEquals(answers.length, 1);
-    for (const answer of answers) answer();
-    for (let step = 0; step < 30; step++) await Promise.resolve();
-
-    assertEquals(harness.historyCalls.at(-1), { method: "push", href: "/two" });
-    assertEquals(harness.window.location.href, "https://veryfront.test/");
-    void harness.runtime.navigateSPA("/one");
-    for (let step = 0; step < 60; step++) await Promise.resolve();
-    assertEquals(harness.historyCalls.at(-1)?.href, "/two", "the stopped answer is not stored");
-  });
-
-  it("shows only the newest page when the code of an earlier one arrives late", async () => {
-    for (const first of ["click", "back"]) {
-      const loads: Array<() => void> = [];
+  for (const hasMiddleware of [true, false]) {
+    it(`ignores a newer build in the answer of a stopped navigation, middleware: ${hasMiddleware}`, async () => {
+      const answers: Array<() => void> = [];
       const harness = createRouterHarness({
-        hasMiddleware: true,
-        importModuleImpl: () =>
-          new Promise((resolve) => loads.push(() => resolve({ default: () => null }))),
+        hasMiddleware,
+        fetchImpl: (url) => {
+          const isFirst = url.includes("/one");
+          const data = {
+            pagePath: "page",
+            params: {},
+            buildVersion: { framework: "1", serverStart: isFirst ? 2 : 1 },
+          };
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: () =>
+              isFirst
+                ? new Promise((resolve) => answers.push(() => resolve(data)))
+                : Promise.resolve(data),
+          });
+        },
       });
-      let renders = 0;
-      const root = { __reactRoot: { render: () => renders++ } } as unknown as RuntimeElement;
-      Object.assign(harness.document, { getElementById: () => root });
       harness.window.__veryfrontHydrationComplete?.();
-      await learnAboutMiddleware(harness);
-      const settle = async () => {
+      if (hasMiddleware) await learnAboutMiddleware(harness);
+      await harness.runtime.navigateSPA("/start");
+      void harness.runtime.navigateSPA("/one");
+      for (let step = 0; step < 30; step++) await Promise.resolve();
+      void harness.runtime.navigateSPA("/two");
+      for (let step = 0; step < 60; step++) await Promise.resolve();
+      assertEquals(answers.length, 1);
+      for (const answer of answers) answer();
+      for (let step = 0; step < 30; step++) await Promise.resolve();
+
+      assertEquals(harness.historyCalls.at(-1), { method: "push", href: "/two" });
+      assertEquals(harness.window.location.href, "https://veryfront.test/");
+      void harness.runtime.navigateSPA("/one");
+      for (let step = 0; step < 60; step++) await Promise.resolve();
+      assertEquals(harness.historyCalls.at(-1)?.href, "/two", "the stopped answer is not stored");
+    });
+  }
+
+  for (const hasMiddleware of [true, false]) {
+    it(`shows only the newest page when the code of an earlier one arrives late, middleware: ${hasMiddleware}`, async () => {
+      for (const first of ["click", "back"]) {
+        const loads: Array<() => void> = [];
+        const harness = createRouterHarness({
+          hasMiddleware,
+          importModuleImpl: () =>
+            new Promise((resolve) => loads.push(() => resolve({ default: () => null }))),
+        });
+        let renders = 0;
+        const root = { __reactRoot: { render: () => renders++ } } as unknown as RuntimeElement;
+        Object.assign(harness.document, { getElementById: () => root });
+        harness.window.__veryfrontHydrationComplete?.();
+        if (hasMiddleware) await learnAboutMiddleware(harness);
+        const settle = async () => {
+          for (let step = 0; step < 60; step++) await Promise.resolve();
+        };
+        const goTo = harness.listeners.popstate?.[0];
+        if (!goTo) throw new Error("popstate handler was not registered");
+        const page = (id: string) => ({ pagePath: id, params: { id }, isolatedClientPage: true });
+        const click = async (id: string) => {
+          harness.setNextPageData(page(id));
+          void harness.runtime.navigateSPA("/" + id);
+          await settle();
+        };
+        const goBack = async (id: string) => {
+          harness.window.location.pathname = "/" + id;
+          void goTo({ state: { pageData: page(id) } } as unknown as RuntimeEvent);
+          await settle();
+        };
+        if (first === "click") {
+          await click("early");
+          await goBack("newest");
+        } else {
+          await goBack("early");
+          await click("newest");
+        }
+        assertEquals(loads.length, 2, first);
+        loads[1]?.();
+        await settle();
+        assertEquals(harness.renderedPageParams(), { id: "newest" }, first);
+        assertEquals(renders, 1, first);
+        loads[0]?.();
+        await settle();
+        assertEquals(renders, 1, first);
+        assertEquals(harness.reloads(), 0, first);
+        const address = first === "click" ? "/newest" : "/early";
+        assertEquals(harness.window.location.href, "https://veryfront.test" + address, first);
+      }
+    });
+  }
+
+  for (const hasMiddleware of [true, false]) {
+    it(`reloads for unknown dependency versions only while the page is the newest, middleware: ${hasMiddleware}`, async () => {
+      for (const isStopped of [false, true]) {
+        const failures: Array<() => void> = [];
+        const harness: RouterHarness = createRouterHarness({
+          hasMiddleware,
+          hydrationDependencyPinningCacheKey: "on:snapshot-a",
+          importModuleImpl: () =>
+            new Promise((_resolve, reject) => failures.push(() => reject(new Error("no module")))),
+          fetchImpl: (url) =>
+            Promise.resolve(
+              url.includes("page-data")
+                ? {
+                  ...pageDataResponse("early"),
+                  json: () =>
+                    Promise.resolve({
+                      pagePath: "pages/early.tsx",
+                      params: {},
+                      isolatedClientPage: true,
+                      dependencyPinningCacheKey: "on:snapshot-a",
+                    }),
+                } as RuntimeResponse
+                : new Response("Unknown dependency snapshot", {
+                  status: 409,
+                }) as unknown as RuntimeResponse,
+            ),
+        });
+        if (hasMiddleware) await learnAboutMiddleware(harness);
+        void harness.runtime.navigateSPA("/early");
+        await flushUntil(() => failures.length === 1);
+        assertEquals(failures.length, 1, `stopped ${isStopped}`);
+        if (isStopped) void harness.runtime.navigateSPA("/newest");
+        failures[0]?.();
+        await flushUntil(() => harness.fetchCalls.length > 2);
         for (let step = 0; step < 60; step++) await Promise.resolve();
-      };
+        assertEquals(harness.reloads(), isStopped ? 0 : 1, `stopped ${isStopped}`);
+      }
+    });
+  }
+
+  for (const hasMiddleware of [true, false]) {
+    it(`keeps a stored page when an earlier navigation is still running, middleware: ${hasMiddleware}`, async () => {
+      let answer = () => {};
+      const harness = createRouterHarness({
+        hasMiddleware,
+        fetchImpl: () =>
+          new Promise((resolve) => {
+            answer = () =>
+              resolve({
+                ok: true,
+                status: 200,
+                headers: { get: () => null },
+                json: () => Promise.resolve({ pagePath: "page", params: { id: "late" } }),
+              });
+          }),
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      if (hasMiddleware) await learnAboutMiddleware(harness);
       const goTo = harness.listeners.popstate?.[0];
       if (!goTo) throw new Error("popstate handler was not registered");
-      const page = (id: string) => ({ pagePath: id, params: { id }, isolatedClientPage: true });
-      const click = async (id: string) => {
-        harness.setNextPageData(page(id));
-        void harness.runtime.navigateSPA("/" + id);
-        await settle();
-      };
-      const goBack = async (id: string) => {
-        harness.window.location.pathname = "/" + id;
-        void goTo({ state: { pageData: page(id) } } as unknown as RuntimeEvent);
-        await settle();
-      };
-      if (first === "click") {
-        await click("early");
-        await goBack("newest");
-      } else {
-        await goBack("early");
-        await click("newest");
-      }
-      assertEquals(loads.length, 2, first);
-      loads[1]?.();
-      await settle();
-      assertEquals(harness.renderedPageParams(), { id: "newest" }, first);
-      assertEquals(renders, 1, first);
-      loads[0]?.();
-      await settle();
-      assertEquals(renders, 1, first);
-      assertEquals(harness.reloads(), 0, first);
-      const address = first === "click" ? "/newest" : "/early";
-      assertEquals(harness.window.location.href, "https://veryfront.test" + address, first);
-    }
-  });
-
-  it("reloads for unknown dependency versions only while the page is the newest", async () => {
-    for (const isStopped of [false, true]) {
-      const failures: Array<() => void> = [];
-      const harness: RouterHarness = createRouterHarness({
-        hasMiddleware: true,
-        hydrationDependencyPinningCacheKey: "on:snapshot-a",
-        importModuleImpl: () =>
-          new Promise((_resolve, reject) => failures.push(() => reject(new Error("no module")))),
-        fetchImpl: (url) =>
-          Promise.resolve(
-            url.includes("page-data")
-              ? {
-                ...pageDataResponse("early"),
-                json: () =>
-                  Promise.resolve({
-                    pagePath: "pages/early.tsx",
-                    params: {},
-                    isolatedClientPage: true,
-                    dependencyPinningCacheKey: "on:snapshot-a",
-                  }),
-              } as RuntimeResponse
-              : new Response("Unknown dependency snapshot", {
-                status: 409,
-              }) as unknown as RuntimeResponse,
-          ),
-      });
-      await learnAboutMiddleware(harness);
-      void harness.runtime.navigateSPA("/early");
-      await flushUntil(() => failures.length === 1);
-      assertEquals(failures.length, 1, `stopped ${isStopped}`);
-      if (isStopped) void harness.runtime.navigateSPA("/newest");
-      failures[0]?.();
-      await flushUntil(() => harness.fetchCalls.length > 2);
+      void harness.runtime.navigateSPA("/one");
+      void goTo({ state: null } as unknown as RuntimeEvent);
+      await goTo(
+        {
+          state: { pageData: { pagePath: "page", params: { id: "stored" } } },
+        } as unknown as RuntimeEvent,
+      );
+      answer();
       for (let step = 0; step < 60; step++) await Promise.resolve();
-      assertEquals(harness.reloads(), isStopped ? 0 : 1, `stopped ${isStopped}`);
-    }
-  });
 
-  it("keeps a stored page when an earlier navigation is still running", async () => {
-    let answer = () => {};
-    const harness = createRouterHarness({
-      hasMiddleware: true,
-      fetchImpl: () =>
-        new Promise((resolve) => {
-          answer = () =>
-            resolve({
-              ok: true,
-              status: 200,
-              headers: { get: () => null },
-              json: () => Promise.resolve({ pagePath: "page", params: { id: "late" } }),
-            });
-        }),
+      assertEquals(harness.fetchCalls.length, 1);
+      assertEquals(harness.router.params, { id: "stored" });
+      assertEquals(harness.historyCalls, []);
     });
-    harness.window.__veryfrontHydrationComplete?.();
-    await learnAboutMiddleware(harness);
-    const goTo = harness.listeners.popstate?.[0];
-    if (!goTo) throw new Error("popstate handler was not registered");
-    void harness.runtime.navigateSPA("/one");
-    void goTo({ state: null } as unknown as RuntimeEvent);
-    await goTo(
-      {
-        state: { pageData: { pagePath: "page", params: { id: "stored" } } },
-      } as unknown as RuntimeEvent,
-    );
-    answer();
-    for (let step = 0; step < 60; step++) await Promise.resolve();
-
-    assertEquals(harness.fetchCalls.length, 1);
-    assertEquals(harness.router.params, { id: "stored" });
-    assertEquals(harness.historyCalls, []);
-  });
+  }
 
   it("limits page-data prefetches to two active requests", async () => {
     const pendingResolvers: Array<(value: RuntimeResponse) => void> = [];
@@ -1358,6 +1383,147 @@ describe("hydration-script-builder/runtime/router", () => {
       }
     });
 
+    for (const [stalled, limit, requestCount] of [["response", 10_000, 3], ["body", 60_000, 1]]) {
+      it(`loads the page when the ${stalled} of its data never ends`, async () => {
+        for (const isGoingBack of [false, true]) {
+          const timeouts: Array<{ delay: number; stop: () => void }> = [];
+          let requests = 0;
+          const harness = createRouterHarness({
+            pathname: "/slow",
+            timeouts,
+            repeatsRequests: true,
+            fetchImpl: (_url, init) => {
+              requests++;
+              const signal = init?.signal as AbortSignal;
+              const untilStopped = () =>
+                new Promise<never>((_resolve, reject) => {
+                  signal.addEventListener("abort", () => reject(signal.reason as Error));
+                });
+              return stalled === "response"
+                ? untilStopped()
+                : Promise.resolve({ ok: true, status: 200, json: untilStopped });
+            },
+          });
+          harness.window.__veryfrontHydrationComplete?.();
+          const settle = async () => {
+            for (let step = 0; step < 40; step++) await Promise.resolve();
+          };
+          const navigation = isGoingBack
+            ? harness.runtime.navigateSPA("/slow", "none", true)
+            : harness.runtime.navigateSPA("/next");
+          await settle();
+          for (const { delay, stop } of timeouts) {
+            if (delay === limit) stop();
+            await settle();
+          }
+          await navigation;
+          assertEquals(
+            [requests, harness.reloads(), harness.window.location.href],
+            isGoingBack
+              ? [requestCount, 1, "https://veryfront.test/slow"]
+              : [requestCount, 0, "https://veryfront.test/next"],
+          );
+        }
+      });
+    }
+
+    it("stays where it is when the browser stops the request", async () => {
+      const stopped = new DOMException("stopped", "AbortError");
+      const harness = createRouterHarness({
+        pathname: "/home",
+        fetchImpl: () =>
+          Promise.resolve({ ok: true, status: 200, json: () => Promise.reject(stopped) }),
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      await harness.runtime.navigateSPA("/next");
+      assertEquals(
+        [harness.reloads(), harness.window.location.href],
+        [0, "https://veryfront.test/home"],
+      );
+    });
+
+    it("stops reading the data of a page the visitor has left", async () => {
+      const signals: AbortSignal[] = [];
+      const harness = createRouterHarness({
+        fetchImpl: (url, init) => {
+          if (init?.signal) signals.push(init.signal as AbortSignal);
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () =>
+              url.includes("slow")
+                ? new Promise(() => {})
+                : Promise.resolve({ pagePath: "page", params: {} }),
+          });
+        },
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      void harness.runtime.navigateSPA("/slow");
+      for (let step = 0; step < 40; step++) await Promise.resolve();
+      void harness.runtime.navigateSPA("/next");
+      assertEquals(signals[0]?.aborted, true);
+    });
+
+    it("adds no second history entry for a quick click that another router also handles", async () => {
+      const harness = createRouterHarness({});
+      harness.window.__veryfrontHydrationComplete?.();
+      harness.window.veryFrontRouter = { navigationSequence: 1, isOpening: () => false };
+      harness.window.location.href = "https://veryfront.test/next";
+      const first = harness.runtime.navigateSPA("/first");
+      await harness.runtime.navigateSPA("/next");
+      await first;
+      for (let step = 0; step < 40; step++) await Promise.resolve();
+      await harness.runtime.navigateSPA("/other");
+      harness.window.location.href = "https://veryfront.test/twice";
+      const twice = harness.runtime.navigateSPA("/twice");
+      await harness.runtime.navigateSPA("/twice");
+      await twice;
+      assertEquals(harness.historyCalls, [
+        { method: "replace", href: "/next" },
+        { method: "push", href: "/other" },
+        { method: "replace", href: "/twice" },
+      ]);
+    });
+
+    it("lets another router take a quick click first and opens only the newest page", async () => {
+      const laterTasks: Array<() => void> = [];
+      const harness = createRouterHarness({
+        laterTasks,
+        fetchImpl: (url) =>
+          url.includes("slow") ? new Promise(() => {}) : Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ pagePath: "page", params: {} }),
+          }),
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      harness.window.veryFrontRouter = { navigationSequence: 1, isOpening: () => false };
+      const settle = async () => {
+        for (let step = 0; step < 40; step++) await Promise.resolve();
+      };
+      const runLaterTasks = async () => {
+        for (const task of laterTasks.splice(0)) task();
+        await settle();
+      };
+      await harness.runtime.navigateSPA("/kept");
+      harness.historyCalls.length = 0;
+
+      void harness.runtime.navigateSPA("/slow");
+      void harness.runtime.navigateSPA("/kept");
+      await settle();
+      assertEquals(harness.historyCalls, []);
+      harness.window.location.href = "https://veryfront.test/kept";
+      await runLaterTasks();
+      assertEquals(harness.historyCalls, [{ method: "replace", href: "/kept" }]);
+
+      void harness.runtime.navigateSPA("/slow");
+      void harness.runtime.navigateSPA("/kept");
+      await settle();
+      await harness.runtime.navigateSPA("/other");
+      await runLaterTasks();
+      assertEquals(harness.historyCalls.slice(1), [{ method: "push", href: "/other" }]);
+    });
+
     it("keeps the hash of an entry when both routers leave going back to the browser", async () => {
       const harness = createRouterHarness({ hasMiddleware: true, pathname: "/guide" });
       harness.window.veryFrontRouter = { navigationSequence: 1, isOpening: () => false };
@@ -1489,14 +1655,14 @@ describe("hydration-script-builder/runtime/router", () => {
       const harness = createRouterHarness({
         fetchImpl: (url) => {
           urls.push(url);
-          const isFirst = urls.length === 1;
+          const isOld = url.startsWith("/_veryfront/");
           const answer = {
-            ok: !isFirst,
-            status: isFirst ? 403 : 200,
-            headers: { get: () => isFirst ? "page-address" : null },
+            ok: !isOld,
+            status: isOld ? 403 : 200,
+            headers: { get: () => isOld ? "page-address" : null },
             json: () => Promise.resolve({ pagePath: "page", params: {} }),
           };
-          return isFirst
+          return urls.length === 1
             ? new Promise((resolve) => refuse = () => resolve(answer))
             : Promise.resolve(answer);
         },
@@ -1508,6 +1674,7 @@ describe("hydration-script-builder/runtime/router", () => {
       for (let step = 0; step < 60; step++) await Promise.resolve();
       assertEquals(urls, [
         "/_veryfront/page-data/first.json",
+        "/_veryfront/page-data/newest.json",
         "https://veryfront.test/newest?__vf_page_data=1",
       ]);
       assertEquals(harness.historyCalls.at(-1), { method: "push", href: "/newest" });
@@ -1599,45 +1766,49 @@ describe("hydration-script-builder/runtime/router", () => {
       assertEquals(harness.window.location.href, "https://veryfront.test/members/");
     });
 
-    it("asks again before it shows a page that was refused meanwhile", async () => {
-      let isOpen = true;
-      const urls: string[] = [];
-      const harness = createRouterHarness({
-        hasMiddleware: true,
-        fetchImpl: (url) => {
-          urls.push(url);
-          return Promise.resolve({
-            ok: isOpen,
-            status: isOpen ? 200 : 403,
-            json: () => Promise.resolve({ pagePath: "page", params: {} }),
-          });
-        },
+    for (const hasMiddleware of [true, false]) {
+      it(`asks again before it shows a page that was refused meanwhile, middleware: ${hasMiddleware}`, async () => {
+        let isOpen = true;
+        const urls: string[] = [];
+        const harness = createRouterHarness({
+          hasMiddleware,
+          fetchImpl: (url) => {
+            urls.push(url);
+            return Promise.resolve({
+              ok: isOpen,
+              status: isOpen ? 200 : 403,
+              json: () => Promise.resolve({ pagePath: "page", params: {} }),
+            });
+          },
+        });
+        harness.window.__veryfrontHydrationComplete?.();
+        if (hasMiddleware) await learnAboutMiddleware(harness);
+        await harness.runtime.navigateSPA("/members");
+        isOpen = false;
+        // The stored page is shown once more while the server is asked.
+        await harness.runtime.navigateSPA("/members");
+        for (let step = 0; step < 20; step++) await Promise.resolve();
+        await harness.runtime.navigateSPA("/members");
+        assertEquals([urls.length, harness.window.location.href], [
+          3,
+          "https://veryfront.test/members",
+        ]);
       });
-      harness.window.__veryfrontHydrationComplete?.();
-      await learnAboutMiddleware(harness);
-      await harness.runtime.navigateSPA("/members");
-      isOpen = false;
-      // The stored page is shown once more while the server is asked.
-      await harness.runtime.navigateSPA("/members");
-      for (let step = 0; step < 20; step++) await Promise.resolve();
-      await harness.runtime.navigateSPA("/members");
-      assertEquals([urls.length, harness.window.location.href], [
-        3,
-        "https://veryfront.test/members",
-      ]);
-    });
+    }
 
-    it("asks the server again on the next click", async () => {
-      const harness = createRouterHarness({ hasMiddleware: true });
-      harness.window.__veryfrontHydrationComplete?.();
-      await learnAboutMiddleware(harness);
-      harness.setNextPageData({ redirect: { destination: "/first" } });
-      await harness.runtime.navigateSPA("/from");
-      harness.setNextPageData({ redirect: { destination: "/second" } });
-      await harness.runtime.navigateSPA("/from");
+    for (const hasMiddleware of [true, false]) {
+      it(`asks the server again on the next click, middleware: ${hasMiddleware}`, async () => {
+        const harness = createRouterHarness({ hasMiddleware });
+        harness.window.__veryfrontHydrationComplete?.();
+        if (hasMiddleware) await learnAboutMiddleware(harness);
+        harness.setNextPageData({ redirect: { destination: "/first" } });
+        await harness.runtime.navigateSPA("/from");
+        harness.setNextPageData({ redirect: { destination: "/second" } });
+        await harness.runtime.navigateSPA("/from");
 
-      assertEquals(harness.window.location.href, "https://veryfront.test/second");
-    });
+        assertEquals(harness.window.location.href, "https://veryfront.test/second");
+      });
+    }
 
     it("resolves relative redirects against the route being navigated to", async () => {
       const cases = [
@@ -1844,7 +2015,7 @@ describe("hydration-script-builder/runtime/router", () => {
 
       assertEquals(
         harness.replacedHrefs(),
-        ["https://veryfront.test/server-only"],
+        ["https://veryfront.test/server-only?tab=x"],
         "history traversal is already on the target entry; the fallback must replace it",
       );
       assertEquals(
@@ -2090,7 +2261,9 @@ describe("hydration-script-builder/runtime/router", () => {
         Object.assign(harness.window.location, { search: search });
         await harness.listeners.popstate?.[0]?.({ state: null } as unknown as RuntimeEvent);
         const requests = harness.fetchCalls.map((call) => call.url);
-        assertEquals([requests, harness.router.params], [["/_veryfront/page-data/guide.json"], {}]);
+        assertEquals([requests, harness.router.params], [[
+          `/_veryfront/page-data/guide.json${search}`,
+        ], {}]);
       }
     });
 
