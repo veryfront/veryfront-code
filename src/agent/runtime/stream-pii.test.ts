@@ -134,6 +134,27 @@ describe("streamed assistant PII", () => {
       '```js\nconst s = "`";\nconst n = +15551234567;\n```\nCall [PHONE]',
     ],
     ["``code +15551234567`` Call +4915112345678", "``code +15551234567`` Call [PHONE]"],
+    [
+      "An unmatched ` character.\n\nCall +4915112345678",
+      "An unmatched ` character.\n\nCall [PHONE]",
+    ],
+    [
+      "An unmatched `` delimiter.\n\nCall +4915112345678",
+      "An unmatched `` delimiter.\n\nCall [PHONE]",
+    ],
+    [
+      "https://example.org/!+15551234567 Call +4915112345678",
+      "https://example.org/!+15551234567 Call [PHONE]",
+    ],
+    [
+      "An unmatched ` character.\n\nCall +4915112345678",
+      "An unmatched ` character.\n\nCall [PHONE]",
+    ],
+    [
+      "An unmatched `` delimiter.\n\nCall +4915112345678",
+      "An unmatched `` delimiter.\n\nCall [PHONE]",
+    ],
+    ["a+1555-1234567", "a[PHONE]"],
     ["+15551234567", "[PHONE]"],
     ["+4915112345678", "[PHONE]"],
     ["+442079460958", "[PHONE]"],

@@ -184,6 +184,8 @@ function phoneNumberPattern(): RegExp {
   const shapes = [
     // `+1 555 123 4567`, `+1.5551234567`, `+1(555) 123-4567`
     String.raw`\+\d{1,3}(?:${gap}|(?=\())${anyNumber}`,
+    // Identifier-adjacent numbers still need a separator.
+    String.raw`(?!\+\d{11,13}\b)(?<=\w)\+\d{1,3}${anyNumber}`,
     // A compact number is handled separately, with its surrounding context.
     String.raw`(?!\+\d{10}\b)(?<!\w)\+${anyNumber}`,
     // `(555) 123-4567`, `(555)1234567`, `555) 123-4567`
@@ -309,11 +311,11 @@ function compactPhonePattern(): RegExp {
   const number = String.raw`\+[1-9]\d{7,14}${end}`;
   const tokens = [
     String.raw`\x60{3}[\s\S]*?(?:\x60{3}|(?![\s\S]))`,
-    String.raw`\x60{2}[\s\S]*?(?:\x60{2}|(?![\s\S]))`,
-    String.raw`\x60[^\x60]*(?:\x60|(?![\s\S]))`,
+    String.raw`\x60{2}[^\n]*?\x60{2}`,
+    String.raw`\x60[^\x60\n]*\x60`,
     String.raw`\bhttps?://[^\s<>"\x60]*`,
     String.raw`^\+(?![1-9]\d{7,14}${end})[^\n]*`,
-    String.raw`(?<![\w/?.=&+\x60-])(${number})`,
+    String.raw`(?<![\w/?.=&+-])(${number})`,
   ];
   return new RegExp(joinPrivateArray(tokens, "|"), "gm");
 }
@@ -857,6 +859,9 @@ export function createStreamingPIIFilter(json = false) {
     };
   }
   const boundary = /[^A-Z0-9_@.%+():/?=&`\s-]|(?<![0-9)])\s/iy;
+  const urlPrefix = /\bhttps?:\/\/$/i;
+  const urlEnd = /[\s<>"`]/;
+  let inUrl = false;
   let codeDelimiter = 0;
   let ticks = 0;
   let addedLine = false;
@@ -882,6 +887,16 @@ export function createStreamingPIIFilter(json = false) {
       let end = 0;
       for (let index = previous; index < pending.length; index++) {
         const code = privateTextCharCodeAt(pending, index);
+        if (
+          inUrl && applyRegExp(regexpExec, urlEnd, [privateTextSlice(pending, index, index + 1)])
+        ) {
+          inUrl = false;
+        }
+        if (
+          code === SLASH && applyRegExp(regexpExec, urlPrefix, [
+            privateTextSlice(pending, index > 8 ? index - 8 : 0, index + 1),
+          ])
+        ) inUrl = true;
         if (code === 96) {
           ticks++;
           continue;
@@ -894,7 +909,7 @@ export function createStreamingPIIFilter(json = false) {
         if (lineStart && code === 43) addedLine = true;
         lineStart = code === 10;
         if (lineStart) addedLine = false;
-        if (codeDelimiter || addedLine) continue;
+        if (inUrl || codeDelimiter || addedLine) continue;
         boundary.lastIndex = index;
         const match = applyRegExp(regexpExec, boundary, [pending]) as RegExpExecArray | null;
         if (match?.index === index && !isHeld(index + 1)) end = index + 1;
