@@ -880,11 +880,6 @@ function inputPropertySchema(
     : { type: field.type === "string[]" ? "array" : field.type };
   schema.description = removeCredentialNames(field.description, credentialNames);
   if (field.type === "string[]") schema.items = { type: "string" };
-  if (
-    getOwnPropertyDescriptor(field, "nullable")?.value === true && typeof schema.type === "string"
-  ) {
-    schema.type = [schema.type, "null"];
-  }
   const patternDescriptor = getOwnPropertyDescriptor(field, "pattern");
   const pattern = patternDescriptor && "value" in patternDescriptor
     ? patternDescriptor.value

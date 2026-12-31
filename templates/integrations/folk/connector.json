@@ -397,7 +397,6 @@
           "industry": {
             "type": "string",
             "description": "Industry; null clears it",
-            "nullable": true,
             "inputSchema": {
               "type": [
                 "string",
@@ -410,7 +409,6 @@
           "employeeRange": {
             "type": "string",
             "description": "Employee range; null clears it",
-            "nullable": true,
             "inputSchema": {
               "type": [
                 "string",
@@ -814,7 +812,6 @@
           "dueTime": {
             "type": "string",
             "description": "Due time (HH:mm); null clears it",
-            "nullable": true,
             "inputSchema": {
               "type": [
                 "string",
@@ -837,7 +834,6 @@
           "recurrenceFrequency": {
             "type": "string",
             "description": "Recurrence frequency; null makes the task one-off",
-            "nullable": true,
             "inputSchema": {
               "type": [
                 "string",
@@ -934,7 +930,6 @@
           "dueTime": {
             "type": "string",
             "description": "Due time (HH:mm); null clears it",
-            "nullable": true,
             "inputSchema": {
               "type": [
                 "string",
@@ -948,7 +943,6 @@
           "description": {
             "type": "string",
             "description": "Task description in markdown; null clears it",
-            "nullable": true,
             "inputSchema": {
               "type": [
                 "string",
@@ -961,7 +955,6 @@
           "recurrenceFrequency": {
             "type": "string",
             "description": "Recurrence frequency; null makes the task one-off",
-            "nullable": true,
             "inputSchema": {
               "type": [
                 "string",

@@ -222,15 +222,5 @@ describe("folk high-priority operations", () => {
     };
     assertEquals(parameters.properties.dueTime!.type, ["string", "null"]);
     assertEquals(parameters.properties.title!.type, "string");
-    const bare = toolDefinition(
-      { ...spec, id: spec.id! },
-      {
-        method: "PATCH",
-        url: "https://api.folk.app/v1/tasks",
-        body: { title: { type: "string", description: "Title", nullable: true } },
-      },
-      [],
-    ).parameters as { properties: Record<string, { type: unknown }> };
-    assertEquals(bare.properties.title!.type, ["string", "null"]);
   });
 });

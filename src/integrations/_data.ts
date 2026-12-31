@@ -25637,7 +25637,6 @@ export const connectors: IntegrationConfig[] = [
               "maxLength": 1000,
               "description": "Industry; null clears it",
             },
-            "nullable": true,
           },
           "employeeRange": {
             "type": "string",
@@ -25657,7 +25656,6 @@ export const connectors: IntegrationConfig[] = [
               ],
               "description": "Employee range; null clears it",
             },
-            "nullable": true,
           },
           "emails": {
             "type": "array",
@@ -25980,7 +25978,6 @@ export const connectors: IntegrationConfig[] = [
               "minLength": 5,
               "description": "Due time (HH:mm); null clears it",
             },
-            "nullable": true,
           },
           "description": {
             "type": "string",
@@ -25999,7 +25996,6 @@ export const connectors: IntegrationConfig[] = [
               "enum": ["weekday", "weekly", "biweekly", "monthly", "quarterly", "yearly", null],
               "description": "Recurrence frequency; null makes the task one-off",
             },
-            "nullable": true,
           },
           "assignedUsers": {
             "type": "array",
@@ -26074,7 +26070,6 @@ export const connectors: IntegrationConfig[] = [
               "minLength": 5,
               "description": "Due time (HH:mm); null clears it",
             },
-            "nullable": true,
           },
           "description": {
             "type": "string",
@@ -26084,7 +26079,6 @@ export const connectors: IntegrationConfig[] = [
               "maxLength": 10000,
               "description": "Task description in markdown; null clears it",
             },
-            "nullable": true,
           },
           "recurrenceFrequency": {
             "type": "string",
@@ -26094,7 +26088,6 @@ export const connectors: IntegrationConfig[] = [
               "enum": ["weekday", "weekly", "biweekly", "monthly", "quarterly", "yearly", null],
               "description": "Recurrence frequency; null makes the task one-off",
             },
-            "nullable": true,
           },
           "assignedUsers": {
             "type": "array",

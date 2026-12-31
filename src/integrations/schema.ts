@@ -166,9 +166,6 @@ export const getIntegrationEndpointBodyFieldSchema = defineSchema((v) =>
     // model-facing schema. Pins provider safety switches such as a read-only
     // access mode on a tool published as read-only.
     fixed: v.boolean().optional(),
-    // Accepts an explicit JSON null and sends it as is, for providers that
-    // clear a value on null and keep it when the field is left out.
-    nullable: v.boolean().optional(),
     // "base64": the string value is base64-decoded before sending. With
     // bodyMode "form-data" the field becomes a binary part; with "raw" the
     // decoded bytes become the request body.

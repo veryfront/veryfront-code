@@ -26,8 +26,6 @@ interface IntegrationEndpointBodyField {
   description: string;
   inputSchema?: Record<string, unknown>;
   required?: boolean;
-  /** Accept an explicit JSON `null`, which providers read as "clear this value". */
-  nullable?: boolean;
 }
 
 export type IntegrationHistoricalSummaryFieldKind =

@@ -399,10 +399,22 @@ function fieldValue(
   return { present: true, value };
 }
 
-/** Only an own `nullable: true` admits null, so prototype pollution cannot. */
+/**
+ * A body field admits null only when its own `inputSchema` type lists "null",
+ * so the model-facing schema and this check agree. The nested schema validator
+ * still checks the null against the rest of that schema.
+ */
 function fieldIsNullable(field: IntegrationEndpointParam | IntegrationEndpointBodyField): boolean {
-  const descriptor = getOwnPropertyDescriptor(field, "nullable");
-  return descriptor !== undefined && "value" in descriptor && descriptor.value === true;
+  const schema = getOwnPropertyDescriptor(field, "inputSchema")?.value as
+    | Record<string, unknown>
+    | undefined;
+  if (!schema) return false;
+  const type = getOwnPropertyDescriptor(schema, "type")?.value;
+  if (!arrayIsArray(type)) return false;
+  for (let index = 0; index < type.length; index++) {
+    if (type[index] === "null") return true;
+  }
+  return false;
 }
 
 /** A fixed field always sends its catalog default; only an own `fixed: true` counts. */
