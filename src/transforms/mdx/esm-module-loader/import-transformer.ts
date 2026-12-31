@@ -618,12 +618,12 @@ async function projectFileModuleAddress(
     !isContainedProjectAliasPath(path)
   ) return null;
 
+  // With the added ending, an existing file's address never selects a sibling.
+  const address = `/_vf_modules/${path}.js`;
   if (!(await isFileOnDisk(filePath))) {
     // `lib/data` names `lib/data.ts` or `lib/data/index.ts`, and `lib/data.js` can name either too.
-    return `/_vf_modules/${stringEndsWith(path, ".js") ? path : `${path}.js`}`;
+    return stringEndsWith(path, ".js") ? `/_vf_modules/${path}` : address;
   }
-  // With the added ending, the address names exactly this file, not a sibling.
-  const address = `/_vf_modules/${path}.js`;
   if (stringEndsWith(path, ".mdx")) return address;
   const ext = (IntrinsicReflectApply(
     RegExpPrototypeExec,
