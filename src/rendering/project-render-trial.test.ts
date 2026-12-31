@@ -251,7 +251,7 @@ describe("rendering/project-render-trial", () => {
     await trial.run((options) => {
       gate.add(options.provisional, () => true);
       gate.admitsRequest("POST", other.mark);
-      return Promise.reject(options.provisional.signal.reason);
+      return Promise.reject(new Error("ended", { cause: options.provisional.signal.reason }));
     });
     trial.renderedHere();
     assertEquals([logged[0]?.outcome, logged[0]?.reason], ["interrupted", "other-page-sends"]);

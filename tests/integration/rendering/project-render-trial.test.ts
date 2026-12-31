@@ -230,15 +230,17 @@ throw result;`,
 
   it("renders a page here while the project has no free worker, and tries it again", async () => {
     await inStage("trial-full", "trial", { "pages/a.tsx": page("a") }, async (trial) => {
-      {
-        using _full = stub(
-          getWorkerPool(),
-          "execute",
-          () => Promise.reject(new WorkerPoolLimitError("project_queue_full", "full")),
-        );
+      const full = stub(
+        getWorkerPool(),
+        "execute",
+        () => Promise.reject(new WorkerPoolLimitError("project_queue_full", "full")),
+      );
+      try {
         await assertShown(await trial.visit("/a"), "shown");
-        assertEquals(takeRuns(), ["a"]);
+      } finally {
+        full.restore();
       }
+      assertEquals(takeRuns(), ["a"]);
       await assertShown(await trial.visit("/a"), "shown");
       assertEquals(takeRuns(), []);
       assertEquals(trial.outcomes, [
