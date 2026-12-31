@@ -21,14 +21,19 @@ Deno.test("release announcements have a lightweight hourly, quiet and manual ent
   const job = record(jobs.announce);
   assertEquals(job.concurrency, { group: "veryfront-current-release", queue: "max" });
   assert(String(job.if).includes("github.ref == 'refs/heads/main'"));
-  assert(String(job.if).includes("vars.FRAMEWORK_QUIET_ANNOUNCEMENT_DISABLED != 'true'"));
+  assertEquals(
+    job.if,
+    "${{ github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || github.event.schedule == '17 * * * *' || vars.FRAMEWORK_QUIET_ANNOUNCEMENT_DISABLED != 'true') }}",
+  );
   assertEquals(job.permissions, { contents: "write" });
   const steps = (job.steps as unknown[]).map(record);
   const checkout = steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
   assertEquals(record(checkout?.with)["persist-credentials"], false);
   const dispatch = steps.find((step) => step.name === "Select and announce release");
   assertEquals(dispatch?.run, "node scripts/ci/release-announcement.mjs");
-  assert(String(record(dispatch?.env).MODE).includes("github.event.schedule == '17 * * * *'"));
-  assert(String(record(dispatch?.env).MODE).includes("'quiet'"));
+  assertEquals(
+    record(dispatch?.env).MODE,
+    "${{ inputs.mode || (github.event_name == 'schedule' && (github.event.schedule == '17 * * * *' && 'schedule' || 'quiet') || 'manual') }}",
+  );
   assertEquals(record(dispatch?.env).VERSION, "${{ inputs.version }}");
 });

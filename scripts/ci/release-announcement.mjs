@@ -70,6 +70,11 @@ function validateReceipt(receipt) {
     throw new Error("Invalid announcement timestamp");
   }
 }
+function quietWindowOpen(currentVersion, receipt, now) {
+  return receipt && currentVersion.includes("-") &&
+    compareVersions(currentVersion, receipt.version) > 0 &&
+    now - Date.parse(receipt.announced_at) >= 30 * 60_000;
+}
 /** currentVersion is the provenance-verified validated-release record. */
 export function selectAnnouncement(
   {
@@ -100,8 +105,7 @@ export function selectAnnouncement(
   if (!published.includes(currentVersion)) return null;
   if (receipt && compareVersions(currentVersion, receipt.version) <= 0) return null;
   if (mode === "quiet") {
-    if (!receipt || !currentVersion.includes("-")) return null;
-    if (now - Date.parse(receipt.announced_at) < 30 * 60_000) return null;
+    if (!quietWindowOpen(currentVersion, receipt, now)) return null;
     const pending = published.filter((version) =>
       version.includes("-") && compareVersions(version, receipt.version) > 0
     );
@@ -259,11 +263,10 @@ export async function main() {
     mode === "publish" && process.env.VERSION?.includes("-") &&
     process.env.VERSION !== current.version
   ) return;
+  const now = Date.now();
   if (mode === "quiet") {
     validateReceipt(receipt);
-    if (!receipt || !current.version.includes("-") ||
-      compareVersions(current.version, receipt.version) <= 0 ||
-      Date.now() - Date.parse(receipt.announced_at) < 30 * 60_000) {
+    if (!quietWindowOpen(current.version, receipt, now)) {
       console.log(JSON.stringify({ announced: false, version: current.version }));
       return;
     }
@@ -272,7 +275,8 @@ export async function main() {
   // one tag per line instead of complete release objects.
   const tagPages = gh([
     "api",
-    "--paginate",
+    // Quiet polling is bounded; hourly and publication modes retain the full history.
+    ...(mode === "quiet" ? [] : ["--paginate"]),
     "repos/veryfront/veryfront/releases?per_page=100",
     "--jq",
     mode === "quiet"
@@ -286,6 +290,7 @@ export async function main() {
   const selection = selectAnnouncement({
     versions,
     publishedAt,
+    now,
     mode,
     currentVersion: current.version,
     receipt,

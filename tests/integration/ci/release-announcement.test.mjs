@@ -199,14 +199,17 @@ function runMain(
   const directory = mkdtempSync(join(tmpdir(), "announcement-fixture-"));
   try {
     const state = join(directory, "state.json"), log = join(directory, "calls.jsonl");
+    let fixtureReceipt = existing ? receipt : null;
+    if (quiet) {
+      fixtureReceipt = {
+        ...receipt,
+        announced_at: new Date(Date.now() - 31 * 60_000).toISOString(),
+      };
+    }
     writeFileSync(
       state,
       JSON.stringify({
-        receipt: quiet
-          ? { ...receipt, announced_at: new Date(Date.now() - 31 * 60_000).toISOString() }
-          : existing
-          ? receipt
-          : null,
+        receipt: fixtureReceipt,
         current: { version: newerPointer ? "1.2.4-rc.2" : "1.2.3-rc.1" },
       }),
     );
@@ -227,7 +230,7 @@ if (args[0] === 'release' && args[1] === 'view') {
   else if (args[2] === 'current-release') console.log(JSON.stringify(state.current));
   else if (state.receipt) console.log(JSON.stringify(state.receipt));
   else { console.error('release not found'); process.exit(1); }
-} else if (args[0] === 'api' && args.includes('--paginate')) {
+} else if (args[0] === 'api' && args[1] !== undefined && args.some(arg => arg.startsWith('repos/veryfront/veryfront/releases?'))) {
   const query = args[args.indexOf('--jq')+1];
   if (query === '.[] | select(.draft == false) | .tag_name') console.log('v1.2.3-rc.1\\nv1.2.3-rc.2\\nv1.2.3\\nv1.2.4-rc.2');
   else if (query.includes('.published_at')) {
@@ -376,6 +379,11 @@ test("real CLI quiet schedule reads publication timestamps and announces eligibl
   const { result, calls, state } = runMain({ quiet: true });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).reason, "quiet");
+  const releaseList = calls.find((call) =>
+    call.args.includes("repos/veryfront/veryfront/releases?per_page=100")
+  );
+  assert(releaseList);
+  assert(!releaseList.args.includes("--paginate"));
   assert.equal(calls.filter((call) => call.args[1]?.endsWith("/dispatches")).length, 8);
   assert.equal(state.receipt.version, rc(2));
 });
