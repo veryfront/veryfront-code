@@ -52,7 +52,7 @@ function importEmptyModule(): Promise<unknown> {
 async function runReset(): Promise<void> {
   // Native await never calls a Promise's mutable then or species hooks. The
   // first await lets every call made in the same job share this import.
-  await undefined;
+  await undefined; // NOSONAR S4123: yielding here coalesces resets without calling mutable Promise hooks.
   pendingReset = undefined;
   try {
     await (IntrinsicReflectApply(AsyncResourceRunInAsyncScope, hostContext, [

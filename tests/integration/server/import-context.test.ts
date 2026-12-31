@@ -15,7 +15,8 @@ let moduleCount = 0;
 /** A module that has not been evaluated in this process yet. */
 function freshModule(body = ""): string {
   moduleCount++;
-  return `data:text/javascript,${encodeURIComponent(`${body}\n//${moduleCount}`)}`;
+  const source = `${body}\n//${moduleCount}`;
+  return `data:text/javascript,${encodeURIComponent(source)}`;
 }
 
 function scopeName(): string | undefined {
