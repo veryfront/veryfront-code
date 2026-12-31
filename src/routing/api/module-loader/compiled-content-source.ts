@@ -8,7 +8,6 @@ import * as pathHelper from "#veryfront/compat/path";
 import {
   assertContentLimit,
   isInBackground,
-  isLongContent,
 } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { isContentModulePath } from "./isolated-page-entry.ts";
@@ -22,19 +21,37 @@ export interface ContentCompileInput {
   studioEmbed?: boolean;
 }
 
-/** Whether reading `value` always gives the same: no functions, accessors or classes but Date. */
-function isPlainData(value: unknown): boolean {
-  if (typeof value === "function") return false;
-  if (typeof value !== "object" || value === null) return true;
-  const own = Object.values(Object.getOwnPropertyDescriptors(value));
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype === Date.prototype) return own.length === 0;
-  return (prototype === null || prototype === Object.prototype || prototype === Array.prototype) &&
-    own.every((property) => "value" in property && isPlainData(property.value));
-}
-
 /** Longer frontmatter gives no key, so its page is built each time. */
 const MAX_KEY_FRONTMATTER_CHARS = 200_000;
+
+/**
+ * Whether `frontmatter` is short and reads the same each time: no functions,
+ * accessors or classes but Date. Runs none of its code, and stops at the limit
+ * also when a few values are used many times.
+ */
+function isShortPlainData(frontmatter: Record<string, unknown>): boolean {
+  let left = MAX_KEY_FRONTMATTER_CHARS;
+  const values: unknown[] = [frontmatter];
+  while (values.length > 0) {
+    const value = values.pop();
+    left -= typeof value === "string" ? value.length : 1;
+    if (left < 0 || typeof value === "function") return false;
+    if (typeof value !== "object" || value === null) continue;
+    const own = Object.entries(Object.getOwnPropertyDescriptors(value));
+    const prototype = Object.getPrototypeOf(value);
+    if (
+      prototype === Date.prototype
+        ? own.length > 0
+        : prototype !== null && prototype !== Object.prototype && prototype !== Array.prototype
+    ) return false;
+    for (const [key, property] of own) {
+      left -= key.length;
+      if (left < 0 || !("value" in property)) return false;
+      values.push(property.value);
+    }
+  }
+  return true;
+}
 
 /**
  * Names everything `inputs` adds to a build, so two builds share a name only
@@ -47,9 +64,7 @@ export function contentInputsKey(
   try {
     const parts: unknown[] = [];
     for (const [path, { frontmatter = {}, studioEmbed }] of inputs) {
-      if (!isPlainData(frontmatter) || isLongContent("", frontmatter)) {
-        return undefined;
-      }
+      if (!isShortPlainData(frontmatter)) return undefined;
       // The compiler puts the frontmatter in the module as this same JSON. A
       // given name also hides the file's own value, even when JSON drops it,
       // and the compiler compares `prose` with `false` before serializing.

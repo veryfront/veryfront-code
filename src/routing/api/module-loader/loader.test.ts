@@ -1456,11 +1456,15 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       // Frontmatter that cannot be named is built each time.
       const cycle: Record<string, unknown> = { title: "one" };
       cycle.self = cycle;
+      // Thirty lists in the source, a billion values when each use counts.
+      let aliased: unknown[] = ["one"];
+      for (let depth = 0; depth < 30; depth++) aliased = [aliased, aliased];
       const unnamed = [
         cycle,
         { title: 1n },
         { title: "x".repeat(200_001) },
         { items: new Array(50_000) },
+        { items: aliased },
         { toJSON: (key: string) => key },
         { title: { toJSON: () => "one" } },
         {
