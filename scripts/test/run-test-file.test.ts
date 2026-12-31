@@ -93,6 +93,20 @@ describe("test:file task command", () => {
     assertEquals(groups[1]!.slice(-2), ["--filter", "audit"]);
   });
 
+  it("stops a marker batch on its first assertion without changing peers", () => {
+    const marker = "tests/integration/security/project-code-marker.test.ts";
+    const peer = "tests/integration/security/runner-project-run.test.ts";
+    const [first, second] = buildTestFileCommandArgGroups([marker, peer]);
+    assertEquals(first!.includes("--fail-fast"), true);
+    assertEquals(second!.includes("--fail-fast"), false);
+    assertEquals(
+      buildTestFileCommandArgs([marker, "--fail-fast=2"]).includes(
+        "--fail-fast",
+      ),
+      false,
+    );
+  });
+
   it("runs explicit quiet-process targets apart from other source files", () => {
     const quiet = "src/platform/compat/process/command.test.ts";
     const groups = buildTestFileCommandArgGroups([

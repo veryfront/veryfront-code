@@ -4,6 +4,7 @@ import type { SuitePlanId } from "./run-suite.ts";
 import {
   buildTestProcessEnv,
   DENO_TEST_ENV,
+  denoBatchFailureFlags,
   hasDenoPermissionFlag,
   LOOPBACK_TEST_PERMISSIONS,
   partitionDenoSuiteFiles,
@@ -285,6 +286,10 @@ export function buildDenoSuiteCommandArgs(
       ? [`--coverage=${options.coverageDir ?? "coverage"}`]
       : []),
     ...profile.extraFlags,
+    ...denoBatchFailureFlags(files, [
+      ...profile.extraFlags,
+      ...passthroughArgs,
+    ]),
     "--unstable-worker-options",
     "--unstable-net",
     ...passthroughArgs,

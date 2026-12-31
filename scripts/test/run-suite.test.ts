@@ -162,6 +162,37 @@ describe("repository source audit scheduling", () => {
 });
 
 describe("framework source preparation", () => {
+  it("runs the project code marker alone and stops at its first failure", () => {
+    const marker = "tests/integration/security/project-code-marker.test.ts";
+    const route = "tests/integration/security/runner-api-route.test.ts";
+    const run = "tests/integration/security/runner-project-run.test.ts";
+    for (
+      const suite of [
+        "integration:legacy-tests-root",
+        "coverage:integration",
+      ] as const
+    ) {
+      const profile = DENO_SUITE_PROFILES[suite];
+      const batches = partitionDenoSuiteFiles(
+        [route, marker, run],
+        profile.maxFilesPerProcess,
+      );
+      assertEquals(batches, [[route], [marker], [run]]);
+      const args = buildDenoSuiteCommandArgs(suite, [marker], {
+        parallel: shouldRunDenoBatchInParallel(profile.parallel, [marker]),
+      });
+      assertEquals(args.includes("--parallel"), false);
+      assertEquals(args.filter((arg) => arg === "--fail-fast"), [
+        "--fail-fast",
+      ]);
+    }
+    assertEquals(
+      buildDenoSuiteCommandArgs("integration:legacy-tests-root", [route])
+        .includes("--fail-fast"),
+      false,
+    );
+  });
+
   it("keeps rebuilds apart from worker read audits and each other", () => {
     const marker = "tests/integration/security/project-code-marker.test.ts";
     const capture =
