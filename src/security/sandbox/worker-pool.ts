@@ -1414,6 +1414,8 @@ export class WorkerPool {
         const isWork = request.type === "run-work";
         while (true) {
           // Work never waits for a worker to retire; admission picks a successor.
+          // Nor does a request that a started successor can take.
+          if (!isWork) this.handOverIfDue(projectId);
           const retiringEntry = isWork
             ? undefined
             : this.pool.get(this.requestWorkerKey(projectId, kind));
@@ -1491,7 +1493,10 @@ export class WorkerPool {
           }
 
           capacityRolloverConsumed = true;
-          if (!isWork) await entry.retired;
+          if (!isWork) {
+            this.handOverIfDue(projectId);
+            if (!entry.handedOver) await entry.retired;
+          }
         }
       },
       { "workerPool.requestType": request.type },
@@ -2412,7 +2417,7 @@ export class WorkerPool {
     const joinsBusyWorker = reusable && existing.activeRequests > 0;
     const threadLimit = this.config.maxWorkerThreadsPerProject;
     if (
-      !joinsBusyWorker && !existing?.warmUp &&
+      !joinsBusyWorker && !(reusable && existing.warmUp) &&
       this.countProjectBusyThreads(projectKey, kind) >= threadLimit
     ) {
       throw new WorkerPoolLimitError(

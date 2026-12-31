@@ -2722,7 +2722,8 @@ testSuite("WorkerPool - per-project limits", () => {
       }, behavior);
       await pool?.shutdown();
       pool = created;
-      const run = (id: string) => created.execute("scope-a", ["/tmp"], KINDS[kind](id));
+      const run = (id: string) =>
+        created.execute("scope-a", ["/tmp"], KINDS[kind](id), { projectKey: "project-a" });
       const all = () => [...workers.values()].flat();
       const workerOf = (id: string) =>
         all().findIndex(({ requests }) => requests.some((request) => request.id === id));
@@ -2816,15 +2817,94 @@ testSuite("WorkerPool - per-project limits", () => {
     });
 
     it("starts another worker when the successor is gone before the old one ends", async () => {
-      const { run, all, workerOf, finish, long } = await nearLimit("api");
+      const { run, all, workerOf, finish, long } = await nearLimit("data");
       await finish("first", run("first"));
-      all()[1]!.status = "crashed";
+      const cancel = new AbortController();
+      const cancelled = pool!.execute("scope-a", ["/tmp"], makeDataRequest("cancelled"), {
+        projectKey: "project-a",
+        signal: cancel.signal,
+      });
+      await settleTurns();
+      cancel.abort(new Error("visitor left"));
+      await assertRejects(() => cancelled, Error, "visitor left");
+      await settleTurns();
+      assertEquals(all().map(({ terminateCalls }) => terminateCalls), [0, 1]);
       const next = run("next");
       await settleTurns();
-      assertEquals(workerOf("next") > 0, true);
-      assertEquals([all().length, all()[0]!.terminateCalls], [3, 0]);
+      assertEquals([workerOf("next") > 0, all().length], [true, 3]);
       await finish("next", next);
       await finish("r19", long);
+    });
+
+    it("hands over when the old worker is full of modules, without waiting for it", async () => {
+      const { run, all, workerOf, finish, long } = await nearLimit("api", {
+        maxRequestsPerWorker: 25,
+      }, {
+        healthy: new Promise(() => {}),
+      });
+      for (const id of ["r20", "r21", "r22"]) await finish(id, run(id));
+      const full = run("full");
+      await settleTurns();
+      assertEquals(workerOf("full"), 0);
+      all()[0]!.reachPreparedModuleCapacity("full");
+      await settleTurns();
+      const next = run("next");
+      await settleTurns();
+      const repeated = all()[1]!.requests.map(({ id }) => id);
+      assertEquals(repeated.sort(), ["full", "next"]);
+      all()[1]!.complete("full");
+      await full;
+      await finish("next", next);
+      await finish("r19", long);
+    });
+
+    it("keeps a successor that took over before its health check failed", async () => {
+      const healthy = Promise.withResolvers<boolean>();
+      const { run, all, workerOf, finish, long } = await nearLimit("api", {}, {
+        healthy: healthy.promise,
+      });
+      const twentieth = run("r20");
+      const next = run("next");
+      await settleTurns();
+      healthy.resolve(false);
+      await settleTurns();
+      const later = run("later");
+      await settleTurns();
+      assertEquals([workerOf("next"), workerOf("later"), all().length], [1, 1, 2]);
+      await finish("r19", long);
+      await finish("r20", twentieth);
+      await finish("next", next);
+      await finish("later", later);
+      assertEquals(pool!.getStats().poolSize, 1);
+    });
+
+    it("does not hand over after a streamed render", async () => {
+      const { run, all, workerOf, finish, long } = await nearLimit("render");
+      const stream = pool!.executeStream("scope-a", ["/tmp"], makeSSRRequest("stream"));
+      assertEquals(workerOf("stream"), 1);
+      all()[1]!.completeStream("stream");
+      await new Response(stream).arrayBuffer();
+      await settleTurns();
+      const first = run("first");
+      const meanwhile = run("meanwhile");
+      await settleTurns();
+      assertEquals([workerOf("first"), workerOf("meanwhile")], [1, 0]);
+      await finish("first", first);
+      await finish("meanwhile", meanwhile);
+      await finish("r19", long);
+    });
+
+    it("counts a worker that replaces a waiting successor as a busy thread", async () => {
+      const { run, all, finish, long } = await nearLimit("api", { maxQueuedRequestsPerProject: 2 });
+      const changed = pool!.execute("scope-a", ["/tmp", "/opt/other"], makeRequest("changed"), {
+        projectKey: "project-a",
+      });
+      await settleTurns();
+      assertEquals(all().filter(({ hasPendingRequests }) => hasPendingRequests).length, 1);
+      await finish("r19", long);
+      await settleTurns();
+      await finish("changed", changed);
+      await finish("after", run("after"));
     });
 
     it("serves on when a waiting successor crashed", async () => {
