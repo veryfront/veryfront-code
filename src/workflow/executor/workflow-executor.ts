@@ -221,9 +221,6 @@ function executionTenant(
   return { ...captured, token: request.token };
 }
 
-// deno-lint-ignore no-explicit-any -- each workflow's step builder and completion callback require its own input and output types
-type RegisteredWorkflow = WorkflowDefinition<any, any>;
-
 /**
  * Workflow Executor class
  *
@@ -238,7 +235,8 @@ export class WorkflowExecutor {
   private stepExecutor: StepExecutor;
   private checkpointManager: CheckpointManager;
   private dagExecutor: DAGExecutor;
-  private readonly workflows = new Map<string, RegisteredWorkflow>();
+  // deno-lint-ignore no-explicit-any -- type-erased registry: register() accepts WorkflowDefinition<TInput, TOutput> with arbitrary type params
+  private workflows = new Map<string, WorkflowDefinition<any, any>>();
   private blobResolver?: BlobResolver;
   private activeRunControllers = new Map<string, AbortController>();
   private cancellationUpdates = new Map<string, Promise<void>>();
@@ -364,7 +362,8 @@ export class WorkflowExecutor {
   /**
    * Get a registered workflow
    */
-  getWorkflow(id: string): RegisteredWorkflow | undefined {
+  // deno-lint-ignore no-explicit-any -- type-erased registry lookup
+  getWorkflow(id: string): WorkflowDefinition<any, any> | undefined {
     return this.workflows.get(id);
   }
 

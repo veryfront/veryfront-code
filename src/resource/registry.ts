@@ -13,7 +13,7 @@ import { ScopedRegistryFacade } from "#veryfront/registry/scoped-registry-facade
 import { ProjectScopedRegistryManager } from "#veryfront/registry/project-scoped-registry-manager.ts";
 
 // deno-lint-ignore no-explicit-any -- each loader takes only the parameters its own schema validates
-export type RegisteredResource = Resource<any, any>;
+type RegisteredResource = Resource<any, any>;
 
 const resourceRegistryManager = new ProjectScopedRegistryManager<RegisteredResource>("resource");
 

@@ -1,6 +1,6 @@
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 import type { Tool, ToolDiscoveryMetadata } from "#veryfront/tool/types.ts";
-import type { RegisteredResource } from "#veryfront/resource/registry.ts";
+import type { Resource } from "#veryfront/resource/types.ts";
 import type { Prompt } from "#veryfront/prompt/types.ts";
 export type { ToolAnnotations } from "./annotations.ts";
 import type { ToolAnnotations } from "./annotations.ts";
@@ -37,7 +37,8 @@ export interface ToolListEntry {
 
 export interface MCPRegistry {
   tools: Map<string, Tool>;
-  resources: Map<string, RegisteredResource>;
+  // deno-lint-ignore no-explicit-any -- heterogeneous resources validate params through schemas
+  resources: Map<string, Resource<any, any>>;
   prompts: Map<string, Prompt>;
 }
 

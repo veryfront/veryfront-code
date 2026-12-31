@@ -3,7 +3,8 @@ import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { deepEquals, safeStringify } from "./utils.ts";
 
 /** Public API contract for error class. */
-type ErrorClass = new (...args: never[]) => Error;
+// deno-lint-ignore no-explicit-any -- public assertions accept error classes with arbitrary constructor arguments
+type ErrorClass = new (...args: any[]) => Error;
 
 interface AssertImpl {
   assertEquals<T>(actual: T, expected: T, msg?: string): void;
@@ -323,7 +324,8 @@ export function assertMatch(actual: string, expected: RegExp, msg?: string): voi
 /** Assert that a value is an instance of a constructor. */
 export function assertInstanceOf<T>(
   actual: unknown,
-  expectedType: abstract new (...args: never[]) => T,
+  // deno-lint-ignore no-explicit-any -- public assertions accept abstract classes with arbitrary constructor arguments
+  expectedType: abstract new (...args: any[]) => T,
   msg?: string,
 ): asserts actual is T {
   impl.assertInstanceOf(actual, expectedType, msg);
