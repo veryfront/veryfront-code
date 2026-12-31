@@ -72,8 +72,18 @@ for (const mode of ["legacy", "shadow", "active"] as const) {
           e.type === "REASONING_MESSAGE_CONTENT"
         ).map((e) => e.delta).join(""),
         saved: reasoning(await runtime.getMemory().getMessages()),
+        signed: (await runtime.getMemory().getMessages()).flatMap((m) => m.parts)
+          .some((p) => p.type === "reasoning" && "signature" in p && p.signature !== undefined),
         finished: reasoning(finished[0]!.messages),
-      }, { agUi: expected, stream: expected, run: expected, saved: expected, finished: expected });
+      }, {
+        agUi: expected,
+        stream: expected,
+        run: expected,
+        saved: expected,
+        // The signature covers the original text, so a masked segment drops it.
+        signed: !enabled,
+        finished: expected,
+      });
     });
   }
 }

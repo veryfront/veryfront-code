@@ -887,9 +887,12 @@ for the answer of a sub-agent that ran as its own project run.
 
 Reasoning text is masked the same way, in the stream, AG-UI, run events, the
 saved assistant message and the `messages` passed to `onFinish`. Some providers
-sign their reasoning and need the original back on the next turn. The agent
-sends it from private provider state, which is not part of the stream, run
-events or saved messages.
+sign their reasoning and need the original text back with the signature. Within
+a run, and in hosted runs on later turns, the agent sends the original from
+private provider state, which is not part of the stream, run events or saved
+messages. When masking changed a signed reasoning segment, the saved message
+keeps no signature for it, so a later turn rebuilt from your own saved
+conversation leaves that reasoning out.
 
 If you also set `outputSchema`, the agent holds each complete JSON text
 segment before sending it. In structured output, streamed or complete, the agent

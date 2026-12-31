@@ -1207,7 +1207,10 @@ function createReasoningDelivery(
       for (let index = 0; index < state.reasoningParts.length; index++) {
         if (!hasOwn(state.reasoningParts, index)) continue;
         const part = state.reasoningParts[index]!;
-        part.text = delivered.get(part.id) ?? "";
+        const text = delivered.get(part.id) ?? "";
+        // A provider signature covers the original text only.
+        if (text !== part.text) delete part.signature;
+        part.text = text;
       }
     },
   };
