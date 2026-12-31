@@ -3,5 +3,8 @@
   "overrides": {
     "tldts": "7.4.16",
     "tldts-core": "7.4.16"
+  },
+  "scripts": {
+    "metrics:dead-code": "npm --prefix scripts/metrics run dead-code --"
   }
 }

@@ -124,12 +124,8 @@ describe("guardedOutboundFetch", () => {
   });
 
   it("ignores a hand-assigned globalThis.fetch rather than failing open to it", async () => {
-    // The old ambient path honoured this assignment, but only when DENO_TESTING
-    // was set four modules away. Forgetting the flag did not break loudly -- it
-    // reached the internet. There is now no flag and no ambient path: an
-    // assignment controls direct fetch callers and nothing else, so a test that
-    // stubs it and expects a canned response fails on its own terms instead of
-    // egressing to a third party.
+    // Assigning globalThis.fetch affects direct callers only. The guarded
+    // transport must ignore ambient overrides even under test.
     let ambientCalls = 0;
     const originalFetch = globalThis.fetch;
     Object.defineProperty(globalThis, "fetch", {

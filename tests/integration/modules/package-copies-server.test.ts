@@ -23,10 +23,16 @@ describe("files from another server", () => {
     assertEquals(success, true, new TextDecoder().decode(stderr));
     const shown = JSON.parse(new TextDecoder().decode(stdout).trim().split("\n").at(-1)!);
 
+    // An installed hook stays active for the lifetime of the process.
     assertEquals(shown.separate, true);
+    // Stored scripts then native scripts, with visits by A, B and A in each group.
+    assertEquals(shown.scripts, [1, 1, 2, 3, 2, 4]);
+    assertEquals(shown.blobs, [0, 1, 0]);
+    assertEquals(shown.dependencies, shown.states);
     // Both files of the first project, both of the second, and the first project's again.
     assertEquals(shown.states, [0, 1, 2, 3, 0, 1]);
     assertEquals(shown.asked, ["/a.js", "/b.js", "/c.js"]);
+    assertStringIncludes(shown.unowned, "no known project");
     assertStringIncludes(shown.refused, "no known project");
   });
 });

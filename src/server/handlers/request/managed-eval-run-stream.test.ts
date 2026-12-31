@@ -19,9 +19,8 @@ function wire(value: unknown, event = "TEXT_MESSAGE_CONTENT", id = "1") {
 }
 
 /**
- * Frames as the staging API served them on `GET /runs/{run_id}/stream` for a
- * managed eval agent child (2026-10-19), with identifiers replaced. Each frame
- * carries the run event envelope fields beside the five base fields.
+ * Managed eval child frames from `GET /runs/{run_id}/stream` with identifiers
+ * replaced. The five base fields and the run event envelope share each frame.
  */
 const RUN_ID = "<RUN_ID>";
 function stagingFrame(

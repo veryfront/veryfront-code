@@ -978,6 +978,52 @@ describe("ext-eval-report-mlflow", () => {
     );
   });
 
+  for (const costCredits of [0, 2.5]) {
+    it(`exports ${costCredits} credits and internal provider costs without customer USD charges`, async () => {
+      const { requests, fetchImpl } = createMlflowFetchRecorder();
+      const exporter = createEvalReportMlflowExporter({
+        trackingUri: "https://mlflow.test",
+        exportArtifacts: false,
+      }, fetchImpl);
+      const report = createReport();
+      report.summary.usage = {
+        totalTokens: 15,
+        costCredits,
+        costUsd: 0.03,
+        providerInputCostUsd: 0.01,
+        providerOutputCostUsd: 0.02,
+        providerCostUsd: 0.03,
+        veryfrontInputChargeUsd: 0.04,
+        veryfrontOutputChargeUsd: 0.05,
+        veryfrontChargeUsd: 0.09,
+        veryfrontBilledUsd: 0.1,
+      };
+
+      await exporter.export(report, {});
+
+      const metrics = requests
+        .filter((request) => request.url.endsWith("/api/2.0/mlflow/runs/log-batch"))
+        .flatMap((request) => JSON.parse(String(request.body)).metrics) as Array<
+          { key: string; value: number }
+        >;
+      const usageMetrics = Object.fromEntries(
+        metrics.filter(({ key }) => key.endsWith("_usd") || key === "cost_credits")
+          .map(({ key, value }) => [key, value]),
+      );
+      assertEquals(usageMetrics, {
+        cost_credits: costCredits,
+        provider_input_cost_usd: 0.01,
+        provider_output_cost_usd: 0.02,
+        provider_cost_usd: 0.03,
+      });
+      assertEquals(
+        metrics.some(({ key }) => key.startsWith("veryfront_") && key.endsWith("_usd")),
+        false,
+      );
+      assertEquals(metrics.find(({ key }) => key === "total_tokens")?.value, 15);
+    });
+  }
+
   it("logs a Veryfront eval report as an MLflow run", async () => {
     const { requests, fetchImpl } = createMlflowFetchRecorder();
     const exporter = createEvalReportMlflowExporter({

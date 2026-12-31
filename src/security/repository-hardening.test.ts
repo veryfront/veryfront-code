@@ -45,12 +45,8 @@ function jobBlock(workflow: string, jobName: string): string {
 /**
  * Reads the top-level `on:` mapping of a workflow as parsed YAML.
  *
- * The trigger assertions below used to slice this block with string offsets.
- * That made every answer depend on where a sibling trigger happened to sit:
- * a trigger written with no body left the slice starting at the NEXT sibling,
- * so the helper silently returned that sibling's entry, and a guard could pass
- * while reporting on a trigger nobody asked about. Parsing the document takes
- * trigger order, body emptiness and comment placement out of the question.
+ * Parse the mapping so an empty trigger cannot inherit its sibling's body
+ * through a text slice. Trigger order and comment placement must not matter.
  *
  * GitHub's `on` key comes back as the string key "on" rather than YAML 1.1's
  * boolean `true`, so it is read by name.

@@ -725,8 +725,8 @@ import real from "./real.js";`,
       );
     });
 
-    // Regression: the literal prefix used to be rewritten on its own, so
-    // `import("./foo" + suffix)` resolved to `import("file:///…/foo" + suffix)`.
+    // The suffix is part of the computed path in `import("./foo" + suffix)`.
+    // Rewriting just the literal would bind it to the wrong location.
     it("skips a specifier the literal only starts", () => {
       assertEquals(specifiers(`await import("./foo" + suffix);`), []);
       assertEquals(specifiers("await import(`./foo` + suffix);"), []);
@@ -1710,10 +1710,8 @@ import real from "./real.js";`,
       );
     });
 
-    // The shape from the Sentry issue this PR closes: a standard interop
-    // property beside standard React code-splitting. Reading `.default` as a
-    // keyword swallowed everything to the next slash, so the `@/` specifier
-    // reached the runtime unrewritten and resolved against the page origin.
+    // Treat `.default` as property access so the scanner reaches the lazy
+    // import. An unresolved `@/` specifier would load from the page origin.
     it("finds a code-split alias import after a `.default` division", () => {
       assertEquals(
         findDynamicImportSpans(

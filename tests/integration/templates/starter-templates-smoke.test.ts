@@ -31,9 +31,7 @@ describe("starter templates smoke", {
         await writeTextFile(join(context.projectDir, "deno.json"), createTestDenoConfig());
         await scaffoldTemplate(context.projectDir, templateName);
 
-        const port = await context.allocatePort();
         const server = await context.startDevServer({
-          port,
           enableHMR: false,
           readinessCheckPath: "/readyz",
         });

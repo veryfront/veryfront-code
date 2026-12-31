@@ -114,11 +114,8 @@ Deno.test("SnippetHandler rejects shared rendering before proxy context or sourc
       return Promise.resolve("");
     },
   };
-  // `isLocalProject: false` matters. This context used to say `true`, which
-  // reads as a denial test but no longer is one: an explicitly local project
-  // carries the host-execution capability, so the surface is now supposed to
-  // serve it. Only a shared runtime that was never granted execution belongs
-  // here.
+  // Use a shared runtime without host execution. A local project has that
+  // capability and would exercise the allowed path.
   const ctx = {
     projectDir: "/project",
     projectSlug: "project",

@@ -1110,15 +1110,9 @@ describe("worker-egress-guard guardedEgressFetch redirect handling", () => {
     if (address.transport !== "tcp") throw new Error("expected TCP test server");
 
     try {
-      // The URL host must be a loopback name: `fetch` checks --allow-net
-      // against it even though the connection goes through the pinned SOCKS
-      // tunnel on 127.0.0.1, so a non-loopback name cannot run on the
-      // loopback-only unit lane. A loopback name
-      // is also directly fetchable, so the old .invalid-TLD tripwire is
-      // replaced by instrumenting the tunnel's data plane: the upstream dial
-      // to the pinned address goes through runtime.connect, and a guard that
-      // stops attaching the pinned client fetches directly and never dials
-      // through this runtime at all.
+      // Use a loopback host because `fetch` checks --allow-net against the URL
+      // even through the SOCKS tunnel. A direct fetch could also succeed, so
+      // observe runtime.connect to prove the tunnel dials the pinned address.
       let resolveHostCalls = 0;
       const pinnedDials: string[] = [];
       const { signal } = new AbortController();

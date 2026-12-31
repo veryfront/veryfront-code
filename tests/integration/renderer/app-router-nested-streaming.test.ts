@@ -46,18 +46,15 @@ describe(
           `export default function Page(){ throw new Error('boom'); }`,
         );
 
-        const { getFreePort } = await import("../../_helpers/utils.ts");
         const { withTestServer, createTestDevServer } = await import("../../_helpers/server.ts");
-        const port = await getFreePort();
 
         await withTestServer(
           () =>
             createTestDevServer({
-              port,
               projectDir: context.projectDir,
               enableHMR: false,
             }),
-          async () => {
+          async ({ port }) => {
             await delay(500);
 
             const ctrl = new AbortController();

@@ -7,10 +7,15 @@ import {
   assertRejects,
   assertStrictEquals,
 } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
 import { RenderPipeline, type RenderPipelineConfig } from "./pipeline.ts";
 import * as React from "react";
+import * as ReactDOMServer from "react-dom/server";
+import {
+  __setServerModuleLoaderForTests,
+  resetReactCache,
+} from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
 import { ElementValidator } from "../element-validator/index.ts";
 import { SSRRenderer } from "../ssr-renderer.ts";
 import { SSROrchestrator } from "./ssr-orchestrator.ts";
@@ -21,6 +26,15 @@ import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
 interface ObservedSSR {
   signal?: AbortSignal;
   optionsSignal?: AbortSignal;
+}
+
+function waitForRenderStart(started: Promise<void>, rendered: Promise<unknown>): Promise<void> {
+  return Promise.race([
+    started,
+    rendered.then(() => {
+      throw new Error("Render completed before the component started");
+    }),
+  ]);
 }
 
 function createPipeline(observed: ObservedSSR, started: () => void): RenderPipeline {
@@ -87,6 +101,56 @@ function createPipeline(observed: ObservedSSR, started: () => void): RenderPipel
 }
 
 describe("RenderPipeline SSR deadline", () => {
+  beforeEach(() => {
+    resetReactCache();
+    // Keep runtime loading outside the fake clock while exercising the real renderer.
+    __setServerModuleLoaderForTests((_url, label, version) => {
+      assertEquals(version, React.version);
+      return Promise.resolve(label === "React" ? React : ReactDOMServer);
+    });
+  });
+
+  afterEach(() => {
+    __setServerModuleLoaderForTests(null);
+    resetReactCache();
+  });
+
+  it("reports a render failure before the component starts", async () => {
+    using time = new FakeTime();
+    const started = Promise.withResolvers<void>();
+    const reason = new Error("runtime load failed");
+    let outcome: unknown = "pending";
+    __setServerModuleLoaderForTests(() => Promise.reject(reason));
+    const pipeline = createPipeline({}, started.resolve);
+    (pipeline as any).config.pageRenderer.preparePageBundles = async () => ({
+      pageElement: React.createElement(() => {
+        started.resolve();
+        return React.createElement("p", null, "ready");
+      }),
+      pageBundle: {},
+    });
+    (pipeline as any).config.ssrOrchestrator = new SSROrchestrator({
+      mode: "production",
+      debugMode: false,
+      elementValidator: new ElementValidator(),
+      ssrRenderer: new SSRRenderer("production"),
+      htmlGenerator: createHTMLGenerator(),
+    });
+    const rendered = pipeline.renderPage("/failed-runtime", {
+      request: new Request("http://localhost/failed-runtime"),
+      url: new URL("http://localhost/failed-runtime"),
+    });
+    waitForRenderStart(started.promise, rendered).then(
+      () => outcome = "resolved",
+      (error: unknown) => outcome = error,
+    );
+
+    assertStrictEquals(await assertRejects(() => rendered), reason);
+    await time.tickAsync(0);
+
+    assertStrictEquals(outcome, reason);
+  });
+
   it("aborts the SSR work when the SSR deadline fires", async () => {
     using time = new FakeTime();
     const observed: ObservedSSR = {};
@@ -100,7 +164,7 @@ describe("RenderPipeline SSR deadline", () => {
       url: new URL("http://localhost/slow-ssr"),
     });
     const rejected = assertRejects(() => rendered);
-    await started.promise;
+    await waitForRenderStart(started.promise, rendered);
 
     assert(observed.signal, "SSR rendering must receive a cancellation signal");
     assertEquals(observed.signal.aborted, false);
@@ -126,7 +190,7 @@ describe("RenderPipeline SSR deadline", () => {
       url: new URL("http://localhost/slow-ssr"),
     });
     const rejected = assertRejects(() => rendered);
-    await started.promise;
+    await waitForRenderStart(started.promise, rendered);
 
     const reason = new Error("request cancelled");
     owner.abort(reason);
@@ -178,7 +242,7 @@ describe("RenderPipeline SSR deadline", () => {
         url: new URL("http://localhost/suspended-ssr"),
       });
       const outcome = rendered.then(() => "resolved", (error: unknown) => error);
-      await suspended.promise;
+      await waitForRenderStart(suspended.promise, rendered);
       // Let React finish the shell so the render is waiting on the buffered body.
       await new Promise((resolve) => setTimeout(resolve, 20));
       owner.abort(reason);

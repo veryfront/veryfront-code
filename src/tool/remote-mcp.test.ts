@@ -2121,7 +2121,7 @@ describe("tool/remote-mcp", () => {
   });
 });
 
-// Remote MCP HTTP session behavior (formerly tests/integration/tool/remote-mcp-protocol.test.ts).
+// Remote MCP HTTP session protocol.
 {
   const ENDPOINT = "https://93.184.216.34/mcp";
   const TOOL = { name: "ping", description: "Ping", inputSchema: { type: "object" } };
@@ -2854,7 +2854,7 @@ describe("tool/remote-mcp", () => {
   });
 }
 
-// Remote MCP HTTP session behavior (formerly tests/integration/tool/remote-mcp-session-security.test.ts).
+// Remote MCP HTTP session security.
 {
   const ENDPOINT = "https://93.184.216.34/mcp";
   const fixture = (failNotification = false) => {

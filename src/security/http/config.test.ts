@@ -368,9 +368,7 @@ describe("security/http/config", () => {
   });
 
   it("resolves the CSRF default identically in development and production", () => {
-    // The parity gap this closes: a browser mutation that omitted the
-    // double-submit header used to pass locally and then fail on the first
-    // deployed build, because only production filled the default in.
+    // Local checks must catch missing double-submit headers before deployment.
     const production = deriveSecurityContext(
       { security: {} },
       { productionDefaults: true },

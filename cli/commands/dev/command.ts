@@ -523,7 +523,7 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
       const DEV_MCP_PORT_OFFSET = 2;
       const mcpPort = boundPort + DEV_MCP_PORT_OFFSET;
       try {
-        mcpServer = await createMCPServer({ httpPort: mcpPort });
+        mcpServer = createMCPServer({ httpPort: mcpPort, persistHttpConnection: true });
       } catch {
         // MCP server failed to start - non-fatal, continue without it
       }
@@ -712,6 +712,9 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
       }
       if (mcpServer && isVerbose()) {
         console.log(`  ${dim("MCP")} ${brand(`http://localhost:${mcpPort}/mcp`)}`);
+        console.log(
+          `  ${dim("MCP settings:")} user-config veryfront/mcp/${mcpPort}.json (url and headers)`,
+        );
       }
       console.log(`  Waiting for requests…${isTTY() ? "  Press ? for shortcuts." : ""}`);
       console.log();

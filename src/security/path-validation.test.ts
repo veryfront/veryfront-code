@@ -1,10 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-/**
- * Path Validation Security Tests
- *
- * Comprehensive test suite for path traversal protection.
- * Tests against OWASP attack vectors and known CVEs.
- */
+/** Path traversal cases cover OWASP attack vectors and known CVEs. */
 
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";

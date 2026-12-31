@@ -1093,15 +1093,10 @@ describe("transformFrameworkCode depth-limit fallback", {
   });
 
   it("rewrites react imports in the fallback to a loadable, single-instance bundle", async () => {
-    // Regression: when a deep framework file exceeds the relative-import
-    // depth limit, the fallback used to leave bare `react` imports. Those
-    // resolve to the project's own React copy, distinct from the esm.sh
-    // React bundle used elsewhere during SSR — two React instances, so the
-    // dispatcher is null and the first hook throws
-    // "Cannot read properties of null (reading 'useEffect')". The fallback
-    // rewrites react/react-dom to the esm.sh bundle, then (like the main path)
-    // materializes it to a local file:// bundle so Node can load the cached
-    // fallback module (Node rejects `import ... from "https:"`).
+    // At the depth limit, bare imports can select the project's React copy
+    // and split the hook dispatcher. Resolve React and React DOM to the same
+    // esm.sh bundle as the main path, then materialize it locally because
+    // Node cannot import an HTTPS URL.
     const tmp = await makeTempDir({ prefix: "vf-vfmod-react-id-" });
     const srcDir = `${tmp}/src`;
     await Deno.mkdir(srcDir, { recursive: true });

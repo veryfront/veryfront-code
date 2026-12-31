@@ -32,12 +32,16 @@ import {
   writeTextFile,
 } from "../../src/platform/compat/fs.ts";
 import { deleteEnv, getEnv, setEnv } from "../../src/platform/compat/process.ts";
-import { startDevServer } from "../../src/server/dev-server.ts";
 import { startProductionServer } from "../../src/server/production-server.ts";
 import { resetApiHandler } from "../../src/server/handlers/request/api/index.ts";
 import { runWithCacheDir } from "../../src/utils/cache-dir.ts";
 import { resetAllTestState } from "../../src/testing/isolation.ts";
-import { type TestServer, waitForServerReady, waitForServerStopped } from "./server.ts";
+import {
+  createTestDevServer,
+  type TestServer,
+  waitForServerReady,
+  waitForServerStopped,
+} from "./server.ts";
 import { getFreePort } from "./utils.ts";
 
 const REPOSITORY_ROOT = fromFileUrl(new URL("../../", import.meta.url));
@@ -413,23 +417,15 @@ export class TestContext {
     readinessCheckPath?: string;
     signal?: AbortSignal;
   } = {}): Promise<TestServer> {
-    const port = options.port ?? (await this.allocatePort());
-    const enableHMR = options.enableHMR ?? false;
-
-    const server = await startDevServer({
+    const testServer = await createTestDevServer({
       projectDir: this.projectDir,
-      port,
-      enableHMR,
+      port: options.port,
+      enableHMR: options.enableHMR,
       fileWatcherDebounceMs: options.fileWatcherDebounceMs,
       signal: options.signal,
       defaultProjectSlug: this.projectId,
       defaultProjectId: this.projectId,
     });
-
-    const testServer = server as TestServer;
-    testServer.port = port;
-    // Use 127.0.0.1 explicitly to avoid IPv6 resolution issues with localhost
-    testServer.hostname = "127.0.0.1";
     this.servers.push(testServer);
 
     await waitForServerReady(testServer, { checkPath: options.readinessCheckPath });
