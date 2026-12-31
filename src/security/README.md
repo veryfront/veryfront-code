@@ -612,8 +612,8 @@ under the execution override.
 project's production release, the server checks its pages in the background
 and logs readiness without changing how visitors receive pages. The check and the
 builds for later visits (`rendering/spare-build.ts`) take turns and never run at
-the same time. The pages of up to three releases take turns too, and a newer release
-of a project replaces one that still waits. The check starts a page only with processor time and memory to spare, and waits before each file
+the same time. The pages of up to three releases take turns too, and the release
+of a project visited last replaces one that still waits. The check starts a page only with processor time and memory to spare, and waits before each file
 while a visitor waits for a render or a build. The log line "Isolated render check
 is late" names a release that is not done after 15 minutes. An incomplete
 check can run again on a later visit, up to three attempts per release per process.
