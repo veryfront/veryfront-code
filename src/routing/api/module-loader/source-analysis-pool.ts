@@ -359,22 +359,39 @@ export class ProjectBuildLimiter {
   }
 
   /**
+   * Wait for work that takes no place, such as the build of another request,
+   * for as long as a build may take from `startedAt` on. The work goes on.
+   */
+  async waitFor<T>(work: Promise<T>, startedAt = performance.now()): Promise<T> {
+    const controller = new AbortController();
+    const budget = new BuildBudget(this.timeLeft(startedAt), 0, () => {
+      controller.abort(this.budgetError());
+    });
+    try {
+      return await raceAbort(work, controller.signal);
+    } finally {
+      budget.end();
+    }
+  }
+
+  /**
    * Run one build for `projectKey` within that project's limits. Rejects with
    * `ProjectBuildLimitError` when the project's queue is full or the build's
-   * budget runs out; other projects are unaffected either way.
+   * budget runs out; other projects are unaffected either way. The budget
+   * counts from `startedAt`, when the request for the build began.
    */
-  async run<T>(projectKey: string, build: (scope: ProjectBuild) => Promise<T>): Promise<T> {
+  async run<T>(
+    projectKey: string,
+    build: (scope: ProjectBuild) => Promise<T>,
+    startedAt = performance.now(),
+  ): Promise<T> {
+    const budgetMs = this.timeLeft(startedAt);
+    if (budgetMs === 0) throw this.budgetError();
     const controller = new AbortController();
     const budget = new BuildBudget(
-      this.limits.buildBudgetMs,
+      budgetMs,
       this.limits.patternChecksPerBuildMs,
-      () => {
-        controller.abort(
-          new ProjectBuildLimitError(
-            `API route build exceeded its ${this.limits.buildBudgetMs} ms budget`,
-          ),
-        );
-      },
+      () => controller.abort(this.budgetError()),
     );
     try {
       await this.admit(projectKey, controller.signal);
@@ -396,17 +413,30 @@ export class ProjectBuildLimiter {
       controller.signal.addEventListener("abort", release, { once: true });
       // Starting the build inside a promise turns a synchronous throw into a
       // rejection, so every failure path releases the slot below.
-      const work = Promise.resolve().then(() =>
-        build({
+      const work = Promise.resolve().then(() => {
+        // Other work can use up the budget before its timer gets a turn.
+        if (this.timeLeft(startedAt) === 0) controller.abort(this.budgetError());
+        controller.signal.throwIfAborted();
+        return build({
           analyze: this.analyzerFor(projectKey, controller.signal, budget),
           signal: controller.signal,
-        })
-      );
+        });
+      });
       work.then(release, release);
       return await raceAbort(work, controller.signal);
     } finally {
       budget.end();
     }
+  }
+
+  private timeLeft(startedAt: number): number {
+    return Math.max(0, startedAt + this.limits.buildBudgetMs - performance.now());
+  }
+
+  private budgetError(): ProjectBuildLimitError {
+    return new ProjectBuildLimitError(
+      `API route build exceeded its ${this.limits.buildBudgetMs} ms budget`,
+    );
   }
 
   /** Terminate every worker. Builds still running fail closed. */

@@ -8,6 +8,7 @@ import {
   __resetMemoryLimitWarningForTests,
   type AnalysisWorker,
   createDenoAnalysisWorker,
+  DEFAULT_PROJECT_BUILD_LIMITS,
   ProjectBuildLimiter,
   ProjectBuildLimitError,
   warnOnceWithoutMemoryLimit,
@@ -191,6 +192,40 @@ describe("ProjectBuildLimiter", () => {
       workers.finish("after");
       assertEquals(await next, EMPTY_ANALYSIS);
     } finally {
+      limiter.close();
+    }
+  });
+
+  it("counts the time before a build towards its budget", async () => {
+    const limiter = new ProjectBuildLimiter({ maxConcurrentBuildsPerProject: 1 });
+    const hold = Promise.withResolvers<void>();
+    const budgetMs = DEFAULT_PROJECT_BUILD_LIMITS.buildBudgetMs;
+    let started = 0;
+    const build = () => Promise.resolve(++started);
+    try {
+      const running = limiter.run("project:a", () => hold.promise);
+      // Almost out of time: it gives up in the queue and never starts.
+      await assertRejects(
+        () => limiter.run("project:a", build, performance.now() - budgetMs + 20),
+        ProjectBuildLimitError,
+      );
+      // The place frees after the time is over, but before the timer could run.
+      const late = limiter.run("project:a", build, performance.now() - budgetMs + 5);
+      const refused = assertRejects(() => late, ProjectBuildLimitError);
+      const until = performance.now() + 10;
+      while (performance.now() < until);
+      hold.resolve();
+      await running;
+      await refused;
+      // Out of time: it does not take the free place.
+      await assertRejects(
+        () => limiter.run("project:a", build, performance.now() - budgetMs),
+        ProjectBuildLimitError,
+      );
+      assertEquals(started, 0);
+      assertEquals(await limiter.run("project:a", build), 1);
+    } finally {
+      hold.resolve();
       limiter.close();
     }
   });
