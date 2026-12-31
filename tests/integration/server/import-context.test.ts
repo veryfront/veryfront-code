@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
+import { withTempDir, writeTextFile } from "#veryfront/testing/deno-compat";
 import net from "node:net";
 import {
   getImportContextResetCount,
@@ -181,10 +182,9 @@ describe("withImportContextReset", () => {
   });
 
   it("resets after the MDX loader imports a compiled page", async () => {
-    const dir = await Deno.makeTempDir();
-    try {
+    await withTempDir(async (dir) => {
       const modulePath = `${dir}/page.mjs`;
-      await Deno.writeTextFile(modulePath, "export default function Page() { return null; }\n");
+      await writeTextFile(modulePath, "export default function Page() { return null; }\n");
       const collect = await watchCallbacks("a");
 
       await runWithProjectEnv({ SCOPE: "b" }, async () => {
@@ -193,8 +193,6 @@ describe("withImportContextReset", () => {
       });
 
       assertOwnOrNone(await collect(), "a");
-    } finally {
-      await Deno.remove(dir, { recursive: true });
-    }
+    });
   });
 });
