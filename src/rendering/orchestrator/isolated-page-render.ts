@@ -46,6 +46,7 @@ import {
   readIsolatedPageMetadata,
 } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import type { GiveWay } from "../spare-build.ts";
 import type { ProvisionalRender } from "#veryfront/security/sandbox/provisional-render.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
 import {
@@ -261,6 +262,10 @@ export interface IsolatedPageModulesInput extends
   provisional?: ProvisionalRender;
   /** Set for a check: no request needs the modules. Receives the project's own code in them. */
   checkedSources?: Map<string, string>;
+  /** Keep the modules for later tries. */
+  lasting?: boolean;
+  /** Set for a build that no visitor waits for. */
+  giveWay?: GiveWay;
 }
 
 /**
@@ -285,6 +290,8 @@ export async function prepareIsolatedPageModules(
       clientBoundaries: input.options.clientBoundaries,
       background: input.checkedSources !== undefined,
       finishedOnly: input.provisional !== undefined,
+      lasting: input.lasting,
+      giveWay: input.giveWay,
       sources: input.checkedSources,
     }));
   const pagePath = pageFile(input);

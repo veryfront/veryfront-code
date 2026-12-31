@@ -132,7 +132,8 @@ export class ProjectBuildLimitError extends VeryfrontError {
 
 /** There is no finished build of a module, and the request did not want to start or await one. */
 export class ModuleNotBuiltError extends Error {
-  constructor() {
+  /** `keepable` is `false` when nothing proves later that a build is still the same source. */
+  constructor(readonly keepable = true) {
     super("The module has no finished build");
     this.name = "ModuleNotBuiltError";
   }
@@ -339,6 +340,14 @@ const LARGE_SOURCE_LENGTH = 128 * 1024;
 /** Modules remembered as too complex to check, over all projects. */
 const MAX_REFUSED_MODULES = 1_000;
 
+/** Marks the builds of a project that no request waits for. */
+const BACKGROUND_PREFIX = "background:";
+
+/** The key under which a project's builds run that no request waits for. */
+export function backgroundBuildKey(projectKey: string): string {
+  return BACKGROUND_PREFIX + projectKey;
+}
+
 export class ProjectBuildLimiter {
   private readonly limits: ProjectBuildLimits;
   private readonly projects = new Map<string, ProjectBuildState>();
@@ -435,6 +444,12 @@ export class ProjectBuildLimiter {
     } finally {
       budget.end();
     }
+  }
+
+  /** Whether a build runs or waits that a request needs. */
+  get hasForegroundBuilds(): boolean {
+    for (const key of this.projects.keys()) if (!key.startsWith(BACKGROUND_PREFIX)) return true;
+    return false;
   }
 
   private timeLeft(startedAt: number): number {

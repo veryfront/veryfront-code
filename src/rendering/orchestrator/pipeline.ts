@@ -110,6 +110,7 @@ import {
   startRenderTrial,
   type TrialRenderOptions,
 } from "../project-render-trial.ts";
+import { getProjectRenderStage } from "../project-render-stage.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
@@ -1618,12 +1619,21 @@ export class RenderPipeline {
         renderIsolated,
         options?.abortSignal,
         // The visitor's request does not end this build.
-        () =>
-          prepareIsolatedPageModules({
+        async (giveWay) => {
+          const { build, errorPath } = await prepareIsolatedPageModules({
             ...isolatedRenderSupport,
             pageRenderer: this.config.pageRenderer,
-            options: { ...mergedOptions, abortSignal: undefined },
-          }),
+            lasting: true,
+            giveWay,
+            // It can wait for a while, so it holds nothing of the visitor's request.
+            options: {
+              clientBoundaries,
+              studioEmbed: mergedOptions.studioEmbed,
+              dependencyPinningDependencies: mergedOptions.dependencyPinningDependencies,
+            },
+          });
+          if (errorPath) await build(errorPath);
+        },
       );
       if (isolatedOutput) {
         // The project's process gets the whole query and doesn't report what it read.
@@ -2101,6 +2111,7 @@ export class RenderPipeline {
       pageInfo.resolvedRouter ? { ...directories, router: pageInfo.resolvedRouter } : directories,
     );
     return await checkIsolatedPage({
+      lasting: getProjectRenderStage(options.projectId) === "trial",
       pageInfo,
       nestedLayouts,
       layoutBundle,

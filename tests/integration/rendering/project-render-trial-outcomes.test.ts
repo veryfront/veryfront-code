@@ -29,7 +29,6 @@ import {
 } from "#veryfront/rendering/isolated-worker-render.ts";
 import { PROJECT_RENDER_STAGES_ENV } from "#veryfront/rendering/project-render-stage.ts";
 import {
-  __renderTrialBuildsForTests,
   __resetRenderTrialsForTests,
   __setRenderTrialSinkForTests,
   parseRenderTrialTimeout,
@@ -39,6 +38,11 @@ import {
   startRenderTrial,
   type TrialRenderOptions,
 } from "#veryfront/rendering/project-render-trial.ts";
+import {
+  __setServerLoadForTests,
+  __spareBuildForTests,
+  type GiveWay,
+} from "#veryfront/rendering/spare-build.ts";
 import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
 
 const RELEASE = { projectId: "one", releaseId: "release-1" };
@@ -120,30 +124,149 @@ describe("rendering/project-render-trial", () => {
     assertEquals(startRenderTrial(PAGE), undefined);
   });
 
-  it("builds a page after this process rendered it when there was no build", async () => {
-    const steps: string[] = [];
-    const visit = async (build: () => Promise<unknown>) => {
-      const trial = startRenderTrial(PAGE)!;
-      const notBuilt = () => Promise.reject(new ModuleNotBuiltError());
-      assertEquals(await trial.run(notBuilt, undefined, build), undefined);
-      steps.push("rendered here");
+  describe("a page without a finished build", () => {
+    const load = { visitors: false, heap: 10, cpu: 0.1 };
+    let time: FakeTime;
+
+    beforeEach(() => {
+      time = new FakeTime();
+      Object.assign(load, { visitors: false, heap: 10, cpu: 0.1 });
+      __setServerLoadForTests({
+        hasVisitors: () => load.visitors,
+        heapUsedPercent: () => load.heap,
+        cpuShare: () => Promise.resolve(load.cpu),
+      });
+    });
+
+    afterEach(() => {
+      time.restore();
+      __setServerLoadForTests(undefined);
+    });
+
+    const outcomes = () => logged.splice(0).map(({ outcome, reason }) => `${outcome} ${reason}`);
+
+    async function visit(
+      build: (giveWay: GiveWay) => Promise<unknown>,
+      page = PAGE,
+      notBuilt = new ModuleNotBuiltError(),
+    ) {
+      const trial = startRenderTrial(page)!;
+      const before = logged.length;
+      assertEquals(await trial.run(() => Promise.reject(notBuilt), undefined, build), undefined);
+      assertEquals(logged.length, before);
       trial.renderedHere();
       trial.renderedHere();
-      await __renderTrialBuildsForTests();
-    };
-    await visit(() => Promise.resolve(steps.push("built")));
-    assertEquals(steps, ["rendered here", "built"]);
-    // It says nothing about the project's worker.
-    assertEquals(recentRenderTrialFailure(PAGE.projectSlug, 60_000), undefined);
-    assert(startRenderTrial(PAGE));
-    await visit(() => Promise.reject(new ProjectBuildLimitError("too long")));
-    assertEquals(logged.map(({ outcome, reason }) => [outcome, reason]), [
-      ["not-started", "no-build"],
-      ["not-started", "no-build"],
-      ["not-started", "build: service-overloaded"],
-    ]);
-    // Not again for every visitor.
-    assertEquals(startRenderTrial(PAGE), undefined);
+    }
+
+    it("is built once an hour after this process rendered it", async () => {
+      let builds = 0;
+      const build = () => Promise.resolve(++builds);
+      await visit(build);
+      assertEquals([outcomes(), builds], [["not-built build-follows"], 0]);
+      await __spareBuildForTests();
+      assertEquals(builds, 1);
+      await time.tickAsync(59 * 60_000);
+      await visit(build);
+      await __spareBuildForTests();
+      assertEquals([outcomes(), builds], [["not-built built-lately"], 1]);
+      await time.tickAsync(60_000);
+      await visit(build);
+      await __spareBuildForTests();
+      assertEquals([outcomes(), builds], [["not-built build-follows"], 2]);
+      // It says nothing about the project's worker.
+      assertEquals(recentRenderTrialFailure(PAGE.projectSlug, 60_000), undefined);
+    });
+
+    it("is not built again right after a failure, and other pages go on", async () => {
+      const other = { ...PAGE, path: "/one/pages/other.tsx" };
+      recordReadyPages(RELEASE, [PAGE.path, other.path]);
+      const failing = () => Promise.reject(new ProjectBuildLimitError("too long"));
+      await visit(failing);
+      await __spareBuildForTests();
+      assertEquals(outcomes(), ["not-built build-follows", "build-failed service-overloaded"]);
+      await visit(failing);
+      assertEquals(outcomes(), ["not-built built-lately"]);
+      await visit(() => Promise.resolve(), other);
+      assertEquals(outcomes(), ["not-built build-follows"]);
+      await __spareBuildForTests();
+    });
+
+    it("is built only while no other build runs", async () => {
+      const other = { ...PAGE, path: "/one/pages/other.tsx" };
+      recordReadyPages(RELEASE, [PAGE.path, other.path]);
+      const first = Promise.withResolvers<void>();
+      await visit(() => first.promise);
+      await visit(() => Promise.reject(new Error("must not run")), other);
+      assertEquals(outcomes(), ["not-built build-follows", "not-built other-build"]);
+      first.resolve();
+      await __spareBuildForTests();
+      await visit(() => Promise.resolve(), other);
+      await __spareBuildForTests();
+      assertEquals(outcomes(), ["not-built build-follows"]);
+    });
+
+    it("is not built without room for it, and gets another chance", async () => {
+      const refused = () => Promise.reject(new Error("must not run"));
+      for (
+        const [shortage, reason] of [
+          [{ cpu: 0.5 }, "busy"],
+          [{ heap: 65 }, "memory"],
+          [{ heap: NaN }, "memory"],
+        ] as const
+      ) {
+        Object.assign(load, { heap: 10, cpu: 0.1 }, shortage);
+        await visit(refused);
+        await __spareBuildForTests();
+        assertEquals(outcomes(), ["not-built build-follows", `build-skipped ${reason}`]);
+      }
+      Object.assign(load, { heap: 10, cpu: 0.1, visitors: true });
+      await visit(refused);
+      await time.tickAsync(29_000);
+      assertEquals(outcomes(), ["not-built build-follows"]);
+      await time.tickAsync(1_100);
+      await __spareBuildForTests();
+      assertEquals(outcomes(), ["build-skipped busy"]);
+    });
+
+    it("lets visitors go first, before the build and between its files", async () => {
+      // One tick runs only the timers that are already set.
+      const pass = async () => {
+        for (let tick = 0; tick < 5; tick++) await time.tickAsync(50);
+      };
+      load.visitors = true;
+      const steps: string[] = [];
+      const cancel = new AbortController();
+      await visit(async (giveWay) => {
+        steps.push("began");
+        load.visitors = true;
+        await giveWay(cancel.signal);
+        steps.push("went on");
+        load.visitors = true;
+        await giveWay(cancel.signal);
+      });
+      await pass();
+      assertEquals(steps, []);
+      load.visitors = false;
+      await pass();
+      assertEquals(steps, ["began"]);
+      load.visitors = false;
+      await pass();
+      assertEquals(steps, ["began", "went on"]);
+      // The time limit of the build ends the wait too.
+      cancel.abort(new ProjectBuildLimitError("too long"));
+      await __spareBuildForTests();
+      assertEquals(outcomes().at(-1), "build-failed service-overloaded");
+    });
+
+    it("is not built when the build could not be used", async () => {
+      await visit(
+        () => Promise.reject(new Error("must not run")),
+        PAGE,
+        new ModuleNotBuiltError(false),
+      );
+      await __spareBuildForTests();
+      assertEquals(outcomes(), ["not-built not-keepable"]);
+    });
   });
 
   it("answers with the worker's result and logs the page once", async () => {
@@ -158,7 +281,8 @@ describe("rendering/project-render-trial", () => {
       assertEquals(result, { value: "document" });
       assertEquals(render?.state, "accepted");
     }
-    assertEquals(logged, [{ ...RELEASE, page: PAGE.page, outcome: "rendered" }]);
+    const pages = { rendered: 1, ready: 1 };
+    assertEquals(logged, [{ ...RELEASE, page: PAGE.page, outcome: "rendered", pages }]);
   });
 
   it("keeps a page here for the release once its code failed", async () => {

@@ -70,6 +70,7 @@ import {
 } from "./http-validator.ts";
 import { loadSecurityConfig } from "./security-config.ts";
 import {
+  backgroundBuildKey,
   getProjectBuildLimiter,
   ModuleNotBuiltError,
   ProjectBuildLimitError,
@@ -256,6 +257,10 @@ export interface RenderModuleOptions extends LoadModuleOptions {
   background?: boolean;
   /** Take only a finished build, and reject with a `ModuleNotBuiltError` without one. */
   finishedOnly?: boolean;
+  /** Keep the build for {@link LASTING_BUILD_MS}, for renders that take only finished ones. */
+  lasting?: boolean;
+  /** No request needs the build, so it calls this before each file and waits. */
+  giveWay?: (signal: AbortSignal) => Promise<void>;
 }
 
 /**
@@ -284,6 +289,8 @@ export function prepareRenderModule(
   return prepareWorkerModule(options, "render", {
     background: options.background,
     finishedOnly: options.finishedOnly,
+    lasting: options.lasting,
+    giveWay: options.giveWay,
     renderLayoutPaths: options.layoutPaths ?? [],
     renderContent: options.content,
     renderStylesheets: stylesheets,
@@ -352,6 +359,8 @@ const PREPARED_MODULE_SPANS = {
 interface RenderBuildOptions {
   background?: boolean;
   finishedOnly?: boolean;
+  lasting?: boolean;
+  giveWay?: RenderModuleOptions["giveWay"];
   renderLayoutPaths?: readonly string[];
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
@@ -363,7 +372,7 @@ interface RenderBuildOptions {
 function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
-  { background, ...render }: RenderBuildOptions = {},
+  { background, giveWay, ...render }: RenderBuildOptions = {},
   reportSizeError = false,
 ): Promise<PreparedWorkerModule> {
   return withSpan(
@@ -400,8 +409,19 @@ function prepareWorkerModule(
           ...render,
         }, (build, startedAt) =>
           getProjectBuildLimiter().run(
-            background ? `background:${projectKey}` : projectKey,
-            ({ analyze }) => build(analyze),
+            background || giveWay ? backgroundBuildKey(projectKey) : projectKey,
+            ({ analyze, signal }) =>
+              build(
+                giveWay
+                  ? Object.assign(async (code: string, parse: SourceParseOptions) => {
+                    await giveWay(signal);
+                    return await analyze(code, parse);
+                  }, {
+                    locateImportMeta: analyze.locateImportMeta,
+                    analyzePatterns: analyze.analyzePatterns,
+                  })
+                  : analyze,
+              ),
             startedAt,
           ));
         // Not part of the build: requests with and without an environment share one.
@@ -3064,6 +3084,9 @@ const TRANSPILED_SOURCE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
  */
 const TRANSPILED_SOURCE_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** How long a lasting build is kept. Its page is built at most once in this time. */
+export const LASTING_BUILD_MS = 60 * 60 * 1000;
+
 /** Holds the text, not the build's reader, which keeps every file of the build. */
 interface BuiltStylesheet extends Omit<CSSImportReference, "read"> {
   readonly contents: string;
@@ -3224,10 +3247,10 @@ async function reuseTranspiledModuleSource(
   sources: LRUCache<string, BuiltModule>,
   runBuild: RunModuleBuild,
   build: ModuleBuild,
-  finishedOnly = false,
+  { finishedOnly = false, lasting = false }: { finishedOnly?: boolean; lasting?: boolean } = {},
 ): Promise<BuiltModule> {
   if (scope === undefined) {
-    if (finishedOnly) throw new ModuleNotBuiltError();
+    if (finishedOnly) throw new ModuleNotBuiltError(false);
     return await runBuild(build);
   }
   const startedAt = performance.now();
@@ -3236,7 +3259,7 @@ async function reuseTranspiledModuleSource(
     const key = await currentTranspiledModuleSourceKey(adapter, scope, startedAt);
     const reused = key === undefined ? undefined : sources.get(key);
     if (reused !== undefined) return reused;
-    if (finishedOnly) throw new ModuleNotBuiltError();
+    if (finishedOnly) throw new ModuleNotBuiltError(key !== undefined);
     if (key === undefined) return await runBuild(build, startedAt);
 
     const failed = transpiledModuleSourceFailures.get(key);
@@ -3252,6 +3275,7 @@ async function reuseTranspiledModuleSource(
         runBuild,
         build,
         startedAt,
+        lasting,
       });
     }
     try {
@@ -3275,8 +3299,9 @@ async function startSharedBuild(options: {
   runBuild: RunModuleBuild;
   build: ModuleBuild;
   startedAt: number;
+  lasting: boolean;
 }): Promise<BuiltModule> {
-  const { key, adapter, scope, sources, runBuild, build, startedAt } = options;
+  const { key, adapter, scope, sources, runBuild, build, startedAt, lasting } = options;
   const generation = transpiledModuleSourceGeneration;
   // The source may have moved on while the build read it. Keep the outcome
   // only if the snapshot it started from is still the current one and no
@@ -3297,7 +3322,7 @@ async function startSharedBuild(options: {
   const keep = async () => {
     try {
       const result = await built;
-      if (await stillCurrent()) sources.set(key, result);
+      if (await stillCurrent()) sources.set(key, result, lasting ? LASTING_BUILD_MS : undefined);
     } catch (error) {
       // A build refused for lack of capacity says nothing about the source.
       // The bundler reports a refusal inside the build as an ordinary build
@@ -3337,6 +3362,22 @@ async function startSharedBuild(options: {
     }
     throw error;
   }
+}
+
+/** Build a page anew, and keep the build for later requests. */
+async function buildAndKeepPage(
+  adapter: RuntimeAdapter,
+  scope: readonly string[],
+  build: () => Promise<BuiltModule>,
+): Promise<BuiltModule> {
+  const generation = transpiledModuleSourceGeneration;
+  const key = await currentTranspiledModuleSourceKey(adapter, scope);
+  const result = await build();
+  if (
+    key !== undefined && await currentTranspiledModuleSourceKey(adapter, scope) === key &&
+    generation === transpiledModuleSourceGeneration
+  ) transpiledPageSources.set(key, result, LASTING_BUILD_MS);
+  return result;
 }
 
 /** An adapter that fails to name its snapshot in time has not proven it: no reuse. */
@@ -3418,17 +3459,19 @@ function suppliedDependenciesKey(
 async function buildTranspiledModuleSource(
   options:
     & Omit<Parameters<typeof buildTranspiledModuleSourceUncached>[0], "analyze">
-    & { background?: boolean; finishedOnly?: boolean },
+    & { background?: boolean; finishedOnly?: boolean; lasting?: boolean },
   runBuild: RunModuleBuild,
 ): Promise<string> {
   const isPage = options.renderStylesheets !== undefined;
   const contentKey = contentInputsKey(options.renderContent);
   // Resolved decorator options come from outside the source snapshot, so the
-  // reuse key does not describe them. A caller that asks for the sources gets
-  // them only from a build. A page checked in the background is built once.
-  const reusable = options.resolvedDecoratorOptions === undefined && contentKey !== undefined &&
-    options.renderSources === undefined && !(isPage && options.background);
-  const scope = reusable
+  // reuse key does not describe them.
+  const describable = options.resolvedDecoratorOptions === undefined && contentKey !== undefined;
+  // A caller that asks for the sources gets them only from a build. A page
+  // checked in the background is built once.
+  const reusable = describable && options.renderSources === undefined &&
+    !(isPage && options.background);
+  const scope = reusable || describable && isPage && options.lasting
     ? [
       buildProjectKey(options.projectDir),
       pathHelper.resolve(options.projectDir),
@@ -3445,7 +3488,7 @@ async function buildTranspiledModuleSource(
       frameKeyParts((options.renderLayoutPaths ?? []).map((path) => pathHelper.resolve(path))),
       contentKey,
       // A request must not get the failure of a build that reads less.
-      ...(options.background ? ["background"] : []),
+      ...(options.background && !isPage ? ["background"] : []),
     ]
     : undefined;
   const build = async (analyze: SourceAnalyzer) =>
@@ -3471,14 +3514,16 @@ async function buildTranspiledModuleSource(
         return { source, stylesheets: built, length };
       },
     );
-  const { source, stylesheets } = await reuseTranspiledModuleSource(
-    options.adapter,
-    scope,
-    isPage ? transpiledPageSources : transpiledModuleSources,
-    runBuild,
-    build,
-    options.finishedOnly,
-  );
+  const { source, stylesheets } = reusable || !scope
+    ? await reuseTranspiledModuleSource(
+      options.adapter,
+      scope,
+      isPage ? transpiledPageSources : transpiledModuleSources,
+      runBuild,
+      build,
+      options,
+    )
+    : await buildAndKeepPage(options.adapter, scope, () => runBuild(build));
   for (const { contents, ...stylesheet } of stylesheets) {
     options.renderStylesheets?.push({ ...stylesheet, read: () => Promise.resolve(contents) });
   }

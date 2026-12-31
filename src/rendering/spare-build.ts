@@ -1,0 +1,120 @@
+/**
+ * Builds that no visitor waits for.
+ *
+ * One runs at a time per server process. It starts only when the server has
+ * processor time and memory to spare, and stops between two files while a
+ * visitor waits for a render or a build.
+ *
+ * @module rendering/spare-build
+ */
+
+import { getProjectBuildLimiter } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import { resolveCpuBudget } from "#veryfront/security/sandbox/cpu-budget.ts";
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
+import { getHeapStats } from "#veryfront/utils/memory/index.ts";
+import { sleep } from "#veryfront/utils/sleep.ts";
+import process from "node:process";
+import { isRendering } from "./renderer-concurrency.ts";
+
+/** How long a build waits for visitors before it is given up. */
+const START_WAIT_MS = 30_000;
+const CHECK_INTERVAL_MS = 50;
+const CPU_SAMPLE_MS = 1_000;
+/** The share of the server's processor time from which on it has none to spare. */
+const MAX_CPU_SHARE = 0.5;
+/** Below the 70 percent from which on the worker pool ends idle workers. */
+const MAX_HEAP_PERCENT = 65;
+
+/** What the server is doing right now. */
+export interface ServerLoad {
+  /** Whether a visitor waits for a render or a build. */
+  hasVisitors(): boolean;
+  heapUsedPercent(): number;
+  /** The share of the processor time that the server used in the next `ms`. */
+  cpuShare(ms: number): Promise<number>;
+}
+
+/** Processor time used so far in ms, with that of the project workers where the system tells. */
+function cpuTimeMs(): number {
+  try {
+    const stat = Deno.readTextFileSync("/sys/fs/cgroup/cpu.stat");
+    const usage = /^usage_usec (\d+)$/m.exec(stat);
+    if (usage) return Number(usage[1]) / 1_000;
+  } catch {
+    // Not in a container, or not Deno.
+  }
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1_000;
+}
+
+const serverLoad: ServerLoad = {
+  hasVisitors: () => isRendering() || getProjectBuildLimiter().hasForegroundBuilds,
+  heapUsedPercent: () => getHeapStats().heapUsedPercent,
+  async cpuShare(ms) {
+    const [startedAt, before] = [performance.now(), cpuTimeMs()];
+    await wait(ms);
+    return (cpuTimeMs() - before) / (performance.now() - startedAt) / resolveCpuBudget().cpus;
+  },
+};
+let load = serverLoad;
+
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return runOutsideRequests(() => sleep(ms, signal));
+}
+
+/** Wait until no visitor waits for this server. Rejects when `signal` aborts. */
+async function giveWay(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  while (load.hasVisitors()) await wait(CHECK_INTERVAL_MS, signal);
+}
+
+/** Why a build did not start. */
+export type SkippedBuild = "busy" | "memory";
+
+/** Why the server has no room for a build now. Waits for visitors first. */
+async function findShortage(): Promise<SkippedBuild | undefined> {
+  try {
+    await giveWay(AbortSignal.timeout(START_WAIT_MS));
+  } catch {
+    return "busy";
+  }
+  // Without statistics there may be no memory.
+  if (!(load.heapUsedPercent() < MAX_HEAP_PERCENT)) return "memory";
+  return await load.cpuShare(CPU_SAMPLE_MS) < MAX_CPU_SHARE ? undefined : "busy";
+}
+
+/** What a build calls between two files. */
+export type GiveWay = (signal: AbortSignal) => Promise<void>;
+
+let current: Promise<void> | undefined;
+
+/**
+ * Build something once the server has room for it. Returns `false`, without
+ * doing anything, while another one waits or runs. `skipped` hears why the
+ * build did not start. Neither callback may throw.
+ */
+export function startSpareBuild(
+  build: (giveWay: GiveWay) => Promise<void>,
+  skipped: (reason: SkippedBuild) => void,
+): boolean {
+  if (current) return false;
+  const work = (async () => {
+    const shortage = await findShortage();
+    if (shortage) skipped(shortage);
+    else await build(giveWay);
+  })().finally(() => {
+    current = undefined;
+  });
+  current = work;
+  return true;
+}
+
+/** Test seam: settles when no build waits or runs. */
+export async function __spareBuildForTests(): Promise<void> {
+  await current;
+}
+
+/** Test seam: replace what the server is doing; `undefined` restores it. */
+export function __setServerLoadForTests(next: ServerLoad | undefined): void {
+  load = next ?? serverLoad;
+}
