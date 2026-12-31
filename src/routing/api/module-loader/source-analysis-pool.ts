@@ -405,7 +405,9 @@ export class ProjectBuildLimiter {
         controller.signal.removeEventListener("abort", release);
         this.release(projectKey);
       };
-      // The budget can run out while the build waits for its slot.
+      // The budget can run out while the build waits for its slot, also when
+      // the slot frees before the timer gets its turn.
+      if (this.timeLeft(startedAt) === 0) controller.abort(this.budgetError());
       if (controller.signal.aborted) {
         release();
         throw controller.signal.reason;

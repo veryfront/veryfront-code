@@ -209,8 +209,14 @@ describe("ProjectBuildLimiter", () => {
         () => limiter.run("project:a", build, performance.now() - budgetMs + 20),
         ProjectBuildLimitError,
       );
+      // The place frees after the time is over, but before the timer could run.
+      const late = limiter.run("project:a", build, performance.now() - budgetMs + 5);
+      const refused = assertRejects(() => late, ProjectBuildLimitError);
+      const until = performance.now() + 10;
+      while (performance.now() < until);
       hold.resolve();
       await running;
+      await refused;
       // Out of time: it does not take the free place.
       await assertRejects(
         () => limiter.run("project:a", build, performance.now() - budgetMs),
