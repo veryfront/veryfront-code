@@ -210,6 +210,16 @@ describe("framework source preparation", () => {
 
 describe("worker memory accounting", () => {
   it("isolates workers from peer RSS growth in unit, integration and coverage", () => {
+    // Real in-process workers with short busy windows on the default 512 MiB budget.
+    const shortBusyWindows = [
+      "tests/integration/rendering/isolated-page-check.test.ts",
+      "tests/integration/rendering/isolated-server-surfaces.test.ts",
+      "tests/integration/rendering/isolated-stored-pages.test.ts",
+      "tests/integration/rendering/template-pages-worker-isolation.test.ts",
+      "tests/integration/rendering/worker-npm-imports.test.ts",
+      "tests/integration/security/application-auth/application-auth.integration.test.ts",
+      "tests/integration/security/project-process-modules.test.ts",
+    ];
     const errorPages =
       "tests/integration/rendering/isolated-error-pages.test.ts";
     const frameworkImports =
@@ -242,6 +252,7 @@ describe("worker memory accounting", () => {
     const peer = "tests/integration/runs/canonical-v1-read.test.ts";
     const isolated = [
       ...WORKER_POOL_UNIT_FILES,
+      ...shortBusyWindows,
       errorPages,
       frameworkImports,
       packages,
