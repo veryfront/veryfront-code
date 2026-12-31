@@ -1,3 +1,4 @@
+import { isServerEnvironment } from "#veryfront/platform/compat/runtime.ts";
 import { encodeFilePath } from "./literal-name.ts";
 import {
   primordialArrayMap,
@@ -20,6 +21,7 @@ import {
   type TransportRequestInit,
   type TransportRetryConfig,
   type VeryfrontApiTransport,
+  withResponseHeaderObserver,
 } from "../veryfront-api-transport.ts";
 import { API_CLIENT_ERROR, VeryfrontError } from "./types.ts";
 import { getHostSecret } from "#veryfront/platform/compat/process/env.ts";
@@ -78,6 +80,8 @@ const logger = baseLogger.component("api");
 // upstream from consuming the general 30-second budget on every retry.
 const PROJECT_READ_TIMEOUT_MS = 5_000;
 const DEFAULT_PAGE_LIMIT = 100;
+const RELEASE_PAGE_HEADER = "X-Veryfront-Release-Page";
+type ReleasePaging = { mode: "probe" | "bytes-v1" | undefined };
 // The API takes larger pages for listings without content. A fresh credential
 // lists a branch as metadata, so this keeps that listing to one request for
 // typical projects instead of one per hundred files.
@@ -997,14 +1001,33 @@ export class VeryfrontAPIOperations {
     options: ListFilesOptions = {},
     signal?: AbortSignal,
   ): Promise<FileListResult> {
+    return this.#releasePage(projectRef, version, options, signal ?? options.signal);
+  }
+
+  async #releasePage(
+    projectRef: string,
+    version: string,
+    options: ListFilesOptions,
+    signal?: AbortSignal,
+    paging?: ReleasePaging,
+  ): Promise<FileListResult> {
     const params = addRuntimeServerFunctionAccess(buildListParams(options));
+    // With no explicit limit an older replica still serves its default page.
+    if (paging?.mode === "bytes-v1") params.delete("limit");
     const url = `/projects/${encodeURIComponent(projectRef)}/releases/${
       encodeURIComponent(version)
     }/files?${params}`;
     logger.debug("listReleaseFiles", { projectRef, version, pattern: options.pattern });
 
-    const requestSignal = signal ?? options.signal;
-    const raw = await this.request(url, { signal: requestSignal });
+    const init = paging?.mode
+      ? withResponseHeaderObserver(
+        { signal, headers: { [RELEASE_PAGE_HEADER]: paging.mode } },
+        (headers) => {
+          paging.mode = headers.get(RELEASE_PAGE_HEADER) === "bytes-v1" ? "bytes-v1" : undefined;
+        },
+      )
+      : { signal };
+    const raw = await this.request(url, init);
     const response = getListReleaseFilesResponseSchema().parse(raw);
 
     return {
@@ -1022,12 +1045,17 @@ export class VeryfrontAPIOperations {
     signal?: AbortSignal,
   ): Promise<ProjectFile[]> {
     const requestSignal = signal ?? options.signal;
+    // Negotiate per listing. A missing or unfamiliar reply keeps subsequent
+    // requests on the ordinary 100-file contract, including during rollouts.
+    // Older APIs do not allow this probe on a browser preflight.
+    const paging: ReleasePaging = { mode: isServerEnvironment() ? "probe" : undefined };
     return listAllFiles((cursor) =>
-      this.listReleaseFiles(
+      this.#releasePage(
         projectRef,
         version,
         { ...options, cursor, limit: DEFAULT_PAGE_LIMIT },
         requestSignal,
+        paging,
       )
     );
   }
