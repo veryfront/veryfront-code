@@ -162,9 +162,9 @@ describe("agent provider metadata continuation", () => {
 
         assertEquals(model.callCount, 2);
         assertEquals(readAssistantProviderMetadata(model.calls[1]), providerMetadata);
-        // The mistyped `{ delta: "Done" }` part this fake used to emit was
-        // silently dropped by the active lifecycle decoder; the typed helper
-        // emits `{ text: "Done" }`, so the reply must now reach the client.
+        // The active lifecycle decoder silently drops a mistyped
+        // `{ delta: "Done" }` part; the typed helper emits `{ text: "Done" }`,
+        // so the reply must reach the client.
         assertStringIncludes(body, "Done");
         assertEquals(body.includes("test-thought-signature"), false);
       }));

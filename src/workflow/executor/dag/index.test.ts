@@ -6109,14 +6109,14 @@ describe("DAGExecutor", () => {
   describe("wait resume inside a nested composite", () => {
     /**
      * A composite runs its children against a synthetic run, so the child graph
-     * cannot read the real run's status. Resuming an approval used to look, one
-     * level down, exactly like recovering from a dead worker: the enclosing
-     * composite was re-entered off the recovery budget that exists for crashes.
+     * cannot read the real run's status. Resuming an approval must not look, one
+     * level down, like recovering from a dead worker, which re-enters the
+     * enclosing composite off the recovery budget that exists for crashes.
      *
-     * It only became visible once a re-entered sibling was queued behind the
-     * concurrency limit. Executing the node overwrites the bumped attempt;
-     * a node that never gets its turn keeps it, so ordinary approvals raised
-     * the recorded attempt until the budget was declared spent.
+     * It shows only once a re-entered sibling is queued behind the concurrency
+     * limit. Executing the node overwrites the bumped attempt; a node that never
+     * gets its turn keeps it, so ordinary approvals would raise the recorded
+     * attempt until the budget is declared spent.
      */
     const waitingParallel = (id: string): WorkflowNode => ({
       id,

@@ -358,7 +358,7 @@ export const getCompleteConversationRunResponseSchema = defineSchema((v) =>
       status: v.enum([
         "pending",
         "running",
-        // The completion API has historically reported "waiting" where run
+        // The completion API can report "waiting" where run
         // projections use "waiting_for_tool"; accept both so a server-side
         // normalization to either value cannot break finalization.
         "waiting",

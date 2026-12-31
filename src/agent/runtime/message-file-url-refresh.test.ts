@@ -325,9 +325,9 @@ Deno.test("resolveRuntimeMessageFileUrls rethrows an unresolvable attachment whe
   );
 });
 
-// Codex P2 on veryfront-code#4513: a resolver can fail before it returns a
-// promise -- synchronous validation, client setup -- and that throw used to
-// escape the degrade and fail the turn, which is the bug #1414 is about.
+// A resolver can fail before it returns a promise -- synchronous validation,
+// client setup -- and that throw must not escape the degrade and fail the turn
+// (veryfront-issue-inbox#1414).
 Deno.test("resolveRuntimeMessageFileUrls degrades a resolver that throws synchronously", async () => {
   const reported: string[] = [];
   const messages = await resolveRuntimeMessageFileUrls(

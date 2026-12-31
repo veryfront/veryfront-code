@@ -117,8 +117,8 @@ describe("agent/runtime/model-resolution", () => {
 
   it("resolves the direct Mistral BYOK default without hitting the gateway's retired-model guard", () => {
     // mistral-large-2512 is on #4611's gateway retirement list
-    // (isRetiredVeryfrontCloudModelId), because our own gateway no longer
-    // serves it -- Mistral's own API still does. The direct/BYOK path in
+    // (isRetiredVeryfrontCloudModelId), because our own gateway does not
+    // serve it -- Mistral's own API does. The direct/BYOK path in
     // resolveRuntimeModel must never consult that guard, so this must
     // resolve cleanly rather than throw NOT_SUPPORTED.
     setEnv("MISTRAL_API_KEY", "mistral-test");
@@ -181,14 +181,13 @@ describe("agent/runtime/model-resolution", () => {
   });
 
   it("resolves the default agent model through Veryfront Cloud with no vendor key, without hitting NOT_SUPPORTED", () => {
-    // Regression: on main, DEFAULT_AGENT_MODEL was still the gateway-retired
-    // openai/gpt-5.4-nano while #4611's isRetiredVeryfrontCloudModelId guard
-    // rejects gateway-retired ids. A hosted agent with no explicit model and
+    // #4611's isRetiredVeryfrontCloudModelId guard rejects gateway-retired
+    // ids, so DEFAULT_AGENT_MODEL must not be one. A hosted agent with no explicit model and
     // no direct vendor key falls through resolveConfiguredAgentModel() to
     // DEFAULT_AGENT_MODEL (see src/internal-agents/run-stream.ts), and that
     // value then reaches Veryfront Cloud's own resolver
-    // (resolveVeryfrontCloudModelId) as an explicit "provider/model" string --
-    // which used to throw NOT_SUPPORTED for every such run. It must not.
+    // (resolveVeryfrontCloudModelId) as an explicit "provider/model" string,
+    // which must not throw NOT_SUPPORTED.
     let resolved: string | undefined;
     try {
       resolved = resolveVeryfrontCloudModelId(DEFAULT_AGENT_MODEL);

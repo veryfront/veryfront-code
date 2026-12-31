@@ -10,11 +10,10 @@ const SetPrototypeHas = Set.prototype.has;
 /**
  * Native run event vocabulary shared by every emission path.
  *
- * Veryfront Code used to wrap these eight occurrences in an AG-UI `Custom`
- * frame and let the API translate the custom name back into a type. The API
- * now accepts the native names, so this module owns the list once: the wire
- * name a live SSE frame carries, the stored type a durable record carries, and
- * the legacy custom name each one replaces. Both encoders build their frames
+ * The API accepts these eight occurrences under their native names, so this
+ * module owns the list once: the wire name a live SSE frame carries, the stored
+ * type a durable record carries, and the legacy AG-UI `Custom` name each one
+ * replaces. Both encoders build their frames
  * here, so the live and durable shapes cannot drift apart.
  */
 

@@ -378,21 +378,19 @@ describe("agent/data-stream", () => {
   });
 
   // ============================================================================
-  // Regression tests for the false-overlap drop bug observed in staging on
-  // 2026-04-15. The streamed-tool-call classifier from PR #1082 surfaced
-  // `create_file` tool calls with partial argument buffers shaped like:
+  // Regression tests for the false-overlap drop bug: `create_file` tool calls
+  // surfaced with partial argument buffers shaped like:
   //
   //   {"project_reference": "13c888cc-ad7f-40af-81bf-d939fc922713", athplans/...
   //   {"project_reference": "13c888cc-ad7f-40af-81bf-d939fc922713", "path"plans/...
   //
   // i.e., 2–5 characters silently dropped from the middle of the buffer.
   //
-  // Root cause: the tail-overlap loop inside mergeToolInputDelta accepted any
-  // match of length ≥ 1 as a "retransmission" and trimmed that many chars off
-  // the incoming delta. When the buffer coincidentally ended with a single
-  // character that also appeared at the start of the next append-mode delta
-  // (common in JSON: `"`, `:`, `,`), the loop dropped 1–2 chars off delta,
-  // producing a corrupted merged buffer.
+  // A tail-overlap loop that accepts any match of length ≥ 1 as a
+  // "retransmission" trims that many chars off the incoming delta. When the
+  // buffer coincidentally ends with a single character that also appears at the
+  // start of the next append-mode delta (common in JSON: `"`, `:`, `,`), it
+  // drops chars off the delta and corrupts the merged buffer.
   //
   // These tests pin the invariant: mergeToolInputDelta must NEVER drop
   // characters in the middle of a pure append-mode sequence. The legitimate
@@ -472,7 +470,7 @@ describe("agent/data-stream", () => {
     it("handles many single-character append-mode chunks without dropping anything", () => {
       // Pathological but deterministic: stream the JSON one character at a
       // time. Every single transition has a 1-char overlap opportunity that
-      // the old logic could false-match against (current ends with `X`, next
+      // a short-overlap dedup could false-match against (current ends with `X`, next
       // starts with `X`). A correct implementation must produce the exact
       // concatenation.
       const fullJson = '{"a":"hello","b":42,"c":[1,2,3],"d":{"nested":true}}';
