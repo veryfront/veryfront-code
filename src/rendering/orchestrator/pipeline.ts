@@ -32,7 +32,12 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
-import { findIsolatedPageProblems, type IsolatedPageCheckResult } from "./isolated-page-check.ts";
+import {
+  checkIsolatedPage,
+  type IsolatedPageCheckResult,
+  type IsolatedPageFindings,
+  pageProblems,
+} from "./isolated-page-check.ts";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
 import {
   listProjectPageFiles,
@@ -1955,26 +1960,28 @@ export class RenderPipeline {
     for (const file of files) {
       throwIfAborted(signal);
       try {
-        const problems = await this.findIsolatedRenderProblems(file, options);
-        if (problems) results.push({ path: file.path, problems });
+        const findings = await this.checkPageFile(file, options);
+        if (findings) results.push({ path: file.path, ...findings });
       } catch {
         // One page that cannot be read, such as a missing layout, does not end the check.
         throwIfAborted(signal);
-        results.push({ path: file.path, problems: ["layouts or packages that cannot be read"] });
+        results.push({
+          path: file.path,
+          ...pageProblems("layouts or packages that cannot be read"),
+        });
       }
     }
     return results;
   }
 
   /**
-   * Why the page of `file` cannot render in the project worker, or an empty
-   * list when it can. `undefined` when the file is not a page. No project code
-   * runs. The slug may hold parameter names, such as `blog/[slug]`.
+   * Whether the page of `file` can render in the project worker. `undefined`
+   * when the file is not a page. No project code runs. The slug may hold parameter names, such as `blog/[slug]`.
    */
-  private async findIsolatedRenderProblems(
+  private async checkPageFile(
     file: ProjectPageFile,
     options: RenderOptions = {},
-  ): Promise<string[] | undefined> {
+  ): Promise<IsolatedPageFindings | undefined> {
     const { projectDir, adapter, config, pageRenderer, pageResolver } = this.config;
     const signal = options.abortSignal;
     let pageInfo: EntityInfo;
@@ -1983,10 +1990,10 @@ export class RenderPipeline {
     } catch (error) {
       throwIfAborted(signal);
       if (error instanceof VeryfrontError && error.slug === "file-not-found") return undefined;
-      return ["an address that does not lead to one page"];
+      return pageProblems("an address that does not lead to one page");
     }
     if (pathHelper.resolve(projectDir, pageInfo.entity.path) !== file.path) {
-      return ["an address that leads to another file"];
+      return pageProblems("an address that leads to another file");
     }
 
     const dependencyPinningSource = options.dependencyPinningSource ??
@@ -2021,7 +2028,7 @@ export class RenderPipeline {
       nestedLayouts,
       pageInfo.resolvedRouter ? { ...directories, router: pageInfo.resolvedRouter } : directories,
     );
-    return await findIsolatedPageProblems({
+    return await checkIsolatedPage({
       pageInfo,
       nestedLayouts,
       layoutBundle,

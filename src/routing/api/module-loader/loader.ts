@@ -258,6 +258,8 @@ export function prepareRenderModule(
     /** How the page's Markdown and MDX modules compile. */
     content?: ReadonlyMap<string, ContentCompileInput>;
     clientBoundaries?: boolean;
+    /** Receives the source of each of the project's own modules in the graph. */
+    sources?: Map<string, string>;
   },
 ): Promise<PreparedRenderModule> {
   for (const layoutPath of options.layoutPaths ?? []) {
@@ -268,6 +270,7 @@ export function prepareRenderModule(
     renderLayoutPaths: options.layoutPaths ?? [],
     renderContent: options.content,
     renderStylesheets: stylesheets,
+    renderSources: options.sources,
     renderDependencies: options.dependencies,
     renderClientBoundaries: options.clientBoundaries,
   })
@@ -334,6 +337,7 @@ interface RenderBuildOptions {
   renderLayoutPaths?: readonly string[];
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
+  renderSources?: Map<string, string>;
   renderDependencies?: Readonly<Record<string, string>>;
   renderClientBoundaries?: boolean;
 }
@@ -2549,6 +2553,8 @@ function buildTranspiledModuleSourceUncached(options: {
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   /** Receives the stylesheets a worker render module imports. */
   renderStylesheets?: CSSImportReference[];
+  /** Receives the source of each of the project's own modules in the graph. */
+  renderSources?: Map<string, string>;
   /** The package map to build with instead of the project's `package.json`. */
   renderDependencies?: Readonly<Record<string, string>>;
   renderClientBoundaries?: boolean;
@@ -2669,6 +2675,9 @@ function buildTranspiledModuleSourceUncached(options: {
       const prepareSource: PrepareProjectSource = async (filePath, contents) => {
         // JSON is parsed as data and cannot execute imports.
         if (isJSONModulePath(filePath)) return contents;
+        if (options.renderSources && await isProjectOwnFile(sourceSnapshot, filePath)) {
+          options.renderSources.set(filePath, contents);
+        }
         const path = projectModuleLabel(filePath, projectDir);
         const own = (acceptVariableKeys || !!dataImports) &&
           await isProjectOwnFile(sourceSnapshot, filePath);

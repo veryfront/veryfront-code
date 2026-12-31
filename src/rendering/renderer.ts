@@ -92,7 +92,8 @@ import { LayoutOrchestrator } from "./orchestrator/layout.ts";
 import { HTMLGenerator } from "./orchestrator/html.ts";
 import { SSROrchestrator } from "./orchestrator/ssr-orchestrator.ts";
 import { RenderPipeline } from "./orchestrator/pipeline.ts";
-import type { IsolatedPageCheckResult } from "./orchestrator/isolated-page-check.ts";
+import { logIsolatedRenderCheck } from "./orchestrator/isolated-page-check.ts";
+import { getProjectRenderStage } from "./project-render-stage.ts";
 import { createLayoutComponentCache } from "./layouts/utils/component-loader.ts";
 import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrator/types.ts";
 import type { HandlerContext } from "#veryfront/types";
@@ -117,7 +118,6 @@ import {
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import {
   createDependencyPinningSource,
-  type DependencyPinningSourceInput,
   resolveDependencyPinningSnapshot,
   resolveDependencyWritebackTarget,
 } from "#veryfront/transforms/esm/package-registry.ts";
@@ -352,29 +352,6 @@ function selectPrewarmSlugs(
   return candidates.map(({ comparable }) => comparable);
 }
 
-/** Where the package versions of the project in `ctx` come from. */
-function pinningSourceOf(ctx: RenderContext): DependencyPinningSourceInput {
-  const { environment, isLocalProject, releaseId, branch } = ctx;
-  return createDependencyPinningSource({
-    projectDir: ctx.projectDir,
-    adapter: ctx.adapter,
-    isLocalProject,
-    projectId: ctx.projectId,
-    projectSlug: ctx.projectSlug,
-    contentSourceId: ctx.contentSourceId,
-    releaseId,
-    branch,
-    config: ctx.config,
-    dependencyWritebackToken: ctx.proxyToken,
-    dependencyWritebackTarget: resolveDependencyWritebackTarget({
-      environment,
-      isLocalProject,
-      releaseId,
-      branch,
-    }),
-  });
-}
-
 /**
  * Renderer - Shared renderer for all projects
  *
@@ -408,6 +385,8 @@ export class Renderer {
   /** Lets foreground followers recover when a background leader fails fast at capacity. */
   private readonly renderFlightAdmissions = new Map<string, { admission: RenderAdmission }>();
   private productionPrewarmContexts = new Map<string, Promise<void>>();
+  private readonly checkedReleases = new LRUCache<string, true>({ maxEntries: 1_000 });
+  private releaseCheck: Promise<void> = Promise.resolve();
   /** Clock captured before tenant modules can replace `Date.now`. */
   private prewarmNow = IntrinsicDateNow;
 
@@ -474,7 +453,24 @@ export class Renderer {
           await environmentCacheSuffix(),
         );
         const dependencyPinningSource = options?.dependencyPinningSource ??
-          pinningSourceOf(effectiveCtx);
+          createDependencyPinningSource({
+            projectDir: effectiveCtx.projectDir,
+            adapter: effectiveCtx.adapter,
+            isLocalProject: effectiveCtx.isLocalProject,
+            projectId: effectiveCtx.projectId,
+            projectSlug: effectiveCtx.projectSlug,
+            contentSourceId: effectiveCtx.contentSourceId,
+            releaseId: effectiveCtx.releaseId,
+            branch: effectiveCtx.branch,
+            config: effectiveCtx.config,
+            dependencyWritebackToken: effectiveCtx.proxyToken,
+            dependencyWritebackTarget: resolveDependencyWritebackTarget({
+              environment: effectiveCtx.environment,
+              isLocalProject: effectiveCtx.isLocalProject,
+              releaseId: effectiveCtx.releaseId,
+              branch: effectiveCtx.branch,
+            }),
+          });
         const dependencyPinningSnapshot = await resolveDependencyPinningSnapshot(
           dependencyPinningSource,
           options?.dependencyPinningCacheKey,
@@ -495,6 +491,7 @@ export class Renderer {
         // The entry and every render that fills it belong to the address without the
         // params that the key leaves out.
         const entryOptions = sharedOptions ?? effectiveOptions;
+        this.scheduleIsolatedRenderCheck(effectiveCtx, effectiveOptions);
         const cacheKey = this.buildCacheKey(slug, effectiveCtx, entryOptions);
         const cacheResult = cacheKey !== null
           ? await this.cache.checkCache(
@@ -769,6 +766,39 @@ export class Renderer {
         releaseId: ctx.releaseId,
         error: error instanceof Error ? error.message : String(error),
       });
+    });
+  }
+
+  /**
+   * Check the pages of a chosen project's release once per process. One release
+   * is checked at a time. Nothing a visitor gets depends on the result.
+   */
+  private scheduleIsolatedRenderCheck(ctx: RenderContext, options: RenderOptions): void {
+    const { projectId, releaseId } = ctx;
+    if (ctx.environment !== "production" || ctx.mode !== "production" || !releaseId) return;
+    if (!getProjectRenderStage(projectId)) return;
+
+    const key = JSON.stringify([projectId, releaseId]);
+    if (this.checkedReleases.has(key)) return;
+    this.checkedReleases.set(key, true);
+    const checkOptions: RenderOptions = {
+      dependencyPinningSource: options.dependencyPinningSource,
+      dependencyPinningCacheKey: options.dependencyPinningCacheKey,
+      dependencyPinningDependencies: options.dependencyPinningDependencies,
+      dependencyPinningConfiguredVersions: options.dependencyPinningConfiguredVersions,
+    };
+    this.releaseCheck = this.releaseCheck.then(async () => {
+      try {
+        const { pipeline } = this.createServicesForContext(ctx);
+        const pages = await pipeline.checkIsolatedRender(checkOptions);
+        logIsolatedRenderCheck({ projectId, releaseId }, pages);
+      } catch (error) {
+        logger.warn("Isolated render check failed", {
+          projectId,
+          releaseId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     });
   }
 
@@ -1381,7 +1411,24 @@ export class Renderer {
       const releaseManifest = await this.resolveReleaseAssetManifest(ctx, options);
       const effectiveCtx = this.withManifestCachePrefix(ctx, releaseManifest);
       const dependencyPinningSource = options?.dependencyPinningSource ??
-        pinningSourceOf(effectiveCtx);
+        createDependencyPinningSource({
+          projectDir: effectiveCtx.projectDir,
+          adapter: effectiveCtx.adapter,
+          isLocalProject: effectiveCtx.isLocalProject,
+          projectId: effectiveCtx.projectId,
+          projectSlug: effectiveCtx.projectSlug,
+          contentSourceId: effectiveCtx.contentSourceId,
+          releaseId: effectiveCtx.releaseId,
+          branch: effectiveCtx.branch,
+          config: effectiveCtx.config,
+          dependencyWritebackToken: effectiveCtx.proxyToken,
+          dependencyWritebackTarget: resolveDependencyWritebackTarget({
+            environment: effectiveCtx.environment,
+            isLocalProject: effectiveCtx.isLocalProject,
+            releaseId: effectiveCtx.releaseId,
+            branch: effectiveCtx.branch,
+          }),
+        });
       const dependencyPinningSnapshot = await resolveDependencyPinningSnapshot(
         dependencyPinningSource,
         options?.dependencyPinningCacheKey,
@@ -1407,24 +1454,6 @@ export class Renderer {
       "renderer.slug": slug,
       "renderer.projectId": ctx.projectId,
       "renderer.environment": ctx.environment,
-    });
-  }
-
-  /** What keeps each page of the project out of its worker. Runs no project code. */
-  async checkIsolatedRender(
-    ctx: RenderContext,
-    abortSignal?: AbortSignal,
-  ): Promise<IsolatedPageCheckResult[]> {
-    if (!this.initialized) {
-      throw INITIALIZATION_ERROR.create({
-        detail: "Renderer not initialized. Call initialize() first.",
-      });
-    }
-
-    const { pipeline } = this.createServicesForContext(ctx);
-    return await pipeline.checkIsolatedRender({
-      dependencyPinningSource: pinningSourceOf(ctx),
-      abortSignal,
     });
   }
 

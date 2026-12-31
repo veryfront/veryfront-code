@@ -3,7 +3,6 @@ import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
-import { getRendererForProject } from "../../../src/server/shared/renderer-factory.ts";
 import { withStoredSite } from "../routing/stored-site.test-helpers.ts";
 
 const FLAGS = ["WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_DATA", "WORKER_ISOLATION_SSR"];
@@ -67,12 +66,7 @@ async function documents(
   const result: Record<string, string> = {};
   await withStoredSite(
     { name, router, environment: "production", rsc: false, files },
-    async (request, _handlers, ctx) => {
-      if (isolated) {
-        const renderer = await getRendererForProject(ctx);
-        const results = await renderer.checkIsolatedRender();
-        assertEquals(results.map(({ problems }) => problems), Object.keys(PAGES).map(() => []));
-      }
+    async (request) => {
       for (const [page, [, , shows]] of Object.entries(PAGES)) {
         const response = await runWithExactSourceIntegrationPolicy(
           { schemaVersion: 1, mode: "unrestricted" },

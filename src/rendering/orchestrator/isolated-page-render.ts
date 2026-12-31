@@ -254,6 +254,8 @@ export interface IsolatedPageModulesInput extends
     "pageInfo" | "nestedLayouts" | "options" | "projectDir" | "adapter" | "config" | "prepareModule"
   > {
   pageRenderer: Pick<PageRenderer, "getRegisteredComponentNames">;
+  /** Receives the source of each of the project's own modules. */
+  sources?: Map<string, string>;
 }
 
 /**
@@ -276,6 +278,7 @@ export async function prepareIsolatedPageModules(
       dependencies: input.options.dependencyPinningDependencies,
       content: contentInputs(input),
       clientBoundaries: input.options.clientBoundaries,
+      sources: input.sources,
     }));
   const pagePath = pageFile(input);
   const { loadingPath, errorPath } = await within(findAppRouterComponents({

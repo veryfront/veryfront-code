@@ -1,6 +1,5 @@
-import "#veryfront/schemas/_test-setup.ts";
-import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import "../../_helpers/context.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join, relative } from "#veryfront/compat/path";
@@ -8,7 +7,8 @@ import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/sou
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import type { RenderPipeline } from "../../../src/rendering/orchestrator/pipeline.ts";
-import { getRendererForProject } from "../../../src/server/shared/renderer-factory.ts";
+import { __setIsolatedRenderCheckSinkForTests } from "../../../src/rendering/orchestrator/isolated-page-check.ts";
+import { PROJECT_RENDER_STAGES_ENV } from "../../../src/rendering/project-render-stage.ts";
 import { withStoredSite } from "../routing/stored-site.test-helpers.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 
@@ -135,37 +135,68 @@ describe("rendering/isolated-page-check", () => {
     });
   });
 
-  for (const environment of ["production", "preview"] as const) {
-    it(`checks a stored project (${environment})`, async () => {
-      const files = {
-        ...FILES,
-        "layouts/custom.tsx": `${mark("named")}export default ({ children }) => children;\n`,
-        "pages/lost.mdx": "---\nlayout: nowhere\n---\n\n# Lost\n",
-        "pages/named.mdx": "---\nlayout: custom\n---\n\n# Named\n",
-        "pages/broken.tsx": UNSUPPORTED["pages/broken.tsx"]![0],
-      };
-      const site = { name: "page-check", router: "pages", environment, files } as const;
-      await withStoredSite(site, async (_request, _handlers, ctx) => {
-        const renderer = await getRendererForProject(ctx);
-        const results = await renderer.checkIsolatedRender();
-        assertEquals(
-          Object.fromEntries(
-            results.map(({ path, problems }) => [relative(ctx.projectDir, path), problems]),
-          ),
-          {
-            "pages/broken.tsx": ["a module that does not build"],
-            "pages/data.tsx": [],
-            "pages/index.tsx": [],
-            "pages/item/[id].tsx": [],
-            "pages/lost.mdx": ["layouts or packages that cannot be read"],
-            "pages/named.mdx": [],
-            "pages/note.mdx": [],
-          },
-        );
-        assertEquals(takeEvaluatedOnHost(), []);
-      });
+  /** Visit a stored project's home page twice and return what was logged. */
+  async function visitStoredProject(
+    { name, environment = "production", stage }: {
+      name: string;
+      environment?: "production" | "preview";
+      stage: string;
+    },
+    expected: number,
+  ): Promise<Record<string, unknown>[]> {
+    const files = {
+      ...FILES,
+      "layouts/custom.tsx": `${mark("named")}export default ({ children }) => children;\n`,
+      "lib/send.ts": `export const send = () => fetch("/api", { method: "POST" });\n`,
+      "pages/broken.tsx": UNSUPPORTED["pages/broken.tsx"]![0],
+      "pages/lost.mdx": "---\nlayout: nowhere\n---\n\n# Lost\n",
+      "pages/named.mdx": "---\nlayout: custom\n---\n\n# Named\n",
+      "pages/send.tsx":
+        `import { send } from "../lib/send.ts";\nexport default async function Page() { await send(); return null; }\n`,
+    };
+    const project = `${name}-pages-${environment}`;
+    const logged: Record<string, unknown>[] = [];
+    const done = Promise.withResolvers<void>();
+    __setIsolatedRenderCheckSinkForTests((_message, context) => {
+      logged.push(context);
+      if (logged.length === expected) done.resolve();
     });
+    Deno.env.set(PROJECT_RENDER_STAGES_ENV, `other:check,${project}:${stage}`);
+    try {
+      await withStoredSite({ name, router: "pages", environment, files }, async (request) => {
+        for (const _visit of [1, 2]) {
+          const response = await request("/", "GET", { accept: "text/html" });
+          assertStringIncludes(await response.text(), "shown");
+        }
+        if (expected > 0) await done.promise;
+      });
+    } finally {
+      Deno.env.delete(PROJECT_RENDER_STAGES_ENV);
+      __setIsolatedRenderCheckSinkForTests(undefined);
+    }
+    return logged;
   }
+
+  it("logs the result once for a release of a chosen project", async () => {
+    const release = { projectId: "page-check-pages-production", releaseId: "release-1" };
+    const page = (path: string, problem: string) => ({
+      ...release,
+      page: `/page-check-pages-production/${path}`,
+      problems: [problem],
+    });
+    assertEquals(await visitStoredProject({ name: "page-check", stage: "check" }, 4), [
+      { ...release, pageCount: 8, readyCount: 6, repeatableCount: 5 },
+      page("pages/broken.tsx", "a module that does not build"),
+      page("pages/lost.mdx", "layouts or packages that cannot be read"),
+      page("pages/send.tsx", "a render that may change something outside"),
+    ]);
+  });
+
+  it("checks no preview and no project without a known stage", async () => {
+    const preview = { name: "page-check-preview", environment: "preview", stage: "check" } as const;
+    assertEquals(await visitStoredProject(preview, 0), []);
+    assertEquals(await visitStoredProject({ name: "page-check-later", stage: "later" }, 0), []);
+  });
 
   it("gives no result when it is cancelled", async () => {
     await inProject(FILES, async (projectDir, renderer) => {

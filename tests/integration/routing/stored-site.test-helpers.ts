@@ -70,11 +70,7 @@ export async function withStoredSite(
     middleware,
     normalizeUrl,
   }: StoredSite,
-  run: (
-    request: SiteRequest,
-    handlers: ReadonlyArray<Handler>,
-    ctx: HandlerContext,
-  ) => Promise<void>,
+  run: (request: SiteRequest, handlers: ReadonlyArray<Handler>) => Promise<void>,
 ): Promise<void> {
   const projectSlug = project ?? `${name}-${router}-${environment}`;
   const projectDir = `/${projectSlug}`;
@@ -178,22 +174,18 @@ export async function withStoredSite(
     return undefined;
   };
   try {
-    await run(
-      async (address, method = "GET", headers = {}, body = "") => {
-        const init: RequestInit = { method, headers };
-        if (body) init.body = body;
-        const request = readPageDataRequest(new Request(`http://localhost${address}`, init));
-        const response = await projectMiddleware.execute({
-          request,
-          handlerContext: ctx,
-          isSharedProxy: false,
-          next: () => answer(request),
-        });
-        return response ?? new Response(null, { status: 404 });
-      },
-      handlers,
-      ctx,
-    );
+    await run(async (address, method = "GET", headers = {}, body = "") => {
+      const init: RequestInit = { method, headers };
+      if (body) init.body = body;
+      const request = readPageDataRequest(new Request(`http://localhost${address}`, init));
+      const response = await projectMiddleware.execute({
+        request,
+        handlerContext: ctx,
+        isSharedProxy: false,
+        next: () => answer(request),
+      });
+      return response ?? new Response(null, { status: 404 });
+    }, handlers);
   } finally {
     removeManifest?.();
     adapter.dispose();

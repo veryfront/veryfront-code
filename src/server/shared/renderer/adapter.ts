@@ -30,7 +30,6 @@ import type {
   RenderOptions,
   RenderResult,
 } from "#veryfront/rendering/orchestrator/types.ts";
-import type { IsolatedPageCheckResult } from "#veryfront/rendering/orchestrator/isolated-page-check.ts";
 import type { MdxBundle } from "#veryfront/types";
 import { APICacheStore } from "#veryfront/rendering/cache/stores/api-store.ts";
 import type { DocumentState } from "#veryfront/routing/page-data-address.ts";
@@ -54,8 +53,6 @@ export interface RendererAdapter {
     documentState: DocumentState,
     abortSignal?: AbortSignal,
   ): Promise<boolean>;
-  /** What keeps each page of the project out of its worker. Runs no project code. */
-  checkIsolatedRender(abortSignal?: AbortSignal): Promise<IsolatedPageCheckResult[]>;
   getAllPages(): Promise<string[]>;
   clearCache(slug?: string): void;
   clearAllState(): void;
@@ -431,13 +428,6 @@ class RendererAdapterImpl implements RendererAdapter {
     return runWithProjectContext(
       this.handlerCtx,
       () => this.renderer.opensAsDocument(slug, this.ctx, documentState, abortSignal),
-    );
-  }
-
-  checkIsolatedRender(abortSignal?: AbortSignal): Promise<IsolatedPageCheckResult[]> {
-    return runWithProjectContext(
-      this.handlerCtx,
-      () => this.renderer.checkIsolatedRender(this.ctx, abortSignal),
     );
   }
 
