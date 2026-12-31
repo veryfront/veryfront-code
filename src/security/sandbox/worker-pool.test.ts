@@ -2851,7 +2851,7 @@ testSuite("WorkerPool - per-project limits", () => {
       const next = run("next");
       await settleTurns();
       const repeated = all()[1]!.requests.map(({ id }) => id);
-      assertEquals(repeated.sort(), ["full", "next"]);
+      assertEquals(repeated.toSorted(), ["full", "next"]);
       all()[1]!.complete("full");
       await full;
       await finish("next", next);
