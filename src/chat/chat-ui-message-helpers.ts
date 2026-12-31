@@ -163,10 +163,7 @@ function normalizeUsageMetadata(value: unknown): ChatMessageMetadata["usage"] | 
   return Object.keys(usage).length > 0 ? usage : undefined;
 }
 
-/**
- * Preserves deprecated USD fields when present on stored messages.
- * Report customer charges with `costCredits` and keep provider costs internal.
- */
+/** Report customer charges with `costCredits` and keep provider costs internal. */
 function normalizeBillingMetadata(
   value: unknown,
 ): Omit<
@@ -205,18 +202,6 @@ function normalizeBillingMetadata(
       : {}),
     ...(isNonNegativeFiniteNumber(value.providerCostUsd)
       ? { providerCostUsd: value.providerCostUsd }
-      : {}),
-    ...(isNonNegativeFiniteNumber(value.veryfrontInputChargeUsd)
-      ? { veryfrontInputChargeUsd: value.veryfrontInputChargeUsd }
-      : {}),
-    ...(isNonNegativeFiniteNumber(value.veryfrontOutputChargeUsd)
-      ? { veryfrontOutputChargeUsd: value.veryfrontOutputChargeUsd }
-      : {}),
-    ...(isNonNegativeFiniteNumber(value.veryfrontChargeUsd)
-      ? { veryfrontChargeUsd: value.veryfrontChargeUsd }
-      : {}),
-    ...(isNonNegativeFiniteNumber(value.veryfrontBilledUsd)
-      ? { veryfrontBilledUsd: value.veryfrontBilledUsd }
       : {}),
     ...(isNonNegativeFiniteNumber(value.costCredits) ? { costCredits: value.costCredits } : {}),
     ...(value.costSource === "gateway" || value.costSource === "missing" ||
