@@ -12,6 +12,7 @@ import { canonicalizeContainedModulePath } from "./module-path.ts";
 import { listModuleSourceCandidates } from "#veryfront/modules/server/module-source-candidates.ts";
 import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
 import { MAX_MDX_MODULE_CODE_BYTES, ModuleSourceLimitError } from "../module-fetcher/limits.ts";
+import { scopeToRequestAuthority } from "#veryfront/platform/adapters/fs/veryfront/request-authority.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 
 const logger = rendererLogger.component("file-finder");
@@ -51,14 +52,71 @@ function stripTrailingSlashes(path: string): string {
 /** Framework modules are only resolved via the internal _veryfront/ prefix. */
 const FRAMEWORK_PREFIX = "_veryfront/";
 
+// Source snapshots make admitted bytes reusable across loads. Local files
+// without snapshot metadata are read again so edits remain immediately visible.
+const sourceFiles = new WeakMap<object, Map<string, FileResolutionResult>>();
+const MAX_SOURCE_FILES_PER_FILESYSTEM = 16;
+
+type ModuleReaders = {
+  project(path: string): Promise<string | Uint8Array>;
+  framework(path: string, root: string): Promise<string | Uint8Array>;
+};
+
+async function sourceKey(
+  normalizedPath: string,
+  adapter: RuntimeAdapter,
+  projectDir?: string,
+): Promise<string | undefined> {
+  const path = canonicalizeContainedModulePath(normalizedPath);
+  if (!path || path.replace(/^_vf_modules\//, "").startsWith(FRAMEWORK_PREFIX)) return undefined;
+  if (!/\.(?:[cm]?[jt]sx?|mdx?)$/.test(path.replace(/\?.*$/s, "").replace(/\.js$/, ""))) {
+    return undefined;
+  }
+  const fs = adapter.fs;
+  if (!fs.getSourceSnapshotIdentity || !fs.getSourceSnapshotVersion) return undefined;
+  try {
+    await fs.ensureSourceSnapshotFresh?.("mdx-source-file");
+    const identity = await fs.getSourceSnapshotIdentity();
+    const version = await fs.getSourceSnapshotVersion();
+    if (typeof identity !== "string" || typeof version !== "number") return undefined;
+    if (
+      await fs.getSourceSnapshotIdentity() !== identity ||
+      await fs.getSourceSnapshotVersion() !== version
+    ) return undefined;
+    return scopeToRequestAuthority(JSON.stringify([projectDir, identity, version, path]));
+  } catch {
+    // Unavailable snapshot metadata disables reuse, not the source read.
+    return undefined;
+  }
+}
+
 export async function resolveModuleFile(
   normalizedPath: string,
   adapter: RuntimeAdapter,
   projectDir?: string,
-  readers?: {
-    project(path: string): Promise<string | Uint8Array>;
-    framework(path: string, root: string): Promise<string | Uint8Array>;
-  },
+  readers?: ModuleReaders,
+): Promise<FileResolutionResult | null> {
+  const key = await sourceKey(normalizedPath, adapter, projectDir);
+  const cache = sourceFiles.get(adapter.fs);
+  const cached = key === undefined ? undefined : cache?.get(key);
+  if (cached) return { ...cached };
+  const result = await readModuleFile(normalizedPath, adapter, projectDir, readers);
+  if (result && key !== undefined && await sourceKey(normalizedPath, adapter, projectDir) === key) {
+    const entries = cache ?? new Map<string, FileResolutionResult>();
+    if (entries.size >= MAX_SOURCE_FILES_PER_FILESYSTEM) {
+      entries.delete(entries.keys().next().value!);
+    }
+    entries.set(key, { ...result });
+    sourceFiles.set(adapter.fs, entries);
+  }
+  return result;
+}
+
+async function readModuleFile(
+  normalizedPath: string,
+  adapter: RuntimeAdapter,
+  projectDir?: string,
+  readers?: ModuleReaders,
 ): Promise<FileResolutionResult | null> {
   const normalized = canonicalizeContainedModulePath(normalizedPath);
   if (!normalized) {
