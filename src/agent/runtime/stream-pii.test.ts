@@ -111,6 +111,23 @@ describe("streamed assistant PII", () => {
     assertEquals(chunks.join(""), expected);
   });
 
+  it("releases prose after unmatched inline delimiters before flush", () => {
+    for (const delimiter of ["`", "``"]) {
+      const filter = createStreamingPIIFilter();
+      const line = "An unmatched " + delimiter + " character.\n";
+      const result = filter.push(line) + filter.push("Call +4915112345678. ");
+      assertEquals(result, line + "Call [PHONE]. ");
+      assertEquals(filter.flush(), "");
+    }
+  });
+
+  it("releases prose after a closed inline span on the same line", () => {
+    const filter = createStreamingPIIFilter();
+    const result = filter.push("Use `x` ") + filter.push("and call +4915112345678. ");
+    assertEquals(result, "Use `x` and call [PHONE]. ");
+    assertEquals(filter.flush(), "");
+  });
+
   const maskingCases: Array<[text: string, expected: string]> = [
     // Numbers, URLs, decimals and code are not phone numbers.
     ...[
@@ -135,14 +152,6 @@ describe("streamed assistant PII", () => {
     ],
     ["``code +15551234567`` Call +4915112345678", "``code +15551234567`` Call [PHONE]"],
     [
-      "An unmatched ` character.\n\nCall +4915112345678",
-      "An unmatched ` character.\n\nCall [PHONE]",
-    ],
-    [
-      "An unmatched `` delimiter.\n\nCall +4915112345678",
-      "An unmatched `` delimiter.\n\nCall [PHONE]",
-    ],
-    [
       "https://example.org/!+15551234567 Call +4915112345678",
       "https://example.org/!+15551234567 Call [PHONE]",
     ],
@@ -153,6 +162,35 @@ describe("streamed assistant PII", () => {
     [
       "An unmatched `` delimiter.\n\nCall +4915112345678",
       "An unmatched `` delimiter.\n\nCall [PHONE]",
+    ],
+    ["The result is +1; call +4915112345678. ", "The result is +1; call [PHONE]. "],
+    ["The result is +const n = +15551234567;", "The result is +const n = [PHONE];"],
+    ["+ Call +5551234567", "+ Call [PHONE]"],
+    ["+1; call +4915112345678.", "+1; call [PHONE]."],
+    ["+  const n = +15551234567;", "+  const n = +15551234567;"],
+    [
+      "HTTPS://example.org/!+15551234567 Call +4915112345678",
+      "HTTPS://example.org/!+15551234567 Call [PHONE]",
+    ],
+    ["HtTp://example.org/!+15551234567", "HtTp://example.org/!+15551234567"],
+    [
+      '```js\nconst delimiter = "```";\nconst n = +15551234567;\n```\nCall +4915112345678',
+      '```js\nconst delimiter = "```";\nconst n = +15551234567;\n```\nCall [PHONE]',
+    ],
+    [
+      "  ```js\r\n```more\r\n+15551234567\r\n  ```` \r\nCall +4915112345678",
+      "  ```js\r\n```more\r\n+15551234567\r\n  ```` \r\nCall [PHONE]",
+    ],
+    ["Literal ``` here.\nCall +4915112345678", "Literal ``` here.\nCall [PHONE]"],
+    ["Use ```+15551234567``` then call +4915112345678", "Use ```+15551234567``` then call [PHONE]"],
+    ["+ Phone = +15551234567", "+ Phone = [PHONE]"],
+    [
+      "@@ -1 +1 @@\n-12345678\n+15551234567\n+ Call +4915112345678",
+      "@@ -1 +1 @@\n-12345678\n+15551234567\n+ Call [PHONE]",
+    ],
+    [
+      "@@ -3,1 +3,2 @@ fn\n context\n+ Call +15551234567\nCall +4915112345678",
+      "@@ -3,1 +3,2 @@ fn\n context\n+ Call +15551234567\nCall [PHONE]",
     ],
     ["a+1555-1234567", "a[PHONE]"],
     [

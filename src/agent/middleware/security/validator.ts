@@ -3,6 +3,7 @@ import {
   privateTextCodePointAt,
   privateTextIndexOf,
   privateTextSlice,
+  privateTextStartsWith,
   privateTextTrim,
   privateTextTrimStart,
 } from "#veryfront/security/private-text.ts";
@@ -311,10 +312,9 @@ function compactPhonePattern(): RegExp {
   const number = String.raw`\+[1-9]\d{7,14}${end}`;
   const tokens = [
     String.raw`\bhttps?://[^\s<>"\x60]*`,
-    String.raw`^\+(?![1-9]\d{7,14}${end})[^\n]*`,
     String.raw`(?<![\w/?.=&+-])(${number})`,
   ];
-  return new RegExp(joinPrivateArray(tokens, "|"), "gm");
+  return new RegExp(joinPrivateArray(tokens, "|"), "gi");
 }
 
 const COMPACT_PHONE = privateMatcher(compactPhonePattern());
@@ -324,34 +324,93 @@ interface CodeSpan {
   end: number;
 }
 
-const CODE_DELIMITERS = privateMatcher(/\x60+|\n/g);
+const CODE_FENCE = /^ {0,3}(\x60{3,})([^\x60]*)$/;
+const FENCE_END = /^[ \t\r]*$/;
+const CODE_DELIMITERS = privateMatcher(/\x60+/g);
+const DIFF_HUNK = /^@@ -\d+(?:,\d+)? \+\d+(?:,(\d+))? @@/;
+const ADDED_ASSIGNMENT = /^\+(?:[ \t]*(?:const|let|var)[ \t]+)?[A-Za-z_$][\w$]*[ \t]*=/;
 
-/** Read delimiter runs once, so even long fences take linear time. */
-function compactCodeSpans(input: string): CodeSpan[] {
-  const spans: CodeSpan[] = [];
+interface CodeContext {
+  lineStart: boolean;
+  fence: number;
+  hunkLines: number;
+}
+
+/** The new-file count includes context and additions, but excludes deletions. */
+function addedCode(line: string, context: CodeContext): boolean {
+  const hunk = applyRegExp(regexpExec, DIFF_HUNK, [line]) as RegExpExecArray | null;
+  if (hunk) {
+    context.hunkLines = textToNumber(hunk[1] ?? 1);
+    return false;
+  }
+  if (context.hunkLines > 0) {
+    const addition = privateTextStartsWith(line, "+");
+    if (addition || privateTextStartsWith(line, " ")) context.hunkLines--;
+    else if (!privateTextStartsWith(line, "-") && !privateTextStartsWith(line, "\\")) {
+      context.hunkLines = 0;
+    }
+    return addition;
+  }
+  return applyRegExp(regexpExec, ADDED_ASSIGNMENT, [line]) !== null;
+}
+
+function codeLine(line: string, context: CodeContext): boolean {
+  if (!context.lineStart) return context.fence > 0;
+  const fence = applyRegExp(regexpExec, CODE_FENCE, [line]) as RegExpExecArray | null;
+  if (context.fence) {
+    if (
+      fence && fence[1]!.length >= context.fence && applyRegExp(regexpExec, FENCE_END, [fence[2]])
+    ) {
+      context.fence = 0;
+    }
+    return true;
+  }
+  if (!fence) return addedCode(line, context);
+  context.hunkLines = 0;
+  context.fence = fence[1]!.length;
+  return true;
+}
+
+/** Inline spans end on the same line and require equal delimiter lengths. */
+function inlineCodeSpans(line: string, offset: number, spans: CodeSpan[]): void {
   let start = 0;
   let delimiter = 0;
   CODE_DELIMITERS.lastIndex = 0;
-  let match = applyRegExp(regexpExec, CODE_DELIMITERS, [input]) as RegExpExecArray | null;
+  let match = applyRegExp(regexpExec, CODE_DELIMITERS, [line]) as RegExpExecArray | null;
   while (match) {
     const length = match[0].length;
-    if (match[0] === "\n") {
-      if (delimiter < 3) delimiter = 0;
-    } else if (!delimiter) {
-      start = match.index;
+    if (!delimiter) {
+      start = offset + match.index;
       delimiter = length;
-    } else if (length === delimiter || (delimiter >= 3 && length >= delimiter)) {
-      pushPrivateArray(spans, { start, end: match.index + length });
+    } else if (length === delimiter) {
+      pushPrivateArray(spans, { start, end: offset + match.index + length });
       delimiter = 0;
     }
-    match = applyRegExp(regexpExec, CODE_DELIMITERS, [input]) as RegExpExecArray | null;
+    match = applyRegExp(regexpExec, CODE_DELIMITERS, [line]) as RegExpExecArray | null;
   }
-  if (delimiter >= 3) pushPrivateArray(spans, { start, end: input.length });
+}
+
+/** Only a fence on its own line closes a block. Each line is read a bounded number of times. */
+function compactCodeSpans(input: string, context: CodeContext): CodeSpan[] {
+  const spans: CodeSpan[] = [];
+  let start = 0;
+  while (start < input.length) {
+    const newline = privateTextIndexOf(input, "\n", start);
+    const end = newline < 0 ? input.length : newline;
+    const line = privateTextSlice(input, start, end);
+    if (codeLine(line, context)) {
+      pushPrivateArray(spans, { start, end });
+    } else {
+      inlineCodeSpans(line, start, spans);
+    }
+    context.lineStart = newline >= 0;
+    start = end + 1;
+  }
   return spans;
 }
 
-function maskCompactPhones(input: string): string {
-  const spans = compactCodeSpans(input);
+function maskCompactPhones(input: string, context: CodeContext): string {
+  const spans = compactCodeSpans(input, context);
   let span = 0;
   COMPACT_PHONE.lastIndex = 0;
   return applyRegExp(regexpReplace, COMPACT_PHONE, [
@@ -674,7 +733,11 @@ export function filterOutputPII(output: string, json = false): string {
     );
   }
   if (applyRegExp(regexpExec, MASKABLE_TEXT, [output]) === null) return output;
-  let filtered = maskCompactPhones(maskEmailAddresses(output));
+  return maskPlainText(output, { lineStart: true, fence: 0, hunkLines: 0 });
+}
+
+function maskPlainText(output: string, context: CodeContext): string {
+  let filtered = maskCompactPhones(maskEmailAddresses(output), context);
   for (let index = 0; index < PII_MATCHERS.length; index++) {
     const { matcher, replacement } = PII_MATCHERS[index]!;
     filtered = replaceShared(filtered, matcher, replacement);
@@ -895,10 +958,11 @@ export function createStreamingPIIFilter(json = false) {
   const urlPrefix = /\bhttps?:\/\/$/i;
   const urlEnd = /[\s<>"`]/;
   let inUrl = false;
-  let codeDelimiter = 0;
+  const context = { lineStart: true, fence: 0, hunkLines: 0 };
+  let indent = 0;
+  let holdLine = false;
   let ticks = 0;
-  let addedLine = false;
-  let lineStart = true;
+  let inline = 0;
   // Checked only after `:` and `/`, so that no other character looks back.
   const heldPrefix = /(?<=\d[:/]|\bssh:\/{0,2}|\bgit@[A-Z0-9.-]+[:/])/iy;
   function isHeld(end: number): boolean {
@@ -911,7 +975,7 @@ export function createStreamingPIIFilter(json = false) {
     if (!end) return "";
     const text = privateTextSlice(pending, 0, end);
     pending = privateTextSlice(pending, end);
-    return filterOutputPII(text);
+    return maskPlainText(text, context);
   }
   return {
     push(delta: string): string {
@@ -930,21 +994,31 @@ export function createStreamingPIIFilter(json = false) {
             privateTextSlice(pending, index > 8 ? index - 8 : 0, index + 1),
           ])
         ) inUrl = true;
-        if (code === 96) {
-          ticks++;
-          continue;
-        }
-        if (ticks) {
-          if (!codeDelimiter) codeDelimiter = ticks;
-          else if (ticks === codeDelimiter || (codeDelimiter >= 3 && ticks >= codeDelimiter)) {
-            codeDelimiter = 0;
+        // A fence can be indented by up to three spaces. Keep its prefix
+        // and any potential hunk header or addition until the line settles.
+        if (code === 10) {
+          indent = ticks = inline = 0;
+          holdLine = false;
+        } else {
+          if (code === 96) {
+            ticks++;
+            if (indent < 4 && ticks >= 3) holdLine = true;
+            continue;
           }
-          ticks = 0;
+          if (ticks) {
+            if (!inline) inline = ticks;
+            else if (ticks === inline) inline = 0;
+            ticks = 0;
+            indent = 4;
+          }
+          if (code === 32 && indent < 3) {
+            indent++;
+            continue;
+          }
+          if (indent === 0 && (code === 43 || code === 64)) holdLine = true;
+          indent = 4;
         }
-        if (lineStart && code === 43) addedLine = true;
-        lineStart = code === 10;
-        if (lineStart) addedLine = false;
-        if (inUrl || codeDelimiter || addedLine) continue;
+        if (inUrl || holdLine || inline) continue;
         boundary.lastIndex = index;
         const match = applyRegExp(regexpExec, boundary, [pending]) as RegExpExecArray | null;
         if (match?.index === index && !isHeld(index + 1)) end = index + 1;
@@ -954,7 +1028,14 @@ export function createStreamingPIIFilter(json = false) {
       if (!previous && end < pending.length) return "";
       return take(end);
     },
-    flush: () => take(pending.length),
+    flush(): string {
+      const text = take(pending.length);
+      context.lineStart = true;
+      context.fence = context.hunkLines = 0;
+      inUrl = holdLine = false;
+      indent = inline = ticks = 0;
+      return text;
+    },
   };
 }
 
