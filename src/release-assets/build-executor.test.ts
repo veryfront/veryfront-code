@@ -473,6 +473,41 @@ describe("release asset build executor", () => {
     assertEquals(routeForPage("app/layout.tsx"), null);
   });
 
+  for (const page of ["page.tsx", "open.tsx"]) {
+    it(`ignores unimported layout.mjs when publishing nested ${page}`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const pagePath = `app/nested/${page}`;
+      const client = makeClient([
+        { path: pagePath, content: '"use client"; export default () => null;' },
+        { path: "app/layout.mjs", content: "export const helper = 1;" },
+        // A broken sibling makes the build depend on finding a complete page closure.
+        { path: "app/broken.tsx", content: '"use client"; export default () => null;' },
+        {
+          path: "app/nested/layout.tsx",
+          content: '"use client"; export default ({ children }) => children;',
+        },
+      ], rec);
+      const result = await runReleaseAssetBuild(
+        baseInput(client, (source, path) => {
+          if (path.endsWith("app/broken.tsx")) return Promise.reject(new Error("compile error"));
+          return Promise.resolve(source);
+        }),
+        await tmp(),
+      );
+
+      assertEquals(result.success, true, result.error);
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      assertEquals(manifest.modules["app/layout.mjs"], undefined);
+      assertEquals(manifest.modules["app/broken.tsx"], undefined);
+      assertExists(manifest.modules[pagePath]);
+      assertExists(manifest.modules["app/nested/layout.tsx"]);
+      if (page === "page.tsx") {
+        assertEquals(manifest.routes["/nested"]?.modules, [pagePath, "app/nested/layout.tsx"]);
+      }
+    });
+  }
+
   it("publishes App Router pages when RSC is explicitly disabled", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [

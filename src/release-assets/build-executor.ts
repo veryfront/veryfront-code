@@ -596,13 +596,21 @@ function isBrowserModule(
     BROWSER_MODULE_DIRS.some((dir) => path.startsWith(dir));
 }
 
+const APP_ROUTER_LAYOUT_FILES = [
+  "layout.tsx",
+  "layout.ts",
+  "layout.jsx",
+  "layout.js",
+  "layout.mdx",
+];
+
 function isConfiguredAppRouterLayout(path: string, directories: ReleaseRouterDirectories): boolean {
   const appPath = configuredRoutePath(path, directories, "app");
   if (!appPath?.startsWith("app/")) return false;
   const withoutPrefix = appPath.slice("app/".length);
   const segments = withoutPrefix.split("/");
   const fileName = segments.pop();
-  if (!fileName || !/^layout\.(tsx|ts|jsx|mdx|js)$/.test(fileName)) return false;
+  if (!fileName || !APP_ROUTER_LAYOUT_FILES.includes(fileName)) return false;
   return !segments.some((segment) => segment.startsWith("@") || segment.startsWith("_"));
 }
 
@@ -662,8 +670,8 @@ function collectConfiguredAppRouterLayoutsForPage(
   const layouts: string[] = [];
   for (let depth = appRootDepth; depth <= segments.length; depth++) {
     const dir = segments.slice(0, depth).join("/");
-    for (const ext of BROWSER_MODULE_EXTENSIONS) {
-      const candidate = dir ? `${dir}/layout${ext}` : `layout${ext}`;
+    for (const fileName of APP_ROUTER_LAYOUT_FILES) {
+      const candidate = dir ? `${dir}/${fileName}` : fileName;
       if (knownPaths.has(candidate)) {
         layouts.push(candidate);
         break;
