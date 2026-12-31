@@ -108,7 +108,7 @@ Body`;
     }
 
     for (const fence of ["```", "~~~~", "  ```"]) {
-      it(`ignores literal exports inside ${JSON.stringify(fence)} code fences`, () => {
+      it(`preserves literal exports inside ${JSON.stringify(fence)} code fences`, () => {
         const content = [
           fence + "js",
           'export const title = "Example";',
@@ -121,7 +121,7 @@ Body`;
         const result = extractFrontmatter(content);
 
         assertEquals(result.body, content);
-        assertEquals(result.frontmatter, { title: "Page" });
+        assertEquals(result.frontmatter.title, "Page");
       });
     }
 

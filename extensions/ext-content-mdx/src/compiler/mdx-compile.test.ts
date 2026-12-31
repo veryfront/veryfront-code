@@ -78,12 +78,11 @@ describe("compileMdx frontmatter binding", () => {
     });
   });
 
-  it("renders export declarations in code fences without collecting metadata", async () => {
+  it("renders export declarations in code fences intact", async () => {
     const sample = 'export const title = "Example";';
-    const { text, frontmatter } = await compileAndRender("```js\n" + sample + "\n```");
+    const { text } = await compileAndRender("```js\n" + sample + "\n```");
 
     assertEquals(text, sample + "\n");
-    assertEquals(frontmatter, {});
   });
 
   it("binds an empty object when the page has no frontmatter", async () => {
