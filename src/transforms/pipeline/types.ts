@@ -63,7 +63,7 @@ export interface TransformOptions {
   vendorBundleHash?: string;
   /** SSR mode (true) or browser mode (false) */
   ssr?: boolean;
-  /** API base URL for cross-project imports */
+  /** API base URL, kept in the transform cache identity */
   apiBaseUrl?: string;
   /** Enable node position injection for Studio Navigator */
   studioEmbed?: boolean;
@@ -130,7 +130,7 @@ export interface TransformContext {
   moduleServerOrigin?: string;
   /** Vendor bundle hash (browser only) */
   vendorBundleHash?: string;
-  /** API base URL for cross-project imports */
+  /** API base URL, kept in the transform cache identity */
   apiBaseUrl?: string;
   /** JSX import source */
   jsxImportSource: string;

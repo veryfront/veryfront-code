@@ -8,7 +8,6 @@ import {
   appendSameOriginDependencyPinningPathKey,
   appendSameOriginSSRDependencyPinningKey,
   appendSameOriginSSRDependencyPinningPathKey,
-  buildCrossProjectUrl,
   buildEsmShUrl,
   buildModuleServerUrl,
   buildPinnedEsmShUrl,
@@ -401,43 +400,6 @@ describe("transforms/import-rewriter/url-builder", () => {
       assertEquals(
         buildModuleServerUrl("http://localhost:3000", "pages/index.js"),
         "http://localhost:3000/pages/index.js",
-      );
-    });
-  });
-
-  describe("buildCrossProjectUrl", () => {
-    it("escapes authored filenames resembling qualified children", () => {
-      assertEquals(
-        buildCrossProjectUrl("demo", null, "Child.ts.js?raw#part"),
-        "/_vf_modules/_cross/demo/@/Child.ts.js.js?raw#part",
-      );
-    });
-
-    it("should build cross-project URL with version", () => {
-      assertEquals(
-        buildCrossProjectUrl("my-project", "1.0.0", "components/Button.tsx"),
-        "/_vf_modules/_cross/my-project@1.0.0/@/components/Button.tsx",
-      );
-    });
-
-    it("should omit version when latest", () => {
-      assertEquals(
-        buildCrossProjectUrl("my-project", "latest", "lib/utils.tsx"),
-        "/_vf_modules/_cross/my-project/@/lib/utils.tsx",
-      );
-    });
-
-    it("should omit version when null", () => {
-      assertEquals(
-        buildCrossProjectUrl("my-project", null, "lib/utils.tsx"),
-        "/_vf_modules/_cross/my-project/@/lib/utils.tsx",
-      );
-    });
-
-    it("should add .tsx extension if no known extension", () => {
-      assertEquals(
-        buildCrossProjectUrl("proj", "1.0.0", "components/Button"),
-        "/_vf_modules/_cross/proj@1.0.0/@/components/Button.tsx",
       );
     });
   });

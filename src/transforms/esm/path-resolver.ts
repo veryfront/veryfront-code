@@ -1,13 +1,6 @@
 import { resolveProjectModulePath } from "#veryfront/transforms/shared/alias-containment.ts";
 import { replaceSpecifiers } from "./lexer.ts";
 import { withSpanSync } from "#veryfront/observability/tracing/otlp-setup.ts";
-import {
-  isCrossProjectImport,
-  parseCrossProjectImport,
-} from "#veryfront/transforms/shared/cross-project-import.ts";
-
-export { isCrossProjectImport, parseCrossProjectImport };
-
 function getRelativeFilePath(filePath: string, normalizedProjectDir: string): string {
   if (filePath.startsWith(normalizedProjectDir)) {
     return filePath.substring(normalizedProjectDir.length + 1);

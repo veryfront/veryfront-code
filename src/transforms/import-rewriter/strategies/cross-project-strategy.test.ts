@@ -1,5 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertStringIncludes, assertThrows } from "#veryfront/testing/assert.ts";
+import { VeryfrontError } from "#veryfront/errors";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { crossProjectStrategy } from "./cross-project-strategy.ts";
 import type { ImportSpecifierInfo, RewriteContext } from "../types.ts";
@@ -69,52 +70,19 @@ describe("transforms/import-rewriter/strategies/cross-project-strategy", () => {
   });
 
   describe("rewrite", () => {
-    it("returns null specifier for SSR target", () => {
-      const result = crossProjectStrategy.rewrite(
-        makeInfo("my-project@1.0.0/@/components/Button"),
-        makeCtx({ target: "ssr" }),
-      );
-      assertEquals(result.specifier, null);
-    });
-
-    it("rewrites versioned import for browser target", () => {
-      const result = crossProjectStrategy.rewrite(
-        makeInfo("my-project@1.0.0/@/components/Button"),
-        makeCtx({ target: "browser" }),
-      );
-      assertEquals(result.specifier!.includes("/_vf_modules/_cross/"), true);
-      assertEquals(result.specifier!.includes("my-project@1.0.0"), true);
-    });
-
-    it("rewrites latest import for browser target", () => {
-      const result = crossProjectStrategy.rewrite(
-        makeInfo("my-project/@/components/Button"),
-        makeCtx({ target: "browser" }),
-      );
-      assertEquals(result.specifier!.includes("/_vf_modules/_cross/my-project/"), true);
-    });
-
-    it("preserves the captured snapshot on a cross-project child-module URL", () => {
-      const result = crossProjectStrategy.rewrite(
-        makeInfo("my-project@1.0.0/@/components/Button"),
-        makeCtx({
-          target: "browser",
-          dependencyPinningCacheKey: "on:snapshot-a",
-        }),
-      );
-
-      assertEquals(
-        result.specifier,
-        "/_vf_modules/_pins/on%3Asnapshot-a/_cross/my-project@1.0.0/@/components/Button.tsx",
-      );
-    });
-
-    it("returns null for invalid specifier", () => {
-      const result = crossProjectStrategy.rewrite(
-        makeInfo("not-a-cross-project-import"),
-        makeCtx({ target: "browser" }),
-      );
-      assertEquals(result.specifier, null);
-    });
+    for (const target of ["browser", "ssr"] as const) {
+      for (const specifier of ["my-project@1.0.0/@/components/Button", "my-project/@/Button"]) {
+        it(`refuses ${specifier} for the ${target} target`, () => {
+          const error = assertThrows(
+            () => crossProjectStrategy.rewrite(makeInfo(specifier), makeCtx({ target })),
+            VeryfrontError,
+          ) as VeryfrontError;
+          assertEquals(error.slug, "invalid-import");
+          assertStringIncludes(error.message, `Cross-project import "${specifier}"`);
+          assertEquals(error.message.includes("/project"), false);
+          assertEquals(error.message.includes("page.tsx"), false);
+        });
+      }
+    }
   });
 });

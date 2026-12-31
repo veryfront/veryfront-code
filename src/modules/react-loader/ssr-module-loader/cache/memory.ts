@@ -15,7 +15,6 @@
 
 import { registerCache } from "#veryfront/utils/memory/index.ts";
 import { isKeyForProject, registerMapCache } from "#veryfront/cache/keys.ts";
-import { decodeCacheKeySegment } from "#veryfront/cache/keys/segment-codec.ts";
 import type { CacheStatsSource } from "#veryfront/cache/registry.ts";
 import { cacheNamespaceSegment, hashCodeHex } from "#veryfront/utils/hash-utils.ts";
 import { rendererLogger, throwIfAborted } from "#veryfront/utils";
@@ -36,10 +35,6 @@ const logger = rendererLogger.component("ssr-module-loader");
 const TEMP_PATH_CACHE_MAX_ENTRIES = 500;
 
 export const globalModuleCache = new LRUCache<string, ModuleCacheEntry>({
-  maxEntries: TEMP_PATH_CACHE_MAX_ENTRIES,
-});
-
-export const globalCrossProjectCache = new LRUCache<string, ModuleCacheEntry>({
   maxEntries: TEMP_PATH_CACHE_MAX_ENTRIES,
 });
 
@@ -345,11 +340,6 @@ function createCacheRegistryWrapper<T>(
 }
 
 registerMapCache("ssr-module-cache", createCacheRegistryWrapper(globalModuleCache));
-registerMapCache(
-  "ssr-cross-project-cache",
-  createCacheRegistryWrapper(globalCrossProjectCache),
-  isCrossProjectCacheKeyForProject,
-);
 registerMapCache("ssr-tmp-dirs", createCacheRegistryWrapper(globalTmpDirs));
 registerMapCache("ssr-in-progress", globalInProgress);
 registerMapCache("ssr-failed-components", failedComponents);
@@ -378,48 +368,6 @@ export function clearSSRModuleCache(): void {
   });
 }
 
-/**
- * Cross-project cache keys put the raw import specifier before a framed owner.
- * Parse backward from the stable `:registry:` suffix so arbitrary delimiters
- * in the specifier or opaque project id cannot change cache ownership.
- */
-function parseCrossProjectCacheKeyOwner(
-  key: string,
-): { isCrossProjectKey: boolean; projectId?: string } {
-  const registryMarker = ":registry:";
-  const markerIndex = key.lastIndexOf(registryMarker);
-  if (markerIndex < 0) return { isCrossProjectKey: false };
-
-  const ownerMarker = ":owner:";
-  const ownerMarkerIndex = key.lastIndexOf(ownerMarker, markerIndex);
-  if (ownerMarkerIndex >= 0) {
-    const encodedOwner = key.slice(ownerMarkerIndex + ownerMarker.length, markerIndex);
-    if (!encodedOwner.includes(":")) {
-      return {
-        isCrossProjectKey: true,
-        projectId: decodeCacheKeySegment(encodedOwner) ?? undefined,
-      };
-    }
-  }
-
-  // Compatibility for cache entries built before owner segments were framed.
-  const baseKey = key.slice(0, markerIndex);
-  const reactVersionSeparator = baseKey.lastIndexOf(":");
-  if (reactVersionSeparator < 0) return { isCrossProjectKey: true };
-  const projectSeparator = baseKey.lastIndexOf(":", reactVersionSeparator - 1);
-  if (projectSeparator < 0) return { isCrossProjectKey: true };
-
-  return {
-    isCrossProjectKey: true,
-    projectId: baseKey.slice(projectSeparator + 1, reactVersionSeparator),
-  };
-}
-
-function isCrossProjectCacheKeyForProject(key: string, projectId: string): boolean {
-  const owner = parseCrossProjectCacheKeyOwner(key);
-  return owner.isCrossProjectKey ? owner.projectId === projectId : isKeyForProject(key, projectId);
-}
-
 export function clearSSRModuleCacheForProject(
   projectId: string,
   options: ClearSSRModuleCacheForProjectOptions = {},
@@ -435,11 +383,6 @@ export function clearSSRModuleCacheForProject(
     if (!isKeyForProject(key, projectId)) continue;
     globalModuleCache.delete(key);
     cleared++;
-  }
-
-  for (const key of globalCrossProjectCache.keys()) {
-    if (!isCrossProjectCacheKeyForProject(key, projectId)) continue;
-    globalCrossProjectCache.delete(key);
   }
 
   if (!preserveActiveTransforms) {

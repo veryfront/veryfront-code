@@ -78,8 +78,9 @@ import {
 } from "#veryfront/modules/react-loader/ssr-module-loader/index.ts";
 ```
 
-`SSRModuleLoader` transforms local and cross-project dependency graphs for
-server execution. Its reusable caches include:
+`SSRModuleLoader` transforms local dependency graphs for server execution.
+Cross-project imports (`<project>/@/<path>`) are reported as missing
+dependencies. Its reusable caches include:
 
 - bounded process memory;
 - content-hashed files under project/content-source cache directories;

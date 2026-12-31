@@ -12,7 +12,6 @@ export {
   CrossProjectStrategy,
   crossProjectStrategy,
   isCrossProjectImport,
-  parseCrossProjectImport,
 } from "./cross-project-strategy.ts";
 export {
   ImportMapStrategy,

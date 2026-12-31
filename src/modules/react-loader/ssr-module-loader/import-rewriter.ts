@@ -55,18 +55,6 @@ function setMapValue(map: Map<string, string>, key: string, value: string): void
   reflectApply(mapSet, map, [key, value]);
 }
 
-// Cross-project SSR imports retain their authored spelling. Resolve them
-// together so that an earlier compatibility alias cannot consume a later import.
-export function rewriteCrossProjectImports(
-  transformed: string,
-  paths: Map<string, string>,
-): Promise<string> {
-  return rewriteMaterializedImports(transformed, paths, (specifier) => ({
-    exact: [specifier],
-    aliases: [toJsExtension(specifier)],
-  }));
-}
-
 /**
  * Rewrite local imports to use hashed temp paths.
  * This ensures each content version uses its own cached module file.

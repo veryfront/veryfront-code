@@ -385,11 +385,6 @@
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },
   {
-    "file": "src/modules/react-loader/ssr-module-loader/cross-project-import-loader.ts",
-    "source": "setTimeout(() => controller.abort(), fetchTimeoutMs)",
-    "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
-  },
-  {
     "file": "src/modules/react-loader/ssr-module-loader/esm-package-scope.ts",
     "source": "setTimeout(resolve, CONCURRENT_CREATE_RETRY_MS)",
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
