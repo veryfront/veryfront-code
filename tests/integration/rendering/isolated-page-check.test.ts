@@ -50,7 +50,7 @@ const FILES: Record<string, string> = {
   } return { props: {} }; }\n`,
   "pages/item/[id].tsx": PAGE.replaceAll("../lib", "../../lib"),
   "pages/words.mdx":
-    "---\ndescription: metadata\n---\n\n# Metadata\n\nAll of `* from` and metadata is shown; export metadata too.\n",
+    '---\ndescription: metadata\n---\n\nexport const text = "metadata";\n\n# Metadata\n\nAll of `* from` and metadata is shown; export metadata too.\n',
   "pages/note.mdx": `import { Card } from "../components/Card.tsx";\n\n# Note\n\n<Card />\n`,
 };
 
@@ -97,6 +97,18 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
   "pages/meta-hidden.mdx": [
     "export const text = `\nconst frontmatter = {\n};\nexport const headings = [{\n`;\n" +
     "export const metadata = [{\n  unused: () => 1\n}];\n\n# Meta\n",
+    "metadata in MDX that is not plain frontmatter",
+  ],
+  "pages/meta-own.mdx": [
+    `export const frontmatter = { a: 1 };\nexport const metadata = { title: "t" };\n\n# Meta\n`,
+    "metadata in MDX that is not plain frontmatter",
+  ],
+  "pages/meta-import.mdx": [
+    "export const text = `\nimport x`, metadata = { unused: () => 1 };\n\n# Meta\n",
+    "metadata in MDX that is not plain frontmatter",
+  ],
+  "pages/meta-pattern.mdx": [
+    `import { all } from "../lib/info.ts";\n\nexport const { metadata } = all;\n\n# Meta\n`,
     "metadata in MDX that is not plain frontmatter",
   ],
   "pages/meta-second.mdx": [
@@ -218,7 +230,8 @@ describe("rendering/isolated-page-check", () => {
       ...Object.fromEntries(sources),
       "lib/body.mdx": "# Body\n\n<Lost />\n",
       "lib/long.md": LONG,
-      "lib/info.ts": `export const info = { title: "t" };\n`,
+      "lib/info.ts":
+        `export const info = { title: "t" };\nexport const all = { metadata: info };\n`,
       "lib/aliases.md": ALIASES,
       "lib/together.md": LONG_TOGETHER,
       "lib/Capital.MDX": "# Capital\n\n<Missing />\n",

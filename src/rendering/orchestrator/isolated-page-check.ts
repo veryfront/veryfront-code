@@ -8,6 +8,10 @@
  */
 
 import { relative } from "#veryfront/compat/path";
+import { resolve } from "#veryfront/extensions/contracts.ts";
+import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
+import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
+import type { PageBundle } from "#veryfront/types";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import { rendererLogger as logger, throwIfAborted } from "#veryfront/utils";
 import {
@@ -61,22 +65,40 @@ function isRenderData(value: unknown): boolean {
   return accepts(value, 0);
 }
 
-/** The frontmatter and headings that compiling puts before the code of the page. */
-const ADDED_VALUES =
-  /^const frontmatter = \{(?:\}|$[^]*?^\});\nexport const headings = \[(?:\]|\{$[^]*?^\}\]);$/m;
-const IMPORT_LINES = /^import [^\n]*;$/gm;
+/** The most of a page's own code that is parsed here. Longer code may export anything. */
+const MAX_PARSED_LENGTH = 50_000;
+const METADATA_EXPORTS = new Set(["metadata", "generateMetadata"]);
 
-/**
- * Whether the page's own code may export metadata. Its text is left out, which
- * compiling puts into a function after that code.
- */
-function codeMayExportMetadata(compiledCode: string): boolean {
-  const content = compiledCode.lastIndexOf("\nfunction _createMdxContent(");
-  const code = content < 0 ? compiledCode : compiledCode.slice(0, content);
-  // Only the first match was added: the code of the page follows it.
-  return mayExportMetadata({
-    compiledCode: code.replace(ADDED_VALUES, "").replace(IMPORT_LINES, ""),
-  });
+/** Whether a top-level statement exports metadata, or names that it doesn't show. */
+function exportsMetadata(statement: ASTNode): boolean {
+  if (statement.type === "ExportAllDeclaration") return true;
+  if (statement.type !== "ExportNamedDeclaration") return false;
+  const declaration = statement.declaration as ASTNode | null;
+  const exported = [
+    ...(statement.specifiers as ASTNode[] ?? []).map((specifier) => specifier.exported),
+    ...(declaration?.declarations as ASTNode[] ?? [declaration]).map((item) => item?.id),
+  ] as (ASTNode | undefined)[];
+  return exported.some((name) =>
+    name !== undefined &&
+    // A pattern such as `{ metadata }` has no name of its own.
+    (name.type.endsWith("Pattern") || METADATA_EXPORTS.has(String(name.name ?? name.value)))
+  );
+}
+
+/** Whether the code of a compiled MDX page may export metadata. Its text doesn't count. */
+async function codeMayExportMetadata(bundle: Pick<PageBundle, "compiledCode">): Promise<boolean> {
+  if (!mayExportMetadata(bundle)) return false;
+  // Compiling puts the text of the page into a function after its code.
+  const content = bundle.compiledCode.lastIndexOf("\nfunction _createMdxContent(");
+  const code = content < 0 ? bundle.compiledCode : bundle.compiledCode.slice(0, content);
+  if (code.length > MAX_PARSED_LENGTH) return true;
+  try {
+    ensureDefaultParserContracts();
+    const ast = await resolve<CodeParser>("CodeParser").parse({ code, filePath: "page.js" });
+    return ((ast.program as ASTNode).body as ASTNode[]).some(exportsMetadata);
+  } catch {
+    return true;
+  }
 }
 
 /** Whether compiling reads the file as MDX: any content but a name that ends in `.md`. */
@@ -109,7 +131,7 @@ export async function checkIsolatedPage(
       checkedSources,
     });
     // Whether its value can leave the worker is only known once it has run.
-    if (contentBundle && codeMayExportMetadata(contentBundle.compiledCode)) {
+    if (contentBundle && await codeMayExportMetadata(contentBundle)) {
       return ["metadata in MDX that is not plain frontmatter"];
     }
     const { frontmatter } = input.pageInfo.entity;
