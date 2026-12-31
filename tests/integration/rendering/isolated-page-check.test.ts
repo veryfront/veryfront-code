@@ -13,7 +13,8 @@ import { withEntityResolutionAdmission } from "#veryfront/types/entities/getEnti
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { parallelMap } from "#veryfront/utils/parallel.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
-import { realpath, symlink } from "node:fs/promises";
+import { realpath, stat, symlink } from "node:fs/promises";
+import { MAX_WORKER_MODULE_SOURCE_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { runInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { findAppRouterComponents } from "../../../src/rendering/orchestrator/isolated-app-router.ts";
@@ -344,6 +345,46 @@ describe("rendering/isolated-page-check", () => {
     });
   });
 
+  it("reads no layout, loading or error component that is too long for the worker", async () => {
+    const long = `// ${"x".repeat(MAX_WORKER_MODULE_SOURCE_BYTES)}\n`;
+    const layout = "export default ({ children }) => <div>{children}</div>;\n";
+    const files = {
+      "app/layout.tsx": layout,
+      "app/page.tsx": "export default () => <p>shown</p>;\n",
+      "app/tsx/layout.tsx": long + layout,
+      "app/mdx/layout.mdx": `${long}{props.children}\n`,
+      "app/loading/loading.tsx": `${long}export default () => null;\n`,
+      "app/error/error.tsx": `${long}export default () => null;\n`,
+    };
+    const folders = ["tsx", "mdx", "loading", "error"];
+    const pages = folders.map((name) => [`app/${name}/page.tsx`, files["app/page.tsx"]]);
+    await inProject({ ...files, ...Object.fromEntries(pages) }, async (projectDir, renderer) => {
+      const { adapter } = Reflect.get(Reflect.get(renderer, "renderPipeline"), "config") as {
+        adapter: RuntimeAdapter;
+      };
+      const reads: string[] = [];
+      const { fs } = adapter;
+      const readFile = fs.readFile;
+      fs.readFile = (path, options) => {
+        reads.push(relative(projectDir, path));
+        return readFile.call(fs, path, options);
+      };
+      try {
+        const unread = ["layouts or packages that cannot be read"];
+        assertEquals(await check(projectDir, renderer), {
+          "app/page.tsx": [],
+          "app/tsx/page.tsx": unread,
+          "app/mdx/page.tsx": unread,
+          "app/loading/page.tsx": ["a module that does not build"],
+          "app/error/page.tsx": ["a module that does not build"],
+        });
+      } finally {
+        fs.readFile = readFile;
+      }
+      assertEquals(reads.filter((path) => /^app\/\w+\/(?!page)/.test(path)), []);
+    });
+  });
+
   it("reads no loading or error component outside the project", async () => {
     await withTempDir(async (outside) => {
       await writeTextFile(join(outside, "own.tsx"), "export default () => null;\n");
@@ -353,6 +394,7 @@ describe("rendering/isolated-page-check", () => {
           const reads: string[] = [];
           const fs = {
             realPath: (path: string) => realpath(path),
+            stat: (path: string) => stat(path),
             readFile: (path: string) => {
               reads.push(relative(projectDir, path));
               return readTextFile(path);

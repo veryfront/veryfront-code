@@ -4,7 +4,7 @@ import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-pa
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import * as React from "react";
 import { isInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
-import { assertInProject } from "../page-resolution/project-containment.ts";
+import { assertProjectFile } from "../page-resolution/project-containment.ts";
 import type { EntityResolutionOptions } from "#veryfront/types/entities/getEntityInfo.ts";
 import type { EntityInfo, LayoutItem, MdxBundle, MDXComponents } from "#veryfront/types";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -158,7 +158,7 @@ export class LayoutOrchestrator {
         // Discovery follows links. A visitor's page may, but no background work.
         for (const { path } of isInBackground() ? result.nestedLayouts : []) {
           const { adapter, projectDir } = this.config;
-          if (path) await awaitAbortable(assertInProject(adapter, projectDir, path), signal);
+          if (path) await awaitAbortable(assertProjectFile(adapter, projectDir, path), signal);
         }
         await awaitAbortable(
           this.config.layoutCompiler.compileLayouts(result.nestedLayouts, signal),

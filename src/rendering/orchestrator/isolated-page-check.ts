@@ -93,7 +93,7 @@ async function codeMayExportMetadata(bundle: Pick<PageBundle, "compiledCode">): 
   const code = content < 0 ? bundle.compiledCode : bundle.compiledCode.slice(0, content);
   if (code.length > MAX_PARSED_LENGTH) return true;
   try {
-    ensureDefaultParserContracts();
+    await ensureDefaultParserContracts();
     const ast = await resolve<CodeParser>("CodeParser").parse({ code, filePath: "page.js" });
     return ((ast.program as ASTNode).body as ASTNode[]).some(exportsMetadata);
   } catch {

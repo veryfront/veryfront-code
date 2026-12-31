@@ -12,7 +12,7 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { isInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { collectAncestorDirs } from "../app-reserved.ts";
-import { assertInProject } from "../page-resolution/project-containment.ts";
+import { assertProjectFile } from "../page-resolution/project-containment.ts";
 import { resolveRouterModeForPage } from "../router-detection.ts";
 
 export interface AppRouterComponents {
@@ -55,7 +55,7 @@ async function findNearest(
     for (const extension of ["tsx", "jsx"]) {
       const path = join(directory, `${name}.${extension}`);
       try {
-        if (isInBackground()) await assertInProject(adapter, projectDir, path);
+        if (isInBackground()) await assertProjectFile(adapter, projectDir, path);
         await adapter.fs.readFile(path);
         return path;
       } catch (error) {
