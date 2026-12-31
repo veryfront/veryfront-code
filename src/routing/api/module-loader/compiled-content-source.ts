@@ -24,6 +24,13 @@ export interface ContentCompileInput {
 /** Longer frontmatter gives no key, so its page is built each time. */
 const MAX_KEY_FRONTMATTER_CHARS = 200_000;
 
+/** Whether `value` is an object literal, a list or a Date without own properties. */
+function isPlainObject(value: object, ownProperties: number): boolean {
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype === Date.prototype) return ownProperties === 0;
+  return prototype === null || prototype === Object.prototype || prototype === Array.prototype;
+}
+
 /**
  * Whether `frontmatter` is short and reads the same each time: no functions,
  * accessors or classes but Date. Runs none of its code, and stops at the limit
@@ -38,12 +45,7 @@ function isShortPlainData(frontmatter: Record<string, unknown>): boolean {
     if (left < 0 || typeof value === "function") return false;
     if (typeof value !== "object" || value === null) continue;
     const own = Object.entries(Object.getOwnPropertyDescriptors(value));
-    const prototype = Object.getPrototypeOf(value);
-    if (
-      prototype === Date.prototype
-        ? own.length > 0
-        : prototype !== null && prototype !== Object.prototype && prototype !== Array.prototype
-    ) return false;
+    if (!isPlainObject(value, own.length)) return false;
     for (const [key, property] of own) {
       left -= key.length;
       if (left < 0 || !("value" in property)) return false;
