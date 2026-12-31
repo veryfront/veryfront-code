@@ -240,12 +240,17 @@ export function prepareHandlerModule(
  * it, as it would in an API route.
  */
 export function prepareDataModule(options: RenderModuleOptions): Promise<PreparedWorkerModule> {
-  return prepareWorkerModule(options, "data", { renderDependencies: options.dependencies });
+  return prepareWorkerModule(options, "data", {
+    background: options.background,
+    renderDependencies: options.dependencies,
+  });
 }
 
 export interface RenderModuleOptions extends LoadModuleOptions {
   /** The render's captured package map; `package.json` as it is now without one. */
   dependencies?: Readonly<Record<string, string>>;
+  /** No request needs the build: it takes none of the turns that those have. */
+  background?: boolean;
 }
 
 /**
@@ -263,6 +268,8 @@ export function prepareRenderModule(
     /** How the page's Markdown and MDX modules compile. */
     content?: ReadonlyMap<string, ContentCompileInput>;
     clientBoundaries?: boolean;
+    /** Receives the code of the project's own modules and all content in the graph. */
+    sources?: Map<string, string>;
   },
 ): Promise<PreparedRenderModule> {
   for (const layoutPath of options.layoutPaths ?? []) {
@@ -270,9 +277,11 @@ export function prepareRenderModule(
   }
   const stylesheets: CSSImportReference[] = [];
   return prepareWorkerModule(options, "render", {
+    background: options.background,
     renderLayoutPaths: options.layoutPaths ?? [],
     renderContent: options.content,
     renderStylesheets: stylesheets,
+    renderSources: options.sources,
     renderDependencies: options.dependencies,
     renderClientBoundaries: options.clientBoundaries,
   })
@@ -336,9 +345,11 @@ const PREPARED_MODULE_SPANS = {
 
 /** What only a build for a page render takes. */
 interface RenderBuildOptions {
+  background?: boolean;
   renderLayoutPaths?: readonly string[];
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
+  renderSources?: Map<string, string>;
   renderDependencies?: Readonly<Record<string, string>>;
   renderClientBoundaries?: boolean;
 }
@@ -346,7 +357,7 @@ interface RenderBuildOptions {
 function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
-  render: RenderBuildOptions = {},
+  { background, ...render }: RenderBuildOptions = {},
   reportSizeError = false,
 ): Promise<PreparedWorkerModule> {
   return withSpan(
@@ -368,10 +379,12 @@ function prepareWorkerModule(
 
       const acceptVariableKeys = deniesUnlistedImports();
       try {
+        const projectKey = buildProjectKey(projectDir);
         const source = await getProjectBuildLimiter().run(
-          buildProjectKey(projectDir),
+          background ? `background:${projectKey}` : projectKey,
           ({ analyze }) =>
             buildTranspiledModuleSource({
+              background,
               modulePath,
               projectDir,
               adapter,
@@ -2565,6 +2578,8 @@ function buildTranspiledModuleSourceUncached(options: {
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   /** Receives the stylesheets a worker render module imports. */
   renderStylesheets?: CSSImportReference[];
+  /** Receives the code of each of the project's own modules in the graph. */
+  renderSources?: Map<string, string>;
   /** The package map to build with instead of the project's `package.json`. */
   renderDependencies?: Readonly<Record<string, string>>;
   renderClientBoundaries?: boolean;
@@ -2686,6 +2701,12 @@ function buildTranspiledModuleSourceUncached(options: {
         // JSON is parsed as data and cannot execute imports.
         if (isJSONModulePath(filePath)) return contents;
         contents = projectDependencySource(filePath, contents);
+        // Content of a dependency is compiled here like the project's own.
+        const isRenderSource = options.renderSources !== undefined &&
+          (/\.mdx?$/i.test(filePath) || await isProjectOwnFile(sourceSnapshot, filePath));
+        if (options.renderSources && isRenderSource) {
+          options.renderSources.set(filePath, contents);
+        }
         const path = projectModuleLabel(filePath, projectDir);
         const own = (acceptVariableKeys || !!dataImports) &&
           await isProjectOwnFile(sourceSnapshot, filePath);
@@ -3246,7 +3267,7 @@ function suppliedDependenciesKey(
  * Build a module, or reuse the build of the same module from the same source.
  */
 function buildTranspiledModuleSource(
-  options: Parameters<typeof buildTranspiledModuleSourceUncached>[0],
+  options: Parameters<typeof buildTranspiledModuleSourceUncached>[0] & { background?: boolean },
 ): Promise<string> {
   // A render build also reports its stylesheets through `renderStylesheets`,
   // and resolved decorator options come from outside the source snapshot, so
@@ -3268,6 +3289,8 @@ function buildTranspiledModuleSource(
         : "plain-render",
       suppliedDependenciesKey(options.renderDependencies),
       options.acceptVariableKeys === true ? "variable-keys" : "checked-keys",
+      // A request must not get the failure of a build that reads less.
+      ...(options.background ? ["background"] : []),
     ]
     : undefined;
   return reuseTranspiledModuleSource(
@@ -3275,8 +3298,17 @@ function buildTranspiledModuleSource(
     scope,
     async () =>
       await buildFromSnapshot(
-        await createProjectSourceSnapshot(options.projectDir, options.adapter),
-        (sourceSnapshot) => buildTranspiledModuleSourceUncached(options, sourceSnapshot),
+        await createProjectSourceSnapshot(options.projectDir, options.adapter, {
+          maxFileBytes: options.background ? MAX_WORKER_MODULE_SOURCE_BYTES : undefined,
+        }),
+        async (sourceSnapshot) => {
+          const source = await buildTranspiledModuleSourceUncached(options, sourceSnapshot);
+          // A build can go on without a file, but then it may differ from a request's.
+          if (sourceSnapshot.hasRefusedLongFile()) {
+            throw new RangeError("A source file is too long to read in the background");
+          }
+          return source;
+        },
       ),
   );
 }
