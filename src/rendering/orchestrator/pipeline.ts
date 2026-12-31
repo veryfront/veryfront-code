@@ -31,7 +31,12 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
+import { findIsolatedPageProblems, type IsolatedPageCheckResult } from "./isolated-page-check.ts";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
+import {
+  listProjectPageFiles,
+  type ProjectPageFile,
+} from "../page-resolution/project-page-files.ts";
 import { warnAboutUnsupportedAuthoring } from "./unsupported-authoring.ts";
 import { preparedSourceGeneration, unsupportedImportRefusal } from "../isolated-worker-render.ts";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
@@ -955,20 +960,7 @@ export class RenderPipeline {
       applicationIdentity: options.applicationIdentity ?? null,
     };
 
-    const fileExtension = getExtensionName(pagePath);
-    const isComponentPage = ["tsx", "jsx", "ts", "js"].includes(fileExtension);
-    const routerPath = extractRouterBasePath(
-      pagePath,
-      directories,
-      this.config.projectDir,
-    );
-
-    const modulesToLoad = collectModulesToLoad(
-      pagePath,
-      isComponentPage,
-      routerPath.type !== null,
-      nestedLayouts,
-    );
+    const modulesToLoad = this.collectDataModules(pagePath, nestedLayouts, directories);
 
     if (modulesToLoad.length === 0) {
       return { params, pageProps, layoutProps };
@@ -1934,6 +1926,109 @@ export class RenderPipeline {
 
       throw error;
     }
+  }
+
+  /** The modules of a page that can have data functions. */
+  private collectDataModules(
+    pagePath: string,
+    nestedLayouts: LayoutItem[],
+    directories: Parameters<typeof extractRouterBasePath>[1],
+  ) {
+    const isComponentPage = ["tsx", "jsx", "ts", "js"].includes(getExtensionName(pagePath));
+    const { type } = extractRouterBasePath(pagePath, directories, this.config.projectDir);
+    return collectModulesToLoad(pagePath, isComponentPage, type !== null, nestedLayouts);
+  }
+
+  /**
+   * Check every page of the project, one after the other, without running its
+   * code. Rejects when the pages cannot all be listed or the check is
+   * cancelled, so a result always covers the whole project.
+   */
+  async checkIsolatedRender(options: RenderOptions = {}): Promise<IsolatedPageCheckResult[]> {
+    const { projectDir, adapter, config } = this.config;
+    const signal = options.abortSignal;
+    const files = await listProjectPageFiles({ projectDir, adapter, config, signal });
+    const results: IsolatedPageCheckResult[] = [];
+    for (const file of files) {
+      throwIfAborted(signal);
+      const problems = await this.findIsolatedRenderProblems(file, options);
+      if (problems) results.push({ path: file.path, problems });
+    }
+    return results;
+  }
+
+  /**
+   * Why the page of `file` cannot render in the project worker, or an empty
+   * list when it can. `undefined` when the file is not a page. No project code
+   * runs. The slug may hold parameter names, such as `blog/[slug]`.
+   */
+  private async findIsolatedRenderProblems(
+    file: ProjectPageFile,
+    options: RenderOptions = {},
+  ): Promise<string[] | undefined> {
+    const { projectDir, adapter, config, pageRenderer, pageResolver } = this.config;
+    const signal = options.abortSignal;
+    let pageInfo: EntityInfo;
+    try {
+      pageInfo = await pageResolver.resolvePage(file.slug, { signal });
+    } catch (error) {
+      throwIfAborted(signal);
+      if (error instanceof VeryfrontError && error.slug === "file-not-found") return undefined;
+      return ["an address that does not lead to one page"];
+    }
+    if (pageInfo.entity.path !== file.path) return ["an address that leads to another file"];
+
+    const dependencyPinningSource = options.dependencyPinningSource ??
+      this.getDependencyPinningSource();
+    const snapshot = await awaitAbortable(
+      resolveDependencyPinningSnapshot(
+        dependencyPinningSource,
+        options.dependencyPinningCacheKey,
+        options.dependencyPinningDependencies,
+        options.dependencyPinningConfiguredVersions,
+      ),
+      signal,
+    );
+    const { nestedLayouts, layoutBundle } = isDotPath({
+        slug: file.slug,
+        filePath: file.path,
+        projectDir,
+      })
+      ? EMPTY_LAYOUT_RESULT
+      : await this.config.layoutOrchestrator.collectLayouts(pageInfo, signal);
+    const clientBoundaries = await this.usesServerClientBoundaries(pageInfo, nestedLayouts);
+    const pageOptions: RenderOptions = {
+      ...this.withBoundaryMode({ ...options, dependencyPinningSource }, clientBoundaries),
+      clientBoundaries,
+      dependencyPinningCacheKey: snapshot.cacheKey,
+      dependencyPinningDependencies: snapshot.dependencies,
+      dependencyPinningConfiguredVersions: snapshot.configuredVersions,
+    };
+    const { directories } = this.config;
+    const dataModules = this.collectDataModules(
+      file.path,
+      nestedLayouts,
+      pageInfo.resolvedRouter ? { ...directories, router: pageInfo.resolvedRouter } : directories,
+    );
+    return await findIsolatedPageProblems({
+      pageInfo,
+      nestedLayouts,
+      layoutBundle,
+      options: pageOptions,
+      projectDir,
+      adapter,
+      config,
+      pageRenderer,
+      dataModulePaths: dataModules.map(({ path }) => path),
+      prepareDataModule: (modulePath) =>
+        prepareDataModule({
+          projectDir,
+          modulePath,
+          adapter,
+          config,
+          dependencies: snapshot.dependencies,
+        }),
+    });
   }
 
   /** Resolve page data for SPA client-side navigation without rendering HTML. */

@@ -178,7 +178,7 @@ function layoutFile(layout: LayoutItem): string {
  * What the host compiles the page and its layouts with: a content module can
  * read its frontmatter, and only the page's elements carry source positions.
  */
-function contentInputs(input: IsolatedPageRenderInput): Map<string, ContentCompileInput> {
+function contentInputs(input: IsolatedPageModulesInput): Map<string, ContentCompileInput> {
   const { path, frontmatter } = input.pageInfo.entity;
   const files = new Map<string, ContentCompileInput>();
   for (const layout of input.nestedLayouts) {
@@ -231,11 +231,86 @@ function metadataContext(input: IsolatedPageRenderInput): PageMetadataContext {
 /** Whether compiled MDX may export metadata, itself or from another module. */
 const MAY_EXPORT_METADATA = /metadata|\*\s*from/i;
 
+/** Whether an MDX page may have metadata that only running its code can tell. */
+export function mayExportMetadata(bundle: Pick<PageBundle, "compiledCode"> | undefined): boolean {
+  return MAY_EXPORT_METADATA.test(bundle?.compiledCode ?? "");
+}
+
 /**
  * How often a render reads the metadata, which runs `generateMetadata` again,
  * because its worker was replaced before the page rendered.
  */
 const MAX_METADATA_ATTEMPTS = 3;
+
+/** What building the modules of a page takes; the render adds data and output. */
+export interface IsolatedPageModulesInput extends
+  Pick<
+    IsolatedPageRenderInput,
+    "pageInfo" | "nestedLayouts" | "options" | "projectDir" | "adapter" | "config" | "prepareModule"
+  > {
+  pageRenderer: Pick<PageRenderer, "getRegisteredComponentNames">;
+}
+
+/**
+ * Build what the page's worker imports: the page, its layouts and its loading
+ * component. No code of the project runs. Rejects when the worker cannot
+ * render the page, naming what is missing.
+ */
+export async function prepareIsolatedPageModules(
+  input: IsolatedPageModulesInput,
+  within: <T>(work: Promise<T>) => Promise<T> = (work) => work,
+) {
+  const signal = input.options.abortSignal;
+  const prepare = input.prepareModule ?? ((modulePath, layoutPaths) =>
+    prepareRenderModule({
+      projectDir: input.projectDir,
+      modulePath,
+      layoutPaths,
+      adapter: input.adapter,
+      config: input.config,
+      dependencies: input.options.dependencyPinningDependencies,
+      content: contentInputs(input),
+      clientBoundaries: input.options.clientBoundaries,
+    }));
+  const pagePath = input.pageInfo.entity.path;
+  const { loadingPath, errorPath } = await within(findAppRouterComponents({
+    resolvedRouter: input.pageInfo.resolvedRouter,
+    pagePath,
+    projectDir: input.projectDir,
+    adapter: input.adapter,
+    config: input.config,
+  }));
+  // The layouts arrive outermost first; they wrap the page innermost first.
+  // The loading component is the fallback around all of them.
+  const layoutPaths = [...input.nestedLayouts].reverse().map(layoutFile);
+  const wrapperPaths = loadingPath ? [...layoutPaths, loadingPath] : layoutPaths;
+  // One module holds the page and its layouts, so modules they share
+  // (a context a layout provides and the page reads) exist once.
+  const build = async (modulePath: string): Promise<PreparedRenderModule> => {
+    try {
+      return await within(prepare(modulePath, wrapperPaths));
+    } catch (error) {
+      throw unsupportedImportRefusal(error) ?? error;
+    }
+  };
+  // Before the build, so a content page that does not compile fails with the
+  // compiler's own error.
+  const contentBundle = isContentModulePath(pagePath)
+    ? (await within(prepareMDXPageBundles(input.pageInfo, input.projectDir, {
+      studioEmbed: input.options.studioEmbed,
+      abortSignal: signal,
+    }))).pageBundle
+    : undefined;
+  const registered = registeredComponentUsed(input.pageRenderer.getRegisteredComponentNames(), [
+    contentBundle?.compiledCode,
+    ...input.nestedLayouts.map((layout) => layout.bundle?.compiledCode),
+  ]);
+  if (registered !== undefined) {
+    throw isolatedRenderUnsupported(`the component "${registered}" without an import in MDX`);
+  }
+  const prepared = await build(pagePath);
+  return { prepared, build, contentBundle, layoutPaths, wrapperPaths, loadingPath, errorPath };
+}
 
 /**
  * Render the page in its project worker and assemble the document on the host.
@@ -254,58 +329,20 @@ export function renderPageInProjectWorker(
     const budget = createRenderBudget(label, timeoutMs);
     await budget.within(ensureIsolatedSsrRendererProvider());
 
-    const prepare = input.prepareModule ?? ((modulePath, layoutPaths) =>
-      prepareRenderModule({
-        projectDir: input.projectDir,
-        modulePath,
-        layoutPaths,
-        adapter: input.adapter,
-        config: input.config,
-        dependencies: input.options.dependencyPinningDependencies,
-        content: contentInputs(input),
-        clientBoundaries: input.options.clientBoundaries,
-      }));
     const pagePath = input.pageInfo.entity.path;
-    const { loadingPath, errorPath } = await budget.within(findAppRouterComponents({
-      resolvedRouter: input.pageInfo.resolvedRouter,
-      pagePath,
-      projectDir: input.projectDir,
-      adapter: input.adapter,
-      config: input.config,
-    }));
-    // The layouts arrive outermost first; they wrap the page innermost first.
-    // The loading component is the fallback around all of them.
-    const layoutPaths = [...input.nestedLayouts].reverse().map(layoutFile);
-    const wrapperPaths = loadingPath ? [...layoutPaths, loadingPath] : layoutPaths;
+    const {
+      prepared,
+      build,
+      contentBundle,
+      wrapperPaths,
+      layoutPaths,
+      loadingPath,
+      errorPath,
+    } = await prepareIsolatedPageModules(input, budget.within);
     // Every layout of a client page that hydrates is inside those that do not.
     const clientPage = input.hydrationOptions?.clientPageIsland;
     const clientPaths = new Set(clientPage?.clientLayoutPaths);
     const clientLayoutCount = layoutPaths.filter((path) => clientPaths.has(path)).length;
-    // One module holds the page and its layouts, so modules they share
-    // (a context a layout provides and the page reads) exist once.
-    const build = async (modulePath: string): Promise<PreparedRenderModule> => {
-      try {
-        return await budget.within(prepare(modulePath, wrapperPaths));
-      } catch (error) {
-        throw unsupportedImportRefusal(error) ?? error;
-      }
-    };
-    // Before the build, so a content page that does not compile fails with the
-    // compiler's own error.
-    const contentBundle = isContentModulePath(pagePath)
-      ? (await budget.within(prepareMDXPageBundles(input.pageInfo, input.projectDir, {
-        studioEmbed: input.options.studioEmbed,
-        abortSignal: signal,
-      }))).pageBundle
-      : undefined;
-    const registered = registeredComponentUsed(input.pageRenderer.getRegisteredComponentNames(), [
-      contentBundle?.compiledCode,
-      ...input.nestedLayouts.map((layout) => layout.bundle?.compiledCode),
-    ]);
-    if (registered !== undefined) {
-      throw isolatedRenderUnsupported(`the component "${registered}" without an import in MDX`);
-    }
-    const prepared = await build(pagePath);
     throwIfAborted(signal);
 
     const [pageBundle, admission] = await budget.within(Promise.all([
@@ -402,7 +439,7 @@ export function renderPageInProjectWorker(
     const renderPage = async () => {
       const props = pageProps(input);
       if (!contentBundle) return await render(pagePath, prepared, props, input.layoutDataMap);
-      if (!MAY_EXPORT_METADATA.test(contentBundle.compiledCode ?? "")) {
+      if (!mayExportMetadata(contentBundle)) {
         try {
           return await render(pagePath, prepared, props, input.layoutDataMap);
         } catch (error) {
