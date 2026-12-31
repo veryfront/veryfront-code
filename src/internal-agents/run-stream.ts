@@ -62,6 +62,7 @@ import {
   somePrivateArray,
 } from "#veryfront/security/private-array.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
+import { readStreamMasking } from "#veryfront/agent/agent-security-config.ts";
 import { getAgentExecutionConfig } from "#veryfront/agent/runtime/execution-config.ts";
 import {
   isVeryfrontCloudRuntimeModel,
@@ -1984,10 +1985,15 @@ export async function createRuntimeAgentStreamResponse(
         runtimeToolAllowlist,
       )
       : allowedRemoteToolNames;
+    const overrides = input.forwardedProps?.runtimeOverrides;
+    const inheritMasking = isRecord(overrides) && Object.hasOwn(overrides, "filterStreamedPII") &&
+      overrides.filterStreamedPII === true &&
+      readStreamMasking(agent.config.security) === undefined;
     const runtimeAgent: RuntimeFilteredAgent = {
       ...agent,
       config: {
         ...agent.config,
+        ...(inheritMasking ? { security: { output: { filterStreamedPII: true } } } : {}),
         model: executionModel,
         system: createProviderAwareAgentSystemResolver(resolveSystemPrompt),
         tools: mergedTools,
