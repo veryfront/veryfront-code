@@ -5,6 +5,7 @@ import { getErrorCollector } from "#veryfront/observability/error-collector.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { LOG_PREFIX_MDX_LOADER } from "../constants.ts";
 import { hashString } from "./hash.ts";
+import { buildMdxEsmModuleFileName } from "../cache-format.ts";
 
 export function extractNamedImports(
   code: string,
@@ -73,6 +74,7 @@ ${namedExports}
 export interface DeferredImportErrorDescriptor {
   name: string;
   message: string;
+  transient?: boolean;
 }
 
 function generateDeferredImportFailureCode(
@@ -114,7 +116,10 @@ export async function createStubModule(
   const stubHash = hashString(
     `stub:${behavior}:${modulePath}:${namedImports.join(",")}:${deferredIdentity}`,
   );
-  const stubPath = join(esmCacheDir, `stub-${stubHash}.mjs`);
+  const fileName = options.deferredError?.transient
+    ? buildMdxEsmModuleFileName(stubHash, true)
+    : `stub-${stubHash}.mjs`;
+  const stubPath = join(esmCacheDir, fileName);
   const stubCode = options.failOnImport
     ? generateDeferredImportFailureCode(modulePath, options.deferredError)
     : generateStubCode(modulePath, namedImports);

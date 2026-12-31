@@ -1,6 +1,6 @@
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
-import { registerClientExports } from "./source.ts";
+import { projectModuleRelativePath, registerClientExports } from "./source.ts";
 
 function instrument(source: string) {
   return registerClientExports(source, "/project/app/client.tsx", "/project", "scope");
@@ -52,5 +52,23 @@ it("preserves hoistable anonymous default function declarations", async () => {
       code,
       '__vfClientExport0(__vfClientExport2, "/_vf_modules/app/client.tsx.js#default"',
     );
+  }
+});
+
+it("resolves a stored file's path against its project, not the server's folder", () => {
+  for (const file of ["app/client.tsx", "./app/client.tsx", "/project/app/client.tsx"]) {
+    assertEquals(projectModuleRelativePath(file, "/project"), "app/client.tsx");
+  }
+  // A project folder that is relative itself starts at the server's folder, as its files do.
+  assertEquals(projectModuleRelativePath("project/app/client.tsx", "project"), "app/client.tsx");
+  for (
+    const file of [
+      "../client.tsx",
+      "app/../../client.tsx",
+      "/other/client.tsx",
+      "node_modules/package/client.tsx",
+    ]
+  ) {
+    assertEquals(projectModuleRelativePath(file, "/project"), null);
   }
 });

@@ -213,6 +213,15 @@ rebuild the browser code for an existing site. MDX layouts also support relative
 imports. For example, `../lib/counter.tsx` in `app/layout.mdx` or
 `pages/layout.mdx` resolves to `lib/counter.tsx`.
 
+Circular imports in files imported by an MDX page are not supported. The error
+names the import chain. Move shared values into a separate file to break the cycle.
+
+In local MDX module graphs, an import map can override a bare Node built-in
+specifier such as `fs`. Registry packages declared in `dependencies` or
+`devDependencies` can also take precedence over a bare built-in. Use
+`node:fs` to explicitly import the built-in, or an import map to point to a
+local replacement.
+
 For [data fetching](./data-fetching.md), export `getServerData` or
 `getStaticData` from a TSX page. MDX pages do not receive props from their
 own data functions. Use frontmatter for values stored with the page:
@@ -255,6 +264,11 @@ export default function DocsLayout({ children }: { children: React.ReactNode }) 
   return <MDXProvider components={docsComponents}>{children}</MDXProvider>;
 }
 ```
+
+`MDXProvider` applies during server rendering and browser hydration in both
+routers. Use the provider from `veryfront/mdx`. Supply named components such as
+`Card` in the same map to use `<Card />` in MDX without an import. An explicit
+page `components` prop overrides the provider map.
 
 Nested providers inherit entries from outer providers. A nearer provider wins
 for duplicate keys. Call `useMDXComponents(localOverrides)` when a component
@@ -340,7 +354,7 @@ components are interactive.
 Client files, including `.client.tsx` files, and `veryfront dev` do not trigger it.
 
 A context provider in a layout that stays on the server doesn't reach client components in the browser.
-Put it in a client component that wraps the components that need it. The server log warns
+Put it in a client component, a file that starts with `"use client"`, that wraps the components that need it. The server log warns
 about most layouts that wrap `children` in such a provider.
 
 ## Navigation

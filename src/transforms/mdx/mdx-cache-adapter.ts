@@ -40,7 +40,7 @@ export class MDXCacheAdapter {
   }
 
   private getCacheKey(contentHash: string): string {
-    return `mdx:v4:${this.mode}:${contentHash}`;
+    return `mdx:v5:${this.mode}:${contentHash}`;
   }
 
   private getTTL(): number | undefined {

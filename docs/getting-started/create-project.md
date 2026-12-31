@@ -200,6 +200,7 @@ test-app/
   globals.d.ts
   package.json
   tsconfig.json
+  veryfront.config.ts   # Framework configuration
 ```
 
 The `ai-agent` template creates:
@@ -229,6 +230,7 @@ test-app/
   globals.d.ts
   package.json
   tsconfig.json
+  veryfront.config.ts   # Framework configuration
 ```
 
 The `ai-agent` template pins `react` and `react-dom` to the same exact version

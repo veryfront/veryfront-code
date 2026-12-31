@@ -809,7 +809,7 @@ describe("module-fetcher", () => {
         await assertRejects(
           () => fetchAndCacheModule("/_vf_modules/a.js", ctx),
           CircularModuleDependencyError,
-          "Circular module dependency detected",
+          "_vf_modules/a.js -> _vf_modules/b.js -> _vf_modules/a.js",
         );
       } finally {
         await remove(esmCacheDir, { recursive: true });

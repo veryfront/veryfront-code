@@ -49,6 +49,45 @@ describe("page and layout code that has no effect", () => {
     assertEquals(messages.length, 3);
   });
 
+  it("warns about code added to a file that was already checked in Preview", async () => {
+    const path = "/project/app/page.tsx";
+    const page = `export default () => <p>Hello</p>;`;
+    await check({ path, source: page });
+    assertEquals(messages, []);
+    await check({ path, source: `export const metadata = {};\n${page}` });
+    await check({ path, source: `export const metadata = { title: "B" };\n${page}` });
+    assertEquals(messages.length, 1);
+    assertStringIncludes(messages[0]!, `"metadata" export in app/page.tsx`);
+
+    const layout = `export default ({ children }) => <main>{children}</main>;`;
+    await check({ source: layout, staysOnServer: true });
+    const provider = layout.replaceAll("main", "AppProvider");
+    await check({ source: provider, staysOnServer: true });
+    await check({ source: `${provider} // edited`, staysOnServer: true });
+    assertEquals(messages.length, 2);
+    assertStringIncludes(messages[1]!, "AppProvider in app/layout.tsx");
+  });
+
+  it("reads a changed layout again in Preview, but only once for a release", async () => {
+    let source = `export default ({ children }) => children;`;
+    let reads = 0;
+    const fs = createMockAdapter().fs;
+    fs.readFile = () => {
+      reads++;
+      return Promise.resolve(source);
+    };
+    await check({}, "one", undefined, { fs });
+    await check({}, "one", "release", { fs });
+    source = `export const metadata = {};\n${source}`;
+    await check({}, "one", undefined, { fs });
+    assertEquals(messages.length, 1);
+    const readsBefore = reads;
+    await check({}, "one", undefined, { fs });
+    await check({}, "one", "release", { fs });
+    assertEquals(reads, readsBefore);
+    assertEquals(messages.length, 1);
+  });
+
   it("logs the warning under the project whose page is rendering", async () => {
     const lines: LogEntry[] = [];
     const unsubscribe = __subscribeLogRecordEmitter((entry) => lines.push(entry));

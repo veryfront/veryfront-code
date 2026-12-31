@@ -20,6 +20,9 @@ const DATA = {
   flat: `export const value = "${VALUE}";`,
   "nested relative": `import { more } from "./more.ts";\nexport const value = more;`,
   "nested alias": `import { more } from "@/lib/more.ts";\nexport const value = more;`,
+  "dynamic relative": `const { more } = await import("./more.ts");\nexport const value = more;`,
+  "nested bare builtin":
+    `import fs from "fs";\nimport { more } from "./more.ts";\nexport const value = fs ? more : "";`,
 };
 
 /** Other ways to name the imported file, which local projects accept. */
@@ -54,6 +57,47 @@ const LOCAL_FORMS: Record<string, { specifier: string; files: Record<string, str
  * components loads every file another way, so they are left out there.
  */
 const FILE_FORMS: typeof LOCAL_FORMS = {
+  "a dynamic project import with an unused optional package": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `export const load = () => import("vf-not-installed-package");\nconst { more } = await import("./more.ts");\nexport const value = more;`,
+      "lib/more.ts": `export const more = "${VALUE}";`,
+    },
+  },
+  "a dynamic project import with a caught optional package": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `const { more } = await import("./more.ts");\ntry { await import("vf-not-installed-package"); } catch {}\nexport const value = more;`,
+      "lib/more.ts": `export const more = "${VALUE}";`,
+    },
+  },
+  "a dynamic project import with an unused project import": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `export const load = () => import("./missing.txt");\nconst { more } = await import("./more.ts");\nexport const value = more;`,
+      "lib/more.ts": `export const more = "${VALUE}";`,
+    },
+  },
+  "a dynamic project import with a caught project import": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `let rejected = false;\ntry { await import("./missing.ts"); } catch { rejected = true; }\nconst { more } = await import("./more.ts");\nexport const value = rejected ? more : "missing import resolved";`,
+      "lib/more.ts": `export const more = "${VALUE}";`,
+    },
+  },
+  "a dynamic JavaScript import with a query and fragment next to a TypeScript file": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `const { more, url } = await import("./more.js?version=1#detail");\nexport const value = url.endsWith("?version=1#detail") ? more : "suffix changed";`,
+      "lib/more.js": `export const more = "${VALUE}"; export const url = import.meta.url;`,
+      "lib/more.ts": `export const more = "other-value"; export const url = import.meta.url;`,
+    },
+  },
   "a JavaScript file next to a TypeScript file": {
     specifier: "data.js",
     files: {
@@ -81,6 +125,14 @@ const FILE_FORMS: typeof LOCAL_FORMS = {
     files: {
       "lib/my data.ts":
         `export const value: string = import.meta.url.endsWith("/lib/my%20data.ts") ? "${VALUE}" : "moved";`,
+    },
+  },
+  "a file with an encoded space that imports relative JSON": {
+    specifier: "my%20data.ts",
+    files: {
+      "lib/my data.ts":
+        `import data from "./data.json" with { type: "json" };\nexport const value = data.value;`,
+      "lib/data.json": JSON.stringify({ value: VALUE }),
     },
   },
   "a file that imports a built-in module without its prefix": {
@@ -153,6 +205,7 @@ async function renderLocalPage(
   router: "app" | "pages",
   rsc: boolean,
   files: Record<string, string>,
+  prefix = "vf-mdx-imports-",
 ): Promise<void> {
   // The folder's unique name also keeps earlier runs' cached modules out.
   await withTempDir(async (projectDir) => {
@@ -172,7 +225,7 @@ async function renderLocalPage(
       context,
     );
     await assertRendered(response);
-  }, { prefix: "vf-mdx-imports-" });
+  }, { prefix });
 }
 
 interface Case {
@@ -191,6 +244,30 @@ function localFormCases(router: "app" | "pages", rsc: boolean): Case[] {
       return renderLocalPage(router, rsc, { [page]: source, ...files });
     },
   }));
+}
+
+function escapedImportCases(router: "app" | "pages", rsc: boolean): Case[] {
+  const forms = {
+    "nested alias": DATA["nested alias"],
+    "nested extensionless": `import { more } from "./more";\nexport const value = more;`,
+  };
+  return Object.entries(forms).flatMap(([form, content]) => [
+    {
+      name: `load escaped project folder with ${form}`,
+      render: () => renderLocalPage(router, rsc, siteFiles(router, content), "vf mdx imports-"),
+    },
+    ...["my data.ts", "größe.ts"].map((file) => ({
+      name: `load escaped file name ${file} with ${form}`,
+      render: () => {
+        const site = siteFiles(router, content);
+        const page = Object.keys(site)[0]!;
+        site[page] = site[page]!.replace("data.ts", encodeURIComponent(file));
+        delete site["lib/data.ts"];
+        site[`lib/${file}`] = content;
+        return renderLocalPage(router, rsc, site);
+      },
+    })),
+  ]);
 }
 
 function importCases(
@@ -244,6 +321,7 @@ describe("relative imports in MDX pages and layouts", () => {
         for (
           const { name, render } of [
             ...localFormCases(router, rsc),
+            ...escapedImportCases(router, rsc),
             ...importCases(router, rsc, "page"),
             ...importCases(router, rsc, "layout"),
           ]

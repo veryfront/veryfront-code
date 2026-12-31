@@ -58,6 +58,7 @@ import {
 import {
   MAX_MDX_MODULE_CODE_BYTES,
   MAX_MDX_MODULE_IMPORTS_PER_FILE,
+  ModuleGraphLimitError,
   ModuleSourceLimitError,
 } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/limits.ts";
 import { getLocalFs } from "#veryfront/transforms/mdx/esm-module-loader/cache/index.ts";
@@ -531,6 +532,43 @@ describe("transformJsxImports", () => {
       await remove(tempDir, { recursive: true });
     }
   });
+
+  for (
+    const resolverError of [
+      new DOMException("Resolution cancelled", "AbortError"),
+      new ModuleGraphLimitError("components/dependency.ts"),
+    ]
+  ) {
+    it(`propagates ${resolverError.name} from dynamic project imports`, async () => {
+      const tempDir = await makeTempDir({ prefix: "vf-jsx-dynamic-resolver-test-" });
+      const projectDir = "/project";
+      const sourcePath = `${projectDir}/components/Dynamic.tsx`;
+      const adapter = {
+        fs: {
+          readFile: () => Promise.resolve('export const load = () => import("./dependency.ts");'),
+        },
+      } as unknown as RuntimeAdapter;
+
+      try {
+        const error = await assertRejects(() =>
+          transformJsxImports(
+            `import { load } from "file://${sourcePath}";`,
+            adapter,
+            tempDir,
+            projectDir,
+            undefined,
+            undefined,
+            () => Promise.reject(resolverError),
+          )
+        );
+        assertEquals(error === resolverError, true);
+      } finally {
+        const { stop } = await import("veryfront/extensions/bundler");
+        await stop();
+        await remove(tempDir, { recursive: true });
+      }
+    });
+  }
 
   it("lets sibling imports settle before an oversized source rejects the transform", async () => {
     const tempDir = await makeTempDir({ prefix: "vf-jsx-oversized-sibling-test-" });
