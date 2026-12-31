@@ -146,27 +146,6 @@ function createBudgetDeltas(
       policy.usageIncreaseThreshold,
     ),
     createBudgetDelta(
-      "costUsd",
-      "usage",
-      current.summary.usage?.costUsd,
-      baseline.summary.usage?.costUsd,
-      policy.usageIncreaseThreshold,
-    ),
-    createBudgetDelta(
-      "veryfrontChargeUsd",
-      "usage",
-      current.summary.usage?.veryfrontChargeUsd,
-      baseline.summary.usage?.veryfrontChargeUsd,
-      policy.usageIncreaseThreshold,
-    ),
-    createBudgetDelta(
-      "veryfrontBilledUsd",
-      "usage",
-      current.summary.usage?.veryfrontBilledUsd,
-      baseline.summary.usage?.veryfrontBilledUsd,
-      policy.usageIncreaseThreshold,
-    ),
-    createBudgetDelta(
       "costCredits",
       "usage",
       current.summary.usage?.costCredits,
