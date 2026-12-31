@@ -52,7 +52,7 @@ type CodeLoader =
   );
 
 /** Project loaders that run in the server process. A new one runs in the project process. */
-const MAX_PROJECT_LOADERS_IN_SERVER = 15;
+const MAX_PROJECT_LOADERS_IN_SERVER = 14;
 
 const CODE_LOADERS: Record<string, CodeLoader> = {
   "cli/commands/extension/validate-command.ts": {
@@ -360,12 +360,6 @@ const CODE_LOADERS: Record<string, CodeLoader> = {
     count: 1,
   },
   "src/transforms/mdx/esm-module-loader/module-writer.ts": {
-    code: "project",
-    runsIn: "server",
-    loads: "Compiled MDX modules",
-    count: 1,
-  },
-  "src/transforms/mdx/module-loader/esm-loader.ts": {
     code: "project",
     runsIn: "server",
     loads: "Compiled MDX modules",

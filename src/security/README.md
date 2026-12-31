@@ -626,8 +626,9 @@ are admitted and time-limited by the same worker pool budget; a render that
 overruns `SSR_RENDER_TIMEOUT_MS`, or whose request is aborted, terminates its
 worker.
 
-Features the worker cannot render yet (MDX metadata exports, project components
-used in MDX without an import, a custom App component, some dependency pins,
+Features the worker cannot render yet (MDX metadata values other than plain data,
+dates and URLs, project components used in MDX without an import, a custom App
+component, some dependency pins,
 installed npm packages that use React, `getEnv` without a project environment,
 `react-dom/client`, `react-dom/server` and server-side `veryfront` imports) fail
 closed with the typed `project-execution-unavailable` 503 naming the feature.

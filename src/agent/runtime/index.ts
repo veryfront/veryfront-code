@@ -210,6 +210,7 @@ import { repairToolCall } from "./repair-tool-call.ts";
 import { createSensitiveToolInputs, type SensitiveToolInputs } from "./sensitive-tool-inputs.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import { readSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
+import { filterOutputPII, securityMiddleware } from "../middleware/security/validator.ts";
 import { MiddlewareChain } from "../middleware/chain.ts";
 import {
   getTurnInputValidator,
@@ -235,6 +236,7 @@ import {
 } from "./provider-replay-protocol.ts";
 import {
   attachOutputSchemaParser,
+  copyOutputSchemaParser,
   readStructuredAgentOutput,
   resolveAgentOutputSchema,
   type ResolvedAgentOutputSchema,
@@ -5128,7 +5130,11 @@ export class AgentRuntime {
       // a Redis outage) rejects this call instead of surfacing as an in-band
       // SSE error inside a committed 200 response. The write itself still
       // happens only after the middleware chain accepts the turn.
-      await withSpan("chat.probeMemory", () => this.memory.getMessages());
+      const history = await withSpan("chat.probeMemory", () => this.memory.getMessages());
+      const existingMessageIds = createPrivateSet(mapPrivateArray(
+        concatPrivateArrays(history, inputMessages),
+        (message) => message.id,
+      ));
 
       // Hold the in-flight agent-loop promise so stream cancellation can detach a
       // no-op rejection handler. When the client cancels, we abort the shared
@@ -5229,7 +5235,47 @@ export class AgentRuntime {
                 }
               },
             );
-            const response = await inFlight;
+            const result = await inFlight;
+            // Direct runtimes (including hosted runs) can complete without
+            // factory middleware or provider deltas, e.g. a terminal tool.
+            let response =
+              this.config.security !== false && (terminalCompleted || !streamedResponseText)
+                ? await securityMiddleware({ output: { filterPII: true } })(
+                  agentContext,
+                  async () => result,
+                )
+                : result;
+            if (this.config.security !== false && (terminalCompleted || !streamedResponseText)) {
+              response = copyOutputSchemaParser(response, {
+                ...response,
+                messages: mapPrivateArray(response.messages, (message) => {
+                  if (message.role !== "assistant" || existingMessageIds.has(message.id)) {
+                    return message;
+                  }
+                  const parts: MessagePart[] = [];
+                  let text: Extract<MessagePart, { type: "text" }> | undefined;
+                  const flush = () => {
+                    if (text) {
+                      pushPrivateArray(parts, {
+                        ...text,
+                        text: filterOutputPII(text.text, outputSchema !== undefined),
+                      });
+                    }
+                    text = undefined;
+                  };
+                  for (const part of message.parts) {
+                    if (part.type === "text" && "text" in part && typeof part.text === "string") {
+                      text = { type: "text", text: (text?.text ?? "") + part.text };
+                    } else {
+                      flush();
+                      pushPrivateArray(parts, part);
+                    }
+                  }
+                  flush();
+                  return { ...message, parts };
+                }),
+              });
+            }
             const messages = await turnPersistence.persist();
             if (turnPersistence.validationState() === "pending") {
               await turnPersistence.validateProviderRequest(
@@ -7622,6 +7668,8 @@ export class AgentRuntime {
       while (true) {
         try {
           await processStream(streamSource, state, stepController, encoder, stepTextPartId, {
+            filterPII: this.config.security !== false,
+            structuredOutput: outputSchema !== undefined,
             onChunk: deferredRecoveryOutput === undefined ? callbacks?.onChunk : (chunk) => {
               if (releasedDeferredRecoveryOutput) {
                 callbacks?.onChunk?.(chunk);

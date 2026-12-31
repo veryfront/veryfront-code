@@ -6,7 +6,11 @@ import {
   privateTextTrimStart,
 } from "#veryfront/security/private-text.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
-import { PrivateJsonArrayError, privateJsonStringify } from "#veryfront/security/private-json.ts";
+import {
+  PrivateJsonArrayError,
+  privateJsonParse,
+  privateJsonStringify,
+} from "#veryfront/security/private-json.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { allPrivatePromises } from "#veryfront/security/private-promise.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
@@ -32,6 +36,7 @@ import type {
 } from "#veryfront/agent/types.ts";
 import { createError, toError } from "#veryfront/errors";
 import {
+  copyOutputSchemaParser,
   getOutputSchemaParser,
   readStructuredAgentOutput,
 } from "#veryfront/agent/output-schema.ts";
@@ -398,10 +403,21 @@ export class OutputFilter {
   /**
    * Filter output
    */
-  async filter(output: string): Promise<{
+  async filter(output: string, json = false): Promise<{
     filtered: string;
     violations: SecurityViolation[];
   }> {
+    if (json && output) {
+      let value: unknown;
+      try {
+        value = privateJsonParse(output);
+      } catch {
+        // Step-budget exits can return partial prose with outputSchemaError.
+        return this.filter(output);
+      }
+      const result = await filterStructuredOutputValue(value, this);
+      return { filtered: privateJsonStringify(result.value), violations: result.violations };
+    }
     const violations: SecurityViolation[] = [];
     let filtered = output;
 
@@ -421,7 +437,7 @@ export class OutputFilter {
     }
 
     if (this.config.filterPII) {
-      filtered = this.filterPII(filtered);
+      filtered = filterOutputPII(filtered);
     }
 
     const customFilter = this.config.filter;
@@ -431,22 +447,76 @@ export class OutputFilter {
 
     return { filtered, violations };
   }
+}
 
-  /**
-   * Filter PII from output
-   */
-  private filterPII(output: string): string {
-    let filtered = output;
-    for (let index = 0; index < PII_REPLACEMENTS.length; index++) {
-      const { pattern, label, accept } = PII_REPLACEMENTS[index]!;
-      filtered = replacePrivatePattern(
-        filtered,
-        pattern,
-        accept ? (match) => (accept(match) ? label : match) : label,
+/** Shared by the completed response and the runtime's streaming text sink. */
+export function filterOutputPII(output: string, json = false): string {
+  if (json && output) {
+    let value: unknown;
+    try {
+      value = privateJsonParse(
+        output,
+        (_key, value) => typeof value === "string" ? filterOutputPII(value) : value,
       );
+    } catch {
+      // Preserve partial-output delivery; schema validation owns its verdict.
+      return filterOutputPII(output);
     }
-    return filtered;
+    return privateJsonStringify(value);
   }
+  let filtered = output;
+  for (let index = 0; index < PII_REPLACEMENTS.length; index++) {
+    const { pattern, label, accept } = PII_REPLACEMENTS[index]!;
+    filtered = replacePrivatePattern(
+      filtered,
+      pattern,
+      accept ? (match) => (accept(match) ? label : match) : label,
+    );
+  }
+  return filtered;
+}
+
+/**
+ * A provider can split a match anywhere, even before the @ of an email.
+ * Keep the unfinished token. Spaces after digits or a closing parenthesis
+ * can join groups of a phone or card number, so keep those groups together.
+ */
+export function createStreamingPIIFilter(json = false) {
+  let pending = "";
+  if (json) {
+    return {
+      push(delta: string): string {
+        pending += delta;
+        return "";
+      },
+      flush(): string {
+        const text = pending;
+        pending = "";
+        return filterOutputPII(text, true);
+      },
+    };
+  }
+  const boundary = /[^A-Za-z0-9_@.%+()\s-]|(?<![0-9)])\s/g;
+  function take(end: number): string {
+    if (!end) return "";
+    const text = privateTextSlice(pending, 0, end);
+    pending = privateTextSlice(pending, end);
+    return filterOutputPII(text);
+  }
+  return {
+    push(delta: string): string {
+      const previous = pending.length;
+      pending += delta;
+      boundary.lastIndex = previous;
+      let end = 0;
+      while (applyRegExp(regexpExec, boundary, [pending])) end = boundary.lastIndex;
+      // Preserve a single provider chunk when possible. A following delta
+      // or the end of the segment settles its last token.
+      if (!previous && end < pending.length) return "";
+      return take(end);
+    },
+    flush: () => take(pending.length),
+  };
 }
 
 /**
@@ -2059,15 +2129,19 @@ export function securityMiddleware(
 
     const result = await next();
 
-    const outputFiltering = await outputFilter.filter(result.text);
+    const outputFiltering = await outputFilter.filter(result.text, !!getOutputSchemaParser(result));
     reportViolations(outputFiltering.violations, config.onViolation);
 
     const structured = readStructuredAgentOutput(result);
     if (!structured) {
-      return { ...result, text: outputFiltering.filtered };
+      return copyOutputSchemaParser(result, { ...result, text: outputFiltering.filtered });
     }
     if (structured.data === undefined) {
-      return { ...result, text: outputFiltering.filtered, ...structured };
+      return copyOutputSchemaParser(result, {
+        ...result,
+        text: outputFiltering.filtered,
+        ...structured,
+      });
     }
 
     const objectFiltering = await filterStructuredOutputValue(structured.data, outputFilter);
@@ -2075,14 +2149,19 @@ export function securityMiddleware(
     const parseOutput = getOutputSchemaParser(result);
     if (parseOutput) {
       const object = await parseOutput(outputFiltering.filtered);
-      return { ...result, text: outputFiltering.filtered, data: object, object };
+      return copyOutputSchemaParser(result, {
+        ...result,
+        text: outputFiltering.filtered,
+        data: object,
+        object,
+      });
     }
 
-    return {
+    return copyOutputSchemaParser(result, {
       ...result,
       text: outputFiltering.filtered,
       data: objectFiltering.value,
       object: objectFiltering.value,
-    };
+    });
   };
 }

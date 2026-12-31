@@ -3,7 +3,6 @@
  * and the release/Studio/HMR switches that decide which URL a path maps to.
  */
 
-import { isLocalDocumentIsland } from "./hydration-data.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import type { ModuleNamespace, PageDataPayload, RuntimeWindow } from "./env.ts";
 import type { RuntimeLogging } from "./shared.ts";
@@ -104,18 +103,17 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
    * other URL shape — but only outside Studio embed and HMR, where the point is
    * to serve freshly compiled modules instead.
    */
-  function resolveReleaseAssetModuleUrl(path: string): string | null {
+  function resolveReleaseAssetModuleUrl(key: string): string | null {
     if (!releaseAssetModules || studioEmbed || hmrRefreshTimestamp) return null;
 
-    const key = normalizeReleaseAssetModulePath(path);
     if (releaseAssetModules[key]) return releaseAssetModules[key] as string;
 
-    const withoutExt = key.replace(/\.(tsx|ts|jsx|mdx|js|mjs)$/, "");
-    const extensions = [".tsx", ".ts", ".jsx", ".mdx", ".js"];
-    for (const ext of extensions) {
-      const candidate = withoutExt + ext;
-      if (releaseAssetModules[candidate]) return releaseAssetModules[candidate] as string;
-    }
+    // A named source must never fall back to another source ending.
+    if (/\.(tsx|ts|jsx|mdx|js|mjs)$/.test(key)) return null;
+    const candidates = [".tsx", ".ts", ".jsx", ".mdx", ".js", ".mjs"]
+      .map((extension) => releaseAssetModules![key + extension])
+      .filter((value): value is string => typeof value === "string");
+    if (candidates.length === 1) return candidates[0]!;
 
     return null;
   }
@@ -125,27 +123,25 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     embedInStudio?: boolean,
     moduleData?: PageDataPayload,
   ): string {
-    const releaseAssetUrl = resolveReleaseAssetModuleUrl(path);
+    const endpoint = /^\/?_vf_modules\//.test(path);
+    const normalized = normalizeReleaseAssetModulePath(path);
+    const key = endpoint ? normalized.replace(/\.js$/, "") : normalized;
+    const releaseAssetUrl = resolveReleaseAssetModuleUrl(key);
     if (releaseAssetUrl) return releaseAssetUrl;
 
-    const pattern = /(pages|components|app|lib|layouts|shared|features)\/(.+)\.(tsx|ts|jsx|mdx)$/;
-
-    // Local island paths already start at the project root. A directory
-    // named "app" further down is part of the path, not its starting point.
-    const match = moduleData && isLocalDocumentIsland(moduleData)
-      ? null
-      : new RegExp("/" + pattern.source).exec(path) ||
-        new RegExp("^" + pattern.source).exec(path);
-
-    let url;
-    if (match) {
-      url = moduleServerUrl + "/" + match[1] + "/" + match[2] + ".js";
-    } else {
-      const hasKnownExt = /\.(tsx|ts|jsx|mdx|js|mjs)$/.test(path);
-      url = moduleServerUrl +
-        "/" +
-        (hasKnownExt ? path.replace(/\.(tsx|ts|jsx|mdx)$/, ".js") : path + ".js");
+    const suffix = /[?#].*$/s.exec(path)?.[0] ?? "";
+    let request = normalized;
+    if (!endpoint) {
+      // Hydration data is already project-relative, including configured
+      // roots such as src/pages. Only legacy absolute paths need trimming.
+      const source =
+        /\/((?:pages|components|app|lib|layouts|shared|features)\/.+\.(?:tsx?|jsx?|mdx|mjs))$/;
+      const logicalPath = path.startsWith("/")
+        ? source.exec("/" + normalized)?.[1] ?? normalized
+        : normalized;
+      request = logicalPath + ".js";
     }
+    let url = moduleServerUrl + "/" + request + suffix;
 
     if (embedInStudio) url = appendQueryParam(url, "studio_embed", "true");
     if (hmrRefreshTimestamp) url = appendQueryParam(url, "t", hmrRefreshTimestamp);

@@ -119,3 +119,24 @@ export function assertContainedProjectAliasPath(aliasPath: string): void {
       `Refusing to rewrite project alias ${reportedAlias}: its path escapes the /_vf_modules/ module transport`,
   });
 }
+
+/** Resolve only the path, keeping the query and fragment opaque. A parent
+ * segment above the root must never be silently clamped to a project file. */
+export function resolveProjectModulePath(currentDir: string, specifier: string): string {
+  const { path, suffix } = splitSpecifierSuffix(specifier);
+  const parts: string[] = [];
+  for (const segment of `${currentDir}/${path}`.split("/")) {
+    if (!segment) continue;
+    // The URL parser also treats percent-encoded dots as path segments.
+    const dots = segment.replace(/%2e/gi, ".");
+    if (dots === ".") continue;
+    if (hasUnsafePathCharacter(segment) || (dots === ".." && parts.length === 0)) {
+      throw SECURITY_VIOLATION.create({
+        detail: "Cannot resolve a relative module import outside the project",
+      });
+    }
+    if (dots === "..") parts.pop();
+    else parts.push(segment);
+  }
+  return parts.join("/") + suffix;
+}

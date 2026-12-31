@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ImportSpecifierInfo, RewriteContext } from "../types.ts";
 import { relativeStrategy } from "./relative-strategy.ts";
@@ -30,6 +30,48 @@ function makeInfo(specifier: string): ImportSpecifierInfo {
 }
 
 describe("RelativeStrategy", () => {
+  it("rejects relative imports outside the project before creating module URLs", () => {
+    for (const target of ["browser", "ssr"] as const) {
+      for (const path of ["../../helper.ts", "../%2e%2e/helper.ts"]) {
+        assertThrows(
+          () => relativeStrategy.rewrite(makeInfo(path), makeCtx({ target })),
+          Error,
+          "outside the project",
+        );
+      }
+      assertEquals(
+        relativeStrategy.rewrite(makeInfo("../helper.ts?path=/../../x"), makeCtx({ target }))
+          .specifier,
+        "http://localhost:3000/_vf_modules/helper.ts.js?path=/../../x",
+      );
+    }
+  });
+
+  it("keeps query and fragment after the transport suffix", () => {
+    const result = relativeStrategy.rewrite(
+      makeInfo("./helper.tsx?raw#part"),
+      makeCtx({ moduleServerUrl: "/_vf_modules" }),
+    );
+    assertEquals(result.specifier, "/_vf_modules/pages/helper.tsx.js?raw#part");
+  });
+
+  it("retains every authored source ending in module URLs", () => {
+    for (const target of ["browser", "ssr"] as const) {
+      for (const extension of ["ts", "tsx", "jsx", "mjs"]) {
+        const result = relativeStrategy.rewrite(
+          makeInfo(`./helper.${extension}`),
+          makeCtx({ target }),
+        );
+        assertEquals(
+          result.specifier,
+          `http://localhost:3000/_vf_modules/pages/helper.${extension}${
+            extension === "mjs" ? "" : ".js"
+          }`,
+        );
+      }
+    }
+  });
+
   describe("matches", () => {
     it("should match ./ imports", () => {
       assertEquals(relativeStrategy.matches("./utils", makeCtx()), true);
@@ -58,7 +100,7 @@ describe("RelativeStrategy", () => {
 
       assertEquals(
         result.specifier,
-        "http://localhost:3000/_vf_modules/pages/component.js",
+        "http://localhost:3000/_vf_modules/pages/component.tsx.js",
       );
     });
 
@@ -70,12 +112,12 @@ describe("RelativeStrategy", () => {
 
       assertEquals(
         result.specifier,
-        "http://localhost:3000/_vf_modules/pages/child.js?pins=on%3Asnapshot-a",
+        "http://localhost:3000/_vf_modules/pages/child.ts.js?pins=on%3Asnapshot-a",
         "SSR child modules carry the snapshot as a pins query token",
       );
     });
 
-    it("should keep the .mdx extension on relative imports", () => {
+    it("retains the .mdx filename before the transport suffix", () => {
       const moduleServerResult = relativeStrategy.rewrite(
         makeInfo("./post.mdx"),
         makeCtx({ target: "browser" }),
@@ -87,35 +129,35 @@ describe("RelativeStrategy", () => {
 
       assertEquals(
         moduleServerResult.specifier,
-        "http://localhost:3000/_vf_modules/pages/post.mdx",
+        "http://localhost:3000/_vf_modules/pages/post.mdx.js",
         "a relative MDX import keeps its .mdx extension in the module server URL",
       );
       assertEquals(
         inlineResult.specifier,
-        "./post.mdx",
-        "a relative MDX import is left untouched when there is no module server",
+        "./post.mdx.js",
+        "a relative MDX import retains its filename without a module server",
       );
     });
 
-    it("should normalize .tsx extension to .js for SSR when no moduleServerUrl", () => {
+    it("should retain .tsx before .js for SSR when no moduleServerUrl", () => {
       const result = relativeStrategy.rewrite(
         makeInfo("./component.tsx"),
         makeCtx({ target: "ssr", moduleServerUrl: undefined }),
       );
 
-      assertEquals(result.specifier, "./component.js");
+      assertEquals(result.specifier, "./component.tsx.js");
     });
 
-    it("should normalize .ts extension to .js for SSR when no moduleServerUrl", () => {
+    it("should retain .ts before .js for SSR when no moduleServerUrl", () => {
       const result = relativeStrategy.rewrite(
         makeInfo("./utils.ts"),
         makeCtx({ target: "ssr", moduleServerUrl: undefined }),
       );
 
-      assertEquals(result.specifier, "./utils.js");
+      assertEquals(result.specifier, "./utils.ts.js");
     });
 
-    it("should return null for .js in SSR when no moduleServerUrl (no change needed)", () => {
+    it("retains an explicit JavaScript ending without a module server", () => {
       const result = relativeStrategy.rewrite(
         makeInfo("./utils.js"),
         makeCtx({ target: "ssr", moduleServerUrl: undefined }),
@@ -151,7 +193,7 @@ describe("RelativeStrategy", () => {
 
       assertEquals(
         result.specifier,
-        "http://localhost:3000/_vf_modules/_pins/on%3Asnapshot-a/pages/child.js",
+        "http://localhost:3000/_vf_modules/_pins/on%3Asnapshot-a/pages/child.ts.js",
       );
     });
 
@@ -168,7 +210,7 @@ describe("RelativeStrategy", () => {
 
       assertEquals(
         result.specifier,
-        "/_vf_modules/_pins/on%3Asnapshot-a/child.js",
+        "/_vf_modules/_pins/on%3Asnapshot-a/child.ts.js",
       );
     });
 
@@ -192,7 +234,7 @@ describe("RelativeStrategy", () => {
 
       assertEquals(
         sourceExtensionResult.specifier,
-        "./child.js",
+        "./child.ts.js",
       );
       assertEquals(javascriptResult.specifier, null);
     });
@@ -203,7 +245,7 @@ describe("RelativeStrategy", () => {
         makeCtx({ target: "browser", moduleServerUrl: undefined }),
       );
 
-      assertEquals(result.specifier, "./component.js");
+      assertEquals(result.specifier, "./component.tsx.js");
     });
   });
 });

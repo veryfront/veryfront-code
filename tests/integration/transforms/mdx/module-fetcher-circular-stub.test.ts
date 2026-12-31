@@ -8,39 +8,29 @@ import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, readTextFile, remove } from "#veryfront/testing/deno-compat.ts";
 import { fromFileUrl } from "#veryfront/compat/path";
-import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import {
   createModuleFetcherContext,
   fetchAndCacheModule,
 } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/index.ts";
 
-function createCircularAdapter(): RuntimeAdapter {
+function createCircularAdapter() {
   const sourceByPath = new Map<string, string>([
     [
-      "/virtual/a.ts",
+      "a.ts",
       `import B from "./b.js"; export default function A() { return B; }`,
     ],
     [
-      "/virtual/b.ts",
+      "b.ts",
       `import A from "./a.js"; export default function B() { return A; }`,
     ],
   ]);
 
-  return {
-    env: { get: (_key: string) => undefined },
-    fs: {
-      resolveFile: (path: string) => {
-        if (path === "a") return Promise.resolve("/virtual/a.ts");
-        if (path === "b") return Promise.resolve("/virtual/b.ts");
-        return Promise.resolve(null);
-      },
-      readFile: (path: string) => {
-        const source = sourceByPath.get(path);
-        if (!source) throw new Error(`File not found: ${path}`);
-        return Promise.resolve(source);
-      },
-    },
-  } as unknown as RuntimeAdapter;
+  const adapter = createMockAdapter();
+  for (const [path, source] of sourceByPath) adapter.fs.files.set(path, source);
+  adapter.fs.resolveFile = (path: string) =>
+    Promise.resolve(sourceByPath.has(`${path}.ts`) ? `${path}.ts` : null);
+  return adapter;
 }
 
 describe("module-fetcher circular imports", () => {

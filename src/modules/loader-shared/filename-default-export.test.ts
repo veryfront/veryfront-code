@@ -68,3 +68,18 @@ it("preserves export aliases separated from their terminator by long whitespace"
     `${reexport}\nexport { w as default } from "./child.js";\n`,
   );
 });
+
+it("infers defaults from source-qualified transport addresses", () => {
+  const code = "export const Widget = {};";
+  for (const ending of ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "mdx"]) {
+    const path = `_vf_modules/Widget.${ending}.js?v=1`;
+    assertEquals(inferFilenameDefaultExportName(path, code), "Widget");
+    assertEquals(
+      ensureFilenameDefaultExport(path, code),
+      `${code}\nexport { Widget as default };\n`,
+    );
+    assertEquals(inferFilenameDefaultExportName(path, "export default 1;"), null);
+  }
+  assertEquals(inferFilenameDefaultExportName("Widget.other.js", code), null);
+  assertEquals(inferFilenameDefaultExportName("Widget.ts.js.js", code), null);
+});

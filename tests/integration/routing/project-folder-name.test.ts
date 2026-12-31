@@ -1,7 +1,10 @@
 import "../../_helpers/context.ts";
 import { assertEquals, assertMatch } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { type SiteRequest, withStoredSite } from "./stored-site.test-helpers.ts";
+
+import { stop as stopEsbuild } from "veryfront/extensions/bundler";
+import { trackMessageChannels } from "../../_helpers/in-process-project.ts";
 
 const page = (name: string, directive = "") =>
   `${directive}export default function Page() { return <p>Page ${name}</p>; }`;
@@ -35,6 +38,17 @@ async function readClick(request: SiteRequest, address: string, file: string) {
 }
 
 describe("a project folder with the name of the app folder", () => {
+  let closeMessageChannels: () => void;
+  beforeAll(() => {
+    closeMessageChannels = trackMessageChannels();
+  });
+  afterAll(async () => {
+    try {
+      await stopEsbuild();
+    } finally {
+      closeMessageChannels();
+    }
+  });
   // Projects on a shared server are stored below `/app`.
   const setups = ["app", "site"].flatMap((project) =>
     (["production", "preview"] as const).flatMap((environment) =>
@@ -92,6 +106,32 @@ describe("a project folder with the name of the app folder", () => {
           "app/plain/page.tsx",
         );
         assertEquals([isolatedClientPage, requiresFullDocumentNavigation], [false, true]);
+      });
+    });
+  }
+
+  for (const environment of ["production", "preview"] as const) {
+    it(`opens an App Router page with only client layouts without a document load, ${environment}`, async () => {
+      await withStoredSite({
+        name: "folder-name-client-layouts",
+        project: "app",
+        source: `client-layouts-${environment}`,
+        router: "app",
+        environment,
+        rsc: true,
+        files: {
+          "app/layout.tsx": CLIENT + LAYOUT,
+          "app/open/layout.tsx": CLIENT +
+            "export default function Layout({ children }) { return <section>{children}</section>; }",
+          "app/open/page.tsx": page("open", CLIENT),
+        },
+      }, async (request) => {
+        assertEquals(await readClick(request, "/open", "app/open/page.tsx"), {
+          pagePath: "app/open/page.tsx",
+          isolatedClientPage: true,
+          requiresFullDocumentNavigation: false,
+          code: 200,
+        });
       });
     });
   }
@@ -165,8 +205,9 @@ describe("a project folder with the name of the app folder", () => {
     kind: string,
     environment: "production" | "preview",
     { files, open, app }: Wrapper,
+    rsc = false,
   ) => {
-    const source = `${kind}-${environment}`;
+    const source = `${kind}-${environment}-${rsc}`;
     const all = {
       "pages/index.tsx": page("home", CLIENT),
       "pages/guide/open.tsx": open ?? page("open", CLIENT),
@@ -179,7 +220,7 @@ describe("a project folder with the name of the app folder", () => {
       router: "pages" as const,
       app,
       environment,
-      rsc: false,
+      rsc,
       files: all,
       ...(environment === "production" ? { release: release(source, all) } : {}),
     };
@@ -202,56 +243,58 @@ describe("a project folder with the name of the app folder", () => {
   });
 
   for (const environment of ["production", "preview"] as const) {
-    for (const [kind, wrapper] of Object.entries(wrappers)) {
-      it(`runs ${kind} in the browser with a page of the Pages Router, ${environment}`, async () => {
-        await withStoredSite(storedSite(kind, environment, wrapper), async (request) => {
-          const html = await (await request("/guide/open")).text();
-          assertMatch(html, /Outer[^]*Page/);
-          assertEquals(html.includes('id="veryfront-page-island"'), false);
+    for (const rsc of [false, true]) {
+      for (const [kind, wrapper] of Object.entries(wrappers)) {
+        it(`runs ${kind} in the browser with a page of the Pages Router, ${environment}, RSC ${rsc}`, async () => {
+          await withStoredSite(storedSite(kind, environment, wrapper, rsc), async (request) => {
+            const html = await (await request("/guide/open")).text();
+            assertMatch(html, /Outer[^]*Page/);
+            assertEquals(html.includes('id="veryfront-page-island"'), false);
 
-          const data = await (await request("/_veryfront/page-data/guide/open.json")).json();
-          assertEquals([
-            data.isolatedClientPage ?? false,
-            data.requiresFullDocumentNavigation ?? false,
-          ], [false, false]);
-          if (wrapper.app || wrapper.files["components/app.tsx"]) {
-            assertEquals(data.appPath, wrapper.app ?? "components/app.tsx");
-          } else {
-            assertEquals(data.layouts.length > 0, true);
-          }
+            const data = await (await request("/_veryfront/page-data/guide/open.json")).json();
+            assertEquals([
+              data.isolatedClientPage ?? false,
+              data.requiresFullDocumentNavigation ?? false,
+            ], [false, false]);
+            if (wrapper.app || wrapper.files["components/app.tsx"]) {
+              assertEquals(data.appPath, wrapper.app ?? "components/app.tsx");
+            } else {
+              assertEquals(data.layouts.length > 0, true);
+            }
+          });
         });
-      });
-    }
+      }
 
-    it(`ignores the default App component when disabled, ${environment}`, async () => {
-      const site = storedSite("disabled", environment, {
-        app: false,
-        files: { "components/app.tsx": serverLayout("Unused") },
-      });
-      await withStoredSite(site, async (request) => {
-        const html = await (await request("/guide/open")).text();
-        assertMatch(html, /Page open/);
-        assertEquals(html.includes('id="veryfront-page-island"'), false);
-        const data = await (await request("/_veryfront/page-data/guide/open.json")).json();
-        assertEquals(data.appPath, undefined);
-      });
-    });
-
-    for (const [kind, wrapper] of Object.entries(unloadable)) {
-      it(`keeps ${kind} as the server sent it, ${environment}`, async () => {
-        await withStoredSite(storedSite(kind, environment, wrapper), async (request) => {
+      it(`ignores the default App component when disabled, ${environment}, RSC ${rsc}`, async () => {
+        const site = storedSite("disabled", environment, {
+          app: false,
+          files: { "components/app.tsx": serverLayout("Unused") },
+        }, rsc);
+        await withStoredSite(site, async (request) => {
           const html = await (await request("/guide/open")).text();
-          assertMatch(html, /id="veryfront-page-island"/);
-          assertMatch(html, /Outer[^]*Page/);
-
+          assertMatch(html, /Page open/);
+          assertEquals(html.includes('id="veryfront-page-island"'), false);
           const data = await (await request("/_veryfront/page-data/guide/open.json")).json();
           assertEquals(data.appPath, undefined);
-          assertEquals([data.isolatedClientPage, data.requiresFullDocumentNavigation], [
-            true,
-            true,
-          ]);
         });
       });
+
+      for (const [kind, wrapper] of Object.entries(unloadable)) {
+        it(`keeps ${kind} as the server sent it, ${environment}, RSC ${rsc}`, async () => {
+          await withStoredSite(storedSite(kind, environment, wrapper, rsc), async (request) => {
+            const html = await (await request("/guide/open")).text();
+            assertMatch(html, /id="veryfront-page-island"/);
+            assertMatch(html, /Outer[^]*Page/);
+
+            const data = await (await request("/_veryfront/page-data/guide/open.json")).json();
+            assertEquals(data.appPath, undefined);
+            assertEquals([data.isolatedClientPage, data.requiresFullDocumentNavigation], [
+              true,
+              true,
+            ]);
+          });
+        });
+      }
     }
   }
 });

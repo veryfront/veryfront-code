@@ -63,4 +63,44 @@ describe("mcp/http-transport", () => {
     assertEquals(expiredSessionResponse.status, 404);
     assertEquals(handledRequests, 1);
   });
+
+  it("cleans up an ended session on DELETE", async () => {
+    let clock = 1_000;
+    const sessionManager = new SessionManager({ ttlMs: 5_000, now: () => clock });
+    const sessionCapabilities = new Map<string, Record<string, unknown>>();
+    const handler = createMCPHTTPHandler({
+      authEnabled: true,
+      getCORSHeaders: () => ({}),
+      validateAuth: async () => true,
+      identifyCaller: async (request) => request.headers.get("X-Caller") ?? undefined,
+      handleRequest: async (request) => ({ jsonrpc: "2.0", id: request.id, result: {} }),
+      extractRequestContext: () => undefined,
+      isOriginAllowed: () => true,
+      sessionCapabilities,
+      sessionManager,
+    });
+    const remove = (sessionId: string, caller: string) =>
+      handler(
+        new Request("http://localhost/mcp", {
+          method: "DELETE",
+          headers: { "MCP-Session-Id": sessionId, "X-Caller": caller },
+        }),
+      );
+
+    const initResponse = await handler(
+      jsonRpcRequest({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, {
+        "Content-Type": "application/json",
+        "X-Caller": "a",
+      }),
+    );
+    const sessionId = initResponse.headers.get("MCP-Session-Id")!;
+
+    await remove(sessionId, "b");
+    assertEquals(sessionCapabilities.has(sessionId), true);
+
+    clock += 6_000;
+    await remove(sessionId, "a");
+    assertEquals(sessionCapabilities.has(sessionId), false);
+    assertEquals(sessionManager.requiresSessionHeader(), false);
+  });
 });

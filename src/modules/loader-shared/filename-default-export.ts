@@ -12,7 +12,9 @@ function escapeRegex(value: string): string {
 
 function getModuleIdentifier(normalizedPath: string): string | null {
   const fileName = normalizedPath.replace(/\?.*$/s, "").split("/").pop();
-  const identifier = fileName?.replace(/\.(?:[cm]?[jt]sx?|mdx)$/i, "");
+  // Source-qualified references append a JavaScript transport suffix.
+  const sourceName = fileName?.replace(/(\.(?:[cm]?[jt]sx?|mdx))\.js$/i, "$1");
+  const identifier = sourceName?.replace(/\.(?:[cm]?[jt]sx?|mdx)$/i, "");
   if (!identifier || !IDENTIFIER_PATTERN.test(identifier)) return null;
   return identifier;
 }

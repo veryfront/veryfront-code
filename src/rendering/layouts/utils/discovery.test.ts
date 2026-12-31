@@ -1,6 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   clearLayoutDiscoveryCache,
   discoverNestedLayouts,
@@ -39,6 +39,9 @@ function createMockAdapter(
 
 describe("rendering/layouts/utils/discovery", () => {
   describe("mayHaveWrapper", () => {
+    beforeEach(() => clearLayoutDiscoveryCache());
+
+    const missing = () => Promise.reject(FILE_NOT_FOUND.create({ detail: "File not found" }));
     const check = (
       existing: string | null,
       unreadable?: string,
@@ -56,6 +59,99 @@ describe("rendering/layouts/utils/discovery", () => {
           },
         },
       } as unknown as RuntimeAdapter);
+
+    it("reuses wrapper lookups only within an adapter source snapshot", async () => {
+      let version: number | undefined = 1;
+      let calls = 0;
+      let failure = false;
+      const files = new Set<string>();
+      const adapter = {
+        fs: {
+          getSourceSnapshotVersion: () => version,
+          stat: (path: string) => {
+            calls++;
+            if (failure) return Promise.reject(new Error("Temporarily unavailable"));
+            if (files.has(path)) return Promise.resolve({ isFile: true });
+            return missing();
+          },
+        },
+      } as unknown as RuntimeAdapter;
+      const check = () => mayHaveWrapper("pages/blog/open.tsx", "/app", adapter);
+      assertEquals(await check(), false);
+      const firstCalls = calls;
+      assertEquals(firstCalls > 0, true);
+      assertEquals(await check(), false);
+      assertEquals(calls, firstCalls, "same snapshot must not repeat missing-file searches");
+      files.add("/app/pages/layout.tsx");
+      version++;
+      assertEquals(await check(), true);
+      assertEquals(calls > firstCalls, true);
+      files.clear();
+      clearLayoutDiscoveryCache("/app");
+      assertEquals(await check(), false);
+      version++;
+      failure = true;
+      assertEquals(await check(), true, "uncertain lookups must remain wrapped");
+      failure = false;
+      assertEquals(await check(), false, "lookup failures must be retried");
+      version = undefined;
+      assertEquals(await check(), false);
+      files.add("/app/components/app.tsx");
+      assertEquals(await check(), true, "mutable sources without snapshots must not cache");
+    });
+
+    it("keeps the same snapshot number on different filesystems separate", async () => {
+      const page = "pages/blog/open.tsx";
+      const wrapped = createMockAdapter();
+      const bare = createMockAdapter();
+      wrapped.fs.getSourceSnapshotVersion = () => 1;
+      bare.fs.getSourceSnapshotVersion = () => 1;
+      bare.fs.stat = missing;
+      wrapped.fs.stat = (path) =>
+        path === "/app/pages/layout.tsx"
+          ? Promise.resolve({
+            isFile: true,
+            isDirectory: false,
+            size: 100,
+            isSymlink: false,
+            mtime: null,
+          })
+          : missing();
+      assertEquals(await mayHaveWrapper(page, "/app", wrapped), true);
+      assertEquals(await mayHaveWrapper(page, "/app", bare), false);
+    });
+
+    it("does not cache a scan that crosses a snapshot change", async () => {
+      const adapter = createMockAdapter();
+      let version = 1;
+      let calls = 0;
+      adapter.fs.getSourceSnapshotVersion = () => version;
+      adapter.fs.stat = () => {
+        calls++;
+        version = 2;
+        return missing();
+      };
+      const check = () => mayHaveWrapper("pages/blog/open.tsx", "/app", adapter);
+      assertEquals(await check(), false);
+      const firstCalls = calls;
+      // Revisit the original key to detect a result published under the stale version.
+      version = 1;
+      assertEquals(await check(), false);
+      assertEquals(calls > firstCalls, true);
+    });
+
+    it("treats a failed snapshot read before or after scanning as uncertain", async () => {
+      for (const failAt of [1, 2]) {
+        const adapter = createMockAdapter();
+        let reads = 0;
+        adapter.fs.getSourceSnapshotVersion = () =>
+          ++reads === failAt ? Promise.reject(new Error("Snapshot unavailable")) : failAt;
+        adapter.fs.stat = missing;
+        const check = () => mayHaveWrapper("pages/blog/open.tsx", "/app", adapter);
+        assertEquals(await check(), true);
+        assertEquals(await check(), false, "retry after the snapshot becomes available");
+      }
+    });
 
     it("is false only if every file is known to be missing", async () => {
       assertEquals(await check(null), false);

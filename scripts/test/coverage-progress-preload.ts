@@ -3,6 +3,7 @@
 // Record an unload marker per worker, outside coverage profiles and stdout.
 const progressDir = Deno.env.get("VERYFRONT_COVERAGE_PROGRESS_DIR");
 if (progressDir) {
+  trackAnalysisWorkers(progressDir);
   const testModule = Deno.mainModule;
   // This file has twice stalled before the reporter printed a test name.
   // Limit promise tracing to its isolate, including the framework preload.
@@ -17,6 +18,45 @@ if (progressDir) {
     } catch {
       console.warn("Coverage shard: unable to record worker unload.");
     }
+  });
+}
+
+// A small route build leaves its analysis worker idle in the shared pool.
+// Deno tears that worker down after the test isolate, racing process exit.
+// Instrument only the framework analysis entry, only in coverage shards.
+function trackAnalysisWorkers(dir: string) {
+  const entry = new URL(
+    "../../src/routing/api/module-loader/source-analysis-worker-entry.ts",
+    import.meta.url,
+  );
+  const workers = new Set<Worker>();
+  let lock: string | undefined;
+  globalThis.Worker = class extends Worker {
+    constructor(url: string | URL, options?: WorkerOptions) {
+      if (!(url instanceof URL) || url.href !== entry.href) {
+        super(url, options);
+        return;
+      }
+      lock ??= Deno.makeTempFileSync({ dir });
+      const wrapped = new URL("./coverage-analysis-worker.ts", import.meta.url);
+      wrapped.searchParams.set("lock", lock);
+      super(wrapped, options);
+      workers.add(this);
+    }
+
+    override terminate() {
+      workers.delete(this);
+      super.terminate();
+    }
+  };
+
+  addEventListener("unload", () => {
+    if (!lock) return;
+    for (const worker of workers) worker.terminate();
+    // terminate() requests shutdown. The native threads release their shared
+    // locks only after flushing coverage, including workers retired mid-test.
+    using lifetime = Deno.openSync(lock, { read: true, write: true });
+    lifetime.lockSync(true);
   });
 }
 

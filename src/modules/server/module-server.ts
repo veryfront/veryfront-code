@@ -14,6 +14,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { join } from "#veryfront/compat/path/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import type { TransformOptions } from "#veryfront/transforms/esm-transform.ts";
 import { serverLogger, VERSION } from "#veryfront/utils";
@@ -97,6 +98,7 @@ import {
 import { isProjectInDependencyPinningCohort } from "#veryfront/transforms/esm/dependency-pinning-cohort.ts";
 import {
   appendDependencyPinningPathKey,
+  crossProjectSourcePath,
   extractDependencyPinningPathKey,
 } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -738,7 +740,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
 
         // The remote project's configuration is unavailable here, so enforce
         // the framework-owned default private roots before any registry fetch.
-        const crossPath = admitBrowserModulePath(kind.path);
+        const crossPath = admitBrowserModulePath(crossProjectSourcePath(kind.path));
         if (crossPath === null) {
           logger.warn("Rejected protected cross-project browser module path", {
             project: crossProjectSlug,
@@ -874,7 +876,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         });
         return moduleRejected(method);
       }
-      const filePathWithoutExt = modulePath.replace(/\.(?:mjs|js)$/i, "");
+      const filePathWithoutExt = modulePath.replace(/\.js$/i, "");
 
       let projectSlug = options.projectSlug ?? url.searchParams.get("project");
       let branch = options.branch ?? url.searchParams.get("branch");
@@ -936,7 +938,8 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             projectSlug,
             branch,
             releaseId: options.releaseId!,
-            runtimeVersion: VERSION,
+            // Do not reuse responses selected by the older filename policy.
+            runtimeVersion: `${VERSION}:source-filenames-v1`,
             reactVersion: state.reactVersion,
             dependencyPinningCacheKey: state.dependencyPinningCacheKey,
             moduleServerOrigin: url.origin,
@@ -1385,6 +1388,10 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
 
         return createModuleResponse(method, code, HTTP_OK, headers);
       } catch (error) {
+        if (
+          isCanonicalNotFoundError(error) ||
+          snapshotVeryfrontError(error)?.slug === "file-not-found"
+        ) return moduleNotFound(method, "Module source not found");
         if (snapshotVeryfrontError(error)?.slug === DEPENDENCY_SNAPSHOT_STORE_UNAVAILABLE.slug) {
           return moduleServiceUnavailable(method, "Dependency snapshot storage is unavailable");
         }
@@ -1462,8 +1469,14 @@ function createSSRTargetCacheBusterResolver(options: {
     if (!promise) {
       promise = (async () => {
         if (options.crossProjectRef) {
-          const source = await fetchCrossProjectSource(options.crossProjectRef, targetPath);
-          return source === null ? undefined : await sha256Short(`${targetPath}\0${source}`);
+          const prefix = `_cross/${options.crossProjectRef}/@/`;
+          const child = targetPath.startsWith(prefix)
+            ? targetPath.slice(prefix.length)
+            : targetPath;
+          const path = admitBrowserModulePath(crossProjectSourcePath(child));
+          if (path === null) return undefined;
+          const source = await fetchCrossProjectSource(options.crossProjectRef, path);
+          return source === null ? undefined : await sha256Short(`${path}\0${source}`);
         }
 
         const findResult = await findSourceFile(
@@ -1671,7 +1684,15 @@ async function findSourceFile(
 
   // Project file lookups (using secureFs which may go through FSAdapter in proxy mode)
   for (const group of candidates.groups) {
-    const path = await findFirstExistingFile(secureFs, group.map((file) => join(projectDir, file)));
+    // Older references omit the source ending. They are safe only when a
+    // single source can answer the address, regardless of extension priority.
+    const matches = (await Promise.all(group.map(async (file) =>
+      await findFirstExistingFile(secureFs, [join(projectDir, file)])
+    ))).filter((path): path is string =>
+      path !== null
+    );
+    if (matches.length > 1) return null;
+    const path = matches[0];
     if (!path) continue;
     logger.debug("Found file", { basePath, resolvedPath: path });
     return { path, isFrameworkFile: false };

@@ -18,6 +18,7 @@ import {
 } from "#veryfront/transforms/mdx/esm-module-loader/cache/index.ts";
 import {
   buildMdxEsmPathCacheKey,
+  mdxSourceModulePath,
   UNRESOLVED_IMPORTS_SIDECAR_SUFFIX,
 } from "#veryfront/transforms/mdx/esm-module-loader/cache-format.ts";
 import { isMemberNameBefore } from "#veryfront/transforms/mdx/esm-module-loader/utils/source-spans.ts";
@@ -202,8 +203,8 @@ type ModuleOutputInput = Pick<
 >;
 
 /**
- * Transpiled filenames carry a hash of the transformed code. Plain JavaScript
- * keeps its authored path. The cache keys include compile mode in both cases.
+ * Transpiled and shared module filenames carry a hash of the transformed
+ * code. Unshared JavaScript keeps its authored path.
  */
 function getOutputRelativePath(input: ModuleOutputInput): string {
   const relativePath = input.filePath.startsWith(input.projectDir)
@@ -633,7 +634,11 @@ export async function persistTransformedModule(
     ? input.filePath.slice(input.projectDir.length).replace(/^\/+/, "")
     : input.filePath.replace(/^\/+/, "");
   const outputRelativePath = getOutputRelativePath(input);
-  const jsPath = outputRelativePath.replace(/\.(tsx?|jsx|mdx)$/, `.${transformedHash}.js`);
+  // Shared artifacts are imported directly and as dependencies. Both need
+  // one URL per revision so an edit cannot reuse an evaluated JS module.
+  const jsPath = input.contentSourceId && /\.[cm]?js$/.test(outputRelativePath)
+    ? `${outputRelativePath}.${transformedHash}.js`
+    : outputRelativePath.replace(/\.(tsx?|jsx|mdx)$/, `.${transformedHash}.js`);
   const tempFilePath = input.cycleArtifactPath
     ? input.cycleArtifactPath
     : join(input.tmpDir, jsPath);
@@ -704,9 +709,8 @@ export async function persistTransformedModule(
   if (shouldPublishReusableCache) {
     const publish = async () => {
       if (input.contentSourceId) {
-        const normalizedPath = `_vf_modules/${relativePath.replace(/\.(tsx?|jsx|mdx)$/, ".js")}`;
         const mdxCacheKey = buildMdxEsmPathCacheKey(
-          normalizedPath,
+          mdxSourceModulePath(relativePath),
           input.reactVersion,
           buildModuleTransformCacheVariant(
             input.dependencyPinningCacheKey,
