@@ -126,9 +126,9 @@ export interface TransportRequestInit {
 }
 
 const headerObserver = Symbol("headerObserver");
-type InternalRequestInit = TransportRequestInit & {
+interface InternalRequestInit extends TransportRequestInit {
   [headerObserver]?: (headers: Headers) => void;
-};
+}
 
 /** Observe a decoded reply without changing the public request options or retry policy. */
 export function withResponseHeaderObserver(
