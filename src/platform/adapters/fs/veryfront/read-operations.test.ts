@@ -975,6 +975,88 @@ describe("ReadOperations", () => {
       assertEquals(apiFetchCount, 0);
     });
 
+    const readIndexedReleaseFiles = async (immutableL1Ttl: number, age: number | undefined) => {
+      const cache = new FileCache({ enabled: true, ttl: 60000, maxSize: 100, immutableL1Ttl });
+      const lookups: string[] = [];
+      const getAsync = cache.getAsync.bind(cache);
+      cache.getAsync = ((key: string) => {
+        lookups.push(key);
+        return getAsync(key);
+      }) as typeof cache.getAsync;
+      const writes: string[] = [];
+      const set = cache.set.bind(cache);
+      cache.set = ((key: string, value: unknown) => {
+        writes.push(key);
+        return set(key, value);
+      }) as typeof cache.set;
+      let apiFetchCount = 0;
+      const files = [
+        { path: "agents/a.ts", content: "agent a" },
+        { path: "agents/b.ts", content: "agent b" },
+        { path: "skills/s/SKILL.md", content: "skill" },
+      ];
+      const readOps = new ReadOperations(
+        createMockClient({
+          getPublishedFileContent: () => {
+            apiFetchCount++;
+            return Promise.resolve("published API content");
+          },
+        }),
+        cache,
+        new PathNormalizer(),
+        {
+          ...createReleaseContext("rel-indexed"),
+          getFileListAgeMs: (listing: readonly unknown[]) => listing === files ? age : undefined,
+        },
+        (path: string) => path,
+        () => Promise.resolve(files),
+        () => 1,
+      );
+      readOps.setFileListReadyPromise(Promise.resolve());
+      const read = (path: string) =>
+        runWithRequestContext(
+          {
+            projectSlug: "test",
+            token: "token-1",
+            productionMode: true,
+            releaseId: "rel-indexed",
+          },
+          () => readOps.readTextFile(path),
+        );
+
+      // The first read builds the file list index.
+      assertEquals(await read("agents/a.ts"), "agent a");
+      const lookupsAfterIndexBuilt = lookups.length;
+      const writesAfterIndexBuilt = writes.length;
+
+      assertEquals(await read("agents/b.ts"), "agent b");
+      assertEquals(await read("skills/s/SKILL.md"), "skill");
+
+      return {
+        lookups: lookups.length - lookupsAfterIndexBuilt,
+        writes: writes.length - writesAfterIndexBuilt,
+        apiFetchCount,
+      };
+    };
+
+    it("serves indexed release files from memory without a persistent cache lookup", async () => {
+      assertEquals(await readIndexedReleaseFiles(5_000, 4_999), {
+        lookups: 0,
+        writes: 0,
+        apiFetchCount: 0,
+      });
+    });
+
+    it("keeps the persistent cache lookup while the immutable L1 tier is disabled", async () => {
+      const { lookups } = await readIndexedReleaseFiles(0, 0);
+      assertEquals(lookups, 2);
+    });
+
+    it("consults the persistent cache for expired or unverified listings", async () => {
+      assertEquals((await readIndexedReleaseFiles(5_000, 5_000)).lookups, 2);
+      assertEquals((await readIndexedReleaseFiles(5_000, undefined)).lookups, 2);
+    });
+
     it("still serves content cached under a name whose sibling the release holds", async () => {
       // With no file list yet, a read of "lib/util.js" falls back to the
       // sibling the release has and caches it under the requested name.
