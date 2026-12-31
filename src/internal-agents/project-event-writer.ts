@@ -29,6 +29,7 @@ import {
   createPrivateDeferred,
   resolvePrivatePromise,
 } from "#veryfront/security/private-promise.ts";
+import { privateTextToLowerCase } from "#veryfront/security/private-text.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 export { getProjectEventPersistenceSchema } from "#veryfront/agent/hosted/event-persistence-contract.ts";
 import type { RuntimeRunAgentInput } from "./schema.ts";
@@ -56,6 +57,7 @@ export function createProjectEventWriter(input: {
   latestEventId: number;
   latestExternalEventSequence: number;
 }) {
+  const canonicalRunId = privateTextToLowerCase(input.canonicalRunId);
   const fetch = createVeryfrontApiOriginBoundOutboundFetch(input.apiUrl);
   const capability = createHostedRunEventWriterCapability({
     apiUrl: input.apiUrl,
@@ -116,7 +118,7 @@ export function createProjectEventWriter(input: {
     checkSignal(callSignal);
     if (
       r.occurrenceId !== call.occurrenceId || r.toolCallId !== call.toolCallId ||
-      r.runId !== input.canonicalRunId || r.projectId !== input.projectId
+      privateTextToLowerCase(r.runId) !== canonicalRunId || r.projectId !== input.projectId
     ) throw new Error("Foreign project tool admission");
     return r;
   };
@@ -210,7 +212,7 @@ export function createProjectEventWriter(input: {
     persistProjectEntry: input.leaseOnly ? undefined : (context: AgentRunRuntimeContext) => {
       return serialize(async () => {
         assertActive();
-        if (entryAcknowledged || context.runId !== input.canonicalRunId) {
+        if (entryAcknowledged || context.runId !== canonicalRunId) {
           throw new Error("Invalid project runtime entry");
         }
         const event = coerceWireEvent("RuntimeEventRecorded", {

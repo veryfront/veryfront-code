@@ -111,20 +111,21 @@ it("only trusts a lease-only writer verified for the dispatched project and run"
   );
 });
 
-for (const outcome of ["rejected", "accepted", "lease"]) {
+const scenarios = {
+  rejected: "stops before inference when project entry fails",
+  accepted: "acknowledges the project entry before inference on the same context as the prompt",
+  lease: "preserves ordinary lease-only context without worker observations",
+};
+for (const [outcome, title] of Object.entries(scenarios)) {
   const rejectEntry = outcome === "rejected", leaseOnly = outcome === "lease";
   it(
-    leaseOnly
-      ? "preserves ordinary lease-only context without worker observations"
-      : rejectEntry
-      ? "stops before inference when project entry fails"
-      : "acknowledges the project entry before inference on the same context as the prompt",
+    title,
     async () => {
       const { scriptedModel } = await import(
         "#veryfront/agent/runtime/model-runtime.test-helpers.ts"
       );
       const { withMockFetch } = await import("#veryfront/testing/mock-fetch.ts");
-      const canonicalRunId = "55555555-5555-4555-8555-555555555555";
+      const canonicalRunId = "a5555555-5555-4555-8555-55555555555b";
       const projectId = "66666666-6666-4666-8666-666666666666";
       const input = {
         runId: "project-prompt-run",
@@ -189,7 +190,7 @@ for (const outcome of ["rejected", "accepted", "lease"]) {
             token: "test-token",
             leaseOnly,
             ...input,
-            canonicalRunId,
+            canonicalRunId: canonicalRunId.toUpperCase(),
             projectId,
             latestEventId: 0,
             latestExternalEventSequence: 0,

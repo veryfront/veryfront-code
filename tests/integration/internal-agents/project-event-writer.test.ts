@@ -14,11 +14,11 @@ import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manag
 import type { Agent } from "#veryfront/agent";
 
 const id = "11111111-1111-4111-8111-111111111111";
-function writer(bind = true) {
+function writer(bind = true, canonicalRunId = id) {
   const result = createProjectEventWriter({
     apiUrl: "https://api.example.test",
     runId: id,
-    canonicalRunId: id,
+    canonicalRunId,
     projectId: id,
     threadId: id,
     token: "test-writer",
@@ -294,7 +294,8 @@ it("revokes the writer when project code replaces abort prototype methods", asyn
   }
 });
 
-it("cancellation revokes an already resolved tool admission even with poisoned abort checks", async () => {
+it("admits the same UUID across casing and revokes admission on cancellation", async () => {
+  const canonicalId = "a1111111-1111-4111-8111-11111111111b";
   await withMockFetch(async (_url, init) => {
     const body = JSON.parse(String(init?.body));
     const start = body.tool_call_starts[0];
@@ -317,12 +318,12 @@ it("cancellation revokes an already resolved tool admission even with poisoned a
         start_event_id: "1",
         tool_call_id: "call-one",
         public_tool_call_id: "call-one",
-        run_id: id,
+        run_id: canonicalId,
         project_id: id,
       }],
     });
   }, async () => {
-    const { result, controller } = writer();
+    const { result, controller } = writer(true, canonicalId.toUpperCase());
     const original = AbortSignal.prototype.throwIfAborted;
     let effects = 0;
     try {
@@ -336,6 +337,11 @@ it("cancellation revokes an already resolved tool admission even with poisoned a
             toolCallName: "example",
           },
         }, occurrence);
+        const admitted = await runWithToolCallOccurrenceDispatch(
+          call,
+          () => result.executeTool({} as never, async () => "admitted"),
+        );
+        assertEquals(admitted, "admitted");
         AbortSignal.prototype.throwIfAborted = () => {};
         controller.abort(new Error("cancelled"));
         await assertRejects(() =>
