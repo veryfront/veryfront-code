@@ -70,7 +70,6 @@ describe("Dev Server Integration", { sanitizeOps: false, sanitizeResources: fals
           async () =>
             await createTestDevServer({
               projectDir: context.projectDir,
-              port: await context.allocatePort(),
               enableHMR: false,
             }),
           async (server) => {

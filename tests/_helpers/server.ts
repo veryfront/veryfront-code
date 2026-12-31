@@ -1,11 +1,11 @@
 import { join } from "#veryfront/compat/path";
 import { isNotFoundError, makeTempDir, mkdir, remove } from "../../src/platform/compat/fs.ts";
-import { startDevServer } from "../../src/server/dev-server.ts";
+import { runtime } from "#veryfront/platform/adapters/detect.ts";
+import { type DevServerHandler, startDevServer } from "../../src/server/dev-server.ts";
 import { resetApiHandler } from "../../src/server/handlers/request/api/index.ts";
 import { fetchWithPinnedAddresses } from "../../src/platform/compat/http/pinned-fetch.ts";
 import { testDelay } from "#veryfront/testing";
 import { CLEANUP_CONFIG, SERVER_CONFIG, TEST_TIMEOUTS } from "./constants.ts";
-import { getFreePort } from "./utils.ts";
 
 export interface TestServer {
   ready: Promise<void>;
@@ -329,21 +329,49 @@ export async function createTestDevServer(options: {
   hostname?: string;
   enableHMR?: boolean;
   fileWatcherDebounceMs?: number;
+  signal?: AbortSignal;
+  defaultProjectSlug?: string;
+  defaultProjectId?: string;
 }): Promise<TestServer> {
-  const port = options.port ?? (await getFreePort());
-  const server = await startDevServer({
-    projectDir: options.projectDir,
-    port,
-    enableHMR: options.enableHMR ?? false,
-    fileWatcherDebounceMs: options.fileWatcherDebounceMs,
-  });
+  const { hostname = "127.0.0.1", port = 0, enableHMR = false, ...dev } = options;
+  if (port !== 0) {
+    const server = await startDevServer({ ...dev, port, enableHMR });
+    return Object.assign(server, { port, hostname });
+  }
 
-  return {
-    ready: server.ready,
-    stop: () => server.stop(),
-    port,
-    hostname: options.hostname ?? "localhost",
-  };
+  // Keep the socket bound during discovery. A lock on a probed port cannot
+  // prevent an unrelated listener from taking it after the probe closes.
+  const adapter = await runtime.get();
+  let handler: DevServerHandler = () => Promise.resolve(new Response(null, { status: 503 }));
+  const listener = await adapter.serve(
+    (request, peer?: unknown) => handler(request, peer),
+    { hostname: "127.0.0.1", port: 0, signal: dev.signal, nodeWebSocketServerProvider: null },
+  );
+  try {
+    const server = await startDevServer({
+      ...dev,
+      port: listener.addr.port,
+      enableHMR,
+      handlerOnly: true,
+    });
+    handler = server.handler;
+    return {
+      ready: server.ready,
+      port: listener.addr.port,
+      hostname,
+      getFileWatcherMetrics: () => server.getFileWatcherMetrics(),
+      async stop() {
+        try {
+          await listener.stop();
+        } finally {
+          await server.stop();
+        }
+      },
+    };
+  } catch (error) {
+    await listener.stop();
+    throw error;
+  }
 }
 
 /**
