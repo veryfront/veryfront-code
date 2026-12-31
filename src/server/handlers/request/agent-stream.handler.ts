@@ -1,3 +1,4 @@
+import { claimCacheSpaces } from "#veryfront/security/cache-storage.ts";
 import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
 import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { runWithVerifiedHostedKnowledge } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
@@ -255,6 +256,8 @@ import {
   sameProjectId,
   servesAccountAgentProtocolV2,
 } from "./account-agent-protocol.ts";
+
+const cacheSpaces = claimCacheSpaces();
 
 export interface AgentStreamHandlerDeps
   extends RuntimeAgentDiscoveryDeps, RuntimeAgentStreamExecutionDeps {
@@ -2674,6 +2677,18 @@ export class AgentStreamHandler extends BaseHandler {
               );
             }),
         );
+      // Agent code uses the caches of the environment that the run was signed for.
+      // On a server for one project it shares them with the project's pages.
+      const target = executionProject ?? payload;
+      const runInAgentCacheSpace = <T>(operation: () => T): T =>
+        cacheSpaces.requiresProject() || payload.sourceProject
+          ? cacheSpaces.run({
+            ...resolveTrustedAgentStreamIdentity(executionProject, requestScopedContext),
+            mode: target.runtimeTargetKind,
+            branch: target.runtimeTargetBranchId,
+            agentProjectId: payload.sourceProject?.projectId,
+          }, operation)
+          : operation();
       const runWithInvocationCleanup = async () => {
         const cleanup = () => {
           if (!sharedRegistryScope) return;
@@ -2700,20 +2715,24 @@ export class AgentStreamHandler extends BaseHandler {
       if (nativeSourceNamespace && nativeSnapshot) {
         // Explicit source cache identity is needed even when no mutable filesystem
         // context exists. This is a cache version, never a release or write target.
-        return await raceDeadline(runWithCacheKeyContext({
-          projectId: nativeSnapshot.source.projectId,
-          mode: "preview",
-          versionId: nativeSourceNamespace,
-        }, () => runWithRegistryScopeNamespace(nativeSourceNamespace, runWithInvocationCleanup)));
+        return await raceDeadline(runInAgentCacheSpace(() =>
+          runWithCacheKeyContext({
+            projectId: nativeSnapshot.source.projectId,
+            mode: "preview",
+            versionId: nativeSourceNamespace,
+          }, () => runWithRegistryScopeNamespace(nativeSourceNamespace, runWithInvocationCleanup))
+        ));
       }
       if (!payload.sourceProject || !executionProject) {
         return await raceDeadline(
-          payload.agentEntrypoint
-            ? runWithRegistryScopeNamespace(
-              createInvocationNamespace(),
-              runWithInvocationCleanup,
-            )
-            : runWithAgentSourceContext(),
+          runInAgentCacheSpace(() =>
+            payload.agentEntrypoint
+              ? runWithRegistryScopeNamespace(
+                createInvocationNamespace(),
+                runWithInvocationCleanup,
+              )
+              : runWithAgentSourceContext()
+          ),
         );
       }
       // Evaluated modules may capture credentials or environment values. Never
@@ -2732,8 +2751,11 @@ export class AgentStreamHandler extends BaseHandler {
         createInvocationNamespace(),
         () =>
           knowledgeSource
-            ? runWithHostedKnowledgeSource(knowledgeSource, runInExecutionProject)
-            : runInExecutionProject(),
+            ? runWithHostedKnowledgeSource(
+              knowledgeSource,
+              () => runInAgentCacheSpace(runInExecutionProject),
+            )
+            : runInAgentCacheSpace(runInExecutionProject),
       ));
     } catch (error_) {
       return this.respondToStreamFailure(error_, req, ctx, builder);
