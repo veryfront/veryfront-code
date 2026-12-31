@@ -25,3 +25,14 @@ export function parseProjectRunConfiguration(value: unknown, source: {
     throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid captured project run configuration" });
   }
 }
+
+export function parseCanonicalProjectRunId(canonicalRunId: unknown): string | undefined {
+  if (
+    canonicalRunId !== undefined &&
+    (typeof canonicalRunId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(canonicalRunId))
+  ) {
+    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid canonicalRunId" });
+  }
+  return canonicalRunId;
+}
