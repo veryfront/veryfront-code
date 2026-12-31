@@ -223,6 +223,18 @@ describe("rendering/page-rendering", () => {
     assertStringIncludes(serverModuleCode, '"file:///project/lib/a%23b.ts"');
   });
 
+  it("never loads a hosted project file directly", async () => {
+    for (const folder of ["c#", "what?", "plain"]) {
+      const pageInfo = createMDXPageInfo('import Value from "./value.js";\n\n<Value />');
+      pageInfo.entity.path = `pages/${folder}/probe.mdx`;
+      const { serverModuleCode } = await prepareMDXPageBundles(pageInfo, "/project", {
+        isLocalProject: false,
+      });
+      assertStringIncludes(serverModuleCode, `"@/pages/${folder}/value.js"`);
+      assertEquals(serverModuleCode.includes("file://"), false);
+    }
+  });
+
   it("preserves a precompiled browser bundle without leaking it into SSR", async () => {
     const pageInfo = createMDXPageInfo(
       [

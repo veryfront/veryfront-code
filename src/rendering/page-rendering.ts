@@ -330,11 +330,13 @@ async function resolvePageImport(
     if (hosted) throw error;
     return `${toFileUrl(target).href}${suffix}`;
   }
+  // Files of a hosted project are never on this server's disk.
+  if (hosted) return `@/${projectPath}${suffix}`;
   // An alias would end at these characters, so only a file URL can name the file.
   if (/[?#]/.test(projectPath)) return `${toFileUrl(target).href}${suffix}`;
   // The alias drops a `.js` ending, which could select `value.ts` for
   // `value.js`. A module address with a second ending names that exact file.
-  if (!hosted && projectPath.endsWith(".js") && await exists(target)) {
+  if (projectPath.endsWith(".js") && await exists(target)) {
     return `/_vf_modules/${projectPath}.js${suffix}`;
   }
   return `@/${projectPath}${suffix}`;
