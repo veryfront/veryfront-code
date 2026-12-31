@@ -17,7 +17,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  * @module build/transforms/mdx/esm-module-loader/import-transformer
  */
 
-import { dirname, fromFileUrl, join, resolve, toFileUrl } from "#veryfront/compat/path";
+import { dirname, fromFileUrl, isAbsolute, join, resolve, toFileUrl } from "#veryfront/compat/path";
 import {
   projectModuleRelativePath,
   SERVER_JSX_IMPORT_SOURCE,
@@ -86,6 +86,7 @@ import {
   assertMdxModuleImportCount,
   assertMdxModuleSourceSize,
   MAX_MDX_MODULE_CODE_BYTES,
+  MAX_MDX_MODULE_GRAPH_ENTRIES,
   MAX_MDX_MODULE_TRANSFORM_CONCURRENCY,
   ModuleSourceLimitError,
   utf8ByteLength,
@@ -135,6 +136,7 @@ const MapPrototypeSet = Map.prototype.set;
 const MapSizeGetter = Object.getOwnPropertyDescriptor(Map.prototype, "size")!.get!;
 const SetPrototypeAdd = Set.prototype.add;
 const SetPrototypeDelete = Set.prototype.delete;
+const SetPrototypeHas = Set.prototype.has;
 const SetPrototypeForEach = Set.prototype.forEach;
 const hostClearInterval = globalThis.clearInterval.bind(globalThis);
 const hostSetInterval = globalThis.setInterval.bind(globalThis);
@@ -188,6 +190,10 @@ function pathBaseName(value: string): string {
 
 function setAdd<T>(set: Set<T>, value: T): void {
   IntrinsicReflectApply(SetPrototypeAdd, set, [value]);
+}
+
+function setHas<T>(set: Set<T>, value: T): boolean {
+  return IntrinsicReflectApply(SetPrototypeHas, set, [value]) as boolean;
 }
 
 function setDelete<T>(set: Set<T>, value: T): boolean {
@@ -660,6 +666,82 @@ function createCopyImportResolver(esmCacheDir: string): CopyImportResolver {
   };
 }
 
+/** The extension `compileProjectSource` compiles a path by, if it has one. */
+function jsxSourceExtension(path: string): string | undefined {
+  return (IntrinsicReflectApply(
+    RegExpPrototypeExec,
+    JSX_SOURCE_EXTENSION_PATTERN,
+    [path],
+  ) as RegExpExecArray | null)?.[1];
+}
+
+/** Deno's import.meta.resolve uses the resolver module's own scope. */
+async function loadSourceAliasLookup(
+  projectDir: string,
+  adapter: NonNullable<ESMLoaderContext["adapter"]>,
+) {
+  const { lookupImportMapEntry, readDenoImportMap } = await import(
+    "#veryfront/routing/api/module-loader/loader.ts"
+  );
+  const map = await readDenoImportMap({
+    readTextFile: (path) =>
+      readProjectJsxSourceWithinLimit(adapter.fs, path, describeProjectSource(path, projectDir)),
+  }, projectDir);
+  return (specifier: string, importer: string) =>
+    map && lookupImportMapEntry(map, specifier, importer);
+}
+
+/**
+ * Follow static relative imports from files that load in place. Each file is
+ * read once, so cycles end. A graph larger than the module loader admits
+ * stays in place, since the loader would refuse it.
+ */
+async function reachesUnresolvedProjectImport(
+  entry: string,
+  projectDir: string,
+  adapter: NonNullable<ESMLoaderContext["adapter"]>,
+  resolves: CopyImportResolver,
+): Promise<boolean> {
+  const pending = [entry];
+  const seen = new IntrinsicSet<string>();
+  setAdd(seen, entry);
+  let lookup: Awaited<ReturnType<typeof loadSourceAliasLookup>> | undefined;
+
+  async function resolvesFromSource(specifier: string, importer: string): Promise<boolean> {
+    if (stringStartsWith(specifier, "@/")) {
+      if (isDeno) lookup ??= await loadSourceAliasLookup(projectDir, adapter);
+      const mapped = lookup?.(specifier, importer);
+      if (mapped) {
+        return isAbsolute(mapped)
+          ? await isFileOnDisk(mapped)
+          : matches(URI_SCHEME_PATTERN, mapped);
+      }
+      return await resolves(specifier);
+    }
+    const target = fromFileUrl(new URL(specifier, toFileUrl(importer)));
+    if (!(await isFileOnDisk(target))) return await resolves(target);
+    if (stringEndsWith(target, ".mdx")) return false;
+    if (!setHas(seen, target)) {
+      setAdd(seen, target);
+      primordialArrayPush(pending, target);
+    }
+    return pending.length <= MAX_MDX_MODULE_GRAPH_ENTRIES;
+  }
+
+  for (let index = 0; index < pending.length; index++) {
+    const filePath = pending[index]!;
+    const ext = stringEndsWith(filePath, ".mjs") ? "js" : jsxSourceExtension(filePath);
+    if (!ext) continue;
+    const sourceCode = await readJsxImportSource(filePath, adapter, projectDir);
+    if (sourceCode === undefined || !matches(PROJECT_SPECIFIER_HINT_PATTERN, sourceCode)) continue;
+    const compiled = await compileProjectSource(sourceCode, ext);
+    if (await hasUnresolvedProjectImport(compiled, (n) => resolvesFromSource(n, filePath))) {
+      return pending.length <= MAX_MDX_MODULE_GRAPH_ENTRIES;
+    }
+  }
+  return false;
+}
+
 /**
  * Return the module loader's address for a project file that can't load from
  * its file URL, or null when it can, or when the loader can't serve it either.
@@ -689,32 +771,28 @@ async function projectFileModuleAddress(
   // With the added ending, an existing file's address never selects a sibling.
   const address = `/_vf_modules/${path}.js`;
   if (!(await isFileOnDisk(filePath))) {
-    if (escaped || await resolves(filePath)) return null;
+    if (await resolves(filePath)) return null;
     // `lib/data` names `lib/data.ts` or `lib/data/index.ts`, and `lib/data.js` can name either too.
     return stringEndsWith(path, ".js") ? `/_vf_modules/${path}` : address;
   }
-  if (stringEndsWith(path, ".mdx")) return escaped ? null : address;
-  const ext = (IntrinsicReflectApply(
-    RegExpPrototypeExec,
-    JSX_SOURCE_EXTENSION_PATTERN,
-    [path],
-  ) as RegExpExecArray | null)?.[1];
+  if (stringEndsWith(path, ".mdx")) return address;
+  const ext = jsxSourceExtension(path);
   if (!ext) return null;
   try {
+    // Escaped file URLs load in place, and so does every project file they
+    // import relatively. Check that whole graph against the original files,
+    // since a cache copy would lose its URL and siblings.
+    if (escaped) {
+      return await reachesUnresolvedProjectImport(filePath, projectDir, adapter, resolves)
+        ? address
+        : null;
+    }
     const sourceCode = await readJsxImportSource(filePath, adapter, projectDir);
     if (sourceCode === undefined || !matches(PROJECT_SPECIFIER_HINT_PATTERN, sourceCode)) {
       return null;
     }
     const compiled = await compileProjectSource(sourceCode, ext);
-    // Escaped file URLs load in place. Resolve their relative imports against
-    // the original file, since a cache copy would lose its URL and siblings.
-    const resolvesFromSource: CopyImportResolver = async (specifier) => {
-      if (stringStartsWith(specifier, "@/")) return await resolves(specifier);
-      const target = fromFileUrl(new URL(specifier, toFileUrl(filePath)));
-      return await isFileOnDisk(target) || await resolves(target);
-    };
-    const resolveProjectImport = escaped ? resolvesFromSource : resolves;
-    return await hasUnresolvedProjectImport(compiled, resolveProjectImport) ? address : null;
+    return await hasUnresolvedProjectImport(compiled, resolves) ? address : null;
   } catch {
     // Not readable or not compilable: `transformJsxImports` reports it.
     return null;
