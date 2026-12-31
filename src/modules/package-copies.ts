@@ -4,12 +4,14 @@
  * All projects read the same package files. A runtime keeps one loaded module per address,
  * so a hook gives the packages of a project addresses in a folder of their own, which links
  * to the shared one. The importing module decides on the folder, not the address that it
- * names. A file that a page imports from another server at run time gets a copy by the end
- * of its address, and a `data:` module by a file. React and the framework stay one instance.
+ * names. Remote and `blob:` modules get a copy by the fragment of their address,
+ * and a `data:` module by a file. React and the framework stay one instance.
  * A package that can't be matched to a project fails to load.
  *
- * Only files that the server stores are covered, not a local project that it imports straight
- * from its folder. Packages that the runtime loads itself (`npm:` imports of server packages) stay shared.
+ * Native script pages pass their copy to helpers inside the project directory.
+ * Helpers outside it have no known project, so they cannot import remote, `blob:` or
+ * `data:` modules. Packages that the runtime loads itself (`npm:` imports of server
+ * packages) stay shared.
  * The log names each of them once.
  *
  * Off by default, and only for Deno: set `VERYFRONT_SEPARATE_PAGE_PACKAGES=1`.
@@ -25,6 +27,7 @@ import {
   mkdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   symlinkSync,
   writeFileSync,
@@ -56,6 +59,12 @@ interface PackageFile {
   copy?: string;
 }
 
+/** Native script modules keep their file paths, so only their registered URLs identify a copy. */
+interface LocalPage {
+  copy: string;
+  root: string;
+}
+
 /**
  * Whose module loads something: a copy's, everyone's (React, the framework), that of a page
  * whose project isn't known, or one that is no page module.
@@ -75,7 +84,7 @@ const TYPE_ENDINGS: Record<string, string> = {
   mp2t: "mts",
   "mpeg-tts": "mts",
 };
-const REMOTE_COPY = /#copy-(\d+)$/;
+const COPY_FRAGMENT = /#copy-(\d+)$/;
 
 /**
  * Names of copies by module folder, which the page loader and the component loader choose
@@ -89,6 +98,9 @@ const reactFiles = new Map<string, boolean>();
 const loaded = new Set<string>();
 /** Files outside the known folders that pages loaded, such as ones that they wrote. */
 const pageFiles = new Set<string>();
+/** Registered file URLs, including their copy fragments. */
+const localPages = new Map<string, LocalPage>();
+const blobCopies = new Map<string, string>();
 /** Packages that projects share, because the runtime loads them itself. */
 const shared = new Set<string>();
 
@@ -190,13 +202,17 @@ function getModuleOwner(path: string): Owner {
 
 function getOwner(address: string | undefined): Owner {
   if (!address) return "other";
-  const remote = REMOTE.test(address) && REMOTE_COPY.exec(address)?.[1];
+  const local = localPages.get(address);
+  if (local) return local;
+  const remote = REMOTE.test(address) && COPY_FRAGMENT.exec(address)?.[1];
   if (remote) return { copy: remote };
   const parent = parsePackage(address);
   // Only React and the framework load package files that are in no copy.
   if (parent) return parent.copy === undefined ? "everyone" : { copy: parent.copy };
-  // A module that a page made itself doesn't say which page that was.
-  if (address.startsWith("blob:")) return "unknown";
+  if (address.startsWith("blob:")) {
+    const copy = blobCopies.get(address);
+    return copy ? { copy } : "unknown";
+  }
   const path = toPath(address);
   const folder = getFolderCopy(path);
   if (folder) return { copy: folder };
@@ -212,10 +228,17 @@ function countCopy(copy: string): void {
   runOutsideRequests(() => logger.info("Package copies in this server", { copies: loaded.size }));
 }
 
+/** Deno can load npm packages from either node_modules or its global registry cache. */
+function serverPackageName(path: string): string | undefined {
+  const marker = "/node_modules/";
+  const at = path.lastIndexOf(marker);
+  if (at >= 0) return /^((?:@[^/]+\/)?[^/]+)\//.exec(path.slice(at + marker.length))?.[1];
+  return /\/npm\/[^/]+\/((?:@[\w.-]+\/)?[\w.-]+)\/\d+\.\d+\.\d+[^/]*\//.exec(path)?.[1];
+}
+
 /** Logs the name of a package that a project's module loads from the runtime's own packages. */
-function nameShared(address: string): void {
-  const name = /.*\/node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(address)?.[1];
-  if (!name || shared.has(name)) return;
+function nameShared(name: string): void {
+  if (shared.has(name)) return;
   shared.add(name);
   runOutsideRequests(() =>
     logger.warn("A server package is shared by all projects", { package: name })
@@ -262,39 +285,62 @@ function placeData(address: string, copy: string): string {
   return pathToFileURL(file).href;
 }
 
-/** Remembers a file outside the known folders that a page loads. */
-function notePageFile(address: string, parent: string | undefined): void {
-  const path = toPath(address);
-  if (!path || path.startsWith(places.modules) || path.startsWith(places.framework)) return;
+function registerLocalFile(address: string, page: LocalPage): string {
+  const url = `${address.replace(COPY_FRAGMENT, "")}#copy-${page.copy}`;
+  localPages.set(url, page);
+  return url;
+}
+
+/** Start the native module graph in the same copy as a stored script page. */
+export function localScriptAddress(address: string, projectDir: string, folder: string): string {
+  const copy = folders.get(getFolderKey(folder));
+  if (!copy) return failUnknown();
+  return registerLocalFile(address, { copy, root: toFolder(realpathSync(projectDir)) });
+}
+
+/** Only native scripts pass their copy to relative files inside the project. */
+function placePageFile(address: string, path: string, parent: string | undefined): string {
+  if (path.startsWith(places.modules) || path.startsWith(places.framework)) return address;
+  const local = parent && localPages.get(parent);
+  if (local && existsSync(path) && toFolder(realpathSync(path)).startsWith(local.root)) {
+    return registerLocalFile(address, local);
+  }
   const owner = getOwner(parent);
-  if (owner === "unknown" || typeof owner === "object") pageFiles.add(path);
+  if (owner === "unknown" || typeof owner === "object") {
+    if (localPages.has(address)) return failUnknown();
+    pageFiles.add(path);
+  }
+  return address;
 }
 
 /** The address for a file that isn't a stored package. */
 function placeOther(address: string, parent: string | undefined): string {
-  const named = getFolderCopy(toPath(address));
+  const path = toPath(address);
+  const named = getFolderCopy(path);
   if (named) {
     const owner = getOwner(parent);
     if (typeof owner === "object" && owner.copy === named) return address;
     return fail("A module was loaded from the folder of another project's packages");
   }
   const isData = DATA.test(address);
-  const isRemote = isData || (REMOTE.test(address) && !isReactAddress(address));
-  const isServerPackage = address.includes("/node_modules/");
-  if (!isRemote && !isServerPackage) {
-    notePageFile(address, parent);
-    return address;
+  const isBlob = address.startsWith("blob:");
+  const isRemote = isData || isBlob || (REMOTE.test(address) && !isReactAddress(address));
+  if (!isRemote) {
+    if (!path) return address;
+    // A registry cache path can name a package for logging but cannot establish ownership.
+    const url = path.includes("/node_modules/") ? address : placePageFile(address, path, parent);
+    const name = serverPackageName(path);
+    if (name && url === address && typeof getOwner(parent) === "object") nameShared(name);
+    return url;
   }
   const owner = getOwner(parent);
-  if (isRemote && owner === "unknown") return failUnknown();
+  if (owner === "unknown") return failUnknown();
   if (typeof owner === "string") return address;
-  if (!isRemote) {
-    nameShared(address);
-    return address;
-  }
   countCopy(owner.copy);
   if (isData) return placeData(address, owner.copy);
-  return `${address.replace(REMOTE_COPY, "")}#copy-${owner.copy}`;
+  const url = `${address.replace(COPY_FRAGMENT, "")}#copy-${owner.copy}`;
+  if (isBlob) blobCopies.set(url, owner.copy);
+  return url;
 }
 
 /**
@@ -323,7 +369,9 @@ export function __setPackagesSeparateForTests(separate: boolean | undefined): vo
 }
 
 export function arePackagesSeparate(): boolean {
-  return isDeno && (separateInTests ?? getHostEnv("VERYFRONT_SEPARATE_PAGE_PACKAGES") === "1");
+  // Resolution hooks and loaded modules stay active until the process exits.
+  return isDeno &&
+    (separateInTests ?? (installed || getHostEnv("VERYFRONT_SEPARATE_PAGE_PACKAGES") === "1"));
 }
 
 /** Installs the hook once. While that fails, each page fails, too. */

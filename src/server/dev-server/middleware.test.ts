@@ -231,9 +231,7 @@ describe("dev-server/middleware: actionable rejection", () => {
   });
 
   it("describes a default export array with a non-function entry", async () => {
-    // Every wrong shape with a default export used to collapse to the useless
-    // "Found export(s): default." because the message read the namespace keys,
-    // not the resolved default.
+    // Namespace keys reveal only `default`. Diagnose the resolved value instead.
     const adapter = createVirtualAdapter(
       "export default [async (c, next) => await next(), 'audit'];",
     );

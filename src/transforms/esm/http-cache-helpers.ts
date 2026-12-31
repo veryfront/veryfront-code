@@ -323,7 +323,8 @@ const HTTP_IMPORT_MAP_FINGERPRINT_NAMESPACE = "veryfront:http-import-map:v2";
 // restarts, so a framework upgrade must not reuse bundles an older release built.
 const HTTP_CACHE_IDENTITY_NAMESPACE = `veryfront:http-module:v2@${VERSION}`;
 const HTTP_CACHE_EXTERNAL_IDENTITY_NAMESPACE = `veryfront:http-module:v3@${VERSION}`;
-const HTTP_CACHE_FILE_HASH_NAMESPACE = "veryfront:http-module-file:v2";
+// Only reuse bundles whose source comment is set by the cache writer.
+const HTTP_CACHE_FILE_HASH_NAMESPACE = "veryfront:http-module-file:v3";
 
 /** Build an order-independent fingerprint covering imports and scoped imports. */
 export function fingerprintImportMap(importMap: ImportMapConfig): Promise<string> {

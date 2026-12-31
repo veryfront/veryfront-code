@@ -28,7 +28,9 @@ export async function runNativeTrustedScenario(
   process.env.VF_NATIVE_PARENT_SECRET = marker;
   const child = spawn(process.execPath, [
     "--import",
-    fileURLToPath(new URL("tests/node/resolver.mjs", root)),
+    fileURLToPath(new URL("tests/shared/deny-live-api-fetch.mjs", root)),
+    "--import",
+    fileURLToPath(new URL("tests/node/resolver-sync.mjs", root)),
     fileURLToPath(new URL("./trusted-project-executor.ts", import.meta.url)),
   ], {
     cwd: fileURLToPath(root),

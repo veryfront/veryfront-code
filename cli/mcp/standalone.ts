@@ -17,6 +17,7 @@ import {
   scaffoldProjectFile,
 } from "../scaffold/engine.ts";
 import { getPreferredRouter } from "../commands/generate/command.ts";
+import { DEFAULT_DEV_PORT } from "../shared/constants.ts";
 import { DevServerClient } from "./dev-server-client.ts";
 import { startStdioJsonRpc } from "./stdio.ts";
 import {
@@ -35,7 +36,6 @@ import {
   ToolsCallParamsSchema,
 } from "./jsonrpc.ts";
 
-const DEFAULT_DEV_PORT = 8080;
 const NOT_RUNNING_MSG = "Dev server not running. Start with: veryfront";
 const HTTP_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH"] as const;
 

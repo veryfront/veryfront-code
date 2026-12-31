@@ -295,7 +295,9 @@ veryfront install --target agents
 Then run `veryfront dev`. It starts an HTTP MCP server two ports above the port
 the dev server actually bound, always at the path `/mcp`. With the default port
 3000 that is `http://localhost:3002/mcp`, so point your MCP-aware coding
-agent there.
+agent there with both `url` and `headers` from the current private connection
+record described in [Coding agents](../guides/coding-agents.md). Use
+`veryfront mcp` for stdio clients.
 
 Read the port off the URL the dev server printed rather than off the `--port`
 you asked for. When the requested port is taken, `veryfront dev` moves to the

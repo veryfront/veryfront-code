@@ -143,8 +143,7 @@ describe("security/http/response/security-handler", () => {
     });
 
     it("merges project sources into the floor instead of replacing it", () => {
-      // The Google Fonts case: adding a font origin must not cost the project
-      // its script policy, which is what replace-semantics used to do.
+      // Adding a font origin must preserve the baseline script policy.
       const config: SecurityConfig = {
         csp: {
           styleSrc: ["https://fonts.googleapis.com"],

@@ -264,7 +264,6 @@ describe("browser-server-exports-strip", () => {
       assertStringIncludes(result, "getStaticData");
     });
 
-    // Regression: `}` inside a regular expression literal used to end the body.
     it("keeps client code that follows a regular expression containing braces", async () => {
       const code = [
         `export async function getServerData() { return { props: { p: readSecret() } }; }`,
@@ -2216,8 +2215,7 @@ export default function Page() { return null; }`,
     });
   });
 
-  // Regression: the scan used to count identifiers by matching text, so a name
-  // that survived only in inert text kept a server-only import alive.
+  // Names in inert text must not keep server-only imports alive.
   describe("inert text is not a reference", () => {
     it("does not count a line comment mention", async () => {
       const code = [

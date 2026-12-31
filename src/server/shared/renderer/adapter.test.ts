@@ -700,21 +700,13 @@ describe("RendererAdapter with RendererInitializer", () => {
 
       assertEquals(ctx.enriched !== undefined, true);
       assertEquals(ctx.enriched.config.title, "Veryfront App");
-      // Preparation happens once, outside the try. The old shape called it a
-      // second time in the catch and threw the result away.
       assertEquals(prepareCalls, 1);
     });
 
     it("propagates a 404 raised while preparing the hosted context", async () => {
-      // hasNotFoundStatus is scoped to the config load alone. A 404 from
-      // context preparation means the project, release or token did not
-      // resolve -- a real failure, not "this release published no config".
-      //
-      // The old shape wrapped preparation in the same try and then retried it
-      // inside the catch, so whether the 404 surfaced depended on whether that
-      // retry happened to fail too. When it succeeded the error was swallowed
-      // and the request rendered a default config with HTTP 200. Preparation
-      // fails once here and succeeds after, which is the case that exposed it.
+      // Only a missing config can fall back to defaults. A preparation 404 can
+      // mean a missing project, release or token. Make a second call succeed so
+      // an accidental retry would mask that failure.
       const ctx = stubHostedRenderContext();
       let prepareCalls = 0;
       ctx.prepareHostedConfigContext = async () => {

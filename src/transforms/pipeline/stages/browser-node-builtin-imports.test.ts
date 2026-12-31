@@ -89,8 +89,7 @@ describe("browser-node-builtin-imports", () => {
     assertStringIncludes(result, "__vf_node_builtin_1");
   });
 
-  // Regression: the stage used to look for " from ", which a production build
-  // never contains, so every non-dev build kept the link-time failure.
+  // Minification can remove the spaces around `from`.
   describe("minified input", () => {
     it("rewrites a minified named import", async () => {
       const result = await rewriteNodeBuiltinNamedImports(
@@ -141,8 +140,7 @@ describe("browser-node-builtin-imports", () => {
     });
   });
 
-  // Regression: the namespace name used to be generated blind, so a module that
-  // already used it ended up with two bindings of the same name.
+  // The generated namespace must avoid existing bindings in the module.
   describe("name collisions", () => {
     const declarationsOf = (code: string, name: string) =>
       code.match(new RegExp(`(?:const|let|var|as)\\s+${name}\\b`, "g"))?.length ?? 0;
