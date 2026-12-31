@@ -838,6 +838,55 @@ describe("internal-agents/run-stream", () => {
     }
   });
 
+  it("inherits streamed masking for project runs only when enabled and unset locally", async () => {
+    const raw = "Contact fern@example.com at 202-555-0142";
+    const masked = "Contact [EMAIL] at [PHONE]";
+    const enabled = { output: { filterStreamedPII: true } };
+    const disabled = { output: { filterStreamedPII: false } };
+    for (
+      const [security, hint, expected] of [
+        [undefined, true, masked],
+        [disabled, true, raw],
+        [false, true, raw],
+        [enabled, false, masked],
+        [undefined, "true", raw],
+        [undefined, undefined, raw],
+      ] as const
+    ) {
+      const modelId = "anthropic/stream-masking";
+      const model = scriptedModel([{ text: raw }], {
+        provider: "anthropic",
+        modelId,
+        only: "stream",
+      });
+      const agent = createAgent({
+        id: "researcher",
+        model: modelId,
+        system: "Return the test contact.",
+        security,
+        skills: false,
+        resolveModelTransport: () => ({ model }),
+      });
+      const response = await createRuntimeAgentStreamResponse(
+        {
+          threadId: crypto.randomUUID(),
+          runId: crypto.randomUUID(),
+          messages: [{ id: "question", role: "user", content: "Contact?" }],
+          context: [],
+          tools: [],
+          forwardedProps: { runtimeOverrides: { filterStreamedPII: hint } },
+        },
+        agent,
+        { sessionManager: new AgentRunSessionManager() },
+      );
+      const answer = parseSseFrames(await response.text())
+        .filter(({ event }) => event === "TextMessageContent")
+        .map(({ data }) => (data as { delta: string }).delta).join("");
+      assertEquals(answer, expected);
+      assertEquals(agent.config.security, security);
+    }
+  });
+
   it("forwards the scheduled output-token cap to the internal runtime", async () => {
     const sessionManager = new AgentRunSessionManager();
     let capturedMaxOutputTokens: number | undefined;
