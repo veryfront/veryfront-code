@@ -2836,6 +2836,26 @@ testSuite("WorkerPool - per-project limits", () => {
       assertEquals(all().map(({ terminateCalls }) => terminateCalls), [1, 1, 0]);
     });
 
+    it("starts no other successor after one failed with a visitor's request", async () => {
+      using time = new FakeTime();
+      const { run, all, workerOf, finish, long } = await nearLimit("api", {
+        requestTimeoutMs: 50_000,
+      });
+      const first = run("first");
+      all()[1]!.failModule("first");
+      assertEquals((await first).type, "error");
+      await settleTurns();
+      const served = [];
+      for (const id of ["r20", "r21", "r22"]) {
+        await time.tickAsync(4_000);
+        served.push([id, run(id)] as const);
+        await settleTurns();
+        assertEquals([workerOf(id), all().length], [0, 2]);
+      }
+      for (const [id, running] of served) await finish(id, running);
+      await finish("r19", long);
+    });
+
     it("gives up after three successors and serves until a tenth past its age", async () => {
       using time = new FakeTime();
       const { run, all, workerOf, finish, long } = await nearLimit("api", {

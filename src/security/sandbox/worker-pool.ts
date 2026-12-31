@@ -38,9 +38,9 @@
  * gets a successor, in a slot that is free. The successor takes one request,
  * and all new ones once it has finished that, or once the old worker stops
  * taking any. The old worker finishes what it runs. A project has at most one
- * handover per kind at a time. A successor that fails is tried again after a
- * pause, a few times. Meanwhile the old worker may pass its request and age
- * limits by a tenth, but none of the other limits.
+ * handover per kind at a time. A successor that fails before it took a request
+ * is tried again after a pause, a few times. Meanwhile the old worker may pass
+ * its request and age limits by a tenth, but none of the other limits.
  *
  * Middleware keeps its worker while the handlers behind it run, and those may
  * need workers of their own. Its workers therefore have their own slots:
@@ -2523,15 +2523,21 @@ export class WorkerPool {
       );
       successor = this.pool.get(free);
     } catch (error) {
-      this.pauseSuccessors(from);
+      this.successorFailed(from, false);
       from.runInContext(() => logger.debug("Worker successor could not start", { error }));
     }
     if (successor) void this.warmUpSuccessor(from, successor);
   }
 
-  /** After a successor failed, so that code which cannot start does not keep a CPU busy. */
-  private pauseSuccessors(from: PoolEntry): void {
-    from.nextSuccessorAt = Date.now() + SUCCESSOR_RETRY_MS * 2 ** (from.successorAttempts - 1);
+  /**
+   * Pause before the next successor, so that code which cannot start does not
+   * keep a CPU busy. One that failed with a request was the last: its error
+   * went to a visitor, and the next one's would too.
+   */
+  private successorFailed(from: PoolEntry, tookRequest: boolean): void {
+    from.nextSuccessorAt = tookRequest
+      ? Infinity
+      : Date.now() + SUCCESSOR_RETRY_MS * 2 ** (from.successorAttempts - 1);
   }
 
   private async warmUpSuccessor(from: PoolEntry, successor: PoolEntry): Promise<void> {
@@ -3194,7 +3200,7 @@ export class WorkerPool {
     if (this.pool.get(projectId) !== entry) return true;
 
     this.pool.delete(projectId);
-    if (entry.warmUp) this.pauseSuccessors(entry.warmUp.from);
+    if (entry.warmUp) this.successorFailed(entry.warmUp.from, entry.worker.requestCount > 0);
     entry.releaseIdleListener();
     this.pumpQueue();
     const shutdown = this.terminateEntry(entry);
