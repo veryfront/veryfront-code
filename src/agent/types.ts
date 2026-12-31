@@ -366,6 +366,12 @@ export interface AgentConfig<TOutput = any> {
   actsForPeople?: ActsForPeopleDeclaration;
   maxSteps?: number;
   /**
+   * The answers a workflow step asks this agent for, such as `["Urgent", "Normal", "Low"]`. A step that runs the agent
+   * gets one of them as `object.answer`, which a later step or condition reads. Only workflow steps ask: the agent
+   * answers chat and API callers in its own words. Ignored when the agent declares an `outputSchema`.
+   */
+  answers?: readonly string[];
+  /**
    * Constrain every response to a schema, produced via `defineSchema((v) => …)`
    * (or any `SchemaValidator`-backed builder), or a raw JSON Schema object.
    *

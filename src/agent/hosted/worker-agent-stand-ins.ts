@@ -87,6 +87,8 @@ const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
     "delegates",
     "providerTools",
     "maxSteps",
+    // Read by the workflow steps that run the agent, which ask the server for one of them.
+    "answers",
     "temperature",
     "parallelToolCalls",
     "thinking",
