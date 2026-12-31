@@ -65,9 +65,9 @@ describe("agent/runtime/data-property-descriptor", () => {
     const input = [1, 2];
     const snapshot = snapshotOwnDataPropertyArray(input, {
       ...identity,
-      mapValue: (value, index) => `${index}:${value}`,
+      mapValue: (value, index) => [index, value],
     });
-    assertEquals(snapshot, ["0:1", "1:2"]);
+    assertEquals(snapshot, [[0, 1], [1, 2]]);
     assertEquals(Object.isFrozen(snapshot), true);
     input.push(3);
     assertEquals(snapshot.length, 2);
@@ -92,9 +92,11 @@ describe("agent/runtime/data-property-descriptor", () => {
   });
 
   it("refuses holes and accessor entries", () => {
-    // deno-lint-ignore no-sparse-arrays
+    const holed: number[] = [];
+    holed[0] = 1;
+    holed[2] = 3;
     assertThrows(
-      () => snapshotOwnDataPropertyArray([1, , 3], identity),
+      () => snapshotOwnDataPropertyArray(holed, identity),
       TypeError,
       "items entry 1",
     );
