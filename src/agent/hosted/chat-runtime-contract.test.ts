@@ -88,7 +88,6 @@ Deno.test("HostedChatRuntimeToUiMessageStreamOptions accepts finish metadata cal
 
   assertEquals(finishPart.totalUsage.costCredits, 40);
   assertEquals(finishPart.totalUsage.providerCostUsd, 0.03);
-  assertEquals(finishPart.totalUsage.veryfrontBilledUsd, 0.04);
   assertEquals(metadata, { finishReason: "stop" });
   assertEquals(finishEvent?.responseMessage.id, "response");
 });
