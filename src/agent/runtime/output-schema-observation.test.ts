@@ -49,5 +49,11 @@ describe("output schema observation", () => {
     assertEquals(isOrdinaryRecordPrototype(Object.create(null)), true);
     assertEquals(isOrdinaryRecordPrototype(Array.prototype), false);
     assertEquals(isOrdinaryRecordPrototype(new Proxy({}, {})), false);
+    const nullRootedFunction = function () {
+      return undefined;
+    };
+    Object.setPrototypeOf(nullRootedFunction, null);
+    assertEquals(isOrdinaryRecordPrototype(nullRootedFunction), true);
+    assertEquals(isOrdinaryRecordPrototype("text"), false);
   });
 });

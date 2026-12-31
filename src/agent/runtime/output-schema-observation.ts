@@ -22,9 +22,12 @@ const ReflectOwnKeys = Reflect.ownKeys;
 const WeakMapGet = IntrinsicWeakMap.prototype.get;
 const WeakMapSet = IntrinsicWeakMap.prototype.set;
 
-export function isOrdinaryRecordPrototype(prototype: object | null): boolean {
+export function isOrdinaryRecordPrototype(prototype: unknown): boolean {
   if (prototype === null || prototype === ObjectPrototype) {
     return true;
+  }
+  if (typeof prototype !== "object" && typeof prototype !== "function") {
+    return false;
   }
   if (isProxyWithoutHooks(prototype)) {
     return false;
