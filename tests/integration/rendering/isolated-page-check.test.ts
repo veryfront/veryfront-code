@@ -12,6 +12,8 @@ import {
 import { withEntityResolutionAdmission } from "#veryfront/types/entities/getEntityInfo.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { parallelMap } from "#veryfront/utils/parallel.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
+import { symlink } from "node:fs/promises";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import type { RenderPipeline } from "../../../src/rendering/orchestrator/pipeline.ts";
 import { __setIsolatedRenderCheckSinkForTests } from "../../../src/rendering/orchestrator/isolated-page-check.ts";
@@ -51,6 +53,11 @@ const FILES: Record<string, string> = {
 /** More text than one step of the check compiles. */
 const LONG = "word ".repeat(50_000);
 
+/** A short file whose frontmatter is long once its aliases are read. */
+const ALIASES = `---\ntext: &text ${"x".repeat(10_000)}\nlist: [${
+  Array(90).fill("*text").join(", ")
+}]\n---\n\n# Aliases\n`;
+
 /** Pages the worker cannot render, with the reason the check gives. */
 const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
   "pages/broken.tsx": [
@@ -71,9 +78,7 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
     "frontmatter values other than plain data",
   ],
   "pages/aliases.md": [
-    `---\ntext: &text ${"x".repeat(10_000)}\nlist: [${
-      Array(90).fill("*text").join(", ")
-    }]\n---\n\n# Aliases\n`,
+    ALIASES,
     "a page longer than the check reads",
   ],
   "pages/front.md": [
@@ -85,6 +90,11 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
     `import Body from "../lib/long.md";\n\n<Body />\n`,
     "a module that does not build",
   ],
+  "pages/aliased.mdx": [
+    `import Body from "../lib/aliases.md";\n\n<Body />\n`,
+    "a module that does not build",
+  ],
+  "pages/folder/index.mdx": ["# Folder\n", "layouts or packages that cannot be read"],
   "pages/wide.mdx": [
     "---\nlayout: wide\n---\n\n# Wide\n",
     "layouts or packages that cannot be read",
@@ -158,6 +168,8 @@ describe("rendering/isolated-page-check", () => {
       ...Object.fromEntries(sources),
       "lib/body.mdx": "# Body\n\n<Lost />\n",
       "lib/long.md": LONG,
+      "lib/aliases.md": ALIASES,
+      "pages/folder/layout.mdx": ALIASES,
       "layouts/wide.md": LONG,
     }, async (projectDir, renderer) => {
       const problems = Object.entries(UNSUPPORTED).map(([path, [, problem]]) => [path, [problem]]);
@@ -247,6 +259,18 @@ describe("rendering/isolated-page-check", () => {
     await inProject(files, async (projectDir, renderer) => {
       assertEquals(await check(projectDir, renderer), {
         "app/page.tsx": ['the component "Lost" without an import in MDX'],
+      });
+    });
+  });
+
+  it("reads no layout outside the project", async () => {
+    await withTempDir(async (outside) => {
+      await writeTextFile(join(outside, "layout.mdx"), "<b>{props.children}</b>\n");
+      await inProject(FILES, async (projectDir, renderer) => {
+        await symlink(join(outside, "layout.mdx"), join(projectDir, "pages/item/layout.mdx"));
+        const problems = await check(projectDir, renderer);
+        assertEquals(problems["pages/index.tsx"], []);
+        assertEquals(problems["pages/item/[id].tsx"], ["layouts or packages that cannot be read"]);
       });
     });
   });

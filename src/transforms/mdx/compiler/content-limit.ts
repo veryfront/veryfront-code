@@ -8,6 +8,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { extractFrontmatter } from "./frontmatter-extractor.ts";
 
 /** The characters of a file, with its frontmatter as it is after parsing. */
 const MAX_BACKGROUND_CHARS = 200_000;
@@ -47,7 +48,12 @@ export function assertContentLimit(
   frontmatter?: Record<string, unknown>,
   inBackground = isInBackground(),
 ): void {
-  if (inBackground && isLongContent(content, frontmatter)) {
+  if (!inBackground) return;
+  if (
+    isLongContent(content, frontmatter) ||
+    // Compiling adds the frontmatter that the content still has.
+    isLongContent("", extractFrontmatter(content, frontmatter).frontmatter)
+  ) {
     throw new RangeError("The content is too long to compile in the background");
   }
 }

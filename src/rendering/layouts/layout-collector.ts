@@ -3,6 +3,8 @@ import { rendererLogger } from "#veryfront/utils";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { EntityInfo, LayoutItem, MdxBundle } from "#veryfront/types";
 import type { VeryfrontConfig } from "#veryfront/config";
+import { isInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
+import { assertInProject } from "../page-resolution/project-containment.ts";
 import {
   type EntityResolutionOptions,
   getLayoutEntity,
@@ -664,6 +666,7 @@ export class LayoutCollector {
       return createLayoutItem(layoutPath);
     }
 
+    if (isInBackground()) await assertInProject(this.adapter, this.projectDir, layoutPath);
     const content = await this.adapter.fs.readFile(layoutPath);
     const bundle = await this.compileMDX(content, { isLayout: true }, layoutPath);
     return createLayoutItem(layoutPath, bundle);

@@ -11,8 +11,8 @@ import type { DirEntry, RuntimeAdapter } from "#veryfront/platform/adapters/base
 import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { isPrivateRouteFolder, isTestPageFile } from "#veryfront/release-assets/route-path.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
-import { isWithinDirectory } from "#veryfront/utils/path-utils.ts";
 import { isRouteGroup } from "#veryfront/utils/route-path-utils.ts";
+import { assertInProject } from "./project-containment.ts";
 
 export interface ProjectPageFile {
   /** The file, below the project folder the listing was asked for. */
@@ -109,17 +109,6 @@ async function listFiles(
     }
   }
   return files;
-}
-
-/** A configured folder, or a link in its place, may lead out of the project. */
-async function assertInProject(
-  { fs }: RuntimeAdapter,
-  projectDir: string,
-  root: string,
-): Promise<void> {
-  const isInside = isWithinDirectory(projectDir, root) &&
-    (!fs.realPath || isWithinDirectory(await fs.realPath(projectDir), await fs.realPath(root)));
-  if (!isInside) throw new RangeError("The route folder is not inside the project");
 }
 
 function isPageFile(name: string): boolean {
