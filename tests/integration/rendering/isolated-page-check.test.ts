@@ -22,6 +22,7 @@ import { findAppRouterComponents } from "../../../src/rendering/orchestrator/iso
 import type { RenderPipeline } from "../../../src/rendering/orchestrator/pipeline.ts";
 import {
   __setIsolatedRenderCheckSinkForTests,
+  logIsolatedRenderCheck,
   logIsolatedRenderCheckFailure,
 } from "../../../src/rendering/orchestrator/isolated-page-check.ts";
 import { PROJECT_RENDER_STAGES_ENV } from "../../../src/rendering/project-render-stage.ts";
@@ -519,6 +520,34 @@ describe("rendering/isolated-page-check", () => {
       { ...release, failure: "file-not-found" },
       { ...release, failure: "unknown" },
     ]);
+  });
+
+  it("logs the names of modules but no absolute paths or addresses", () => {
+    const loggedProblem = (problem: string) => {
+      const pages = [{ path: "/project/page.tsx", problems: [problem] }];
+      const lines: Record<string, unknown>[] = [];
+      __setIsolatedRenderCheckSinkForTests((_message, context) => lines.push(context));
+      try {
+        logIsolatedRenderCheck({ projectId: "one", releaseId: "r" }, pages, "/project");
+      } finally {
+        __setIsolatedRenderCheckSinkForTests(undefined);
+      }
+      return (lines.at(-1)?.problems as string[])[0];
+    };
+    for (const name of ["react@^18 || 17", "@/lib/a.css", "../a.css", "@scope/pkg/part"]) {
+      assertEquals(loggedProblem(`the import "${name}" here`), `the import "${name}" here`);
+    }
+    const hidden = [
+      "/srv/a",
+      "file:///srv/a",
+      "pkg@file:/srv/a",
+      "pkg@/srv/a",
+      "C:\\a",
+      'a"/srv/a',
+    ];
+    for (const name of hidden) {
+      assertEquals(loggedProblem(`the import "${name}" here`), 'the import "[redacted]"');
+    }
   });
 
   it("finds a server layout inside a client layout", async () => {

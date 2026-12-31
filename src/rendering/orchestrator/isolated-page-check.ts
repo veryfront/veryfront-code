@@ -180,6 +180,14 @@ export function logIsolatedRenderCheckFailure(
   sink("Isolated render check failed", { ...release, failure });
 }
 
+/** Text without paths, and quoted module names that are neither absolute paths nor addresses. */
+const LOGGABLE_PROBLEM = /^(?:[^"/\\]|"(?!\/|[^"]+[^"\w.-]\/)[^"\\:]*")*$/;
+
+/** A project may import by a path or an address that does not belong in the log. */
+function loggableProblem(problem: string): string {
+  return LOGGABLE_PROBLEM.test(problem) ? problem : `${problem.split('"', 1)[0]}"[redacted]"`;
+}
+
 /** Log how many pages can render in the project worker, and what the others need. */
 export function logIsolatedRenderCheck(
   release: { projectId: string | undefined; releaseId: string },
@@ -197,7 +205,7 @@ export function logIsolatedRenderCheck(
       sink("Isolated render check of a page", {
         ...release,
         page: relative(projectDir, path),
-        problems,
+        problems: problems.map(loggableProblem),
       });
     }
   }
