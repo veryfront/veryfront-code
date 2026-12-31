@@ -245,7 +245,6 @@ describe("eval/studio", () => {
           inputTokens: 10,
           outputTokens: 5,
           totalTokens: 15,
-          costUsd: 0.002,
           costCredits: 20,
           providerInputCostUsd: 0.001,
           providerOutputCostUsd: 0.001,
@@ -296,6 +295,7 @@ describe("eval/studio", () => {
         ...run.summary,
         usage: {
           ...run.summary?.usage,
+          costUsd: 0.04,
           veryfrontInputChargeUsd: 0.01,
           veryfrontOutputChargeUsd: 0.02,
           veryfrontChargeUsd: 0.03,
@@ -307,11 +307,12 @@ describe("eval/studio", () => {
     assertEquals(projected, run);
   });
 
-  it("declares credits and internal provider costs without charge USD fields", () => {
+  it("declares credits and internal provider costs without customer USD fields", () => {
     const properties = schemaToJsonSchema(getEvalRunUsageSummarySchema()).properties;
     assertEquals(properties?.costCredits?.type, "number");
     for (
       const field of [
+        "costUsd",
         "veryfrontInputChargeUsd",
         "veryfrontOutputChargeUsd",
         "veryfrontChargeUsd",

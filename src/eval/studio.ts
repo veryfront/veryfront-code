@@ -126,9 +126,6 @@ export const getEvalRunUsageSummarySchema = defineSchema((v) =>
     cacheCreation1hInputTokens: v.number().nonnegative().optional(),
     cacheReadInputTokens: v.number().nonnegative().optional(),
     reasoningTokens: v.number().nonnegative().optional(),
-    costUsd: v.number().nonnegative().optional().describe(
-      "Internal provider cost in USD (legacy total).",
-    ),
     providerInputCostUsd: v.number().nonnegative().optional().describe(
       "Internal provider input cost in USD.",
     ),
