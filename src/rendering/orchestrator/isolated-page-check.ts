@@ -63,7 +63,7 @@ function isRenderData(value: unknown): boolean {
 
 /** The frontmatter and headings that compiling puts before the code of the page. */
 const ADDED_VALUES =
-  /^const frontmatter = \{(?:$[^]*?^)?\};\nexport const headings = \[(?:\{$[^]*?^\})?\];$/m;
+  /^const frontmatter = \{(?:\}|$[^]*?^\});\nexport const headings = \[(?:\]|\{$[^]*?^\}\]);$/m;
 const IMPORT_LINES = /^import [^\n]*;$/gm;
 
 /**
