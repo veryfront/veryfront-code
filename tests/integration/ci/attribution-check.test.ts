@@ -23,17 +23,19 @@ async function check(
   const github = {
     rest: {
       pulls: {
-        get: async () => ({ data: { title, body, head: { sha: "head" }, base: { sha: "base" } } }),
+        get: () =>
+          Promise.resolve({ data: { title, body, head: { sha: "head" }, base: { sha: "base" } } }),
       },
       repos: {
-        compareCommitsWithBasehead: async (
+        compareCommitsWithBasehead: (
           { page, per_page }: { page: number; per_page: number },
-        ) => ({
-          data: {
-            commits: commits.slice((page - 1) * per_page, page * per_page),
-            total_commits: commits.length,
-          },
-        }),
+        ) =>
+          Promise.resolve({
+            data: {
+              commits: commits.slice((page - 1) * per_page, page * per_page),
+              total_commits: commits.length,
+            },
+          }),
       },
     },
   };
