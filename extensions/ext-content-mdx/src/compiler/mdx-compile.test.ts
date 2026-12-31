@@ -160,6 +160,86 @@ describe("compileMdx frontmatter binding", () => {
     assertEquals(frontmatter, { title: "Page" });
   });
 
+  it("keeps the immediate heading on its authored line in Studio", async () => {
+    const result = await compileMdx({
+      mode: "production",
+      projectDir: "/tmp",
+      content: 'export const title = "Page";\n# Heading',
+      filePath: "/tmp/page.mdx",
+      studioEmbed: true,
+      preserveImports: true,
+    });
+    assertEquals(result.compiledCode.includes('"data-node-line": "2"'), true);
+  });
+
+  it("reports authored Studio positions across metadata separators and local declarations", async () => {
+    const content =
+      'Text\nexport const title = "Page";\nconst answer = 42;\n\n# {answer}\n\n<p>{title}</p>';
+    const result = await compileMdx({
+      mode: "production",
+      projectDir: "/tmp",
+      content,
+      filePath: "/tmp/page.mdx",
+      studioEmbed: true,
+      preserveImports: true,
+    });
+    const code = result.compiledCode.replace(
+      /(["'])react\/jsx-runtime\1/,
+      JSON.stringify(dataUrl(FAKE_JSX_RUNTIME)),
+    );
+    const mod = await import(dataUrl(code));
+    const nodes: Array<Record<string, unknown>> = [];
+    function collect(node: unknown): void {
+      if (typeof node !== "object" || node === null) return;
+      if (Array.isArray(node)) {
+        node.forEach(collect);
+        return;
+      }
+      if (!("props" in node) || !("type" in node)) return;
+      const element = node as { type: unknown; props: Record<string, unknown> };
+      if (typeof element.type === "function") {
+        collect(element.type(element.props));
+        return;
+      }
+      if (element.props["data-node-line"]) nodes.push(element.props);
+      collect(element.props.children);
+    }
+    collect(mod.default({}));
+    assertEquals(
+      nodes.map((
+        props,
+      ) => [props["data-node-name"], props["data-node-line"], props["data-node-column"]]),
+      [["p", "1", "0"], ["h1", "5", "0"], ["p", "7", "0"]],
+    );
+  });
+
+  for (
+    const html of [
+      "<pre>\n```\n</pre>",
+      "<!--\n~~~\n-->",
+      "<script>\n```\n</script>",
+      "<div>\n```\n</div>",
+    ]
+  ) {
+    it(`extracts Markdown metadata after HTML containing fence markers: ${html}`, async () => {
+      const result = await compileMarkdown({
+        mode: "production",
+        projectDir: "/tmp",
+        content: `${html}\n\nexport const title = "Page";\n# Heading`,
+      });
+      assertEquals(result.frontmatter, { title: "Page" });
+      assertEquals(result.rawHtml?.includes("export const title"), false);
+    });
+  }
+
+  it("preserves fenced examples inside MDX JSX blocks", async () => {
+    const { text, frontmatter } = await compileAndRender(
+      '<div>\n```text\nexport const sample = "Example";\n```\n</div>\n\nexport const title = "Page";\n\n# {title}',
+    );
+    assertEquals(frontmatter, { title: "Page" });
+    assertEquals(text.includes('export const sample = "Example";'), true);
+  });
+
   it("strips Markdown metadata while preserving fenced examples", async () => {
     const result = await compileMarkdown({
       mode: "production",

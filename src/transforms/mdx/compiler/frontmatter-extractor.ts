@@ -79,29 +79,91 @@ function closesFence(line: string, indent: number, fence: CodeFence): boolean {
     /^(`+|~+)$/.test(closing);
 }
 
+function finishFence(
+  line: string,
+  index: number,
+  indent: number,
+  fence: CodeFence,
+  ranges: Array<[number, number]>,
+): CodeFence | undefined {
+  if (!closesFence(line, indent, fence)) return fence;
+  ranges.push([fence.start, index + line.length]);
+  return undefined;
+}
+
 function listIndentation(line: string, indent: number, previous: number): number {
   const prefix = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})+/.exec(line)?.[0];
   return prefix?.length ?? (indent < previous ? 0 : previous);
 }
 
+// CommonMark HTML blocks end at a delimiter (types 1-5) or a blank line
+// (types 6-7). Fence-like text inside them is literal HTML content.
+function htmlBlockEnd(line: string): RegExp | undefined {
+  const text = line.replace(/^ {0,3}/, "");
+  const rawTag = /^<(script|pre|style|textarea)(?:\s|>|$)/i.exec(text);
+  if (rawTag) return new RegExp(`</${rawTag[1]}>`, "i");
+  if (text.startsWith("<!--")) return /-->/;
+  if (text.startsWith("<?")) return /\?>/;
+  if (text.startsWith("<![CDATA[")) return /\]\]>/;
+  if (/^<![A-Z]/.test(text)) return />/;
+  const tag = /^<\/?([A-Za-z][A-Za-z0-9-]*)(?=[\s/>]|$)/.exec(text)?.[1];
+  if (!tag) return undefined;
+  if (HTML_BLOCK_TAGS.has(tag.toLowerCase())) return /^\s*$/;
+  const attributes = text.slice(text.indexOf(tag) + tag.length);
+  return isCompleteTag(attributes) ? /^\s*$/ : undefined;
+}
+
+const HTML_BLOCK_TAGS = new Set((
+  "address article aside base basefont blockquote body caption center col colgroup dd details dialog " +
+  "dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header " +
+  "hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search " +
+  "section summary table tbody td tfoot th thead title tr track ul"
+).split(" "));
+
+function isCompleteTag(source: string): boolean {
+  let rest = source;
+  while (rest && !/^\s*\/?>\s*$/.test(rest)) {
+    const attribute = /^\s+[A-Za-z_:][A-Za-z0-9_.:-]*/.exec(rest)?.[0];
+    if (!attribute) return false;
+    rest = rest.slice(attribute.length);
+    if (!/^\s*=/.test(rest)) continue;
+    const value = /^\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*")/.exec(rest)?.[0];
+    if (!value) return false;
+    rest = rest.slice(value.length);
+  }
+  return rest.length > 0;
+}
+
+function advanceHtml(line: string, current: RegExp | undefined): { end?: RegExp; active: boolean } {
+  if (current) return { end: current.test(line) ? undefined : current, active: true };
+  const end = htmlBlockEnd(line);
+  return { end: end?.test(line) ? undefined : end, active: end !== undefined };
+}
+
 // Only declarations at column zero are metadata. A list fence ends at
 // dedent, even without an explicit closing marker. Quoted fences have a
 // ">" prefix and cannot contain a declaration at column zero.
-function fencedRanges(body: string): Array<[number, number]> {
+function fencedRanges(body: string, markdown: boolean): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   let fence: CodeFence | undefined;
   let listIndent = 0;
+  let htmlEnd: RegExp | undefined;
   for (const { 0: line, index } of body.matchAll(/^.*$/gm)) {
+    if (htmlEnd) {
+      htmlEnd = advanceHtml(line, htmlEnd).end;
+      continue;
+    }
     if (!line.trim()) continue;
     const indent = line.length - line.trimStart().length;
     if (fence && indent >= fence.indent) {
-      if (closesFence(line, indent, fence)) {
-        ranges.push([fence.start, index + line.length]);
-        fence = undefined;
-      }
+      fence = finishFence(line, index, indent, fence, ranges);
       continue;
     }
     if (fence) ranges.push([fence.start, index]);
+    fence = undefined;
+    const html = markdown ? advanceHtml(line, undefined) : undefined;
+    htmlEnd = html?.end;
+    if (html?.active) continue;
     listIndent = listIndentation(line, indent, listIndent);
     fence = openingFence(line, index, listIndent);
   }
@@ -118,7 +180,9 @@ export function extractFrontmatter(
 
   const exports: Record<string, unknown> = {};
   const exportBindings: NonNullable<FrontmatterExtractionResult["exportBindings"]> = [];
-  const ranges = yamlBody.includes("export") ? fencedRanges(yamlBody) : [];
+  const ranges = yamlBody.includes("export")
+    ? fencedRanges(yamlBody, exportMode === "markdown")
+    : [];
   let range = 0;
   const exportRegex =
     /^export\s+const\s+(\w+)\s*=\s*(['"`][^'"`\n]*['"`]|[\w.]+)(?:\s*;)?[ \t]*$/gm;

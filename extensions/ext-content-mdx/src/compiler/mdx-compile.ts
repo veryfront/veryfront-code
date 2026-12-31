@@ -48,23 +48,55 @@ function localDeclarations(source: string): Program["body"] {
 function prepareMetadata(source: string, bindings: MetadataBindings) {
   const locals: LocalDeclarations = new Map();
   const parts: string[] = [];
+  const lineMap = [1];
+  let originalLine = 1;
+  function append(text: string, inserted = false): void {
+    parts.push(text);
+    for (const char of text) {
+      if (char === "\n") {
+        if (!inserted) originalLine++;
+        lineMap.push(originalLine);
+      }
+    }
+  }
   let cursor = 0;
   for (const [index, { name, start, end }] of bindings.entries()) {
     const before = source.slice(cursor, start);
-    parts.push(before);
-    if (before.trim() && !/\n[ \t]*\r?\n$/.test(before)) parts.push("\n");
-    parts.push(source.slice(start, end));
+    append(before);
+    if (before.trim() && !/\n[ \t]*\r?\n$/.test(before)) append("\n", true);
+    append(source.slice(start, end));
     const following = source.slice(end, bindings[index + 1]?.start);
     const boundary = following.search(/\r?\n(?:[ \t]*\r?\n|export\s|import\s|#{1,6}\s)/);
     const adjacent = boundary < 0 ? following : following.slice(0, boundary);
     const declarations = localDeclarations(adjacent);
     locals.set(name, declarations);
     cursor = end + (declarations.length ? adjacent.trimEnd().length : 0);
+    // Blank removed locals without moving subsequent authored lines.
+    append(source.slice(end, cursor).replace(/[^\r\n]/g, " "));
     // A blank line ends the ESM block before an adjacent heading or paragraph.
-    if (cursor < source.length && !/^\r?\n[ \t]*\r?\n/.test(source.slice(cursor))) parts.push("\n");
+    if (cursor < source.length && !/^\r?\n[ \t]*\r?\n/.test(source.slice(cursor))) {
+      append("\n", true);
+    }
   }
-  parts.push(source.slice(cursor));
-  return { body: parts.join(""), locals };
+  append(source.slice(cursor));
+  return { body: parts.join(""), locals, lineMap };
+}
+
+// Restore authored positions before heading, rehype and Studio plugins consume them.
+function remarkSourcePositions(
+  { source, lineMap }: { source: string; lineMap: number[] },
+): (tree: Root) => void {
+  const offsets = [0];
+  for (const match of source.matchAll(/\n/g)) offsets.push(match.index + 1);
+  return (tree) => {
+    visit(tree, (node) => {
+      if (!node.position) return;
+      for (const point of [node.position.start, node.position.end]) {
+        point.line = lineMap[point.line - 1] ?? point.line;
+        point.offset = (offsets[point.line - 1] ?? 0) + point.column - 1;
+      }
+    });
+  };
 }
 
 function remarkMetadataBindings(locals: LocalDeclarations): (tree: Root) => void {
@@ -125,8 +157,11 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
     "mdx",
   );
 
-  const { body: extractedBody, locals } = prepareMetadata(source, exportBindings ?? []);
-  remarkPlugins.unshift([remarkMetadataBindings, locals]);
+  const { body: extractedBody, locals, lineMap } = prepareMetadata(source, exportBindings ?? []);
+  remarkPlugins.unshift([remarkMetadataBindings, locals], [remarkSourcePositions, {
+    source,
+    lineMap,
+  }]);
 
   const shouldRewriteImports = !options.preserveImports && Boolean(filePath) &&
     (target === "browser" || target === "server");

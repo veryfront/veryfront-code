@@ -38,6 +38,27 @@ Body text`;
       assertEquals(result.frontmatter.author, "Test");
     });
 
+    for (
+      const html of [
+        "<pre>\n```\n</pre>",
+        "<!--\n~~~\n-->",
+        "<script>\n```\n</script>",
+        "<?instruction\n```\n?>",
+        "<!DECLARATION\n```\n>",
+        "<![CDATA[\n```\n]]>",
+        "<div>\n```\n</div>",
+        '<custom-tag name="value">\n```\n</custom-tag>',
+      ]
+    ) {
+      it(`recognizes fences only outside Markdown HTML blocks: ${html}`, () => {
+        const source =
+          `${html}\n\nexport const title = "Page";\n\n\`\`\`js\nexport const sample = "Example";\n\`\`\``;
+        const result = extractFrontmatter(source, undefined, "markdown");
+        assertEquals(result.frontmatter, { title: "Page" });
+        assertEquals(result.body, source.replace('export const title = "Page";', ""));
+      });
+    }
+
     it("should extract export const strings", () => {
       const content = `export const title = "My Title";
 export const draft = true;
