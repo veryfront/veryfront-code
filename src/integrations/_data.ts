@@ -28020,18 +28020,19 @@ export const connectors: IntegrationConfig[] = [
           "author_id": {
             "type": "string",
             "description":
-              "ID of the teammate the draft is created for; defaults to the token's teammate",
+              "ID of the teammate the draft is attributed to, e.g. tea_123; when omitted it is attributed to the API token",
           },
           "mode": {
             "type": "string",
             "description":
-              "private (visible to the author only, the default) or shared (visible to teammates with access)",
+              "shared (the default, visible to teammates with access to the conversation) or private (visible to its author only)",
             "inputSchema": {
               "type": "string",
               "enum": ["private", "shared"],
               "description":
-                "private (visible to the author only, the default) or shared (visible to teammates with access)",
+                "shared (the default, visible to teammates with access to the conversation) or private (visible to its author only)",
             },
+            "default": "shared",
           },
         },
       },
@@ -28116,7 +28117,7 @@ export const connectors: IntegrationConfig[] = [
           "author_id": {
             "type": "string",
             "description":
-              "ID of the teammate posting the comment; defaults to the token's teammate",
+              "ID of the teammate the comment is attributed to, e.g. tea_123; when omitted it is attributed to the API token",
           },
           "is_pinned": { "type": "boolean", "description": "Pin the comment in the conversation" },
         },

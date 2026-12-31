@@ -31,10 +31,17 @@ const cases: Case[] = [
       body: "Thanks!",
       channel_id: "cha_1",
       to: ["ada@example.com"],
-      mode: "shared",
+      author_id: "tea_1",
+      mode: "private",
     },
     {},
-    { body: "Thanks!", channel_id: "cha_1", to: ["ada@example.com"], mode: "shared" },
+    {
+      body: "Thanks!",
+      channel_id: "cha_1",
+      to: ["ada@example.com"],
+      author_id: "tea_1",
+      mode: "private",
+    },
   ],
   ["list_channels", "GET", "/channels", {}, {}, null],
   [
@@ -207,6 +214,26 @@ describe("front high-priority operations", () => {
         assertEquals(url.searchParams.getAll("q[statuses]"), ["assigned", "archived"]);
         assertEquals(url.searchParams.has("q"), false);
         return Promise.resolve(Response.json({ _results: [] }));
+      },
+    });
+  });
+
+  it("shares a draft with teammates unless private is requested", async () => {
+    const tool = spec("create_draft");
+    await executeLocalIntegrationEndpoint({
+      connectorName: "front",
+      toolId: tool.id!,
+      endpoint: tool.endpoint!,
+      args: { conversationId: "cnv_1", body: "Thanks!", channel_id: "cha_1" },
+      authHeaders: {},
+      allowedOrigin: ORIGIN,
+      transport: (request) => {
+        assertEquals(JSON.parse(request.init.body as string), {
+          body: "Thanks!",
+          channel_id: "cha_1",
+          mode: "shared",
+        });
+        return Promise.resolve(Response.json({ id: "msg_1" }));
       },
     });
   });

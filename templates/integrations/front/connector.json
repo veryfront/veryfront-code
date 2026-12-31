@@ -428,18 +428,19 @@
           },
           "author_id": {
             "type": "string",
-            "description": "ID of the teammate the draft is created for; defaults to the token's teammate"
+            "description": "ID of the teammate the draft is attributed to, e.g. tea_123; when omitted it is attributed to the API token"
           },
           "mode": {
             "type": "string",
-            "description": "private (visible to the author only, the default) or shared (visible to teammates with access)",
+            "default": "shared",
+            "description": "shared (the default, visible to teammates with access to the conversation) or private (visible to its author only)",
             "inputSchema": {
               "type": "string",
               "enum": [
                 "private",
                 "shared"
               ],
-              "description": "private (visible to the author only, the default) or shared (visible to teammates with access)"
+              "description": "shared (the default, visible to teammates with access to the conversation) or private (visible to its author only)"
             }
           }
         }
@@ -566,7 +567,7 @@
           },
           "author_id": {
             "type": "string",
-            "description": "ID of the teammate posting the comment; defaults to the token's teammate"
+            "description": "ID of the teammate the comment is attributed to, e.g. tea_123; when omitted it is attributed to the API token"
           },
           "is_pinned": {
             "type": "boolean",
