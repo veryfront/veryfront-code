@@ -130,6 +130,7 @@ import {
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
 import { fnv1aHash } from "#veryfront/utils/hash-utils.ts";
 import { ProjectWorker, type ProjectWorkerOptions } from "./project-worker.ts";
+import type { ProvisionalRender } from "./provisional-render.ts";
 import { ProjectRunnerSpares } from "./project-runner-spares.ts";
 import { RUNNER_USAGE_REPORT_INTERVAL_MS } from "./runner-frame-codec.ts";
 import {
@@ -477,10 +478,14 @@ const HANDOVER_MEMORY_RESERVE = 0.1;
 const MAX_SUCCESSOR_ATTEMPTS = 3;
 const SUCCESSOR_RETRY_MS = 2_000;
 
-/** The key callers use for a worker, whether it is the first or a successor. */
+/** Keeps provisional renders in workers of their own: throwing one away can end the worker. */
+const PROVISIONAL_KEY_SUFFIX = "#provisional";
+
+/** The key callers use for a worker, whatever the pool added to it. */
 function callerWorkerKey(workerKey: string): string {
   const index = workerKey.lastIndexOf(SUCCESSOR_KEY_SEPARATOR);
-  return index === -1 ? workerKey : workerKey.slice(0, index);
+  const key = index === -1 ? workerKey : workerKey.slice(0, index);
+  return key.endsWith(PROVISIONAL_KEY_SUFFIX) ? key.slice(0, -PROVISIONAL_KEY_SUFFIX.length) : key;
 }
 
 /** The kind of work a worker does; thread limits are counted per kind. */
@@ -532,6 +537,10 @@ interface PoolEntry {
   retireOnIdle: boolean;
   /** Set while this worker prepares to take over from `from`. */
   warmUp: { readonly from: PoolEntry; ready: boolean } | undefined;
+  /** A provisional render was thrown away: only what runs here finishes. */
+  drains: boolean;
+  /** Runs while accepted renders of a draining worker may still send requests. */
+  lingerTimer: ReturnType<typeof setInterval> | undefined;
   /** Successors started for this worker so far. */
   successorAttempts: number;
   /** No other one starts before this time. */
@@ -633,6 +642,15 @@ export interface WorkerExecuteOptions {
    */
   hostServices?: WorkerHostServices;
   /**
+   * Makes a page render provisional: the caller decides later whether its
+   * result counts, and may repeat it elsewhere. It never waits for a worker,
+   * and only a worker process takes it. These renders have workers of their own,
+   * as throwing one away can stop the worker. The caller must accept or discard
+   * each one, also when it fails. Not together with `hostServices`, which the
+   * worker calls without the gateway.
+   */
+  provisional?: ProvisionalRender;
+  /**
    * Rejects a cancelled request only once its project code has ended or its
    * worker stopped, for a caller that reports the code as stopped.
    */
@@ -669,6 +687,9 @@ export interface WorkerPoolDependencies {
 
 /** How soon to look again at a worker that was busy when its idle time ended. */
 const BUSY_IDLE_RETRY_MS = 1_000;
+
+/** How long requests that an accepted page left behind can go out of a draining worker. */
+const RENDER_LINGER_MS = 30_000;
 
 const FRAMED_SCOPE_PATTERN =
   /^veryfront-worker:v1:kind=\d+:[a-z]+:scope=(\d+:[A-Za-z0-9_=-]*):generation=/;
@@ -1335,6 +1356,14 @@ export class WorkerPool {
       isolatedSsrRendererModuleUrl: rendererModuleUrl ?? undefined,
       runner,
       ...(runner === "process" && this.runnerSpares ? { runnerSpares: this.runnerSpares } : {}),
+      ...(kind === "render" && runner === "process"
+        ? {
+          onProvisionalClose: (lingers: boolean) => {
+            const entry = this.pool.get(projectId);
+            if (entry?.worker === worker) this.drainWorker(projectId, entry, lingers);
+          },
+        }
+        : {}),
     });
 
     worker.start();
@@ -1358,6 +1387,8 @@ export class WorkerPool {
       overdueRequests: 0,
       retireOnIdle: false,
       warmUp: successorOf && { from: successorOf, ready: false },
+      drains: false,
+      lingerTimer: undefined,
       successorAttempts: 0,
       nextSuccessorAt: 0,
       handedOver: false,
@@ -1414,13 +1445,22 @@ export class WorkerPool {
   }
 
   private executeOnWorker(
-    projectId: string,
+    callerId: string,
     readPaths: string[],
     request: WorkerRequest,
     options: WorkerExecuteOptions,
-    callerKey = projectId,
+    callerKey = callerId,
   ): Promise<WorkerResponse> {
-    const { signal } = options;
+    const { provisional } = options;
+    if (provisional && options.hostServices) {
+      return Promise.reject(
+        new TypeError("A provisional render cannot use host services"),
+      );
+    }
+    const projectId = provisional ? `${callerId}${PROVISIONAL_KEY_SUFFIX}` : callerId;
+    const signal = provisional
+      ? AbortSignal.any([provisional.signal, ...(options.signal ? [options.signal] : [])])
+      : options.signal;
     let callerProjectKey: string | undefined;
     try {
       this.validateRequestModulePaths(readPaths, request);
@@ -1482,6 +1522,7 @@ export class WorkerPool {
               kind,
               signal,
               callBudget,
+              provisional === undefined,
             );
             if (callBudget !== undefined && admitted instanceof Promise) queuedAt = Date.now();
             // Immediate admission stays synchronous so the worker receives the
@@ -1511,6 +1552,7 @@ export class WorkerPool {
             options.hostServices,
             options.waitForStop,
             queuedAt,
+            provisional,
           );
 
           if (response.type !== "prepared-module-capacity") return response;
@@ -1555,7 +1597,7 @@ export class WorkerPool {
         free ??= key;
       } else if (entry.warmUp) {
         if (!entry.retirementRequested) warming = entry;
-      } else if (entry.handedOver || settled) {
+      } else if (entry.handedOver || entry.drains || settled) {
         continue;
       } else if (entry.retirementRequested || !entry.retireOnIdle) {
         current = entry;
@@ -1587,7 +1629,8 @@ export class WorkerPool {
     if (!draining || current?.retirementRequested || current?.activeRequests) {
       if (current) return current.workerKey;
       // A worker that has handed over takes nothing, even without its successor.
-      return this.pool.get(callerKey)?.handedOver ? free ?? callerKey : callerKey;
+      const first = this.pool.get(callerKey);
+      return first?.handedOver || first?.drains ? free ?? callerKey : callerKey;
     }
     const project = draining.projectKey;
     if (this.countProjectBusyThreads(project, kind) >= this.config.maxWorkerThreadsPerProject) {
@@ -2189,12 +2232,14 @@ export class WorkerPool {
 
     const idle = counted
       .filter(({ projectId, entry }) =>
-        this.pool.get(projectId) === entry && !entry.retirementRequested && !this.isBusy(entry)
+        this.pool.get(projectId) === entry && !this.isBusy(entry) &&
+        (!entry.retirementRequested || entry.lingerTimer !== undefined)
       )
       .sort((a, b) => a.entry.lastAccessedAt - b.entry.lastAccessedAt);
     let retired = 0;
     for (const { projectId, entry, bytes } of idle) {
       if (total <= budget) break;
+      this.stopLingering(entry);
       this.requestRetirement(projectId, entry, "runner_memory_total");
       total -= bytes;
       retired++;
@@ -2294,6 +2339,7 @@ export class WorkerPool {
     for (const [key, other] of this.pool) {
       if (other.warmUp?.from === entry) this.requestRetirement(key, other, reason);
     }
+    this.stopLingering(entry);
     this.requestRetirement(workerKey, entry, reason);
   }
 
@@ -2660,6 +2706,7 @@ export class WorkerPool {
     kind: WorkerWorkKind,
     signal?: AbortSignal,
     queueTimeoutMs = this.config.queueTimeoutMs,
+    mayWait = true,
   ): PoolEntry | Promise<PoolEntry> {
     let waitReason: Error;
     try {
@@ -2671,7 +2718,7 @@ export class WorkerPool {
       }
       return this.admitRequest(workerKey, readPaths, renderer, projectKey, kind);
     } catch (error) {
-      if (!this.canWaitOut(error, workerKey, kind)) throw error;
+      if (!mayWait || !this.canWaitOut(error, workerKey, kind)) throw error;
       waitReason = error as Error;
     }
 
@@ -2880,6 +2927,7 @@ export class WorkerPool {
     hostServices?: WorkerHostServices,
     waitForStop = false,
     queuedAt?: number,
+    provisional?: ProvisionalRender,
   ): Promise<WorkerResponse> {
     const release = Promise.withResolvers<never>();
     release.promise.catch(ignoreSettlement);
@@ -2888,13 +2936,16 @@ export class WorkerPool {
     let workerSettled: Promise<void> | undefined;
     let lingers: Promise<void> | undefined;
     let released = false;
+    /** The worker stays only to send what its accepted renders left behind. */
+    let abandoned = false;
     const onAbort = () => {
       if (!signal) return;
-      if (workerCancels || entry.activeRequests > 1) {
+      abandoned = provisional?.signal.aborted === true && entry.lingerTimer !== undefined;
+      if (workerCancels || abandoned || entry.activeRequests > 1) {
         released = true;
         release.reject(abortReason(signal));
         // A render that never ends must not hold the worker once it is alone.
-        if (entry.kind === "render" && workerSettled) {
+        if (entry.kind === "render" && workerSettled && !abandoned) {
           this.watchLingeringWork(projectId, entry, workerSettled, false);
         }
       } else {
@@ -2904,6 +2955,7 @@ export class WorkerPool {
     const run = () => {
       const pending = entry.worker.execute(admitModules(request, entry), {
         hostServices,
+        ...(provisional ? { provisional } : {}),
         ...(workerCancels
           ? {
             signal,
@@ -2947,7 +2999,8 @@ export class WorkerPool {
       return response;
     } finally {
       signal?.removeEventListener("abort", onAbort);
-      const settled = released ? workerSettled?.then(() => lingers) : lingers;
+      const stopped = released ? workerSettled?.then(() => lingers) : lingers;
+      const settled = abandoned ? lingers : stopped;
       // A disposable call keeps its admission until the private worker has stopped.
       if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) {
         if (settled !== undefined) await this.waitForCleanup(settled);
@@ -2955,7 +3008,7 @@ export class WorkerPool {
         this.disposableEntries.get(callerWorkerKey(projectId))?.delete(entry);
       }
       this.completeAfter(projectId, entry, bodyEnded ?? settled);
-      if (waitForStop) await settled;
+      if (waitForStop) await stopped;
     }
   }
 
@@ -3155,6 +3208,8 @@ export class WorkerPool {
 
   private isBusy(entry: PoolEntry): boolean {
     if (entry.activeRequests > 0) return true;
+    // Nobody waits for what else runs in a draining worker.
+    if (entry.lingerTimer !== undefined) return false;
     // Nothing is lost with a successor that still starts. It must not keep a
     // slot from a request once the old worker is gone, nor outlive its own.
     if (
@@ -3252,11 +3307,45 @@ export class WorkerPool {
     this.tryFinalizeRetirement(projectId, entry);
   }
 
+  /**
+   * Give a worker no other request. Requests that its accepted renders left
+   * behind can go out for a while, unless another worker needs the slot.
+   */
+  private drainWorker(workerKey: string, entry: PoolEntry, lingers: boolean): void {
+    entry.drains = true;
+    if (lingers && !this.shuttingDown && entry.lingerTimer === undefined) {
+      entry.lingerTimer = runOutsideRequests(() =>
+        setInterval(() => {
+          // A page that someone still waits for could be accepted and send, too.
+          if (entry.activeRequests > 0) return;
+          void this.terminateEntry(entry);
+          this.tryFinalizeRetirement(workerKey, entry);
+        }, RENDER_LINGER_MS)
+      );
+      unrefTimer(entry.lingerTimer);
+    }
+    this.requestRetirement(workerKey, entry, "render_discarded");
+    if (lingers) return;
+    // Every render still here was thrown away. Their callers hear of it first.
+    queueMicrotask(() => {
+      if (entry.lingerTimer !== undefined || this.isBusy(entry)) void this.terminateEntry(entry);
+    });
+  }
+
+  /** Stop a draining worker early, unless a caller still waits for a render there. */
+  private stopLingering(entry: PoolEntry): void {
+    if (entry.lingerTimer !== undefined && entry.activeRequests === 0) {
+      void this.terminateEntry(entry);
+    }
+  }
+
   private tryFinalizeRetirement(projectId: string, entry: PoolEntry): boolean {
     // Hold disposable admission until the runner's asynchronous shutdown has finished.
     if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) return false;
     if (this.pool.get(projectId) !== entry) return true;
-    if (!this.isTerminal(entry) && this.isBusy(entry)) return false;
+    if (!this.isTerminal(entry) && (this.isBusy(entry) || entry.lingerTimer !== undefined)) {
+      return false;
+    }
 
     if (this.pool.get(projectId) !== entry) return true;
 
@@ -3298,6 +3387,8 @@ export class WorkerPool {
   private terminateEntry(entry: PoolEntry): Promise<void> {
     if (entry.shutdown) return entry.shutdown;
     clearTimeout(entry.idleTimer);
+    clearInterval(entry.lingerTimer);
+    entry.lingerTimer = undefined;
 
     let workerShutdown: Promise<void>;
     try {
@@ -3401,6 +3492,7 @@ export class WorkerPool {
         const [projectId, entry] = entries[i]!;
         if (this.pool.get(projectId) !== entry) continue;
 
+        this.stopLingering(entry);
         this.requestRetirement(projectId, entry, "host_memory_pressure");
         entry.runInContext(() =>
           logger.debug("Retired worker due to host memory pressure", {

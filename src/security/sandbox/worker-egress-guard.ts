@@ -52,6 +52,8 @@ import type {
   WorkerEgressPinnedFetch,
   WorkerEgressRedirect,
 } from "./worker-egress-types.ts";
+import type { ProvisionalRenderGate } from "./provisional-render.ts";
+import { currentRenderMark } from "./worker-render-mark.ts";
 import { fetchWithPinnedAddresses } from "#veryfront/platform/compat/http/pinned-fetch.ts";
 import {
   assertNativeRequestProcessing,
@@ -819,6 +821,8 @@ const MAX_WORKER_EGRESS_SOCKS_CONNECTIONS = 32;
 const MAX_WORKER_EGRESS_BROKER_REQUESTS = 32;
 const SOCKS_HANDSHAKE_TIMEOUT_MS = 10_000;
 const SOCKS_RELAY_BUFFER_BYTES = 16 * 1024;
+const PROVISIONAL_REQUEST_REFUSED =
+  "Worker network egress blocked: until its render is accepted, a page can only send GET and HEAD requests";
 
 function trackHandler(
   handlers: Set<Promise<void>>,
@@ -881,6 +885,7 @@ async function relayTcpConnections(
   left: Deno.Conn,
   right: Deno.Conn,
   shutdownSignal: AbortSignal,
+  admitsLeft: () => boolean = () => true,
 ): Promise<void> {
   const failureController = new AbortController();
   const signal = AbortSignal.any([shutdownSignal, failureController.signal]);
@@ -899,6 +904,9 @@ async function relayTcpConnections(
         if (read === null) {
           await destination.closeWrite();
           return;
+        }
+        if (source === left && !admitsLeft()) {
+          throw new WorkerEgressBlockedError(PROVISIONAL_REQUEST_REFUSED);
         }
         await writeAll(destination, buffer.subarray(0, read));
       }
@@ -1340,6 +1348,7 @@ export function startWorkerEgressSocksProxy(
   options: WorkerEgressGuardOptions = {},
   runtimeOverride?: Partial<PinnedEgressRuntime>,
   socketPath?: string,
+  renderGate?: ProvisionalRenderGate,
 ): WorkerEgressSocksProxy {
   const runtime = getPinnedEgressRuntime(runtimeOverride);
   let listener: Deno.TcpListener;
@@ -1392,6 +1401,8 @@ export function startWorkerEgressSocksProxy(
     let responseStarted = false;
     try {
       if (!await authenticateSocksClient(downstream, username, password)) return;
+      const admits = () => renderGate?.admitsUnmarked() ?? true;
+      if (!admits()) throw new WorkerEgressBlockedError(PROVISIONAL_REQUEST_REFUSED);
       const target = await readSocksTarget(downstream);
       const handshakeSignal = AbortSignal.any([
         controller.signal,
@@ -1417,7 +1428,7 @@ export function startWorkerEgressSocksProxy(
         new Uint8Array([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]),
       );
 
-      await relayTcpConnections(downstream, upstream, controller.signal);
+      await relayTcpConnections(downstream, upstream, controller.signal, admits);
     } catch {
       if (!responseStarted) {
         await writeAll(
@@ -1441,6 +1452,8 @@ export function startWorkerEgressSocksProxy(
       try {
         const connection = await listener.accept();
         if (handlers.size >= MAX_WORKER_EGRESS_SOCKS_CONNECTIONS) {
+          // A connection dropped here must not go unnoticed by an undecided render.
+          renderGate?.admitsUnmarked();
           safeClose(connection);
           continue;
         }
@@ -1465,6 +1478,7 @@ const MAX_EGRESS_REDIRECTS = 20;
 const BROKER_AUTH_HEADER = "x-veryfront-egress-auth";
 const BROKER_TARGET_HEADER = "x-veryfront-egress-target";
 const BROKER_ERROR_HEADER = "x-veryfront-egress-error";
+const BROKER_RENDER_HEADER = "x-veryfront-egress-render";
 const BROKER_CONTENT_ENCODING_HEADER = "x-veryfront-egress-content-encoding";
 const BROKER_CONTENT_LENGTH_HEADER = "x-veryfront-egress-content-length";
 
@@ -1553,6 +1567,11 @@ async function fetchThroughHttpBroker(
   IntrinsicReflectApply(HeadersDelete, headers, ["content-length"]);
   IntrinsicReflectApply(HeadersSet, headers, [BROKER_AUTH_HEADER, broker.token]);
   IntrinsicReflectApply(HeadersSet, headers, [BROKER_TARGET_HEADER, targetUrl]);
+  IntrinsicReflectApply(HeadersDelete, headers, [BROKER_RENDER_HEADER]);
+  const renderMark = currentRenderMark();
+  if (renderMark !== undefined) {
+    IntrinsicReflectApply(HeadersSet, headers, [BROKER_RENDER_HEADER, renderMark]);
+  }
 
   const brokerInit = createNativeRequestInit(init, {
     headers,
@@ -2067,6 +2086,8 @@ export function startWorkerEgressBroker(
    * caller owns it and removes it; without one the broker makes its own.
    */
   socketDirectoryOverride?: string,
+  /** Set for a worker that gets provisional renders. It must use socket files. */
+  renderGate?: ProvisionalRenderGate,
 ): WorkerEgressBroker {
   const runtime = getPinnedEgressRuntime(runtimeOverride);
   const deno = getDenoRuntime();
@@ -2113,7 +2134,7 @@ export function startWorkerEgressBroker(
     try {
       workerSocks = socksSocketPath === undefined
         ? socks
-        : startWorkerEgressSocksProxy(options, runtime, socksSocketPath);
+        : startWorkerEgressSocksProxy(options, runtime, socksSocketPath, renderGate);
     } catch (error) {
       socks.close();
       throw error;
@@ -2134,17 +2155,27 @@ export function startWorkerEgressBroker(
   const activeRequests = new Set<BrokerRequestLease>();
   let open = true;
 
+  const hasToken = (request: Request) =>
+    constantTimeEqual(
+      new TextEncoder().encode(request.headers.get(BROKER_AUTH_HEADER) ?? ""),
+      tokenBytes,
+    );
+  const renderAdmits = (request: Request) =>
+    renderGate?.admitsRequest(request.method, request.headers.get(BROKER_RENDER_HEADER)) ?? true;
+
   const handleAdmittedRequest = async (
     request: Request,
     signal: AbortSignal,
+    ended: Promise<void>,
   ): Promise<Response> => {
-    const receivedToken = new TextEncoder().encode(request.headers.get(BROKER_AUTH_HEADER) ?? "");
-    if (!constantTimeEqual(receivedToken, tokenBytes)) {
+    if (!hasToken(request)) {
       return brokerErrorResponse(
         "Worker network egress broker authentication failed",
         403,
       );
     }
+    if (!renderAdmits(request)) return brokerErrorResponse(PROVISIONAL_REQUEST_REFUSED, 403);
+    renderGate?.trackWrite(request.method, ended);
 
     const target = request.headers.get(BROKER_TARGET_HEADER);
     let targetUrl: URL;
@@ -2161,6 +2192,7 @@ export function startWorkerEgressBroker(
     const headers = new Headers(request.headers);
     headers.delete(BROKER_AUTH_HEADER);
     headers.delete(BROKER_TARGET_HEADER);
+    headers.delete(BROKER_RENDER_HEADER);
     headers.delete(BROKER_ERROR_HEADER);
     headers.delete(BROKER_CONTENT_ENCODING_HEADER);
     headers.delete(BROKER_CONTENT_LENGTH_HEADER);
@@ -2228,7 +2260,7 @@ export function startWorkerEgressBroker(
         controller.signal,
         lease.signal,
       ]);
-      const response = await handleAdmittedRequest(request, signal);
+      const response = await handleAdmittedRequest(request, signal, lease.completion);
       if (lease.signal.aborted || controller.signal.aborted) {
         await response.body?.cancel().catch(() => undefined);
         lease.release();
@@ -2246,6 +2278,8 @@ export function startWorkerEgressBroker(
       return brokerErrorResponse("Worker egress broker closed", 503);
     }
     if (activeRequests.size >= MAX_WORKER_EGRESS_BROKER_REQUESTS) {
+      // A request dropped here must not go unnoticed by its undecided render either.
+      if (renderGate && hasToken(request)) renderAdmits(request);
       return brokerErrorResponse(
         "Worker network egress blocked: broker request admission limit reached",
         429,
