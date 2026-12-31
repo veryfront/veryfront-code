@@ -137,6 +137,29 @@ export class FileListIndex {
     cacheKey?: string,
     contentContext?: ResolvedContentContext | null,
   ): boolean {
+    if (!this.isFreshFor(cacheKey, contentContext)) return false;
+    return !this.pathSet!.has(normalizedPath);
+  }
+
+  /**
+   * Inline content the index already built for this scope holds for the path.
+   *
+   * Same contract as `isKnownMissing`: memory only, and `undefined` for
+   * anything short of a fresh index for the same scope and source snapshot.
+   */
+  peekContent(
+    normalizedPath: string,
+    cacheKey?: string,
+    contentContext?: ResolvedContentContext | null,
+  ): string | undefined {
+    if (!this.isFreshFor(cacheKey, contentContext)) return undefined;
+    return this.index!.get(normalizedPath);
+  }
+
+  private isFreshFor(
+    cacheKey?: string,
+    contentContext?: ResolvedContentContext | null,
+  ): boolean {
     if (!this.index || !this.pathSet || !this.indexFresh) return false;
     if (this.indexScopeKey !== (cacheKey ?? null)) return false;
     if (Date.now() - this.indexBuiltAt >= INDEX_STALENESS_LIMIT_MS) return false;
@@ -144,8 +167,7 @@ export class FileListIndex {
       this.indexSnapshotVersion === undefined ||
       this.indexSnapshotVersion !== this.getSnapshotVersion?.()
     ) return false;
-    if (this.isSourceInvalidated?.(contentContext)) return false;
-    return !this.pathSet.has(normalizedPath);
+    return !this.isSourceInvalidated?.(contentContext);
   }
 
   async findFirstWithContent(
