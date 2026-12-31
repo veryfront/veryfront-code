@@ -748,6 +748,7 @@ describe("executor runtime preparation", () => {
       toolResultContext: resultContextLimits,
       knowledge: knowledgeSelector,
       knowledgeSearchFirst: false,
+      security: { output: { filterStreamedPII: true } },
       mcpServers: [{
         kind: "veryfront-studio",
         required: false,
@@ -820,6 +821,7 @@ describe("executor runtime preparation", () => {
       assertEquals(prepared.ok, true);
       assertEquals(capturedInput?.options.knowledge, knowledgeSelector);
       assertEquals(capturedInput?.options.knowledgeSearchFirst, false);
+      assertEquals(capturedInput?.options.security, { output: { filterStreamedPII: true } });
       assertEquals(capturedInput?.options.toolLoading, "eager");
       assertEquals(capturedInput?.options.toolResultContext, resultContextLimits);
 

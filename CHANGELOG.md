@@ -6,6 +6,55 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: Choose whether streamed answers are masked
+
+Streamed answers are not masked by default. This covers `stream()`, AG-UI, run
+events, `onChunk` and the saved conversation. Complete answers from `generate()`
+and the final `text` that `agent()` passes to `onFinish` are still masked by
+default. Reasoning text is never masked.
+
+To mask email addresses, phone numbers, US Social Security numbers and card
+numbers in streamed answers, set this on the agent:
+
+```ts
+export default agent({
+  system: "You are a support agent.",
+  security: { output: { filterStreamedPII: true } },
+});
+```
+
+With the option on, sub-agents that run inside the agent are masked too, unless
+they turn it off themselves. The agents guide lists where that has no effect. A sub-agent that runs as its own project
+run needs its own setting. The run logs a warning that names it.
+
+`security: false` still disables all default protections. A `security` setting
+that has no effect, such as a misspelled name, now logs a warning.
+
+Existing configurations stay valid. If you read `agent.config.security`, handle
+an object as well as `false`.
+
+Affected exports
+
+- `./agent#Agent changed`
+- `./agent#AgentConfig changed`
+
+### Fixed: Phone masking leaves plain numbers unchanged
+
+Masked answers no longer show `[PHONE]` in place of 10 digits without a leading
+`+` or separators, such as a timestamp or an ID in a URL, or in place of a decimal
+such as `555.1234567`. SSH remotes such as `git@example.com:org/repo.git` and
+`ssh://git@example.com/org/repo.git` also stay unchanged. Numbers
+such as `(555) 123-4567` and `+1 5551234567` are now masked in full. Do not
+rely on this rule to mask phone numbers written as 10 digits without formatting,
+or with a leading `+` and no separator, such as `+15551234567`.
+
+### Fixed: Masking keeps structured output valid
+
+With an `outputSchema`, masked answers stay valid JSON. Strings and object keys are
+masked, and everything else stays as the model wrote it, including large numbers.
+Keys that get the same label are numbered, such as `[EMAIL]` and `[EMAIL_2]`. An
+answer fails with an error if a number is a valid card number.
+
 ### Fixed: MDX providers apply to runtime pages
 
 `MDXProvider` from `veryfront/mdx` now supplies component overrides to pages

@@ -211,12 +211,15 @@ export function buildLocalTools(
         delegates: binding.delegateIds,
         selfId: agentConfig?.id ?? taskContext.agentId ?? "veryfront",
         taskContext,
+        security: options.security,
       });
       copyOwnDataTools(tools, markTrustedHostToolSet(delegateTools));
     } else {
       // Generic invoke_agent remains the platform tool for dynamic agent
       // selection. Explicit scoped delegate bindings opt into fixed targets.
-      const invokeAgentTool = createInvokeAgentTool(context, taskContext);
+      const invokeAgentTool = createInvokeAgentTool(context, taskContext, {
+        inheritedSecurity: options.security,
+      });
       copyOwnDataTools(
         tools,
         withPlatformHostToolAliases(

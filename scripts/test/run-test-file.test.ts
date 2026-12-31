@@ -552,3 +552,19 @@ describe("buildTestFileCommandArgs leak tracing", () => {
     );
   });
 });
+
+describe("test:file mutable Error tracing", () => {
+  it("keeps sanitizers and tracing separate for an isolated hostile-global file", () => {
+    const hostile =
+      "src/server/handlers/request/project-run-execute.handler.test.ts";
+    const groups = buildTestFileCommandArgGroups([
+      "src/peer.test.ts",
+      "./" + hostile,
+    ]);
+    assertEquals(groups.length, 2);
+    assertEquals(groups[0]!.includes("--trace-leaks"), true);
+    assertEquals(groups[1]!.includes("--trace-leaks"), false);
+    assertEquals(groups[1]!.includes("--preload=src/testing/preload.ts"), true);
+    assertEquals(groups[1]!.some((arg) => arg.includes("sanitize")), false);
+  });
+});

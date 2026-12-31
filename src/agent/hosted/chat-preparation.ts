@@ -1,3 +1,4 @@
+import type { AgentSecurityConfig } from "#veryfront/agent/agent-security-config.ts";
 import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { resolveProviderNativeToolProvider } from "../runtime/provider-native-tool-inventory.ts";
 import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
@@ -194,6 +195,7 @@ export type HostedChatRuntimeCreationPreparationInput<TRuntimeAgentDefinition> =
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
     knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
+    security?: AgentSecurityConfig;
     /** Checked in full when the runtime is built, as a rule from the agent file is. */
     toolApproval?: unknown;
   };
@@ -643,6 +645,7 @@ export async function prepareHostedChatRuntimeCreationOptions<
       ...(input.agentConfig.knowledgeSearchFirst !== undefined
         ? { knowledgeSearchFirst: input.agentConfig.knowledgeSearchFirst }
         : {}),
+      ...(input.agentConfig.security !== undefined ? { security: input.agentConfig.security } : {}),
       ...(input.agentConfig.toolApproval !== undefined
         ? { toolApproval: input.agentConfig.toolApproval as AgentConfig["toolApproval"] }
         : {}),
@@ -772,6 +775,7 @@ export async function prepareHostedChatExecution<
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
     knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
+    security?: AgentSecurityConfig;
     /** Checked in full when the runtime is built, as a rule from the agent file is. */
     toolApproval?: unknown;
   },

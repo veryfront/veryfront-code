@@ -2753,6 +2753,56 @@ it("hosted runtime retains authored parallel tool control with unchanged tool gr
   }
 });
 
+for (
+  const [security, expected] of [
+    [undefined, "Contact user@example.org"],
+    [{ output: { filterStreamedPII: false } }, "Contact user@example.org"],
+    [{ output: { filterStreamedPII: true } }, "Contact [EMAIL]"],
+  ] as const
+) {
+  it(`hosted runtime streams "${expected}" with security ${JSON.stringify(security)}`, async () => {
+    const model = scriptedModel([{
+      parts: [
+        { type: "text-delta", text: "Contact user@" },
+        { type: "text-delta", text: "example.org" },
+        { type: "finish", finishReason: "stop" },
+      ],
+    }], { provider: "test", modelId: "test/mask" });
+    clearModelProviders();
+    registerModelProvider("test", () => model);
+    try {
+      const runtime = await createDefaultHostedChatRuntime({
+        sourceIntegrationPolicy: denyAllSourceIntegrationPolicy,
+        options: {
+          projectId: "project-mask",
+          authToken: "fixture-token",
+          instructions: "Fixture instructions.",
+          model: "test/mask",
+          allowedTools: [],
+          ...(security === undefined ? {} : { security }),
+        },
+        config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+        buildLocalTools: () => ({}),
+        createRemoteToolSource: emptyRemoteSource,
+        preloadLatestConversationUserText: false,
+      });
+      let text = "";
+      await withMockFetch(() => Promise.resolve(Response.json({ tools: [] })), async () => {
+        const result = await runtime.agent.stream({
+          messages: [],
+          abortSignal: new AbortController().signal,
+        });
+        for await (const chunk of result.toUIMessageStream()) {
+          if (chunk.type === "text-delta") text += chunk.delta;
+        }
+      });
+      assertEquals(text, expected);
+    } finally {
+      clearModelProviders();
+    }
+  });
+}
+
 it("prepared hosted runtime converts tools for the assembly's target when the model has no cloud facts", async () => {
   const modelId = "veryfront-cloud/google/prepared-tool-schema-target";
   let names: string[] = [];

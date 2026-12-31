@@ -363,6 +363,11 @@ export async function createRuntimeAgentDefinitionFromAgent(
   const mcpServers = resolveSerializableMcpServers(config.mcpServers);
   const system = await resolveAgentSystem(config.system);
   const skills = snapshotSerializableSkillSelector(config.skills);
+  // A definition has no `security: false`. Keep that streamed answers are not masked,
+  // so that a sub-agent does not take over masking from its caller.
+  const security = config.security === false
+    ? { output: { filterStreamedPII: false } }
+    : config.security;
 
   return withAbsoluteAvatarUrl({
     id: runtimeAgent.id,
@@ -396,6 +401,8 @@ export async function createRuntimeAgentDefinitionFromAgent(
     ...(config.knowledgeSearchFirst === undefined
       ? {}
       : { knowledgeSearchFirst: config.knowledgeSearchFirst }),
+    // Hosted runs keep the default protections, so `false` is not carried over.
+    ...(security ? { security } : {}),
     ...(config.toolApproval === undefined
       ? {}
       : { toolApproval: describeAgentToolApprovalRules(config.toolApproval, runtimeAgent.id) }),

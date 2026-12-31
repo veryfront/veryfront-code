@@ -5,6 +5,7 @@ import {
   buildTestProcessEnv,
   DENO_TEST_ENV,
   denoBatchFailureFlags,
+  denoLeakTraceFlags,
   hasDenoPermissionFlag,
   LOOPBACK_TEST_PERMISSIONS,
   partitionDenoSuiteFiles,
@@ -276,7 +277,7 @@ export function buildDenoSuiteCommandArgs(
     "test",
     ...(profile.preload ? ["--preload=src/testing/preload.ts"] : []),
     "--no-check",
-    ...(profile.traceLeaks ? ["--trace-leaks"] : []),
+    ...(profile.traceLeaks ? denoLeakTraceFlags(files) : []),
     ...(parallel ? ["--parallel"] : []),
     ...(profile.network === "loopback" ? LOOPBACK_TEST_PERMISSIONS : [
       "--allow-all",

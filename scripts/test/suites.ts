@@ -211,6 +211,9 @@ export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
 const PROJECT_CODE_MARKER_TEST =
   "tests/integration/security/project-code-marker.test.ts";
 
+const MUTABLE_ERROR_TEST =
+  "src/server/handlers/request/project-run-execute.handler.test.ts";
+
 /**
  * Files that need a process of their own.
  *
@@ -227,6 +230,7 @@ const PROJECT_CODE_MARKER_TEST =
  * that file fails.
  */
 const PROCESS_ISOLATED_TEST_FILES = new Set([
+  MUTABLE_ERROR_TEST,
   // Reads the source tree twice; CLI startup fixtures create and remove source
   // copies there. Finish their batches before this audit walks and reads paths.
   "tests/integration/ci/process-isolated-cwd.test.ts",
@@ -294,6 +298,15 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/semantic-unit-boundary/cli/scaffold/missing-parent-race.test.ts",
   "tests/integration/semantic-unit-boundary/cli/shared/project-api-url.test.ts",
 ]);
+
+/** Keep optional stack capture out of the isolated test that replaces global Error. */
+export function denoLeakTraceFlags(files: readonly string[]): string[] {
+  // Deno's timer stack capture constructs the mutable global Error after scheduling.
+  // A non-callable Error makes tracing throw before the caller can clear its timer.
+  return files.length === 1 && files[0] === MUTABLE_ERROR_TEST
+    ? []
+    : ["--trace-leaks"];
+}
 
 /** Whether a test file runs alone in its own Deno process. */
 export function isProcessIsolatedTestFile(file: string): boolean {
