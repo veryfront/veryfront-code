@@ -46,6 +46,47 @@ describe("streamed assistant PII", () => {
     assertEquals([...text].map(filter.push).join("") + filter.flush(), expected);
   });
 
+  it("keeps email boundaries in complete and streamed text", () => {
+    const text = "Mail +Ada.L@example.org,Bob@example.net and C@example.edu-D@example.co. " +
+      "An incomplete address hi@example.c stays visible.";
+    const expected = "Mail +[EMAIL],[EMAIL] and [EMAIL][EMAIL]. " +
+      "An incomplete address hi@example.c stays visible.";
+    assertEquals(filterOutputPII(text), expected);
+    const filter = createStreamingPIIFilter();
+    assertEquals([...text].map(filter.push).join("") + filter.flush(), expected);
+  });
+
+  it("masks addresses throughout a long generated and streamed answer", async () => {
+    const paragraph = "The appointment was confirmed. Contact ";
+    const repeats = 6_000;
+    const text = `${paragraph}desk@example.org or support@example.net.\n`.repeat(repeats);
+    const expected = `${paragraph}[EMAIL] or [EMAIL].\n`.repeat(repeats);
+    const parts = [];
+    for (let start = 0; start < text.length; start += 1_024) {
+      parts.push({ type: "text-delta" as const, text: text.slice(start, start + 1_024) });
+    }
+    const model = scriptedModel([
+      { text },
+      { parts: [...parts, { type: "finish", finishReason: "stop" }] },
+    ], { modelId: "openai/gpt-5.4" });
+    const assistant = agent({
+      model: model.modelId,
+      system: "Answer the question.",
+      tools: false,
+      skills: false,
+      resolveModelTransport: async () => ({ model }),
+    });
+    const request = { input: "Who should I contact?", maxOutputTokens: 128_000 };
+    const generated = await assistant.generate(request);
+    const chunks: string[] = [];
+    const stream = await assistant.stream({ ...request, onChunk: (chunk) => chunks.push(chunk) });
+    await stream.toDataStreamResponse().text();
+
+    assertEquals(model.calls.map((options) => options.maxOutputTokens), [128_000, 128_000]);
+    assertEquals(generated.text, expected);
+    assertEquals(chunks.join(""), expected);
+  });
+
   it("masks partial schema text without replacing the schema validation verdict", async () => {
     const partial = '{"email":"user@example.org';
     const expected = '{"email":"[EMAIL]';

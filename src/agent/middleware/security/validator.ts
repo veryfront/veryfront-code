@@ -1,6 +1,7 @@
 import {
   privateTextCharCodeAt,
   privateTextCodePointAt,
+  privateTextIndexOf,
   privateTextSlice,
   privateTextTrim,
   privateTextTrimStart,
@@ -150,7 +151,6 @@ const PII_REPLACEMENTS: Array<{
   /** Extra check on a match. A rejected match stays as it is. */
   accept?: (match: string) => boolean;
 }> = [
-  { pattern: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, label: "[EMAIL]" },
   {
     pattern: /\b(\+\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g,
     label: "[PHONE]",
@@ -212,6 +212,53 @@ const objectEntries = Object.entries;
 const regexpExec = RegExp.prototype.exec;
 const regexpReplace = RegExp.prototype[Symbol.replace];
 const applyRegExp = Reflect.apply;
+
+function isAsciiWord(code: number): boolean {
+  const lowercase = code | 32;
+  return (lowercase >= 97 && lowercase <= 122) || (code >= 48 && code <= 57) || code === 95;
+}
+
+function isEmailLocalCharacter(code: number): boolean {
+  return isAsciiWord(code) || code === 46 || code === 37 || code === 43 || code === 45;
+}
+
+function maskEmailAddresses(input: string): string {
+  const domain = /[A-Z0-9.-]+\.[A-Z]{2,}\b/iy;
+  const parts: string[] = [];
+  let cursor = 0;
+  // Both halves exclude @. Starting with that delimiter bounds the search on
+  // either side to the neighboring delimiters, with one domain match per @.
+  for (
+    let at = privateTextIndexOf(input, "@");
+    at !== -1;
+    at = privateTextIndexOf(input, "@", at + 1)
+  ) {
+    let start = at;
+    while (start > cursor && isEmailLocalCharacter(privateTextCharCodeAt(input, start - 1))) {
+      start--;
+    }
+    // Find the first word boundary in the local part, including a boundary
+    // immediately after a previous match.
+    while (
+      start < at &&
+      isAsciiWord(privateTextCharCodeAt(input, start - 1)) ===
+        isAsciiWord(privateTextCharCodeAt(input, start))
+    ) {
+      start++;
+    }
+    if (start === at) continue;
+
+    domain.lastIndex = at + 1;
+    if (!applyRegExp(regexpExec, domain, [input])) continue;
+
+    pushPrivateArray(parts, privateTextSlice(input, cursor, start));
+    pushPrivateArray(parts, "[EMAIL]");
+    cursor = domain.lastIndex;
+  }
+  if (cursor === 0) return input;
+  pushPrivateArray(parts, privateTextSlice(input, cursor));
+  return joinPrivateArray(parts, "");
+}
 
 function replacePrivatePattern(
   input: string,
@@ -464,7 +511,7 @@ export function filterOutputPII(output: string, json = false): string {
     }
     return privateJsonStringify(value);
   }
-  let filtered = output;
+  let filtered = maskEmailAddresses(output);
   for (let index = 0; index < PII_REPLACEMENTS.length; index++) {
     const { pattern, label, accept } = PII_REPLACEMENTS[index]!;
     filtered = replacePrivatePattern(
