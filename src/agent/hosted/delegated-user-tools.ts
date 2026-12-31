@@ -318,6 +318,16 @@ function projectSearchSummary(body: unknown): unknown {
   };
 }
 
+/** Shared-agent list results keep discovery fields; the detail view reads tools and skills. */
+function sharedAgentSearchSummary(body: unknown): unknown {
+  if (!isPlainRecord(body) || !Array.isArray(body.data)) return body;
+  const pageInfo = isPlainRecord(body.page_info) ? body.page_info : undefined;
+  return {
+    data: body.data.map((agent) => pickStrings(agent, ["id", "name", "description"])),
+    ...(pageInfo ? { page_info: { next: pageInfo.next ?? null } } : {}),
+  };
+}
+
 /** A project as the model reads it: its budget limit in credits only, without the deprecated USD limit. */
 function projectCreditsOnly(body: unknown): unknown {
   if (!isPlainRecord(body) || !isPlainRecord(body.budget)) return body;
@@ -1165,14 +1175,16 @@ const getAgentSharingReadSchema = defineSchema((v) =>
     account_id: v.string().uuid()
       .describe("UUID of the account the agent is shared in. Required: never guess it."),
     view: v.enum(SHARING_READ_VIEWS).describe(
-      "shared_agents: agents shared with the person in this account (q searches names; no project needed). shared_agent: one of those agents with its description and tools (needs publication_id). project_publications: the shared agents published from one project (needs project_reference). publication: one shared agent, with its state and revision. audience: who can use it now, with its revision (its named members are a page: limit and cursor continue it). candidates: account members who could be added (q searches names and emails).",
+      "shared_agents: agents shared with the person in this account (q searches names and descriptions; no project needed). shared_agent: one of those agents with its description and tools (needs publication_id). project_publications: the shared agents published from one project (needs project_reference). publication: one shared agent, with its state and revision. audience: who can use it now, with its revision (its named members are a page: limit and cursor continue it). candidates: account members who could be added (q searches names and emails).",
     ),
     project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("project_publications only: project UUID or slug."),
     publication_id: v.string().uuid().optional()
       .describe("shared_agent, publication, audience and candidates: UUID of the shared agent."),
     q: v.string().min(1).max(MAX_SEARCH_CHARS).optional()
-      .describe("shared_agents: agent name search. candidates: member name and email search."),
+      .describe(
+        "shared_agents: agent name and description search. candidates: member name and email search.",
+      ),
     ...pageFields(v),
   }).strict()
 );
@@ -1198,7 +1210,7 @@ function agentSharingReadPath(input: AgentSharingReadInput): string {
       if (input.publication_id !== undefined) {
         throw INVALID_ARGUMENT.create({ detail: "shared_agents takes no publication_id" });
       }
-      return buildPath(directory, { ...page, q: input.q });
+      return buildPath(directory, { ...page, search: input.q });
     }
     if (
       input.publication_id === undefined || input.q !== undefined || input.limit !== undefined ||
@@ -1217,7 +1229,7 @@ function agentSharingReadPath(input: AgentSharingReadInput): string {
       });
     }
     if (input.q !== undefined) {
-      throw INVALID_ARGUMENT.create({ detail: "q is only for candidates" });
+      throw INVALID_ARGUMENT.create({ detail: "q is only for shared_agents and candidates" });
     }
     const project = requirePathSegment(input.project_reference, "project_reference");
     return buildPath(`/accounts/${account}/projects/${project}/agent-publications`, page);
@@ -1234,7 +1246,7 @@ function agentSharingReadPath(input: AgentSharingReadInput): string {
     return buildPath(`${publication}/audience/candidates`, { ...page, q: input.q });
   }
   if (input.q !== undefined) {
-    throw INVALID_ARGUMENT.create({ detail: "q is only for candidates" });
+    throw INVALID_ARGUMENT.create({ detail: "q is only for shared_agents and candidates" });
   }
   // The audience's named members are a page: limit and cursor continue it.
   if (input.view === "audience") return buildPath(`${publication}/audience/people`, page);
@@ -2211,10 +2223,11 @@ function createCapabilityTools(
       id: "user_agent_sharing_read",
       description: AGENT_SHARING_READ_DESCRIPTION,
       inputSchema: getAgentSharingReadSchema(),
-      execute: (input, context) => {
+      execute: async (input, context) => {
         requireStillGranted("agents.sharing.read");
         requireStillGranted("approvals.read");
-        return readJson(api, agentSharingReadPath(input), context);
+        const body = await readJson(api, agentSharingReadPath(input), context);
+        return input.view === "shared_agents" ? sharedAgentSearchSummary(body) : body;
       },
     });
   }

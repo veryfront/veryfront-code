@@ -2949,7 +2949,7 @@ describe("agent/hosted/delegated-user-tools agent sharing tools", () => {
       [
         { view: "shared_agents", q: "Payments", limit: 10, cursor: "c1" },
         `/accounts/${ACCOUNT_ID}/agents`,
-        "?limit=10&cursor=c1&q=Payments",
+        "?limit=10&cursor=c1&search=Payments",
       ],
       [
         { view: "shared_agent", publication_id: PUBLICATION_ID },
@@ -2990,6 +2990,41 @@ describe("agent/hosted/delegated-user-tools agent sharing tools", () => {
     assertEquals(calls.some((call) => call.url.pathname.includes("delegated-approvals")), false);
   });
 
+  it("summarizes shared-agent pages and keeps full details for a single agent", async () => {
+    const agent = {
+      id: PUBLICATION_ID,
+      name: "Payments Desk",
+      description: "Helps with payment questions",
+      tools: [{ name: "lookup_payment", description: "Find a payment" }],
+      skills: [{ examples: ["large example".repeat(1000)] }],
+      knowledge_documents: [{ content: "large document".repeat(1000) }],
+    };
+    const page = { data: [agent], page_info: { next: "next-page", prev: null, total: 1 } };
+    const { client } = grantedApi(
+      grantWith(ALL),
+      (call) => Response.json(call.url.pathname.endsWith(PUBLICATION_ID) ? agent : page),
+    );
+    const tools = createHostedDelegatedUserTools(client, fakeClock());
+    assertEquals(
+      await execute(tools, "user_agent_sharing_read", {
+        account_id: ACCOUNT_ID,
+        view: "shared_agents",
+      }),
+      {
+        data: [{ id: PUBLICATION_ID, name: agent.name, description: agent.description }],
+        page_info: { next: "next-page" },
+      },
+    );
+    assertEquals(
+      await execute(tools, "user_agent_sharing_read", {
+        account_id: ACCOUNT_ID,
+        view: "shared_agent",
+        publication_id: PUBLICATION_ID,
+      }),
+      agent,
+    );
+  });
+
   it("refuses a sharing read whose inputs do not fit its view, before anything is sent", async () => {
     const { calls, client } = grantedApi(grantWith(ALL), () => Response.json({}));
     const tools = createHostedDelegatedUserTools(client, fakeClock());
@@ -3000,6 +3035,7 @@ describe("agent/hosted/delegated-user-tools agent sharing tools", () => {
         { view: "shared_agent" },
         { view: "shared_agent", publication_id: PUBLICATION_ID, q: "Payments" },
         { view: "shared_agent", publication_id: PUBLICATION_ID, cursor: "c1" },
+        { view: "shared_agent", publication_id: PUBLICATION_ID, limit: 10 },
         { view: "shared_agent", publication_id: PUBLICATION_ID, project_reference: "p" },
         { view: "project_publications" },
         { view: "project_publications", project_reference: "p", publication_id: PUBLICATION_ID },
