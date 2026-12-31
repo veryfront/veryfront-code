@@ -54,8 +54,10 @@ function assetSource(asset: string): string {
 }
 
 interface Site {
-  /** The release that page data comes from. */
+  /** The release that documents come from. */
   release: string;
+  /** The release that page data comes from, if another. */
+  dataRelease?: string;
   lists: "own" | "full";
   /** Asset answers wait for this. */
   hold?: { asset: string; until: Promise<void> };
@@ -111,7 +113,7 @@ function serve(site: Site): Deno.HttpServer<Deno.NetAddr> {
       const data = /^\/_veryfront\/page-data\/(\w)\.json$/.exec(pathname);
       if (data) {
         return answer(
-          JSON.stringify(dataOf(site, site.release, data[1]!)),
+          JSON.stringify(dataOf(site, site.dataRelease ?? site.release, data[1]!)),
           "application/json",
         );
       }
@@ -173,9 +175,7 @@ const isSameDocument = async (page: Page) => await page.title() === "same docume
 describe("Browser: module lists of a release", () => {
   for (const lists of ["own", "full"] as const) {
     it(`keeps a loading page's layout when a link is prefetched (${lists} modules)`, async () => {
-      const { promise: until, resolve: release } = Promise.withResolvers<
-        void
-      >();
+      const { promise: until, resolve: release } = Promise.withResolvers<void>();
       const site: Site = {
         release: "one",
         lists,
@@ -184,12 +184,11 @@ describe("Browser: module lists of a release", () => {
       };
       try {
         await inBrowser(site, async (page, origin) => {
-          await page.goto(`${origin}/a`, { waitUntil: "commit" });
-          await page.waitForRequest((request) => request.url().endsWith("one-page-a.js"));
+          // The router prefetches the links of a document by itself.
           const prefetched = page.waitForResponse((answer) =>
             answer.url().endsWith("one-layout-b.js")
           );
-          await page.hover("#to-b");
+          await page.goto(`${origin}/a`, { waitUntil: "commit" });
           await prefetched;
           release();
           await shows(page, "a", "one");
@@ -225,19 +224,18 @@ describe("Browser: module lists of a release", () => {
     const { promise: until, resolve: release } = Promise.withResolvers<void>();
     const site: Site = {
       release: "one",
+      dataRelease: "two",
       lists: "own",
       hold: { asset: "one-page-a", until },
       requests: [],
     };
     try {
       await inBrowser(site, async (page, origin) => {
-        await page.goto(`${origin}/a`, { waitUntil: "commit" });
-        await page.waitForRequest((request) => request.url().endsWith("one-page-a.js"));
-        site.release = "two";
+        // The router prefetches the links of a document by itself.
         const prefetched = page.waitForResponse((answer) =>
           answer.url().endsWith("two-layout-b.js")
         );
-        await page.hover("#to-b");
+        await page.goto(`${origin}/a`, { waitUntil: "commit" });
         await prefetched;
         release();
         await shows(page, "a", "one");
