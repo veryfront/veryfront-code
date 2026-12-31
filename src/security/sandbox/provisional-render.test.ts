@@ -46,6 +46,25 @@ describe("ProvisionalRenderGate", () => {
     assert(gate.admitsRequest("POST", accepted.mark));
   });
 
+  it("closes every worker that had a refused render", () => {
+    const [first, second] = [setup(), setup()];
+    const render = first.start();
+    second.gate.add(render, () => true);
+    assertEquals(first.gate.admitsRequest("POST", render.mark), false);
+    assertEquals(second.events, ["closed"]);
+    assertEquals(second.gate.admitsRequest("POST", render.mark), false);
+    assertEquals(second.gate.admitsRequest("POST", null), false);
+  });
+
+  it("says when no accepted render is left to wait for", () => {
+    const { events, start } = setup();
+    const [first, second] = [start(), start()];
+    first.discard();
+    assertEquals(events, ["closed, lingers"]);
+    second.discard();
+    assertEquals(events, ["closed, lingers", "closed"]);
+  });
+
   it("lets an accepted render write while another is undecided", () => {
     for (const acceptFirst of [true, false]) {
       const { events, gate, start } = setup();

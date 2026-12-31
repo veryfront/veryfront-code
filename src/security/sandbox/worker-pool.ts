@@ -478,10 +478,14 @@ const HANDOVER_MEMORY_RESERVE = 0.1;
 const MAX_SUCCESSOR_ATTEMPTS = 3;
 const SUCCESSOR_RETRY_MS = 2_000;
 
-/** The key callers use for a worker, whether it is the first or a successor. */
+/** Keeps provisional renders in workers of their own: throwing one away can end the worker. */
+const PROVISIONAL_KEY_SUFFIX = "#provisional";
+
+/** The key callers use for a worker, whatever the pool added to it. */
 function callerWorkerKey(workerKey: string): string {
   const index = workerKey.lastIndexOf(SUCCESSOR_KEY_SEPARATOR);
-  return index === -1 ? workerKey : workerKey.slice(0, index);
+  const key = index === -1 ? workerKey : workerKey.slice(0, index);
+  return key.endsWith(PROVISIONAL_KEY_SUFFIX) ? key.slice(0, -PROVISIONAL_KEY_SUFFIX.length) : key;
 }
 
 /** The kind of work a worker does; thread limits are counted per kind. */
@@ -536,7 +540,7 @@ interface PoolEntry {
   /** A provisional render was thrown away: only what runs here finishes. */
   drains: boolean;
   /** Runs while accepted renders of a draining worker may still send requests. */
-  lingerTimer: ReturnType<typeof setTimeout> | undefined;
+  lingerTimer: ReturnType<typeof setInterval> | undefined;
   /** Successors started for this worker so far. */
   successorAttempts: number;
   /** No other one starts before this time. */
@@ -640,8 +644,10 @@ export interface WorkerExecuteOptions {
   /**
    * Makes a page render provisional: the caller decides later whether its
    * result counts, and may repeat it elsewhere. It never waits for a worker,
-   * and only a worker process takes it. A worker that takes them gets no other
-   * renders: throwing one away can stop the worker.
+   * and only a worker process takes it. These renders have workers of their own,
+   * as throwing one away can stop the worker. The caller must accept or discard
+   * each one, also when it fails. Not together with `hostServices`, which the
+   * worker calls without the gateway.
    */
   provisional?: ProvisionalRender;
   /**
@@ -1439,13 +1445,19 @@ export class WorkerPool {
   }
 
   private executeOnWorker(
-    projectId: string,
+    callerId: string,
     readPaths: string[],
     request: WorkerRequest,
     options: WorkerExecuteOptions,
-    callerKey = projectId,
+    callerKey = callerId,
   ): Promise<WorkerResponse> {
     const { provisional } = options;
+    if (provisional && options.hostServices) {
+      return Promise.reject(
+        new TypeError("A provisional render cannot use host services"),
+      );
+    }
+    const projectId = provisional ? `${callerId}${PROVISIONAL_KEY_SUFFIX}` : callerId;
     const signal = provisional
       ? AbortSignal.any([provisional.signal, ...(options.signal ? [options.signal] : [])])
       : options.signal;
@@ -3302,7 +3314,9 @@ export class WorkerPool {
     entry.drains = true;
     if (lingers && !this.shuttingDown && entry.lingerTimer === undefined) {
       entry.lingerTimer = runOutsideRequests(() =>
-        setTimeout(() => {
+        setInterval(() => {
+          // A page that someone still waits for could be accepted and send, too.
+          if (entry.activeRequests > 0) return;
           void this.terminateEntry(entry);
           this.tryFinalizeRetirement(workerKey, entry);
         }, RENDER_LINGER_MS)
@@ -3313,7 +3327,7 @@ export class WorkerPool {
     if (lingers) return;
     // Every render still here was thrown away. Their callers hear of it first.
     queueMicrotask(() => {
-      if (this.isBusy(entry)) void this.terminateEntry(entry);
+      if (entry.lingerTimer !== undefined || this.isBusy(entry)) void this.terminateEntry(entry);
     });
   }
 
@@ -3372,7 +3386,7 @@ export class WorkerPool {
   private terminateEntry(entry: PoolEntry): Promise<void> {
     if (entry.shutdown) return entry.shutdown;
     clearTimeout(entry.idleTimer);
-    clearTimeout(entry.lingerTimer);
+    clearInterval(entry.lingerTimer);
     entry.lingerTimer = undefined;
 
     let workerShutdown: Promise<void>;

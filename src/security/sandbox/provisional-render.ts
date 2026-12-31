@@ -4,7 +4,11 @@
  * Until the host has decided, the render may only send requests that can be
  * repeated: GET and HEAD. The host alone decides, from its own record. A
  * request carries the mark of its render so that the gateway can tell the
- * renders of one worker apart. The mark decides nothing else.
+ * renders of one worker apart. The mark decides nothing else. Raw connections
+ * carry no mark, so they are refused like a write.
+ *
+ * Whoever starts a provisional render has to accept or discard it, also when the
+ * render fails. An undecided one keeps its worker from sending anything else.
  *
  * Only a worker in a process of its own takes provisional renders. Workers that
  * are threads of one process can reach each other without the gateway.
@@ -73,8 +77,13 @@ export class ProvisionalRender {
   discard(): void {
     if (this.#state !== "undecided") return;
     this.#state = "discarded";
-    for (const gate of this.#gates) gate.close();
+    this.#closeGates();
     this.#end.abort(new DOMException("The render was thrown away", "AbortError"));
+  }
+
+  /** Every worker that had the render, or one of them could still send for it. */
+  #closeGates(): void {
+    for (const gate of this.#gates) gate.close();
   }
 
   /** @internal The worker of `gate` gets the render. */
@@ -90,12 +99,16 @@ export class ProvisionalRender {
     if (this.#state !== "undecided") return;
     this.#refusedForOther = forOther;
     this.#state = "refused";
+    this.#closeGates();
     this.#end.abort(new ProvisionalWriteError());
   }
 }
 
 export interface ProvisionalRenderGateEvents {
-  /** The worker must take no other render. `lingers` while accepted ones may still send. */
+  /**
+   * The worker must take no other render. `lingers` while accepted ones may still
+   * send. Called once more, without it, if none of them is accepted in the end.
+   */
   onClose: (lingers: boolean) => void;
   onRefused: (reason: RefusedWrite) => void;
 }
@@ -105,6 +118,7 @@ export class ProvisionalRenderGate {
   readonly #renders = new Map<string, ProvisionalRender>();
   readonly #events: ProvisionalRenderGateEvents;
   #closed = false;
+  #lingers = false;
   #writes = 0;
 
   constructor(events: ProvisionalRenderGateEvents) {
@@ -163,10 +177,12 @@ export class ProvisionalRenderGate {
   }
 
   #close(anyMayBeAccepted: boolean): void {
-    if (this.#closed) return;
+    const lingers = anyMayBeAccepted ||
+      [...this.#renders.values()].some(({ state }) => state === "accepted");
+    if (this.#closed && (lingers || !this.#lingers)) return;
     this.#closed = true;
-    const accepted = [...this.#renders.values()].some(({ state }) => state === "accepted");
-    this.#events.onClose(accepted || anyMayBeAccepted);
+    this.#lingers = lingers;
+    this.#events.onClose(lingers);
   }
 
   /** Note which renders have begun before the worker's own state is gone. */
