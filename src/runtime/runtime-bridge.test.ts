@@ -2805,50 +2805,53 @@ describe("runtime-bridge", () => {
     assertEquals(total.veryfrontChargeUsd, undefined);
   });
 
-  it("forwards provider cost and billing telemetry from the flat usage branch", async () => {
-    const model = createGenerateModel("test", "test/flat-usage-billing", async () => ({
-      content: [{ type: "text", text: "billed" }],
-      finishReason: "stop",
-      usage: {
+  for (const source of ["flat usage", "stream total"] as const) {
+    it(`keeps credits and provider costs without customer USD from ${source}`, async () => {
+      const expected = {
         inputTokens: 3,
         outputTokens: 4,
         totalTokens: 7,
         billableInputTokens: 3,
         billableOutputTokens: 4,
         costUsd: 0.0021,
+        providerInputCostUsd: 0.0008,
+        providerOutputCostUsd: 0.001,
         providerCostUsd: 0.0018,
-        veryfrontChargeUsd: 0.0003,
         costCredits: 2,
         costSource: "gateway",
         billingMode: "deferred",
         usageCaptureStatus: "complete",
-      },
-    }));
+      };
+      const usage = {
+        ...expected,
+        veryfrontInputChargeUsd: 0.0001,
+        veryfrontOutputChargeUsd: 0.0002,
+        veryfrontChargeUsd: 0.0003,
+        veryfrontBilledUsd: 0.0003,
+      };
+      const model = source === "flat usage"
+        ? createGenerateModel("test", "test/flat-usage-billing", async () => ({
+          content: [{ type: "text", text: "billed" }],
+          finishReason: "stop",
+          usage,
+        }))
+        : {
+          ...createStreamModel("test", "test/stream-usage-billing", async () => ({
+            stream: readableStreamFrom([
+              { type: "finish", finishReason: "stop", totalUsage: usage },
+            ]),
+          })),
+          _generateViaStream: true,
+        };
 
-    const result = await generateText({
-      model,
-      messages: [{ role: "user", content: "Hello" }],
+      const result = await generateText({
+        model,
+        messages: [{ role: "user", content: "Hello" }],
+      });
+
+      assertEquals(result.usage, expected);
     });
-
-    assertEquals(
-      result.usage,
-      {
-        inputTokens: 3,
-        outputTokens: 4,
-        totalTokens: 7,
-        billableInputTokens: 3,
-        billableOutputTokens: 4,
-        costUsd: 0.0021,
-        providerCostUsd: 0.0018,
-        veryfrontChargeUsd: 0.0003,
-        costCredits: 2,
-        costSource: "gateway",
-        billingMode: "deferred",
-        usageCaptureStatus: "complete",
-      },
-      "the flat usage branch forwards provider cost and billing telemetry",
-    );
-  });
+  }
 
   it("keeps the flat one-hour cache-write share only beside a valid total", async () => {
     const cases: Array<[unknown, unknown, Record<string, number>]> = [

@@ -199,10 +199,6 @@ type DirectGenerateUsage = {
   providerInputCostUsd?: number;
   providerOutputCostUsd?: number;
   providerCostUsd?: number;
-  veryfrontInputChargeUsd?: number;
-  veryfrontOutputChargeUsd?: number;
-  veryfrontChargeUsd?: number;
-  veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: "gateway" | "missing" | "partial";
   billingMode?: "direct" | "deferred";
@@ -589,10 +585,6 @@ function normalizeUsage(usage: unknown): DirectGenerateUsage | undefined {
     providerInputCostUsd?: number;
     providerOutputCostUsd?: number;
     providerCostUsd?: number;
-    veryfrontInputChargeUsd?: number;
-    veryfrontOutputChargeUsd?: number;
-    veryfrontChargeUsd?: number;
-    veryfrontBilledUsd?: number;
     costCredits?: number;
     costSource?: unknown;
     billingMode?: unknown;
@@ -640,18 +632,6 @@ function normalizeUsage(usage: unknown): DirectGenerateUsage | undefined {
       : {}),
     ...(typeof flatUsage.providerCostUsd === "number"
       ? { providerCostUsd: flatUsage.providerCostUsd }
-      : {}),
-    ...(typeof flatUsage.veryfrontInputChargeUsd === "number"
-      ? { veryfrontInputChargeUsd: flatUsage.veryfrontInputChargeUsd }
-      : {}),
-    ...(typeof flatUsage.veryfrontOutputChargeUsd === "number"
-      ? { veryfrontOutputChargeUsd: flatUsage.veryfrontOutputChargeUsd }
-      : {}),
-    ...(typeof flatUsage.veryfrontChargeUsd === "number"
-      ? { veryfrontChargeUsd: flatUsage.veryfrontChargeUsd }
-      : {}),
-    ...(typeof flatUsage.veryfrontBilledUsd === "number"
-      ? { veryfrontBilledUsd: flatUsage.veryfrontBilledUsd }
       : {}),
     ...(typeof flatUsage.costCredits === "number" ? { costCredits: flatUsage.costCredits } : {}),
     ...(costSource === "gateway" || costSource === "missing" || costSource === "partial"
@@ -1337,18 +1317,6 @@ function streamUsageToGenerateUsage(
       : {}),
     ...(totalUsage.providerCostUsd !== undefined
       ? { providerCostUsd: totalUsage.providerCostUsd }
-      : {}),
-    ...(totalUsage.veryfrontInputChargeUsd !== undefined
-      ? { veryfrontInputChargeUsd: totalUsage.veryfrontInputChargeUsd }
-      : {}),
-    ...(totalUsage.veryfrontOutputChargeUsd !== undefined
-      ? { veryfrontOutputChargeUsd: totalUsage.veryfrontOutputChargeUsd }
-      : {}),
-    ...(totalUsage.veryfrontChargeUsd !== undefined
-      ? { veryfrontChargeUsd: totalUsage.veryfrontChargeUsd }
-      : {}),
-    ...(totalUsage.veryfrontBilledUsd !== undefined
-      ? { veryfrontBilledUsd: totalUsage.veryfrontBilledUsd }
       : {}),
     ...(totalUsage.costCredits !== undefined ? { costCredits: totalUsage.costCredits } : {}),
     ...(totalUsage.costSource !== undefined ? { costSource: totalUsage.costSource } : {}),
