@@ -127,6 +127,25 @@ describe("compileMdx frontmatter binding", () => {
     assertEquals(result.frontmatter, { title: "Page" });
   });
 
+  it("renders metadata bindings after nested list code examples", async () => {
+    const example = '100. ```text\n     export const sample = "Example";\n     ```';
+    const declaration = 'export const title = "Page";';
+    const { text, frontmatter } = await compileAndRender(
+      `${example}\n\n${declaration}\n\n<p>{title}</p>`,
+    );
+    assertEquals(text.includes('export const sample = "Example";'), true);
+    assertEquals(text.endsWith("Page"), true);
+    assertEquals(frontmatter, { title: "Page" });
+    const markdown = await compileMarkdown({
+      mode: "production",
+      projectDir: "/tmp",
+      content: `${example}\n\n${declaration}\n\n# Heading`,
+    });
+    assertEquals(markdown.frontmatter, { title: "Page" });
+    assertEquals(markdown.rawHtml?.includes("export const title"), false);
+    assertEquals(markdown.rawHtml?.includes("export const sample"), true);
+  });
+
   it("renders export declarations in code fences intact", async () => {
     const sample = 'export const title = "Example";';
     const { text } = await compileAndRender("```js\n" + sample + "\n```");

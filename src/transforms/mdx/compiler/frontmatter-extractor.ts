@@ -1,3 +1,5 @@
+import { fromMarkdown } from "npm:mdast-util-from-markdown@2.1.0";
+import { visit } from "npm:unist-util-visit@5.1.0";
 import { extract } from "#veryfront/compat/std/front-matter-yaml.ts";
 
 export interface FrontmatterExtractionResult {
@@ -66,24 +68,11 @@ function extractExportConstants(
     /^export\s+const\s+(\w+)\s*=\s*(['"`][^'"`\n]*['"`]|\d+(?:\.\d+)?|true|false|null)\s*(?:;\s*)?$/gm;
 
   const codeRanges: Array<[number, number]> = [];
-  let fence: { marker: string; start: number } | undefined;
-  for (const match of body.matchAll(/^.*$/gm)) {
-    const line = match[0];
-    const offset = match.index;
-    if (fence) {
-      const closing = /^ {0,3}(?:> ?)*(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
-      if (closing?.[0] === fence.marker[0] && closing.length >= fence.marker.length) {
-        codeRanges.push([fence.start, offset + line.length]);
-        fence = undefined;
-      }
-    } else {
-      const opening = /^ {0,3}(?:(?:> ?|[-+*] |\d+[.)] ))*(`{3,}|~{3,})(.*)$/.exec(line);
-      if (opening && !(opening[1]!.startsWith("`") && opening[2]!.includes("`"))) {
-        fence = { marker: opening[1]!, start: offset };
-      }
-    }
-  }
-  if (fence) codeRanges.push([fence.start, body.length]);
+  visit(fromMarkdown(body), "code", (node) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start !== undefined && end !== undefined) codeRanges.push([start, end]);
+  });
   const exports: Record<string, unknown> = {};
   const extractedBody = body.replace(exportRegex, (declaration, key, rawValue, offset) => {
     if (codeRanges.some(([start, end]) => offset >= start && offset < end)) return declaration;

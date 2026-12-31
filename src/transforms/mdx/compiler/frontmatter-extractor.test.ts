@@ -91,12 +91,12 @@ Body`;
       assertEquals(result.body, content);
     });
 
-    for (const opening of ["- ```js", "> ```js", "1. ```js"]) {
+    for (const [opening, prefix] of [["- ```js", "  "], ["> ```js", "> "], ["1. ```js", "   "]]) {
       it(`recognizes container fences starting with ${JSON.stringify(opening)}`, () => {
         const content = [
           opening,
-          "  const example = 1;",
-          "  ```",
+          `${prefix}const example = 1;`,
+          `${prefix}\`\`\``,
           "",
           'export const title = "Page";',
         ].join("\n");
@@ -105,6 +105,28 @@ Body`;
         assertEquals(result.frontmatter, { title: "Page" });
         assertEquals(result.body, content);
       });
+    }
+
+    for (
+      const [opening, closing] of [
+        ["100. ```js", "     ```"],
+        ["- 100. ~~~js", "       ~~~"],
+        ["> 100. ```js", ">      ```"],
+        ["    ```js", "    ```"],
+      ]
+    ) {
+      for (const mode of ["preserve", "mdx", "markdown"] as const) {
+        it(`extracts metadata after ${opening} in ${mode} mode`, () => {
+          const example = [opening, "", closing].join("\n");
+          const declaration = 'export const title = "Page";';
+          const content = `${example}\n\n${declaration}\n\n# Heading`;
+          const result = extractFrontmatter(content, undefined, mode);
+
+          assertEquals(result.frontmatter, { title: "Page" });
+          assertEquals(result.body.includes(example), true);
+          assertEquals(result.body.includes(declaration), mode !== "markdown");
+        });
+      }
     }
 
     for (const fence of ["```", "~~~~", "  ```"]) {
