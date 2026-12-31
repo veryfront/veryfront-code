@@ -113,7 +113,9 @@ function batchSourceCandidates(modulePath: string, framework = false): string[] 
     return basePath.endsWith(".src") ? [basePath] : [basePath + ".src", basePath];
   }
   const stem = ending ? basePath.slice(0, -ending.length) : basePath;
-  const fallback = (framework ? FRAMEWORK_EXTENSIONS : EXTENSIONS).map((ext) => stem + ext);
+  // A native .mjs import names only .mjs files, as in the module server.
+  const extensions = ending === ".mjs" ? [".mjs"] : framework ? FRAMEWORK_EXTENSIONS : EXTENSIONS;
+  const fallback = extensions.map((ext) => stem + ext);
   return ending ? [basePath, ...fallback.filter((path) => path !== basePath)] : fallback;
 }
 

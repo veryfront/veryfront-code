@@ -103,7 +103,8 @@ export async function resolveModuleFile(
     const readProjectFile = readers?.project ??
       (useLocalPath ? (path: string) => getLocalFs().readTextFile(path) : readExactProjectFile);
     const exact = await tryReadFile(path, readProjectFile);
-    if (exact) return exact;
+    // A native .mjs import names only .mjs files, as in the module server.
+    if (exact || filePathWithoutJs.endsWith(".mjs")) return exact;
   }
   const filePathWithoutExt = hasKnownExt
     ? filePathWithoutJs.replace(/\.(tsx|ts|jsx|js|mdx)$/, "")

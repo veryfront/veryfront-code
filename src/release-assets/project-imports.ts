@@ -14,6 +14,7 @@ import {
 import { snapshotImportMap } from "#veryfront/transforms/pipeline/cache-identity.ts";
 import { resolveEsmShThroughImportMap } from "#veryfront/transforms/shared/esm-sh-import-map.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
+import { listModuleSourceStems } from "#veryfront/modules/server/module-source-candidates.ts";
 import { hasControlCharacters } from "./string-validation.ts";
 
 /** Browser module source extensions eligible for transform. */
@@ -64,28 +65,30 @@ export function resolveKnownModulePathWithExtensions(
   // A bare `.js` module address is the transport suffix of an import without
   // ending, so it resolves in lookup order like the module server.
   const qualified = isModuleAddress && /\.(tsx?|jsx?|mjs|mdx)\.js$/.test(normalized);
-  const sourcePath = qualified || (isModuleAddress && normalized.endsWith(".js"))
-    ? normalized.slice(0, -3)
-    : normalized;
+  const bareScript = isModuleAddress && !qualified && normalized.endsWith(".js");
+  const sourcePath = qualified || bareScript ? normalized.slice(0, -3) : normalized;
   if (knownPaths.has(sourcePath)) return sourcePath;
 
-  const existingExtension = extensions.find((ext) => sourcePath.endsWith(ext));
-  const withoutExt = existingExtension
-    ? sourcePath.slice(0, -existingExtension.length)
-    : sourcePath;
-  // A native .mjs import names only .mjs files, as in the module server.
-  const fallbackExtensions = existingExtension === ".mjs"
-    ? [".mjs"]
-    : existingExtension !== undefined && existingExtension !== ".json"
-    ? extensions.filter((ext) => ext !== ".json")
-    : extensions;
-  for (const ext of fallbackExtensions) {
-    const candidate = `${withoutExt}${ext}`;
-    if (knownPaths.has(candidate)) return candidate;
+  const ownExtension = extensions.find((ext) => sourcePath.endsWith(ext));
+  const withoutExt = ownExtension ? sourcePath.slice(0, -ownExtension.length) : sourcePath;
+  // A script address never resolves to JSON.
+  const existingExtension = bareScript ? ".js" : ownExtension;
+  let fallbackExtensions = extensions;
+  if (existingExtension === ".mjs") {
+    // A native .mjs import names only .mjs files, as in the module server.
+    fallbackExtensions = [".mjs"];
+  } else if (existingExtension !== undefined && existingExtension !== ".json") {
+    fallbackExtensions = extensions.filter((ext) => ext !== ".json");
   }
-  for (const ext of fallbackExtensions) {
-    const candidate = `${withoutExt}/index${ext}`;
-    if (knownPaths.has(candidate)) return candidate;
+  // Module addresses try the folders the module server tries, in its order.
+  const stems = isModuleAddress
+    ? listModuleSourceStems(withoutExt)
+    : [withoutExt, `${withoutExt}/index`];
+  for (const stem of stems) {
+    for (const ext of fallbackExtensions) {
+      const candidate = `${stem}${ext}`;
+      if (knownPaths.has(candidate)) return candidate;
+    }
   }
 
   return null;

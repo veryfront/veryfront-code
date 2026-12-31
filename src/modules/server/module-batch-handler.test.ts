@@ -1107,6 +1107,9 @@ describe(
         const fallback = await handleModuleBatch(createBatchRequest("page.ts.js"), options);
         assertEquals(fallback.status, 200);
         assertStringIncludes(await fallback.text(), "sibling");
+        // A native .mjs import names only .mjs files.
+        const mjs = await handleModuleBatch(createBatchRequest("page.mjs.js"), options);
+        assertEquals(mjs.status, 404);
       });
 
       it("does not reuse an unchanged root transform after a preview child changes", async () => {

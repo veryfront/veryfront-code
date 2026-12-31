@@ -170,9 +170,9 @@ describe("resolveModuleFile", () => {
         assertEquals(reads[0], indexed ? source : `/project/${source}`);
         assertEquals(
           fallback?.sourceCode ?? null,
-          // The index here only knows Counter.tsx; the local lookup has no
-          // stem for `.mjs`.
-          (indexed && extension === ".tsx") || (!indexed && extension === ".mjs")
+          // The index here only knows Counter.tsx, and a `.mjs` import names
+          // only `.mjs` files.
+          (indexed && extension === ".tsx") || extension === ".mjs"
             ? null
             : "server sibling",
         );

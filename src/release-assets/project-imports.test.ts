@@ -65,6 +65,16 @@ describe("source-qualified release imports", () => {
     );
   });
 
+  it("finds an alias import under src/ like the module server", () => {
+    assertEquals(
+      resolveKnownModulePath(
+        "/_vf_modules/components/X.tsx.js",
+        new Set(["src/components/X.tsx"]),
+      ),
+      "src/components/X.tsx",
+    );
+  });
+
   it("resolves an import without ending in lookup order when files share a name", () => {
     for (const sibling of [".md", ".mdx", ".ts", ".js"]) {
       assertEquals(
