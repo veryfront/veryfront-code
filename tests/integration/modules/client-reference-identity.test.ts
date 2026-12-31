@@ -3,7 +3,12 @@ import type { VeryfrontConfig } from "#veryfront/config";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { it } from "#veryfront/testing/bdd.ts";
-import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
+import { DenoAdapter, denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
+import {
+  parseClientRef,
+  resolveClientBoundaryModuleUrl,
+} from "#veryfront/rendering/rsc/hydrate-client.ts";
+import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
 import { registerClientExports } from "#veryfront/rendering/rsc/server-jsx/source.ts";
 import { prepareRenderModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { createAdapter as createHostedAdapter } from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
@@ -202,6 +207,7 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
           "scope",
         );
         const address = /\/_vf_modules\/[^"#]+/.exec(registered)![0];
+        assertEquals(address, `/_vf_modules/components/counter.${clientExt}.js?vf_source=exact`);
         for (const mode of ["production", "preview"] as const) {
           const hosted = createHostedAdapter({
             projectDir: release.dir,
@@ -316,17 +322,11 @@ it("retains an extensionless hosted mjs import without a file listing", async ()
       `${dir}/components/counter.mjs`,
       '"use client"; export function Counter() { return "client-marker"; }',
     );
-    const adapter = {
-      ...denoAdapter,
-      fs: {
-        ...denoAdapter.fs,
-        readFileBytesWithinLimit: denoAdapter.fs.readFileBytesWithinLimit!.bind(denoAdapter.fs),
-        readFile: (path: string) =>
-          denoAdapter.fs.readFile(path.endsWith("/counter") ? path + ".mjs" : path),
-        readDir(): AsyncIterable<Deno.DirEntry> {
-          throw Object.assign(new Error("No listing"), { name: "NotSupportedError" });
-        },
-      },
+    const adapter = new DenoAdapter();
+    adapter.fs.readFile = (path) =>
+      denoAdapter.fs.readFile(path.endsWith("/counter") ? path + ".mjs" : path);
+    adapter.fs.readDir = () => {
+      throw Object.assign(new Error("No listing"), { name: "NotSupportedError" });
     };
     const prepared = await prepareRenderModule({
       projectDir: dir,
@@ -570,7 +570,7 @@ for (
       const options = { projectId: "exact", projectDir: dir, adapter: denoAdapter, ...runtime };
       const request = (address: string) => {
         const url = new URL(address, "http://localhost");
-        if ("releaseId" in runtime) {
+        if (runtime.releaseId) {
           url.searchParams.set("vf_release", runtime.releaseId);
           url.searchParams.set("vf_runtime", VERSION);
         }
@@ -592,6 +592,49 @@ for (
       );
       assertEquals(again.status, 200);
       await again.text();
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+}
+
+for (const specifier of ["./Provider.tsx", "@/components/Provider.tsx", "./Provider.jsx"]) {
+  it(`shares the hydrated provider URL with the import ${specifier}`, async () => {
+    const dir = await makeTempDir();
+    try {
+      await Deno.mkdir(`${dir}/components`);
+      const manifest = { version: 1, hash: "abc123", modules: [] };
+      const boundary = async (file: string, source: string) => {
+        const path = `${dir}/components/${file}.tsx`;
+        await Deno.writeTextFile(path, source);
+        const registered = await registerClientExports(source, path, dir, "scope");
+        const ref = parseClientRef(/\/_vf_modules\/[^"]+#default/.exec(registered)![0])!;
+        return new URL(
+          resolveClientBoundaryModuleUrl(manifest, ref, "rsc-module")!,
+          "http://localhost",
+        );
+      };
+      const provider = await boundary("Provider", '"use client"; export default { value: 1 };');
+      const consumer = await boundary(
+        "Consumer",
+        `"use client"; import context from "${specifier}"; export default function Consumer() { return context.value; }`,
+      );
+      await Deno.mkdir(`${dir}/pages`);
+      await Deno.writeTextFile(`${dir}/pages/index.tsx`, 'import "../components/Consumer.tsx";');
+      for (
+        const runtime of [
+          { isLocalProject: true, dev: true },
+          { isLocalProject: false, isProxyMode: true, mode: "preview" },
+          { isLocalProject: true, isProxyMode: false, mode: "production", releaseId: "rel-state" },
+        ] as const
+      ) {
+        const options = { projectId: dir, projectDir: dir, adapter: denoAdapter, ...runtime };
+        const response = await serveModule(new Request(consumer), options);
+        assertEquals(response.status, 200);
+        const imports = await parseImports(await response.text());
+        const edge = imports.find(({ n }) => n?.includes("Provider"))!.n!;
+        assertEquals(new URL(edge, consumer).href, provider.href, JSON.stringify(runtime));
+      }
     } finally {
       await Deno.remove(dir, { recursive: true });
     }

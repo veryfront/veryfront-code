@@ -390,7 +390,7 @@ describe("the files a browser receives", () => {
               const response = await request(`${RSC}/render/`);
               assertEquals(response.status, 200);
               const payload = await response.json();
-              const buttonRef = "/_vf_modules/components/Button.tsx.js#default";
+              const buttonRef = "/_vf_modules/components/Button.tsx.js?vf_source=exact#default";
               assertEquals(Object.values(payload.clientRefs), [buttonRef]);
               assertEquals(payload.html.includes(`data-client-ref="${buttonRef}"`), true);
               assertEquals(payload.html.includes("BROWSER_label_TEXT"), false);

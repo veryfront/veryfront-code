@@ -238,6 +238,28 @@ describe("rendering/rsc/hydrate-client", () => {
     );
   });
 
+  it("hydrates a marked boundary from its asset or keeps the exact pinned address", () => {
+    const manifest = {
+      version: 1,
+      hash: "abc123",
+      dependencyPinningCacheKey: "on:pins-a",
+      modules: [],
+    };
+    const reference = parseClientRef("/_vf_modules/app/Error.tsx.js?vf_source=exact#default")!;
+    const sibling = { "app/Error.ts": "/_vf/assets/sibling.js" };
+    assertEquals(
+      resolveClientBoundaryModuleUrl(manifest, reference, "rsc-module", sibling),
+      "/_vf_modules/_pins/on%3Apins-a/app/Error.tsx.js?vf_source=exact&v=abc123",
+    );
+    assertEquals(
+      resolveClientBoundaryModuleUrl(manifest, reference, "rsc-module", {
+        ...sibling,
+        "app/Error.tsx": "/_vf/assets/error.js",
+      }),
+      "/_vf/assets/error.js",
+    );
+  });
+
   it("prefers release asset module URLs for remote client boundaries", () => {
     const reference = parseClientRef("/app/Counter.tsx#default")!;
     const manifest = {

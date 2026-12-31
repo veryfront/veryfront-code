@@ -51,8 +51,13 @@ export interface BrowserModuleScope {
   isStandalone?: boolean;
 }
 
+interface ProjectBrowserModules extends BrowserModules {
+  /** All names for lookup order. Only files in paths can be sent to a browser. */
+  sourcePaths: ReadonlySet<string>;
+}
+
 interface CacheEntry {
-  modules: BrowserModules;
+  modules: ProjectBrowserModules;
   collectedAt: number;
 }
 
@@ -140,7 +145,7 @@ async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
       modules: modules.paths.size,
       durationMs: Date.now() - startedAt,
     });
-    return { modules, collectedAt: Date.now() };
+    return { modules: { ...modules, sourcePaths: sources.paths }, collectedAt: Date.now() };
   } catch (error) {
     logger.error("Browser modules could not be collected", {
       projectId: scope.projectId,
@@ -183,7 +188,7 @@ function startCollection(key: string, scope: BrowserModuleScope): Promise<CacheE
 export async function getBrowserModules(
   scope: BrowserModuleScope,
   wanted?: string,
-): Promise<BrowserModules | null> {
+): Promise<ProjectBrowserModules | null> {
   const version = scope.releaseId
     ? null
     : await scope.adapter.fs.getSourceSnapshotVersion?.() ?? null;

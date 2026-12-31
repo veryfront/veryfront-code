@@ -1,3 +1,4 @@
+import { exactSourceUrl } from "#veryfront/modules/loader-shared/exact-source.ts";
 import { CLIENT_BOUNDARY_VIOLATION } from "#veryfront/errors/index.ts";
 import { isAbsolute, join, normalize, relative } from "#veryfront/compat/path/index.ts";
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -269,9 +270,9 @@ export async function clientErrorBoundaryProps(
     // When the directive cannot be established, retain the server fallback.
     return;
   }
-  const modulePath = projectRelativePath(path, projectDir) + ".js";
+  const moduleUrl = exactSourceUrl(projectRelativePath(path, projectDir));
   return {
-    "data-client-ref": `/_vf_modules/${modulePath}?vf_source=exact#default`,
+    "data-client-ref": `${moduleUrl}#default`,
     "data-rsc-error": "true",
     style: { display: "contents" },
   };

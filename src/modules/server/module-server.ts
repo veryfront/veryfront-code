@@ -39,7 +39,12 @@ import {
   stripSSRModuleJsExtension,
 } from "./ssr-import-rewriter.ts";
 import { addHMRTimestamps } from "#veryfront/transforms/esm/import-rewriter.ts";
-import { replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
+import {
+  exactSourceUrl,
+  parseModuleAddress,
+  requestsExactSource,
+} from "#veryfront/modules/loader-shared/exact-source.ts";
+import { parseImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import {
   FRAMEWORK_ROOT,
   resolveFrameworkSourcePath,
@@ -313,17 +318,86 @@ async function inspectBrowserSourceBoundary(
   return violation ? describeBrowserModuleBoundaryViolation(violation) : null;
 }
 
+interface BoundaryImportOptions {
+  projectDir: string;
+  secureFs: ReturnType<typeof createSecureFs>;
+  browserModules: Awaited<ReturnType<typeof getBrowserModules>>;
+  config?: VeryfrontConfig;
+  hostedRelease: boolean;
+  isLocalProject?: boolean;
+}
+
+/** Resolve authored imports in normal lookup order before marking the chosen file. */
+async function resolveBoundaryImport(path: string, options: BoundaryImportOptions) {
+  const { browserModules, projectDir, secureFs, hostedRelease, config } = options;
+  const base = path.replace(/\.js$/i, "");
+  const { exactPath, groups, stem } = listModuleSourceCandidates(base, path, hostedRelease);
+  if (isReservedFrameworkModulePath(stem) || Object.hasOwn(EMBEDDED_POLYFILLS, stem)) return null;
+  if (browserModules) {
+    // Use the full listing so an inadmissible first match never selects a sibling.
+    const { sourcePaths, paths } = browserModules;
+    const source = exactPath && sourcePaths.has(exactPath)
+      ? exactPath
+      : groups.flat().find((file) => sourcePaths.has(file));
+    return source && paths.has(source) ? source : null;
+  }
+  if (!options.isLocalProject) return null;
+  for (const group of exactPath === null ? groups : [[exactPath], ...groups]) {
+    const file = await findFirstExistingFile(secureFs, group.map((name) => join(projectDir, name)));
+    if (!file) continue;
+    const policy = classifyBrowserModuleAbsoluteSourcePath(file, projectDir, { config });
+    return policy.protectionReason ? null : policy.canonicalPath;
+  }
+  return null;
+}
+
+/** A boundary and its consumers must import the same URL to share module state. */
+async function rewriteBoundaryImports(
+  code: string,
+  parent: URL,
+  options: BoundaryImportOptions,
+): Promise<string> {
+  const version = parent.searchParams.get("v");
+  const replacements = new Map<string, string>();
+  for (const { n: specifier } of await parseImports(code)) {
+    if (
+      !specifier || replacements.has(specifier) || !/^(?:\.\.?\/|\/_vf_modules\/)/.test(specifier)
+    ) continue;
+    const url = new URL(specifier, parent);
+    if (url.origin !== parent.origin || url.search || url.hash) continue;
+    const pin = extractDependencyPinningPathKey(url.pathname);
+    if (pin.malformed || !pin.pathname.startsWith("/_vf_modules/")) continue;
+    const path = admitBrowserModulePath(pin.pathname.slice("/_vf_modules/".length), options.config);
+    if (!path) continue;
+    const source = await resolveBoundaryImport(path, options);
+    if (!source || !/^[\w./@%$+()[\]-]+\.(?:tsx?|jsx?|mjs|mdx)$/.test(source)) continue;
+    const address = exactSourceUrl(source);
+    replacements.set(
+      specifier,
+      appendDependencyPinningPathKey(
+        version ? `${address}&v=${encodeURIComponent(version).replaceAll("'", "%27")}` : address,
+        pin.cacheKey,
+      ),
+    );
+  }
+  return replacements.size
+    ? await replaceSpecifiers(code, (specifier) => replacements.get(specifier))
+    : code;
+}
+
 async function addReleaseVersionToFallbackImports(
   code: string,
   modulePath: string,
   releaseId: string | null | undefined,
   dependencyPinningCacheKey?: string,
+  preserveBoundaryUrls = false,
 ): Promise<string> {
   if (!releaseId) return code;
   const moduleBaseUrl = `https://veryfront.local/_vf_modules/${modulePath}`;
 
   return await replaceSpecifiers(code, (specifier) => {
     if (specifier.startsWith("/_vf_modules/")) {
+      if (preserveBoundaryUrls && parseModuleAddress(specifier).exact) return null;
       return appendDependencyPinningPathKey(
         appendReleaseModuleVersion(specifier, releaseId),
         dependencyPinningCacheKey,
@@ -746,7 +820,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         });
         return moduleRejected(method);
       }
-      const exactSource = url.searchParams.get("vf_source") === "exact";
+      const exactSource = requestsExactSource(url.searchParams);
       const filePathWithoutExt = modulePath.replace(/\.js$/i, "");
 
       let projectSlug = options.projectSlug ?? url.searchParams.get("project");
@@ -784,6 +858,8 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
 
       const canUseReleaseModuleResponseCache = method === "GET" || method === "HEAD";
       const canCacheReleaseVersionedModule = canUseReleaseModuleResponseCache &&
+        // The hydration version is part of every rewritten boundary import.
+        !(exactSource && url.searchParams.has("v")) &&
         shouldCacheReleaseVersionedModule(url, options, isSSR);
       let releaseDependencyManifest: ReleaseAssetManifest | null = null;
       let releaseDependencyManifestVersion: number | null = null;
@@ -959,9 +1035,10 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         }
 
         let bundleable: ReadonlySet<string> | null = null;
+        let browserModules: Awaited<ReturnType<typeof getBrowserModules>> = null;
         // `veryfront dev` serves the developer's own folder, so it answers for every file.
         if (!isSSR && !isFrameworkFile && options.isLocalProject !== true && exactSourceKey) {
-          const browserModules = await profilePhase(
+          browserModules = await profilePhase(
             "module.browser_modules",
             () =>
               getBrowserModules({
@@ -1216,6 +1293,17 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             });
           }
 
+          if (exactSource && !isSSR && !bundledClientBoundary) {
+            code = await rewriteBoundaryImports(code, new URL(req.url), {
+              projectDir,
+              secureFs,
+              browserModules,
+              config: options.config,
+              hostedRelease: requiresProductionManifestAdmission,
+              isLocalProject: options.isLocalProject,
+            });
+          }
+
           const hmrTimestamp = url.searchParams.get("t");
           if (hmrTimestamp) {
             code = await addHMRTimestamps(code, hmrTimestamp);
@@ -1231,6 +1319,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
               modulePath,
               options.releaseId,
               dependencyPinningCacheKey,
+              exactSource && !url.searchParams.has(RELEASE_MODULE_VERSION_PARAM),
             );
           }
         }
