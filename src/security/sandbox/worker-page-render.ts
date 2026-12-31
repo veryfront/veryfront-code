@@ -30,6 +30,9 @@ const WATCHED_QUERY_KEY = "veryfront.router.watchedQuery";
 
 const CONTEXT_KEYS = [ROUTER_CONTEXT_KEY, PAGE_CONTEXT_KEY, SERVER_RENDER_CONTEXT_REGISTRY_KEY];
 
+/** How often a page is rendered again for contexts that loaded while it rendered. */
+export const MAX_CONTEXT_REPEATS = CONTEXT_KEYS.length;
+
 const symbolFor = Symbol.for;
 const defineProperty = Object.defineProperty;
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;

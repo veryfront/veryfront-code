@@ -10,7 +10,7 @@ import {
   SERVICE_OVERLOADED,
   TIMEOUT_ERROR,
 } from "#veryfront/errors";
-import { redirect } from "#veryfront/data/helpers.ts";
+import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {
   ProvisionalRender,
   ProvisionalRenderGate,
@@ -298,12 +298,16 @@ describe("rendering/project-render-trial", () => {
       assertEquals(outcomes().at(-1), "build-skipped gave-way");
     });
 
-    it("is expected from the worker again once that answered with a redirect", async () => {
-      await visit(() => Promise.resolve(), PAGE, new ModuleNotBuiltError(false));
-      const trial = startRenderTrial(PAGE)!;
-      assertEquals(trial.isUnlikely, true);
-      await assertRejects(() => trial.run(inWorker(fail(redirect("/there")))));
-      assertEquals(startRenderTrial(PAGE)?.isUnlikely, false);
+    it("is expected from the worker again once that answered without a document", async () => {
+      for (const answer of [redirect("/there"), notFound()]) {
+        __resetRenderTrialsForTests();
+        recordReadyPages(RELEASE, [PAGE.path]);
+        await visit(() => Promise.resolve(), PAGE, new ModuleNotBuiltError(false));
+        const trial = startRenderTrial(PAGE)!;
+        assertEquals(trial.isUnlikely, true);
+        await assertRejects(() => trial.run(inWorker(fail(answer))));
+        assertEquals(startRenderTrial(PAGE)?.isUnlikely, false);
+      }
     });
 
     it("is built again sooner when visitors took the time of the last build", async () => {
