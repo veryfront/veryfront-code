@@ -1366,28 +1366,36 @@
           "minimum": 0
         },
         "costUsd": {
-          "$ref": "#/$defs/MoneyAmountOutput"
+          "$ref": "#/$defs/MoneyAmountOutput",
+          "description": "Internal provider cost in USD. Report usage with `costCredits`."
         },
         "providerInputCostUsd": {
-          "$ref": "#/$defs/MoneyAmountOutput"
+          "$ref": "#/$defs/MoneyAmountOutput",
+          "description": "Internal provider input cost in USD. Report usage with `costCredits`."
         },
         "providerOutputCostUsd": {
-          "$ref": "#/$defs/MoneyAmountOutput"
+          "$ref": "#/$defs/MoneyAmountOutput",
+          "description": "Internal provider output cost in USD. Report usage with `costCredits`."
         },
         "providerCostUsd": {
-          "$ref": "#/$defs/MoneyAmountOutput"
+          "$ref": "#/$defs/MoneyAmountOutput",
+          "description": "Internal provider cost in USD. Report usage with `costCredits`."
         },
         "veryfrontInputChargeUsd": {
-          "$ref": "#/$defs/MoneyAmountOutput"
+          "$ref": "#/$defs/MoneyAmountOutput",
+          "description": "Deprecated. No longer populated. Report usage with `costCredits`."
         },
         "veryfrontOutputChargeUsd": {
-          "$ref": "#/$defs/MoneyAmountOutput"
+          "$ref": "#/$defs/MoneyAmountOutput",
+          "description": "Deprecated. No longer populated. Report usage with `costCredits`."
         },
         "veryfrontChargeUsd": {
-          "$ref": "#/$defs/MoneyAmountOutput"
+          "$ref": "#/$defs/MoneyAmountOutput",
+          "description": "Deprecated. No longer populated. Report usage with `costCredits`."
         },
         "veryfrontBilledUsd": {
-          "$ref": "#/$defs/MoneyAmountOutput"
+          "$ref": "#/$defs/MoneyAmountOutput",
+          "description": "Deprecated. No longer populated. Report usage with `costCredits`."
         },
         "costCredits": {
           "$ref": "#/$defs/MoneyAmountOutput"
