@@ -2818,9 +2818,9 @@ describe("runtime-bridge", () => {
         providerOutputCostUsd: 0.001,
         providerCostUsd: 0.0018,
         costCredits: 2,
-        costSource: "gateway",
-        billingMode: "deferred",
-        usageCaptureStatus: "complete",
+        costSource: "gateway" as const,
+        billingMode: "deferred" as const,
+        usageCaptureStatus: "complete" as const,
       };
       const usage = {
         ...expected,
