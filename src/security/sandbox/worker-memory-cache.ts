@@ -126,7 +126,7 @@ class MemoryCache implements Cache {
     const entries = await Promise.all(batch.map(async (request) => {
       const response = await fetch(request);
       if (!response.ok) {
-        throw new TypeError(`Cache.addAll: ${request.url} answered ${response.status}`);
+        throw new TypeError(`Cache.addAll: a request answered ${response.status}`);
       }
       return await toEntry(request, response);
     }));
