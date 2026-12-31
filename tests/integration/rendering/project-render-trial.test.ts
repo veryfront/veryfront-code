@@ -288,6 +288,23 @@ export default function Page({ value }) {
     });
   });
 
+  it("renders a page again that fails without a context that loads late", async () => {
+    const files = {
+      // Fails without the router, which the worker gets only while this renders.
+      "pages/throws.tsx": 'import { lazy } from "react";\n' +
+        'const Late = lazy(() => import("../ui/throws.tsx"));\n' +
+        "export default () => <Late />;\n",
+      "ui/throws.tsx": 'import { useRouter } from "veryfront/router";\n' +
+        "export default function Late() {\n  const { pathname } = useRouter();\n" +
+        '  if (pathname !== "/throws") throw new Error("no router");\n' +
+        "  return <p>{`shown ${pathname}`}</p>;\n}\n",
+    };
+    await inStage("trial-late", "trial", files, async ({ visit, outcomes }) => {
+      await assertShown(await visit("/throws"), "shown /throws");
+      assertEquals(outcomes, ["pages/throws.tsx rendered"]);
+    });
+  });
+
   it("answers as before when the page fails in both", async () => {
     const files = { "pages/broken.tsx": page("broken", 'throw new Error("always");') };
     await inStage("trial-broken", "trial", files, async ({ visit, outcomes }) => {

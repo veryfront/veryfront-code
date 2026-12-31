@@ -131,7 +131,11 @@ import type { ProjectWorkHandler } from "./project-work-handler.ts";
 import { installWorkerConsole, runWithWorkerConsole } from "./worker-console.ts";
 import { withoutServerOnlyVariables } from "./worker-project-env.ts";
 import { createWorkerExitControls } from "./worker-exit-controls.ts";
-import { composeIsolatedPage, publishWorkerRenderReact } from "./worker-page-render.ts";
+import {
+  composeIsolatedPage,
+  MAX_CONTEXT_REPEATS,
+  publishWorkerRenderReact,
+} from "./worker-page-render.ts";
 import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
 import { snapshotApplicationIdentity } from "#veryfront/security/application-auth/identity.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
@@ -3866,7 +3870,7 @@ async function renderPreparedPage(
     );
   }
 
-  while (true) {
+  for (let repeats = 0;; repeats++) {
     const composed = composeIsolatedPage(
       react as Parameters<typeof composeIsolatedPage>[0],
       page,
@@ -3881,10 +3885,12 @@ async function renderPreparedPage(
         ...(req.pageRender.nonce ? { nonce: req.pageRender.nonce } : {}),
       });
       const html = await collectSSRStream(stream, execution);
-      if (composed.missesContext()) continue;
-      return { html, head: composed.headRegistrations(), ignoresQuery: !composed.tookQuery() };
+      const missesContext = composed.missesContext();
+      if (missesContext && repeats < MAX_CONTEXT_REPEATS) continue;
+      const ignoresQuery = !missesContext && !composed.tookQuery();
+      return { html, head: composed.headRegistrations(), ignoresQuery };
     } catch (error) {
-      if (!composed.missesContext()) throw error;
+      if (repeats >= MAX_CONTEXT_REPEATS || !composed.missesContext()) throw error;
     }
   }
 }
