@@ -2,7 +2,7 @@
   "name": "attio",
   "displayName": "Attio",
   "icon": "attio.svg",
-  "description": "Query and manage records, objects, and lists in Attio CRM",
+  "description": "Search, query, upsert and delete records and read objects, attributes and lists in Attio CRM",
   "auth": {
     "type": "oauth2",
     "provider": "attio",
@@ -44,6 +44,7 @@
       "name": "List Objects",
       "description": "List objects",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.attio.com/v2/objects",
@@ -57,6 +58,7 @@
       "name": "Query Records",
       "description": "Query records",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.attio.com/v2/objects/{object}/records/query",
@@ -109,6 +111,7 @@
       "name": "Get Record",
       "description": "Get record",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.attio.com/v2/objects/{object}/records/{recordId}",
@@ -136,6 +139,7 @@
       "name": "Create Record",
       "description": "Create record",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.attio.com/v2/objects/{object}/records",
@@ -164,6 +168,7 @@
       "name": "Update Record",
       "description": "Update record",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://api.attio.com/v2/objects/{object}/records/{recordId}",
@@ -198,9 +203,277 @@
       "name": "List Lists",
       "description": "List lists",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.attio.com/v2/lists",
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "attio__search_records",
+      "name": "Search Records",
+      "description": "Fuzzy search records by name",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.attio.com/v2/objects/records/search",
+        "body": {
+          "query": {
+            "type": "string",
+            "description": "Text to match against record names, email addresses, domains and phone numbers, e.g. alan mathis",
+            "required": true,
+            "inputSchema": {
+              "type": "string",
+              "maxLength": 256,
+              "description": "Text to match against record names, email addresses, domains and phone numbers, e.g. alan mathis"
+            }
+          },
+          "objects": {
+            "type": "array",
+            "description": "Object slugs or IDs to search, e.g. [\"people\", \"companies\"]",
+            "required": true,
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string" },
+              "description": "Object slugs or IDs to search, e.g. [\"people\", \"companies\"]"
+            }
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum results to return (1 to 25, default 25)",
+            "inputSchema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 25,
+              "description": "Maximum results to return (1 to 25, default 25)"
+            }
+          },
+          "request_as": {
+            "type": "object",
+            "description": "Search with the connection's workspace access",
+            "default": { "type": "workspace" },
+            "fixed": true
+          }
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": ["data"],
+            "collectionName": "records",
+            "itemFields": [
+              { "name": "id", "kind": "object" },
+              { "name": "record_text" },
+              { "name": "object_slug" }
+            ],
+            "omitted": "record images and provider-specific payload fields"
+          }
+        }
+      }
+    },
+    {
+      "id": "attio__assert_record",
+      "name": "Upsert Record",
+      "description": "Upsert record by matching attribute",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.attio.com/v2/objects/{object}/records",
+        "params": {
+          "object": {
+            "type": "string",
+            "in": "path",
+            "description": "Object slug or ID, e.g. people, companies, deals",
+            "required": true
+          },
+          "matching_attribute": {
+            "type": "string",
+            "in": "query",
+            "description": "Unique attribute slug or ID used to find an existing record, e.g. email_addresses for people or domains for companies",
+            "required": true
+          }
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "Record payload that includes the matching attribute, e.g. { \"values\": { \"email_addresses\": [{ \"email_address\": \"ada@example.com\" }] } }",
+            "required": true
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "attio__delete_record",
+      "name": "Delete Record",
+      "description": "Permanently delete record",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.attio.com/v2/objects/{object}/records/{recordId}",
+        "params": {
+          "object": {
+            "type": "string",
+            "in": "path",
+            "description": "Object slug or ID, e.g. people, companies, deals",
+            "required": true
+          },
+          "recordId": {
+            "type": "string",
+            "in": "path",
+            "description": "Attio record ID (UUID) to delete",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "attio__get_object",
+      "name": "Get Object",
+      "description": "Get object",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.attio.com/v2/objects/{object}",
+        "params": {
+          "object": {
+            "type": "string",
+            "in": "path",
+            "description": "Object slug or ID, e.g. people, companies, deals",
+            "required": true
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "attio__list_object_attributes",
+      "name": "List Object Attributes",
+      "description": "List attributes defined on object",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.attio.com/v2/objects/{object}/attributes",
+        "params": {
+          "object": {
+            "type": "string",
+            "in": "path",
+            "description": "Object slug or ID, e.g. people, companies, deals",
+            "required": true
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum attributes to return (1 to 1000, default 200)"
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of attributes to skip for pagination"
+          },
+          "show_archived": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include archived attributes"
+          }
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": ["data"],
+            "collectionName": "attributes",
+            "itemFields": [
+              { "name": "id", "kind": "object" },
+              { "name": "api_slug" },
+              { "name": "title" },
+              { "name": "type" },
+              { "name": "is_multiselect" },
+              { "name": "is_unique" },
+              { "name": "is_required" }
+            ],
+            "omitted": "attribute descriptions, configuration and provider-specific payload fields"
+          }
+        }
+      }
+    },
+    {
+      "id": "attio__list_record_attribute_values",
+      "name": "List Record Attribute Values",
+      "description": "List current or historic attribute values",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.attio.com/v2/objects/{object}/records/{recordId}/attributes/{attribute}/values",
+        "params": {
+          "object": {
+            "type": "string",
+            "in": "path",
+            "description": "Object slug or ID, e.g. people, companies, deals",
+            "required": true
+          },
+          "recordId": {
+            "type": "string",
+            "in": "path",
+            "description": "Attio record ID (UUID)",
+            "required": true
+          },
+          "attribute": {
+            "type": "string",
+            "in": "path",
+            "description": "Attribute slug or ID, e.g. stage",
+            "required": true
+          },
+          "show_historic": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Return every historic value, not only the active ones (not supported for enriched or communication intelligence attributes)"
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum values to return (1 to 1000, default 200)"
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of values to skip for pagination"
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "attio__get_list",
+      "name": "Get List",
+      "description": "Get list",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.attio.com/v2/lists/{list}",
+        "params": {
+          "list": {
+            "type": "string",
+            "in": "path",
+            "description": "List slug or ID",
+            "required": true
+          }
+        },
         "response": {
           "transform": "data"
         }
