@@ -148,3 +148,55 @@ export function setAdd<T>(set: Set<T>, value: T): Set<T> {
 export function setHas<T>(set: Set<T>, value: T): boolean {
   return ReflectApply(SetPrototypeHas, set, [value]) as boolean;
 }
+
+export function freezeObject<T>(value: T): T {
+  return ReflectApply(ObjectFreeze, Object, [value]) as T;
+}
+
+export function getOwnPropertyDescriptor(
+  value: object,
+  key: PropertyKey,
+): PropertyDescriptor | undefined {
+  return ReflectApply(ObjectGetOwnPropertyDescriptor, Object, [value, key]) as
+    | PropertyDescriptor
+    | undefined;
+}
+
+export function createNullPrototypeDescriptor(): PropertyDescriptor {
+  return ReflectApply(ObjectCreate, Object, [null]) as PropertyDescriptor;
+}
+
+export function isIntrinsicError(value: unknown): value is Error & RuntimeReflectionRecord {
+  if (typeof value !== "object") return false;
+  let prototype: object | null;
+  try {
+    prototype = ReflectApply(ObjectGetPrototypeOf, Object, [value]) as object | null;
+    for (let depth = 0; prototype !== null && depth < 16; depth += 1) {
+      if (prototype === IntrinsicErrorPrototype) return true;
+      prototype = ReflectApply(ObjectGetPrototypeOf, Object, [prototype]) as object | null;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function readOwnDataString(
+  value: RuntimeReflectionRecord,
+  key: PropertyKey,
+): string | undefined {
+  let descriptor: PropertyDescriptor | undefined;
+  try {
+    descriptor = getOwnPropertyDescriptor(value, key);
+  } catch {
+    return undefined;
+  }
+  return readDataDescriptorString(descriptor);
+}
+
+export function readDataDescriptorString(
+  descriptor: PropertyDescriptor | undefined,
+): string | undefined {
+  if (descriptor === undefined || !("value" in descriptor)) return undefined;
+  return typeof descriptor.value === "string" ? descriptor.value : undefined;
+}
