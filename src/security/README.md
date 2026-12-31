@@ -613,6 +613,20 @@ project's production release, the server checks its pages in the background
 and logs readiness without changing how visitors receive pages. An incomplete
 check can run again on a later visit, up to three attempts per release per process.
 
+With `<project id>:trial` the pages that passed this check also render in a
+worker of the project (`rendering/project-render-trial.ts`), if workers run in
+processes of their own. The server decides whether the result counts. Until then
+code of the page can only send requests that can be repeated (GET and HEAD). If
+the render fails, sends anything else or takes longer than
+`WORKER_ISOLATION_SSR_TRIAL_TIMEOUT_MS` (default 5000, from 500 to 10000), the
+server renders the page itself with the data already loaded, and keeps doing so
+for the rest of the release in that process. A page whose render did not get to
+its code, for example because no worker was free, is tried again on a later
+visit. Redirects, not-found results and refusals are answers and are not
+repeated. Requests with GET or HEAD can be sent twice. The log line "Render
+trial" has each page's outcome. The server still runs the project's code, so a
+trial separates nothing.
+
 `WORKER_ISOLATION_SSR=1` renders pages in the project's own worker
 (`rendering/orchestrator/isolated-page-render.ts`). The host keeps routing, page
 and layout resolution, the hydration bundle (a source transform), document

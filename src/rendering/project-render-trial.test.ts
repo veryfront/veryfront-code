@@ -1,0 +1,290 @@
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
+import { PERMISSION_DENIED, PROJECT_WORKER_RESTARTED } from "#veryfront/errors";
+import { redirect } from "#veryfront/data/helpers.ts";
+import {
+  ProvisionalRender,
+  ProvisionalRenderGate,
+} from "#veryfront/security/sandbox/provisional-render.ts";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
+import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import { isolatedRenderUnsupported, ProjectRenderError } from "./isolated-worker-render.ts";
+import { PROJECT_RENDER_STAGES_ENV } from "./project-render-stage.ts";
+import {
+  __resetRenderTrialsForTests,
+  __setRenderTrialSinkForTests,
+  parseRenderTrialTimeout,
+  recentRenderTrialFailure,
+  recordReadyPages,
+  RENDER_TRIAL_TIMEOUT_ENV,
+  startRenderTrial,
+  type TrialRenderOptions,
+} from "./project-render-trial.ts";
+import { TimeoutError } from "./utils/stream-utils.ts";
+
+const RELEASE = { projectId: "one", releaseId: "release-1" };
+const PAGE = {
+  ...RELEASE,
+  projectSlug: "one-slug",
+  environment: "production",
+  path: "/one/pages/index.tsx",
+  page: "pages/index.tsx",
+};
+const NOW = { elapsedMs: 0 };
+
+describe("rendering/project-render-trial", () => {
+  let logged: Record<string, unknown>[] = [];
+
+  beforeEach(() => {
+    logged = [];
+    setEnv(PROJECT_RENDER_STAGES_ENV, "one:trial,two:check");
+    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    __setRenderTrialSinkForTests((_message, context) => logged.push(context));
+    recordReadyPages(RELEASE, [PAGE.path]);
+  });
+
+  afterEach(() => {
+    deleteEnv(PROJECT_RENDER_STAGES_ENV);
+    deleteEnv(RENDER_TRIAL_TIMEOUT_ENV);
+    Deno.env.delete("WORKER_ISOLATION_PROCESS");
+    __setRenderTrialSinkForTests(undefined);
+    __resetRenderTrialsForTests();
+  });
+
+  /** A render that a worker began, or only accepted, before it ended with `outcome`. */
+  function inWorker(outcome: () => unknown, begun = true, gate = createGate()) {
+    return ({ provisional }: TrialRenderOptions) => {
+      gate.add(provisional, () => begun);
+      return Promise.resolve().then(outcome);
+    };
+  }
+
+  function createGate(): ProvisionalRenderGate {
+    return new ProvisionalRenderGate({ onClose: () => {}, onRefused: () => {} });
+  }
+
+  function fail(error: unknown): () => never {
+    return () => {
+      throw error;
+    };
+  }
+
+  /** The outcome of one try that ends with `error`, and whether the page is tried again. */
+  async function tryWith(error: unknown, begun: boolean) {
+    const trial = startRenderTrial(PAGE);
+    assert(trial);
+    assertEquals(await trial.run(inWorker(fail(error), begun), NOW), undefined);
+    trial.renderedHere();
+    const { outcome, reason } = logged.at(-1)!;
+    return { outcome, reason, again: startRenderTrial(PAGE) !== undefined };
+  }
+
+  it("tries only a page of a production release whose check found it ready", () => {
+    assert(startRenderTrial(PAGE));
+    assertEquals(startRenderTrial({ ...PAGE, path: "/one/pages/other.tsx" }), undefined);
+    assertEquals(startRenderTrial({ ...PAGE, environment: "preview" }), undefined);
+    assertEquals(startRenderTrial({ ...PAGE, releaseId: undefined }), undefined);
+    assertEquals(startRenderTrial({ ...PAGE, releaseId: "release-2" }), undefined);
+    recordReadyPages({ ...RELEASE, projectId: "two" }, [PAGE.path]);
+    assertEquals(startRenderTrial({ ...PAGE, projectId: "two" }), undefined);
+    Deno.env.delete("WORKER_ISOLATION_PROCESS");
+    assertEquals(startRenderTrial(PAGE), undefined);
+    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    assert(startRenderTrial(PAGE));
+    deleteEnv(PROJECT_RENDER_STAGES_ENV);
+    assertEquals(startRenderTrial(PAGE), undefined);
+  });
+
+  it("answers with the worker's result and logs the page once", async () => {
+    let render: ProvisionalRender | undefined;
+    for (const _visit of [1, 2]) {
+      const trial = startRenderTrial(PAGE)!;
+      const result = await trial.run((options) => {
+        render = options.provisional;
+        return Promise.resolve("document");
+      }, NOW);
+      trial.renderedHere();
+      assertEquals(result, { value: "document" });
+      assertEquals(render?.state, "accepted");
+    }
+    assertEquals(logged, [{ ...RELEASE, page: PAGE.page, outcome: "rendered" }]);
+  });
+
+  it("keeps a page here for the release once its code failed", async () => {
+    const secret = "text of the page";
+    const failure = new ProjectRenderError({ name: "Error", message: secret });
+    assertEquals(await tryWith(failure, true), {
+      outcome: "failed",
+      reason: "page-error",
+      again: false,
+    });
+    assertEquals(JSON.stringify(logged).includes(secret), false);
+    recordReadyPages(RELEASE, [PAGE.path]);
+    assertEquals(startRenderTrial(PAGE), undefined);
+    recordReadyPages({ ...RELEASE, releaseId: "release-2" }, [PAGE.path]);
+    assert(startRenderTrial({ ...PAGE, releaseId: "release-2" }));
+  });
+
+  it("tells limits before the page's code from those in it", async () => {
+    const full = new WorkerPoolLimitError("project_queue_full", "full");
+    assertEquals(await tryWith(full, false), {
+      outcome: "not-started",
+      reason: "service-overloaded",
+      again: true,
+    });
+    assertEquals(recentRenderTrialFailure("one-slug", 1_000), "waiting");
+    assertEquals(await tryWith(new ProjectBuildLimitError("busy"), false), {
+      outcome: "not-started",
+      reason: "service-overloaded",
+      again: true,
+    });
+    assertEquals(await tryWith(PROJECT_WORKER_RESTARTED.create({ detail: "other" }), true), {
+      outcome: "interrupted",
+      reason: "project-worker-restarted",
+      again: true,
+    });
+    assertEquals(await tryWith(full, true), {
+      outcome: "failed",
+      reason: "service-overloaded",
+      again: false,
+    });
+    assertEquals(recentRenderTrialFailure("one-slug", 1_000), "page-code");
+    assertEquals(recentRenderTrialFailure("other", 1_000), undefined);
+  });
+
+  it("does not try a release again at once after its worker did not start in time", async () => {
+    assertEquals(await tryWith(new TimeoutError("render", 1), false), {
+      outcome: "not-started",
+      reason: "timeout",
+      again: false,
+    });
+  });
+
+  it("keeps a page here that the worker does not support", async () => {
+    assertEquals(await tryWith(isolatedRenderUnsupported("something"), false), {
+      outcome: "failed",
+      reason: "project-execution-unavailable",
+      again: false,
+    });
+  });
+
+  it("passes on what the page or a security check decided", async () => {
+    const redirected = new Error("redirect", { cause: redirect("/elsewhere") });
+    for (const answer of [redirected, PERMISSION_DENIED.create({ detail: "no" })]) {
+      const trial = startRenderTrial(PAGE)!;
+      let render: ProvisionalRender | undefined;
+      const error = await assertRejects(() =>
+        trial.run((options) => {
+          render = options.provisional;
+          return Promise.reject(answer);
+        }, NOW)
+      );
+      assertEquals(error, answer);
+      assertEquals(render?.state, "accepted");
+      trial.renderedHere(error);
+    }
+    assertEquals(logged, []);
+    assert(startRenderTrial(PAGE));
+  });
+
+  it("throws a result away whose render sent something, whatever it answered", async () => {
+    for (const end of [() => "document", fail(redirect("/elsewhere"))]) {
+      __resetRenderTrialsForTests();
+      recordReadyPages(RELEASE, [PAGE.path]);
+      const trial = startRenderTrial(PAGE)!;
+      const gate = createGate();
+      const result = await trial.run((options) => {
+        const ended = inWorker(end, true, gate)(options);
+        assertEquals(gate.admitsRequest("POST", options.provisional.mark), false);
+        return ended;
+      }, NOW);
+      trial.renderedHere();
+      assertEquals(result, undefined);
+      assertEquals(logged.at(-1), {
+        ...RELEASE,
+        page: PAGE.page,
+        outcome: "failed",
+        reason: "sends-while-rendering",
+      });
+      assertEquals(startRenderTrial(PAGE), undefined);
+    }
+  });
+
+  it("tries a page again that only shared its worker with one that sends", async () => {
+    const trial = startRenderTrial(PAGE)!;
+    const gate = createGate();
+    const other = new ProvisionalRender();
+    gate.add(other, () => true);
+    await trial.run((options) => {
+      gate.add(options.provisional, () => true);
+      gate.admitsRequest("POST", other.mark);
+      return Promise.reject(options.provisional.signal.reason);
+    }, NOW);
+    trial.renderedHere();
+    assertEquals([logged[0]?.outcome, logged[0]?.reason], ["interrupted", "other-page-sends"]);
+    assert(startRenderTrial(PAGE));
+  });
+
+  it("ends a try that hangs, and leaves time to render here", async () => {
+    setEnv(RENDER_TRIAL_TIMEOUT_ENV, "500");
+    const trial = startRenderTrial(PAGE)!;
+    let options: TrialRenderOptions | undefined;
+    const never = (given: TrialRenderOptions) => {
+      options = given;
+      createGate().add(given.provisional, () => true);
+      return new Promise<never>(() => {});
+    };
+    assertEquals(await trial.run(never, { elapsedMs: 9_000 }), undefined);
+    trial.renderedHere();
+    assertEquals(options?.timeoutMs, 500);
+    assertEquals(options?.abortSignal.aborted, true);
+    assertEquals(options?.provisional.state, "discarded");
+    assertEquals([logged[0]?.outcome, logged[0]?.reason], ["failed", "timeout"]);
+  });
+
+  it("starts nothing when no time is left", async () => {
+    const trial = startRenderTrial(PAGE)!;
+    const render = () => Promise.reject(new Error("must not run"));
+    assertEquals(await trial.run(render, { elapsedMs: 9_900 }), undefined);
+    trial.renderedHere();
+    assertEquals([logged[0]?.outcome, logged[0]?.reason], ["not-started", "no-time-left"]);
+    assert(startRenderTrial(PAGE));
+  });
+
+  it("does not blame the page or its worker when the visitor leaves", async () => {
+    const trial = startRenderTrial(PAGE)!;
+    const visitor = new AbortController();
+    let render: ProvisionalRender | undefined;
+    const running = trial.run((options) => {
+      render = options.provisional;
+      return new Promise<never>(() => {});
+    }, { elapsedMs: 0, abortSignal: visitor.signal });
+    visitor.abort(new Error("left"));
+    await assertRejects(() => running, Error, "left");
+    assertEquals(render?.state, "accepted");
+    trial.renderedHere();
+    assertEquals(logged, []);
+    assert(startRenderTrial(PAGE));
+  });
+
+  it("tells a page that fails here too from one that only fails in the worker", async () => {
+    const trial = startRenderTrial(PAGE)!;
+    await trial.run(inWorker(fail(new Error("broken"))), NOW);
+    trial.renderedHere(new Error("broken"));
+    assertEquals([logged[0]?.outcome, logged[0]?.reason], ["failed-in-both", "error"]);
+  });
+
+  it("reads the time limit and stays in its bounds", () => {
+    const values = [undefined, "", "soon", "1", "2500.9", "60000", "-1"];
+    assertEquals(values.map(parseRenderTrialTimeout), [
+      5_000,
+      5_000,
+      5_000,
+      500,
+      2_500,
+      10_000,
+      500,
+    ]);
+  });
+});

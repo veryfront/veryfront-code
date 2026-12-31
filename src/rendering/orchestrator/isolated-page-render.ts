@@ -46,6 +46,7 @@ import {
   readIsolatedPageMetadata,
 } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import type { ProvisionalRender } from "#veryfront/security/sandbox/provisional-render.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
 import {
   createRenderBudget,
@@ -108,8 +109,10 @@ export interface IsolatedPageRenderInput {
     modulePath: string,
     layoutPaths: readonly string[],
   ) => Promise<PreparedRenderModule>;
-  /** The whole render's budget; `SSR_RENDER_TIMEOUT_MS` unless a test sets it. */
+  /** The whole render's budget; `SSR_RENDER_TIMEOUT_MS` unless a try or a test sets it. */
   timeoutMs?: number;
+  /** Set when the host may throw the result away and render the page itself. */
+  provisional?: ProvisionalRender;
 }
 
 export interface IsolatedPageRenderOutput {
@@ -391,6 +394,7 @@ export function renderPageInProjectWorker(
         render: pageRenderContext(input, pageBundle),
         keepWorker: true,
         signal,
+        provisional: input.provisional,
       });
 
     // The error component replaces the page inside the same layouts, which get
@@ -486,6 +490,8 @@ export function renderPageInProjectWorker(
       rendered = { ...output, stylesheets: prepared.stylesheets };
     } catch (error) {
       if (!(error instanceof ProjectRenderError) || errorPath === undefined) throw error;
+      // The host renders the page again, and its error component only if that fails too.
+      if (input.provisional) throw error;
       rendered = await renderErrorComponent(errorPath, error);
       shownErrorPath = errorPath;
       errorBoundaryCause = error;

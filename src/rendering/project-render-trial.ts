@@ -1,0 +1,255 @@
+/**
+ * Tries the pages of a chosen project in the project's own worker.
+ *
+ * A page takes part once the check of its release found it ready. A render
+ * that fails there is thrown away, and this process renders the page with the
+ * data already loaded. Such a page then stays here for the rest of the
+ * release. What the outcome was goes to the log, never to the visitor.
+ *
+ * Everything is kept per server process and forgotten when it ends.
+ *
+ * @module rendering/project-render-trial
+ */
+
+import { VeryfrontError } from "#veryfront/errors";
+import { ProvisionalRender } from "#veryfront/security/sandbox/provisional-render.ts";
+import {
+  getHostEnvBoolean,
+  WORKER_ISOLATION_PROCESS_ENV,
+  WorkerPoolLimitError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
+import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { rendererLogger } from "#veryfront/utils";
+import { awaitAbortable } from "#veryfront/utils/abort.ts";
+import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
+import { ProjectRenderError } from "./isolated-worker-render.ts";
+import { getProjectRenderStage } from "./project-render-stage.ts";
+import { isSSRControlOutcome } from "./ssr-outcome.ts";
+import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
+
+const logger = rendererLogger.component("project-render-trial");
+
+/** How long a page may take in the project's worker, in milliseconds. */
+export const RENDER_TRIAL_TIMEOUT_ENV = "WORKER_ISOLATION_SSR_TRIAL_TIMEOUT_MS";
+const DEFAULT_TIMEOUT_MS = 5_000;
+const MIN_TIMEOUT_MS = 500;
+/** Since the request for the page began. What follows is time to render it here. */
+const LATEST_END_MS = 10_000;
+/** How long a release waits after its worker did not get to the page's code in time. */
+const PAUSE_MS = 30_000;
+
+export function parseRenderTrialTimeout(value: string | undefined): number {
+  const timeoutMs = value?.trim() ? Number(value) : NaN;
+  if (!Number.isFinite(timeoutMs)) return DEFAULT_TIMEOUT_MS;
+  return Math.min(LATEST_END_MS, Math.max(MIN_TIMEOUT_MS, Math.floor(timeoutMs)));
+}
+
+export interface TrialRelease {
+  readonly projectId: string | undefined;
+  readonly releaseId: string | undefined;
+}
+
+interface ReleaseRecord {
+  /** Files of the pages that the check found ready. */
+  ready: ReadonlySet<string>;
+  /** Pages that rendered in the worker, to log each once. */
+  readonly rendered: Set<string>;
+  /** Pages that stay in this process. */
+  readonly kept: Set<string>;
+  pausedUntil: number;
+}
+
+const releases = new LRUCache<string, ReleaseRecord>({ maxEntries: 200 });
+/** The last failed try of each project, by slug. */
+const failures = new LRUCache<string, { at: number; phase: TrialPhase }>({ maxEntries: 1_000 });
+
+/** Whether a failed try was still waiting for the worker or already ran the page's code. */
+export type TrialPhase = "waiting" | "page-code";
+
+type TrialOutcome =
+  /** The worker's document was the answer. */
+  | "rendered"
+  /** The worker did not get to the page's code. The page can be tried again. */
+  | "not-started"
+  /** Another page ended the worker. The page can be tried again. */
+  | "interrupted"
+  /** This process rendered the page, and does so from now on. */
+  | "failed"
+  /** Neither the worker nor this process could render the page. */
+  | "failed-in-both";
+
+type TrialSink = (message: string, context: Record<string, unknown>) => void;
+const logSink: TrialSink = (message, context) => logger.info(message, context);
+let sink = logSink;
+
+function releaseKey({ projectId, releaseId }: TrialRelease): string {
+  return JSON.stringify([projectId, releaseId]);
+}
+
+/** Record which pages of a release the check found ready. */
+export function recordReadyPages(release: TrialRelease, paths: Iterable<string>): void {
+  const key = releaseKey(release);
+  const known = releases.get(key);
+  const ready = new Set(paths);
+  if (known) known.ready = ready;
+  else releases.set(key, { ready, rendered: new Set(), kept: new Set(), pausedUntil: 0 });
+}
+
+/** What the last failed try of a project in the past `withinMs` was doing. */
+export function recentRenderTrialFailure(
+  projectSlug: string,
+  withinMs: number,
+): TrialPhase | undefined {
+  const failure = failures.get(projectSlug);
+  return failure && Date.now() - failure.at < withinMs ? failure.phase : undefined;
+}
+
+export interface RenderTrialInput extends TrialRelease {
+  readonly projectSlug?: string;
+  readonly environment?: string;
+  /** The page's file, and how the log names it. */
+  readonly path: string;
+  readonly page: string;
+}
+
+/** What a render in the project's worker needs to be a try. */
+export interface TrialRenderOptions {
+  readonly provisional: ProvisionalRender;
+  readonly timeoutMs: number;
+  readonly abortSignal: AbortSignal;
+}
+
+/** Start a try of a page, or `undefined` when this process renders it as before. */
+export function startRenderTrial(input: RenderTrialInput): RenderTrial | undefined {
+  if (input.environment !== "production" || !input.releaseId) return undefined;
+  if (getProjectRenderStage(input.projectId) !== "trial") return undefined;
+  if (!getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false)) return undefined;
+  const record = releases.get(releaseKey(input));
+  if (!record?.ready.has(input.path) || record.kept.has(input.path)) return undefined;
+  if (Date.now() < record.pausedUntil) return undefined;
+  return new RenderTrial(input, record);
+}
+
+export class RenderTrial {
+  #failure: { outcome: TrialOutcome; reason: string } | undefined;
+
+  constructor(private readonly input: RenderTrialInput, private readonly record: ReleaseRecord) {}
+
+  /**
+   * Render in the project's worker. Resolves with `undefined` when this process
+   * has to render the page. Rejects only with an answer that the page itself
+   * gave, such as a redirect, or when the visitor has left.
+   */
+  async run<T>(
+    render: (options: TrialRenderOptions) => Promise<T>,
+    { elapsedMs, abortSignal }: { elapsedMs: number; abortSignal?: AbortSignal },
+  ): Promise<{ value: T } | undefined> {
+    const limitMs = parseRenderTrialTimeout(getHostEnv(RENDER_TRIAL_TIMEOUT_ENV));
+    const timeoutMs = Math.min(limitMs, Math.floor(LATEST_END_MS - elapsedMs));
+    if (timeoutMs < MIN_TIMEOUT_MS) {
+      this.#fail("not-started", "no-time-left", "waiting");
+      return undefined;
+    }
+    const provisional = new ProvisionalRender();
+    const cancel = new AbortController();
+    const signal = abortSignal ? AbortSignal.any([abortSignal, cancel.signal]) : cancel.signal;
+    try {
+      // The limit also holds when something below does not follow its own.
+      const value = await withTimeoutThrow(
+        awaitAbortable(render({ provisional, timeoutMs, abortSignal: signal }), abortSignal),
+        timeoutMs,
+        "Render in the project worker",
+      );
+      if (provisional.accept()) {
+        if (!this.record.rendered.has(this.input.path)) {
+          this.record.rendered.add(this.input.path);
+          this.#log("rendered");
+        }
+        return { value };
+      }
+      this.#classify(undefined, provisional);
+    } catch (error) {
+      // Nobody renders the page again for a visitor who has left.
+      if (abortSignal?.aborted) {
+        provisional.accept();
+        throw error;
+      }
+      if (isAnswer(error) && provisional.accept()) throw error;
+      this.#classify(error, provisional);
+    }
+    provisional.discard();
+    cancel.abort(new DOMException("The render was thrown away", "AbortError"));
+    return undefined;
+  }
+
+  /** Report how the render in this process ended after a failed try. */
+  renderedHere(error?: unknown): void {
+    const failure = this.#failure;
+    if (!failure) return;
+    this.#failure = undefined;
+    const inBoth = failure.outcome === "failed" && error !== undefined &&
+      !isSSRControlOutcome(error);
+    this.#log(inBoth ? "failed-in-both" : failure.outcome, failure.reason);
+  }
+
+  #classify(error: unknown, provisional: ProvisionalRender): void {
+    const { begun } = provisional;
+    const phase = begun ? "page-code" : "waiting";
+    if (provisional.state === "refused" && provisional.refusedForOther) {
+      this.#fail("interrupted", "other-page-sends", phase);
+    } else if (provisional.state === "refused") {
+      this.#fail("failed", "sends-while-rendering", phase);
+    } else if (error instanceof VeryfrontError && error.slug === "project-worker-restarted") {
+      this.#fail("interrupted", error.slug, phase);
+    } else if (!begun && isLimit(error)) {
+      // A worker that does not start in time would only be started again.
+      if (error instanceof TimeoutError) this.record.pausedUntil = Date.now() + PAUSE_MS;
+      this.#fail("not-started", failureReason(error), phase);
+    } else {
+      this.#fail("failed", failureReason(error), phase);
+    }
+  }
+
+  #fail(outcome: TrialOutcome, reason: string, phase: TrialPhase): void {
+    if (outcome === "failed") this.record.kept.add(this.input.path);
+    this.#failure = { outcome, reason };
+    const { projectSlug } = this.input;
+    if (projectSlug) failures.set(projectSlug, { at: Date.now(), phase });
+  }
+
+  #log(outcome: TrialOutcome, reason?: string): void {
+    const { projectId, releaseId, page } = this.input;
+    sink("Render trial", { projectId, releaseId, page, outcome, ...(reason ? { reason } : {}) });
+  }
+}
+
+/** A result that the page or a security check decided on. Rendering again would not change it. */
+function isAnswer(error: unknown): boolean {
+  if (isSSRControlOutcome(error)) return true;
+  return error instanceof VeryfrontError && (error.status === 401 || error.status === 403);
+}
+
+function isLimit(error: unknown): boolean {
+  return error instanceof TimeoutError || error instanceof WorkerPoolLimitError ||
+    error instanceof ProjectBuildLimitError;
+}
+
+/** A name for the log. The message may hold what the page works with. */
+function failureReason(error: unknown): string {
+  if (error instanceof TimeoutError) return "timeout";
+  if (error instanceof ProjectRenderError) return "page-error";
+  if (error instanceof VeryfrontError) return error.slug;
+  return "error";
+}
+
+/** Test seam: receive the outcomes instead of the log; `undefined` restores it. */
+export function __setRenderTrialSinkForTests(next: TrialSink | undefined): void {
+  sink = next ?? logSink;
+}
+
+/** Test seam: forget every release. */
+export function __resetRenderTrialsForTests(): void {
+  releases.clear();
+  failures.clear();
+}
