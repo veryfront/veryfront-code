@@ -25,8 +25,7 @@
  */
 
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
 import { dirname, fromFileUrl, join, toFileUrl } from "#veryfront/compat/path/index.ts";
@@ -271,19 +270,6 @@ describe("scaffolded integrations", () => {
   });
 });
 
-interface Token {
-  accessToken: string;
-  refreshToken?: string;
-  expiresAt?: number;
-  tokenType: string;
-  scope?: string;
-}
-
-interface OAuthModule {
-  exchangeCodeForTokens(provider: object, code: string, redirectUri: string): Promise<Token>;
-  refreshAccessToken(provider: object, refreshToken: string): Promise<Token>;
-}
-
 async function scaffoldIntegrationClient(
   name: "drive" | "docs-google" | "jira",
   run: (root: string) => Promise<void>,
@@ -304,15 +290,34 @@ async function scaffoldIntegrationClient(
   }
 }
 
-const provider = {
-  name: "test",
-  authorizationUrl: "https://example.test/authorize",
-  tokenUrl: "https://example.test/token",
-  clientId: "client",
-  clientSecret: "secret",
-  scopes: ["read"],
-  callbackPath: "/callback",
-};
+/** Run transport stubs in an isolated process with network access denied. */
+async function runIntegrationClientProbe(root: string, source: string): Promise<void> {
+  const path = join(root, "client-probe.ts");
+  await Deno.writeTextFile(
+    path,
+    `
+    import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+    import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+    ${source}
+  `,
+  );
+  const result = await runCommand("deno", {
+    args: [
+      "run",
+      "--no-check",
+      "--config",
+      REPO_CONFIG,
+      "--frozen",
+      "--node-modules-dir=none",
+      "--allow-read",
+      "--allow-env",
+      "--deny-net",
+      path,
+    ],
+    capture: true,
+  });
+  assertEquals(result.code, 0, result.stderr ?? result.stdout);
+}
 
 describe("integration client response types", () => {
   for (
@@ -323,7 +328,35 @@ describe("integration client response types", () => {
   ) {
     it(`${name} preserves token fields, refresh fallback and HTTP errors`, async () => {
       await scaffoldIntegrationClient(name, async (root) => {
-        const oauth: OAuthModule = await import(toFileUrl(join(root, `lib/${filename}.ts`)).href);
+        await runIntegrationClientProbe(
+          root,
+          `
+interface Token {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: number;
+  tokenType: string;
+  scope?: string;
+}
+
+interface OAuthModule {
+  exchangeCodeForTokens(provider: object, code: string, redirectUri: string): Promise<Token>;
+  refreshAccessToken(provider: object, refreshToken: string): Promise<Token>;
+}
+
+const provider = {
+  name: "test",
+  authorizationUrl: "https://example.test/authorize",
+  tokenUrl: "https://example.test/token",
+  clientId: "client",
+  clientSecret: "secret",
+  scopes: ["read"],
+  callbackPath: "/callback",
+};
+
+        const oauth: OAuthModule = await import(${
+            JSON.stringify(toFileUrl(join(root, `lib/${filename}.ts`)).href)
+          });
         await withMockFetch(() =>
           Promise.resolve(Response.json({
             access_token: "access",
@@ -363,6 +396,8 @@ describe("integration client response types", () => {
               "400 - rejected",
             );
           },
+        );
+        `,
         );
       });
     });

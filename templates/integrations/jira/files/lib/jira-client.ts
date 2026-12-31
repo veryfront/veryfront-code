@@ -175,7 +175,9 @@ async function jiraFetch<T>(
   if (!response.ok) {
     const error: { errorMessages?: string[]; message?: string } | null =
       await response.json().catch(() => ({}));
-    const message = error?.errorMessages?.join(", ") || error?.message || response.statusText;
+    let message = error?.errorMessages?.join(", ");
+    if (!message) message = error?.message;
+    if (!message) message = response.statusText;
 
     throw new Error(`Jira API error: ${response.status} ${message}`);
   }
