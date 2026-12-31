@@ -1,0 +1,60 @@
+name: Shared attribution check
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  check:
+    name: Attribution check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const errors = [];
+            const forbidden = /co-authored-by\s*:.*\b(?:claude|codex)\b|generated\s+(?:with|by)\s+(?:claude|codex|ai)\b|\u{1F916}/iu;
+            function inspect(label, text) {
+              for (const line of (text ?? '').split(/\r?\n/)) {
+                if (forbidden.test(line)) errors.push(`${label}: ${line}`);
+              }
+            }
+            let base, head;
+            if (context.eventName === 'pull_request') {
+              const { data: pr } = await github.rest.pulls.get({
+                ...context.repo, pull_number: context.payload.pull_request.number,
+              });
+              if (pr.head.sha !== context.payload.pull_request.head.sha) {
+                throw new Error('PR head changed; run the check on the current head.');
+              }
+              inspect('PR title', pr.title);
+              inspect('PR body', pr.body);
+              base = pr.base.sha;
+              head = pr.head.sha;
+            } else if (context.eventName === 'merge_group') {
+              base = context.payload.merge_group.base_sha;
+              head = context.payload.merge_group.head_sha;
+            } else {
+              throw new Error(`Unsupported event: ${context.eventName}`);
+            }
+            const perPage = 100;
+            let seen = 0;
+            let total;
+            for (let page = 1; total === undefined || seen < total; page++) {
+              const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                ...context.repo, basehead: `${base}...${head}`, per_page: perPage, page,
+              });
+              total = data.total_commits;
+              if (data.commits.length === 0 && seen < total) {
+                throw new Error('Unable to inspect every commit in the comparison.');
+              }
+              for (const commit of data.commits) inspect(`commit ${commit.sha}`, commit.commit.message);
+              seen += data.commits.length;
+            }
+            if (errors.length) {
+              core.setFailed(`Remove the AI attribution lines from the PR text or commit messages:\n${errors.join('\n')}`);
+            }
