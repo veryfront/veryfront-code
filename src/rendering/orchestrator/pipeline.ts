@@ -1636,9 +1636,10 @@ export class RenderPipeline {
         }),
       );
       if (isolatedOutput) {
-        // The project's process gets the whole query and doesn't report what it read.
-        queryReads.markDependent();
-        const { ssrResult, pageBundle } = isolatedOutput.value;
+        const { ssrResult, pageBundle, ignoresQuery } = isolatedOutput.value;
+        // The worker watched the router. Without its word the page counts as dependent.
+        const onQueryTaken = queryReads.watchQuery();
+        if (!ignoresQuery) onQueryTaken();
         timing.ssr = Math.round(performance.now() - isolatedStart);
         const result = assembleRenderResult({
           slug,
@@ -1655,6 +1656,7 @@ export class RenderPipeline {
           headers: responseHeaders,
           cookies: responseCookies,
           serverData,
+          ignoresLeftOutParams: queryReads.ignoresLeftOutParams,
         });
         timing.total = Math.round(performance.now() - pipelineStartTime);
         renderPipelineLog.debug("Complete (project worker)", { slug, timing });
