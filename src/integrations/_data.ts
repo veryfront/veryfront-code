@@ -12023,7 +12023,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "brevo",
     "displayName": "Brevo",
     "icon": "brevo.svg",
-    "description": "Send transactional email and manage contacts, lists, and campaigns in Brevo",
+    "description":
+      "Send transactional email and manage contacts, lists, campaign drafts and templates in Brevo",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -12047,6 +12048,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Email",
       "description": "Send email",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.brevo.com/v3/smtp/email",
@@ -12060,6 +12062,16 @@ export const connectors: IntegrationConfig[] = [
           "to": {
             "type": "array",
             "description": 'Recipients, e.g. [{"email":"a@b.com","name":"..."}]',
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "email": { "type": "string" }, "name": { "type": "string" } },
+                "required": ["email"],
+                "additionalProperties": false,
+              },
+              "description": 'Recipients, e.g. [{"email":"a@b.com","name":"..."}]',
+            },
             "required": true,
           },
           "subject": { "type": "string", "description": "Email subject line", "required": true },
@@ -12073,6 +12085,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.brevo.com/v3/contacts",
@@ -12123,6 +12136,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Contact",
       "description": "Get contact",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.brevo.com/v3/contacts/{identifier}",
@@ -12140,6 +12154,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.brevo.com/v3/contacts",
@@ -12149,7 +12164,15 @@ export const connectors: IntegrationConfig[] = [
             "type": "object",
             "description": 'Attribute values, e.g. {"FIRSTNAME":"Ada","LASTNAME":"Lovelace"}',
           },
-          "listIds": { "type": "array", "description": "Numeric list IDs to add the contact to" },
+          "listIds": {
+            "type": "array",
+            "description": "Numeric list IDs to add the contact to",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "integer" },
+              "description": "Numeric list IDs to add the contact to",
+            },
+          },
           "updateEnabled": {
             "type": "boolean",
             "description": "Update the contact if it already exists",
@@ -12162,6 +12185,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Lists",
       "description": "List lists",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.brevo.com/v3/contacts/lists",
@@ -12185,6 +12209,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Email Campaigns",
       "description": "List email campaigns",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.brevo.com/v3/emailCampaigns",
@@ -12210,6 +12235,645 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Number of campaigns to skip",
             "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "brevo__update_contact",
+      "name": "Update Contact",
+      "description": "Update contact",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.brevo.com/v3/contacts/{identifier}",
+        "params": {
+          "identifier": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Contact email address, numeric contact ID or other identifier named by identifierType",
+            "required": true,
+          },
+          "identifierType": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "How to read identifier: email_id, contact_id, ext_id, phone_id, whatsapp_id or landline_number_id",
+          },
+        },
+        "body": {
+          "attributes": {
+            "type": "object",
+            "description":
+              'Attribute values in capitals, e.g. {"FIRSTNAME":"Ada","EMAIL":"new@example.com"}; the attributes must exist in the account',
+            "inputSchema": {
+              "type": "object",
+              "description":
+                'Attribute values in capitals, e.g. {"FIRSTNAME":"Ada","EMAIL":"new@example.com"}; the attributes must exist in the account',
+            },
+          },
+          "ext_id": { "type": "string", "description": "Your own external ID for the contact" },
+          "listIds": {
+            "type": "array",
+            "description": "Numeric list IDs to add the contact to",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "integer" },
+              "description": "Numeric list IDs to add the contact to",
+            },
+          },
+          "unlinkListIds": {
+            "type": "array",
+            "description": "Numeric list IDs to remove the contact from",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "integer" },
+              "description": "Numeric list IDs to remove the contact from",
+            },
+          },
+        },
+      },
+    }, {
+      "id": "brevo__add_contacts_to_list",
+      "name": "Add Contacts to List",
+      "description": "Add contacts to list",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.brevo.com/v3/contacts/lists/{listId}/contacts/add",
+        "params": {
+          "listId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric list ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "emails": {
+            "type": "array",
+            "description":
+              "Contact email addresses to add (max 150). Pass exactly one of emails, ids or extIds.",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description":
+                "Contact email addresses to add (max 150). Pass exactly one of emails, ids or extIds.",
+              "maxItems": 150,
+            },
+          },
+          "ids": {
+            "type": "array",
+            "description":
+              "Numeric contact IDs to add (max 150). Pass exactly one of emails, ids or extIds.",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "integer" },
+              "description":
+                "Numeric contact IDs to add (max 150). Pass exactly one of emails, ids or extIds.",
+              "maxItems": 150,
+            },
+          },
+          "extIds": {
+            "type": "array",
+            "description":
+              "EXT_ID attribute values of the contacts to add (max 150). Pass exactly one of emails, ids or extIds.",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description":
+                "EXT_ID attribute values of the contacts to add (max 150). Pass exactly one of emails, ids or extIds.",
+              "maxItems": 150,
+            },
+          },
+        },
+      },
+    }, {
+      "id": "brevo__remove_contacts_from_list",
+      "name": "Remove Contacts from List",
+      "description": "Remove contacts from list",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.brevo.com/v3/contacts/lists/{listId}/contacts/remove",
+        "params": {
+          "listId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric list ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "emails": {
+            "type": "array",
+            "description":
+              "Contact email addresses to remove (max 150). Pass exactly one of emails, ids or extIds.",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description":
+                "Contact email addresses to remove (max 150). Pass exactly one of emails, ids or extIds.",
+              "maxItems": 150,
+            },
+          },
+          "ids": {
+            "type": "array",
+            "description":
+              "Numeric contact IDs to remove (max 150). Pass exactly one of emails, ids or extIds.",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "integer" },
+              "description":
+                "Numeric contact IDs to remove (max 150). Pass exactly one of emails, ids or extIds.",
+              "maxItems": 150,
+            },
+          },
+          "extIds": {
+            "type": "array",
+            "description":
+              "EXT_ID attribute values of the contacts to remove (max 150). Pass exactly one of emails, ids or extIds.",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description":
+                "EXT_ID attribute values of the contacts to remove (max 150). Pass exactly one of emails, ids or extIds.",
+              "maxItems": 150,
+            },
+          },
+        },
+      },
+    }, {
+      "id": "brevo__list_contact_attributes",
+      "name": "List Contact Attributes",
+      "description": "List contact attributes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.brevo.com/v3/contacts/attributes" },
+    }, {
+      "id": "brevo__get_email_campaign",
+      "name": "Get Email Campaign",
+      "description": "Get email campaign",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.brevo.com/v3/emailCampaigns/{campaignId}",
+        "params": {
+          "campaignId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric campaign ID",
+            "required": true,
+          },
+          "statistics": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only return this statistics type: globalStats, linksStats, statsByDomain, statsByDevice or statsByBrowser",
+          },
+          "excludeHtmlContent": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Return htmlContent as an empty string",
+          },
+        },
+      },
+    }, {
+      "id": "brevo__create_email_campaign",
+      "name": "Create Email Campaign",
+      "description": "Create draft email campaign",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.brevo.com/v3/emailCampaigns",
+        "body": {
+          "name": { "type": "string", "description": "Campaign name", "required": true },
+          "sender": {
+            "type": "object",
+            "description":
+              'Sender as {"email":"news@yourdomain.com","name":"..."} or {"id":1}; pass email or id, not both',
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "email": { "type": "string" },
+                "id": { "type": "integer" },
+                "name": { "type": "string" },
+              },
+              "additionalProperties": false,
+              "description":
+                'Sender as {"email":"news@yourdomain.com","name":"..."} or {"id":1}; pass email or id, not both',
+            },
+            "required": true,
+          },
+          "subject": { "type": "string", "description": "Subject line", "required": true },
+          "previewText": { "type": "string", "description": "Preview text (preheader)" },
+          "htmlContent": {
+            "type": "string",
+            "description": "HTML body, more than 10 characters. Pass this or templateId",
+          },
+          "templateId": {
+            "type": "number",
+            "description":
+              "ID of an active transactional template whose content is copied into the campaign. Pass this or htmlContent",
+          },
+          "recipients": {
+            "type": "object",
+            "description":
+              'Lists and segments to target: {"listIds":[2],"exclusionListIds":[],"segmentIds":[],"exclusionSegmentIds":[]}',
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "listIds": { "type": "array", "items": { "type": "integer" } },
+                "exclusionListIds": { "type": "array", "items": { "type": "integer" } },
+                "segmentIds": { "type": "array", "items": { "type": "integer" } },
+                "exclusionSegmentIds": { "type": "array", "items": { "type": "integer" } },
+              },
+              "additionalProperties": false,
+              "description":
+                'Lists and segments to target: {"listIds":[2],"exclusionListIds":[],"segmentIds":[],"exclusionSegmentIds":[]}',
+            },
+          },
+          "replyTo": { "type": "string", "description": "Reply-to email address" },
+          "toField": {
+            "type": "string",
+            "description": "Personalised To field, e.g. {FNAME} {LNAME}",
+          },
+          "tag": { "type": "string", "description": "Campaign tag" },
+          "header": { "type": "string", "description": "Campaign header" },
+          "footer": { "type": "string", "description": "Campaign footer" },
+          "params": {
+            "type": "object",
+            "description":
+              'Values for {{ params.NAME }} placeholders in a classic campaign, e.g. {"FNAME":"Joe"}',
+            "inputSchema": {
+              "type": "object",
+              "description":
+                'Values for {{ params.NAME }} placeholders in a classic campaign, e.g. {"FNAME":"Joe"}',
+            },
+          },
+        },
+      },
+    }, {
+      "id": "brevo__update_email_campaign",
+      "name": "Update Email Campaign",
+      "description": "Update email campaign",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.brevo.com/v3/emailCampaigns/{campaignId}",
+        "params": {
+          "campaignId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric campaign ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Campaign name" },
+          "sender": {
+            "type": "object",
+            "description":
+              'Sender as {"email":"news@yourdomain.com","name":"..."} or {"id":1}; pass email or id, not both',
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "email": { "type": "string" },
+                "id": { "type": "integer" },
+                "name": { "type": "string" },
+              },
+              "additionalProperties": false,
+              "description":
+                'Sender as {"email":"news@yourdomain.com","name":"..."} or {"id":1}; pass email or id, not both',
+            },
+          },
+          "subject": { "type": "string", "description": "Subject line" },
+          "previewText": { "type": "string", "description": "Preview text (preheader)" },
+          "htmlContent": { "type": "string", "description": "HTML body, more than 10 characters" },
+          "recipients": {
+            "type": "object",
+            "description":
+              'Lists and segments to target: {"listIds":[2],"exclusionListIds":[],"segmentIds":[],"exclusionSegmentIds":[]}. On a scheduled campaign this changes who receives it',
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "listIds": { "type": "array", "items": { "type": "integer" } },
+                "exclusionListIds": { "type": "array", "items": { "type": "integer" } },
+                "segmentIds": { "type": "array", "items": { "type": "integer" } },
+                "exclusionSegmentIds": { "type": "array", "items": { "type": "integer" } },
+              },
+              "additionalProperties": false,
+              "description":
+                'Lists and segments to target: {"listIds":[2],"exclusionListIds":[],"segmentIds":[],"exclusionSegmentIds":[]}',
+            },
+          },
+          "replyTo": { "type": "string", "description": "Reply-to email address" },
+          "toField": {
+            "type": "string",
+            "description": "Personalised To field, e.g. {FNAME} {LNAME}",
+          },
+          "tag": { "type": "string", "description": "Campaign tag" },
+          "header": { "type": "string", "description": "Campaign header" },
+          "footer": { "type": "string", "description": "Campaign footer" },
+          "params": {
+            "type": "object",
+            "description":
+              'Values for {{ params.NAME }} placeholders in a classic campaign, e.g. {"FNAME":"Joe"}',
+            "inputSchema": {
+              "type": "object",
+              "description":
+                'Values for {{ params.NAME }} placeholders in a classic campaign, e.g. {"FNAME":"Joe"}',
+            },
+          },
+        },
+      },
+    }, {
+      "id": "brevo__list_transactional_emails",
+      "name": "List Transactional Emails",
+      "description": "List sent transactional emails",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.brevo.com/v3/smtp/emails",
+        "params": {
+          "email": {
+            "type": "string",
+            "in": "query",
+            "description": "Recipient email address. Pass email, templateId or messageId",
+          },
+          "templateId": {
+            "type": "number",
+            "in": "query",
+            "description": "Template ID used to compose the email",
+          },
+          "messageId": {
+            "type": "string",
+            "in": "query",
+            "description": "Message ID of the email",
+          },
+          "startDate": {
+            "type": "string",
+            "in": "query",
+            "description": "Start date (YYYY-MM-DD); needs endDate; at most 30 days before endDate",
+          },
+          "endDate": {
+            "type": "string",
+            "in": "query",
+            "description": "End date (YYYY-MM-DD); needs startDate",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by creation time: asc or desc",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Emails per page (max 1000)",
+            "default": 50,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of emails to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "brevo__get_transactional_email",
+      "name": "Get Transactional Email",
+      "description": "Get sent transactional email",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.brevo.com/v3/smtp/emails/{uuid}",
+        "params": {
+          "uuid": {
+            "type": "string",
+            "in": "path",
+            "description": "UUID of the sent email, from List Transactional Emails",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "brevo__get_email_statistics",
+      "name": "Get Email Statistics",
+      "description": "Get transactional email statistics",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.brevo.com/v3/smtp/statistics/aggregatedReport",
+        "params": {
+          "startDate": {
+            "type": "string",
+            "in": "query",
+            "description": "Start date (YYYY-MM-DD); needs endDate",
+          },
+          "endDate": {
+            "type": "string",
+            "in": "query",
+            "description": "End date (YYYY-MM-DD); needs startDate",
+          },
+          "days": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of past days including today (max 90); not with startDate or endDate",
+          },
+          "tag": { "type": "string", "in": "query", "description": "Only emails with this tag" },
+        },
+      },
+    }, {
+      "id": "brevo__list_email_events",
+      "name": "List Email Events",
+      "description": "List transactional email events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.brevo.com/v3/smtp/statistics/events",
+        "params": {
+          "email": { "type": "string", "in": "query", "description": "Recipient email address" },
+          "event": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Event type: bounces, hardBounces, softBounces, delivered, spam, requests, opened, clicks, invalid, deferred, blocked, unsubscribed, error or loadedByProxy",
+          },
+          "messageId": {
+            "type": "string",
+            "in": "query",
+            "description": "Message ID of the email",
+          },
+          "templateId": {
+            "type": "number",
+            "in": "query",
+            "description": "Template ID used to compose the email",
+          },
+          "tags": {
+            "type": "string",
+            "in": "query",
+            "description": 'JSON array of tags, e.g. ["welcome","receipt"]',
+          },
+          "startDate": {
+            "type": "string",
+            "in": "query",
+            "description": "Start date (YYYY-MM-DD); needs endDate",
+          },
+          "endDate": {
+            "type": "string",
+            "in": "query",
+            "description": "End date (YYYY-MM-DD); needs startDate",
+          },
+          "days": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of past days including today (max 90); not with startDate or endDate",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by creation time: asc or desc",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Events per page (max 5000)",
+            "default": 100,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of events to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "brevo__list_email_templates",
+      "name": "List Email Templates",
+      "description": "List email templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.brevo.com/v3/smtp/templates",
+        "params": {
+          "templateStatus": {
+            "type": "boolean",
+            "in": "query",
+            "description": "true for active templates, false for inactive ones",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by creation time: asc or desc",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Templates per page (max 1000)",
+            "default": 50,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of templates to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "brevo__get_email_template",
+      "name": "Get Email Template",
+      "description": "Get email template",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.brevo.com/v3/smtp/templates/{templateId}",
+        "params": {
+          "templateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Numeric template ID or custom template identifier",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "brevo__create_email_template",
+      "name": "Create Email Template",
+      "description": "Create email template",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.brevo.com/v3/smtp/templates",
+        "body": {
+          "templateName": { "type": "string", "description": "Template name", "required": true },
+          "subject": { "type": "string", "description": "Subject line", "required": true },
+          "sender": {
+            "type": "object",
+            "description":
+              'Sender as {"email":"hello@yourdomain.com","name":"..."} or {"id":1}; pass email or id, not both',
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "email": { "type": "string" },
+                "id": { "type": "integer" },
+                "name": { "type": "string" },
+              },
+              "additionalProperties": false,
+              "description":
+                'Sender as {"email":"hello@yourdomain.com","name":"..."} or {"id":1}; pass email or id, not both',
+            },
+            "required": true,
+          },
+          "htmlContent": {
+            "type": "string",
+            "description": "HTML body, more than 10 characters",
+            "required": true,
+          },
+          "replyTo": { "type": "string", "description": "Reply-to email address" },
+          "toField": {
+            "type": "string",
+            "description": "Personalised To field, e.g. {FNAME} {LNAME}",
+          },
+          "tag": { "type": "string", "description": "Template tag" },
+          "isActive": {
+            "type": "boolean",
+            "description": "Make the template active so it can be used to send",
+            "default": false,
+          },
+        },
+      },
+    }, {
+      "id": "brevo__list_senders",
+      "name": "List Senders",
+      "description": "List senders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.brevo.com/v3/senders",
+        "params": {
+          "domain": {
+            "type": "string",
+            "in": "query",
+            "description": "Only senders on this domain",
           },
         },
       },
@@ -12257,6 +12921,10 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "Brevo authenticates with an 'api-key' header — not an Authorization Bearer token",
         "Get Contact accepts either an email address or the numeric contact ID in the path",
+        "Campaign tools never schedule or send a campaign; Update Email Campaign also edits a scheduled campaign that has not been sent yet",
+        "Update Contact leaves email and SMS blocklist flags unchanged and never merges contacts",
+        "Remove Contacts from List keeps the contacts in the account",
+        "List Sent Transactional Emails needs an email, templateId or messageId filter",
       ],
       "documentation": "https://developers.brevo.com/reference",
     },
