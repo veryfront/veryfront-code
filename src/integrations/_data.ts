@@ -84401,6 +84401,260 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "woocommerce__list_order_notes",
+      "name": "List Order Notes",
+      "description": "List order notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders/{orderId}/notes",
+        "params": {
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric order ID",
+            "required": true,
+          },
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description": "Note type: any, customer, or internal",
+          },
+        },
+      },
+    }, {
+      "id": "woocommerce__get_order_note",
+      "name": "Get Order Note",
+      "description": "Get an order note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders/{orderId}/notes/{noteId}",
+        "params": {
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric order ID",
+            "required": true,
+          },
+          "noteId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric note ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "woocommerce__list_refunds",
+      "name": "List Refunds",
+      "description": "List refunds across all orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/refunds",
+        "params": {
+          "page": { "type": "number", "in": "query", "description": "Page number, starting at 1" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page (1-100)",
+          },
+        },
+      },
+    }, {
+      "id": "woocommerce__list_order_refunds",
+      "name": "List Order Refunds",
+      "description": "List refunds for an order",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders/{orderId}/refunds",
+        "params": {
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric order ID",
+            "required": true,
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number, starting at 1" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page (1-100)",
+          },
+        },
+      },
+    }, {
+      "id": "woocommerce__get_order_refund",
+      "name": "Get Order Refund",
+      "description": "Get an order refund",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/orders/{orderId}/refunds/{refundId}",
+        "params": {
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric order ID",
+            "required": true,
+          },
+          "refundId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric refund ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "woocommerce__get_customer",
+      "name": "Get Customer",
+      "description": "Get a customer by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric customer ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "woocommerce__list_product_categories",
+      "name": "List Product Categories",
+      "description": "List product categories",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products/categories",
+        "params": {
+          "page": { "type": "number", "in": "query", "description": "Page number, starting at 1" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page (1-100)",
+          },
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit results to those matching this text",
+          },
+          "parent": {
+            "type": "number",
+            "in": "query",
+            "description": "Parent category ID. Use 0 for top-level categories.",
+          },
+        },
+      },
+    }, {
+      "id": "woocommerce__list_product_tags",
+      "name": "List Product Tags",
+      "description": "List product tags",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products/tags",
+        "params": {
+          "page": { "type": "number", "in": "query", "description": "Page number, starting at 1" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page (1-100)",
+          },
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit results to those matching this text",
+          },
+        },
+      },
+    }, {
+      "id": "woocommerce__list_product_attributes",
+      "name": "List Product Attributes",
+      "description": "List global product attributes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products/attributes",
+      },
+    }, {
+      "id": "woocommerce__list_product_shipping_classes",
+      "name": "List Product Shipping Classes",
+      "description": "List shipping classes for products",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/products/shipping_classes",
+        "params": {
+          "page": { "type": "number", "in": "query", "description": "Page number, starting at 1" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page (1-100)",
+          },
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit results to those matching this text",
+          },
+        },
+      },
+    }, {
+      "id": "woocommerce__list_coupons",
+      "name": "List Coupons",
+      "description": "List coupons",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/coupons",
+        "params": {
+          "page": { "type": "number", "in": "query", "description": "Page number, starting at 1" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page (1-100)",
+          },
+          "code": { "type": "string", "in": "query", "description": "Filter by exact coupon code" },
+        },
+      },
+    }, {
+      "id": "woocommerce__get_coupon",
+      "name": "Get Coupon",
+      "description": "Get a coupon by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.WOOCOMMERCE_STORE_DOMAIN}}/wp-json/wc/v3/coupons/{couponId}",
+        "params": {
+          "couponId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric coupon ID",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "recent_orders",
