@@ -842,11 +842,31 @@ function describeJudgeMiss(score: number): string {
   return `The judge did not pass the answer and scored it ${Number(score.toFixed(3))}.`;
 }
 
+/** Add a labelled list of names to a reason, unless the list is empty. */
+function withNames(reason: string, label: string, names: string[]): string {
+  return names.length === 0 ? reason : `${reason} ${label}: ${listReasonNames(names)}.`;
+}
+
+function describePrecision(relevantCount: number, retrievedCount: number): string {
+  if (retrievedCount === 0) return "No sources were retrieved.";
+  const retrieved = countReasonItems(retrievedCount, "retrieved source");
+  return `${relevantCount} of ${retrieved} matched an expected source.`;
+}
+
+/** Explain a missed budget. A missing measurement also misses it. */
+function describeBudgetMiss(
+  pass: boolean,
+  unmeasured: string | undefined,
+  describeOver: () => string,
+): { explanation?: string } {
+  return pass ? {} : { explanation: unmeasured ?? describeOver() };
+}
+
 function describeTokenMiss(
   usages: Array<{ kind: string; used: number | undefined; limit: number | undefined }>,
 ): string {
   const over = usages.flatMap(({ kind, used, limit }) =>
-    used !== undefined && limit !== undefined && !(used <= limit)
+    used !== undefined && limit !== undefined && used > limit
       ? [`${used} ${kind} tokens (limit ${limit})`]
       : []
   );
@@ -1117,9 +1137,13 @@ export const metrics = {
           family: "knowledge",
           severity: "gate",
           score,
-          missReason: `Found ${found.length} of ${
-            countReasonItems(expected.length, "expected source")
-          } in the top ${k}.${missing.length > 0 ? ` Missing: ${listReasonNames(missing)}.` : ""}`,
+          missReason: withNames(
+            `Found ${found.length} of ${
+              countReasonItems(expected.length, "expected source")
+            } in the top ${k}.`,
+            "Missing",
+            missing,
+          ),
           evidence: {
             tool,
             k,
@@ -1160,13 +1184,11 @@ export const metrics = {
           family: "knowledge",
           severity: "gate",
           score,
-          missReason: `${
-            retrievedCount === 0
-              ? "No sources were retrieved."
-              : `${relevantEntries.length} of ${
-                countReasonItems(retrievedCount, "retrieved source")
-              } matched an expected source.`
-          } Expected: ${listReasonNames(expected.map(expectedSourceLabel))}.`,
+          missReason: withNames(
+            describePrecision(relevantEntries.length, retrievedCount),
+            "Expected",
+            expected.map(expectedSourceLabel),
+          ),
           evidence: {
             tool,
             k,
@@ -1262,13 +1284,13 @@ export const metrics = {
           family: "knowledge",
           severity: "gate",
           score: supportedCitations.length / citations.length,
-          missReason: `${supportedCitations.length} of ${
-            countReasonItems(citations.length, "citation")
-          } matched ${references.expected ? "an expected" : "a retrieved"} source.${
-            unsupportedCitations.length > 0
-              ? ` Unsupported: ${listReasonNames(citationLabels(unsupportedCitations))}.`
-              : ""
-          }`,
+          missReason: withNames(
+            `${supportedCitations.length} of ${
+              countReasonItems(citations.length, "citation")
+            } matched ${references.expected ? "an expected" : "a retrieved"} source.`,
+            "Unsupported",
+            citationLabels(unsupportedCitations),
+          ),
           evidence: {
             tool,
             citations: citationLabels(citations),
@@ -1324,12 +1346,16 @@ export const metrics = {
           family: "knowledge",
           severity: "gate",
           score: cited.length / labels.length,
-          missReason: `Cited ${cited.length} of ${
-            countReasonItems(
-              labels.length,
-              references.expected ? "expected source" : "retrieved source",
-            )
-          }.${missing.length > 0 ? ` Missing: ${listReasonNames(missing)}.` : ""}`,
+          missReason: withNames(
+            `Cited ${cited.length} of ${
+              countReasonItems(
+                labels.length,
+                references.expected ? "expected source" : "retrieved source",
+              )
+            }.`,
+            "Missing",
+            missing,
+          ),
           evidence: {
             tool,
             citations: citationLabels(citations),
@@ -1361,11 +1387,14 @@ export const metrics = {
           severity: "budget",
           score: pass ? 1 : 0,
           pass,
-          ...(!measured ? { explanation: "Eval duration was not measured." } : pass ? {} : {
-            missReason: `Took ${
-              formatReasonNumber(record.durationMs, maxMs)
-            }ms, over the limit of ${maxMs}ms.`,
-          }),
+          ...describeBudgetMiss(
+            pass,
+            measured ? undefined : "Eval duration was not measured.",
+            () =>
+              `Took ${
+                formatReasonNumber(record.durationMs, maxMs)
+              }ms, over the limit of ${maxMs}ms.`,
+          ),
           evidence: { durationMs: record.durationMs, maxMs },
         };
       }, { maxMs });
@@ -1416,17 +1445,18 @@ export const metrics = {
           severity: "budget",
           score: pass ? 1 : 0,
           pass,
-          ...(missing.length > 0
-            ? { explanation: `Eval token usage was not measured: ${missing.join(", ")}.` }
-            : pass
-            ? {}
-            : {
-              missReason: describeTokenMiss([
+          ...describeBudgetMiss(
+            pass,
+            missing.length > 0
+              ? `Eval token usage was not measured: ${missing.join(", ")}.`
+              : undefined,
+            () =>
+              describeTokenMiss([
                 { kind: "input", used: inputTokens, limit: limits.maxInput },
                 { kind: "output", used: outputTokens, limit: limits.maxOutput },
                 { kind: "total", used: totalTokens, limit: limits.maxTotal },
               ]),
-            }),
+          ),
           evidence: { usage: record.usage, limits },
         };
       }, limits);
@@ -1450,11 +1480,14 @@ export const metrics = {
           severity: "budget",
           score: pass ? 1 : 0,
           pass,
-          ...(!measured ? { explanation: "Eval cost was not measured." } : pass ? {} : {
-            missReason: `Used ${
-              formatReasonNumber(costCredits, maxCredits)
-            } credits, over the limit of ${maxCredits}.`,
-          }),
+          ...describeBudgetMiss(
+            pass,
+            measured ? undefined : "Eval cost was not measured.",
+            () =>
+              `Used ${
+                formatReasonNumber(costCredits ?? 0, maxCredits)
+              } credits, over the limit of ${maxCredits}.`,
+          ),
           evidence: {
             ...(costCredits === undefined ? {} : { costCredits }),
             maxCredits,
