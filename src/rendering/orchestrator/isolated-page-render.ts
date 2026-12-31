@@ -46,6 +46,8 @@ import {
   readIsolatedPageMetadata,
 } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import type { GiveWay } from "../spare-build.ts";
+import type { ProvisionalRender } from "#veryfront/security/sandbox/provisional-render.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
 import {
   createRenderBudget,
@@ -108,8 +110,10 @@ export interface IsolatedPageRenderInput {
     modulePath: string,
     layoutPaths: readonly string[],
   ) => Promise<PreparedRenderModule>;
-  /** The whole render's budget; `SSR_RENDER_TIMEOUT_MS` unless a test sets it. */
+  /** The whole render's budget; `SSR_RENDER_TIMEOUT_MS` unless a try or a test sets it. */
   timeoutMs?: number;
+  /** Set when the host may throw the result away and render the page itself. */
+  provisional?: ProvisionalRender;
 }
 
 export interface IsolatedPageRenderOutput {
@@ -254,8 +258,14 @@ export interface IsolatedPageModulesInput extends
     "pageInfo" | "nestedLayouts" | "options" | "projectDir" | "adapter" | "config" | "prepareModule"
   > {
   pageRenderer: Pick<PageRenderer, "getRegisteredComponentNames">;
+  /** Set for a try, which takes finished builds only. */
+  provisional?: ProvisionalRender;
   /** Set for a check: no request needs the modules. Receives the project's own code in them. */
   checkedSources?: Map<string, string>;
+  /** Keep the modules for later tries. */
+  lasting?: boolean;
+  /** Set for a build that no visitor waits for. */
+  giveWay?: GiveWay;
 }
 
 /**
@@ -279,6 +289,9 @@ export async function prepareIsolatedPageModules(
       content: contentInputs(input),
       clientBoundaries: input.options.clientBoundaries,
       background: input.checkedSources !== undefined,
+      finishedOnly: input.provisional !== undefined,
+      lasting: input.lasting,
+      giveWay: input.giveWay,
       sources: input.checkedSources,
     }));
   const pagePath = pageFile(input);
@@ -303,8 +316,9 @@ export async function prepareIsolatedPageModules(
     }
   };
   // Before the build, so a content page that does not compile fails with the
-  // compiler's own error.
-  const contentBundle = isContentModulePath(pagePath)
+  // compiler's own error. A build for later visits leaves that to the render, as
+  // this would not give way to visitors.
+  const contentBundle = isContentModulePath(pagePath) && !input.giveWay
     ? (await within(prepareMDXPageBundles(input.pageInfo, input.projectDir, {
       studioEmbed: input.options.studioEmbed,
       abortSignal: signal,
@@ -319,6 +333,19 @@ export async function prepareIsolatedPageModules(
   }
   const prepared = await build(pagePath);
   return { prepared, build, contentBundle, layoutPaths, wrapperPaths, loadingPath, errorPath };
+}
+
+/**
+ * Build a page so that later tries find it. This can wait for a while and has no
+ * abort signal, so `input` holds nothing of the request that asked for it.
+ */
+export function buildForLaterVisits(
+  input: Omit<IsolatedPageModulesInput, "provisional" | "checkedSources">,
+): (giveWay: GiveWay) => Promise<void> {
+  return async (giveWay) => {
+    const modules = await prepareIsolatedPageModules({ ...input, lasting: true, giveWay });
+    if (modules.errorPath) await modules.build(modules.errorPath);
+  };
 }
 
 /**
@@ -391,6 +418,7 @@ export function renderPageInProjectWorker(
         render: pageRenderContext(input, pageBundle),
         keepWorker: true,
         signal,
+        provisional: input.provisional,
       });
 
     // The error component replaces the page inside the same layouts, which get
@@ -486,6 +514,8 @@ export function renderPageInProjectWorker(
       rendered = { ...output, stylesheets: prepared.stylesheets };
     } catch (error) {
       if (!(error instanceof ProjectRenderError) || errorPath === undefined) throw error;
+      // The host renders the page again, and its error component only if that fails too.
+      if (input.provisional) throw error;
       rendered = await renderErrorComponent(errorPath, error);
       shownErrorPath = errorPath;
       errorBoundaryCause = error;

@@ -50,6 +50,8 @@ export interface StoredSite {
   middleware?: MiddlewareHandler;
   /** Whether root middleware gets one address for each page. */
   normalizeUrl?: boolean;
+  /** Whether the server may run the project's code itself. It may by default here. */
+  hostExecution?: boolean;
 }
 
 export type SiteRequest = (
@@ -75,6 +77,7 @@ async function serveStoredSite(
     project,
     middleware,
     normalizeUrl,
+    hostExecution = true,
   }: StoredSite,
   run: (request: SiteRequest, handlers: ReadonlyArray<Handler>) => Promise<void>,
 ): Promise<void> {
@@ -152,7 +155,7 @@ async function serveStoredSite(
     securityConfig: null,
     config: { router, app, directories, experimental: { rsc }, middleware: { normalizeUrl } },
     isLocalProject: false,
-    allowHostProjectCodeExecution: true,
+    allowHostProjectCodeExecution: hostExecution,
     resolvedEnvironment: environment,
     releaseId: environment === "production" ? releaseId : undefined,
     requestContext: { mode: environment, branch } as HandlerContext["requestContext"],

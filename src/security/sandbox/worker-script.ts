@@ -40,6 +40,7 @@ import type {
   WorkerAgentHandoffResponse,
   WorkerDataResultResponse,
   WorkerErrorResponse,
+  WorkerPageCode,
   WorkerPreparedModuleCapacityResponse,
   WorkerRequest,
   WorkerResultResponse,
@@ -3888,6 +3889,10 @@ async function renderSSR(
 ): Promise<SSRRenderOutput> {
   assertIsolatedSsrDependencySnapshotSupported(req);
   const renderer = await getIsolatedSsrRenderer();
+  // Until here only the framework ran. The host tells a failed start from a failed page by it.
+  if (req.renderMark !== undefined) {
+    sendControlMessage({ type: "page-code" } satisfies WorkerPageCode);
+  }
   if (req.pageModule) {
     // Head registrations return with the string result; frame delivery has
     // no channel for them, so it would silently drop the page head.

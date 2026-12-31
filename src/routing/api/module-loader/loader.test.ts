@@ -1528,6 +1528,24 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals([await isBuilt(), await isBuilt()], [true, false]);
     });
 
+    it("compiles no content before a build that nobody waits for may go on", async () => {
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "broken.mdx");
+      await fs.writeTextFile(modulePath, "# Broken {");
+      const { adapter: counted } = snapshotAdapter({
+        fingerprint: "fingerprint-1",
+        identity: "branch:content-turns",
+      });
+      const failure = async (giveWay?: () => Promise<void>) => {
+        const error = await assertRejects(() =>
+          prepareRenderModule({ projectDir, modulePath, adapter: counted, giveWay })
+        );
+        return error instanceof Error && error.message.includes("no room");
+      };
+      assertEquals(await failure(), false);
+      assertEquals(await failure(() => Promise.reject(new Error("no room"))), true);
+    });
+
     it("builds a page on the next visit after a package download failed", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();
@@ -2411,6 +2429,34 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       await prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
 
       assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("keeps a build while another project is invalidated, not while its own is", async () => {
+      for (const [invalidated, kept] of [["own-project", false], ["other", true]] as const) {
+        __clearTranspiledModuleSourceCacheForTests();
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "overtaken-project-handler.ts");
+        await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+        const { adapter: counted, reads } = snapshotAdapter({
+          fingerprint: "fingerprint-1",
+          identity: "branch:reuse-m",
+        });
+        const adapter = {
+          ...counted,
+          fs: {
+            ...counted.fs,
+            readFile(path: string) {
+              clearTranspiledModuleSourcesForProject([invalidated]);
+              return counted.fs.readFile(path);
+            },
+          },
+        } as RuntimeAdapter;
+        const options = { projectDir, modulePath, config: undefined };
+        await prepareAsProject("own-project", { ...options, adapter });
+        const readsAfterFirst = reads(modulePath);
+        await prepareAsProject("own-project", { ...options, adapter: counted });
+        assertEquals(reads(modulePath) === readsAfterFirst, kept);
+      }
     });
 
     for (
