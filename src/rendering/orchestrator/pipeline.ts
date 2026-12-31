@@ -1,3 +1,4 @@
+import * as pathHelper from "#veryfront/compat/path";
 import { renderErrorForResponse } from "#veryfront/rendering/response-error.ts";
 import {
   serverClientBoundaryCacheScope,
@@ -31,7 +32,23 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
+import {
+  isLongContent,
+  runInBackground,
+} from "#veryfront/transforms/mdx/compiler/content-limit.ts";
+import { assertInProject } from "../page-resolution/project-containment.ts";
+import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
+import {
+  checkIsolatedPage,
+  failedPageCheck,
+  type IsolatedPageCheckResult,
+  pageLookupProblem,
+} from "./isolated-page-check.ts";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
+import {
+  listProjectPageFiles,
+  type ProjectPageFile,
+} from "../page-resolution/project-page-files.ts";
 import { warnAboutUnsupportedAuthoring } from "./unsupported-authoring.ts";
 import { preparedSourceGeneration, unsupportedImportRefusal } from "../isolated-worker-render.ts";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
@@ -273,6 +290,9 @@ interface DataWorkerIdentity {
 }
 
 const PRE_RESOLVED_DATA = Symbol("veryfront.preResolvedData");
+
+/** Page checks have turns of their own, so they take none from the project's visitors. */
+const PAGE_CHECK_LOOKUPS = "page-check";
 
 /** Bound on prepared page/layout module sources kept per pipeline. */
 const MAX_PREPARED_DATA_MODULES = 256;
@@ -955,20 +975,7 @@ export class RenderPipeline {
       applicationIdentity: options.applicationIdentity ?? null,
     };
 
-    const fileExtension = getExtensionName(pagePath);
-    const isComponentPage = ["tsx", "jsx", "ts", "js"].includes(fileExtension);
-    const routerPath = extractRouterBasePath(
-      pagePath,
-      directories,
-      this.config.projectDir,
-    );
-
-    const modulesToLoad = collectModulesToLoad(
-      pagePath,
-      isComponentPage,
-      routerPath.type !== null,
-      nestedLayouts,
-    );
+    const modulesToLoad = this.collectDataModules(pagePath, nestedLayouts, directories);
 
     if (modulesToLoad.length === 0) {
       return { params, pageProps, layoutProps };
@@ -1142,6 +1149,8 @@ export class RenderPipeline {
             for (const job of modulesToLoad) {
               throwIfAborted(options.abortSignal);
               const remainingMs = Math.floor(deadline - performance.now());
+              // A resolver may give the page relative to the project folder.
+              const modulePath = pathHelper.resolve(this.config.projectDir, job.path);
               try {
                 // Once the shared budget is spent, no further module is built
                 // or started.
@@ -1151,10 +1160,10 @@ export class RenderPipeline {
                 const { result, fetcher } = await this.dataFetcher.fetchModuleDataIsolated(
                   dataContext,
                   {
-                    modulePath: job.path,
+                    modulePath,
                     projectDir: this.config.projectDir,
                     select,
-                    prepareModule: () => this.prepareDataModule(job.path, options),
+                    prepareModule: () => this.prepareDataModule(modulePath, options),
                     timeoutMs: remainingMs,
                     repeatsFailure: options.repeatsFailure,
                     ...identity,
@@ -1934,6 +1943,139 @@ export class RenderPipeline {
 
       throw error;
     }
+  }
+
+  /** The modules of a page that can have data functions. */
+  private collectDataModules(
+    pagePath: string,
+    nestedLayouts: LayoutItem[],
+    directories: Parameters<typeof extractRouterBasePath>[1],
+  ) {
+    const isComponentPage = ["tsx", "jsx", "ts", "js"].includes(getExtensionName(pagePath));
+    const { type } = extractRouterBasePath(pagePath, directories, this.config.projectDir);
+    return collectModulesToLoad(pagePath, isComponentPage, type !== null, nestedLayouts);
+  }
+
+  /** Keep completed pages available to the queue even if the next page never settles. */
+  async checkIsolatedRender(
+    options: RenderOptions = {},
+    results: IsolatedPageCheckResult[] = [],
+  ): Promise<IsolatedPageCheckResult[]> {
+    const { projectDir, adapter, config } = this.config;
+    const signal = options.abortSignal;
+    const files = await listProjectPageFiles({ projectDir, adapter, config, signal });
+    // Import rewriting and dependency pinning may open these outside the module graph.
+    for (const name of ["deno.json", "package.json"]) {
+      throwIfAborted(signal);
+      try {
+        await assertInProject(adapter, projectDir, pathHelper.join(projectDir, name));
+      } catch (error) {
+        if (!isCanonicalNotFoundError(error)) throw error;
+      }
+    }
+    for (const file of files) {
+      throwIfAborted(signal);
+      try {
+        const problems = await runInBackground(() => this.checkPageFile(file, options));
+        throwIfAborted(signal);
+        if (problems) results.push({ path: file.path, problems });
+      } catch (error) {
+        throwIfAborted(signal);
+        results.push(failedPageCheck(file.path, error));
+      }
+    }
+    return results;
+  }
+
+  /**
+   * What keeps the page of `file` out of the project worker, or `undefined`
+   * when the file is not a page. No project code runs. The slug may hold
+   * parameter names, such as `blog/[slug]`.
+   */
+  private async checkPageFile(
+    file: ProjectPageFile,
+    options: RenderOptions = {},
+  ): Promise<string[] | undefined> {
+    const { projectDir, adapter, config, pageRenderer, pageResolver } = this.config;
+    const signal = options.abortSignal;
+    const lookup = { signal, scopeKey: PAGE_CHECK_LOOKUPS };
+    let pageInfo: EntityInfo;
+    try {
+      pageInfo = await pageResolver.resolvePage(file.slug, lookup);
+    } catch (error) {
+      throwIfAborted(signal);
+      return pageLookupProblem(error);
+    }
+    if (pathHelper.resolve(projectDir, pageInfo.entity.path) !== file.path) {
+      return ["an address that leads to another file"];
+    }
+    if (isLongContent(pageInfo.entity.content ?? "", pageInfo.entity.frontmatter)) {
+      return ["a page longer than the check reads"];
+    }
+
+    const dependencyPinningSource = options.dependencyPinningSource ??
+      this.getDependencyPinningSource();
+    const snapshot = await awaitAbortable(
+      resolveDependencyPinningSnapshot(
+        dependencyPinningSource,
+        options.dependencyPinningCacheKey,
+        options.dependencyPinningDependencies,
+        options.dependencyPinningConfiguredVersions,
+      ),
+      signal,
+    );
+    const { nestedLayouts, layoutBundle } = isDotPath({
+        slug: file.slug,
+        filePath: pageInfo.entity.path,
+        projectDir,
+      })
+      ? EMPTY_LAYOUT_RESULT
+      : await this.config.layoutOrchestrator.collectLayouts(pageInfo, signal, lookup);
+    const clientBoundaries = await this.usesServerClientBoundaries(pageInfo, nestedLayouts);
+    const pageOptions: RenderOptions = {
+      ...this.withBoundaryMode({ ...options, dependencyPinningSource }, clientBoundaries),
+      clientBoundaries,
+      dependencyPinningCacheKey: snapshot.cacheKey,
+      dependencyPinningDependencies: snapshot.dependencies,
+      dependencyPinningConfiguredVersions: snapshot.configuredVersions,
+    };
+    try {
+      await awaitAbortable(
+        this.planClientPageIsland(pageInfo, nestedLayouts, pageOptions),
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof VeryfrontError && error.slug === "client-boundary-violation") {
+        return ["a server layout below a client layout"];
+      }
+      throw error;
+    }
+    const { directories } = this.config;
+    const dataModules = this.collectDataModules(
+      file.path,
+      nestedLayouts,
+      pageInfo.resolvedRouter ? { ...directories, router: pageInfo.resolvedRouter } : directories,
+    );
+    return await checkIsolatedPage({
+      pageInfo,
+      nestedLayouts,
+      layoutBundle,
+      options: pageOptions,
+      projectDir,
+      adapter,
+      config,
+      pageRenderer,
+      dataModulePaths: dataModules.map(({ path }) => pathHelper.resolve(projectDir, path)),
+      prepareDataModule: (modulePath) =>
+        prepareDataModule({
+          projectDir,
+          modulePath,
+          adapter,
+          config,
+          dependencies: snapshot.dependencies,
+          background: true,
+        }),
+    });
   }
 
   /** Resolve page data for SPA client-side navigation without rendering HTML. */

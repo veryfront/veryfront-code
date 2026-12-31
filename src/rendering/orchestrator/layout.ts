@@ -3,6 +3,9 @@ import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import * as React from "react";
+import { isInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
+import { assertProjectFile } from "../page-resolution/project-containment.ts";
+import type { EntityResolutionOptions } from "#veryfront/types/entities/getEntityInfo.ts";
 import type { EntityInfo, LayoutItem, MdxBundle, MDXComponents } from "#veryfront/types";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -140,14 +143,23 @@ export class LayoutOrchestrator {
     this._preloadedImportMap = null;
   }
 
-  collectLayouts(pageInfo: EntityInfo, signal?: AbortSignal): Promise<LayoutCollectionResult> {
+  collectLayouts(
+    pageInfo: EntityInfo,
+    signal?: AbortSignal,
+    lookup?: EntityResolutionOptions,
+  ): Promise<LayoutCollectionResult> {
     return withSpan(
       "layout.collectLayouts",
       async () => {
         const result = await awaitAbortable(
-          this.config.layoutCollector.collectLayouts(pageInfo),
+          this.config.layoutCollector.collectLayouts(pageInfo, lookup),
           signal,
         );
+        // Discovery follows links. A visitor's page may, but no background work.
+        for (const { path } of isInBackground() ? result.nestedLayouts : []) {
+          const { adapter, projectDir } = this.config;
+          if (path) await awaitAbortable(assertProjectFile(adapter, projectDir, path), signal);
+        }
         await awaitAbortable(
           this.config.layoutCompiler.compileLayouts(result.nestedLayouts, signal),
           signal,

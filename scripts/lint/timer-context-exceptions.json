@@ -811,7 +811,7 @@
   },
   {
     "file": "src/security/sandbox/worker-pool.ts",
-    "source": "setTimeout(() => {\n      overdue = true;\n      entry.overdueRequests++;\n      this.requestRetirement(projectId, entry, \"cancelled_work_running\");\n      this.stopOverdueWorker(entry);\n    }, this.config.streamCancelGraceMs)",
+    "source": "setTimeout(() => {\n      overdue = true;\n      entry.overdueRequests++;\n      if (retire) this.requestRetirement(projectId, entry, \"cancelled_work_running\");\n      this.stopOverdueWorker(entry);\n    }, this.config.streamCancelGraceMs)",
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },
   {

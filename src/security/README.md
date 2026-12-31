@@ -607,6 +607,12 @@ isolation:
 published agents run in the shared process, as project agents already do there
 under the execution override.
 
+`WORKER_ISOLATION_SSR_PROJECTS` accepts a comma-separated list of
+`<project id>:check` entries. It defaults to empty. On a visit to a listed
+project's production release, the server checks its pages in the background
+and logs readiness without changing how visitors receive pages. An incomplete
+check can run again on a later visit, up to three attempts per release per process.
+
 `WORKER_ISOLATION_SSR=1` renders pages in the project's own worker
 (`rendering/orchestrator/isolated-page-render.ts`). The host keeps routing, page
 and layout resolution, the hydration bundle (a source transform), document
@@ -624,7 +630,8 @@ project's environment, and what the code prints goes to the project's log. Page
 data still runs in the project worker as with `WORKER_ISOLATION_DATA=1`. Renders
 are admitted and time-limited by the same worker pool budget; a render that
 overruns `SSR_RENDER_TIMEOUT_MS`, or whose request is aborted, terminates its
-worker.
+worker when no other render runs there. Otherwise the other renders finish first,
+and a worker with only such renders left stops after a grace period.
 
 Features the worker cannot render yet (MDX metadata values other than plain data,
 dates and URLs, project components used in MDX without an import, a custom App
