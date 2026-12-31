@@ -39,11 +39,30 @@ const LOCAL_FORMS: Record<string, { specifier: string; files: Record<string, str
     specifier: "my%20data.ts",
     files: { "lib/my data.ts": DATA.flat },
   },
+  "a file without its extension": {
+    specifier: "data",
+    files: { "lib/data.ts": DATA.flat },
+  },
+  "a folder's index file": {
+    specifier: "data",
+    files: { "lib/data/index.ts": DATA.flat },
+  },
   "a component that imports another project file": {
     specifier: "data.tsx",
     files: {
       "lib/data.tsx": `import { more } from "./more.ts";\nexport const value = <>{more}</>;`,
       "lib/more.ts": `export const more = "${VALUE}";`,
+    },
+  },
+};
+
+/** The App Router with server components copies every module, so this form is left out there. */
+const NATIVE_FORM: typeof LOCAL_FORMS = {
+  "a native module that reads its own address": {
+    specifier: "data.mjs",
+    files: {
+      "lib/data.mjs":
+        `export const value = import.meta.url.endsWith("/lib/data.mjs") ? "${VALUE}" : "moved";`,
     },
   },
 };
@@ -99,7 +118,8 @@ interface Case {
 }
 
 function localFormCases(router: "app" | "pages", rsc: boolean): Case[] {
-  return Object.entries(LOCAL_FORMS).map(([form, { specifier, files }]) => ({
+  const forms = router === "app" && rsc ? LOCAL_FORMS : { ...LOCAL_FORMS, ...NATIVE_FORM };
+  return Object.entries(forms).map(([form, { specifier, files }]) => ({
     name: `load ${form} in a local project`,
     render: () => {
       const site = siteFiles(router, "");

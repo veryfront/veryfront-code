@@ -225,7 +225,6 @@ describe("rendering/page-rendering", () => {
         ["../../outside.ts", "/outside.ts"],
         ["/elsewhere/Card.tsx", "/elsewhere/Card.tsx"],
         ["../node_modules/pkg/index.js", "/project/node_modules/pkg/index.js"],
-        ["../lib/data.cjs", "/project/lib/data.cjs"],
         ["../_veryfront/file.ts", "/project/_veryfront/file.ts"],
         ["../lib/100%.ts", "/project/lib/100%.ts"],
         ["../lib/a%23b.ts", "/project/lib/a%23b.ts"],

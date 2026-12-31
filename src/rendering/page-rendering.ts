@@ -18,7 +18,7 @@ import { markProjectComponentDiagnostic } from "#veryfront/errors/tenant-classif
 import { dirname, resolve } from "#veryfront/compat/path";
 import { toCanonicalProjectRelativePath } from "#veryfront/utils/project-relative-path.ts";
 import { parseImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
-import { exists } from "#veryfront/platform/compat/fs.ts";
+import { stat } from "#veryfront/platform/compat/fs.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
 import {
   assertContainedProjectAliasPath,
@@ -292,13 +292,22 @@ function rethrowPageCompileError(error: unknown): never {
   throw error;
 }
 
-/** Files that the runtime must load itself: packages, and formats the loader does not compile. */
-const RUNTIME_LOADED_FILE = /(?:(?:^|\/)node_modules\/)|(?:\.(?:cjs|json|wasm)$)/;
+/** Files that never load as they are, because they or their imports need compiling. */
+const COMPILED_FILE = /\.(?:[jt]sx?|mdx?)$/;
+
+async function isExistingFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Return the address under which the module loader finds a local project's file,
- * or null to leave the import to the runtime: a file outside the project, or a
- * name that an import specifier can only hold in escaped form.
+ * or null to leave the import to the runtime: a file outside the project, a
+ * package, a file that needs no compiling (`.mjs`, say), or a name that an import
+ * specifier can only hold in escaped form.
  */
 async function localProjectImport(specifier: string, projectDir: string): Promise<string | null> {
   const { path, suffix } = splitSpecifierSuffix(specifier);
@@ -311,13 +320,15 @@ async function localProjectImport(specifier: string, projectDir: string): Promis
     return null;
   }
   if (
-    /["'\\%?#]/.test(projectPath) || RUNTIME_LOADED_FILE.test(projectPath) ||
+    /["'\\%?#]|(?:^|\/)node_modules\//.test(projectPath) ||
     frameworkSourceKeyOf(projectPath) !== null ||
     !isContainedProjectAliasPath(projectPath)
   ) return null;
+  const isFile = await isExistingFile(file);
+  if (isFile && !COMPILED_FILE.test(projectPath)) return null;
   // The alias drops a `.js` ending, which could select `value.ts` for
   // `value.js`. A module address with a second ending names that exact file.
-  if (projectPath.endsWith(".js") && await exists(file)) {
+  if (isFile && projectPath.endsWith(".js")) {
     return `/_vf_modules/${projectPath}.js${suffix}`;
   }
   return `@/${projectPath}${suffix}`;
