@@ -79168,7 +79168,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "square",
     "displayName": "Square",
     "icon": "square.svg",
-    "description": "Read payments, orders, customers, catalog, and locations from Square",
+    "description":
+      "Read Square payments, refunds, orders, customers, catalog objects, locations, and merchant details",
     "auth": {
       "type": "oauth2",
       "provider": "square",
@@ -79205,6 +79206,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payments",
       "description": "List payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://connect.squareup.com/v2/payments",
@@ -79273,6 +79275,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://connect.squareup.com/v2/payments/{paymentId}",
@@ -79298,6 +79301,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Orders",
       "description": "Search orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://connect.squareup.com/v2/orders/search",
@@ -79333,6 +79337,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://connect.squareup.com/v2/customers",
@@ -79374,6 +79379,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Locations",
       "description": "List locations",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://connect.squareup.com/v2/locations",
@@ -79393,6 +79399,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Catalog",
       "description": "List catalog",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://connect.squareup.com/v2/catalog/list",
@@ -79414,6 +79421,388 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "Pagination cursor from a previous response",
+          },
+        },
+      },
+    }, {
+      "id": "square__list_refunds",
+      "name": "List Refunds",
+      "description": "List payment refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/refunds",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "begin_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Start of the refund creation window in RFC 3339 format",
+          },
+          "end_time": {
+            "type": "string",
+            "in": "query",
+            "description": "End of the refund creation window in RFC 3339 format",
+          },
+          "updated_at_begin_time": {
+            "type": "string",
+            "in": "query",
+            "description": "Start of the refund update window in RFC 3339 format",
+          },
+          "updated_at_end_time": {
+            "type": "string",
+            "in": "query",
+            "description": "End of the refund update window in RFC 3339 format",
+          },
+          "sort_field": {
+            "type": "string",
+            "in": "query",
+            "description": "Timestamp to sort by, CREATED_AT or UPDATED_AT",
+          },
+          "sort_order": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort direction, ASC or DESC",
+          },
+          "location_id": { "type": "string", "in": "query", "description": "Square location ID" },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "Refund status, such as COMPLETED or PENDING",
+          },
+          "source_type": {
+            "type": "string",
+            "in": "query",
+            "description": "Payment source type, such as CARD or CASH",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Refunds per page, up to 100",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "square__get_refund",
+      "name": "Get Refund",
+      "description": "Get a Square refund by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/refunds/{refundId}",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Square refund ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "refund" },
+      },
+    }, {
+      "id": "square__get_order",
+      "name": "Get Order",
+      "description": "Get a Square order by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/orders/{orderId}",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Square order ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "order" },
+      },
+    }, {
+      "id": "square__get_customer",
+      "name": "Get Customer",
+      "description": "Get a Square customer by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/customers/{customerId}",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Square customer ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "customer" },
+      },
+    }, {
+      "id": "square__batch_retrieve_orders",
+      "name": "Batch Retrieve Orders",
+      "description": "Retrieve up to 100 orders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://connect.squareup.com/v2/orders/batch-retrieve",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+        },
+        "body": {
+          "order_ids": {
+            "type": "array",
+            "description": "One to 100 Square order IDs",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "minItems": 1,
+              "maxItems": 100,
+            },
+            "required": true,
+          },
+          "location_id": {
+            "type": "string",
+            "description": "Limit the lookup to a Square location ID",
+          },
+        },
+      },
+    }, {
+      "id": "square__search_customers",
+      "name": "Search Customers",
+      "description": "Search customers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://connect.squareup.com/v2/customers/search",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+        },
+        "body": {
+          "query": {
+            "type": "object",
+            "description": "Square CustomerQuery with filter and sort criteria",
+          },
+          "count": {
+            "type": "boolean",
+            "description": "Include the total number of matching customers",
+          },
+          "limit": { "type": "number", "description": "Customers per page, from 1 to 100" },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor from the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "square__list_customer_groups",
+      "name": "List Customer Groups",
+      "description": "List Square customer groups",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/customers/groups",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Customer groups per page, from 1 to 50",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "square__list_customer_segments",
+      "name": "List Customer Segments",
+      "description": "List Square customer segments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/customers/segments",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Customer segments per page, from 1 to 50",
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "square__get_catalog_object",
+      "name": "Get Catalog Object",
+      "description": "Get catalog object",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/catalog/object/{objectId}",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "objectId": {
+            "type": "string",
+            "in": "path",
+            "description": "Square catalog object ID",
+            "required": true,
+          },
+          "include_related_objects": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include objects referenced by the returned catalog objects",
+          },
+          "catalog_version": {
+            "type": "number",
+            "in": "query",
+            "description": "Version of the catalog to read",
+          },
+        },
+      },
+    }, {
+      "id": "square__search_catalog_objects",
+      "name": "Search Catalog Objects",
+      "description": "Search catalog objects",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://connect.squareup.com/v2/catalog/search",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+        },
+        "body": {
+          "object_types": {
+            "type": "array",
+            "description": "Catalog object types, such as ITEM or CATEGORY",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "query": {
+            "type": "object",
+            "description": "Square CatalogQuery with one filter, such as text_query or exact_query",
+          },
+          "include_related_objects": {
+            "type": "boolean",
+            "description": "Include objects referenced by the returned catalog objects",
+          },
+          "include_deleted_objects": {
+            "type": "boolean",
+            "description": "Include deleted catalog objects",
+          },
+          "begin_time": {
+            "type": "string",
+            "description": "Return objects updated after this RFC 3339 timestamp",
+          },
+          "limit": { "type": "number", "description": "Catalog objects per page" },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor from the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "square__list_merchants",
+      "name": "List Merchants",
+      "description": "List connected merchants",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://connect.squareup.com/v2/merchants",
+        "params": {
+          "square_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Square API version",
+            "default": "2026-05-20",
+            "headerName": "Square-Version",
+          },
+          "cursor": {
+            "type": "number",
+            "in": "query",
+            "description": "Pagination cursor from the previous response",
           },
         },
       },
