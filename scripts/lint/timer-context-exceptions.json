@@ -376,7 +376,7 @@
   },
   {
     "file": "src/modules/react-loader/ssr-module-loader/cache/memory.ts",
-    "source": "setTimeout(() => {\n        settleProjectTransformWaiter(projectId, waiter, false);\n      }, timeoutMs)",
+    "source": "setTimeout(() => {\n          const grantedAt = projectTransformWaiters.get(projectId)?.grantedAt;\n          const remainingMs = grantedAt === undefined ? 0 : grantedAt + timeoutMs - Date.now();\n          if (remainingMs > 0) arm(remainingMs);\n          else settleProjectTransformWaiter(projectId, waiter, false);\n        }, delayMs)",
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },
   {

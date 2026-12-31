@@ -1,5 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { FakeTime } from "#std/testing/time";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   acquireTransformSlot,
@@ -198,6 +199,54 @@ describe("modules/react-loader/ssr-module-loader/cache/memory", () => {
         } else {
           Deno.env.set("SSR_TRANSFORM_PER_PROJECT_LIMIT", previousLimit);
         }
+        resetState();
+      }
+    });
+
+    it("restarts the wait while the project keeps getting slots", async () => {
+      const previousLimit = Deno.env.get("SSR_TRANSFORM_PER_PROJECT_LIMIT");
+      Deno.env.set("SSR_TRANSFORM_PER_PROJECT_LIMIT", "1");
+      resetState();
+      using time = new FakeTime();
+      const projectId = "progressing-project";
+      try {
+        assertEquals(acquireTransformSlot(projectId), true);
+        const waiters = Array.from({ length: 4 }, () => tryAcquireTransformSlot(projectId, 100));
+        const results: boolean[] = [];
+        waiters.forEach((waiter, index) => waiter.then((acquired) => results[index] = acquired));
+        for (let i = 0; i < 4; i++) {
+          await time.tickAsync(60);
+          releaseTransformSlot(projectId);
+        }
+        await time.tickAsync(0);
+        assertEquals(results, [true, true, true, true]);
+      } finally {
+        if (previousLimit === undefined) Deno.env.delete("SSR_TRANSFORM_PER_PROJECT_LIMIT");
+        else Deno.env.set("SSR_TRANSFORM_PER_PROJECT_LIMIT", previousLimit);
+        resetState();
+      }
+    });
+
+    it("gives up when the project makes no progress", async () => {
+      const previousLimit = Deno.env.get("SSR_TRANSFORM_PER_PROJECT_LIMIT");
+      Deno.env.set("SSR_TRANSFORM_PER_PROJECT_LIMIT", "1");
+      resetState();
+      using time = new FakeTime();
+      const projectId = "stalled-project";
+      try {
+        assertEquals(acquireTransformSlot(projectId), true);
+        const first = tryAcquireTransformSlot(projectId, 100);
+        const second = tryAcquireTransformSlot(projectId, 100);
+        await time.tickAsync(60);
+        releaseTransformSlot(projectId);
+        assertEquals(await first, true);
+        await time.tickAsync(101);
+        assertEquals(await second, false);
+        releaseTransformSlot(projectId);
+        assertEquals(getTransformStats().activeProjects.has(projectId), false);
+      } finally {
+        if (previousLimit === undefined) Deno.env.delete("SSR_TRANSFORM_PER_PROJECT_LIMIT");
+        else Deno.env.set("SSR_TRANSFORM_PER_PROJECT_LIMIT", previousLimit);
         resetState();
       }
     });

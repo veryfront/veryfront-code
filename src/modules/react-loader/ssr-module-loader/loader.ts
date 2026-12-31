@@ -603,7 +603,7 @@ export class SSRModuleLoader {
     ) {
       throw createTransformCapacityError(
         mode,
-        `Project ${projectId} at transform capacity. Consider reducing page complexity or request rate.`,
+        "The project is at transform capacity. Try again shortly.",
         filePath,
       );
     }
