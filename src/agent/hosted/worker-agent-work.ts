@@ -153,6 +153,8 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     sensitiveArguments: tool.sensitiveArguments && [...tool.sensitiveArguments],
     env: tool.env?.map(({ name, required, secret }) => ({ name, required, secret })),
     delegatedPlatformTools: tool.delegatedPlatformTools && [...tool.delegatedPlatformTools],
+    delegatedIntegrationTools: tool.delegatedIntegrationTools &&
+      [...tool.delegatedIntegrationTools],
     actsForPerson: tool.actsForPerson && [...tool.actsForPerson],
     approval,
     unsupported,

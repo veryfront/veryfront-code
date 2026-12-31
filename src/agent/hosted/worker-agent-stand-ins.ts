@@ -214,6 +214,9 @@ function createToolStandIn(
     } as DynamicToolConfig),
     {
       ...(description.env ? { env: description.env } : {}),
+      ...(description.delegatedIntegrationTools
+        ? { delegatedIntegrationTools: [...description.delegatedIntegrationTools] }
+        : {}),
       [UNSUPPORTED]: unsupported,
       [CHECK_INPUT]: async (input: unknown, signal?: AbortSignal): Promise<boolean> => {
         // A call checks it, once, including any transforms.

@@ -134,6 +134,8 @@ const getToolDescriptionSchema = defineSchema((v) => {
       v.object({ name: getNameSchema(), required: v.boolean(), secret: v.boolean() }).strict(),
     ).max(1024).optional(),
     delegatedPlatformTools: names().optional(),
+    /** Declaration metadata only; execution still requires a host authorization boundary. */
+    delegatedIntegrationTools: names().optional(),
     /** Declaration metadata only; person access is not sent to project code. */
     actsForPerson: v.array(v.string().min(1).max(ACTS_FOR_PERSON_NAME_MAX_LENGTH))
       .max(ACTS_FOR_PERSON_NAMES_MAX).optional(),

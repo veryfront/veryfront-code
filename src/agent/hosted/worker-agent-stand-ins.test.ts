@@ -114,6 +114,32 @@ describe("project worker agent answers", () => {
 });
 
 describe("project worker delegated declarations", () => {
+  it("preserves standalone and inline integration dependencies while refusing execution", async () => {
+    const dependencies = ["github__list_issues", "slack__search_messages"];
+    const connected = tool({
+      id: "worker-connected-lookup",
+      description: "Look up connected records.",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      delegatedIntegrationTools: dependencies,
+      execute: () => {
+        throw new Error("Project code must not execute");
+      },
+    });
+    const helper = agent({
+      id: "worker-connected-agent",
+      model: "test/model",
+      system: "Help.",
+      tools: { connected },
+    });
+    const loaded = await loadFromWorker({ helper, connected });
+    const inline = (loaded.helper as Agent).config.tools as Record<string, Tool>;
+    for (const standIn of [loaded.connected as Tool, inline.connected!]) {
+      assertEquals(standIn.delegatedIntegrationTools, dependencies);
+      assertEquals(describeWorkerToolRefusal(standIn)?.includes("delegatedIntegrationTools"), true);
+      await assertRejects(() => standIn.execute({}, {}), Error, "delegatedIntegrationTools");
+    }
+  });
+
   it("preserves a maximum-length audience scope across module discovery", async () => {
     const prefix = "https://example.com/";
     const audience = `${prefix}${"a".repeat(2048 - prefix.length)}` as const;
