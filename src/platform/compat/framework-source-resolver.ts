@@ -77,9 +77,6 @@ const PUBLIC_FRAMEWORK_SOURCE_KEYS = new Set(
         const target = publicConfig.imports?.[targetSpecifier];
         return target === undefined ? [] : [target];
       }),
-    // The SSR import map intentionally serves the browser-safe React barrel
-    // instead of the server-capable internal import target.
-    "./src/react/public.ts",
   ]
     .filter((target) => target.startsWith("./src/"))
     .map(normalizeFrameworkSourceKey),

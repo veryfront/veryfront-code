@@ -21,6 +21,11 @@ import {
   resolveInternalModuleUrl,
   resolveVeryfrontModuleUrl,
 } from "../../veryfront-module-urls.ts";
+import {
+  isUnexportedFrameworkImport,
+  unexportedFrameworkImportError,
+} from "../../shared/unexported-framework-import.ts";
+import { relativeToProjectDir } from "../project-paths.ts";
 
 /**
  * Module overrides for framework barrels that are too broad for a target.
@@ -106,6 +111,12 @@ export class VeryfrontStrategy implements ImportRewriteStrategy {
 
     // Handle veryfront/* imports
     if (specifier === "veryfront" || specifier.startsWith("veryfront/")) {
+      // A dynamic import fails only if it runs, so it must not stop the page.
+      if (!info.isDynamic && isUnexportedFrameworkImport(specifier)) {
+        throw unexportedFrameworkImportError(
+          relativeToProjectDir(ctx.filePath, ctx.projectDir) ?? ctx.filePath.split("/").pop(),
+        );
+      }
       resolveDependencyPinForImport("veryfront", ctx);
 
       // Redirect broad client-facing barrels to lightweight submodules that

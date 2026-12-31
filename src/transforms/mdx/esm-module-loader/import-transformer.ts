@@ -68,6 +68,10 @@ import { toCanonicalProjectRelativePath } from "#veryfront/utils/project-relativ
 import { isContainedProjectAliasPath } from "#veryfront/transforms/shared/alias-containment.ts";
 import { parseImports, replaceSpecifiers } from "../../esm/lexer.ts";
 import {
+  isUnexportedFrameworkImport,
+  unexportedFrameworkImportError,
+} from "../../shared/unexported-framework-import.ts";
+import {
   ESBUILD_JSX_FACTORY,
   ESBUILD_JSX_FRAGMENT,
   FRAMEWORK_ROOT,
@@ -348,6 +352,17 @@ async function assertNoConfiguredServerExternalImports(
   }
 }
 
+/** Refuse the import by name. Left alone, it reaches the runtime unresolved. */
+async function assertNoUnexportedFrameworkImports(code: string): Promise<void> {
+  if (!stringIncludes(code, "veryfront/react")) return;
+  for (const imported of primordialArrayValues(await parseImports(code))) {
+    // A dynamic import (`d` is its position) fails only if it runs.
+    if (imported.d === -1 && imported.n && isUnexportedFrameworkImport(imported.n)) {
+      throw unexportedFrameworkImportError();
+    }
+  }
+}
+
 /**
  * Apply the existing MDX import-map behavior first, then pin remaining bare
  * dependencies with the parser-backed import rewriter. Flag-off code keeps
@@ -358,6 +373,7 @@ export async function rewriteMdxRootDependencyImports(
   importMap: ImportMapConfig,
   options: MdxRootDependencyRewriteOptions,
 ): Promise<string> {
+  await assertNoUnexportedFrameworkImports(code);
   await assertNoConfiguredServerExternalImports(code, options);
 
   const importMapped = transformImports(code, importMap);
