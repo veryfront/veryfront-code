@@ -1,5 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
+import { schemaToJsonSchema } from "#veryfront/schemas/index.ts";
+import { getEvalRunUsageSummarySchema } from "./studio.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   createEvalSourceDocument,
@@ -244,6 +246,10 @@ describe("eval/studio", () => {
           outputTokens: 5,
           totalTokens: 15,
           costUsd: 0.002,
+          costCredits: 20,
+          providerInputCostUsd: 0.001,
+          providerOutputCostUsd: 0.001,
+          providerCostUsd: 0.002,
           cacheCreation1hInputTokens: 4,
         },
         gateFailures: [
@@ -284,6 +290,40 @@ describe("eval/studio", () => {
     };
 
     assertEquals(getEvalRunSchema().parse(run), run);
+    const projected = getEvalRunSchema().parse({
+      ...run,
+      summary: {
+        ...run.summary,
+        usage: {
+          ...run.summary?.usage,
+          veryfrontInputChargeUsd: 0.01,
+          veryfrontOutputChargeUsd: 0.02,
+          veryfrontChargeUsd: 0.03,
+          veryfrontBilledUsd: 0.03,
+        },
+      },
+    });
+    assertEquals(projected.summary?.usage?.costCredits, 20);
+    assertEquals(projected, run);
+  });
+
+  it("declares credits and internal provider costs without charge USD fields", () => {
+    const properties = schemaToJsonSchema(getEvalRunUsageSummarySchema()).properties;
+    assertEquals(properties?.costCredits?.type, "number");
+    for (
+      const field of [
+        "veryfrontInputChargeUsd",
+        "veryfrontOutputChargeUsd",
+        "veryfrontChargeUsd",
+        "veryfrontBilledUsd",
+      ]
+    ) {
+      assertEquals(Object.hasOwn(properties ?? {}, field), false);
+    }
+    for (const field of ["providerInputCostUsd", "providerOutputCostUsd", "providerCostUsd"]) {
+      assertEquals(properties?.[field]?.type, "number");
+      assertEquals(properties?.[field]?.description?.startsWith("Internal provider"), true);
+    }
   });
 
   it("rejects unknown patch fields and out-of-enum run statuses", () => {
