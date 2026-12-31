@@ -145,10 +145,14 @@ export class MCPDevServer {
         (origin !== null && origin !== url.origin)
       ) {
         void req.body?.cancel().catch(() => {});
-        return new Response(JSON.stringify({ error: "Local connection required" }), {
-          status: 403,
-          headers,
-        });
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32600, message: "Forbidden: Origin not allowed" },
+          }),
+          { status: 403, headers },
+        );
       }
       if (origin) headers["Access-Control-Allow-Origin"] = origin;
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });

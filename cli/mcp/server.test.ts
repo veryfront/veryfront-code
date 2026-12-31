@@ -784,7 +784,12 @@ describe("cli/mcp/server", { sanitizeOps: false, sanitizeResources: false }, () 
       );
 
       assertEquals(response.status, 403);
-      await response.body?.cancel();
+      const data = await response.json();
+      assertEquals(data.error.message, "Forbidden: Origin not allowed");
+      assertEquals(data.error.code, -32600);
+      assertEquals(data.jsonrpc, "2.0");
+      assertEquals(data.id, null);
+      assertEquals(response.headers.get("Access-Control-Allow-Origin"), null);
     });
 
     it("should reject origins whose hostname only starts with localhost", async () => {
