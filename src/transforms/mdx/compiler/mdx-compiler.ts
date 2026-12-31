@@ -64,7 +64,7 @@ function getMdxSourceDiagnostic(error: unknown) {
   return { fields: { rule }, wrap: false };
 }
 
-/** Only syntax parsers establish a page error. Plugin diagnostics also need log redaction. */
+/** Only syntax parsers establish a project error. Plugin diagnostics also need log redaction. */
 export function isMdxSyntaxError(error: unknown): boolean {
   const wrapped = snapshotVeryfrontError(error);
   if (wrapped && wrapped.slug !== MDX_COMPILE_ERROR.slug) return false;

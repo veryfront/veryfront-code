@@ -106,10 +106,22 @@ describe("rendering/page-rendering", () => {
   it("still reports processor and plugin failures during browser compilation", async () => {
     const processor = resolve<ContentProcessor>("ContentProcessor");
     try {
+      const plugin = { source: "rehype-plugin", ruleId: "acorn" };
+      // Bun supplies positions on Error instances. Specify both shapes on every runtime.
+      const positioned = Object.assign(new Error("Plugin failed"), {
+        ...plugin,
+        line: 1,
+        column: 2,
+      });
       for (
         const failure of [
           MDX_COMPILE_ERROR.create({ detail: "Processor initialization failed" }),
-          Object.assign(new Error("Plugin failed"), { source: "rehype-plugin", ruleId: "acorn" }),
+          Object.assign(new Error("Plugin failed"), {
+            ...plugin,
+            line: undefined,
+            column: undefined,
+          }),
+          positioned,
         ]
       ) {
         register<ContentProcessor>("ContentProcessor", {
@@ -120,9 +132,15 @@ describe("rendering/page-rendering", () => {
           },
         });
         const { error, captures } = await capturePageCompileFailure("# Hello");
-        assert(error === failure);
+        if (failure === positioned) {
+          assertInstanceOf(error, VeryfrontError);
+          assertEquals(error.slug, "mdx-compile-error");
+          assert(error.cause === failure);
+        } else {
+          assert(error === failure);
+        }
         assertEquals(captures.length, 1);
-        assert(captures[0] === failure);
+        assert(captures[0] === error);
       }
     } finally {
       register("ContentProcessor", processor);
