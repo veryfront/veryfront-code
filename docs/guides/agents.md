@@ -873,7 +873,7 @@ Two kinds of numbers are not masked as phone numbers:
 
 Complete answers from `generate()` mask compact international phone numbers by default,
 including `+15551234567` and `+4915112345678`. Compact numbers inside identifiers,
-HTTP URLs, backtick code spans and added code lines keep their plus signs.
+HTTP URLs, inline code, fenced code blocks and added code lines keep their plus signs.
 
 Any other 10-digit number with phone separators is masked wherever it appears, including
 in a URL. International numbers with other groupings, such as

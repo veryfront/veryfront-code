@@ -192,6 +192,57 @@ describe("streamed assistant PII", () => {
       "@@ -3,1 +3,2 @@ fn\n context\n+ Call +15551234567\nCall +4915112345678",
       "@@ -3,1 +3,2 @@ fn\n context\n+ Call +15551234567\nCall [PHONE]",
     ],
+    ["Phone=+5551234567", "Phone=[PHONE]"],
+    ["Phone=+15551234567", "Phone=[PHONE]"],
+    ["+42424242 4242 4242", "+[CREDIT_CARD]"],
+    ["+424242424242 4242", "+[CREDIT_CARD]"],
+    ["+3782822463 10005", "+[CREDIT_CARD]"],
+    ["+42424242 4242 4241", "[PHONE] 4242 4241"],
+    [
+      "[Site](https://example.org)[Call](tel:+15551234567)",
+      "[Site](https://example.org)[Call](tel:[PHONE])",
+    ],
+    ["|https://example.org|+5551234567|", "|https://example.org|[PHONE]|"],
+    ["Call \\`+5551234567\\`", "Call \\`[PHONE]\\`"],
+    ["Call \\\\`+5551234567`", "Call \\\\`+5551234567`"],
+    ["Call \\`+15551234567\\` or `+4915112345678`", "Call \\`[PHONE]\\` or `+4915112345678`"],
+    [
+      "[Site](https://example.org),[Call](tel:+5551234567)",
+      "[Site](https://example.org),[Call](tel:[PHONE])",
+    ],
+    [
+      "[Site](https://example.org/a(b)?q=+15551234567):+4915112345678",
+      "[Site](https://example.org/a(b)?q=+15551234567):[PHONE]",
+    ],
+    ["Unmatched ` then ``+15551234567``", "Unmatched ` then ``+15551234567``"],
+    ["https://example.org,[Call](tel:+5551234567)", "https://example.org,[Call](tel:[PHONE])"],
+    ["[https://example.org](tel:+5551234567)", "[https://example.org](tel:[PHONE])"],
+    ["https://[::1]/search?q=+15551234567", "https://[::1]/search?q=+15551234567"],
+    [
+      "@@ -1 +1,2 @@\n ```js\n+const n = 1;\nCall +5551234567",
+      "@@ -1 +1,2 @@\n ```js\n+const n = 1;\nCall [PHONE]",
+    ],
+    [
+      "https://example.org/search?ids[]=+15551234567",
+      "https://example.org/search?ids[]=+15551234567",
+    ],
+    [
+      "https://example.org/search?filter[ids][]=+15551234567",
+      "https://example.org/search?filter[ids][]=+15551234567",
+    ],
+    [
+      "~~~js\nconst n = +15551234567;\n~~~\nCall +4915112345678",
+      "~~~js\nconst n = +15551234567;\n~~~\nCall [PHONE]",
+    ],
+    [
+      "  ~~~~js\n```\n+15551234567\n~~~\n+15551234567\n  ~~~~~\nCall +4915112345678",
+      "  ~~~~js\n```\n+15551234567\n~~~\n+15551234567\n  ~~~~~\nCall [PHONE]",
+    ],
+    ["https://example.org/a(b(c))?q=+15551234567", "https://example.org/a(b(c))?q=+15551234567"],
+    [
+      "[site](https://example.org/a(b(c))?q=+15551234567),[call](tel:+4915112345678)",
+      "[site](https://example.org/a(b(c))?q=+15551234567),[call](tel:[PHONE])",
+    ],
     ["a+1555-1234567", "a[PHONE]"],
     [
       "````js\n```\nconst n = +15551234567;\n````\nCall +4915112345678",

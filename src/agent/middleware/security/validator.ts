@@ -311,20 +311,36 @@ function compactPhonePattern(): RegExp {
   const end = String.raw`(?![\w+-])(?!\.\d)`;
   const number = String.raw`\+[1-9]\d{7,14}${end}`;
   const tokens = [
-    String.raw`\bhttps?://[^\s<>"\x60]*`,
-    String.raw`(?<![\w/?.=&+-])(${number})`,
+    String.raw`\bhttps?://`,
+    String.raw`(?<![\w.+-])(${number})`,
   ];
   return new RegExp(joinPrivateArray(tokens, "|"), "gi");
 }
 
 const COMPACT_PHONE = privateMatcher(compactPhonePattern());
 
+const URL_DELIMITERS = privateMatcher(/[\s<>"\x60|\\{}^()]|\](?=\()|\[(?![\w:.-]*\](?!\())/g);
+
+/** Walk each URL once. An unmatched closing parenthesis ends a Markdown link. */
+function urlEndOffset(input: string, start: number): number {
+  URL_DELIMITERS.lastIndex = start;
+  let depth = 0;
+  let match = applyRegExp(regexpExec, URL_DELIMITERS, [input]) as RegExpExecArray | null;
+  while (match) {
+    if (match[0] === "(") depth++;
+    else if (match[0] === ")" && depth) depth--;
+    else return match.index;
+    match = applyRegExp(regexpExec, URL_DELIMITERS, [input]) as RegExpExecArray | null;
+  }
+  return input.length;
+}
+
 interface CodeSpan {
   start: number;
   end: number;
 }
 
-const CODE_FENCE = /^ {0,3}(\x60{3,})([^\x60]*)$/;
+const CODE_FENCE = /^ {0,3}(\x60{3,}(?=[^\x60]*$)|~{3,})([^\n]*)$/;
 const FENCE_END = /^[ \t\r]*$/;
 const CODE_DELIMITERS = privateMatcher(/\x60+/g);
 const DIFF_HUNK = /^@@ -\d+(?:,\d+)? \+\d+(?:,(\d+))? @@/;
@@ -332,7 +348,7 @@ const ADDED_ASSIGNMENT = /^\+(?:[ \t]*(?:const|let|var)[ \t]+)?[A-Za-z_$][\w$]*[
 
 interface CodeContext {
   lineStart: boolean;
-  fence: number;
+  fence: string;
   hunkLines: number;
 }
 
@@ -355,20 +371,30 @@ function addedCode(line: string, context: CodeContext): boolean {
 }
 
 function codeLine(line: string, context: CodeContext): boolean {
-  if (!context.lineStart) return context.fence > 0;
+  if (!context.lineStart) return context.fence.length > 0;
+  // A diff context line can contain a literal Markdown fence.
+  if (context.hunkLines > 0 && privateTextStartsWith(line, " ")) return addedCode(line, context);
   const fence = applyRegExp(regexpExec, CODE_FENCE, [line]) as RegExpExecArray | null;
   if (context.fence) {
     if (
-      fence && fence[1]!.length >= context.fence && applyRegExp(regexpExec, FENCE_END, [fence[2]])
+      fence && privateTextStartsWith(fence[1]!, context.fence) &&
+      applyRegExp(regexpExec, FENCE_END, [fence[2]])
     ) {
-      context.fence = 0;
+      context.fence = "";
     }
     return true;
   }
   if (!fence) return addedCode(line, context);
   context.hunkLines = 0;
-  context.fence = fence[1]!.length;
+  context.fence = fence[1]!;
   return true;
+}
+
+/** A backslash escapes the first opening tick unless it is itself escaped. */
+function openingTicks(text: string, start: number, length: number): number {
+  let index = start;
+  while (index > 0 && text[index - 1] === "\\") index--;
+  return length - ((start - index) % 2);
 }
 
 /** Inline spans end on the same line and require equal delimiter lengths. */
@@ -377,11 +403,21 @@ function inlineCodeSpans(line: string, offset: number, spans: CodeSpan[]): void 
   let delimiter = 0;
   CODE_DELIMITERS.lastIndex = 0;
   let match = applyRegExp(regexpExec, CODE_DELIMITERS, [line]) as RegExpExecArray | null;
+  if (!match) return;
+  // A run can open a span only if another run of that length can close it.
+  const last = createPrivateMap<number, number>();
+  while (match) {
+    last.set(match[0].length, match.index);
+    match = applyRegExp(regexpExec, CODE_DELIMITERS, [line]) as RegExpExecArray | null;
+  }
+  CODE_DELIMITERS.lastIndex = 0;
+  match = applyRegExp(regexpExec, CODE_DELIMITERS, [line]) as RegExpExecArray | null;
   while (match) {
     const length = match[0].length;
     if (!delimiter) {
       start = offset + match.index;
-      delimiter = length;
+      const opening = openingTicks(line, match.index, length);
+      if ((last.get(opening) ?? -1) > match.index) delimiter = opening;
     } else if (length === delimiter) {
       pushPrivateArray(spans, { start, end: offset + match.index + length });
       delimiter = 0;
@@ -409,15 +445,38 @@ function compactCodeSpans(input: string, context: CodeContext): CodeSpan[] {
   return spans;
 }
 
+const CARD_AT_PHONE = mapPrivateArray(
+  CARD_NUMBER_REPLACEMENTS,
+  ({ pattern }) => privateMatcher(new RegExpConstructor(pattern.source, "y")),
+);
+
+/** Leave a longer checksum-valid number intact for the card detector. */
+function startsCard(input: string, offset: number, phone: string): boolean {
+  for (let i = 0; i < CARD_AT_PHONE.length; i++) {
+    const pattern = CARD_AT_PHONE[i]!;
+    pattern.lastIndex = offset + 1;
+    const card = applyRegExp(regexpExec, pattern, [input]) as RegExpExecArray | null;
+    if (card && card[0].length > phone.length - 1 && passesLuhnChecksum(card[0])) return true;
+  }
+  return false;
+}
+
 function maskCompactPhones(input: string, context: CodeContext): string {
   const spans = compactCodeSpans(input, context);
   let span = 0;
+  let urlEnd = 0;
   COMPACT_PHONE.lastIndex = 0;
   return applyRegExp(regexpReplace, COMPACT_PHONE, [
     input,
     (match: string, phone: string | undefined, offset: number) => {
+      if (offset < urlEnd) return match;
+      if (!phone) {
+        urlEnd = urlEndOffset(input, offset + match.length);
+        return match;
+      }
       while (span < spans.length && spans[span]!.end <= offset) span++;
-      return phone && !(span < spans.length && spans[span]!.start <= offset) ? "[PHONE]" : match;
+      if (span < spans.length && spans[span]!.start <= offset) return match;
+      return startsCard(input, offset, phone) ? match : "[PHONE]";
     },
   ]) as string;
 }
@@ -733,7 +792,7 @@ export function filterOutputPII(output: string, json = false): string {
     );
   }
   if (applyRegExp(regexpExec, MASKABLE_TEXT, [output]) === null) return output;
-  return maskPlainText(output, { lineStart: true, fence: 0, hunkLines: 0 });
+  return maskPlainText(output, { lineStart: true, fence: "", hunkLines: 0 });
 }
 
 function maskPlainText(output: string, context: CodeContext): string {
@@ -954,11 +1013,11 @@ export function createStreamingPIIFilter(json = false) {
       },
     };
   }
-  const boundary = /[^A-Z0-9_@.%+():/?=&`\s-]|(?<![0-9)])\s/iy;
+  const boundary = /[^A-Z0-9_@.%+():/?=&`\\\s-]|(?<![0-9)])\s/iy;
   const urlPrefix = /\bhttps?:\/\/$/i;
-  const urlEnd = /[\s<>"`]/;
+  const urlEnd = /[\s<>"`|\\{}^]/;
   let inUrl = false;
-  const context = { lineStart: true, fence: 0, hunkLines: 0 };
+  const context = { lineStart: true, fence: "", hunkLines: 0 };
   let indent = 0;
   let holdLine = false;
   let ticks = 0;
@@ -1000,13 +1059,14 @@ export function createStreamingPIIFilter(json = false) {
           indent = ticks = inline = 0;
           holdLine = false;
         } else {
+          if (code === 126 && indent < 4) holdLine = true;
           if (code === 96) {
             ticks++;
             if (indent < 4 && ticks >= 3) holdLine = true;
             continue;
           }
           if (ticks) {
-            if (!inline) inline = ticks;
+            if (!inline) inline = openingTicks(pending, index - ticks, ticks);
             else if (ticks === inline) inline = 0;
             ticks = 0;
             indent = 4;
@@ -1031,7 +1091,8 @@ export function createStreamingPIIFilter(json = false) {
     flush(): string {
       const text = take(pending.length);
       context.lineStart = true;
-      context.fence = context.hunkLines = 0;
+      context.fence = "";
+      context.hunkLines = 0;
       inUrl = holdLine = false;
       indent = inline = ticks = 0;
       return text;
