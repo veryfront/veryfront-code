@@ -1,4 +1,5 @@
-import { join } from "#std/path";
+import { join, toFileUrl } from "#std/path";
+import { runPermissionlessWorker } from "../../_helpers/permissionless-worker.ts";
 import {
   assert,
   assertEquals,
@@ -79,6 +80,98 @@ describe("coverage shard collection", () => {
       });
       assertEquals(entries, 2);
     });
+  });
+
+  it("collects the permissionless evaluator worker before process exit", async () => {
+    await withTempDir(async (root) => {
+      const fixture = join(root, "permissionless.test.ts");
+      const helper = new URL("../../_helpers/permissionless-worker.ts", import.meta.url);
+      const evaluator = new URL("../../../src/config/declarative-evaluator.ts", import.meta.url);
+      const parser = new URL(
+        "../../../extensions/ext-parser-babel/src/parser-only.ts",
+        import.meta.url,
+      );
+      // Keep native profile serialization active beyond the host's own flush.
+      const graph = join(root, "worker-graph.ts");
+      await Deno.writeTextFile(
+        graph,
+        Array.from({ length: 100_000 }, (_, i) => `export function value${i}() { return ${i}; }`)
+          .join("\n"),
+      );
+      const source = `
+        import * as graph from ${JSON.stringify(toFileUrl(graph).href)};
+        globalThis.graph = graph;
+        import { evaluateDeclarativeConfigWithParser } from ${JSON.stringify(evaluator.href)};
+        import { BabelParseOnlyParser } from ${JSON.stringify(parser.href)};
+        const result = await evaluateDeclarativeConfigWithParser({
+          source: 'export default {title: "coverage"}',
+          environmentName: "test", environment: {},
+        }, new BabelParseOnlyParser());
+        globalThis.postMessage(result.title);
+      `;
+      await Deno.writeTextFile(
+        fixture,
+        `
+        import { runPermissionlessWorker } from ${JSON.stringify(helper.href)};
+        Deno.test("permissionless evaluator", async () => {
+          const result = await runPermissionlessWorker(${JSON.stringify(source)});
+          if (result !== "coverage") throw new Error("Missing worker result");
+        });
+      `,
+      );
+      const entries: string[] = [];
+      await runShardBatches(join(root, "coverage"), [[fixture]], undefined, async (dir) => {
+        for await (const file of Deno.readDir(dir)) {
+          const profile = JSON.parse(await Deno.readTextFile(join(dir, file.name)));
+          entries.push(profile.url);
+        }
+      });
+      assertEquals(entries.filter((url) => url === evaluator.href).length, 1);
+      assertEquals(entries.filter((url) => url.startsWith("blob:")).length, 1);
+    });
+  });
+
+  for (
+    const [phase, source] of [
+      ["evaluation", 'throw new Error("fixture failure")'],
+      ["module loading", 'import "data:text/javascript,invalid%20syntax!";'],
+    ] as const
+  ) {
+    it(`drains permissionless worker resources after ${phase} fails`, async () => {
+      await assertRejects(
+        () => runPermissionlessWorker(source),
+        Error,
+        "Permissionless evaluator Worker failed",
+      );
+    });
+  }
+
+  it("preserves the timeout when a permissionless worker never yields", async () => {
+    // terminate() can't interrupt a synchronous loop. Keep it out of the
+    // test process and stop the child as soon as the helper rejects.
+    const helper = new URL("../../_helpers/permissionless-worker.ts", import.meta.url);
+    const output = await new Deno.Command(Deno.execPath(), {
+      args: [
+        "eval",
+        "--unstable-worker-options",
+        `
+        import { runPermissionlessWorker } from ${JSON.stringify(helper.href)};
+        try {
+          await runPermissionlessWorker("while (true) {}");
+        } catch (error) {
+          console.log(error.message);
+          Deno.exit(0);
+        }
+        throw new Error("Expected the worker to time out");
+        `,
+      ],
+      signal: AbortSignal.timeout(10_000),
+    }).output();
+    assert(output.success, new TextDecoder().decode(output.stderr));
+    assertEquals(
+      new TextDecoder().decode(output.stdout).trim(),
+      "Permissionless evaluator Worker timed out",
+    );
   });
 
   it("reports all batches once from a single collection", async () => {

@@ -317,6 +317,10 @@ Result: \`1/1 passed (100%)\`
 | Usage | Value |
 | --- | ---: |
 | Total tokens | 12 |
+| Internal provider input cost (USD) | \`$0.04\` |
+| Internal provider output cost (USD) | \`$0.06\` |
+| Internal provider cost (USD) | \`$0.10\` |
+| Cost credits | 3.25 |
 | Billing mode | direct |
 
 ## Examples
@@ -347,7 +351,23 @@ function expectedJunitXml(): string {
 describe("runEvalReport single mode", () => {
   it("runs a single eval with deterministic paths, billing before export, baseline, and artifacts", async () => {
     const evalItem = createDiscoveredEval();
-    const report = createReport();
+    const report = createReport({
+      summary: {
+        ...createReport().summary,
+        usage: {
+          totalTokens: 12,
+          billingMode: "direct",
+          costCredits: 3.25,
+          providerInputCostUsd: 0.04,
+          providerOutputCostUsd: 0.06,
+          providerCostUsd: 0.10,
+          veryfrontInputChargeUsd: 0.20,
+          veryfrontOutputChargeUsd: 0.30,
+          veryfrontChargeUsd: 0.50,
+          veryfrontBilledUsd: 0.50,
+        },
+      },
+    });
     const baseline = createReport({
       runId: "evalrun_20260620_010203004_baseline",
       summary: {
