@@ -3137,7 +3137,8 @@ export class WorkerPool {
       return response;
     } finally {
       signal?.removeEventListener("abort", onAbort);
-      const settled = released && !abandoned ? workerSettled?.then(() => lingers) : lingers;
+      const stopped = released ? workerSettled?.then(() => lingers) : lingers;
+      const settled = abandoned ? lingers : stopped;
       // A disposable call keeps its admission until the private worker has stopped.
       if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) {
         if (settled !== undefined) await this.waitForCleanup(settled);
@@ -3145,7 +3146,7 @@ export class WorkerPool {
         this.disposableEntries.get(callerWorkerKey(projectId))?.delete(entry);
       }
       this.completeAfter(projectId, entry, bodyEnded ?? settled);
-      if (waitForStop) await settled;
+      if (waitForStop) await stopped;
     }
   }
 

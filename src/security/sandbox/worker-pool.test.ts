@@ -4950,6 +4950,32 @@ testSuite("WorkerPool - provisional renders", () => {
     }
   });
 
+  it("waits for the code of a thrown away page to stop when asked to", async () => {
+    const { pool, worker, finish, renders } = start(1);
+    try {
+      await finish(0);
+      renders[0]!.provisional.accept();
+      const provisional = new ProvisionalRender();
+      let hasEnded = false;
+      const ended = pool.execute(
+        "site",
+        ["/tmp"],
+        makeSSRRequest("waited", { delivery: "string" }),
+        { provisional, projectKey: "site", waitForStop: true },
+      ).catch(() => {
+        hasEnded = true;
+      });
+      provisional.discard();
+      await settleTurns();
+      assertEquals([hasEnded, worker.terminateCalls], [false, 0]);
+      worker.complete("waited");
+      await ended;
+      assertEquals(hasEnded, true);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
   it("ends the worker at once when no accepted page is left", async () => {
     const { pool, renders, worker, finish } = start(1);
     try {
