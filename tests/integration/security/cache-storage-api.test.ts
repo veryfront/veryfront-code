@@ -7,7 +7,11 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { type CacheSpaceOwner, claimCacheSpaces, separateCacheStorage } from "./cache-storage.ts";
+import {
+  type CacheSpaceOwner,
+  claimCacheSpaces,
+  separateCacheStorage,
+} from "#veryfront/security/cache-storage.ts";
 
 const cacheSpaces = claimCacheSpaces();
 const run = crypto.randomUUID();

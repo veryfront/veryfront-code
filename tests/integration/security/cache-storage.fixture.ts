@@ -156,7 +156,7 @@ async function visit(path: string, project: string, environment = LIVE) {
   const response = await fetch(`${origin}${path}?fresh=${crypto.randomUUID()}`, { headers });
   const body = await response.text();
   assertEquals(response.status, 200, body.slice(0, 2000));
-  return Number(body.match(/\[visit (\d+)\]/)?.[1]);
+  return Number(/\[visit (\d+)\]/.exec(body)?.[1]);
 }
 
 const PAGE = "/visit";

@@ -168,7 +168,7 @@ export function keepTimeoutSignalContext(): () => void {
   const NativeDOMException = DOMException;
   const abort = NativeAbortController.prototype.abort;
   const startTimer = globalThis.setTimeout;
-  const unrefTimer = Deno.unrefTimer;
+  const unrefTimer = Deno.unrefTimer as (timer: ReturnType<typeof startTimer>) => void;
   const timeout = function (this: unknown, ...args: [] | [number]): AbortSignal {
     if (args.length === 0) return IntrinsicReflectApply(native, this, args);
     const delay = Math.trunc(+args[0]);
@@ -186,7 +186,7 @@ export function keepTimeoutSignalContext(): () => void {
       delay,
     );
     // A signal alone does not keep the process running.
-    unrefTimer(timer as unknown as number);
+    unrefTimer(timer);
     return controller.signal;
   };
   Object.defineProperty(timeout, "name", { value: native.name, configurable: true });

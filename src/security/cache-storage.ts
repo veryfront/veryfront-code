@@ -126,7 +126,7 @@ function currentSpace(): string {
 
 /** Changes methods in place and returns a function that puts the old ones back. */
 function replaceMethods(
-  prototype: object,
+  prototype: CacheStorage | Cache,
   replace: (key: PropertyKey, native: Method) => Method,
 ): () => void {
   const originals: { key: PropertyKey; descriptor: PropertyDescriptor }[] = [];
@@ -167,7 +167,7 @@ interface NativeMethods {
   delete: Method;
   keys: Method;
   matchInCache: Method;
-  cachePrototype: object;
+  cachePrototype: Cache;
 }
 
 interface OpenedCache {
@@ -188,7 +188,7 @@ function plainDescriptor(fields: PropertyDescriptor): PropertyDescriptor {
 const FIXED = plainDescriptor({ writable: false, configurable: false });
 
 /** The runtime sets this key on each new cache, and nothing else can take it. */
-function reserveKey(prototype: object, key: PropertyKey): void {
+function reserveKey(prototype: Cache, key: PropertyKey): void {
   defineProperty(prototype, key, plainDescriptor({ value: undefined, writable: true }));
 }
 
@@ -330,12 +330,11 @@ async function callInSpace(
   for (let index = 0; index < args.length; index++) {
     const value = args[index];
     // The request comes first, then a response or options.
-    const copy = index === 0 && value !== undefined
-      ? snapshotRequest(value)
-      : value instanceof NativeResponse
-      // The runtime gives its own error for one that it does not store.
-      ? canStore(own[0], value) ? takeResponse(value) : value
-      : snapshotOptions(value);
+    let copy: unknown;
+    if (index === 0 && value !== undefined) copy = snapshotRequest(value);
+    else if (!(value instanceof NativeResponse)) copy = snapshotOptions(value);
+    // The runtime gives its own error for one that it does not store.
+    else copy = canStore(own[0], value) ? takeResponse(value) : value;
     defineProperty(
       own,
       index,
@@ -381,14 +380,14 @@ export function separateCacheStorage(): void {
   const prototypes = restore ? undefined : cachePrototypes();
   if (!prototypes) return;
   const { storage, cache } = prototypes;
-  const native = {
-    open: storage.open,
-    has: storage.has,
-    delete: storage.delete,
-    keys: storage.keys,
-    matchInCache: cache.match,
+  const native: NativeMethods = {
+    open: storage.open as Method,
+    has: storage.has as Method,
+    delete: storage.delete as Method,
+    keys: storage.keys as Method,
+    matchInCache: cache.match as Method,
     cachePrototype: cache,
-  } as unknown as NativeMethods;
+  };
 
   reserveCacheKeys(cache);
   // A cache is a plain result of a promise, never one itself.

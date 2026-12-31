@@ -1411,6 +1411,10 @@ export function createVeryfrontHandler(
             requestMetricsIncremented = true;
           }
 
+          // The project that this server is for keeps the caches of the process.
+          const folderOwner = ctx.projectDir === projectDir
+            ? { own: true }
+            : { projectDir: ctx.projectDir };
           const cacheOwner = cacheSpaces.requiresProject()
             ? {
               projectId: ctx.projectId,
@@ -1420,10 +1424,7 @@ export function createVeryfrontHandler(
               mode: envRes.resolvedEnvironment,
               branch: reqCtx.branch,
             }
-            // The project that this server is for keeps the caches of the process.
-            : ctx.projectDir === projectDir
-            ? { own: true }
-            : { projectDir: ctx.projectDir };
+            : folderOwner;
 
           return runProjectHttpTracing(
             runtimeContext.projectTraceConfig,
