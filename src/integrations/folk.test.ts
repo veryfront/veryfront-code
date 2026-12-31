@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { connectors } from "./_data.ts";
 import { executeLocalIntegrationEndpoint } from "./local-endpoint-executor.ts";
@@ -28,9 +28,9 @@ const cases: readonly Case[] = [
     "update_company",
     "PATCH",
     `/v1/companies/${COMPANY}`,
-    { companyId: COMPANY, name: "Acme", industry: "Software", urls: ["https://acme.com"] },
+    { companyId: COMPANY, name: "Acme", industry: null, urls: ["https://acme.com"] },
     null,
-    { name: "Acme", industry: "Software", urls: ["https://acme.com"] },
+    { name: "Acme", industry: null, urls: ["https://acme.com"] },
   ],
   [
     "list_notes",
@@ -88,9 +88,9 @@ const cases: readonly Case[] = [
     "update_task",
     "PATCH",
     `/v1/tasks/${TASK}`,
-    { taskId: TASK, dueAt: "2027-01-06", dueTime: "15:00" },
+    { taskId: TASK, dueAt: "2027-01-06", dueTime: null, recurrenceFrequency: null },
     null,
-    { dueAt: "2027-01-06", dueTime: "15:00" },
+    { dueAt: "2027-01-06", dueTime: null, recurrenceFrequency: null },
   ],
   [
     "mark_task_done",
@@ -189,5 +189,48 @@ describe("folk high-priority operations", () => {
         >,
       );
     }
+  });
+
+  it("sends null only for fields that declare it clearable", async () => {
+    const run = (id: string, args: Record<string, unknown>) => {
+      const spec = connector.tools.find((t) => t.id === `folk__${id}`)!;
+      return executeLocalIntegrationEndpoint({
+        connectorName: "folk",
+        toolId: spec.id!,
+        endpoint: spec.endpoint!,
+        args,
+        authHeaders: {},
+        allowedOrigin: "https://api.folk.app",
+        transport: () => {
+          throw new Error("An invalid null must not reach folk");
+        },
+      });
+    };
+    await assertRejects(
+      () => run("update_task", { taskId: TASK, title: null }),
+      Error,
+      'must have type "string"',
+    );
+    await assertRejects(
+      () => run("update_note", { noteId: NOTE, content: null }),
+      Error,
+      'must have type "string"',
+    );
+    const spec = connector.tools.find((t) => t.id === "folk__update_task")!;
+    const parameters = toolDefinition({ ...spec, id: spec.id! }, spec.endpoint!, []).parameters as {
+      properties: Record<string, { type: unknown }>;
+    };
+    assertEquals(parameters.properties.dueTime!.type, ["string", "null"]);
+    assertEquals(parameters.properties.title!.type, "string");
+    const bare = toolDefinition(
+      { ...spec, id: spec.id! },
+      {
+        method: "PATCH",
+        url: "https://api.folk.app/v1/tasks",
+        body: { title: { type: "string", description: "Title", nullable: true } },
+      },
+      [],
+    ).parameters as { properties: Record<string, { type: unknown }> };
+    assertEquals(bare.properties.title!.type, ["string", "null"]);
   });
 });

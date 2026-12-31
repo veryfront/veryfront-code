@@ -388,6 +388,7 @@ function fieldValue(
     }
     return { present: false, value: undefined };
   }
+  if (value === null && fieldIsNullable(field)) return { present: true, value };
   if (!valueMatchesType(value, field.type)) {
     requestInvalid(`Local integration argument "${name}" must have type "${field.type}"`);
   }
@@ -396,6 +397,12 @@ function fieldValue(
     assertPattern(value, pattern, name);
   }
   return { present: true, value };
+}
+
+/** Only an own `nullable: true` admits null, so prototype pollution cannot. */
+function fieldIsNullable(field: IntegrationEndpointParam | IntegrationEndpointBodyField): boolean {
+  const descriptor = getOwnPropertyDescriptor(field, "nullable");
+  return descriptor !== undefined && "value" in descriptor && descriptor.value === true;
 }
 
 /** A fixed field always sends its catalog default; only an own `fixed: true` counts. */

@@ -396,18 +396,26 @@
           },
           "industry": {
             "type": "string",
-            "description": "Industry",
+            "description": "Industry; null clears it",
+            "nullable": true,
             "inputSchema": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "maxLength": 1000,
-              "description": "Industry"
+              "description": "Industry; null clears it"
             }
           },
           "employeeRange": {
             "type": "string",
-            "description": "Employee range",
+            "description": "Employee range; null clears it",
+            "nullable": true,
             "inputSchema": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "enum": [
                 "1-10",
                 "11-50",
@@ -416,9 +424,10 @@
                 "501-1000",
                 "1001-5000",
                 "5001-10000",
-                "10000+"
+                "10000+",
+                null
               ],
-              "description": "Employee range"
+              "description": "Employee range; null clears it"
             }
           },
           "emails": {
@@ -804,12 +813,16 @@
           },
           "dueTime": {
             "type": "string",
-            "description": "Due time (HH:mm)",
+            "description": "Due time (HH:mm); null clears it",
+            "nullable": true,
             "inputSchema": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "maxLength": 5,
               "minLength": 5,
-              "description": "Due time (HH:mm)"
+              "description": "Due time (HH:mm); null clears it"
             }
           },
           "description": {
@@ -823,18 +836,23 @@
           },
           "recurrenceFrequency": {
             "type": "string",
-            "description": "Recurrence frequency; leave out for a one-off task",
+            "description": "Recurrence frequency; null makes the task one-off",
+            "nullable": true,
             "inputSchema": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "enum": [
                 "weekday",
                 "weekly",
                 "biweekly",
                 "monthly",
                 "quarterly",
-                "yearly"
+                "yearly",
+                null
               ],
-              "description": "Recurrence frequency; leave out for a one-off task"
+              "description": "Recurrence frequency; null makes the task one-off"
             }
           },
           "assignedUsers": {
@@ -915,37 +933,50 @@
           },
           "dueTime": {
             "type": "string",
-            "description": "Due time (HH:mm)",
+            "description": "Due time (HH:mm); null clears it",
+            "nullable": true,
             "inputSchema": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "maxLength": 5,
               "minLength": 5,
-              "description": "Due time (HH:mm)"
+              "description": "Due time (HH:mm); null clears it"
             }
           },
           "description": {
             "type": "string",
-            "description": "Task description in markdown",
+            "description": "Task description in markdown; null clears it",
+            "nullable": true,
             "inputSchema": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "maxLength": 10000,
-              "description": "Task description in markdown"
+              "description": "Task description in markdown; null clears it"
             }
           },
           "recurrenceFrequency": {
             "type": "string",
-            "description": "Recurrence frequency; leave out for a one-off task",
+            "description": "Recurrence frequency; null makes the task one-off",
+            "nullable": true,
             "inputSchema": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "enum": [
                 "weekday",
                 "weekly",
                 "biweekly",
                 "monthly",
                 "quarterly",
-                "yearly"
+                "yearly",
+                null
               ],
-              "description": "Recurrence frequency; leave out for a one-off task"
+              "description": "Recurrence frequency; null makes the task one-off"
             }
           },
           "assignedUsers": {

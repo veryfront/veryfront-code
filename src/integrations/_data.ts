@@ -25631,14 +25631,19 @@ export const connectors: IntegrationConfig[] = [
           },
           "industry": {
             "type": "string",
-            "description": "Industry",
-            "inputSchema": { "type": "string", "maxLength": 1000, "description": "Industry" },
+            "description": "Industry; null clears it",
+            "inputSchema": {
+              "type": ["string", "null"],
+              "maxLength": 1000,
+              "description": "Industry; null clears it",
+            },
+            "nullable": true,
           },
           "employeeRange": {
             "type": "string",
-            "description": "Employee range",
+            "description": "Employee range; null clears it",
             "inputSchema": {
-              "type": "string",
+              "type": ["string", "null"],
               "enum": [
                 "1-10",
                 "11-50",
@@ -25648,9 +25653,11 @@ export const connectors: IntegrationConfig[] = [
                 "1001-5000",
                 "5001-10000",
                 "10000+",
+                null,
               ],
-              "description": "Employee range",
+              "description": "Employee range; null clears it",
             },
+            "nullable": true,
           },
           "emails": {
             "type": "array",
@@ -25966,13 +25973,14 @@ export const connectors: IntegrationConfig[] = [
           },
           "dueTime": {
             "type": "string",
-            "description": "Due time (HH:mm)",
+            "description": "Due time (HH:mm); null clears it",
             "inputSchema": {
-              "type": "string",
+              "type": ["string", "null"],
               "maxLength": 5,
               "minLength": 5,
-              "description": "Due time (HH:mm)",
+              "description": "Due time (HH:mm); null clears it",
             },
+            "nullable": true,
           },
           "description": {
             "type": "string",
@@ -25985,12 +25993,13 @@ export const connectors: IntegrationConfig[] = [
           },
           "recurrenceFrequency": {
             "type": "string",
-            "description": "Recurrence frequency; leave out for a one-off task",
+            "description": "Recurrence frequency; null makes the task one-off",
             "inputSchema": {
-              "type": "string",
-              "enum": ["weekday", "weekly", "biweekly", "monthly", "quarterly", "yearly"],
-              "description": "Recurrence frequency; leave out for a one-off task",
+              "type": ["string", "null"],
+              "enum": ["weekday", "weekly", "biweekly", "monthly", "quarterly", "yearly", null],
+              "description": "Recurrence frequency; null makes the task one-off",
             },
+            "nullable": true,
           },
           "assignedUsers": {
             "type": "array",
@@ -26058,31 +26067,34 @@ export const connectors: IntegrationConfig[] = [
           },
           "dueTime": {
             "type": "string",
-            "description": "Due time (HH:mm)",
+            "description": "Due time (HH:mm); null clears it",
             "inputSchema": {
-              "type": "string",
+              "type": ["string", "null"],
               "maxLength": 5,
               "minLength": 5,
-              "description": "Due time (HH:mm)",
+              "description": "Due time (HH:mm); null clears it",
             },
+            "nullable": true,
           },
           "description": {
             "type": "string",
-            "description": "Task description in markdown",
+            "description": "Task description in markdown; null clears it",
             "inputSchema": {
-              "type": "string",
+              "type": ["string", "null"],
               "maxLength": 10000,
-              "description": "Task description in markdown",
+              "description": "Task description in markdown; null clears it",
             },
+            "nullable": true,
           },
           "recurrenceFrequency": {
             "type": "string",
-            "description": "Recurrence frequency; leave out for a one-off task",
+            "description": "Recurrence frequency; null makes the task one-off",
             "inputSchema": {
-              "type": "string",
-              "enum": ["weekday", "weekly", "biweekly", "monthly", "quarterly", "yearly"],
-              "description": "Recurrence frequency; leave out for a one-off task",
+              "type": ["string", "null"],
+              "enum": ["weekday", "weekly", "biweekly", "monthly", "quarterly", "yearly", null],
+              "description": "Recurrence frequency; null makes the task one-off",
             },
+            "nullable": true,
           },
           "assignedUsers": {
             "type": "array",
