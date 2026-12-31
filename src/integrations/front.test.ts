@@ -118,7 +118,7 @@ const cases: Case[] = [
     "GET",
     "/contacts/crd_1/conversations",
     { contactId: "crd_1", statuses: ["assigned"], page_token: "tok" },
-    { "q[statuses][]": "assigned", limit: "25", page_token: "tok" },
+    { "q[statuses]": "assigned", limit: "25", page_token: "tok" },
     null,
   ],
 ];
@@ -204,7 +204,7 @@ describe("front high-priority operations", () => {
       allowedOrigin: ORIGIN,
       transport: (request) => {
         const url = new URL(request.url);
-        assertEquals(url.searchParams.getAll("q[statuses][]"), ["assigned", "archived"]);
+        assertEquals(url.searchParams.getAll("q[statuses]"), ["assigned", "archived"]);
         assertEquals(url.searchParams.has("q"), false);
         return Promise.resolve(Response.json({ _results: [] }));
       },

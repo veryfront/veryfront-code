@@ -28477,7 +28477,7 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description":
               "Only conversations in these statuses: assigned, unassigned, archived or trashed",
-            "queryName": "q[statuses][]",
+            "queryName": "q[statuses]",
           },
           "limit": {
             "type": "number",
