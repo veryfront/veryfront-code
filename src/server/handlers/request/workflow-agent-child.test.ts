@@ -1422,6 +1422,7 @@ describe("workflow agent child protocol", () => {
   ) {
     it(`${admitted ? "admits" : "refuses"} nested agent ${agentId} delegated through tool ${toolName} with ${JSON.stringify(toolInput)}`, async () => {
       const grandchildId = "44444444-4444-4444-8444-444444444444";
+      const contexts: string[] = [];
       const targets: string[] = [];
       let localExecutions = 0;
       const cursors = new Map<string, number>();
@@ -1438,6 +1439,9 @@ describe("workflow agent child protocol", () => {
         }
         const id = path.split("/")[2]!;
         if (path.endsWith("/events")) {
+          for (const event of body.events) {
+            if (event.kind === "runtime_context") contexts.push(id);
+          }
           const cursor = (cursors.get(id) ?? 0) + body.events.length;
           cursors.set(id, cursor);
           return Promise.resolve(
@@ -1464,9 +1468,13 @@ describe("workflow agent child protocol", () => {
             toolName,
             toolInput,
             context: { toolCallId: "call-research" },
-            execute: () => {
+            execute: async (control) => {
               localExecutions++;
-              return Promise.resolve({ text: "Finding", status: "completed", toolCalls: 0 });
+              await control?.onEvent?.({
+                type: "data-veryfront.runtime_context",
+                data: { runId: grandchildId },
+              });
+              return { text: "Finding", status: "completed", toolCalls: 0 };
             },
           });
           return { success: true, output, executionTime: 0 };
@@ -1479,6 +1487,7 @@ describe("workflow agent child protocol", () => {
         assertEquals(result.success, false);
         assertEquals(result.error?.includes("no matching admitted tool invocation"), true);
       }
+      assertEquals(contexts, admitted ? [childId, grandchildId] : [childId]);
       assertEquals([targets, localExecutions], admitted ? [[agentId], 1] : [[], 0]);
     });
   }

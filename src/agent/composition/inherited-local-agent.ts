@@ -235,8 +235,11 @@ export async function runInheritedLocalAgent(
   const toolInputs = new Map<string, unknown>();
   const completedTools = new Set<string>();
   const toolStream = toolCallAdmissions ? createLocalToolStream() : undefined;
+  let entryAcknowledged = false;
   let streamErrorMessage: string | undefined;
   const onEvent = async (event: AgUiRuntimeStreamEvent) => {
+    // A delegated stream echoes the context already recorded under its own lease.
+    if (entryAcknowledged && event.type === "data-veryfront.runtime_context") return;
     if (
       event.type === "tool-input-start" && typeof event.toolCallId === "string" &&
       startedTools.has(event.toolCallId) && !toolStream
@@ -386,6 +389,7 @@ export async function runInheritedLocalAgent(
       if (entry.disabled || entry.pendingEventCount || entry.inFlight || entry.hasRetryTimer) {
         throw new Error("Workflow agent execution entry could not be persisted");
       }
+      entryAcknowledged = true;
       signal?.throwIfAborted();
     }
     const result: StepResult = await runWithMandatoryRunEventSink(
