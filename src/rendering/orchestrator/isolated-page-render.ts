@@ -170,6 +170,11 @@ function pageRenderContext(
   };
 }
 
+/** The page's file. A resolver may give it relative to the project folder. */
+function pageFile(input: Pick<IsolatedPageRenderInput, "pageInfo" | "projectDir">): string {
+  return pathHelper.resolve(input.projectDir, input.pageInfo.entity.path);
+}
+
 function layoutFile(layout: LayoutItem): string {
   return (layout.kind === "tsx" ? layout.componentPath : layout.path)!;
 }
@@ -179,7 +184,7 @@ function layoutFile(layout: LayoutItem): string {
  * read its frontmatter, and only the page's elements carry source positions.
  */
 function contentInputs(input: IsolatedPageModulesInput): Map<string, ContentCompileInput> {
-  const { path, frontmatter } = input.pageInfo.entity;
+  const { frontmatter } = input.pageInfo.entity;
   const files = new Map<string, ContentCompileInput>();
   for (const layout of input.nestedLayouts) {
     if (layout.kind === "mdx") {
@@ -187,7 +192,7 @@ function contentInputs(input: IsolatedPageModulesInput): Map<string, ContentComp
       files.set(file, { frontmatter: layout.bundle?.frontmatter });
     }
   }
-  files.set(pathHelper.resolve(path), {
+  files.set(pageFile(input), {
     frontmatter,
     studioEmbed: input.options.studioEmbed,
   });
@@ -272,7 +277,7 @@ export async function prepareIsolatedPageModules(
       content: contentInputs(input),
       clientBoundaries: input.options.clientBoundaries,
     }));
-  const pagePath = input.pageInfo.entity.path;
+  const pagePath = pageFile(input);
   const { loadingPath, errorPath } = await within(findAppRouterComponents({
     resolvedRouter: input.pageInfo.resolvedRouter,
     pagePath,
@@ -329,7 +334,7 @@ export function renderPageInProjectWorker(
     const budget = createRenderBudget(label, timeoutMs);
     await budget.within(ensureIsolatedSsrRendererProvider());
 
-    const pagePath = input.pageInfo.entity.path;
+    const pagePath = pageFile(input);
     const {
       prepared,
       build,

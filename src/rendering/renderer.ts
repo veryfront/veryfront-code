@@ -92,6 +92,7 @@ import { LayoutOrchestrator } from "./orchestrator/layout.ts";
 import { HTMLGenerator } from "./orchestrator/html.ts";
 import { SSROrchestrator } from "./orchestrator/ssr-orchestrator.ts";
 import { RenderPipeline } from "./orchestrator/pipeline.ts";
+import type { IsolatedPageCheckResult } from "./orchestrator/isolated-page-check.ts";
 import { createLayoutComponentCache } from "./layouts/utils/component-loader.ts";
 import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrator/types.ts";
 import type { HandlerContext } from "#veryfront/types";
@@ -116,6 +117,7 @@ import {
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import {
   createDependencyPinningSource,
+  type DependencyPinningSourceInput,
   resolveDependencyPinningSnapshot,
   resolveDependencyWritebackTarget,
 } from "#veryfront/transforms/esm/package-registry.ts";
@@ -350,6 +352,29 @@ function selectPrewarmSlugs(
   return candidates.map(({ comparable }) => comparable);
 }
 
+/** Where the package versions of the project in `ctx` come from. */
+function pinningSourceOf(ctx: RenderContext): DependencyPinningSourceInput {
+  const { environment, isLocalProject, releaseId, branch } = ctx;
+  return createDependencyPinningSource({
+    projectDir: ctx.projectDir,
+    adapter: ctx.adapter,
+    isLocalProject,
+    projectId: ctx.projectId,
+    projectSlug: ctx.projectSlug,
+    contentSourceId: ctx.contentSourceId,
+    releaseId,
+    branch,
+    config: ctx.config,
+    dependencyWritebackToken: ctx.proxyToken,
+    dependencyWritebackTarget: resolveDependencyWritebackTarget({
+      environment,
+      isLocalProject,
+      releaseId,
+      branch,
+    }),
+  });
+}
+
 /**
  * Renderer - Shared renderer for all projects
  *
@@ -449,24 +474,7 @@ export class Renderer {
           await environmentCacheSuffix(),
         );
         const dependencyPinningSource = options?.dependencyPinningSource ??
-          createDependencyPinningSource({
-            projectDir: effectiveCtx.projectDir,
-            adapter: effectiveCtx.adapter,
-            isLocalProject: effectiveCtx.isLocalProject,
-            projectId: effectiveCtx.projectId,
-            projectSlug: effectiveCtx.projectSlug,
-            contentSourceId: effectiveCtx.contentSourceId,
-            releaseId: effectiveCtx.releaseId,
-            branch: effectiveCtx.branch,
-            config: effectiveCtx.config,
-            dependencyWritebackToken: effectiveCtx.proxyToken,
-            dependencyWritebackTarget: resolveDependencyWritebackTarget({
-              environment: effectiveCtx.environment,
-              isLocalProject: effectiveCtx.isLocalProject,
-              releaseId: effectiveCtx.releaseId,
-              branch: effectiveCtx.branch,
-            }),
-          });
+          pinningSourceOf(effectiveCtx);
         const dependencyPinningSnapshot = await resolveDependencyPinningSnapshot(
           dependencyPinningSource,
           options?.dependencyPinningCacheKey,
@@ -1373,24 +1381,7 @@ export class Renderer {
       const releaseManifest = await this.resolveReleaseAssetManifest(ctx, options);
       const effectiveCtx = this.withManifestCachePrefix(ctx, releaseManifest);
       const dependencyPinningSource = options?.dependencyPinningSource ??
-        createDependencyPinningSource({
-          projectDir: effectiveCtx.projectDir,
-          adapter: effectiveCtx.adapter,
-          isLocalProject: effectiveCtx.isLocalProject,
-          projectId: effectiveCtx.projectId,
-          projectSlug: effectiveCtx.projectSlug,
-          contentSourceId: effectiveCtx.contentSourceId,
-          releaseId: effectiveCtx.releaseId,
-          branch: effectiveCtx.branch,
-          config: effectiveCtx.config,
-          dependencyWritebackToken: effectiveCtx.proxyToken,
-          dependencyWritebackTarget: resolveDependencyWritebackTarget({
-            environment: effectiveCtx.environment,
-            isLocalProject: effectiveCtx.isLocalProject,
-            releaseId: effectiveCtx.releaseId,
-            branch: effectiveCtx.branch,
-          }),
-        });
+        pinningSourceOf(effectiveCtx);
       const dependencyPinningSnapshot = await resolveDependencyPinningSnapshot(
         dependencyPinningSource,
         options?.dependencyPinningCacheKey,
@@ -1416,6 +1407,24 @@ export class Renderer {
       "renderer.slug": slug,
       "renderer.projectId": ctx.projectId,
       "renderer.environment": ctx.environment,
+    });
+  }
+
+  /** What keeps each page of the project out of its worker. Runs no project code. */
+  async checkIsolatedRender(
+    ctx: RenderContext,
+    abortSignal?: AbortSignal,
+  ): Promise<IsolatedPageCheckResult[]> {
+    if (!this.initialized) {
+      throw INITIALIZATION_ERROR.create({
+        detail: "Renderer not initialized. Call initialize() first.",
+      });
+    }
+
+    const { pipeline } = this.createServicesForContext(ctx);
+    return await pipeline.checkIsolatedRender({
+      dependencyPinningSource: pinningSourceOf(ctx),
+      abortSignal,
     });
   }
 

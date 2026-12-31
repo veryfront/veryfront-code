@@ -8,6 +8,8 @@ import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/sou
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import type { RenderPipeline } from "../../../src/rendering/orchestrator/pipeline.ts";
+import { getRendererForProject } from "../../../src/server/shared/renderer-factory.ts";
+import { withStoredSite } from "../routing/stored-site.test-helpers.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 
 const FLAGS = ["WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_DATA", "WORKER_ISOLATION_SSR"];
@@ -132,6 +134,38 @@ describe("rendering/isolated-page-check", () => {
       assertEquals(takeEvaluatedOnHost(), []);
     });
   });
+
+  for (const environment of ["production", "preview"] as const) {
+    it(`checks a stored project (${environment})`, async () => {
+      const files = {
+        ...FILES,
+        "layouts/custom.tsx": `${mark("named")}export default ({ children }) => children;\n`,
+        "pages/lost.mdx": "---\nlayout: nowhere\n---\n\n# Lost\n",
+        "pages/named.mdx": "---\nlayout: custom\n---\n\n# Named\n",
+        "pages/broken.tsx": UNSUPPORTED["pages/broken.tsx"]![0],
+      };
+      const site = { name: "page-check", router: "pages", environment, files } as const;
+      await withStoredSite(site, async (_request, _handlers, ctx) => {
+        const renderer = await getRendererForProject(ctx);
+        const results = await renderer.checkIsolatedRender();
+        assertEquals(
+          Object.fromEntries(
+            results.map(({ path, problems }) => [relative(ctx.projectDir, path), problems]),
+          ),
+          {
+            "pages/broken.tsx": ["a module that does not build"],
+            "pages/data.tsx": [],
+            "pages/index.tsx": [],
+            "pages/item/[id].tsx": [],
+            "pages/lost.mdx": ["layouts or packages that cannot be read"],
+            "pages/named.mdx": [],
+            "pages/note.mdx": [],
+          },
+        );
+        assertEquals(takeEvaluatedOnHost(), []);
+      });
+    });
+  }
 
   it("gives no result when it is cancelled", async () => {
     await inProject(FILES, async (projectDir, renderer) => {

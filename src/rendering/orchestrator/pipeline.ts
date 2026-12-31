@@ -1,3 +1,4 @@
+import * as pathHelper from "#veryfront/compat/path";
 import { renderErrorForResponse } from "#veryfront/rendering/response-error.ts";
 import {
   serverClientBoundaryCacheScope,
@@ -1134,6 +1135,8 @@ export class RenderPipeline {
             for (const job of modulesToLoad) {
               throwIfAborted(options.abortSignal);
               const remainingMs = Math.floor(deadline - performance.now());
+              // A resolver may give the page relative to the project folder.
+              const modulePath = pathHelper.resolve(this.config.projectDir, job.path);
               try {
                 // Once the shared budget is spent, no further module is built
                 // or started.
@@ -1143,10 +1146,10 @@ export class RenderPipeline {
                 const { result, fetcher } = await this.dataFetcher.fetchModuleDataIsolated(
                   dataContext,
                   {
-                    modulePath: job.path,
+                    modulePath,
                     projectDir: this.config.projectDir,
                     select,
-                    prepareModule: () => this.prepareDataModule(job.path, options),
+                    prepareModule: () => this.prepareDataModule(modulePath, options),
                     timeoutMs: remainingMs,
                     repeatsFailure: options.repeatsFailure,
                     ...identity,
@@ -1951,8 +1954,14 @@ export class RenderPipeline {
     const results: IsolatedPageCheckResult[] = [];
     for (const file of files) {
       throwIfAborted(signal);
-      const problems = await this.findIsolatedRenderProblems(file, options);
-      if (problems) results.push({ path: file.path, problems });
+      try {
+        const problems = await this.findIsolatedRenderProblems(file, options);
+        if (problems) results.push({ path: file.path, problems });
+      } catch {
+        // One page that cannot be read, such as a missing layout, does not end the check.
+        throwIfAborted(signal);
+        results.push({ path: file.path, problems: ["layouts or packages that cannot be read"] });
+      }
     }
     return results;
   }
@@ -1976,7 +1985,9 @@ export class RenderPipeline {
       if (error instanceof VeryfrontError && error.slug === "file-not-found") return undefined;
       return ["an address that does not lead to one page"];
     }
-    if (pageInfo.entity.path !== file.path) return ["an address that leads to another file"];
+    if (pathHelper.resolve(projectDir, pageInfo.entity.path) !== file.path) {
+      return ["an address that leads to another file"];
+    }
 
     const dependencyPinningSource = options.dependencyPinningSource ??
       this.getDependencyPinningSource();
@@ -1991,7 +2002,7 @@ export class RenderPipeline {
     );
     const { nestedLayouts, layoutBundle } = isDotPath({
         slug: file.slug,
-        filePath: file.path,
+        filePath: pageInfo.entity.path,
         projectDir,
       })
       ? EMPTY_LAYOUT_RESULT
@@ -2019,7 +2030,7 @@ export class RenderPipeline {
       adapter,
       config,
       pageRenderer,
-      dataModulePaths: dataModules.map(({ path }) => path),
+      dataModulePaths: dataModules.map(({ path }) => pathHelper.resolve(projectDir, path)),
       prepareDataModule: (modulePath) =>
         prepareDataModule({
           projectDir,
