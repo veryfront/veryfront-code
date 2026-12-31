@@ -793,8 +793,35 @@ listed model for each override or omit the override to use the default.
 
 ## Mask personal data in answers
 
-By default, agents replace personal data in assistant text with a label. This
-applies to complete answers from `generate()` and to streamed answers.
+Agents can replace personal data in assistant text with a label. The default
+depends on how you read the answer:
+
+- **Complete answers** from `generate()`, and answers an agent returns when
+  another agent calls it as a tool, are masked by default.
+- **Streamed answers** are not masked by default. This covers `stream()`, AG-UI,
+  run events, `onChunk`, the saved conversation and the final response.
+
+To mask streamed answers too, set `filterStreamedPII` on the agent:
+
+```ts
+import { agent } from "veryfront/agent";
+
+export default agent({
+  id: "support",
+  system: "Answer support questions.",
+  security: { output: { filterStreamedPII: true } },
+});
+```
+
+A Markdown agent takes the same setting in its frontmatter:
+
+```yaml
+security:
+  output:
+    filterStreamedPII: true
+```
+
+An unknown or invalid `security` value throws an error when the agent is created.
 
 | Data                      | Label           | What the agent masks                                                                                                                                                                                                                             |
 | ------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -806,20 +833,20 @@ applies to complete answers from `generate()` and to streamed answers.
 Digits without a leading `+` or separators, such as `1766789012`, are not
 masked as phone numbers. This keeps unformatted timestamps, order numbers, IDs
 in URLs and decimals readable. A number with phone separators is masked
-wherever it appears, including in a URL. International numbers with other groupings, such
-as `+44 20 7946 0958`, are not masked.
+wherever it appears, including in a URL. International numbers with other
+groupings, such as `+44 20 7946 0958`, are not masked.
 
-When you call `stream()`, the agent holds text that could be part of a
+With streaming masking on, the agent holds text that could be part of a
 match, even if the provider splits an address across chunks. The stream,
 `onChunk`, run events and saved assistant message receive the same masked
 text. Chunk boundaries can differ from the provider's. The filter applies
 to each text segment separately. It does not scan tool inputs or results.
 
-With `outputSchema`, the agent holds each complete JSON text segment before
-sending it. It masks string values and preserves keys, numbers and booleans,
+If you also set `outputSchema`, the agent holds each complete JSON text
+segment before sending it. It masks string values and preserves keys, numbers and booleans,
 so numeric fields such as timestamps stay valid for their schema.
 
-Set `security: false` on the agent to keep the original text. This also
+Set `security: false` in code to keep the original text everywhere. This also
 disables the default prompt injection check. Use it only with trusted input.
 
 ## Non-streaming response
@@ -1156,33 +1183,34 @@ The agent's other starters still show.
 
 ## Agent configuration
 
-| Property              | Type                                                                                                   | Description                                                                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                  | `string`                                                                                               | Unique identifier used with `getAgent()`                                                                                                          |
-| `name`                | `string`                                                                                               | Human-readable display name for listings                                                                                                          |
-| `description`         | `string`                                                                                               | Optional summary for listings                                                                                                                     |
-| `visibility`          | `"account" \| "project"`                                                                               | Deprecated and ignored. Use the account publication API.                                                                                          |
-| `listed`              | `boolean`                                                                                              | Set `false` for a sub-agent people do not pick directly; it stays callable as a delegate (default: `true`)                                        |
-| `model`               | `string`                                                                                               | Optional provider/model override. Omit for the [inference-path default](./providers.md); use `"auto"` for runtime selection.                      |
-| `system`              | `AgentSystem \| () => AgentSystem \| Promise<AgentSystem>`                                             | Text or structured system instructions                                                                                                            |
-| `resolveRuntimeState` | `(request: RuntimeStateRequest) => ResolvedRuntimeState \| Promise<ResolvedRuntimeState \| undefined>` | Refresh system/context before later model steps in the same run                                                                                   |
-| `tools`               | `true \| Record<string, boolean \| Tool>`                                                              | Omit for no project tools, use `true` for deferred scoped discovery, or select eager tools explicitly                                             |
-| `delegates`           | `string[]`                                                                                             | Exact agent ids exposed as scoped `agent_<id>` tools                                                                                              |
-| `providerTools`       | `string[]`                                                                                             | Provider-executed tools such as `web_search`. Not on Veryfront-hosted models: see [Web search and web fetch](./tools.md#web-search-and-web-fetch) |
-| `mcpServers`          | `AgentMcpServerConfig[]`                                                                               | Remote MCP-compatible tool servers                                                                                                                |
-| `skills`              | `true \| string[]`                                                                                     | Advertise all visible skills (`true` or omitted), selected IDs, or none (`[]`)                                                                    |
-| `eagerTools`          | `string[]`                                                                                             | Up to 16 exact authorized tool names exposed immediately in deferred mode                                                                         |
-| `optionalEagerTools`  | `string[]`                                                                                             | Up to 16 exact tool names exposed initially only when already authorized and provider capacity permits; missing or denied tools are skipped       |
-| `eagerSkills`         | `string[]`                                                                                             | At most one authorized skill whose root loads before the first model call                                                                         |
-| `outputSchema`        | `Schema<T> \| JsonSchema`                                                                              | Constrain responses to a schema and expose the parsed value as `response.data` (`response.object` remains an alias)                               |
-| `temperature`         | `number`                                                                                               | Sampling temperature for model generation (default: `0`)                                                                                          |
-| `maxSteps`            | `number`                                                                                               | Max tool-call iterations per request                                                                                                              |
-| `parallelToolCalls`   | `boolean`                                                                                              | Optional provider tool-call batching control; omission preserves the provider default                                                             |
-| `memory`              | `MemoryConfig`                                                                                         | Conversation memory settings                                                                                                                      |
-| `streaming`           | `boolean`                                                                                              | Enable streaming (default: `true`)                                                                                                                |
-| `middleware`          | `AgentMiddleware[]`                                                                                    | Execution middleware                                                                                                                              |
-| `allowedModels`       | `string[]`                                                                                             | Restrict runtime model overrides to these `provider/model` strings                                                                                |
-| `suggestions`         | `SuggestionsConfig`                                                                                    | Chat starters: inline text, `{ title, prompt }`, or `{ type: "prompt", id }` (see [Chat starters](#chat-starters))                                |
+| Property              | Type                                                                                                   | Description                                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                  | `string`                                                                                               | Unique identifier used with `getAgent()`                                                                                                                   |
+| `name`                | `string`                                                                                               | Human-readable display name for listings                                                                                                                   |
+| `description`         | `string`                                                                                               | Optional summary for listings                                                                                                                              |
+| `visibility`          | `"account" \| "project"`                                                                               | Deprecated and ignored. Use the account publication API.                                                                                                   |
+| `listed`              | `boolean`                                                                                              | Set `false` for a sub-agent people do not pick directly; it stays callable as a delegate (default: `true`)                                                 |
+| `model`               | `string`                                                                                               | Optional provider/model override. Omit for the [inference-path default](./providers.md); use `"auto"` for runtime selection.                               |
+| `system`              | `AgentSystem \| () => AgentSystem \| Promise<AgentSystem>`                                             | Text or structured system instructions                                                                                                                     |
+| `resolveRuntimeState` | `(request: RuntimeStateRequest) => ResolvedRuntimeState \| Promise<ResolvedRuntimeState \| undefined>` | Refresh system/context before later model steps in the same run                                                                                            |
+| `tools`               | `true \| Record<string, boolean \| Tool>`                                                              | Omit for no project tools, use `true` for deferred scoped discovery, or select eager tools explicitly                                                      |
+| `delegates`           | `string[]`                                                                                             | Exact agent ids exposed as scoped `agent_<id>` tools                                                                                                       |
+| `providerTools`       | `string[]`                                                                                             | Provider-executed tools such as `web_search`. Not on Veryfront-hosted models: see [Web search and web fetch](./tools.md#web-search-and-web-fetch)          |
+| `mcpServers`          | `AgentMcpServerConfig[]`                                                                               | Remote MCP-compatible tool servers                                                                                                                         |
+| `skills`              | `true \| string[]`                                                                                     | Advertise all visible skills (`true` or omitted), selected IDs, or none (`[]`)                                                                             |
+| `eagerTools`          | `string[]`                                                                                             | Up to 16 exact authorized tool names exposed immediately in deferred mode                                                                                  |
+| `optionalEagerTools`  | `string[]`                                                                                             | Up to 16 exact tool names exposed initially only when already authorized and provider capacity permits; missing or denied tools are skipped                |
+| `eagerSkills`         | `string[]`                                                                                             | At most one authorized skill whose root loads before the first model call                                                                                  |
+| `outputSchema`        | `Schema<T> \| JsonSchema`                                                                              | Constrain responses to a schema and expose the parsed value as `response.data` (`response.object` remains an alias)                                        |
+| `temperature`         | `number`                                                                                               | Sampling temperature for model generation (default: `0`)                                                                                                   |
+| `maxSteps`            | `number`                                                                                               | Max tool-call iterations per request                                                                                                                       |
+| `parallelToolCalls`   | `boolean`                                                                                              | Optional provider tool-call batching control; omission preserves the provider default                                                                      |
+| `memory`              | `MemoryConfig`                                                                                         | Conversation memory settings                                                                                                                               |
+| `streaming`           | `boolean`                                                                                              | Enable streaming (default: `true`)                                                                                                                         |
+| `security`            | `false \| { output?: { filterStreamedPII?: boolean } }`                                                | Default protections. Streamed answers are masked only with `filterStreamedPII: true` (see [Mask personal data in answers](#mask-personal-data-in-answers)) |
+| `middleware`          | `AgentMiddleware[]`                                                                                    | Execution middleware                                                                                                                                       |
+| `allowedModels`       | `string[]`                                                                                             | Restrict runtime model overrides to these `provider/model` strings                                                                                         |
+| `suggestions`         | `SuggestionsConfig`                                                                                    | Chat starters: inline text, `{ title, prompt }`, or `{ type: "prompt", id }` (see [Chat starters](#chat-starters))                                         |
 
 Each agent middleware invocation receives a single-use `next()` continuation.
 Its lifecycle is:

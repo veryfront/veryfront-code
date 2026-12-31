@@ -90,6 +90,7 @@ export function createRuntimeAgentFromMarkdownDefinition(
     ...(definition.knowledgeSearchFirst === undefined
       ? {}
       : { knowledgeSearchFirst: definition.knowledgeSearchFirst }),
+    ...(definition.security === undefined ? {} : { security: definition.security }),
     ...(definition.toolApproval === undefined
       ? {}
       : { toolApproval: definition.toolApproval as AgentConfig["toolApproval"] }),

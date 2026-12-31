@@ -570,6 +570,7 @@ export async function resolveHostedChildAgentExecutionConfig(
     ...(agentConfig.parallelToolCalls === undefined
       ? {}
       : { parallelToolCalls: agentConfig.parallelToolCalls }),
+    ...(agentConfig.security === undefined ? {} : { security: agentConfig.security }),
     ...(agentConfig.maxSteps === undefined ? {} : { maxSteps: agentConfig.maxSteps }),
     ...(thinking === undefined ? {} : { thinking }),
     ...(toolNames === undefined ? {} : { toolNames }),

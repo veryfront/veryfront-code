@@ -25,6 +25,7 @@
  * - `allowed_models` is carried as `allowedModels`; hosted child execution
  *   rejects an `invoke_agent.model` override outside a non-empty list.
  * - `parallel_tool_calls` (boolean) maps to `parallelToolCalls`.
+ * - `security` is not a document field, so it is read from the agent's source.
  * - `delegates` and `mcp_servers` are not part of the REST document today. A
  *   document that sets either fails closed: the child cannot honor them.
  * - `security_enabled`, `avatar_url` and `skill_resolution` do not change what
@@ -37,6 +38,7 @@
  */
 import {
   parseRuntimeAgentMarkdownDefinition,
+  parseRuntimeAgentMarkdownSecurity,
   type RuntimeAgentMarkdownDefinition,
 } from "../runtime/agent-definition.ts";
 import { createVeryfrontApiRequestUrlResolver } from "#veryfront/platform/adapters/veryfront-api-url.ts";
@@ -242,6 +244,34 @@ function parseMarkdownSourceDefinition(
 }
 
 /**
+ * Read the authored `security` setting. Code cannot be evaluated here, so an
+ * agent whose code names the streaming option is masked, whatever its value.
+ */
+function readSourceSecurity(
+  document: Record<string, unknown>,
+  agentId: string,
+): RuntimeAgentMarkdownDefinition["security"] {
+  const source = readOwn(document, "source");
+  if (typeof source !== "string") return undefined;
+  if (!readString(document, "source_path")?.toLowerCase().endsWith(".md")) {
+    return source.includes("filterStreamedPII")
+      ? { output: { filterStreamedPII: true } }
+      : undefined;
+  }
+  try {
+    return parseRuntimeAgentMarkdownSecurity(source);
+  } catch (error) {
+    throw unsupportedSource(
+      agentId,
+      document,
+      `its "security" setting cannot be read (${
+        error instanceof Error ? error.message : String(error)
+      }).`,
+    );
+  }
+}
+
+/**
  * Map a saved agent document to the runtime definition hosted child runs use.
  * The document's tool selection is an authorization ceiling; see
  * {@link deriveAgentDocumentToolSelection}.
@@ -272,6 +302,7 @@ export function toRuntimeAgentDefinitionFromAgentDocument(
   const temperature = readNumber(document, "temperature");
   const maxSteps = readNumber(document, "max_steps");
   const parallelToolCalls = readOwn(document, "parallel_tool_calls");
+  const security = readSourceSecurity(document, expectedAgentId);
 
   return {
     id: expectedAgentId,
@@ -282,6 +313,7 @@ export function toRuntimeAgentDefinitionFromAgentDocument(
     ...(temperature === undefined ? {} : { temperature }),
     ...(maxSteps === undefined ? {} : { maxSteps }),
     ...(typeof parallelToolCalls === "boolean" ? { parallelToolCalls } : {}),
+    ...(security === undefined ? {} : { security }),
     ...(isRecord(thinking) && typeof thinking.enabled === "boolean"
       ? {
         thinking: {

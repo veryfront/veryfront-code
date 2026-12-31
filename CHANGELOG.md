@@ -6,9 +6,30 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: Choose whether streamed answers are masked
+
+Streamed answers are not masked by default. This covers `stream()`, AG-UI, run
+events, `onChunk`, the saved conversation and the final response passed to
+`onFinish`. Complete answers from `generate()` are still masked by default.
+
+To mask email addresses, phone numbers, US Social Security numbers and card
+numbers in streamed answers, set this on the agent:
+
+```ts
+security: {
+  output: {
+    filterStreamedPII: true;
+  }
+}
+```
+
+`security: false` still disables all default protections. Any other `security`
+value, such as `true` or an unknown setting, now throws an error when the agent
+is created. Remove such values before you upgrade.
+
 ### Fixed: Phone masking leaves plain numbers unchanged
 
-Agent answers no longer show `[PHONE]` in place of a 10-digit number without a
+Masked answers no longer show `[PHONE]` in place of a 10-digit number without a
 leading `+` or separators, such as a timestamp, an ID in a URL or a decimal.
 SSH remotes such as `git@example.com:org/repo.git` also stay unchanged. Numbers
 such as `+15551234567` and `(555) 123-4567` are now masked in full. Do not

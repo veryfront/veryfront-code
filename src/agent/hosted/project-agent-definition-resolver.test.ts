@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { API_AGENT_SOURCE_DOCUMENTS as DOCS } from "./fixtures/api-agent-source-documents.fixture.ts";
 import {
@@ -340,6 +340,30 @@ describe("project agent definition document fields", () => {
       assert(error instanceof HostedChildAgentResolutionError, JSON.stringify(allowedModels));
       assertEquals(error.code, "CHILD_AGENT_SOURCE_UNSUPPORTED");
     }
+  });
+
+  it("reads the streaming mask from the agent source and rejects an invalid one", () => {
+    const read = (source: string, source_path: string) =>
+      toRuntimeAgentDefinitionFromAgentDocument(
+        { ...DOCS.tool_ids_typescript, source, source_path },
+        DOCS.tool_ids_typescript.id,
+      ).security;
+    const masked = { output: { filterStreamedPII: true } };
+    const markdown = (value: string) =>
+      `---\nsecurity:\n  output:\n    filterStreamedPII: ${value}\n---\nAnswer.`;
+    assertEquals(read(markdown("true"), "agents/a.md"), masked);
+    assertEquals(read(markdown("false"), "agents/a.md"), { output: { filterStreamedPII: false } });
+    assertEquals(read("Answer.", "agents/a.md"), undefined);
+    assertEquals(
+      read("agent({ security: { output: { filterStreamedPII: true } } })", "agents/a.ts"),
+      masked,
+    );
+    assertEquals(read("agent({})", "agents/a.ts"), undefined);
+    assertThrows(
+      () => read(markdown('"yes"'), "agents/a.md"),
+      HostedChildAgentResolutionError,
+      "filterStreamedPII",
+    );
   });
 
   it("maps parallel_tool_calls and rejects a non-boolean value", () => {

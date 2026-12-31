@@ -2200,6 +2200,74 @@ it("invoke_agent retains authored child batching controls through actual provide
   }
 });
 
+for (
+  const [security, expected] of [
+    [undefined, "Contact user@example.org"],
+    [{ output: { filterStreamedPII: true } }, "Contact [EMAIL]"],
+  ] as const
+) {
+  it(`invoke_agent applies child security ${JSON.stringify(security)} to its streamed answer`, async () => {
+    const provider = "child-mask-fixture";
+    const unregister = registerModelProvider(provider, () => ({
+      provider,
+      modelId: `${provider}/model`,
+      doGenerate: () => Promise.reject(new Error("unused")),
+      doStream: () =>
+        Promise.resolve({
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "text-delta", text: "Contact user@" });
+              controller.enqueue({ type: "text-delta", text: "example.org" });
+              controller.enqueue({
+                type: "finish",
+                finishReason: "stop",
+                usage: { inputTokens: 1, outputTokens: 1 },
+              });
+              controller.close();
+            },
+          }),
+        }),
+    }));
+    try {
+      const result = await executeDefaultHostedInvokeAgentTool(
+        createTestOptions({
+          config: { mcpServers: [], studioMcpUrl: undefined },
+          options: {
+            resolveModelId: (model) => model,
+            resolveProvider: () => provider,
+            resolveChildAgentExecutionConfig: () =>
+              Promise.resolve({
+                system: "Child instructions.",
+                model: `${provider}/model`,
+                ...(security === undefined ? {} : { security }),
+                toolNames: [],
+                availableSkillIds: [],
+              }),
+            createRemoteToolSource: () => ({
+              id: "empty",
+              listTools: () => Promise.resolve([]),
+              executeTool: () => Promise.reject(new Error("No remote tools")),
+            }),
+            createAgentServiceSandboxTools: () =>
+              Promise.resolve({
+                tools: {},
+                sandbox: {} as never,
+                closeSandbox: () => Promise.resolve(),
+              }),
+          },
+        }),
+        { description: "child fixture", prompt: "Fixture", context: {}, agent_id: "child-fixture" },
+        "child-fixture",
+        { toolCallId: "fixture-call" },
+      );
+      assertEquals("success" in result && result.success, true);
+      assertStringIncludes(JSON.stringify(result), expected);
+    } finally {
+      unregister();
+    }
+  });
+}
+
 it("child denials and selectors treat both names of a renamed platform tool as one tool", () => {
   const platform = markTrustedHostToolProvenance({ description: "Platform" });
   const project = { description: "Project" };

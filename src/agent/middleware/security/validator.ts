@@ -549,6 +549,17 @@ export function createStreamingPIIFilter(json = false) {
   };
 }
 
+/** Apply the default masking of complete answers to a finished response. */
+export function filterCompleteResponsePII(
+  agentId: string,
+  response: AgentResponse,
+): Promise<AgentResponse> {
+  return securityMiddleware({ output: { filterPII: true } })(
+    { agentId, input: [], platform: undefined },
+    () => Promise.resolve(response),
+  );
+}
+
 /**
  * Report violations to the configured handler
  */
@@ -2159,7 +2170,11 @@ export function securityMiddleware(
 
     const result = await next();
 
-    const outputFiltering = await outputFilter.filter(result.text, !!getOutputSchemaParser(result));
+    // Without output rules the text stays exactly as the model wrote it.
+    const outputFiltering = await outputFilter.filter(
+      result.text,
+      config.output !== undefined && !!getOutputSchemaParser(result),
+    );
     reportViolations(outputFiltering.violations, config.onViolation);
 
     const structured = readStructuredAgentOutput(result);

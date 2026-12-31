@@ -1,3 +1,4 @@
+import type { AgentSecurityConfig } from "#veryfront/agent/agent-security-config.ts";
 import { assertPreparedMessageBudget } from "../../chat/message-prep-budget.ts";
 import { estimateOverhead } from "../../chat/message-prep.ts";
 import { convertAgentRuntimeMessagesToProviderMessages } from "../runtime/message-adapter.ts";
@@ -157,6 +158,8 @@ export type StartAgentRuntimeForkInput = {
   model: string;
   temperature?: number;
   parallelToolCalls?: boolean;
+  /** Protections authored on the target agent. */
+  security?: AgentSecurityConfig;
   /** Canonical startup skill configured by the target agent. */
   bootstrapSkill?: string;
   /**
@@ -275,6 +278,7 @@ export function startAgentRuntimeForkWithHostTools<
       ...(input.parallelToolCalls === undefined
         ? {}
         : { parallelToolCalls: input.parallelToolCalls }),
+      ...(input.security === undefined ? {} : { security: input.security }),
       ...(input.bootstrapSkill === undefined ? {} : { bootstrapSkill: input.bootstrapSkill }),
       maxSteps: input.maxSteps,
       prompt: input.prompt,
@@ -347,6 +351,8 @@ export type RunAgentRuntimeForkStepInput = {
   model: string;
   temperature?: number;
   parallelToolCalls?: boolean;
+  /** Protections authored on the target agent. */
+  security?: AgentSecurityConfig;
   /** Canonical startup skill configured by the target agent. */
   bootstrapSkill?: string;
   messages: AgentMessage[];
@@ -394,6 +400,7 @@ function createForkRuntimeConfig(
     ...(input.parallelToolCalls === undefined
       ? {}
       : { parallelToolCalls: input.parallelToolCalls }),
+    ...(input.security === undefined ? {} : { security: input.security }),
     system: input.system,
     ...(input.bootstrapSkill === undefined ? {} : {
       bootstrapSkill: input.bootstrapSkill,
@@ -717,6 +724,7 @@ function createForkRuntimeStepInput(
     ...(input.parallelToolCalls === undefined
       ? {}
       : { parallelToolCalls: input.parallelToolCalls }),
+    ...(input.security === undefined ? {} : { security: input.security }),
     // Later steps hydrate activation from the real loader result in currentMessages.
     ...(input.bootstrapSkill !== undefined && stepCount === 0
       ? { bootstrapSkill: input.bootstrapSkill }

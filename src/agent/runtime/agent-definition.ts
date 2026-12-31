@@ -1,4 +1,4 @@
-import { extract } from "#std/front-matter/yaml.ts";
+import { extract, test as hasFrontmatter } from "#std/front-matter/yaml.ts";
 import { defineSchema, getJsonValueSchema, lazySchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
@@ -9,6 +9,7 @@ import type { RuntimeSkillLoaderToolName } from "./skill-prompt.ts";
 import { CANONICAL_LOAD_SKILL_TOOL_ID, LOAD_SKILL_TOOL_ID } from "../platform-tool-names.ts";
 import { normalizeAgentDelegateIds } from "./agent-delegation-names.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
+import { parseAgentSecurityConfig } from "../agent-security-config.ts";
 import { parseAgentListed, parseAgentVisibility } from "../agent-visibility.ts";
 import {
   copyActsForPeopleDeclaration,
@@ -176,6 +177,10 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
       ),
     ]).optional(),
     knowledgeSearchFirst: v.boolean().optional(),
+    /** Authored protections. See `AgentSecurityConfig`. */
+    security: v.object({
+      output: v.object({ filterStreamedPII: v.boolean().optional() }).strict().optional(),
+    }).strict().optional(),
     /** Agent-wide tool approval rules; the runtime checks each rule in full when the agent runs. */
     toolApproval: v.array(
       v.object({
@@ -357,6 +362,15 @@ function parseMcpServers(value: unknown): RuntimeAgentMcpServerConfig[] {
   return value.map((server) => getRuntimeAgentMcpServerConfigSchema().parse(server));
 }
 
+/** Read only the `security` setting from an agent's Markdown source. */
+export function parseRuntimeAgentMarkdownSecurity(
+  content: string,
+): RuntimeAgentMarkdownDefinition["security"] {
+  if (!hasFrontmatter(content)) return undefined;
+  const { attrs } = extract<Record<string, unknown>>(content);
+  return parseAgentSecurityConfig(attrs?.security) || undefined;
+}
+
 /** Definition for parse runtime agent markdown. */
 export function parseRuntimeAgentMarkdownDefinition(
   input: ParseRuntimeAgentMarkdownDefinitionInput,
@@ -391,6 +405,8 @@ export function parseRuntimeAgentMarkdownDefinition(
     "knowledge-search-first",
     "knowledgeSearchFirst",
   );
+  // `security: false` has no effect in frontmatter: Markdown agents keep the default protections.
+  const security = parseAgentSecurityConfig(attrs.security);
   const toolLoading = readOptionalAlias(attrs, "tool-loading", "toolLoading");
   const toolApproval = readOptionalAlias(attrs, "tool-approval", "toolApproval");
   if (
@@ -475,6 +491,7 @@ export function parseRuntimeAgentMarkdownDefinition(
     ...(skills === undefined ? {} : { skills }),
     ...(knowledge === undefined ? {} : { knowledge }),
     ...(knowledgeSearchFirst === undefined ? {} : { knowledgeSearchFirst }),
+    ...(security ? { security } : {}),
     ...(toolApproval === undefined ? {} : { toolApproval }),
     ...(toolLoading === undefined ? {} : { toolLoading }),
     ...(bootstrapTools === undefined ? {} : { bootstrapTools }),

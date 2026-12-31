@@ -396,6 +396,8 @@ export async function createRuntimeAgentDefinitionFromAgent(
     ...(config.knowledgeSearchFirst === undefined
       ? {}
       : { knowledgeSearchFirst: config.knowledgeSearchFirst }),
+    // Hosted runs keep the default protections, so `false` is not carried over.
+    ...(config.security ? { security: config.security } : {}),
     ...(config.toolApproval === undefined
       ? {}
       : { toolApproval: describeAgentToolApprovalRules(config.toolApproval, runtimeAgent.id) }),

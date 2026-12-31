@@ -117,6 +117,7 @@ export type {
 
 export { runWithRunEventSink } from "../runtime/run-event-sink-context.ts";
 
+export type { AgentSecurityConfig } from "./agent-security-config.ts";
 export type { ToolResultContextLimits } from "./runtime/tool-result-context.ts";
 
 export type {

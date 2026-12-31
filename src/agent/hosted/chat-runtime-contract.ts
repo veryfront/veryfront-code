@@ -1,3 +1,4 @@
+import type { AgentSecurityConfig } from "#veryfront/agent/agent-security-config.ts";
 import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import type { HostedTaskInput } from "./task-input.ts";
 import type { ChatFinishReason } from "#veryfront/chat/protocol.ts";
@@ -189,6 +190,8 @@ export type HostedChatRuntimeCreationOptions<TRuntimeAgentDefinition, TThinkingC
   knowledge?: AgentConfig["knowledge"];
   /** Authored knowledge search-first opt-out. Request overrides cannot set this. */
   knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
+  /** Authored protections. Request overrides cannot set this. */
+  security?: AgentSecurityConfig;
   /** Authored agent-wide tool approval rules. Request overrides cannot set this. */
   toolApproval?: AgentConfig["toolApproval"];
   /**

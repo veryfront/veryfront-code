@@ -148,6 +148,7 @@ import {
 } from "#veryfront/platform/compat/error-introspection.ts";
 import { createAgentMemory, type Memory, NoMemory } from "#veryfront/agent/memory/index.ts";
 import { normalizeEagerLoadingConfig } from "#veryfront/agent/eager-loading-config.ts";
+import { filtersStreamedPII } from "#veryfront/agent/agent-security-config.ts";
 import { beginMemoryTransaction } from "#veryfront/agent/memory/memory.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -218,6 +219,7 @@ import {
   getTurnMessageValidator,
   getTurnProviderRequestValidator,
   markStatefulTurn,
+  markStreamingTurn,
 } from "#veryfront/agent/middleware/turn-validation.ts";
 import { tryGetCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import type { Tool, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
@@ -4140,6 +4142,7 @@ export class AgentRuntime {
   readonly #permanentToolFailures: AgentRuntimeInternalOptions["permanentToolFailures"];
   readonly #toolApprovalRules: readonly SnapshotAgentToolApprovalRule[] | undefined;
   readonly #finalAnswerStep: boolean;
+  readonly #filterStreamedPII: boolean;
   private id: string;
   private readonly config: RuntimeAgentConfig;
   private memory: Memory<Message>;
@@ -4192,6 +4195,7 @@ export class AgentRuntime {
     this.id = id;
     // Direct construction skips agent(), so resolve the eager fields here too.
     this.config = { ...normalizeEagerLoadingConfig(config) };
+    this.#filterStreamedPII = filtersStreamedPII(this.config.security);
     if (ObjectGetPrototypeOf(config) === null) ObjectSetPrototypeOf(this.config, null);
     // Direct construction (ag-ui, forks, internal run streams, public callers)
     // must close `tools: false` exactly as agent() does: startup tools/skill,
@@ -5103,6 +5107,7 @@ export class AgentRuntime {
         data: context,
         platform: detectPlatform(),
       };
+      markStreamingTurn(agentContext);
       const chain = new MiddlewareChain(this.config.middleware);
 
       // Persist only after the middleware chain accepted this turn, so a
@@ -5238,14 +5243,13 @@ export class AgentRuntime {
             const result = await inFlight;
             // Direct runtimes (including hosted runs) can complete without
             // factory middleware or provider deltas, e.g. a terminal tool.
-            let response =
-              this.config.security !== false && (terminalCompleted || !streamedResponseText)
-                ? await securityMiddleware({ output: { filterPII: true } })(
-                  agentContext,
-                  async () => result,
-                )
-                : result;
-            if (this.config.security !== false && (terminalCompleted || !streamedResponseText)) {
+            let response = this.#filterStreamedPII && (terminalCompleted || !streamedResponseText)
+              ? await securityMiddleware({ output: { filterPII: true } })(
+                agentContext,
+                async () => result,
+              )
+              : result;
+            if (this.#filterStreamedPII && (terminalCompleted || !streamedResponseText)) {
               response = copyOutputSchemaParser(response, {
                 ...response,
                 messages: mapPrivateArray(response.messages, (message) => {
@@ -5276,6 +5280,8 @@ export class AgentRuntime {
                 }),
               });
             }
+            // Reject conflicting structured aliases before any of the answer is delivered.
+            readStructuredAgentOutput(response);
             const messages = await turnPersistence.persist();
             if (turnPersistence.validationState() === "pending") {
               await turnPersistence.validateProviderRequest(
@@ -7664,7 +7670,7 @@ export class AgentRuntime {
       while (true) {
         try {
           await processStream(streamSource, state, stepController, encoder, stepTextPartId, {
-            filterPII: this.config.security !== false,
+            filterPII: this.#filterStreamedPII,
             structuredOutput: outputSchema !== undefined,
             onChunk: deferredRecoveryOutput === undefined ? callbacks?.onChunk : (chunk) => {
               if (releasedDeferredRecoveryOutput) {

@@ -1,3 +1,4 @@
+import type { AgentSecurityConfig } from "#veryfront/agent/agent-security-config.ts";
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import {
   renamedPlatformToolNameCounterpart,
@@ -154,6 +155,8 @@ export type DefaultHostedChildAgentExecutionConfig = {
   model?: string;
   temperature?: number;
   parallelToolCalls?: boolean;
+  /** Protections authored on the target agent. */
+  security?: AgentSecurityConfig;
   maxSteps?: number;
   thinking?: HostedChildForkToolInput["thinking"];
   toolNames?: string[];
@@ -789,6 +792,9 @@ async function executeForkTask<TContext extends DefaultHostedInvokeAgentContext>
       ...(runtimeOptions.childConfig?.parallelToolCalls === undefined
         ? {}
         : { parallelToolCalls: runtimeOptions.childConfig.parallelToolCalls }),
+      ...(runtimeOptions.childConfig?.security === undefined
+        ? {}
+        : { security: runtimeOptions.childConfig.security }),
       toolCallId: execution.toolCallId,
       contextModel: scopedOptions.context.model,
       defaultModel: options.defaultModel ?? DEFAULT_USER_AGENT_MODEL,

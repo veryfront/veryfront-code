@@ -57,10 +57,21 @@ const turnMessageValidators = new WeakMap<AgentContext, TurnMessageValidator>();
 const turnMessageProjectionValidators = new WeakMap<AgentContext, TurnMessageProjectionValidator>();
 const turnProviderRequestValidators = new WeakMap<AgentContext, TurnProviderRequestValidator>();
 const statefulTurns = new WeakSet<AgentContext>();
+const streamingTurns = new WeakSet<AgentContext>();
 
 /** @internal Mark a runtime turn whose response must be persisted with its input. */
 export function markStatefulTurn(context: AgentContext): void {
   statefulTurns.add(context);
+}
+
+/** @internal Mark a turn whose answer is streamed. */
+export function markStreamingTurn(context: AgentContext): void {
+  streamingTurns.add(context);
+}
+
+/** @internal Whether the answer to this turn is streamed. */
+export function isStreamingTurn(context: AgentContext): boolean {
+  return streamingTurns.has(context);
 }
 
 /** @internal Stateful turns cannot reuse a response without replaying its memory writes. */

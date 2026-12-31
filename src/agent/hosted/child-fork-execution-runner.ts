@@ -1,3 +1,4 @@
+import type { AgentSecurityConfig } from "#veryfront/agent/agent-security-config.ts";
 import {
   type HostedInferenceAuthorityOwner,
   inheritHostedChildInferenceAuthority,
@@ -159,6 +160,8 @@ export type ExecuteHostedChildForkWithPreparedToolsInput<
   hostedModel?: boolean;
   temperature?: number;
   parallelToolCalls?: boolean;
+  /** Protections authored on the target agent. */
+  security?: AgentSecurityConfig;
   /** Canonical startup skill selected by the target configuration. */
   bootstrapSkill?: string;
   maxSteps: number;
@@ -466,6 +469,7 @@ async function executeHostedChildForkWithoutWriterAuthority<
         ...(input.parallelToolCalls === undefined
           ? {}
           : { parallelToolCalls: input.parallelToolCalls }),
+        ...(input.security === undefined ? {} : { security: input.security }),
         maxSteps: input.maxSteps,
         prompt: input.effectivePrompt,
         maxContinuationSteps: input.maxContinuationSteps ?? 0,
