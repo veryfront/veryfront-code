@@ -16,7 +16,7 @@ import {
   assertNotEquals,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { it } from "#veryfront/testing/bdd.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { PROVIDER_EGRESS_DENY_NET } from "../../../scripts/test/suites.ts";
 import {
@@ -285,9 +285,10 @@ function assertRunsAsStated(run: ServerRun, kind: string): void {
   assertStringIncludes(answered.body, answer, message);
 }
 
-/** Print failures before the batch finishes in case another test hangs. */
-function serverTest(name: string, run: () => Promise<void>): void {
-  it(name, { ignore: !isDeno }, async () => {
+// Deno checks --fail-fast between top-level tests. Log the assertion immediately
+// so it survives even if the batch monitor interrupts the process.
+function markerCase(name: string, run: () => Promise<void>): void {
+  it(`where project code runs > ${name}`, { ignore: !isDeno }, async () => {
     try {
       await run();
     } catch (error) {
@@ -297,118 +298,114 @@ function serverTest(name: string, run: () => Promise<void>): void {
   });
 }
 
-describe("where project code runs", () => {
-  it("states every kind of file", { ignore: !isDeno }, async () => {
-    const handlers: string[] = [];
-    for await (
-      const entry of Deno.readDir(new URL("../../../src/discovery/handlers", import.meta.url))
-    ) {
-      const kind = /^(.+)-handler\.ts$/.exec(entry.name)?.[1];
-      if (kind) handlers.push(kind);
-    }
-    // These two read markdown and evaluate no project module.
-    const evaluated = handlers.filter((kind) =>
-      !["skill", "runtime-agent-markdown"].includes(kind)
-    );
-    assertEquals(new Set(evaluated), new Set(Object.keys(DISCOVERED_FILES)));
-    for (const [kind, files] of Object.entries(DISCOVERED_FILES)) {
-      assert(PROJECT_CODE[kind], `${kind} is not in PROJECT_CODE`);
-      assertStringIncludes(Object.values(files).join("\n"), ` ${kind} load `);
-    }
-
-    for (const [project, files] of Object.entries(PROJECTS)) {
-      const marked = parseMarks(
-        Object.values(files).join("\n").replaceAll(/ " \+ Deno\.pid/g, " 0"),
-      );
-      const stated = new Set([...kindsOf(project as Project), "api-route"]);
-      for (const { kind } of marked) assert(stated.has(kind), `${kind} is not in PROJECT_CODE`);
-      for (const kind of kindsOf(project as Project)) {
-        assert(marked.some((mark) => mark.kind === kind), `No file reports ${kind}`);
-      }
-    }
-  });
-
-  for (const project of ["app-router", "pages-router", "middleware"] as const) {
-    serverTest(`never runs the ${project} project in a shared server`, async () => {
-      const run = await runServer(project, PROJECT_PROCESSES);
-      // The process ID also tells a worker thread of the server from a process.
-      for (const mark of run.marks) {
-        assertNotEquals(mark.pid, run.serverPid, `${mark.kind} ran in the server\n${run.log}`);
-      }
-      for (const kind of kindsOf(project)) assertRunsAsStated(run, kind);
-      if (project !== "app-router") return;
-      for (const [kind, answer] of Object.entries(DESCRIPTION_ANSWERS)) {
-        const answered = run.answers.get(kind);
-        assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
-        assertStringIncludes(answered!.body, answer, `${kind}\n${run.log}`);
-      }
-    });
-
-    serverTest(
-      `runs no file of the ${project} project in a shared server without isolation`,
-      async () => {
-        const run = await runServer(project, NO_ISOLATION);
-        assertEquals(run.marks, [], run.log);
-        for (const kind of kindsOf(project)) {
-          const { answer, answerWithoutIsolation = answer } = PROJECT_CODE[kind]!;
-          if (answerWithoutIsolation !== undefined) {
-            assertRefuses(run, kind, answerWithoutIsolation);
-          }
-        }
-        if (project === "app-router") {
-          assertDescriptionRefused(run);
-        }
-      },
-    );
-
-    // Without this, a file that cannot report anything would look refused.
-    serverTest(`sees the ${project} project run in a server that allows it`, async () => {
-      const run = await runServer(project, HOST_EXECUTION);
-      for (const kind of kindsOf(project)) {
-        assertEquals(phasesOf(run, kind), expectedPhases(kind), `${kind}\n${run.log}`);
-      }
-      for (const mark of run.marks) assertEquals(mark.pid, run.serverPid, mark.kind);
-    });
+markerCase("states every kind of file", async () => {
+  const handlers: string[] = [];
+  for await (
+    const entry of Deno.readDir(new URL("../../../src/discovery/handlers", import.meta.url))
+  ) {
+    const kind = /^(.+)-handler\.ts$/.exec(entry.name)?.[1];
+    if (kind) handlers.push(kind);
+  }
+  // These two read markdown and evaluate no project module.
+  const evaluated = handlers.filter((kind) => !["skill", "runtime-agent-markdown"].includes(kind));
+  assertEquals(new Set(evaluated), new Set(Object.keys(DISCOVERED_FILES)));
+  for (const [kind, files] of Object.entries(DISCOVERED_FILES)) {
+    assert(PROJECT_CODE[kind], `${kind} is not in PROJECT_CODE`);
+    assertStringIncludes(Object.values(files).join("\n"), ` ${kind} load `);
   }
 
-  serverTest("refuses API routes when no launcher starts the project process", async () => {
-    const run = await runServer("pages-router", {
-      ...PROJECT_PROCESSES,
-      WORKER_ISOLATION_PROCESS_LAUNCHER: "",
-    });
-    assertEquals(run.marks, [], run.log);
-    assertRefuses(run, "pages-api-route", REFUSED_ROUTE);
+  for (const [project, files] of Object.entries(PROJECTS)) {
+    const marked = parseMarks(
+      Object.values(files).join("\n").replaceAll(/ " \+ Deno\.pid/g, " 0"),
+    );
+    const stated = new Set([...kindsOf(project as Project), "api-route"]);
+    for (const { kind } of marked) assert(stated.has(kind), `${kind} is not in PROJECT_CODE`);
+    for (const kind of kindsOf(project as Project)) {
+      assert(marked.some((mark) => mark.kind === kind), `No file reports ${kind}`);
+    }
+  }
+});
+
+for (const project of ["app-router", "pages-router", "middleware"] as const) {
+  markerCase(`never runs the ${project} project in a shared server`, async () => {
+    const run = await runServer(project, PROJECT_PROCESSES);
+    // The process ID also tells a worker thread of the server from a process.
+    for (const mark of run.marks) {
+      assertNotEquals(mark.pid, run.serverPid, `${mark.kind} ran in the server\n${run.log}`);
+    }
+    for (const kind of kindsOf(project)) assertRunsAsStated(run, kind);
+    if (project !== "app-router") return;
+    for (const [kind, answer] of Object.entries(DESCRIPTION_ANSWERS)) {
+      const answered = run.answers.get(kind);
+      assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
+      assertStringIncludes(answered!.body, answer, `${kind}\n${run.log}`);
+    }
   });
 
-  serverTest(
-    "refuses runs and agent lists when no launcher starts the project process",
+  markerCase(
+    `runs no file of the ${project} project in a shared server without isolation`,
     async () => {
-      const run = await runServer("app-router", {
-        ...PROJECT_PROCESSES,
-        WORKER_ISOLATION_PROCESS_LAUNCHER: "",
-      });
-      for (const kind of ["task", "eval", "workflow"]) {
-        assertEquals(phasesOf(run, kind), [], run.log);
-        assertRefuses(run, kind, "WORKER_ISOLATION_PROCESS_LAUNCHER");
+      const run = await runServer(project, NO_ISOLATION);
+      assertEquals(run.marks, [], run.log);
+      for (const kind of kindsOf(project)) {
+        const { answer, answerWithoutIsolation = answer } = PROJECT_CODE[kind]!;
+        if (answerWithoutIsolation !== undefined) {
+          assertRefuses(run, kind, answerWithoutIsolation);
+        }
       }
-      assertDescriptionRefused(run);
+      if (project === "app-router") {
+        assertDescriptionRefused(run);
+      }
     },
   );
 
-  // The kinds a shared server refuses can still report a process of their own.
-  serverTest("sees routes, pages and page data run in a project process", async () => {
-    const run = await runServer("pages-router", { ...HOST_EXECUTION, ...PROJECT_PROCESSES });
-    for (const kind of kindsOf("pages-router")) {
+  // Without this, a file that cannot report anything would look refused.
+  markerCase(`sees the ${project} project run in a server that allows it`, async () => {
+    const run = await runServer(project, HOST_EXECUTION);
+    for (const kind of kindsOf(project)) {
       assertEquals(phasesOf(run, kind), expectedPhases(kind), `${kind}\n${run.log}`);
-      const answered = run.answers.get(kind);
-      assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
-      assertStringIncludes(answered!.body, `${kind} output`, `${kind}\n${run.log}`);
     }
-    for (const kind of ["pages-page", "page-data"]) {
-      const answer = run.answers.get(kind);
-      assertEquals(answer?.status, 200, `${kind}\n${run.log}`);
-      assertStringIncludes(answer!.body, `${kind} output`, `${kind}\n${run.log}`);
-    }
-    for (const mark of run.marks) assertNotEquals(mark.pid, run.serverPid, mark.kind);
+    for (const mark of run.marks) assertEquals(mark.pid, run.serverPid, mark.kind);
   });
+}
+
+markerCase("refuses API routes when no launcher starts the project process", async () => {
+  const run = await runServer("pages-router", {
+    ...PROJECT_PROCESSES,
+    WORKER_ISOLATION_PROCESS_LAUNCHER: "",
+  });
+  assertEquals(run.marks, [], run.log);
+  assertRefuses(run, "pages-api-route", REFUSED_ROUTE);
+});
+
+markerCase(
+  "refuses runs and agent lists when no launcher starts the project process",
+  async () => {
+    const run = await runServer("app-router", {
+      ...PROJECT_PROCESSES,
+      WORKER_ISOLATION_PROCESS_LAUNCHER: "",
+    });
+    for (const kind of ["task", "eval", "workflow"]) {
+      assertEquals(phasesOf(run, kind), [], run.log);
+      assertRefuses(run, kind, "WORKER_ISOLATION_PROCESS_LAUNCHER");
+    }
+    assertDescriptionRefused(run);
+  },
+);
+
+// The kinds a shared server refuses can still report a process of their own.
+markerCase("sees routes, pages and page data run in a project process", async () => {
+  const run = await runServer("pages-router", { ...HOST_EXECUTION, ...PROJECT_PROCESSES });
+  for (const kind of kindsOf("pages-router")) {
+    assertEquals(phasesOf(run, kind), expectedPhases(kind), `${kind}\n${run.log}`);
+    const answered = run.answers.get(kind);
+    assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
+    assertStringIncludes(answered!.body, `${kind} output`, `${kind}\n${run.log}`);
+  }
+  for (const kind of ["pages-page", "page-data"]) {
+    const answer = run.answers.get(kind);
+    assertEquals(answer?.status, 200, `${kind}\n${run.log}`);
+    assertStringIncludes(answer!.body, `${kind} output`, `${kind}\n${run.log}`);
+  }
+  for (const mark of run.marks) assertNotEquals(mark.pid, run.serverPid, mark.kind);
 });

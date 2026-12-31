@@ -1,10 +1,8 @@
 /**
  * Batched reads and write-behind for the HTTP bundle distributed cache.
  *
- * A cold render of a large esm.sh graph used to read and write the project
- * cache one key at a time on the render's critical path: about five PUTs and
- * one GET per module, thousands of API round trips that used up the transform
- * tree budget (veryfront-issue-inbox#1510).
+ * Per-module requests on a cold render can exhaust the transform tree
+ * budget on large esm.sh graphs (veryfront-issue-inbox#1510).
  *
  * - Writes are queued and the caller returns at once. A single drain per
  *   authority sends them with the backend's batch write. Within one drain the

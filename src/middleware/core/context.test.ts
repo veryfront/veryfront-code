@@ -73,7 +73,7 @@ describe("MiddlewareContext", () => {
 
       assertEquals(exported.identity, identity);
       assertEquals(constructed.identity, undefined);
-      // Deployed projects still read this name, which the type no longer declares.
+      // Deployed projects read this runtime-only name.
       assertEquals(ctx.applicationIdentity, identity);
     });
 

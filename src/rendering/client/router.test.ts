@@ -321,6 +321,31 @@ describe("rendering/client/VeryfrontRouter — soft same-route navigation", () =
     }
   });
 
+  it("opens a page with a hash that needs its own document", async () => {
+    const restore = installDom("https://example.com/current?a=1");
+    const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+    try {
+      const router = new VeryfrontRouter({ baseUrl: "https://example.com" });
+      for (const path of ["/scripted#part", "/scripted", "/scripted?b=2#part"]) {
+        // deno-lint-ignore no-explicit-any
+        (router as any).pageLoader.setCache(path, { requiresFullDocumentNavigation: true });
+      }
+      const opened = watchDocumentLoads();
+      await router.navigate("/scripted#part");
+      // From the same address the browser would only look for the hash.
+      assertEquals(opened, ["/current?a=1 -> https://example.com/scripted#part"]);
+      assertEquals(history.length, 2);
+      await router.navigate("/scripted");
+      assertEquals(opened.slice(1), ["/scripted -> /scripted"]);
+      // The caller left the address to the router.
+      await router.navigate("/scripted?b=2#part", { history: "none" });
+      assertEquals(opened.slice(2), ["/scripted -> /scripted?b=2#part"]);
+    } finally {
+      if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation);
+      restore();
+    }
+  });
+
   it("opens a relative address once, and stays when only the hash changes on the way back", async () => {
     const restore = installDom("https://example.com/docs/start");
     const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");

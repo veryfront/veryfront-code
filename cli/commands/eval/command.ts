@@ -1030,8 +1030,7 @@ const MAX_PRINTED_REASONS = 3;
  * Group gate failure explanations by the metric that produced them.
  *
  * A failing metric line states that something failed, and the explanation states why. The judge
- * rubric is the clearest case: its verdict is the whole reason the eval failed, and reading it
- * used to mean opening `summary.json`.
+ * rubric's verdict explains the failure without requiring a separate report lookup.
  *
  * `record.error` is dropped only when it carries the `RECORD_INCOMPLETE_EXPLANATION` stand-in and
  * the record already reported a blocking failure. `isBlockingFailure` clears `completed` for both

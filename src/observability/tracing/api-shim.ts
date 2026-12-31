@@ -1,11 +1,8 @@
 /**
  * Thin in-process shim for `@opentelemetry/api`.
  *
- * Core files that previously imported directly from `@opentelemetry/api` now
- * import from this module.  When the `ext-observability-opentelemetry` extension is present
- * the real SDK provider is wired in via `setGlobalTracerProvider`; otherwise
- * every call falls back to a no-op implementation so the core boots without the
- * extension installed.
+ * The OpenTelemetry extension registers its SDK through `setGlobalTracerProvider`.
+ * No-op defaults let the core boot without the extension.
  *
  * **Tracing types and constants** (exported for call-site use):
  *   `Span`, `Tracer`, `TracerProvider`, `Context`, `TextMapPropagator`

@@ -239,8 +239,8 @@ describe("connector setup and side-effect metadata", () => {
   });
 
   it("cites the current Salesforce page, not the retired Set up Salesforce guide", async () => {
-    // The old /docs/code page redirects, so neither the published guide nor the service-account
-    // variables may keep citing it or its #use-a-service-account anchor.
+    // The guide and service-account variables must link directly to the destination
+    // because `/docs/code` redirects.
     for (
       const value of [
         JSON.stringify(getConnector("salesforce")),

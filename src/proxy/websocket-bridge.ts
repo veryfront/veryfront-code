@@ -58,16 +58,9 @@ const CLIENT_HANDSHAKE_HEADERS = [
 /**
  * Build the renderer hop for a browser WebSocket.
  *
- * The bridge hop carries the same proxy-resolved identity headers as every
- * other forwarded request -- including the `x-token` the proxy minted for this
- * project from its own API client credentials. That is what positively
- * identifies the proxy to the renderer's `createProxyGuard`; the guard demands
- * exactly this and nothing about a WebSocket makes it optional.
- *
- * Identity is never taken from the query string: the browser chooses the whole
- * query of `/_ws` and the bridge forwards it, so any tenant identity read from
- * there would be caller-chosen. The two params the proxy used to write are
- * deleted for the same reason.
+ * `createProxyGuard` requires the proxy's project token on upgrades too.
+ * Use the proxy-resolved identity headers and strip identity parameters from
+ * `/_ws` because the browser controls the entire query string.
  */
 export function buildRendererBridgeRequest(
   req: Request,

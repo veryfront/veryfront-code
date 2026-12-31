@@ -103,8 +103,8 @@ export function createVeryfrontCloudPreparedHostedChatExecutionRuntimeOptions(
         createChatStreamWatchdog({
           ...watchdogOptions,
           // `invoke_agent` delegates to a sub-agent and can outlast the idle
-          // timeout; the shared watchdog no longer defaults this product-specific
-          // exemption, so pass it explicitly for hosted runs.
+          // timeout; the shared watchdog has no product-specific default, so
+          // pass the exemption explicitly for hosted runs.
           longRunningToolNames: [
             "invoke_agent",
             "veryfront__invoke_agent",
@@ -112,8 +112,8 @@ export function createVeryfrontCloudPreparedHostedChatExecutionRuntimeOptions(
             ...HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES,
           ],
           longRunningToolPrefixes: [AGENT_DELEGATE_TOOL_PREFIX],
-          // Under strict lifecycle deadlines the long-running list no longer
-          // lifts the tool cap, so a card wait gets its own bounded cap.
+          // Under strict lifecycle deadlines the long-running list does not
+          // lift the tool cap, so a card wait gets its own bounded cap.
           toolRunningTimeoutMsByToolName:
             HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
           setTimeoutFn: globalThis.setTimeout,

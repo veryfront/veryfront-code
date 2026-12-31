@@ -49,8 +49,7 @@ describe("convertNodeRequestToWebRequest", () => {
   });
 
   it("should not attach a body for OPTIONS (CORS preflight) requests", () => {
-    // Regression test: OPTIONS previously hit the body path and threw the
-    // undici `duplex` TypeError, surfacing as a 500 on every preflight.
+    // CORS preflights must stay bodyless to avoid undici's streaming duplex requirement.
     const result = convertNodeRequestToWebRequest(
       createMockReq("OPTIONS", {}) as never,
       "http://localhost/mcp",

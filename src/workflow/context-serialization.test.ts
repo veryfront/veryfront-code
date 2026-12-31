@@ -71,8 +71,6 @@ describe("serializeWorkflowContext", () => {
 
   describe("values JSON cannot encode at all", () => {
     it("names the path to a BigInt instead of failing inside the backend", () => {
-      // Previously surfaced as "Do not know how to serialize a BigInt" thrown
-      // from the backend, with nothing pointing back at the step that wrote it.
       const error = assertThrows(() => serializeWorkflowContext(contextWith({ total: 1n })));
 
       assertEquals(error instanceof Error, true);

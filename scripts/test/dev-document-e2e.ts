@@ -1,5 +1,5 @@
-// Regression for veryfront/veryfront-issue-inbox#7064. The page-only boot
-// used to replace every layout after a successful server render.
+// Page-only boot must preserve layouts after a successful server render.
+// See veryfront/veryfront-issue-inbox#7064.
 // Run from the repository root with deno task test:e2e:dev-document.
 // Requires agent-browser and its headless browser.
 import { runCommand } from "../../src/platform/compat/process/command.ts";

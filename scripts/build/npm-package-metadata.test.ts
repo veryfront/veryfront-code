@@ -798,20 +798,9 @@ describe("normalizeNpmPackageMetadata", () => {
     }
   });
 
-  // veryfront@0.1.1239 listed @veryfront/ext-content-mdx under runtime
-  // `dependencies`, which drags @mdx-js/mdx -> @types/mdx@2.0.14 into every
-  // consumer's node_modules/@types. That file references the *global* JSX
-  // namespace, which @types/react@19 no longer declares, so `npm install
-  // veryfront` broke a previously-clean `tsc --noEmit` in projects that do not
-  // set skipLibCheck. Nothing in the four TS2503 errors names Veryfront.
-  //
-  // `optionalDependencies` does NOT fix this: npm installs optional
-  // dependencies by default and only tolerates their *failure*. Verified with
-  // npm 11.12.1 — a package.json whose sole entry is
-  // `optionalDependencies: { "@mdx-js/mdx": "3.1.1" }` still produces
-  // node_modules/@types/mdx and still fails `tsc --noEmit` with the same four
-  // errors. Only an optional peer keeps the package out of the tree, which is
-  // the mechanism ROOT_OPTIONAL_RUNTIME_PEERS already uses.
+  // MDX pulls in a global JSX declaration incompatible with React 19.
+  // Optional dependencies still install by default; only an optional peer
+  // keeps those types out of consumers that do not use MDX.
   it("keeps the MDX content extension out of automatic npm installs", () => {
     const pkg = normalizeNpmPackageMetadata({
       dependencies: {

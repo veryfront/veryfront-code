@@ -119,6 +119,38 @@ describe("NavigationHandlers", () => {
       }
     });
 
+    it("leaves a click with a modifier key to the browser", () => {
+      const mocks = setupNavigationHandlerMocks();
+      try {
+        const handlers = new NavigationHandlers();
+
+        let navigationCalled = false;
+        const callbacks: NavigationCallbacks = {
+          onNavigate() {
+            navigationCalled = true;
+            return Promise.resolve();
+          },
+          onPrefetch() {},
+        };
+
+        const clickHandler = handlers.createClickHandler(callbacks);
+
+        for (const key of ["metaKey", "ctrlKey", "shiftKey", "altKey"]) {
+          let isPrevented = false;
+          clickHandler({
+            target: createMockAnchor("/page"),
+            preventDefault() {
+              isPrevented = true;
+            },
+            [key]: true,
+          } as unknown as MouseEvent);
+          assertEquals([navigationCalled, isPrevented], [false, false], key);
+        }
+      } finally {
+        mocks.cleanup();
+      }
+    });
+
     it("should ignore click on link with target=_blank", () => {
       const mocks = setupNavigationHandlerMocks();
       try {
@@ -392,10 +424,9 @@ describe("NavigationHandlers", () => {
 
         const mouseOverHandler = handlers.createMouseOverHandler(callbacks);
 
-        const anchor = createMockAnchor("https://external.com/page");
-        const event = { target: anchor } as unknown as MouseEvent;
-
-        mouseOverHandler(event);
+        for (const href of ["https://external.com/page", "tel:+123", "mailto:a@example.com"]) {
+          mouseOverHandler({ target: createMockAnchor(href) } as unknown as MouseEvent);
+        }
 
         await delay(100);
 

@@ -6,8 +6,7 @@ import {
   getNewVersion,
 } from "./release-version.ts";
 
-// A deno.json shaped like the real one: an inline array is what re-serialising
-// used to reflow, so it has to survive a bump untouched.
+// Version bumps must preserve inline arrays without reflowing deno.json.
 const DENO_JSON = `{
   "name": "veryfront",
   "version": "0.1.1236",
@@ -37,8 +36,6 @@ describe("scripts/release", () => {
     });
 
     it("leaves inline arrays inline", () => {
-      // The regression: JSON.stringify expanded these across three lines each,
-      // so a one-line release commit arrived carrying unrelated reformatting.
       const bumped = bumpDenoJsonVersion(DENO_JSON, "0.1.1237");
 
       assertEquals(

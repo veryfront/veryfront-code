@@ -1,14 +1,10 @@
 /**
- * Entry point of the client hydration runtime.
+ * Hydration entry point for the hashed production bundle and inline dev module.
+ * Leave React and the Veryfront React runtime external so the document's
+ * import map resolves both.
  *
- * esbuild bundles this file into the single artifact the browser loads —
- * `/_veryfront/hydration-runtime.<hash>.js` in production, the inline module
- * script in dev. React and the veryfront react runtime stay external so the
- * document's import map resolves them, exactly as before this runtime became
- * real modules.
- *
- * This file is the only place that touches browser globals directly; everything
- * else takes them as arguments so it can be driven by stubs under `deno test`.
+ * Only this entry point reads browser globals directly. Other modules accept
+ * stubs for `deno test`.
  */
 
 import * as React from "react";

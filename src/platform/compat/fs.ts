@@ -250,12 +250,8 @@ function normalizePathIdentity(
 }
 
 /**
- * Typed accessor for the Deno global.
- *
- * This is pure typing only — it reads no environment variables and performs no
- * side effects, so this module stays importable without `--allow-env`. It
- * exists to retire the `@ts-ignore` comments that were previously required to
- * access `Deno.*` APIs from runtime-agnostic compat code.
+ * Typed access to Deno APIs from runtime-agnostic code. Avoid environment
+ * reads so importing this module requires no `--allow-env` permission.
  */
 function denoGlobal(): typeof Deno {
   return (globalThis as { Deno: typeof Deno }).Deno;

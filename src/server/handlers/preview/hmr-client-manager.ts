@@ -66,10 +66,7 @@ export function getClientDetails(): HMRClientDetail[] {
   }));
 }
 
-/**
- * Get all open WebSocket connections, optionally filtered by projectSlug.
- * This replaces the old exported `clientSockets` Set that drifted out of sync.
- */
+/** Get open WebSocket connections from the live registry, optionally filtered by project slug. */
 export function getOpenSockets(projectSlug?: string): WebSocketConnection[] {
   const sockets: WebSocketConnection[] = [];
   for (const client of clientsMap.values()) {

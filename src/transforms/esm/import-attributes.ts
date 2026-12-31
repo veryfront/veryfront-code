@@ -15,11 +15,9 @@ import { importAttributeRange } from "../import-rewriter/import-edit.ts";
 const ASSERT_KEYWORD = "assert";
 
 /**
- * The legacy `assert` keyword following a static import specifier.
- *
- * es-module-lexer 2 no longer models assertions, so it ends the statement at
- * the specifier and the clause sits immediately after it. Matching is confined
- * to the specifier's own line, which is what the withdrawn grammar required.
+ * es-module-lexer 2 ends the statement at the specifier for legacy `assert`
+ * imports. Look for the clause immediately afterwards on the same line,
+ * as required by the assertion grammar.
  */
 const STATIC_ASSERT_KEYWORD = /[^\S\r\n]*assert(?=[\s{])/y;
 
