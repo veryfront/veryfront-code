@@ -1,7 +1,7 @@
 import { withTestContext } from "../../_helpers/context.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
+import { mkdir, readTextFile, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join, relative } from "#veryfront/compat/path";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
@@ -13,8 +13,10 @@ import { withEntityResolutionAdmission } from "#veryfront/types/entities/getEnti
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { parallelMap } from "#veryfront/utils/parallel.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
-import { symlink } from "node:fs/promises";
+import { realpath, symlink } from "node:fs/promises";
 import { createRenderer } from "../../../src/rendering/index.ts";
+import { runInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
+import { findAppRouterComponents } from "../../../src/rendering/orchestrator/isolated-app-router.ts";
 import type { RenderPipeline } from "../../../src/rendering/orchestrator/pipeline.ts";
 import { __setIsolatedRenderCheckSinkForTests } from "../../../src/rendering/orchestrator/isolated-page-check.ts";
 import { PROJECT_RENDER_STAGES_ENV } from "../../../src/rendering/project-render-stage.ts";
@@ -107,6 +109,10 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
     `import Body from "../lib/Capital.MDX";\nexport default () => <Body />;\n`,
     'the component "Missing" without an import in MDX',
   ],
+  "pages/capital-md.tsx": [
+    `import Body from "../lib/Capital.MD";\nexport default () => <Body />;\n`,
+    'the component "Missing" without an import in MDX',
+  ],
   "pages/folder/index.mdx": ["# Folder\n", "layouts or packages that cannot be read"],
   "pages/wide.mdx": [
     "---\nlayout: wide\n---\n\n# Wide\n",
@@ -184,6 +190,7 @@ describe("rendering/isolated-page-check", () => {
       "lib/aliases.md": ALIASES,
       "lib/together.md": LONG_TOGETHER,
       "lib/Capital.MDX": "# Capital\n\n<Missing />\n",
+      "lib/Capital.MD": "# Capital\n\n<Missing />\n",
       "pages/folder/layout.mdx": ALIASES,
       "layouts/wide.md": LONG,
     }, async (projectDir, renderer) => {
@@ -287,6 +294,36 @@ describe("rendering/isolated-page-check", () => {
         assertEquals(problems["pages/index.tsx"], []);
         assertEquals(problems["pages/item/[id].tsx"], ["layouts or packages that cannot be read"]);
       });
+    });
+  });
+
+  it("reads no loading or error component outside the project", async () => {
+    await withTempDir(async (outside) => {
+      await writeTextFile(join(outside, "own.tsx"), "export default () => null;\n");
+      for (const name of ["loading", "error"]) {
+        await inProject({ "app/page.tsx": "" }, async (projectDir) => {
+          await symlink(join(outside, "own.tsx"), join(projectDir, `app/${name}.tsx`));
+          const reads: string[] = [];
+          const fs = {
+            realPath: (path: string) => realpath(path),
+            readFile: (path: string) => {
+              reads.push(relative(projectDir, path));
+              return readTextFile(path);
+            },
+          };
+          const page = {
+            pagePath: join(projectDir, "app/page.tsx"),
+            projectDir,
+            adapter: { fs } as unknown as RuntimeAdapter,
+            config: undefined,
+          };
+          const find = () => findAppRouterComponents({ ...page, resolvedRouter: "app" });
+          await assertRejects(() => runInBackground(find));
+          assertEquals(reads.includes(`app/${name}.tsx`), false);
+          await find();
+          assertEquals(reads.includes(`app/${name}.tsx`), true);
+        });
+      }
     });
   });
 

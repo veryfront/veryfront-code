@@ -60,10 +60,13 @@ function isRenderData(value: unknown): boolean {
   return accepts(value, 0);
 }
 
+/** Whether compiling reads the file as MDX: any content but a name that ends in `.md`. */
+const isMdx = (path: string): boolean => /\.mdx?$/i.test(path) && !path.endsWith(".md");
+
 /** A component name that some MDX of the page neither imports nor defines. */
 function missingComponent(sources: ReadonlyMap<string, string>): string | undefined {
   for (const [path, code] of sources) {
-    const name = /\.mdx$/i.test(path) && /_missingMdxReference\("([^"]+)"/.exec(code)?.[1];
+    const name = isMdx(path) && /_missingMdxReference\("([^"]+)"/.exec(code)?.[1];
     if (name) return name;
   }
   return undefined;
