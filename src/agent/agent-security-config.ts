@@ -12,6 +12,11 @@ export interface AgentSecurityConfig {
      * Complete answers from `generate()` are masked either way. Reasoning text
      * is never masked.
      *
+     * With `true`, sub-agents that run inside this agent (`delegates`,
+     * `invoke_agent`, agents used as tools) are masked too, unless they set this
+     * option themselves. A sub-agent that runs as its own project run does not
+     * take the setting over and needs its own. A warning names it.
+     *
      * @default false
      */
     filterStreamedPII?: boolean;
@@ -78,7 +83,6 @@ export function readAgentSecurityConfig(
   if (!setting) return { config: undefined, ignored };
   // A getter is not read: it could answer differently the next time.
   const isValue = objectHasOwn(setting, "value");
-  if (isValue && setting.value === undefined) return { config: undefined, ignored };
   if (!isValue || !isObject(setting.value)) {
     return { config: undefined, ignored: [...ignored, "security.output"] };
   }
@@ -106,6 +110,26 @@ function readOutputConfig(
 function activeProject(): string | undefined {
   const request = getRequestContext();
   return request?.projectId ?? request?.projectSlug ?? tryGetCacheKeyContext()?.projectId;
+}
+
+/** Whether streamed answers are masked, or `undefined` if the agent does not set it. */
+export function readStreamMasking(
+  security: false | AgentSecurityConfig | undefined,
+): boolean | undefined {
+  return security === false ? false : security?.output?.filterStreamedPII;
+}
+
+/**
+ * The `security` of a sub-agent. Without its own streaming setting it takes over
+ * masking from the agent that starts it, and nothing else.
+ */
+export function withCallerStreamMasking(
+  own: AgentSecurityConfig | undefined,
+  caller: AgentSecurityConfig | undefined,
+): AgentSecurityConfig | undefined {
+  return readStreamMasking(own) === undefined && readStreamMasking(caller) === true
+    ? { output: { filterStreamedPII: true } }
+    : own;
 }
 
 /** Log a warning about an agent once per project. */

@@ -24,6 +24,10 @@ security: {
 }
 ```
 
+With the option on, sub-agents that run inside the agent are masked too, unless
+they set `filterStreamedPII` themselves. A sub-agent that runs as its own project
+run needs its own setting. The run logs a warning that names it.
+
 `security: false` still disables all default protections. A `security` setting
 that has no effect, such as a misspelled name, now logs a warning.
 
@@ -33,15 +37,16 @@ Masked answers no longer show `[PHONE]` in place of 10 digits without a leading
 `+` or separators, such as a timestamp or an ID in a URL, or in place of a decimal
 such as `555.1234567`. SSH remotes such as `git@example.com:org/repo.git` and
 `ssh://git@example.com/org/repo.git` also stay unchanged. Numbers
-such as `+15551234567` and `(555) 123-4567` are now masked in full. Do not
-rely on this rule to mask phone numbers written as 10 digits without formatting.
+such as `(555) 123-4567` and `+1 5551234567` are now masked in full. Do not
+rely on this rule to mask phone numbers written as 10 digits without formatting,
+or with a leading `+` and no separator, such as `+15551234567`.
 
 ### Fixed: Masking keeps structured output valid
 
-With an `outputSchema`, masked answers stay valid JSON and numbers such as
-timestamps are unchanged. Strings and object keys are masked. An answer fails with
-an error if a number is a valid card number, or if two keys are the same after
-masking.
+With an `outputSchema`, masked answers stay valid JSON. Strings and object keys are
+masked, and everything else stays as the model wrote it, including large numbers.
+Keys that get the same label are numbered, such as `[EMAIL]` and `[EMAIL_2]`. An
+answer fails with an error if a number is a valid card number.
 
 ### Fixed: MDX providers apply to runtime pages
 

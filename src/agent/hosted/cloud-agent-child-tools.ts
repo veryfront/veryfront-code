@@ -1,4 +1,7 @@
-import type { AgentSecurityConfig } from "#veryfront/agent/agent-security-config.ts";
+import {
+  type AgentSecurityConfig,
+  withCallerStreamMasking,
+} from "#veryfront/agent/agent-security-config.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import { hasExplicitHostedToolName } from "#veryfront/agent/hosted/runtime-request-config.ts";
 import { inheritHostedChildInferenceAuthority } from "./inference-credential.ts";
@@ -556,7 +559,7 @@ export async function resolveHostedChildAgentExecutionConfig(
     ? agentConfig.deniedTools?.some(isLoadSkillToolName) !== true
     : toolNames.some(isLoadSkillToolName);
   const thinking = agentConfig.thinking?.enabled === false ? 0 : agentConfig.thinking?.budgetTokens;
-  const security = agentConfig.inheritSecurity ? inheritedSecurity : agentConfig.security;
+  const security = withCallerStreamMasking(agentConfig.security, inheritedSecurity);
 
   return {
     system: buildVeryfrontCloudRuntimeInstructions({

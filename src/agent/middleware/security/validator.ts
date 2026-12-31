@@ -143,6 +143,10 @@ export const COMMON_BLOCKED_PATTERNS = {
 
 const COLON = 58;
 const SLASH = 47;
+const QUOTE = 34;
+const CLOSING_BRACKET = 93;
+const OPENING_BRACE = 123;
+const CLOSING_BRACE = 125;
 
 const CARD_NUMBER_REPLACEMENTS = cardNumberReplacements();
 
@@ -168,9 +172,10 @@ const PII_REPLACEMENTS: Array<{
  * Phone number shapes: 10 digits with at least one separator or a leading `+`,
  * with or without a country code.
  *
- * Two shapes are more often something else and stay as they are: 10 bare
- * digits, such as a timestamp or an ID, and a single dot after 3 digits, which
- * looks like a decimal.
+ * Three shapes are more often something else and stay as they are: 10 bare
+ * digits, such as a timestamp or an ID, a single dot after 3 digits, which
+ * looks like a decimal, and a country code that runs into the number without a
+ * separator, such as `+15551234567`.
  *
  * Every quantifier is bounded, so matching stays linear. The streaming filter
  * cuts text only after characters that cannot change a match. Keep both in step.
@@ -182,11 +187,11 @@ function phoneNumberPattern(): RegExp {
   // A country code stands alone: `1-5551234567`, but not `2026-12-31 1766789012`.
   const countryCode = String.raw`(?<![\w.-])(?<!\d[:/])\d{1,3}`;
   const shapes = [
-    // `+1 555 123 4567`, `+15551234567`, `a+1 5551234567`
-    String.raw`\+\d{1,3}${gap}?${anyNumber}`,
-    // `+442079460958`, `+5551234567`
-    String.raw`(?<!\w)\+\d{10,15}`,
-    // `+555-123-4567`
+    // `+1 555 123 4567`, `+1.5551234567`, `+1(555) 123-4567`
+    String.raw`\+\d{1,3}(?:${gap}|(?=\())${anyNumber}`,
+    // `a+15551234567`
+    String.raw`(?<=\w)\+\d{1,3}${anyNumber}`,
+    // `+555-123-4567`, `+5551234567`
     String.raw`(?<!\w)\+${anyNumber}`,
     // `(555) 123-4567`, `(555)1234567`, `555) 123-4567`
     String.raw`(?:\(|\b)\d{3}\)${gap}?${digits}`,
@@ -227,7 +232,8 @@ function emailPattern(): RegExp {
  *
  * A candidate must stand alone: digits inside a longer identifier such as
  * `r-2800339178380602`, `msg_4242424242424242`, or a decimal fraction are
- * provider IDs and numbers, not cards. Every candidate must also pass the Luhn
+ * provider IDs and numbers, not cards. A number that {@link phoneNumberPattern}
+ * leaves as it is, such as a timestamp, can stand next to a card. Every candidate must also pass the Luhn
  * checksum, so an arbitrary 16-digit run stays readable.
  */
 function cardNumberReplacements(): Array<{
@@ -235,8 +241,9 @@ function cardNumberReplacements(): Array<{
   label: string;
   accept: (match: string) => boolean;
 }> {
-  const start = String.raw`(?<![A-Za-z0-9_])(?<![A-Za-z0-9_][-.])`;
-  const end = String.raw`(?![A-Za-z0-9_])(?![-.][A-Za-z0-9_])`;
+  const plainNumber = String.raw`(?:\d{10}|\d{3}\.\d{7})`;
+  const start = String.raw`(?<![A-Za-z0-9_])(?:(?<![A-Za-z0-9_][-.])|(?<=\b${plainNumber}[-.]))`;
+  const end = String.raw`(?![A-Za-z0-9_])(?![-.](?!${plainNumber}\b)[A-Za-z0-9_])`;
   const gap = String.raw`[-\s]?`;
   const shapes = [
     String.raw`\d{4}${gap}\d{4}${gap}\d{4}${gap}\d{4}`,
@@ -272,6 +279,7 @@ const hasOwn = Object.hasOwn;
 const isArray = Array.isArray;
 const objectEntries = Object.entries;
 const numberToText = String;
+const textToNumber = Number;
 const absoluteNumber = Math.abs;
 const regexpExec = RegExp.prototype.exec;
 const regexpReplace = RegExp.prototype[Symbol.replace];
@@ -471,17 +479,9 @@ export class OutputFilter {
     filtered: string;
     violations: SecurityViolation[];
   }> {
-    if (json && output) {
-      let value: unknown;
-      try {
-        value = privateJsonParse(output);
-      } catch {
-        // Step-budget exits can return partial prose with outputSchemaError.
-        return this.filter(output);
-      }
-      const result = await filterStructuredOutputValue(value, this, true);
-      return { filtered: privateJsonStringify(result.value), violations: result.violations };
-    }
+    // Step-budget exits can return partial prose with outputSchemaError.
+    const document = json && output ? readJsonDocument(output) : undefined;
+    if (document) return this.filterJson(document);
     const violations: SecurityViolation[] = [];
     let filtered = output;
 
@@ -512,23 +512,32 @@ export class OutputFilter {
     return { filtered, violations };
   }
 
-  /** A number cannot be replaced by a label, so refuse the answer instead. */
-  assertNumberAllowed(value: unknown): void {
-    if (this.config.filterPII) assertNoCardNumber(value);
+  private async filterJson(document: JsonDocument): Promise<{
+    filtered: string;
+    violations: SecurityViolation[];
+  }> {
+    const violations: SecurityViolation[] = [];
+    const masked: string[] = [];
+    for (let index = 0; index < document.strings.length; index++) {
+      const result = await this.filter(document.strings[index]!.value);
+      pushPrivateArray(masked, result.filtered);
+      appendPrivateArray(violations, result.violations);
+    }
+    if (this.config.filterPII) assertNoCardNumbers(document.numbers);
+    return { filtered: replaceJsonStrings(document, masked), violations };
   }
 }
 
 /** Shared by the completed response and the runtime's streaming text sink. */
 export function filterOutputPII(output: string, json = false): string {
-  if (json && output) {
-    let value: unknown;
-    try {
-      value = privateJsonParse(output);
-    } catch {
-      // Preserve partial-output delivery; schema validation owns its verdict.
-      return filterOutputPII(output);
-    }
-    return privateJsonStringify(filterStructuredPII(value));
+  // Partial output is still delivered. Schema validation owns its verdict.
+  const document = json && output ? readJsonDocument(output) : undefined;
+  if (document) {
+    assertNoCardNumbers(document.numbers);
+    return replaceJsonStrings(
+      document,
+      mapPrivateArray(document.strings, ({ value }) => filterOutputPII(value)),
+    );
   }
   let filtered = output;
   for (let index = 0; index < PII_REPLACEMENTS.length; index++) {
@@ -558,9 +567,13 @@ export function filterStructuredPII(value: unknown): unknown {
   if (isRecord(value)) {
     const filtered: Record<string, unknown> = {};
     const entries = objectEntries(value);
+    const keys = mapPrivateArray(entries, (entry) => entry[0]);
+    const maskedKeys = distinctMaskedKeys(
+      keys,
+      mapPrivateArray(keys, (key) => filterOutputPII(key)),
+    );
     for (let index = 0; index < entries.length; index++) {
-      const entry = entries[index]!;
-      defineFilteredProperty(filtered, filterOutputPII(entry[0]), filterStructuredPII(entry[1]));
+      defineEnumerable(filtered, maskedKeys[index]!, filterStructuredPII(entries[index]![1]));
     }
     return filtered;
   }
@@ -568,23 +581,131 @@ export function filterStructuredPII(value: unknown): unknown {
   return value;
 }
 
-/** Two keys can get the same label. Dropping one of them would lose data. */
-function defineFilteredProperty(
-  target: Record<string, unknown>,
-  key: string,
-  value: unknown,
-): void {
-  if (hasOwn(target, key)) {
-    throw AGENT_ERROR.create({
-      detail: "The structured answer has keys that are the same after masking. " +
-        "Return this data as values instead of keys, for example as a list.",
-    });
-  }
+function defineEnumerable(target: Record<string, unknown>, key: string, value: unknown): void {
   defineOwnDataProperty(target, key, value, {
     enumerable: true,
     configurable: true,
     writable: true,
   });
+}
+
+/**
+ * Two keys of an object can get the same label. Dropping one of them would lose
+ * data, so number them: `[EMAIL]`, `[EMAIL_2]`. A name that the object already
+ * has is not used again.
+ */
+function distinctMaskedKeys(keys: readonly string[], masked: readonly string[]): string[] {
+  const taken = createPrivateSet<string>();
+  for (let index = 0; index < keys.length; index++) taken.add(keys[index]!);
+  const named = createPrivateMap<string, string>();
+  const counts = createPrivateMap<string, number>();
+  const result: string[] = [];
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index]!;
+    const label = masked[index]!;
+    // JSON text can repeat a key. The repeated key keeps its name.
+    let name = label === key ? key : named.get(key);
+    if (name === undefined) {
+      let count = counts.get(label) ?? 1;
+      name = numberedLabel(label, count);
+      while (taken.has(name)) name = numberedLabel(label, ++count);
+      counts.set(label, count + 1);
+      taken.add(name);
+      named.set(key, name);
+    }
+    pushPrivateArray(result, name);
+  }
+  return result;
+}
+
+function numberedLabel(label: string, count: number): string {
+  if (count === 1) return label;
+  const last = label.length - 1;
+  return privateTextCharCodeAt(label, last) === CLOSING_BRACKET
+    ? `${privateTextSlice(label, 0, last)}_${count}]`
+    : `${label}_${count}`;
+}
+
+interface JsonString {
+  start: number;
+  end: number;
+  value: string;
+  /** Position in `objects` of the object this string is a key of. */
+  object?: number;
+}
+
+/** The parts of a JSON text that masking looks at. */
+interface JsonDocument {
+  text: string;
+  strings: JsonString[];
+  numbers: number[];
+  /** Positions in `strings` of the keys of each object. */
+  objects: number[][];
+}
+
+/**
+ * Find the strings and numbers of a JSON text by position. Masking can then
+ * replace single strings, and the rest of the text stays as the model wrote it.
+ */
+function readJsonDocument(text: string): JsonDocument | undefined {
+  try {
+    privateJsonParse(text);
+  } catch {
+    return undefined;
+  }
+  const document: JsonDocument = { text, strings: [], numbers: [], objects: [] };
+  const open: number[] = [];
+  const token = /"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?|-?\d[\d.eE+-]*|[{}]/g;
+  let match = applyRegExp(regexpExec, token, [text]) as RegExpExecArray | null;
+  while (match) {
+    addJsonToken(document, open, match);
+    match = applyRegExp(regexpExec, token, [text]) as RegExpExecArray | null;
+  }
+  return document;
+}
+
+function addJsonToken(document: JsonDocument, open: number[], match: RegExpExecArray): void {
+  const first = privateTextCharCodeAt(match[0], 0);
+  if (first === OPENING_BRACE) {
+    pushPrivateArray(open, document.objects.length);
+    pushPrivateArray(document.objects, []);
+  } else if (first === CLOSING_BRACE) {
+    open.length--;
+  } else if (first === QUOTE) {
+    const end = match.index + match[0].length - (match[1]?.length ?? 0);
+    const value = privateJsonParse(privateTextSlice(document.text, match.index, end)) as string;
+    const object = match[1] === undefined ? undefined : open[open.length - 1]!;
+    if (object !== undefined) pushPrivateArray(document.objects[object]!, document.strings.length);
+    pushPrivateArray(document.strings, { start: match.index, end, value, object });
+  } else {
+    pushPrivateArray(document.numbers, textToNumber(match[0]));
+  }
+}
+
+/** Put masked strings in their place. An unchanged string keeps its spelling. */
+function replaceJsonStrings(document: JsonDocument, masked: string[]): string {
+  const { text, strings, objects } = document;
+  for (let index = 0; index < objects.length; index++) {
+    const positions = objects[index]!;
+    const names = distinctMaskedKeys(
+      mapPrivateArray(positions, (position) => strings[position]!.value),
+      mapPrivateArray(positions, (position) => masked[position]!),
+    );
+    for (let key = 0; key < positions.length; key++) masked[positions[key]!] = names[key]!;
+  }
+  let result = "";
+  let cursor = 0;
+  for (let index = 0; index < strings.length; index++) {
+    const { start, end, value } = strings[index]!;
+    if (masked[index] === value) continue;
+    result += privateTextSlice(text, cursor, start) + privateJsonStringify(masked[index]);
+    cursor = end;
+  }
+  return result + privateTextSlice(text, cursor);
+}
+
+function assertNoCardNumbers(numbers: readonly number[]): void {
+  for (let index = 0; index < numbers.length; index++) assertNoCardNumber(numbers[index]);
 }
 
 /**
@@ -679,8 +800,6 @@ function reportViolations(
 async function filterStructuredOutputValue(
   value: unknown,
   outputFilter: OutputFilter,
-  /** Also filter keys and numbers, as in the text of a structured answer. */
-  complete = false,
 ): Promise<{
   value: unknown;
   violations: SecurityViolation[];
@@ -695,7 +814,7 @@ async function filterStructuredOutputValue(
     const violations: SecurityViolation[] = [];
     for (let itemIndex = 0; itemIndex < value.length; itemIndex++) {
       const item = hasOwn(value, itemIndex) ? value[itemIndex] : undefined;
-      const result = await filterStructuredOutputValue(item, outputFilter, complete);
+      const result = await filterStructuredOutputValue(item, outputFilter);
       pushPrivateArray(filteredItems, result.value);
       appendPrivateArray(violations, result.violations);
     }
@@ -707,21 +826,15 @@ async function filterStructuredOutputValue(
     const violations: SecurityViolation[] = [];
     const entries = objectEntries(value);
     for (let index = 0; index < entries.length; index++) {
-      let key = entries[index]![0];
+      const key = entries[index]![0];
       const item = entries[index]![1];
-      if (complete) {
-        const filteredKey = await outputFilter.filter(key);
-        key = filteredKey.filtered;
-        appendPrivateArray(violations, filteredKey.violations);
-      }
-      const result = await filterStructuredOutputValue(item, outputFilter, complete);
-      defineFilteredProperty(filteredObject, key, result.value);
+      const result = await filterStructuredOutputValue(item, outputFilter);
+      defineEnumerable(filteredObject, key, result.value);
       appendPrivateArray(violations, result.violations);
     }
     return { value: filteredObject, violations };
   }
 
-  if (complete) outputFilter.assertNumberAllowed(value);
   return { value, violations: [] };
 }
 

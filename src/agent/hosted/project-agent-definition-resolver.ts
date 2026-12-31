@@ -37,7 +37,6 @@
  * project's current source.
  */
 import { warnAboutAgentSecurityOnce } from "#veryfront/agent/agent-security-config.ts";
-import { readAgentSourceSecurity } from "./agent-source-security.ts";
 import {
   parseRuntimeAgentMarkdownDefinition,
   parseRuntimeAgentMarkdownSecurity,
@@ -96,8 +95,6 @@ export type FetchHostedProjectAgentDefinitionInput = {
 export type HostedProjectAgentDefinition = RuntimeAgentMarkdownDefinition & {
   /** Models an `invoke_agent.model` override may select; empty or absent allows any. */
   allowedModels?: string[];
-  /** The code may set `security` in a way that cannot be read, so use the caller's. */
-  inheritSecurity?: boolean;
 };
 
 /** Fetches a saved project agent definition, or throws {@link HostedChildAgentResolutionError}. */
@@ -281,29 +278,19 @@ function readSourceSecurity(
 }
 
 /**
- * Whether the agent can set `security` in a way that its document does not
- * show. The child then uses the setting of the agent that starts it.
+ * Code cannot be evaluated here, so a sub-agent whose source mentions `security`
+ * may have a setting that this run does not apply.
  */
-async function inheritsSecurity(
-  document: unknown,
-  agentId: string,
-  projectId: string,
-): Promise<boolean> {
-  if (!isRecord(document)) return false;
-  const source = readOwn(document, "source");
-  if (typeof source !== "string") return true;
-  if (hasMarkdownSource(document)) return false;
-  const setting = await readAgentSourceSecurity(source, readString(document, "source_path"));
-  if (setting === "unreadable") {
-    warnAboutAgentSecurityOnce(
-      agentId,
-      'sets "security" to a value that cannot be read from its code. As a child agent it uses ' +
-        "the streaming masking of the agent that starts it. To set its own, write " +
-        "security: { output: { filterStreamedPII: true } } in the agent definition.",
-      projectId,
-    );
-  }
-  return setting === "unreadable" || setting === "unknown";
+function warnAboutUnreadSecurity(document: unknown, agentId: string, projectId: string): void {
+  const source = isRecord(document) ? readString(document, "source") : undefined;
+  if (source === undefined || !/\bsecurity\b/.test(source)) return;
+  warnAboutAgentSecurityOnce(
+    agentId,
+    'mentions "security" in its source, but no setting for streamed answers can be read from ' +
+      "it. As a sub-agent it is masked if the agent that starts it is. To decide this in the " +
+      "sub-agent, write security: { output: { filterStreamedPII: true } } in its definition.",
+    projectId,
+  );
 }
 
 /**
@@ -506,9 +493,10 @@ export async function fetchHostedProjectAgentDefinition(
       input.agentId,
       input.projectId,
     );
-    if (definition.security !== undefined) return definition;
-    const inheritSecurity = await inheritsSecurity(document, input.agentId, input.projectId);
-    return inheritSecurity ? { ...definition, inheritSecurity } : definition;
+    if (definition.security === undefined) {
+      warnAboutUnreadSecurity(document, input.agentId, input.projectId);
+    }
+    return definition;
   } finally {
     clearTimeout(timer);
     input.abortSignal?.removeEventListener("abort", abortFromParent);

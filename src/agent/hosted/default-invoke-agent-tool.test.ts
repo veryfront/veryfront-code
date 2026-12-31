@@ -4,6 +4,11 @@ import {
   registerHostedTerminalCredential,
 } from "./terminal-credential.ts";
 import type { ParsedHostedChatRequest } from "./chat-request-parser.ts";
+import type { AgentSecurityConfig } from "../agent-security-config.ts";
+import {
+  __registerLogRecordEmitter,
+  __resetLogRecordEmitterForTests,
+} from "#veryfront/utils/logger/logger.ts";
 import { registerModelProvider } from "#veryfront/provider";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import "#veryfront/schemas/_test-setup.ts";
@@ -1575,6 +1580,105 @@ it("invoke_agent runs the starter assistant with its project calculator", async 
   assertEquals(calls.filter((path) => path === "/runs"), ["/runs"]);
 });
 
+const MASK_STREAMS = { output: { filterStreamedPII: true } } as const;
+
+it("masks and reports a sub-agent that runs as its own project run", async () => {
+  const warnings: string[] = [];
+  __registerLogRecordEmitter((entry) => {
+    if (entry.level === "warn") warnings.push(entry.message);
+  });
+  const parentRunId = "mask-parent-run";
+  const parentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab";
+  const apiUrl = "https://api.example.com";
+  const invoke = async (projectId: string, inheritedSecurity: AgentSecurityConfig | undefined) => {
+    const parent = {
+      projectId,
+      agentId: "veryfront",
+      authToken: "test-invocation",
+      durableRootRun: { runId: parentRunId },
+    } as ParsedHostedChatRequest;
+    const claims = {
+      runId: parentRunId,
+      canonicalRunId: parentId,
+      tokenUse: "run_event_writer",
+      writerPurpose: "current_run_terminal",
+      dispatchNonce: "generation",
+    };
+    registerHostedTerminalCredential(
+      parent,
+      "header." + btoa(JSON.stringify(claims)) + ".signature",
+    );
+    const send: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const { pathname } = new URL(request.url);
+      if (pathname.endsWith("/child-runs")) {
+        return Response.json({ data: [], page_info: { next: null } });
+      }
+      if (pathname.endsWith("/tools")) return Response.json({ data: [{ id: "calculator" }] });
+      const body = await request.json();
+      // The run contract has no field for the setting.
+      assertEquals(JSON.stringify(body).includes("filterStreamedPII"), false);
+      return Response.json({
+        id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        run_id: "child-run",
+        project_id: projectId,
+        parent_run_id: parentId,
+        target: { type: "agent", id: "assistant" },
+        conversation_id: "22222222-2222-4222-a222-222222222222",
+        output_message_id: "44444444-4444-4444-8444-444444444444",
+        status: "completed",
+        output: "Contact user@example.org",
+      });
+    };
+    const result = await createDefaultHostedInvokeAgentTool(createTestOptions({
+      context: {
+        ...INCOMPLETE_PARENT_CONTEXT,
+        projectId,
+        agentId: "veryfront",
+        parentRunId,
+        parentMessageId: "parent-message",
+      },
+      options: {
+        inheritedSecurity,
+        runEventWriterCapability: createHostedRunEventWriterCapability({
+          apiUrl,
+          runId: parentRunId,
+          canonicalRunId: parentId,
+          runEventAppendToken: "test-parent",
+          inheritedAdmitter: hostedInheritedRunAdmitter(parent, { apiUrl, fetch: send }),
+        }),
+        resolveChildAgentExecutionConfig: () =>
+          Promise.resolve({ system: "Use calculator", toolNames: ["calculator"] }),
+        startRuntime: () => {
+          throw new Error("Caller must not execute project code");
+        },
+      },
+    })).execute(
+      { agent_id: "assistant", prompt: "Contact?", context: {} },
+      { toolCallId: "contact" },
+    );
+    return JSON.stringify(result);
+  };
+  const projects = ["55555555-5555-4555-8555-555555555551", "55555555-5555-4555-8555-555555555552"];
+  try {
+    for (const security of [undefined, { output: { filterStreamedPII: false } }]) {
+      assertStringIncludes(await invoke(projects[0]!, security), "Contact user@example.org");
+    }
+    assertEquals(warnings, []);
+    for (const projectId of [projects[0]!, projects[0]!, projects[1]!]) {
+      const result = await invoke(projectId, MASK_STREAMS);
+      assertStringIncludes(result, "Contact [EMAIL]");
+      assertEquals(result.includes("user@example.org"), false);
+    }
+    const reported = warnings.filter((warning) => warning.includes("its own project run"));
+    assertEquals(reported.length, 2);
+    assertStringIncludes(reported[0]!, 'Agent "assistant"');
+    assertStringIncludes(reported[0]!, "security.output.filterStreamedPII");
+  } finally {
+    __resetLogRecordEmitterForTests();
+  }
+});
+
 it("durable invoke admits the child before resolving its mutable saved definition", async () => {
   // A retry of a finished child must reach durable admission (and its terminal
   // replay) even when the saved agent has since been deleted.
@@ -2200,15 +2304,13 @@ it("invoke_agent retains authored child batching controls through actual provide
   }
 });
 
-const MASK_STREAMS = { output: { filterStreamedPII: true } } as const;
-
 for (
   const [childSecurity, inheritedSecurity, expected] of [
     [undefined, undefined, "Contact user@example.org"],
     [MASK_STREAMS, undefined, "Contact [EMAIL]"],
-    // A child with its own definition keeps its own setting.
-    [undefined, MASK_STREAMS, "Contact user@example.org"],
-    // A child without a definition runs with the setting of the calling agent.
+    // A child without its own setting takes over the caller's.
+    [undefined, MASK_STREAMS, "Contact [EMAIL]"],
+    [{ output: { filterStreamedPII: false } }, MASK_STREAMS, "Contact user@example.org"],
     ["no definition", undefined, "Contact user@example.org"],
     ["no definition", MASK_STREAMS, "Contact [EMAIL]"],
   ] as const

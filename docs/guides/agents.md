@@ -828,30 +828,45 @@ security:
     filterStreamedPII: true
 ```
 
-A child agent that has no definition of its own uses the setting of the agent
-that starts it. In hosted runs, so does a saved child agent whose code sets
-`security` to a value that cannot be read, such as an imported constant. The
-agent logs a warning. Write the setting out in the agent definition to avoid this.
+With the option on, sub-agents are masked too. Whether a sub-agent takes the
+setting over depends on how it runs:
+
+- **Inside the agent that starts it:** a sub-agent without its own
+  `filterStreamedPII` takes the setting over, and passes it on to its own
+  sub-agents. This covers `delegates`, `invoke_agent` and agents used as tools.
+  `filterStreamedPII: false` in the sub-agent keeps its stream unmasked.
+- **As its own project run:** the sub-agent needs its own `filterStreamedPII: true`.
+  A hosted run can start a saved agent this way when that agent uses tools from
+  its project. The answer it returns to your agent is masked, but its own stream
+  and saved conversation are not. The run logs a warning.
+
+A hosted run reads a saved sub-agent's setting from its frontmatter. It cannot
+evaluate code, so it masks a sub-agent whose code names `filterStreamedPII`. For
+any other `security` in the source, it logs a warning and uses the setting of the
+agent that starts the sub-agent.
 
 `filterStreamedPII` must be `true` or `false`, otherwise creating the agent
 throws an error. Any other unknown `security` value or setting has no effect.
 The agent keeps its default protections and logs a warning that names the setting.
 
-| Data                      | Label           | What the agent masks                                                                                                                                                                                                                |
-| ------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Email address             | `[EMAIL]`       | Addresses such as `user@example.com`. An SSH remote such as `git@example.com:org/repo.git` stays as it is.                                                                                                                          |
-| Phone number              | `[PHONE]`       | 10-digit numbers with at least one separator, such as `(555) 123-4567`, `555-123-4567` and `555 1234567`, with or without a country code such as `+1`. Also numbers with a leading `+` and 10 to 15 digits, such as `+15551234567`. |
-| US Social Security number | `[SSN]`         | Numbers written as `123-45-6789`.                                                                                                                                                                                                   |
-| Card number               | `[CREDIT_CARD]` | 16-digit numbers, and 15-digit numbers that start with 34 or 37, that pass the card checksum.                                                                                                                                       |
+| Data                      | Label           | What the agent masks                                                                                                                                                                                             |
+| ------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Email address             | `[EMAIL]`       | Addresses such as `user@example.com`. An SSH remote such as `git@example.com:org/repo.git` stays as it is.                                                                                                       |
+| Phone number              | `[PHONE]`       | 10-digit numbers with at least one separator, such as `(555) 123-4567`, `555-123-4567` and `555 1234567`, with or without a country code such as `+1`. Also 10 digits with a leading `+`, such as `+5551234567`. |
+| US Social Security number | `[SSN]`         | Numbers written as `123-45-6789`.                                                                                                                                                                                |
+| Card number               | `[CREDIT_CARD]` | 16-digit numbers, and 15-digit numbers that start with 34 or 37, that pass the card checksum.                                                                                                                    |
 
-Two kinds of 10-digit numbers are not masked as phone numbers:
+Three kinds of numbers are not masked as phone numbers:
 
 - **10 digits without a separator or a leading `+`**, such as `1766789012`. These
   are often timestamps, order numbers or IDs in URLs.
 - **A single dot after the first 3 digits**, such as `555.1234567`. This looks like
   a decimal number.
+- **A leading `+` and 11 to 15 digits without a separator**, such as
+  `+15551234567`. With a separator after the country code, as in `+1 5551234567`,
+  the number is masked.
 
-Any other number with phone separators is masked wherever it appears, including
+Any other 10-digit number with phone separators is masked wherever it appears, including
 in a URL. International numbers with other groupings, such as
 `+44 20 7946 0958`, are not masked.
 
@@ -859,7 +874,8 @@ With streaming masking on, the agent holds text that could be part of a
 match, even if the provider splits an address across chunks. The stream,
 `onChunk`, run events and saved assistant message receive the same masked
 text. Chunk boundaries can differ from the provider's. The filter applies
-to each text segment separately. It does not scan tool inputs or results.
+to each text segment separately. It does not scan tool inputs or results, except
+for the answer of a sub-agent that ran as its own project run.
 
 Reasoning text is not masked, even with `filterStreamedPII: true`. If a model
 returns reasoning, do not show or store it where personal data must not appear.
@@ -867,10 +883,12 @@ returns reasoning, do not show or store it where personal data must not appear.
 If you also set `outputSchema`, the agent holds each complete JSON text
 segment before sending it. In structured output, streamed or complete, the agent
 masks strings and object keys. Numbers and booleans stay as they are, so fields
-such as timestamps stay valid for their schema. Two cases fail with an error:
+such as timestamps stay valid for their schema. Only the masked text changes. The rest
+of the JSON keeps its spacing and number format.
 
-- A number that is a valid card number. Use a string for that field.
-- Two keys that are the same after masking. Return this data as a list.
+If two keys of an object get the same label, the agent numbers them: `[EMAIL]`,
+`[EMAIL_2]`. A number that is a valid card number cannot be replaced by a label, so
+the answer fails with an error. Use a string for that field.
 
 Set `security: false` in code to keep the original text everywhere. This also
 disables the default prompt injection check. Use it only with trusted input.

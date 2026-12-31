@@ -16,6 +16,8 @@ export type ProjectChildSelection = {
   signal?: AbortSignal;
   observationDeadline?: AbortSignal;
   publishParentRunEvents?: (events: InvokeAgentChildRunProgressEvent[]) => Promise<void> | void;
+  /** Called when the child runs as its own project run. */
+  onAdmitted?: () => void;
   overrides: Partial<
     Pick<
       HostedChildForkToolInput,
@@ -386,6 +388,7 @@ async function waitForOutcome(input: ProjectChildRequest, admitted: Child): Prom
 export async function runProjectChild(input: ProjectChildRequest) {
   const admitted = await admitProjectChild(input);
   if (!admitted) return undefined;
+  input.selection.onAdmitted?.();
   await publishProgress(input, admitted, "pending");
   const run = await waitForOutcome(input, admitted);
   if (run.status === "completed" && run.output === undefined) {

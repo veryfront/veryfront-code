@@ -11,6 +11,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { AgentSecurityConfig } from "../agent-security-config.ts";
 import type { CreateSandboxBashTool } from "#veryfront/sandbox";
 import {
   type ApplicationErrorContext,
@@ -2306,7 +2307,7 @@ Deno.test("hosted child execution config reads a same-ID agent in another projec
   assert(!systemIncludes(config.system, "LOCAL DEPLOYMENT INSTRUCTIONS"));
 });
 
-Deno.test("a saved child uses its caller's security when its code cannot be read", async () => {
+Deno.test("a child without a readable setting takes over only its caller's streaming masking", async () => {
   const masked = { output: { filterStreamedPII: true } };
   const unmasked = { output: { filterStreamedPII: false } };
   const document = API_AGENT_SOURCE_DOCUMENTS.tool_ids_typescript;
@@ -2314,15 +2315,28 @@ Deno.test("a saved child uses its caller's security when its code cannot be read
     const [source, caller, expected] of [
       ["agent({ security: SECURITY })", masked, masked],
       ["agent({ security: SECURITY })", undefined, undefined],
-      ["agent({ security: SECURITY })", unmasked, unmasked],
+      ["agent({ security: SECURITY })", unmasked, undefined],
       [null, masked, masked],
-      ["agent({ security: false })", masked, undefined],
-      ["agent({})", masked, undefined],
+      ["agent({ security: false })", masked, masked],
+      ["agent({})", masked, masked],
+      ["agent({})", { ...masked, other: 1 }, masked],
+      // Code that names the option is masked, whatever its value.
       ["agent({ security: { output: { filterStreamedPII: on } } })", undefined, masked],
+      ["---\nname: A\n---\nAnswer.", masked, masked],
+      [
+        "---\nsecurity: { output: { filterStreamedPII: false } }\n---\nAnswer.",
+        masked,
+        unmasked,
+      ],
     ] as const
   ) {
     const config = await withMockFetch(
-      () => Promise.resolve(Response.json({ ...document, source, source_path: "agents/a.ts" })),
+      () =>
+        Promise.resolve(Response.json({
+          ...document,
+          source,
+          source_path: source?.startsWith("---") ? "agents/a.md" : "agents/a.ts",
+        })),
       () =>
         veryfrontCloudAgentServiceInternals.resolveHostedChildAgentExecutionConfig(
           {
@@ -2344,7 +2358,7 @@ Deno.test("a saved child uses its caller's security when its code cannot be read
           document.id,
           "target-project",
           undefined,
-          caller,
+          caller as AgentSecurityConfig | undefined,
         ),
     );
     assertEquals(config?.security, expected, `${source} with ${JSON.stringify(caller)}`);

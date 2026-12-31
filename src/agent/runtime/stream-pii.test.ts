@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
+import { tool } from "#veryfront/tool";
 import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import {
   __registerLogRecordEmitter,
@@ -14,14 +15,22 @@ import { encodeConversationRunEvents } from "../conversation/run-events.ts";
 import {
   createStreamingPIIFilter,
   filterOutputPII,
+  filterStructuredPII,
   OutputFilter,
 } from "../middleware/security/validator.ts";
-import { type AgentResponse, getTextFromParts, type Message } from "../types.ts";
+import {
+  type Agent,
+  type AgentConfig,
+  type AgentResponse,
+  getTextFromParts,
+  type Message,
+} from "../types.ts";
 import { createRuntimeAgentDefinitionFromAgent } from "../project/agent-runtime.ts";
 import {
   getRuntimeAgentMarkdownDefinitionSchema,
   parseRuntimeAgentMarkdownDefinition,
 } from "./agent-definition.ts";
+import { createInvokeAgentTool } from "./agent-delegation.ts";
 import { createRuntimeAgentFromMarkdownDefinition } from "./agent-markdown-adapter.ts";
 import { AgentRuntime } from "./index.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
@@ -74,6 +83,12 @@ describe("streamed assistant PII", () => {
       "id-1766789012",
       "2026-12-31 1766789012",
       "12:30 1766789012",
+      // `+` and 11 to 15 digits without a separator.
+      "+15551234567",
+      "+442079460958",
+      "+123456789012345",
+      "+1555-123-4567",
+      "[Call](tel:+15551234567) 1766789012",
     ].map((text): [string, string] => [text, text]),
     // The user@host part of an SSH remote is not an email address.
     ...[
@@ -85,8 +100,6 @@ describe("streamed assistant PII", () => {
       "git@example.com:.dotfiles",
     ].map((text): [string, string] => [text, text]),
     ["+1 555 123 4567", "[PHONE]"],
-    ["+15551234567", "[PHONE]"],
-    ["+442079460958", "[PHONE]"],
     ["+1 5551234567", "[PHONE]"],
     ["+1 (555) 123-4567", "[PHONE]"],
     ["+1-555-123-4567", "[PHONE]"],
@@ -96,8 +109,8 @@ describe("streamed assistant PII", () => {
     ["555-123-4567", "[PHONE]"],
     ["555.123.4567", "[PHONE]"],
     ["555 123 4567", "[PHONE]"],
-    ["Call (555-123-4567) or +15551234567, ok?", "Call ([PHONE]) or [PHONE], ok?"],
-    ["[Call](tel:+15551234567) 1766789012", "[Call](tel:[PHONE]) 1766789012"],
+    ["Call (555-123-4567) or +1 5551234567, ok?", "Call ([PHONE]) or [PHONE], ok?"],
+    ["[Call](tel:+1-555-123-4567) 1766789012", "[Call](tel:[PHONE]) 1766789012"],
     ["555-1234567", "[PHONE]"],
     ["555 1234567", "[PHONE]"],
     ["555123-4567", "[PHONE]"],
@@ -120,6 +133,11 @@ describe("streamed assistant PII", () => {
     ["Mail git@example.com: open", "Mail [EMAIL]: open"],
     ["Mail git@example.com:", "Mail [EMAIL]:"],
     ["support@example.com:help", "[EMAIL]:help"],
+    // A plain 10-digit number next to a card does not make it part of an ID.
+    ["4242424242424242-1766789012", "[CREDIT_CARD]-1766789012"],
+    ["1766789012-4242424242424242", "1766789012-[CREDIT_CARD]"],
+    ["378282246310005.555.1234567", "[CREDIT_CARD].555.1234567"],
+    ["4242424242424242-17667", "4242424242424242-17667"],
     ["SSN 123-45-6789, card 4242424242424242", "SSN [SSN], card [CREDIT_CARD]"],
   ];
 
@@ -164,8 +182,28 @@ describe("streamed assistant PII", () => {
       '{"a":[{"user@example.org":{"b":"user@example.org"}}]}',
       '{"a":[{"[EMAIL]":{"b":"[EMAIL]"}}]}',
     ],
-    ['{"a@example.org":1,"b@example.org":2}', new Error("same after masking")],
-    ['{"[EMAIL]":1,"b@example.org":2}', new Error("same after masking")],
+    // Keys with the same label are numbered, without reusing an existing key.
+    ['{"a@example.org":1,"b@example.org":2}', '{"[EMAIL]":1,"[EMAIL_2]":2}'],
+    ['{"[EMAIL]":1,"b@example.org":2}', '{"[EMAIL]":1,"[EMAIL_2]":2}'],
+    ['{"b@example.org":2,"[EMAIL]":1}', '{"[EMAIL_2]":2,"[EMAIL]":1}'],
+    [
+      '{"a@example.org":1,"[EMAIL_2]":2,"b@example.org":3,"c@example.org":4}',
+      '{"[EMAIL]":1,"[EMAIL_2]":2,"[EMAIL_3]":3,"[EMAIL_4]":4}',
+    ],
+    [
+      '{"to a@example.org now":1,"to b@example.org now":2,"555-123-4567":3,"555-123-4568":4}',
+      '{"to [EMAIL] now":1,"to [EMAIL] now_2":2,"[PHONE]":3,"[PHONE_2]":4}',
+    ],
+    [
+      '{"list":[{"a@example.org":1},{"b@example.org":2}]}',
+      '{"list":[{"[EMAIL]":1},{"[EMAIL]":2}]}',
+    ],
+    // Only the masked places change.
+    [
+      '{ "id": 1234567890123456789, "v": 1.0, "e": 1E2,\n "to": "user@example.org", "s": "\\u00e9\\/" }',
+      '{ "id": 1234567890123456789, "v": 1.0, "e": 1E2,\n "to": "[EMAIL]", "s": "\\u00e9\\/" }',
+    ],
+    ['{"a":"user\\u0040example.org \\"x\\""}', '{"a":"[EMAIL] \\"x\\""}'],
     ['{"card":4242424242424242}', new Error("contains a card number")],
     ['{"card":[-4242424242424242]}', new Error("contains a card number")],
     ['{"card":4.242424242424242e15}', new Error("contains a card number")],
@@ -174,6 +212,8 @@ describe("streamed assistant PII", () => {
     ...[
       '{"card":4242424242424241}',
       '{"seconds":1766789012,"ms":1766789012345,"us":1766789012345674}',
+      '{"id":1234567890123456789}',
+      '{ "id" : 1234567890123456789,\n  "v": 1.0, "s": "\\u00e9 \\" \\\\" }',
       '{"phone":15551234567,"ratio":0.4242424242424242,"n":-1.5,"ok":true,"none":null}',
     ].map((json): [string, string] => [json, json]),
   ];
@@ -472,6 +512,104 @@ describe("streamed assistant PII", () => {
     });
   }
 
+  it("numbers the same keys in the parsed object and in its text", () => {
+    const text = '{"a@example.org":1,"[EMAIL]":2,"b@example.org":{"c@example.org":3}}';
+    assertEquals(filterStructuredPII(JSON.parse(text)), JSON.parse(filterOutputPII(text, true)));
+  });
+
+  it("keeps every value when many keys get the same label", () => {
+    const entries = Array.from({ length: 20_000 }, (_, index) => [`u${index}@example.org`, index]);
+    const masked = JSON.parse(filterOutputPII(JSON.stringify(Object.fromEntries(entries)), true));
+    assertEquals(Object.values(masked), entries.map(([, index]) => index));
+    assertEquals(Object.keys(masked).at(-1), "[EMAIL_20000]");
+  });
+
+  const contact = "Contact user@example.org";
+  const deltas = (events: unknown) =>
+    [...JSON.stringify(events).matchAll(/"type":"text-delta"[^}]*?"delta":"([^"]*)"/g)]
+      .map((match) => match[1]).join("");
+  const readStream = async (assistant: Agent) =>
+    (await (await assistant.stream({ input: "Contact?" })).toDataStreamResponse().text())
+      .split("\n").filter((line) => line.startsWith("data: {"))
+      .map((line) => JSON.parse(line.slice(6)));
+  /** An agent that answers with an address, after asking a sub-agent if it has one. */
+  const contactAgent = (id: string, security: AgentConfig["security"], subAgent?: Agent) => {
+    const published: unknown[] = [];
+    const model = scriptedModel([
+      ...(subAgent ? [{ toolCalls: [{ id: "call-1", name: "ask", input: {} }] }] : []),
+      { text: contact },
+      { text: contact },
+    ]);
+    const ask = tool({
+      id: "ask",
+      description: "Ask the sub-agent.",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      execute: (_input, context) =>
+        createInvokeAgentTool({ resolveAgent: () => subAgent }).execute(
+          { agent_id: subAgent!.id, description: "Ask", prompt: "Contact?" },
+          {
+            ...context,
+            toolCallId: "call-1",
+            publishDataEvent: (event: unknown) => void published.push(event),
+          },
+        ),
+    });
+    const assistant = agent({
+      id,
+      system: "Answer.",
+      model: model.modelId,
+      memory: { type: "conversation" },
+      ...(subAgent ? { tools: { ask } } : {}),
+      ...(security === undefined ? {} : { security }),
+      resolveModelTransport: async () => ({ model }),
+    });
+    return { assistant, published };
+  };
+  const delegationCases: Array<
+    [caller: AgentConfig["security"], own: AgentConfig["security"], expected: string]
+  > = [
+    [undefined, undefined, contact],
+    [undefined, MASK_STREAMS, "Contact [EMAIL]"],
+    [MASK_STREAMS, undefined, "Contact [EMAIL]"],
+    [MASK_STREAMS, {}, "Contact [EMAIL]"],
+    [MASK_STREAMS, false, contact],
+    [MASK_STREAMS, { output: { filterStreamedPII: false } }, contact],
+    [false, undefined, contact],
+  ];
+  for (const nested of [false, true]) {
+    for (const mode of ["stream", "generate"] as const) {
+      for (const [caller, own, expected] of delegationCases) {
+        it(`${mode}() with ${JSON.stringify(caller)} runs a ${nested ? "nested " : ""}sub-agent with ${JSON.stringify(own)} as "${expected}"`, async () => {
+          const child = contactAgent("mask-child", own);
+          // An agent without a setting passes its caller's on.
+          const middle = nested
+            ? contactAgent("mask-middle", undefined, child.assistant)
+            : undefined;
+          const coordinator = contactAgent(
+            "mask-caller",
+            caller,
+            (middle ?? child).assistant,
+          );
+          if (mode === "generate") await coordinator.assistant.generate({ input: "Contact?" });
+          else {
+            // The caller's own setting covers its answer, also when it repeats its sub-agent.
+            const answer = caller === MASK_STREAMS ? "Contact [EMAIL]" : contact;
+            assertEquals(deltas(await readStream(coordinator.assistant)), answer);
+            assertEquals(
+              reply(await coordinator.assistant.getMemory().getMessages()),
+              answer,
+            );
+          }
+          assertEquals(deltas((middle ?? coordinator).published), expected);
+          // A later run of its own does not keep the caller's setting.
+          if (own === undefined) {
+            assertEquals(deltas(await readStream(child.assistant)), contact);
+          }
+        });
+      }
+    }
+  }
+
   it("still blocks prompt injection in a streamed turn by default", async () => {
     const model = scriptedModel([{ text: "unused" }]);
     const assistant = agent({
@@ -515,6 +653,7 @@ describe("streamed assistant PII", () => {
         [null, "security"],
         [{ filterStreamedPII: true }, "security.filterStreamedPII"],
         [{ output: "mask" }, "security.output"],
+        [{ output: undefined }, "security.output"],
         [{ output: { filterStreamedPii: true } }, "security.output.filterStreamedPii"],
         [Object.create(MASK_STREAMS), "security.output"],
         [
@@ -569,6 +708,10 @@ describe("streamed assistant PII", () => {
   it("carries the setting from code and Markdown agents into their serialized definition", async () => {
     const code = agent({ id: "code-mask", system: "Answer.", security: MASK_STREAMS });
     assertEquals((await createRuntimeAgentDefinitionFromAgent(code)).security, MASK_STREAMS);
+    const off = agent({ id: "code-mask-off", system: "Answer.", security: false });
+    assertEquals((await createRuntimeAgentDefinitionFromAgent(off)).security, {
+      output: { filterStreamedPII: false },
+    });
 
     const parse = (security: string) =>
       parseRuntimeAgentMarkdownDefinition({

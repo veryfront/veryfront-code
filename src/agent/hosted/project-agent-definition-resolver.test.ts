@@ -370,33 +370,24 @@ describe("project agent definition document fields", () => {
     );
   });
 
-  const sourceCases: Array<[source: string | null, setting: "own" | "inherit" | "warn"]> = [
-    ['agent({ system: "Set security: mask" }) // security: SEC', "own"],
-    ["agent({ security: false })", "own"],
-    ["agent({ security: {} , system: `a` })", "own"],
-    ['agent({ "security": { output: {} } as const })', "own"],
-    ["agent({ tools: { scan: tool({ security: level }) } })", "own"],
-    [null, "inherit"],
-    ["agent({ ...shared })", "inherit"],
-    ["agent(config)", "inherit"],
-    ["createSupport()", "inherit"],
-    ["agent({ security: SECURITY })", "warn"],
-    ["agent<Output>({ security })", "warn"],
-    ["agent({ security: on ? false : undefined })", "warn"],
-    ["agent({ security: { output } })", "warn"],
-    ["agent({ security: { ...shared } })", "warn"],
-    ["agent({ get security() { return shared; } })", "warn"],
-    ['agent({ ["security"]: SECURITY })', "warn"],
-    ["const config = { security: SECURITY }; agent(config)", "warn"],
-    ["config.security = SECURITY; agent(config)", "warn"],
-    // A quote or comment sign inside a regular expression or template hides nothing.
-    ["const quote = /[\"'`]|\\/*/; agent({ system: `a ${`b`} c`, security: SECURITY })", "warn"],
-    ["agent({ tools: [{ a: 1 }], security: null } satisfies Config)", "own"],
-    ["agent({ security: SECURITY ", "warn"],
-    ["agent({ tools: ", "inherit"],
+  const code = "agents/a.ts";
+  const sourceCases: Array<[source: string | null, path: string, warns: boolean]> = [
+    [null, code, false],
+    ["agent({ ...shared })", code, false],
+    ["agent({ securityLevel: 1 })", code, false],
+    ["Answer.", "agents/a.md", false],
+    ["agent({ security: SECURITY })", code, true],
+    ["agent({ security: false })", code, true],
+    ["make({ security: STRICT })", code, true],
+    ["vf.agent({ security: STRICT })", code, true],
+    ["const a = agent({}); a.config.security = STRICT;", code, true],
+    ["Object.assign(config, { security: STRICT }); agent(config)", code, true],
+    ['const s = (u) => u.replace(/^https?:\\/\\//, ""); agent({ security: STRICT })', code, true],
+    ['const s = (u) => u.replace(/\\)/g, ""); agent({ security: STRICT })', code, true],
+    ["agent({ system: `a ${`it's`} b`, security: STRICT })", code, true],
   ];
-  sourceCases.forEach(([source, setting], index) => {
-    it(`reads the security of code ${JSON.stringify(source)} as ${setting}`, async () => {
+  sourceCases.forEach(([source, source_path, warns], index) => {
+    it(`${warns ? "warns" : "is silent"} about the security of ${JSON.stringify(source)}`, async () => {
       const warnings: string[] = [];
       __registerLogRecordEmitter((entry) => {
         if (entry.level === "warn") warnings.push(entry.message);
@@ -410,22 +401,16 @@ describe("project agent definition document fields", () => {
             projectId,
             agentId: id,
             fetch: stubFetch(
-              Response.json({
-                ...DOCS.tool_ids_typescript,
-                id,
-                source,
-                source_path: "agents/a.ts",
-              }),
+              Response.json({ ...DOCS.tool_ids_typescript, id, source, source_path }),
               [],
             ),
           });
         const definition = await read("project-a");
         await read("project-a");
         assertEquals(definition.security, undefined);
-        assertEquals(definition.inheritSecurity, setting === "own" ? undefined : true);
-        assertEquals(warnings.length, setting === "warn" ? 1 : 0);
+        assertEquals(warnings.length, warns ? 1 : 0);
         await read("project-b");
-        assertEquals(warnings.length, setting === "warn" ? 2 : 0);
+        assertEquals(warnings.length, warns ? 2 : 0);
       } finally {
         __resetLogRecordEmitterForTests();
       }

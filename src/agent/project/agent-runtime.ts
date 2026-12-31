@@ -397,7 +397,13 @@ export async function createRuntimeAgentDefinitionFromAgent(
       ? {}
       : { knowledgeSearchFirst: config.knowledgeSearchFirst }),
     // Hosted runs keep the default protections, so `false` is not carried over.
-    ...(config.security ? { security: config.security } : {}),
+    // A definition has no `security: false`. Keep that streamed answers are not masked,
+    // so that a sub-agent does not take over masking from its caller.
+    ...(config.security === false
+      ? { security: { output: { filterStreamedPII: false } } }
+      : config.security
+      ? { security: config.security }
+      : {}),
     ...(config.toolApproval === undefined
       ? {}
       : { toolApproval: describeAgentToolApprovalRules(config.toolApproval, runtimeAgent.id) }),
