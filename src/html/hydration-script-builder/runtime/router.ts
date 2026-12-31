@@ -1299,6 +1299,10 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     reload: () => window.location.reload(),
   };
 
+  // The hydration router owns rendering and navigation when its runtime is available.
+  // A file host can start the built router before this runtime finishes loading.
+  window.veryFrontRouter?.destroy?.();
+  delete window.veryFrontRouter;
   window.__veryfrontRouter = router;
 
   // Route useRouter().push/replace/navigate (from veryfront/router) through the

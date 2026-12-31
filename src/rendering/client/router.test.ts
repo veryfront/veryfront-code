@@ -1,7 +1,7 @@
 import { JSDOM } from "npm:jsdom@28.0.0";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { VeryfrontRouter } from "./router.ts";
+import { boot, VeryfrontRouter } from "./router.ts";
 import type { RevalidateContext } from "./router.ts";
 import { getNavigationStore } from "./navigation-store.ts";
 import type { RouteData } from "#veryfront/routing";
@@ -922,6 +922,61 @@ describe("rendering/client/VeryfrontRouter — soft same-route navigation", () =
       assertEquals(receivedIsPopState, false, "forward navigations scroll to top");
       assertEquals(receivedScrollY, 0, "an unvisited path has no stored scroll offset");
     } finally {
+      restore();
+    }
+  });
+});
+
+describe("built router ownership", () => {
+  it("leaves boot and the navigator to the active hydration router", () => {
+    const restore = installDom("https://example.com/");
+    const globals = globalThis as unknown as { __veryfrontRouter?: unknown };
+    try {
+      globals.__veryfrontRouter = {};
+      assertEquals(boot(), null);
+    } finally {
+      delete globals.__veryfrontRouter;
+      delete globalThis.veryFrontRouter;
+      restore();
+    }
+  });
+
+  it("does not attach a deferred built router after hydration takes ownership", () => {
+    const restore = installDom("https://example.com/");
+    const globals = globalThis as unknown as { __veryfrontRouter?: unknown };
+    const router = new VeryfrontRouter();
+    try {
+      globals.__veryfrontRouter = {};
+      router.init();
+      // deno-lint-ignore no-explicit-any
+      assertEquals((router as any).root, null);
+    } finally {
+      router.destroy();
+      delete globals.__veryfrontRouter;
+      restore();
+    }
+  });
+
+  it("caches initial rendered HTML for a return through history", async () => {
+    const restore = installDom("https://example.com/");
+    const router = new VeryfrontRouter();
+    try {
+      document.getElementById("root")!.innerHTML = "<h1>Home</h1>";
+      const data = document.createElement("script");
+      data.setAttribute("data-veryfront-page", "");
+      data.textContent = "{}";
+      document.body.append(data);
+      router.init();
+      const rendered: unknown[] = [];
+      // deno-lint-ignore no-explicit-any
+      const internal = router as any;
+      internal.pageTransition.updatePage = (data: RouteData) => rendered.push(data.html);
+      internal.pageLoader.setCache("/about", { html: "<h1>About</h1>" });
+      await router.navigate("/about");
+      await router.navigate("/", { history: "none" });
+      assertEquals(rendered, ["<h1>About</h1>", "<h1>Home</h1>"]);
+    } finally {
+      router.destroy();
       restore();
     }
   });

@@ -1,9 +1,6 @@
 import { prepareFrameworkTitlesForReact } from "#veryfront/html/client-head-manager.ts";
 import { rendererLogger } from "#veryfront/utils";
 import { getNavigationStore, type HistoryMode, type NavigateOptions } from "./navigation-store.ts";
-import ReactDOM from "react-dom/client";
-import type { Root } from "react-dom/client";
-import type { GlobalWithReactDOM } from "#veryfront/types/global-guards.ts";
 import {
   documentRequiresFullNavigation,
   extractPageDataFromScript,
@@ -34,6 +31,7 @@ declare global {
 
 interface GlobalWithRouter {
   veryFrontRouter?: VeryfrontRouter;
+  __veryfrontRouter?: unknown;
 }
 
 export type { RouteData, SpaPageData };
@@ -107,7 +105,7 @@ function scrollToHash(hash: string): void {
 export class VeryfrontRouter {
   private baseUrl: string;
   private currentPath: string;
-  private root: Root | null = null;
+  private root: HTMLElement | null = null;
   /** The current document can only be left through the browser's document loader. */
   private leavesByDocumentNavigation = false;
   /** Path and query of the page on the screen. The address bar can already be ahead of it. */
@@ -171,7 +169,9 @@ export class VeryfrontRouter {
     // Attach this router as the navigation implementation behind the shared
     // store, so `useRouter().push`/`replace` (in the React bundle) route through
     // real navigation. `navigate` accepts the store's options object directly.
-    getNavigationStore().setNavigator((href, options) => this.navigate(href, options));
+    if (!(globalThis as GlobalWithRouter).__veryfrontRouter) {
+      getNavigationStore().setNavigator((href, options) => this.navigate(href, options));
+    }
   }
 
   registerNavigationHandler(handler: SpaNavigationHandler): void {
@@ -213,6 +213,7 @@ export class VeryfrontRouter {
   }
 
   init(): void {
+    if ((globalThis as GlobalWithRouter).__veryfrontRouter) return;
     logger.debug("Initializing client-side router");
 
     const rootElement = document.getElementById("root");
@@ -221,11 +222,9 @@ export class VeryfrontRouter {
       return;
     }
 
-    const ReactDOMToUse = (globalThis as typeof globalThis & GlobalWithReactDOM).ReactDOM ??
-      ReactDOM;
     prepareFrameworkTitlesForReact(document);
     this.leavesByDocumentNavigation = documentRequiresFullNavigation(document);
-    this.root = ReactDOMToUse.createRoot(rootElement);
+    this.root = rootElement;
 
     document.addEventListener("click", this.handleClick);
     globalThis.addEventListener("popstate", this.handlePopState);
@@ -241,6 +240,7 @@ export class VeryfrontRouter {
       const managedHead = snapshotClientRouteHead(document);
       this.pageLoader.setCache(this.currentPath, {
         ...pageData,
+        html: document.getElementById("root")?.innerHTML,
         managedHead,
         ...(managedHead.some((entry) => entry.tagName === "script") ||
             document.getElementById("root")?.querySelector("script")
@@ -505,6 +505,7 @@ export function boot(options: RouterBootOptions = {}): VeryfrontRouter | null {
   if (typeof window === "undefined" || !globalThis.document) return null;
 
   const globalWithRouter = globalThis as GlobalWithRouter;
+  if (globalWithRouter.__veryfrontRouter) return null;
   if (globalWithRouter.veryFrontRouter) return globalWithRouter.veryFrontRouter;
 
   const { slug: _slug, ...routerOptions } = options;

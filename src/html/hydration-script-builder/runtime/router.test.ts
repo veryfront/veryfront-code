@@ -63,6 +63,7 @@ interface RouterHarness {
 }
 
 interface HarnessOptions {
+  beforeRouter?: (window: RuntimeWindow) => void;
   pathname?: string;
   search?: string;
   hydrationData?: PageDataPayload;
@@ -384,6 +385,7 @@ function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
     setHMRRefreshTimestamp: () => {},
   } as unknown as ComponentLoader;
 
+  options.beforeRouter?.(window);
   const runtime = createRouterRuntime({
     env,
     logging,
@@ -2404,5 +2406,25 @@ describe("hydration-script-builder/runtime/router", () => {
         "history state already carries the page data; popstate must not refetch",
       );
     });
+  });
+});
+
+describe("built router handoff", () => {
+  it("retires an earlier built router before claiming navigation", () => {
+    let destroyed = 0;
+    const harness = createRouterHarness({
+      beforeRouter(window) {
+        window.veryFrontRouter = {
+          navigationSequence: 0,
+          isOpening: () => false,
+          destroy() {
+            destroyed++;
+          },
+        };
+      },
+    });
+    assertEquals(destroyed, 1);
+    assertEquals(harness.window.veryFrontRouter, undefined);
+    assertStrictEquals(harness.window.__veryfrontRouter, harness.router);
   });
 });
