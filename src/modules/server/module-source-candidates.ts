@@ -72,6 +72,7 @@ export function listModuleSourceCandidates(
   basePath: string,
   requestedModulePath: string = basePath,
   hostedRelease = false,
+  exactSource = false,
 ): ModuleSourceCandidates {
   const known = KNOWN_EXTENSION.exec(basePath);
   const requestedExtension = KNOWN_EXTENSION.exec(requestedModulePath)?.[1] ?? known?.[1] ?? null;
@@ -90,11 +91,13 @@ export function listModuleSourceCandidates(
     requestedExtension,
     exactPath: known ? basePath : null,
     // JSON is data, so a JSON address never falls back to a script.
-    groups: known?.[1] === "json" ? [] : listModuleSourceStems(stem, hostedRelease).map((path) =>
-      // The exact name also comes first under `src/`.
-      known && !hostedRelease && path === `src/${stem}`
-        ? [...new Set([`${path}.${known[1]}`, ...withExtensions(path)])]
-        : withExtensions(path)
-    ),
+    groups: exactSource || known?.[1] === "json"
+      ? []
+      : listModuleSourceStems(stem, hostedRelease).map((path) =>
+        // The exact name also comes first under `src/`.
+        known && !hostedRelease && path === `src/${stem}`
+          ? [...new Set([`${path}.${known[1]}`, ...withExtensions(path)])]
+          : withExtensions(path)
+      ),
   };
 }

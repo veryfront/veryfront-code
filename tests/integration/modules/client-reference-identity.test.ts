@@ -30,7 +30,10 @@ for (const extension of ["ts", "tsx", "js", "jsx", "mjs"]) {
       "/project",
       "scope",
     );
-    assertStringIncludes(source, `/_vf_modules/components/counter.${extension}.js#Counter`);
+    assertStringIncludes(
+      source,
+      `/_vf_modules/components/counter.${extension}.js?vf_source=exact#Counter`,
+    );
   });
 }
 
@@ -333,7 +336,10 @@ it("retains an extensionless hosted mjs import without a file listing", async ()
       clientBoundaries: true,
     });
     assertStringIncludes(prepared.module.source, "#Counter");
-    assertStringIncludes(prepared.module.source, "/_vf_modules/components/counter.mjs.js#Counter");
+    assertStringIncludes(
+      prepared.module.source,
+      "/_vf_modules/components/counter.mjs.js?vf_source=exact#Counter",
+    );
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -536,3 +542,58 @@ it("does not reuse hosted release responses cached under the older source lookup
     await release.dispose();
   }
 });
+
+for (
+  const runtime of [
+    { name: "local", isLocalProject: true, dev: true },
+    { name: "preview", isLocalProject: false, isProxyMode: true, mode: "preview" },
+    { name: "standalone", isLocalProject: true, releaseId: "rel-exact", mode: "production" },
+  ] as const
+) {
+  it(`refuses a generated reference to a missing source in ${runtime.name}`, async () => {
+    const dir = await makeTempDir();
+    try {
+      await Deno.mkdir(`${dir}/components`);
+      await Deno.mkdir(`${dir}/pages`);
+      await Deno.writeTextFile(`${dir}/pages/index.tsx`, 'import "../components/only.tsx";');
+      await Deno.writeTextFile(
+        `${dir}/components/only.tsx`,
+        'export const marker = "sibling-marker";',
+      );
+      const registered = await registerClientExports(
+        '"use client"; export const marker = "missing-marker";',
+        `${dir}/components/only.ts`,
+        dir,
+        "scope",
+      );
+      const reference = /\/_vf_modules\/[^"#]+/.exec(registered)![0];
+      const options = { projectId: "exact", projectDir: dir, adapter: denoAdapter, ...runtime };
+      const request = (address: string) => {
+        const url = new URL(address, "http://localhost");
+        if ("releaseId" in runtime) {
+          url.searchParams.set("vf_release", runtime.releaseId);
+          url.searchParams.set("vf_runtime", VERSION);
+        }
+        return new Request(url);
+      };
+      // A cached authored fallback must not answer the generated reference.
+      const authored = await serveModule(
+        request("/_vf_modules/components/only.ts.js"),
+        options,
+      );
+      assertEquals(authored.status, 200);
+      await authored.text();
+      const response = await serveModule(request(reference), options);
+      assertEquals(response.status, 404);
+      assertEquals((await response.text()).includes("sibling-marker"), false);
+      const again = await serveModule(
+        request("/_vf_modules/components/only.ts.js"),
+        options,
+      );
+      assertEquals(again.status, 200);
+      await again.text();
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+}

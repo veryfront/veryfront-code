@@ -20,7 +20,7 @@ type Files = Record<string, string>;
 
 const SERVER_ONLY = "server-only-table";
 const ISLAND =
-  '<veryfront-client-boundary data-client-ref="/_vf_modules/components/Counter.tsx.js#Counter"';
+  '<veryfront-client-boundary data-client-ref="/_vf_modules/components/Counter.tsx.js?vf_source=exact#Counter"';
 
 const FILES: Files = {
   "app/layout.tsx":

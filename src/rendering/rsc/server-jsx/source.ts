@@ -281,7 +281,7 @@ export async function registerClientExports(
   // tree. Register its exports for server callers, but keep its JSX types intact.
   edited = `/** @jsxImportSource react */\n${edited}`;
   if (exports.size === 0 && starNamespaces.length === 0) return edited;
-  const moduleUrl = `/_vf_modules/${path}.js`;
+  const moduleUrl = `/_vf_modules/${path}.js?vf_source=exact`;
   const imports = [...namespaces].map(([specifier, alias]) =>
     `import * as ${alias} from ${JSON.stringify(specifier)};`
   );

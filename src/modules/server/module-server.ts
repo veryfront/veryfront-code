@@ -345,6 +345,7 @@ async function addReleaseVersionToFallbackImports(
 }
 
 interface SourceLookupContext {
+  exactSource?: boolean;
   projectId?: string;
   projectSlug?: string | null;
   branch?: string | null;
@@ -745,6 +746,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         });
         return moduleRejected(method);
       }
+      const exactSource = url.searchParams.get("vf_source") === "exact";
       const filePathWithoutExt = modulePath.replace(/\.js$/i, "");
 
       let projectSlug = options.projectSlug ?? url.searchParams.get("project");
@@ -808,7 +810,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             branch,
             releaseId: options.releaseId!,
             // Do not reuse responses selected by another filename policy.
-            runtimeVersion: `${VERSION}:source-filenames-v2${
+            runtimeVersion: `${VERSION}:source-filenames-v2${exactSource ? ":exact" : ""}${
               requiresProductionManifestAdmission ? ":hosted" : ""
             }`,
             reactVersion: state.reactVersion,
@@ -883,6 +885,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
                   explicitReactVersion ?? REACT_DEFAULT_VERSION,
                 allowReservedProjectFallback: !requiresProductionManifestAdmission,
                 hostedRelease: requiresProductionManifestAdmission,
+                exactSource,
                 isLocalProject: options.isLocalProject,
               },
               modulePath,
@@ -1427,6 +1430,7 @@ async function findSourceFile(
     basePath,
     requestedModulePath,
     context.hostedRelease,
+    context.exactSource,
   );
   const basePathWithoutExt = candidates.stem;
 
@@ -1451,7 +1455,19 @@ async function findSourceFile(
     requestedExtension: candidates.requestedExtension,
     reactVersion,
     hostedRelease: context.hostedRelease,
+    exactSource: context.exactSource,
   });
+
+  if (context.exactSource) {
+    if (hasSourceMiss(missCacheKey)) return null;
+    const path = candidates.exactPath === null ? null : await findFirstExistingFile(
+      secureFs,
+      [join(projectDir, candidates.exactPath)],
+    );
+    if (path) return { path, isFrameworkFile: false };
+    rememberSourceMiss(missCacheKey);
+    return null;
+  }
 
   // Check embedded polyfills first (no filesystem access needed).
   // These cover both compiled-binary polyfills (node:async_hooks etc.)

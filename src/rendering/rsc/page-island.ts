@@ -271,7 +271,7 @@ export async function clientErrorBoundaryProps(
   }
   const modulePath = projectRelativePath(path, projectDir) + ".js";
   return {
-    "data-client-ref": `/_vf_modules/${modulePath}#default`,
+    "data-client-ref": `/_vf_modules/${modulePath}?vf_source=exact#default`,
     "data-rsc-error": "true",
     style: { display: "contents" },
   };

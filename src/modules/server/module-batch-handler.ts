@@ -117,8 +117,15 @@ async function findBatchProjectSource(
   projectDir: string,
   secureFs: ReturnType<typeof createSecureFs>,
 ): Promise<string | null> {
-  const basePath = modulePath.replace(/\.js$/, "");
-  const { exactPath, groups } = listModuleSourceCandidates(basePath, modulePath);
+  const address = new URL(modulePath, "http://module.invalid/");
+  const path = modulePath.split(/[?#]/, 1)[0];
+  const basePath = path.replace(/\.js$/, "");
+  const { exactPath, groups } = listModuleSourceCandidates(
+    basePath,
+    path,
+    false,
+    address.searchParams.get("vf_source") === "exact",
+  );
   for (const group of exactPath === null ? groups : [[exactPath], ...groups]) {
     const path = await findFirstExistingFile(secureFs, group.map((file) => join(projectDir, file)));
     if (path) return path;
@@ -531,7 +538,10 @@ async function loadModuleSource(
     };
   }
 
-  if (!basePath.startsWith("lib/")) {
+  if (
+    new URL(modulePath, "http://module.invalid/").searchParams.get("vf_source") === "exact" ||
+    !basePath.startsWith("lib/")
+  ) {
     rememberSourceMiss(missCacheKey);
     return null;
   }
