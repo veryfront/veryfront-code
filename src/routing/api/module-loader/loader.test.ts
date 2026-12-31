@@ -1686,9 +1686,22 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       const prepare = () =>
         prepareHandlerModule({ projectDir, modulePath, adapter: slow, config: undefined });
       const expiry = Promise.withResolvers<never>();
+      let expired: number | undefined;
       class Expiring extends ProjectBuildLimiter {
         override run<T>(...args: Parameters<typeof ProjectBuildLimiter.prototype.run<T>>) {
-          return Promise.race([super.run(...args), expiry.promise]);
+          return Promise.race([
+            super.run(...args),
+            expiry.promise.catch((error: unknown) => {
+              expired = args[2];
+              throw error;
+            }),
+          ]);
+        }
+        override waitFor<T>(work: Promise<T>, startedAt?: number) {
+          // The time of the first request is over for every other step too.
+          return startedAt !== undefined && startedAt === expired
+            ? expiry.promise
+            : super.waitFor(work, startedAt);
         }
       }
       const limiter = new Expiring();
@@ -1705,6 +1718,36 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         assertEquals(builds, 1);
       } finally {
         hold.resolve();
+        __setProjectBuildLimiterForTests(previous);
+        limiter.close();
+      }
+    });
+
+    it("answers with a finished build when no time is left to check its source", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "finished.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const { adapter } = snapshotAdapter({
+        fingerprint: "fingerprint-1",
+        identity: "branch:reuse-finished",
+      });
+      let waits = 0;
+      class LateCheck extends ProjectBuildLimiter {
+        override waitFor<T>(work: Promise<T>, startedAt?: number) {
+          // The request names the snapshot first, and waits for the check last.
+          return startedAt !== undefined && ++waits === 2
+            ? Promise.reject(new ProjectBuildLimitError("Out of time"))
+            : super.waitFor(work, startedAt);
+        }
+      }
+      const limiter = new LateCheck();
+      const previous = __setProjectBuildLimiterForTests(limiter);
+      try {
+        const options = { projectDir, modulePath, adapter, config: undefined };
+        assertMatch((await prepareHandlerModule(options)).source, /"one"/);
+        assertEquals(waits, 2);
+      } finally {
         __setProjectBuildLimiterForTests(previous);
         limiter.close();
       }
