@@ -684,12 +684,15 @@ const ROOT_BUNDLED_EXTENSIONS = new Set([
 ]);
 
 // The framework and ext-dev-ui-react both consume the application's React
-// generation. The root-bundled schema adapter also owns Zod. These remain
+// generation. The root-bundled schema adapter owns Zod, and the core
+// frontmatter extractor uses the Markdown parser and visitor. These remain
 // root dependencies when another extension uses them.
 const ROOT_SHARED_EXTENSION_DEPENDENCIES = new Set([
   "react",
   "react-dom",
   "zod",
+  "mdast-util-from-markdown",
+  "unist-util-visit",
 ]);
 
 it("EXTENSION_OWNED_DEPENDENCIES stays in sync with extension manifests", async () => {
@@ -754,13 +757,29 @@ describe("normalizeNpmPackageMetadata", () => {
     assertEquals(pkg.files, ["esm", "script", "bin", "README.md"]);
   });
 
+  it("retains the core frontmatter parser without the optional MDX extension", () => {
+    const dependencies = {
+      "mdast-util-from-markdown": "2.1.0",
+      "unist-util-visit": "5.1.0",
+    };
+    const pkg = normalizeNpmPackageMetadata({
+      dependencies: {
+        ...dependencies,
+        "@veryfront/ext-content-mdx": "0.1.1270",
+      },
+    });
+    assertEquals(pkg.dependencies, dependencies);
+    assertEquals(pkg.peerDependenciesMeta?.["@veryfront/ext-content-mdx"], {
+      optional: true,
+    });
+  });
+
   it("keeps MDX analysis dependencies out of automatic root npm installs", async () => {
     const analysisDependencies = {
       acorn: "8.17.0",
       "acorn-jsx": "5.3.2",
       micromark: "4.0.2",
       parse5: "8.1.1",
-      "mdast-util-from-markdown": "2.1.0",
       "mdast-util-mdx": "3.0.0",
       "micromark-extension-mdx-expression": "3.0.1",
       "micromark-extension-mdx-jsx": "3.0.2",

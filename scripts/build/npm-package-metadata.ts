@@ -122,7 +122,6 @@ export const EXTENSION_OWNED_DEPENDENCIES = [
 	// delegates to Sandbox and no longer declares this interpreter.
 	"just-bash",
 	"lightningcss",
-	"mdast-util-from-markdown",
 	"mdast-util-mdx",
 	"mdast-util-to-string",
 	"micromark",
@@ -153,7 +152,6 @@ export const EXTENSION_OWNED_DEPENDENCIES = [
 	"tw-animate-css",
 	"tailwindcss-animate",
 	"unified",
-	"unist-util-visit",
 	"vfile",
 	"ws",
 	"yaml",
