@@ -734,5 +734,16 @@
     "digests": {
       "./agent#Agent changed": "1c4c7838f98d"
     }
+  },
+  {
+    "reason": "Gate failures carry the label of the failed check",
+    "migration": "None. The new label property is optional.",
+    "compatible": true,
+    "breaks": [
+      "./eval#EvalGateFailureSummary changed"
+    ],
+    "digests": {
+      "./eval#EvalGateFailureSummary changed": "e122f8355902"
+    }
   }
 ]

@@ -9,7 +9,7 @@ import type {
   EvalRunProvenance,
 } from "./types.ts";
 import { runEvalReport } from "./run-report.ts";
-import { datasets, evalAgent, runEval } from "veryfront/eval";
+import { datasets, evalAgent, metrics, runEval } from "veryfront/eval";
 import { createEvalModelAccessDeniedError } from "./model-access.ts";
 
 const now = new Date("2026-06-21T01:02:03.004Z");
@@ -876,6 +876,74 @@ describe("runEvalReport single mode", () => {
 `,
       "gate-metric failures must render as JUnit <failure> children carrying the explanation or the evidence",
     );
+  });
+
+  it("carries the label and reason of a failed built-in check into every report", async () => {
+    const report = await runEval(
+      evalAgent({
+        id: "eval:total",
+        target: "agent:answers",
+        dataset: datasets.inline([{ id: "q1", input: "What is the total?" }]),
+        metrics: [
+          metrics.answer.contains({ text: "15.21" }).gate(),
+          metrics.answer.contains({ text: "16" }).gate(),
+          metrics.answer.regex({ pattern: "a|b" }).soft(),
+          metrics.ops.latency({ maxMs: 1 }).budget(),
+        ],
+        check(ctx) {
+          ctx.expect.outputContains("15.21").gate();
+        },
+      }),
+      { adapters: { agent: async () => ({ text: "The total is 16.", durationMs: 5 }) } },
+    );
+    const { adapters, writes } = createAdapters({ report });
+
+    await runEvalReport({
+      kind: "single",
+      projectDir: "/repo",
+      frameworkVersion: "1.2.3",
+      evalItem: createDiscoveredEval(),
+      targetKind: "agent",
+      target: "agent:answers",
+      targetAdapter: {},
+      junit: "artifacts/total.xml",
+    }, adapters);
+    const written = (suffix: string) =>
+      writes.find((write) => write.path.endsWith(suffix))?.content ?? "";
+
+    const summary = JSON.parse(written("summary.json"));
+    assertEquals(
+      summary.summary.gateFailures
+        .filter((failure: { name: string }) => failure.name !== "record.error")
+        .map((failure: { name: string; label?: string; explanation?: string }) => [
+          failure.name,
+          failure.label,
+          failure.explanation,
+        ]),
+      [
+        ["answer.contains", 'Answer contains "15.21"', 'Expected "15.21" in the answer.'],
+        ["ops.latency", "Latency within 1ms", "Expected at most 1 ms, but the run took 5 ms."],
+        ["expect.outputContains", undefined, 'Expected "15.21" in the answer.'],
+      ],
+    );
+
+    const junit = written("total.xml");
+    assertStringIncludes(
+      junit,
+      '<failure message="answer.contains failed">Answer contains &quot;15.21&quot;: Expected &quot;15.21&quot; in the answer.</failure>',
+    );
+    assertStringIncludes(
+      junit,
+      '<failure message="expect.outputContains failed">Expected &quot;15.21&quot; in the answer.</failure>',
+    );
+
+    const markdown = written("report.md");
+    const section = markdown.slice(markdown.indexOf("## Failed checks"));
+    assertEquals(section.split("\n").filter((line) => line.startsWith("| `")), [
+      '| `q1:1` | Answer contains "15.21" (`answer.contains`) | gate | failed | 0.00 | Expected "15.21" in the answer. |',
+      "| `q1:1` | Latency within 1ms (`ops.latency`) | budget | failed | 0.00 | Expected at most 1 ms, but the run took 5 ms. |",
+      '| `q1:1` | `expect.outputContains` | gate | failed | 0.00 | Expected "15.21" in the answer. |',
+    ]);
   });
 
   it("returns exit 1 when a passing report regresses against a stronger baseline", async () => {

@@ -12,6 +12,7 @@ import {
   isEvalRecord,
   normalizeEvalString,
 } from "./validation.ts";
+import { elide, quoteNames } from "./metric-labels.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
 import { renamedPlatformToolNameCounterpart } from "#veryfront/tool/platform-tool-renames.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
@@ -84,6 +85,15 @@ function countPasses(count: number, options: EvalToolCallCountOptions): boolean 
   return minPass && maxPass;
 }
 
+function describeExpectedCount(options: EvalToolCallCountOptions): string {
+  const calls = (count: number | undefined) => `${count} ${count === 1 ? "call" : "calls"}`;
+  const { min, max } = options;
+  if (options.exact !== undefined) return calls(options.exact);
+  if (max === undefined) return `at least ${calls(min)}`;
+  if (min === undefined) return `at most ${calls(max)}`;
+  return min === max ? calls(max) : `${min} to ${calls(max)}`;
+}
+
 export function validateEvalToolCallMatchOptions(options: EvalToolCallMatchOptions): void {
   if (!isEvalRecord(options)) {
     throw createEvalValidationError("Eval tool call match options must be an object");
@@ -141,6 +151,13 @@ export function isEvalToolFailed(toolCall: { status?: string; error?: string }):
     typeof toolCall.error === "string";
 }
 
+/** Say which tools failed. Tool errors stay out: they can hold private data. */
+export function failedToolsReason(failedTools: string[]): string {
+  return `Expected no failed tool calls, but ${failedTools.length} failed: ${
+    quoteNames(failedTools)
+  }.`;
+}
+
 export function evaluateCalledTool(
   record: EvalRecord,
   name: string,
@@ -164,9 +181,15 @@ export function evaluateCalledTool(
     if (!inputMatched) evidence.actualInputs = calls.map((call) => call.input);
   }
 
+  // The inputs stay in the evidence: a reason must not repeat tool arguments.
+  const explanation = calls.length === 0
+    ? `Expected a call to tool "${elide(name)}", but it was not called.`
+    : `Tool "${elide(name)}" was called, but never with the expected input.`;
+
   return {
     score: pass ? 1 : 0,
     pass,
+    ...(pass ? {} : { explanation }),
     evidence,
   };
 }
@@ -177,6 +200,9 @@ export function evaluateNotCalledTool(record: EvalRecord, name: string): ToolBeh
   return {
     score: pass ? 1 : 0,
     pass,
+    ...(pass
+      ? {}
+      : { explanation: `Expected no calls to tool "${elide(name)}", but found ${calls.length}.` }),
     evidence: { tool: name, calls: calls.length },
   };
 }
@@ -192,6 +218,11 @@ export function evaluateToolCallCount(
   return {
     score: pass ? 1 : 0,
     pass,
+    ...(pass ? {} : {
+      explanation: `Expected ${describeExpectedCount(options)} to tool "${
+        elide(name)
+      }", but found ${calls.length}.`,
+    }),
     evidence: {
       tool: name,
       calls: calls.length,

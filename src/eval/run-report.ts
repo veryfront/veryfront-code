@@ -394,10 +394,25 @@ function sortEvals(evals: DiscoveredEval[]): DiscoveredEval[] {
  * only, so a soft judge verdict and its explanation would otherwise stay in `results.jsonl`.
  */
 function collectJudgeFailures(report: EvalReport): EvalJudgeFailure[] {
+  return collectFailures(report, (result) => result.family === "judge");
+}
+
+/** Collect blocking failures of every other metric and check. The judge list covers the rest. */
+function collectCheckFailures(report: EvalReport): EvalJudgeFailure[] {
+  return collectFailures(
+    report,
+    (result) => result.family !== "judge" && result.severity !== "soft",
+  );
+}
+
+function collectFailures(
+  report: EvalReport,
+  include: (result: EvalMetricResult) => boolean,
+): EvalJudgeFailure[] {
   const failures: EvalJudgeFailure[] = [];
   for (const record of report.records) {
     for (const result of [...(record.metrics ?? []), ...(record.checks ?? [])]) {
-      if (result.family !== "judge" || result.skipped || result.pass !== false) continue;
+      if (!include(result) || result.skipped || result.pass !== false) continue;
       failures.push({
         recordId: record.id,
         exampleId: record.exampleId,
@@ -446,7 +461,7 @@ function markdownCell(value: string): string {
   return value.replaceAll("|", "\\|").replaceAll("\n", " ");
 }
 
-/** Longest judge explanation rendered in report.md. The full text stays in summary.json. */
+/** Longest explanation rendered in report.md. The full text stays in summary.json. */
 const MAX_EXPLANATION_LENGTH = 500;
 
 /**
@@ -563,16 +578,21 @@ function createEvalMarkdownReport(
     );
   }
 
-  const judgeFailures = collectJudgeFailures(report);
-  if (judgeFailures.length > 0) {
+  for (
+    const [title, failures] of [
+      ["Failed checks", collectCheckFailures(report)],
+      ["Failed judge metrics", collectJudgeFailures(report)],
+    ] as const
+  ) {
+    if (failures.length === 0) continue;
     lines.push(
       "",
-      "## Failed judge metrics",
+      `## ${title}`,
       "",
       "| Example | Metric | Severity | Result | Score | Explanation |",
       "| --- | --- | --- | --- | ---: | --- |",
     );
-    for (const failure of judgeFailures) {
+    for (const failure of failures) {
       const name = `\`${markdownCell(failure.name)}\``;
       lines.push(
         `| \`${markdownCell(failure.recordId)}\` | ${
@@ -638,7 +658,9 @@ function failureMessage(result: EvalMetricResult): string {
 }
 
 function failureBody(result: EvalMetricResult): string {
-  if (result.explanation) return result.explanation;
+  if (result.explanation) {
+    return result.label ? `${result.label}: ${result.explanation}` : result.explanation;
+  }
   if (result.evidence) return JSON.stringify(result.evidence);
   return failureMessage(result);
 }

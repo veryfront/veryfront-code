@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { type EvalRecord, metrics } from "veryfront/eval";
+import { type EvalMetric, type EvalRecord, type EvalToolCall, metrics } from "veryfront/eval";
 
 function createRecord(overrides: Partial<EvalRecord> = {}): EvalRecord {
   return {
@@ -34,7 +34,7 @@ describe("eval/metrics", () => {
       severity: "gate",
       score: 1,
       pass: true,
-      label: "Answer matched the reference exactly",
+      label: "Answer matches the reference exactly",
     });
     assertEquals((await contains.evaluate(createRecord())).pass, true);
     assertEquals(
@@ -194,7 +194,11 @@ describe("eval/metrics", () => {
   it("fails operational budgets when measurements exceed the configured limits", async () => {
     const slow = await metrics.ops.latency({ maxMs: 10 }).budget().evaluate(createRecord());
     assertEquals(slow.pass, false, "a 42ms run must fail a maxMs of 10");
-    assertEquals(slow.explanation, undefined, "an over-budget failure is measured, not missing");
+    assertEquals(
+      slow.explanation,
+      "Expected at most 10 ms, but the run took 42 ms.",
+      "an over-budget failure is measured, not missing",
+    );
     assertEquals(
       slow.evidence,
       { durationMs: 42, maxMs: 10 },
@@ -215,7 +219,7 @@ describe("eval/metrics", () => {
     assertEquals(overTotal.pass, false, "16 total tokens must fail a maxTotal of 10");
     assertEquals(
       overTotal.explanation,
-      undefined,
+      "Expected at most 10 total tokens, but the run used 16.",
       "an over-limit failure is measured, not missing",
     );
     assertEquals(
@@ -300,7 +304,8 @@ describe("eval/metrics", () => {
         severity: "budget",
         score: 0,
         pass: false,
-        label: "Cost stayed under 0.5 credits",
+        label: "Cost within 0.5 credits",
+        explanation: "Expected at most 0.5 credits, but the run used 1.",
         evidence: {
           costCredits: 1,
           maxCredits: 0.5,
@@ -367,7 +372,7 @@ describe("eval/metrics", () => {
         severity: "gate",
         score: 1,
         pass: true,
-        label: 'Agent called tool "orders_lookup"',
+        label: 'Agent calls tool "orders_lookup"',
         evidence: {
           tool: "orders_lookup",
           calls: 1,
@@ -384,7 +389,7 @@ describe("eval/metrics", () => {
         severity: "gate",
         score: 1,
         pass: true,
-        label: 'Agent did not call tool "refunds_issue"',
+        label: 'Agent does not call tool "refunds_issue"',
         evidence: { tool: "refunds_issue", calls: 0 },
       },
     );
@@ -396,7 +401,7 @@ describe("eval/metrics", () => {
         severity: "gate",
         score: 1,
         pass: true,
-        label: 'Agent call count for tool "orders_lookup" was in range',
+        label: 'Call count for tool "orders_lookup" within range',
         evidence: { tool: "orders_lookup", calls: 1, expected: { exact: 1 } },
       },
     );
@@ -411,7 +416,8 @@ describe("eval/metrics", () => {
         severity: "gate",
         score: 0,
         pass: false,
-        label: 'Agent called tool "orders_lookup"',
+        label: 'Agent calls tool "orders_lookup"',
+        explanation: 'Tool "orders_lookup" was called, but never with the expected input.',
         evidence: {
           tool: "orders_lookup",
           calls: 1,
@@ -768,7 +774,7 @@ describe("eval/metrics", () => {
         severity: "soft",
         score: 0.5,
         pass: true,
-        label: "Knowledge citations were precise",
+        label: "Knowledge citation precision",
         evidence: {
           tool: "search_knowledge",
           citations: [
@@ -796,7 +802,7 @@ describe("eval/metrics", () => {
         severity: "gate",
         score: 0.5,
         pass: true,
-        label: "Knowledge citations were complete",
+        label: "Knowledge citation recall",
         evidence: {
           tool: "search_knowledge",
           citations: [
@@ -851,7 +857,7 @@ describe("eval/metrics", () => {
         severity: "gate",
         score: 0.5,
         pass: true,
-        label: "Knowledge citations were precise",
+        label: "Knowledge citation precision",
         evidence: {
           tool: "veryfront__search_knowledge",
           citations: [
@@ -911,7 +917,7 @@ describe("eval/metrics", () => {
         score: 0.9,
         pass: true,
         explanation: "Answer is supported by the retrieved SSO runbook.",
-        label: "Answer was grounded in its sources",
+        label: "Answer is grounded in its sources",
         evidence: {
           tool: "veryfront__search_knowledge",
           evidenceCount: 1,
@@ -973,7 +979,7 @@ describe("eval/metrics", () => {
         score: 0.95,
         pass: true,
         explanation: "Compact knowledge result contains enough support for the answer.",
-        label: "Answer was grounded in its sources",
+        label: "Answer is grounded in its sources",
         evidence: {
           tool: "search_knowledge",
           evidenceCount: 2,
@@ -981,5 +987,297 @@ describe("eval/metrics", () => {
         },
       },
     );
+  });
+});
+
+const toolCallTrace = (...names: string[]) => ({
+  trace: {
+    events: [],
+    toolCalls: names.map((name): EvalToolCall => ({ name, status: "ok", input: {} })),
+  },
+});
+const retrieved = { retrievedContext: [{ source: "a.md" }, { source: "b.md" }] };
+
+type MissCase = {
+  metric: EvalMetric;
+  record: Partial<EvalRecord>;
+  label: string;
+  explanation: string;
+};
+
+/** One miss per built-in metric. A metric without a case here fails the completeness test. */
+const MISS_CASES: Record<string, MissCase> = {
+  "answer.exactMatch": {
+    metric: metrics.answer.exactMatch(),
+    record: { output: { text: "Lyon" } },
+    label: "Answer matches the reference exactly",
+    explanation: 'Expected the answer to equal "Paris".',
+  },
+  "answer.contains": {
+    metric: metrics.answer.contains({ text: "15.21" }),
+    record: { output: { text: "The total is 16." } },
+    label: 'Answer contains "15.21"',
+    explanation: 'Expected "15.21" in the answer.',
+  },
+  "answer.regex": {
+    metric: metrics.answer.regex({ pattern: "^Rome" }),
+    record: {},
+    label: "Answer matches pattern ^Rome",
+    explanation: 'Expected the answer to match the pattern "^Rome".',
+  },
+  "answer.jsonMatch": {
+    metric: metrics.answer.jsonMatch({ expected: { city: "Rome" } }),
+    record: { output: { json: { city: "Paris" } } },
+    label: "Answer matches the expected JSON",
+    explanation: 'Expected the answer to equal the JSON {"city":"Rome"}.',
+  },
+  "answer.groundedness": {
+    metric: metrics.answer.groundedness({ judge: async () => ({ score: 0.1, pass: false }) }),
+    record: {},
+    label: "Answer is grounded in its sources",
+    explanation: "The judge did not pass the answer. Score: 0.1.",
+  },
+  "agent.noFailedTools": {
+    metric: metrics.agent.noFailedTools(),
+    record: {
+      trace: { events: [], toolCalls: [{ name: "search", status: "error", error: "secret" }] },
+    },
+    label: "Agent has no failed tool calls",
+    explanation: 'Expected no failed tool calls, but 1 failed: "search".',
+  },
+  "agent.calledTool": {
+    metric: metrics.agent.calledTool("calculator"),
+    record: {},
+    label: 'Agent calls tool "calculator"',
+    explanation: 'Expected a call to tool "calculator", but it was not called.',
+  },
+  "agent.notCalledTool": {
+    metric: metrics.agent.notCalledTool("refund"),
+    record: toolCallTrace("refund", "refund"),
+    label: 'Agent does not call tool "refund"',
+    explanation: 'Expected no calls to tool "refund", but found 2.',
+  },
+  "agent.toolCallCount": {
+    metric: metrics.agent.toolCallCount("search", { min: 2, max: 3 }),
+    record: toolCallTrace("search"),
+    label: 'Call count for tool "search" within range',
+    explanation: 'Expected 2 to 3 calls to tool "search", but found 1.',
+  },
+  "knowledge.recallAtK": {
+    metric: metrics.knowledge.recallAtK({ k: 2, expected: ["a.md", "c.md"] }),
+    record: retrieved,
+    label: "Knowledge recall@2",
+    explanation:
+      'Found 1 of 2 expected sources in the top 2. Missing: "c.md". Score 0.5 is below the minimum of 1.',
+  },
+  "knowledge.precisionAtK": {
+    metric: metrics.knowledge.precisionAtK({ k: 2, expected: ["a.md"] }),
+    record: retrieved,
+    label: "Knowledge precision@2",
+    explanation:
+      "1 of 2 retrieved results match an expected source. Score 0.5 is below the minimum of 1.",
+  },
+  "knowledge.mrr": {
+    metric: metrics.knowledge.mrr({ k: 2, expected: ["b.md"] }),
+    record: retrieved,
+    label: "Knowledge MRR@2",
+    explanation: "The first expected source is at rank 2. Score 0.5 is below the minimum of 1.",
+  },
+  "knowledge.citationPrecision": {
+    metric: metrics.knowledge.citationPrecision({ expected: ["a.md"] }),
+    record: { citations: [{ source: "a.md" }, { source: "z.md" }] },
+    label: "Knowledge citation precision",
+    explanation: "1 of 2 citations match an expected source. Score 0.5 is below the minimum of 1.",
+  },
+  "knowledge.citationRecall": {
+    metric: metrics.knowledge.citationRecall({ expected: ["a.md", "c.md"] }),
+    record: { citations: [{ source: "a.md" }] },
+    label: "Knowledge citation recall",
+    explanation:
+      'The answer cites 1 of 2 expected sources. Missing: "c.md". Score 0.5 is below the minimum of 1.',
+  },
+  "ops.latency": {
+    metric: metrics.ops.latency({ maxMs: 10 }),
+    record: {},
+    label: "Latency within 10ms",
+    explanation: "Expected at most 10 ms, but the run took 42 ms.",
+  },
+  "ops.tokens": {
+    metric: metrics.ops.tokens({ maxInput: 10, maxOutput: 100, maxTotal: 15 }),
+    record: {},
+    label: "Token usage within budget",
+    explanation:
+      "Expected at most 10 input tokens, but the run used 12. Expected at most 15 total tokens, but the run used 16.",
+  },
+  "ops.cost": {
+    metric: metrics.ops.cost({ maxCredits: 0.001 }),
+    record: {},
+    label: "Cost within 0.001 credits",
+    explanation: "Expected at most 0.001 credits, but the run used 0.01.",
+  },
+  "judge.rubric": {
+    metric: metrics.judge.rubric({ rubric: "Be right.", judge: async () => ({ score: 0 }) }),
+    record: {},
+    label: "LLM as a judge",
+    explanation: "The judge did not pass the answer. Score: 0.",
+  },
+};
+
+/** Wording that states an outcome, which contradicts the verdict when the result fails. */
+const OUTCOME_WORDING =
+  /\b(matched|contained|was|were|had|called|did|stayed|avoided|passed|answered|cited)\b/i;
+
+describe("eval/metrics failure reasons", () => {
+  it("covers every built-in metric", () => {
+    const builtIn = Object.entries(metrics).flatMap(([family, factories]) =>
+      Object.keys(factories).map((name) => `${family}.${name}`)
+    );
+    assertEquals(Object.keys(MISS_CASES).sort(), builtIn.sort());
+  });
+
+  for (const [name, { metric, record, label, explanation }] of Object.entries(MISS_CASES)) {
+    it(`labels ${name} as a check and explains its miss in one line`, async () => {
+      const result = await metric.evaluate(createRecord(record));
+
+      assertEquals(result.name, name);
+      assertEquals(result.pass, false);
+      assertEquals(result.label, label);
+      assertEquals(OUTCOME_WORDING.test(result.label ?? ""), false);
+      assertEquals(result.explanation, explanation);
+      // Severity changes how a miss counts, not why it happened.
+      assertEquals((await metric.soft().evaluate(createRecord(record))).explanation, explanation);
+    });
+  }
+
+  it("explains a miss that only the threshold decides", async () => {
+    const judged = metrics.judge.rubric({
+      rubric: "Be right.",
+      judge: async () => ({ score: 0.7 }),
+    });
+
+    const below = await judged.gate({ min: 0.8 }).evaluate(createRecord());
+    assertEquals([below.pass, below.score], [false, 0.7]);
+    assertEquals(below.explanation, "Score 0.7 is below the minimum of 0.8.");
+
+    const above = await metrics.answer.contains({ text: "Paris" }).gate({ max: 0.5 }).evaluate(
+      createRecord(),
+    );
+    assertEquals([above.pass, above.score], [false, 1]);
+    assertEquals(above.explanation, "Score 1 is above the maximum of 0.5.");
+  });
+
+  it("gives a passing result no reason", async () => {
+    const recall = metrics.knowledge.recallAtK({ k: 2, expected: ["a.md", "c.md"] });
+    const passing = [
+      await recall.gate({ min: 0.5 }).evaluate(createRecord(retrieved)),
+      await metrics.answer.contains({ text: "Paris" }).evaluate(createRecord()),
+      await metrics.ops.tokens({ maxTotal: 16 }).evaluate(createRecord()),
+    ];
+    for (const result of passing) {
+      assertEquals(result.pass, true);
+      assertEquals(Object.hasOwn(result, "explanation"), false);
+    }
+  });
+
+  it("keeps an explanation the metric or judge already gave", async () => {
+    const judge = async () => ({ score: 0.7, explanation: "Names Paris\nbut no country." });
+    for (
+      const metric of [
+        metrics.judge.rubric({ rubric: "Be right.", judge }),
+        metrics.answer.groundedness({ judge }),
+      ]
+    ) {
+      const result = await metric.gate({ min: 0.8 }).evaluate(createRecord());
+      assertEquals(result.pass, false);
+      assertEquals(result.explanation, "Names Paris\nbut no country.");
+    }
+
+    const uncited = await metrics.knowledge.citationRecall({ expected: ["a.md"] }).evaluate(
+      createRecord(),
+    );
+    assertEquals(uncited.explanation, "No structured citations were found on the eval record.");
+  });
+
+  it("leaves a skipped result skipped, with the reason for the skip", async () => {
+    const skipped = await metrics.knowledge.recallAtK({ k: 2 }).evaluate(createRecord(retrieved));
+    assertEquals(skipped.skipped, true);
+    assertEquals(skipped.pass, undefined);
+    assertEquals(
+      skipped.explanation,
+      "No expected knowledge sources found at metadata.expectedKnowledge.",
+    );
+  });
+
+  it("says when there is nothing to compare with, or no JSON to compare", async () => {
+    const reasons = [
+      await metrics.answer.exactMatch().evaluate(createRecord({ reference: undefined })),
+      await metrics.answer.jsonMatch().evaluate(createRecord({ reference: undefined })),
+      await metrics.answer.jsonMatch({ expected: {} }).evaluate(createRecord()),
+    ].map((result) => [result.pass, result.explanation]);
+    assertEquals(reasons, [
+      [false, "The example has no reference to compare the answer with."],
+      [false, "There is no expected JSON to compare the answer with."],
+      [false, "Expected a JSON answer, but the answer is not valid JSON."],
+    ]);
+  });
+
+  it("explains each tool call count bound", async () => {
+    const reason = async (options: { exact?: number; min?: number; max?: number }) =>
+      (await metrics.agent.toolCallCount("search", options).evaluate(
+        createRecord(toolCallTrace("search", "search")),
+      )).explanation;
+    assertEquals(await reason({ exact: 1 }), 'Expected 1 call to tool "search", but found 2.');
+    assertEquals(
+      await reason({ min: 3 }),
+      'Expected at least 3 calls to tool "search", but found 2.',
+    );
+    assertEquals(
+      await reason({ max: 1 }),
+      'Expected at most 1 call to tool "search", but found 2.',
+    );
+    assertEquals(
+      await reason({ min: 3, max: 3 }),
+      'Expected 3 calls to tool "search", but found 2.',
+    );
+  });
+
+  it("keeps reasons on one bounded line, without answers or tool payloads", async () => {
+    const long = `line\n${"é😀".repeat(400)}`;
+    const payload = { token: "<TOKEN>" };
+    const record = createRecord({
+      output: { text: `ANSWER-BODY ${long}` },
+      reference: long,
+      trace: {
+        events: [],
+        toolCalls: Array.from({ length: 6 }, (_, index): EvalToolCall => ({
+          name: `${index}${long}`,
+          status: "error",
+          error: "TOOL-ERROR",
+          input: payload,
+          output: payload,
+        })),
+      },
+    });
+    const expected = Array.from({ length: 6 }, (_, index) => `${index}${long}`);
+    const results = await Promise.all([
+      metrics.answer.exactMatch(),
+      metrics.answer.contains({ text: `x${long}` }),
+      metrics.answer.regex({ pattern: `x${long}` }),
+      metrics.answer.jsonMatch({ expected: { long } }),
+      metrics.agent.noFailedTools(),
+      metrics.agent.calledTool(`x${long}`),
+      metrics.agent.calledTool(`0${long}`, { input: { token: "OTHER-SECRET" } }),
+      metrics.agent.notCalledTool(`0${long}`),
+      metrics.agent.toolCallCount(`0${long}`, { min: 2 }),
+      metrics.knowledge.recallAtK({ k: 1, expected }),
+      metrics.knowledge.citationRecall({ expected }),
+    ].map((metric) => metric.evaluate(record)));
+
+    for (const { name, pass, explanation = "" } of results) {
+      assertEquals(pass, false, name);
+      assertEquals(explanation.length > 0 && explanation.length <= 400, true, name);
+      assertEquals(/[\r\n]|ANSWER-BODY|TOKEN|SECRET|TOOL-ERROR/.test(explanation), false, name);
+      assertEquals(explanation.isWellFormed(), true, name);
+    }
   });
 });

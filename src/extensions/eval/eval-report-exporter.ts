@@ -183,6 +183,7 @@ function redactGateFailures(
     }
     if (!redaction.includeMetricEvidence) {
       delete redacted.evidence;
+      delete redacted.label;
     }
     return redacted;
   });

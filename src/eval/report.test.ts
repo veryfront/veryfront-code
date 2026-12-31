@@ -213,6 +213,7 @@ describe("eval/report", () => {
             severity: "gate",
             score: 0,
             pass: false,
+            label: 'Answer contains "Paris"',
             explanation: "Expected Paris, got Lyon.",
             evidence: { expected: "Paris", actual: "Lyon" },
           },
@@ -300,6 +301,7 @@ describe("eval/report", () => {
         name: "answer.contains",
         family: "answer",
         severity: "gate",
+        label: 'Answer contains "Paris"',
         explanation: "Expected Paris, got Lyon.",
         evidence: { expected: "Paris", actual: "Lyon" },
       },
@@ -442,12 +444,12 @@ describe("eval/report", () => {
           severity: "gate",
           score: 1,
           pass: true,
-          label: 'Agent called tool "calculator"',
+          label: 'Agent calls tool "calculator"',
         }],
       }),
     ]);
 
-    assertEquals(summary.metrics[0]?.label, 'Agent called tool "calculator"');
+    assertEquals(summary.metrics[0]?.label, 'Agent calls tool "calculator"');
   });
 
   it("drops the label when metrics sharing a summary row disagree on it", () => {
@@ -460,7 +462,7 @@ describe("eval/report", () => {
             severity: "gate",
             score: 1,
             pass: true,
-            label: 'Agent called tool "calculator"',
+            label: 'Agent calls tool "calculator"',
           },
           {
             name: "agent.calledTool",
@@ -468,7 +470,7 @@ describe("eval/report", () => {
             severity: "gate",
             score: 1,
             pass: true,
-            label: 'Agent called tool "search"',
+            label: 'Agent calls tool "search"',
           },
         ],
       }),

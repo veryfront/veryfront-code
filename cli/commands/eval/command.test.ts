@@ -2420,10 +2420,14 @@ describe("eval CLI command helpers", () => {
       // The definition name heads the block, not the generated eval id.
       assertEquals(relevantEvalHumanLines(output)[0], "Eval:   Assistant smoke test");
       assertEquals(evalMetricLines(output), [
-        'Agent called tool "calculator": 0/1 passed (0%)',
-        "Agent had no failed tool calls: 1/1 passed (100%)",
-        'Answer contained "expected": 1/1 passed (100%)',
+        'Agent calls tool "calculator": 0/1 passed (0%)',
+        "Agent has no failed tool calls: 1/1 passed (100%)",
+        'Answer contains "expected": 1/1 passed (100%)',
       ]);
+      assertEquals(
+        [...output.stdout].map((line) => stripAnsi(line)).filter((line) => line.includes("only:")),
+        ['    only: Expected a call to tool "calculator", but it was not called.'],
+      );
     } finally {
       await Deno.remove(projectDir, { recursive: true });
       await Deno.remove(configHome, { recursive: true });

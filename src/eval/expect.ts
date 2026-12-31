@@ -1,8 +1,11 @@
+import { elide } from "./metric-labels.ts";
 import { getOutputText } from "./metrics.ts";
+import { RECORD_INCOMPLETE_EXPLANATION } from "./report.ts";
 import {
   evaluateCalledTool,
   evaluateNotCalledTool,
   evaluateToolCallCount,
+  failedToolsReason,
   isEvalToolFailed,
 } from "./tool-behavior.ts";
 import type {
@@ -45,7 +48,11 @@ export function createEvalExpect(record: EvalRecord, checks: EvalMetricResult[])
         family: "check",
         score: record.completed ? 1 : 0,
         pass: record.completed,
-        ...(record.error ? { explanation: record.error } : {}),
+        ...(record.error
+          ? { explanation: record.error }
+          : record.completed
+          ? {}
+          : { explanation: RECORD_INCOMPLETE_EXPLANATION }),
       });
     },
 
@@ -57,6 +64,7 @@ export function createEvalExpect(record: EvalRecord, checks: EvalMetricResult[])
         family: "check",
         score: pass ? 1 : 0,
         pass,
+        ...(pass ? {} : { explanation: `Expected "${elide(text)}" in the answer.` }),
         evidence: { text },
       });
     },
@@ -70,7 +78,9 @@ export function createEvalExpect(record: EvalRecord, checks: EvalMetricResult[])
         family: "check",
         score: failedTools.length === 0 ? 1 : 0,
         pass: failedTools.length === 0,
-        ...(failedTools.length > 0 ? { evidence: { failedTools } } : {}),
+        ...(failedTools.length > 0
+          ? { explanation: failedToolsReason(failedTools), evidence: { failedTools } }
+          : {}),
       });
     },
 

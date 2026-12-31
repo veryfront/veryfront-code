@@ -6,42 +6,42 @@ describe("eval/metric-labels", () => {
   it("names the parameter that makes a metric specific", () => {
     assertEquals(
       formatEvalMetricLabel("agent.calledTool", { tool: "calculator" }),
-      'Agent called tool "calculator"',
+      'Agent calls tool "calculator"',
     );
     assertEquals(
       formatEvalMetricLabel("agent.notCalledTool", { tool: "refunds_issue" }),
-      'Agent did not call tool "refunds_issue"',
+      'Agent does not call tool "refunds_issue"',
     );
     assertEquals(formatEvalMetricLabel("knowledge.recallAtK", { k: 5 }), "Knowledge recall@5");
     assertEquals(
       formatEvalMetricLabel("ops.latency", { maxMs: 2000 }),
-      "Latency stayed under 2000ms",
+      "Latency within 2000ms",
     );
     assertEquals(
       formatEvalMetricLabel("ops.cost", { maxCredits: 0.5 }),
-      "Cost stayed under 0.5 credits",
+      "Cost within 0.5 credits",
     );
   });
 
   it("phrases parameterless metrics without inventing a parameter", () => {
-    assertEquals(formatEvalMetricLabel("agent.noFailedTools"), "Agent had no failed tool calls");
+    assertEquals(formatEvalMetricLabel("agent.noFailedTools"), "Agent has no failed tool calls");
     assertEquals(formatEvalMetricLabel("judge.rubric"), "LLM as a judge");
     assertEquals(
       formatEvalMetricLabel("answer.exactMatch"),
-      "Answer matched the reference exactly",
+      "Answer matches the reference exactly",
     );
   });
 
   it("falls back to a generic phrasing when the config is missing or the wrong type", () => {
-    assertEquals(formatEvalMetricLabel("agent.calledTool"), "Agent called the expected tool");
+    assertEquals(formatEvalMetricLabel("agent.calledTool"), "Agent calls the expected tool");
     assertEquals(
       formatEvalMetricLabel("agent.calledTool", { tool: 42 }),
-      "Agent called the expected tool",
+      "Agent calls the expected tool",
     );
     assertEquals(formatEvalMetricLabel("knowledge.mrr", {}), "Knowledge MRR");
     assertEquals(
       formatEvalMetricLabel("ops.cost", { maxCredits: Number.NaN }),
-      "Cost stayed within budget",
+      "Cost within budget",
     );
   });
 
@@ -51,23 +51,30 @@ describe("eval/metric-labels", () => {
 
     assertEquals(
       formatEvalMetricLabel("answer.regex", { pattern: long }),
-      `Answer matched pattern ${elided}`,
+      `Answer matches pattern ${elided}`,
     );
     assertEquals(
       formatEvalMetricLabel("answer.contains", { text: long }),
-      `Answer contained "${elided}"`,
+      `Answer contains "${elided}"`,
     );
     assertEquals(
       formatEvalMetricLabel("agent.calledTool", { tool: long }),
-      `Agent called tool "${elided}"`,
+      `Agent calls tool "${elided}"`,
     );
     assertEquals(
       formatEvalMetricLabel("agent.notCalledTool", { tool: long }),
-      `Agent did not call tool "${elided}"`,
+      `Agent does not call tool "${elided}"`,
     );
     assertEquals(
       formatEvalMetricLabel("agent.toolCallCount", { tool: long }),
-      `Agent call count for tool "${elided}" was in range`,
+      `Call count for tool "${elided}" within range`,
+    );
+  });
+
+  it("keeps a parameter with line breaks on one line", () => {
+    assertEquals(
+      formatEvalMetricLabel("answer.contains", { text: "first\n\tsecond\r\nthird" }),
+      'Answer contains "first second third"',
     );
   });
 

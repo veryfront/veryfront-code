@@ -14,11 +14,12 @@ import type {
   EvalToolCallCountOptions,
   EvalToolCallMatchOptions,
 } from "./types.ts";
-import { formatEvalMetricLabel } from "./metric-labels.ts";
+import { elide, formatEvalMetricLabel, quoteNames } from "./metric-labels.ts";
 import {
   evaluateCalledTool,
   evaluateNotCalledTool,
   evaluateToolCallCount,
+  failedToolsReason,
   findEvalToolCalls,
   isEvalToolFailed,
   validateEvalToolCallCountOptions,
@@ -32,10 +33,19 @@ import {
 } from "./validation.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
+/**
+ * A metric result before its threshold decides the verdict.
+ *
+ * An evaluator that decides `pass` itself explains its own miss. One that only scores cannot know
+ * yet whether the score is a miss, so it describes a partial score in `shortfall`, which becomes
+ * the explanation only if the threshold rejects the score.
+ */
+type MetricOutcome = EvalMetricResult & { shortfall?: string };
+
 type MetricEvaluator = (
   record: EvalRecord,
   context?: EvalMetricContext,
-) => EvalMetricResult | Promise<EvalMetricResult>;
+) => MetricOutcome | Promise<MetricOutcome>;
 
 type KnowledgeEntry = {
   source: string;
@@ -642,8 +652,20 @@ function retrievedSources(entries: KnowledgeEntry[]): string[] {
   return entries.map((entry) => entry.source);
 }
 
+/** Drop trailing decimals, unless the rounded score would read as equal to the bound it missed. */
+function formatScore(score: number, bound?: number): string {
+  const rounded = Number(score.toFixed(4));
+  return String(rounded === bound ? score : rounded);
+}
+
+function judgeMissReason(score: number): string {
+  return `The judge did not pass the answer. Score: ${formatScore(score)}.`;
+}
+
 function withSeverity(
-  metric: Omit<EvalMetric, "gate" | "soft" | "budget">,
+  metric: Omit<EvalMetric, "gate" | "soft" | "budget" | "evaluate"> & {
+    evaluate: MetricEvaluator;
+  },
   severity: EvalSeverity,
   threshold?: EvalMetricThreshold,
 ): EvalMetric {
@@ -656,7 +678,7 @@ function withSeverity(
   return {
     ...base,
     async evaluate(record, context) {
-      const result = await metric.evaluate(record, context);
+      const { shortfall, ...result } = await metric.evaluate(record, context);
       const next = {
         ...result,
         name: metric.name,
@@ -672,9 +694,16 @@ function withSeverity(
       const maxPass = normalizedThreshold.max === undefined ||
         next.score <= normalizedThreshold.max;
       const thresholdPass = minPass && maxPass;
+      const { min, max } = normalizedThreshold;
+      const missedThreshold = !minPass
+        ? `${shortfall ? `${shortfall} ` : ""}Score ${
+          formatScore(next.score, min)
+        } is below the minimum of ${min}.`
+        : `Score ${formatScore(next.score, max)} is above the maximum of ${max}.`;
       return {
         ...next,
         pass: next.pass === undefined ? thresholdPass : next.pass && thresholdPass,
+        ...(thresholdPass || next.explanation ? {} : { explanation: missedThreshold }),
       };
     },
     gate(nextThreshold?: EvalMetricThreshold) {
@@ -743,7 +772,7 @@ function createMetric(
     family,
     severity: "gate" as const,
     ...(config ? { config } : {}),
-    async evaluate(record: EvalRecord, context?: EvalMetricContext): Promise<EvalMetricResult> {
+    async evaluate(record: EvalRecord, context?: EvalMetricContext): Promise<MetricOutcome> {
       const result = await evaluator(record, context);
       return {
         ...result,
@@ -772,9 +801,16 @@ function scoreResult(
   family: EvalMetricFamily,
   severity: EvalSeverity,
   pass: boolean,
-  score = pass ? 1 : 0,
+  missReason: string,
 ): EvalMetricResult {
-  return { name, family, severity, score, pass };
+  return {
+    name,
+    family,
+    severity,
+    score: pass ? 1 : 0,
+    pass,
+    ...(pass ? {} : { explanation: missReason }),
+  };
 }
 
 /** Metric factories for deterministic answers, agent behavior, operations, and judges. */
@@ -783,7 +819,10 @@ export const metrics = {
     exactMatch(): EvalMetric {
       return createMetric("answer.exactMatch", "answer", (record) => {
         const pass = getOutputText(record.output) === getOutputText(record.reference);
-        return scoreResult("answer.exactMatch", "answer", "gate", pass);
+        const missReason = record.reference === undefined
+          ? "The example has no reference to compare the answer with."
+          : `Expected the answer to equal "${elide(String(getOutputText(record.reference)))}".`;
+        return scoreResult("answer.exactMatch", "answer", "gate", pass, missReason);
       });
     },
 
@@ -801,7 +840,10 @@ export const metrics = {
         const pass = config.caseSensitive
           ? actual.includes(text)
           : actual.toLowerCase().includes(text.toLowerCase());
-        return scoreResult("answer.contains", "answer", "gate", pass);
+        const missReason = `Expected "${elide(text)}" in the answer${
+          config.caseSensitive ? ", with the same letter case" : ""
+        }.`;
+        return scoreResult("answer.contains", "answer", "gate", pass, missReason);
       }, config);
     },
 
@@ -827,6 +869,7 @@ export const metrics = {
           "answer",
           "gate",
           compiled.test(getOutputText(record.output)),
+          `Expected the answer to match the pattern "${elide(pattern)}".`,
         );
       }, config);
     },
@@ -846,7 +889,12 @@ export const metrics = {
         }
         const pass = actual.value !== INVALID_JSON_TEXT && expected !== INVALID_JSON_TEXT &&
           stableStringify(actual.value) === stableStringify(expected);
-        return scoreResult("answer.jsonMatch", "answer", "gate", pass);
+        const missReason = expected === undefined
+          ? "There is no expected JSON to compare the answer with."
+          : actual.value === INVALID_JSON_TEXT
+          ? "Expected a JSON answer, but the answer is not valid JSON."
+          : `Expected the answer to equal the JSON ${elide(String(stableStringify(expected)))}.`;
+        return scoreResult("answer.jsonMatch", "answer", "gate", pass, missReason);
       }, options as Record<string, unknown>);
     },
 
@@ -902,13 +950,16 @@ export const metrics = {
           max: 1,
         });
 
+        const pass = judged.pass ?? judged.score > 0;
+        const explanation = judged.explanation ||
+          (pass ? undefined : judgeMissReason(judged.score));
         return {
           name: "answer.groundedness",
           family: "answer",
           severity: "gate",
           score: judged.score,
-          pass: judged.pass ?? judged.score > 0,
-          ...(judged.explanation ? { explanation: judged.explanation } : {}),
+          pass,
+          ...(explanation ? { explanation } : {}),
           evidence: { tool, evidenceCount: evidence.length, sources },
         };
       }, {
@@ -930,7 +981,9 @@ export const metrics = {
           severity: "gate",
           score: failedTools.length === 0 ? 1 : 0,
           pass: failedTools.length === 0,
-          ...(failedTools.length > 0 ? { evidence: { failedTools } } : {}),
+          ...(failedTools.length > 0
+            ? { explanation: failedToolsReason(failedTools), evidence: { failedTools } }
+            : {}),
         };
       });
     },
@@ -1002,12 +1055,19 @@ export const metrics = {
         }
 
         const found = findMatchedExpectedSources(entries, expected);
+        const missing = expected
+          .filter((source) => !entries.some((entry) => expectedMatchesEntry(source, entry)))
+          .map(expectedSourceLabel);
         const score = found.length / expected.length;
         return {
           name: "knowledge.recallAtK",
           family: "knowledge",
           severity: "gate",
           score,
+          shortfall:
+            `Found ${found.length} of ${expected.length} expected sources in the top ${k}.${
+              missing.length > 0 ? ` Missing: ${quoteNames(missing)}.` : ""
+            }`,
           evidence: {
             tool,
             k,
@@ -1048,6 +1108,9 @@ export const metrics = {
           family: "knowledge",
           severity: "gate",
           score,
+          shortfall: retrievedCount === 0
+            ? "No knowledge results were retrieved."
+            : `${relevantEntries.length} of ${retrievedCount} retrieved results match an expected source.`,
           evidence: {
             tool,
             k,
@@ -1092,6 +1155,9 @@ export const metrics = {
             family: "knowledge",
             severity: "gate",
             score,
+            shortfall: rank === null
+              ? "The retrieved results contain no expected source."
+              : `The first expected source is at rank ${rank}.`,
             evidence: {
               tool,
               k,
@@ -1138,6 +1204,9 @@ export const metrics = {
           family: "knowledge",
           severity: "gate",
           score: supportedCitations.length / citations.length,
+          shortfall: `${supportedCitations.length} of ${citations.length} citations match ${
+            references.expected ? "an expected" : "a retrieved"
+          } source.`,
           evidence: {
             tool,
             citations: citationLabels(citations),
@@ -1193,6 +1262,12 @@ export const metrics = {
           family: "knowledge",
           severity: "gate",
           score: cited.length / labels.length,
+          // Retrieved source labels can be passages, so only the expected ones are named.
+          shortfall: `The answer cites ${cited.length} of ${labels.length} ${
+            references.expected ? "expected" : "retrieved"
+          } sources.${
+            references.expected && missing.length > 0 ? ` Missing: ${quoteNames(missing)}.` : ""
+          }`,
           evidence: {
             tool,
             citations: citationLabels(citations),
@@ -1224,7 +1299,11 @@ export const metrics = {
           severity: "budget",
           score: pass ? 1 : 0,
           pass,
-          ...(!measured ? { explanation: "Eval duration was not measured." } : {}),
+          ...(pass ? {} : {
+            explanation: measured
+              ? `Expected at most ${maxMs} ms, but the run took ${record.durationMs} ms.`
+              : "Eval duration was not measured.",
+          }),
           evidence: { durationMs: record.durationMs, maxMs },
         };
       }, { maxMs });
@@ -1269,15 +1348,24 @@ export const metrics = {
         const totalOk = limits.maxTotal === undefined ||
           (totalTokens !== undefined && totalTokens <= limits.maxTotal);
         const pass = inputOk && outputOk && totalOk;
+        const overBudget = [
+          ...(inputOk ? [] : [["input", limits.maxInput, inputTokens]]),
+          ...(outputOk ? [] : [["output", limits.maxOutput, outputTokens]]),
+          ...(totalOk ? [] : [["total", limits.maxTotal, totalTokens]]),
+        ].map(([kind, limit, used]) =>
+          `Expected at most ${limit} ${kind} tokens, but the run used ${used}.`
+        );
         return {
           name: "ops.tokens",
           family: "ops",
           severity: "budget",
           score: pass ? 1 : 0,
           pass,
-          ...(missing.length > 0
-            ? { explanation: `Eval token usage was not measured: ${missing.join(", ")}.` }
-            : {}),
+          ...(pass ? {} : {
+            explanation: missing.length > 0
+              ? `Eval token usage was not measured: ${missing.join(", ")}.`
+              : overBudget.join(" "),
+          }),
           evidence: { usage: record.usage, limits },
         };
       }, limits);
@@ -1301,7 +1389,11 @@ export const metrics = {
           severity: "budget",
           score: pass ? 1 : 0,
           pass,
-          ...(!measured ? { explanation: "Eval cost was not measured." } : {}),
+          ...(pass ? {} : {
+            explanation: measured
+              ? `Expected at most ${maxCredits} credits, but the run used ${costCredits}.`
+              : "Eval cost was not measured.",
+          }),
           evidence: {
             ...(costCredits === undefined ? {} : { costCredits }),
             maxCredits,
@@ -1345,15 +1437,17 @@ export const metrics = {
           ...(context?.signal ? { signal: context.signal } : {}),
         });
         assertFiniteEvalNumber(judged.score, "judge.rubric score", { min: 0, max: 1 });
-        const min = 0;
+        const pass = judged.pass ?? judged.score > 0;
+        const explanation = judged.explanation ||
+          (pass ? undefined : judgeMissReason(judged.score));
 
         return {
           name: "judge.rubric",
           family: "judge",
           severity: "gate",
           score: judged.score,
-          pass: judged.pass ?? judged.score > min,
-          ...(judged.explanation ? { explanation: judged.explanation } : {}),
+          pass,
+          ...(explanation ? { explanation } : {}),
         };
       }, { rubric });
     },

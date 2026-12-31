@@ -146,6 +146,13 @@ gate failures, failed examples, flake classification for repeated examples,
 duration aggregates, and usage totals. Use `results.jsonl` when you need the
 full input, output, trace, and per-record metric evidence.
 
+Each failed built-in metric carries a label that names the check, such as
+`Answer contains "15.21"`, and an explanation of the miss, such as
+`Expected "15.21" in the answer.` Both appear in `summary.gateFailures`,
+`report.md`, and the JUnit report. The command output prints the explanation
+below the metric. Explanations shorten long values and omit answers and tool
+arguments. A judge's own explanation stays as the judge wrote it.
+
 ## Tool evals
 
 Use `evalTool` when the target is one tool and the eval should avoid agent

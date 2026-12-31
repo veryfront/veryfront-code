@@ -37,7 +37,7 @@ function createReport(): EvalReport {
           failed: 0,
           skipped: 0,
           passRate: 1,
-          label: 'Answer contained "the private launch codename"',
+          label: 'Answer contains "the private launch codename"',
         },
       ],
     },
@@ -87,7 +87,7 @@ function createReport(): EvalReport {
             pass: true,
             explanation: "The private answer matched.",
             evidence: { output: "The plan changed.", reference: "Plan update" },
-            label: 'Answer contained "the private launch codename"',
+            label: 'Answer contains "the private launch codename"',
           },
         ],
         checks: [],
@@ -102,6 +102,7 @@ const failingCitationMetric: EvalMetricResult = {
   severity: "gate",
   score: 0,
   pass: false,
+  label: "Citation precision for Private roadmap",
   explanation: "0 of 1 citations were supported.",
   evidence: {
     tool: "knowledge.search",
@@ -507,6 +508,7 @@ describe("EvalReportExporterRegistry", () => {
     assertEquals(gateFailure.name, "knowledge.citationPrecision");
     assertEquals(gateFailure.evidence, undefined);
     assertEquals(gateFailure.explanation, undefined);
+    assertEquals(gateFailure.label, undefined);
     // Citation labels and expected-source labels are content-derived, so no part of the exported
     // report may still carry them.
     const serialized = JSON.stringify(exportedReport);
@@ -530,6 +532,7 @@ describe("EvalReportExporterRegistry", () => {
     assert(gateFailure);
     assertEquals(gateFailure.explanation, "0 of 1 citations were supported.");
     assertEquals(gateFailure.evidence, failingCitationMetric.evidence);
+    assertEquals(gateFailure.label, failingCitationMetric.label);
   });
 
   it("keeps full record fields only when export redaction explicitly allows them", () => {
@@ -586,12 +589,12 @@ describe("EvalReportExporterRegistry", () => {
     });
     assertEquals(
       record.metrics?.[0]?.label,
-      'Answer contained "the private launch codename"',
+      'Answer contains "the private launch codename"',
       "metric label must survive when includeMetricEvidence allows evidence",
     );
     assertEquals(
       redacted.summary.metrics[0]?.label,
-      'Answer contained "the private launch codename"',
+      'Answer contains "the private launch codename"',
       "summary metric label must survive when includeMetricEvidence allows evidence",
     );
     assertEquals(redacted.dataset, {
