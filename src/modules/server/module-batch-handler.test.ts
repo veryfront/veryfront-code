@@ -1090,7 +1090,7 @@ describe(
         });
       }
 
-      it("keeps qualified batch roots exact and rejects ambiguous older addresses", async () => {
+      it("prefers the exact batch root, then the lookup order", async () => {
         const adapter = createMockAdapter();
         adapter.fs.files.set("/test-project/page.ts", 'export const marker = "selected";');
         adapter.fs.files.set("/test-project/page.tsx", 'export const marker = "sibling";');
@@ -1100,11 +1100,13 @@ describe(
         const code = await exact.text();
         assertStringIncludes(code, "selected");
         assertEquals(code.includes("sibling"), false);
-        const legacy = await handleModuleBatch(createBatchRequest("page.js"), options);
-        assertEquals(legacy.status, 404);
+        const unqualified = await handleModuleBatch(createBatchRequest("page.js"), options);
+        assertEquals(unqualified.status, 200);
+        assertStringIncludes(await unqualified.text(), "sibling");
         adapter.fs.files.delete("/test-project/page.ts");
-        const missing = await handleModuleBatch(createBatchRequest("page.ts.js"), options);
-        assertEquals(missing.status, 404);
+        const fallback = await handleModuleBatch(createBatchRequest("page.ts.js"), options);
+        assertEquals(fallback.status, 200);
+        assertStringIncludes(await fallback.text(), "sibling");
       });
 
       it("does not reuse an unchanged root transform after a preview child changes", async () => {

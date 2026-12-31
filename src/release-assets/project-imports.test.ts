@@ -50,11 +50,31 @@ describe("source-qualified release imports", () => {
     );
   });
 
-  it("rejects a missing named source even when a sibling exists", () => {
+  it("falls back to the next source in lookup order when the named one is missing", () => {
+    const paths = new Set(["lib/counter.tsx"]);
+    for (const ending of ["ts", "jsx", "js"]) {
+      assertEquals(
+        resolveKnownModulePath(`/_vf_modules/lib/counter.${ending}.js`, paths),
+        "lib/counter.tsx",
+      );
+    }
     assertEquals(
-      resolveKnownModulePath("/_vf_modules/lib/counter.ts.js", new Set(["lib/counter.tsx"])),
+      resolveKnownModulePath("/_vf_modules/lib/counter.mjs.js", paths),
       null,
+      "a native .mjs import names only .mjs files",
     );
+  });
+
+  it("resolves an import without ending in lookup order when files share a name", () => {
+    for (const sibling of [".md", ".mdx", ".ts", ".js"]) {
+      assertEquals(
+        resolveKnownModulePath(
+          "/_vf_modules/components/Button.js",
+          new Set(["components/Button.tsx", `components/Button${sibling}`]),
+        ),
+        "components/Button.tsx",
+      );
+    }
   });
 });
 

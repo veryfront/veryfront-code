@@ -9,10 +9,27 @@ it("limits native MJS directory lookup to MJS sources", () => {
   assertEquals(candidates.groups.flat().every((path) => path.endsWith(".mjs")), true);
 });
 
-it("does not give exact client references directory or sibling fallbacks", () => {
-  for (const ext of ["ts", "tsx", "js", "jsx", "mjs"]) {
+it("tries the exact file first, then the lookup order", () => {
+  for (const ext of ["ts", "tsx", "js", "jsx"]) {
     const candidates = listModuleSourceCandidates(`lib/a.${ext}`, `lib/a.${ext}.js`);
     assertEquals(candidates.exactPath, `lib/a.${ext}`);
-    assertEquals(candidates.groups, []);
+    assertEquals(candidates.groups[0]?.filter((path) => !path.endsWith(".src")), [
+      "lib/a.tsx",
+      "lib/a.ts",
+      "lib/a.jsx",
+      "lib/a.js",
+      "lib/a.mjs",
+      "lib/a.mdx",
+      "lib/a.md",
+    ]);
   }
+  const mjs = listModuleSourceCandidates("lib/a.mjs", "lib/a.mjs.js");
+  assertEquals(mjs.exactPath, "lib/a.mjs");
+  assertEquals(mjs.groups.flat().every((path) => path.endsWith(".mjs")), true);
+});
+
+it("never falls back from a JSON address to a script", () => {
+  const candidates = listModuleSourceCandidates("lib/a.json", "lib/a.json");
+  assertEquals(candidates.exactPath, "lib/a.json");
+  assertEquals(candidates.groups, []);
 });

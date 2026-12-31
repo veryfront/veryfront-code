@@ -93,15 +93,17 @@ export async function resolveModuleFile(
 
   const hasKnownExt = /\.(?:[cm]?[jt]sx?|mdx?)$/.test(filePathWithoutJs);
   if (!isFramework && hasKnownExt) {
-    // Source-qualified addresses name one file. Index resolvers and directory
-    // fallbacks can substitute a sibling, so read that file directly.
+    // The exact file always wins. Index resolvers and directory fallbacks can
+    // substitute a sibling, so read that file directly first. An import with
+    // another ending (`./X.jsx` for `X.tsx`) falls back like the server render.
     const useLocalPath = projectDir !== undefined && !adapter.fs.resolveFile;
     const path = useLocalPath
       ? join(stripTrailingSlashes(projectDir), filePathWithoutJs)
       : filePathWithoutJs;
     const readProjectFile = readers?.project ??
       (useLocalPath ? (path: string) => getLocalFs().readTextFile(path) : readExactProjectFile);
-    return await tryReadFile(path, readProjectFile);
+    const exact = await tryReadFile(path, readProjectFile);
+    if (exact) return exact;
   }
   const filePathWithoutExt = hasKnownExt
     ? filePathWithoutJs.replace(/\.(tsx|ts|jsx|js|mdx)$/, "")

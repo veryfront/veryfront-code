@@ -164,8 +164,18 @@ describe("resolveModuleFile", () => {
         assertEquals(result?.sourceCode, "client source");
         sourcePresent = false;
         reads.length = 0;
-        assertEquals(await resolveModuleFile(path, adapter, "/project", readers), null);
-        assertEquals(reads, [indexed ? source : `/project/${source}`]);
+        // A missing exact file falls back in lookup order, as an authored
+        // `./Counter.jsx` import of `Counter.tsx` does in the server render.
+        const fallback = await resolveModuleFile(path, adapter, "/project", readers);
+        assertEquals(reads[0], indexed ? source : `/project/${source}`);
+        assertEquals(
+          fallback?.sourceCode ?? null,
+          // The index here only knows Counter.tsx; the local lookup has no
+          // stem for `.mjs`.
+          (indexed && extension === ".tsx") || (!indexed && extension === ".mjs")
+            ? null
+            : "server sibling",
+        );
       });
     }
   }
@@ -207,7 +217,7 @@ describe("resolveModuleFile", () => {
         mockAdapter,
       ),
       null,
-      "an explicit missing source must not resolve its sibling ending",
+      "framework references name exactly one file",
     );
   });
 

@@ -30,7 +30,11 @@ export interface ModuleSourceCandidates {
   requestedExtension: string | null;
   /** The path exactly as requested, when it carries a known extension. */
   exactPath: string | null;
-  /** Fallback paths for older addresses. A matching group must name only one file. */
+  /**
+   * Fallback paths, tried after `exactPath`. The first existing file of the
+   * first matching group wins, in the order the server render resolves an
+   * import. The file found then passes the same browser checks as any other.
+   */
   groups: string[][];
 }
 
@@ -56,7 +60,11 @@ export function readModuleSourceStem(basePath: string): string {
   return stem.startsWith("_vf_modules/") ? stem.slice("_vf_modules/".length) : stem;
 }
 
-/** List source candidates. An explicit source ending must resolve exactly. */
+/**
+ * List source candidates. A file with the exact name always wins. Otherwise an
+ * import as the author wrote it (`./X`, `./X.jsx` for `X.tsx`, or `@/X.tsx`
+ * for `src/X.tsx`) falls back to the next file in lookup order.
+ */
 export function listModuleSourceCandidates(
   basePath: string,
   requestedModulePath: string = basePath,
@@ -68,7 +76,8 @@ export function listModuleSourceCandidates(
   const fallback = requestedExtension !== null && requestedExtension !== "json"
     ? SOURCE_EXTENSIONS.filter((ext) => ext !== ".json")
     : SOURCE_EXTENSIONS;
-  const extensions = requestedExtension === "mjs" ? [".mjs"] : fallback;
+  // A native .mjs import names only .mjs files, qualified or not.
+  const extensions = requestedExtension === "mjs" || known?.[1] === "mjs" ? [".mjs"] : fallback;
   const withExtensions = (path: string) => extensions.map((ext) => path + ext);
 
   return {
@@ -76,9 +85,8 @@ export function listModuleSourceCandidates(
     basePathExtension: known?.[0] ?? null,
     requestedExtension,
     exactPath: known ? basePath : null,
-    // A native .mjs address also supports MJS directory barrels. Generated
-    // source-qualified references end in .js and remain exact-only.
-    groups: known && !(requestedExtension === "mjs" && requestedModulePath === basePath)
+    // JSON is data, so a JSON address never falls back to a script.
+    groups: requestedExtension === "json" && known
       ? []
       : listModuleSourceStems(stem).map(withExtensions),
   };

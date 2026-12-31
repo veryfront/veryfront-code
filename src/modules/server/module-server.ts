@@ -1538,15 +1538,7 @@ async function findSourceFile(
 
   // Project file lookups (using secureFs which may go through FSAdapter in proxy mode)
   for (const group of candidates.groups) {
-    // Older references omit the source ending. They are safe only when a
-    // single source can answer the address, regardless of extension priority.
-    const matches = (await Promise.all(group.map(async (file) =>
-      await findFirstExistingFile(secureFs, [join(projectDir, file)])
-    ))).filter((path): path is string =>
-      path !== null
-    );
-    if (matches.length > 1) return null;
-    const path = matches[0];
+    const path = await findFirstExistingFile(secureFs, group.map((file) => join(projectDir, file)));
     if (!path) continue;
     logger.debug("Found file", { basePath, resolvedPath: path });
     return { path, isFrameworkFile: false };

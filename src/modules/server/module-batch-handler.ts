@@ -101,13 +101,20 @@ const FRAMEWORK_EXTENSIONS = [
   ".js", // Regular sources for dev mode
 ] as const;
 
-/** Qualified transport addresses name exactly one source file. */
+/**
+ * Source files for a batch address, in lookup order. Framework addresses with
+ * a source ending name exactly one file. A project file with the exact name
+ * wins; otherwise the stem is tried in the order the server render uses.
+ */
 function batchSourceCandidates(modulePath: string, framework = false): string[] {
   const basePath = modulePath.replace(/\.js$/, "");
-  if (/\.(?:tsx?|jsx?|mjs|mdx?)(?:\.src)?$/.test(basePath)) {
-    return framework && !basePath.endsWith(".src") ? [basePath + ".src", basePath] : [basePath];
+  const ending = /\.(?:tsx?|jsx?|mjs|mdx?)(?:\.src)?$/.exec(basePath)?.[0];
+  if (ending && framework) {
+    return basePath.endsWith(".src") ? [basePath] : [basePath + ".src", basePath];
   }
-  return (framework ? FRAMEWORK_EXTENSIONS : EXTENSIONS).map((ext) => basePath + ext);
+  const stem = ending ? basePath.slice(0, -ending.length) : basePath;
+  const fallback = (framework ? FRAMEWORK_EXTENSIONS : EXTENSIONS).map((ext) => stem + ext);
+  return ending ? [basePath, ...fallback.filter((path) => path !== basePath)] : fallback;
 }
 
 async function findBatchProjectSource(
@@ -116,9 +123,7 @@ async function findBatchProjectSource(
   secureFs: ReturnType<typeof createSecureFs>,
 ): Promise<string | null> {
   const paths = batchSourceCandidates(modulePath).map((path) => join(projectDir, path));
-  const matches = (await Promise.all(paths.map((path) => findFirstExistingFile(secureFs, [path]))))
-    .filter((path): path is string => path !== null);
-  return matches.length === 1 ? matches[0] ?? null : null;
+  return await findFirstExistingFile(secureFs, paths);
 }
 
 /** Identity a batch transform is cached under. */

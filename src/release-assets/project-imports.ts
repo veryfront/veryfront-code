@@ -59,19 +59,24 @@ export function resolveKnownModulePathWithExtensions(
   if (normalized.startsWith("_veryfront/")) return null;
   // Only module endpoint addresses carry a transport suffix. Authored filenames
   // may themselves have multiple endings and must retain their exact identity.
-  // Generated addresses retain the source ending before the transport suffix.
-  // They must never fall back to another source with the same stem.
-  if (isModuleAddress && /\.(tsx?|jsx?|mjs|mdx)\.js$/.test(normalized)) {
-    const sourcePath = normalized.slice(0, -3);
-    return knownPaths.has(sourcePath) ? sourcePath : null;
-  }
-  if (knownPaths.has(normalized)) return normalized;
-
-  const existingExtension = extensions.find((ext) => normalized.endsWith(ext));
-  const withoutExt = existingExtension
-    ? normalized.slice(0, -existingExtension.length)
+  // Addresses keep the source ending before the transport suffix. The exact
+  // file wins; an import with another ending falls back like the server render.
+  // A bare `.js` module address is the transport suffix of an import without
+  // ending, so it resolves in lookup order like the module server.
+  const qualified = isModuleAddress && /\.(tsx?|jsx?|mjs|mdx)\.js$/.test(normalized);
+  const sourcePath = qualified || (isModuleAddress && normalized.endsWith(".js"))
+    ? normalized.slice(0, -3)
     : normalized;
-  const fallbackExtensions = existingExtension !== undefined && existingExtension !== ".json"
+  if (knownPaths.has(sourcePath)) return sourcePath;
+
+  const existingExtension = extensions.find((ext) => sourcePath.endsWith(ext));
+  const withoutExt = existingExtension
+    ? sourcePath.slice(0, -existingExtension.length)
+    : sourcePath;
+  // A native .mjs import names only .mjs files, as in the module server.
+  const fallbackExtensions = existingExtension === ".mjs"
+    ? [".mjs"]
+    : existingExtension !== undefined && existingExtension !== ".json"
     ? extensions.filter((ext) => ext !== ".json")
     : extensions;
   for (const ext of fallbackExtensions) {
