@@ -15,20 +15,17 @@ import {
   readModelCallCaptureWireReceipt,
 } from "#veryfront/runtime/model-call-capture-receipt.ts";
 import { requiresProjectRunSchemaCapture } from "#veryfront/agent/runtime/project-run-schema-capture.ts";
-import {
-  getProjectEnv,
-  getTrustedProjectEnvIdentity,
-} from "#veryfront/server/project-env/storage.ts";
+import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/storage.ts";
 import {
   type ExecutorProjectRunInstall,
   getExecutorProjectRunInstallSchema,
   parseExecutorInstallation,
 } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
-import { parseProjectRunConfiguration } from "./project-run-configuration.ts";
 import {
-  type RuntimeConfigurationReference,
-  snapshotRuntimeConfigurationReference,
-} from "#veryfront/agent/runtime/runtime-configuration-reference.ts";
+  parseCanonicalProjectRunId,
+  parseProjectRunConfiguration,
+} from "./project-run-configuration.ts";
+import type { RuntimeConfigurationReference } from "#veryfront/agent/runtime/runtime-configuration-reference.ts";
 import { getBaseLogger, serverLogger } from "#veryfront/utils";
 import {
   PROVIDER_REQUEST_REJECTED_CODE,
@@ -77,7 +74,12 @@ import {
   type WorkflowStepOutcome,
 } from "./workflow-agent-child.ts";
 import {
-  PROJECT_WORKFLOW_STORE_PREFIX,
+  projectWorkflowRedisConfig,
+  type ProjectWorkflowRedisTargetScope,
+  projectWorkflowRedisUrl,
+  projectWorkflowRetentionPrefix,
+} from "./project-run/workflow-redis.ts";
+import {
   redisWorkflowRetentionStores,
   sweepExpiredWorkflowRunsWhenDue,
   workflowRetentionSweepKey,
@@ -170,7 +172,6 @@ import {
 import type { VeryfrontApiClient } from "#veryfront/platform/adapters/veryfront-api-client/client.ts";
 import type { ResolvedContentContext } from "#veryfront/platform/adapters/fs/veryfront/types.ts";
 import type { StyleScopeProfile } from "#veryfront/html/styles-builder/style-scope-profile.ts";
-import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import { MAX_TOOL_APPROVERS } from "#veryfront/tool/approval.ts";
@@ -303,6 +304,14 @@ const cacheSpaces = claimCacheSpaces();
 export { createKnowledgeEventLogger };
 
 export {
+  projectWorkflowRedisConfig,
+  projectWorkflowRedisPrefix,
+  type ProjectWorkflowRedisTargetScope,
+  projectWorkflowRedisUrl,
+  projectWorkflowRetentionPrefix,
+} from "./project-run/workflow-redis.ts";
+
+export {
   type ProjectRunExecuteRequest,
   type ProjectRunExecuteResponse,
   TOOL_APPROVAL_REQUIRED_CODE,
@@ -428,8 +437,6 @@ const ResponseOkGetter = ObjectGetOwnPropertyDescriptor(Response.prototype, "ok"
 const ObjectValues = Object.values;
 const ArraySome = Array.prototype.some;
 const ObjectSetPrototypeOf = Object.setPrototypeOf;
-const NumberPrototypeToString = Number.prototype.toString;
-const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
 const StringPrototypeTrim = String.prototype.trim;
 const StringPrototypeIndexOf = String.prototype.indexOf;
 const StringPrototypeSlice = String.prototype.slice;
@@ -718,17 +725,6 @@ function isValidTaskDeadline(value: unknown): value is string {
   const day = value.slice(0, 10);
   const midnight = TaskDateParse(`${day}T00:00:00Z`);
   return NumberIsFinite(midnight) && new TaskDate(midnight).toISOString().slice(0, 10) === day;
-}
-
-function parseCanonicalProjectRunId(canonicalRunId: unknown): string | undefined {
-  if (
-    canonicalRunId !== undefined &&
-    (typeof canonicalRunId !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(canonicalRunId))
-  ) {
-    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid canonicalRunId" });
-  }
-  return canonicalRunId;
 }
 
 function storeProjectRunModelCaptureReceipts(
@@ -1189,155 +1185,11 @@ function createExecutionFailure(error: unknown, durationMs: number): ProjectRunE
   };
 }
 
-/**
- * Build the Redis key prefix for one project's durable workflow state on one
- * runtime target.
- *
- * Hosted project runtimes share a single Redis instance, so every durable
- * workflow key must be namespaced per project and runtime target. Without this
- * isolation the approval decision claim recovery scan in one runtime can
- * enumerate and resume runs that belong to a different project, environment,
- * or preview branch. Characters outside a conservative allowlist are escaped
- * so distinct identifiers cannot produce colliding prefixes or Redis SCAN
- * glob metacharacters.
- */
-function encodeWorkflowRedisScope(value: string): string {
-  let encoded = "";
-  for (let index = 0; index < value.length; index++) {
-    const codeUnit = ReflectApply(StringPrototypeCharCodeAt, value, [index]) as number;
-    const allowed = codeUnit >= 48 && codeUnit <= 57 ||
-      codeUnit >= 65 && codeUnit <= 90 ||
-      codeUnit >= 97 && codeUnit <= 122 ||
-      codeUnit === 45 || codeUnit === 95;
-    encoded += allowed
-      ? value[index]
-      : `.${ReflectApply(NumberPrototypeToString, codeUnit, [16]) as string}.`;
-  }
-  return encoded;
-}
-
 type RuntimeWorkflowClientOptions = {
   projectId: string;
   /** Set when the control plane keeps this run's progress. */
   openProgressBackend?: () => Promise<ControlPlaneWorkflowBackend>;
 } & ProjectWorkflowRedisTargetScope;
-
-export interface ProjectWorkflowRedisTargetScope {
-  canonicalRunId?: string;
-  runtimeConfiguration?: RuntimeConfigurationReference;
-  runtimeTargetKind?: ProjectRunExecuteRequest["runtimeTargetKind"];
-  runtimeTargetEnvironmentId?: string | null;
-  runtimeTargetBranchId?: string | null;
-}
-
-/**
- * Reduce a runtime target selection to its one canonical form.
- *
- * `runtimeTargetKind` is optional on the wire and an omitted kind means the
- * default branch, exactly as `resolveControlPlaneBranchBinding` treats it. The
- * identifier fields are also only meaningful for the kind that owns them. If
- * either were encoded verbatim, two wire representations of the same target
- * would derive different Redis namespaces and approval recovery started under
- * one representation could not see runs waiting under the other.
- */
-function canonicalWorkflowRedisTarget(
-  target: ProjectWorkflowRedisTargetScope,
-): { kind: string; environmentId: string; branchId: string } {
-  const kind = target.runtimeTargetKind ?? "main_branch";
-  return {
-    kind,
-    environmentId: kind === "environment" ? target.runtimeTargetEnvironmentId ?? "" : "",
-    branchId: kind === "preview_branch" ? target.runtimeTargetBranchId ?? "" : "",
-  };
-}
-
-export function projectWorkflowRedisPrefix(
-  projectId: string,
-  target: ProjectWorkflowRedisTargetScope = {},
-): string {
-  const canonical = canonicalWorkflowRedisTarget(target);
-  const projectScope = encodeWorkflowRedisScope(projectId);
-  const targetKind = encodeWorkflowRedisScope(canonical.kind);
-  const environmentScope = encodeWorkflowRedisScope(canonical.environmentId);
-  const branchScope = encodeWorkflowRedisScope(canonical.branchId);
-  const prefix =
-    `vf:workflow:project:${projectScope}:target:${targetKind}:environment:${environmentScope}:branch:${branchScope}:`;
-  if (target.runtimeConfiguration === undefined) return prefix;
-  const reference = snapshotRuntimeConfigurationReference(target.runtimeConfiguration);
-  const run = parseCanonicalProjectRunId(target.canonicalRunId);
-  if (
-    !run || reference.projectId !== projectId || canonical.kind !== "environment" ||
-    reference.environmentId !== canonical.environmentId || target.runtimeTargetBranchId != null
-  ) {
-    throw INPUT_VALIDATION_FAILED.create({
-      detail: "Captured workflow persistence scope mismatch",
-    });
-  }
-  // Retries and resumes reuse this namespace. Neither current deployment selection nor attempt IDs belong here.
-  return `${prefix}release:${encodeWorkflowRedisScope(reference.releaseId)}:deployment:${
-    encodeWorkflowRedisScope(reference.deploymentId)
-  }:configuration:${encodeWorkflowRedisScope(reference.configurationId)}:run:${
-    encodeWorkflowRedisScope(run)
-  }:`;
-}
-
-export function projectWorkflowRedisConfig(
-  projectId: string,
-  target: ProjectWorkflowRedisTargetScope = {},
-): {
-  prefix: string;
-  streamKey: string;
-  groupName: string;
-} {
-  if (!projectId) {
-    throw INPUT_VALIDATION_FAILED.create({
-      detail: "Durable workflow persistence requires a project scope",
-    });
-  }
-
-  const prefix = projectWorkflowRedisPrefix(projectId, target);
-  return {
-    prefix,
-    streamKey: `${prefix}stream`,
-    groupName: `${prefix}workers`,
-  };
-}
-
-/**
- * Where retention looks for stores on the Redis that `projectWorkflowRedisUrl` selects.
- *
- * The host Redis holds every project's stores. A captured workflow's Redis is the project's own
- * credential, so its sweep stays inside that project's namespace.
- */
-export function projectWorkflowRetentionPrefix(
-  projectId: string,
-  target: ProjectWorkflowRedisTargetScope = {},
-): string {
-  if (target.runtimeConfiguration === undefined) return PROJECT_WORKFLOW_STORE_PREFIX;
-  return `${PROJECT_WORKFLOW_STORE_PREFIX}${encodeWorkflowRedisScope(projectId)}:`;
-}
-
-/** Captured workflows may use only their installed project's persisted-state credential. */
-export function projectWorkflowRedisUrl(
-  projectId: string,
-  target: ProjectWorkflowRedisTargetScope = {},
-): string | undefined {
-  if (target.runtimeConfiguration === undefined) {
-    return getHostEnv("REDIS_URL")?.trim() || undefined;
-  }
-  // Validate the complete retained namespace before reading any project credential.
-  projectWorkflowRedisPrefix(projectId, target);
-  const identity = getTrustedProjectEnvIdentity();
-  if (
-    identity?.projectId !== projectId ||
-    identity.environmentId !== target.runtimeConfiguration.environmentId
-  ) {
-    throw INPUT_VALIDATION_FAILED.create({
-      detail: "Captured workflow environment scope is unavailable",
-    });
-  }
-  return getProjectEnv("REDIS_URL")?.trim() || undefined;
-}
 
 /** The backend of a run whose progress the control plane keeps. */
 function createProgressBackendOpener(input: {
