@@ -793,9 +793,21 @@ listed model for each override or omit the override to use the default.
 
 ## Mask personal data in answers
 
-By default, agents replace recognized email addresses with `[EMAIL]` in
-assistant text. They also mask phone numbers, US Social Security numbers
-and supported card numbers.
+By default, agents replace personal data in assistant text with a label. This
+applies to complete answers from `generate()` and to streamed answers.
+
+| Data                      | Label           | What the agent masks                                                                                                                                                                                                                             |
+| ------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Email address             | `[EMAIL]`       | Addresses such as `user@example.com`. An SSH remote such as `git@example.com:org/repo.git` stays as it is.                                                                                                                                       |
+| Phone number              | `[PHONE]`       | Numbers with a leading `+` and 10 to 15 digits, such as `+15551234567`. Also 10-digit numbers in groups of 3, 3 and 4, such as `(555) 123-4567`, `555-123-4567`, `555.123.4567` and `555 123 4567`, with or without a country code such as `+1`. |
+| US Social Security number | `[SSN]`         | Numbers written as `123-45-6789`.                                                                                                                                                                                                                |
+| Card number               | `[CREDIT_CARD]` | 16-digit numbers, and 15-digit numbers that start with 34 or 37, that pass the card checksum.                                                                                                                                                    |
+
+Digits without a leading `+` or separators, such as `1766789012`, are not
+masked as phone numbers. This keeps unformatted timestamps, order numbers, IDs
+in URLs and decimals readable. A number with phone separators is masked
+wherever it appears, including in a URL. International numbers with other groupings, such
+as `+44 20 7946 0958`, are not masked.
 
 When you call `stream()`, the agent holds text that could be part of a
 match, even if the provider splits an address across chunks. The stream,

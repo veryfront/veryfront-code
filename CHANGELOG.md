@@ -6,6 +6,14 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: Phone masking leaves plain numbers unchanged
+
+Agent answers no longer show `[PHONE]` in place of a 10-digit number without a
+leading `+` or separators, such as a timestamp, an ID in a URL or a decimal.
+SSH remotes such as `git@example.com:org/repo.git` also stay unchanged. Numbers
+such as `+15551234567` and `(555) 123-4567` are now masked in full. Do not
+rely on this rule to mask phone numbers written as 10 digits without formatting.
+
 ### Fixed: MDX providers apply to runtime pages
 
 `MDXProvider` from `veryfront/mdx` now supplies component overrides to pages

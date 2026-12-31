@@ -34,7 +34,7 @@ describe("streamed assistant PII", () => {
     const text =
       "Email a.b+c@example.org or call (123) 456 7890. Card 4242 4242 4242 4242, SSN 123-45-6789.";
     const expected = filterOutputPII(text);
-    assertEquals(expected, "Email [EMAIL] or call ([PHONE]. Card [CREDIT_CARD], SSN [SSN].");
+    assertEquals(expected, "Email [EMAIL] or call [PHONE]. Card [CREDIT_CARD], SSN [SSN].");
     for (let split = 1; split < text.length; split++) {
       const filter = createStreamingPIIFilter();
       assertEquals(
@@ -45,6 +45,67 @@ describe("streamed assistant PII", () => {
     const filter = createStreamingPIIFilter();
     assertEquals([...text].map(filter.push).join("") + filter.flush(), expected);
   });
+
+  const maskingCases: Array<[text: string, expected: string]> = [
+    // Numbers, URLs, decimals and code are not phone numbers.
+    ...[
+      "1766789012",
+      "https://shop.example/item/1234567890",
+      "3.1415926535",
+      "+3.1415926535",
+      "const id = 5551234567;",
+      "const next = x+1234567890;",
+      "Order 1766789012 shipped at 1766789013.",
+    ].map((text): [string, string] => [text, text]),
+    // The user@host part of an SSH remote is not an email address.
+    ...[
+      "git clone git@github.com:org/repo.git",
+      "git clone git@github.com:org/repo.git now",
+      "git clone ssh://git@github.com/org/repo.git",
+      "git clone ssh://git@git.example.com:2222/org/repo.git",
+    ].map((text): [string, string] => [text, text]),
+    ["+1 555 123 4567", "[PHONE]"],
+    ["+15551234567", "[PHONE]"],
+    ["+442079460958", "[PHONE]"],
+    ["+1 5551234567", "[PHONE]"],
+    ["+1 (555) 123-4567", "[PHONE]"],
+    ["+1-555-123-4567", "[PHONE]"],
+    ["+1.555.123.4567", "[PHONE]"],
+    ["(555) 123-4567", "[PHONE]"],
+    ["(555)123-4567", "[PHONE]"],
+    ["555-123-4567", "[PHONE]"],
+    ["555.123.4567", "[PHONE]"],
+    ["555 123 4567", "[PHONE]"],
+    ["Call (555-123-4567) or +15551234567, ok?", "Call ([PHONE]) or [PHONE], ok?"],
+    ["[Call](tel:+15551234567) 1766789012", "[Call](tel:[PHONE]) 1766789012"],
+    ["Mail support@example.com: open", "Mail [EMAIL]: open"],
+    ["Mail git@example.com: open", "Mail [EMAIL]: open"],
+    ["Mail git@example.com:", "Mail [EMAIL]:"],
+    ["support@example.com:help", "[EMAIL]:help"],
+    ["SSN 123-45-6789, card 4242424242424242", "SSN [SSN], card [CREDIT_CARD]"],
+  ];
+
+  for (const [text, expected] of maskingCases) {
+    it(`gives whole and streamed text the same masking: ${text}`, () => {
+      assertEquals(filterOutputPII(text), expected);
+      for (const size of [1, 3]) {
+        const filter = createStreamingPIIFilter();
+        let streamed = "";
+        for (let start = 0; start < text.length; start += size) {
+          streamed += filter.push(text.slice(start, start + size));
+        }
+        assertEquals(streamed + filter.flush(), expected, `${size}-character chunks`);
+      }
+      for (let split = 1; split < text.length; split++) {
+        const filter = createStreamingPIIFilter();
+        assertEquals(
+          filter.push(text.slice(0, split)) + filter.push(text.slice(split)) + filter.flush(),
+          expected,
+          `split at ${split}`,
+        );
+      }
+    });
+  }
 
   it("masks partial schema text without replacing the schema validation verdict", async () => {
     const partial = '{"email":"user@example.org';

@@ -150,14 +150,41 @@ const PII_REPLACEMENTS: Array<{
   /** Extra check on a match. A rejected match stays as it is. */
   accept?: (match: string) => boolean;
 }> = [
-  { pattern: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, label: "[EMAIL]" },
   {
-    pattern: /\b(\+\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g,
-    label: "[PHONE]",
+    // `git@host:path` and `git@host/path` are SSH remotes, not addresses.
+    pattern:
+      /\b(?!git@[A-Z0-9.-]+\.[A-Z]{2,}[:/][\w~./-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
+    label: "[EMAIL]",
   },
+  { pattern: phoneNumberPattern(), label: "[PHONE]" },
   { pattern: /\b\d{3}-\d{2}-\d{4}\b/g, label: "[SSN]" },
   ...cardNumberReplacements(),
 ];
+
+/**
+ * Phone number shapes. A number needs a leading `+` or separators between its
+ * groups: a bare digit run is more often a timestamp, an ID or a decimal.
+ *
+ * Every quantifier is bounded, so matching stays linear. The streaming filter
+ * cuts text only after characters that these shapes cannot contain, or after
+ * whitespace that cannot join two groups. Keep both in step.
+ */
+function phoneNumberPattern(): RegExp {
+  const gap = String.raw`[-.\s]`;
+  // `555-123-4567`, `(555) 123-4567`
+  const groups = String.raw`(?:\(\d{3}\)${gap}?\d{3}${gap}?|\d{3}${gap}\d{3}${gap})\d{4}`;
+  const plus = String.raw`(?<!\w)\+`;
+  const shapes = [
+    // `+15551234567`
+    String.raw`${plus}\d{10,15}`,
+    // `+1 555 123 4567`, `+1 (555) 123-4567`, `+1.555.123.4567`
+    String.raw`${plus}\d{1,3}${gap}?${groups}`,
+    // `+1 5551234567`. A dot here would also match a signed decimal.
+    String.raw`${plus}\d{1,3}[-\s]\d{3}${gap}?\d{3}${gap}?\d{4}`,
+    String.raw`(?:\b|(?=\())${groups}`,
+  ];
+  return new RegExp(`(?:${joinPrivateArray(shapes, "|")})\\b`, "g");
+}
 
 /**
  * Card number shapes: 16 digits, and 15 digits starting with 34 or 37, bare or
@@ -480,6 +507,8 @@ export function filterOutputPII(output: string, json = false): string {
  * A provider can split a match anywhere, even before the @ of an email.
  * Keep the unfinished token. Spaces after digits or a closing parenthesis
  * can join groups of a phone or card number, so keep those groups together.
+ * What follows `git@host:` or `git@host/` decides whether it is an SSH remote,
+ * so do not cut there either.
  */
 export function createStreamingPIIFilter(json = false) {
   let pending = "";
@@ -496,7 +525,8 @@ export function createStreamingPIIFilter(json = false) {
       },
     };
   }
-  const boundary = /[^A-Za-z0-9_@.%+()\s-]|(?<![0-9)])\s/g;
+  // Test the character before the lookbehind, so that only `:` and `/` look back.
+  const boundary = /[^A-Z0-9_@.%+()\s:/-]|[:/](?<!\bgit@[A-Z0-9.-]+[:/])|(?<![0-9)])\s/gi;
   function take(end: number): string {
     if (!end) return "";
     const text = privateTextSlice(pending, 0, end);
