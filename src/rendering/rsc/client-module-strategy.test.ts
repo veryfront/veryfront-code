@@ -210,6 +210,65 @@ describe("rendering/rsc/client-module-strategy", () => {
     );
   });
 
+  it("only removes a JavaScript transport suffix from module endpoint addresses", () => {
+    const modules = {
+      "components/counter.jsx": "/_vf/assets/jsx.js",
+    };
+    for (const path of ["components/counter.js", "/components/counter.js"]) {
+      assertEquals(resolveReleaseAssetModuleUrl(modules, path), null);
+    }
+    assertEquals(
+      resolveReleaseAssetModuleUrl(modules, "/_vf_modules/components/counter.js"),
+      "/_vf/assets/jsx.js",
+    );
+    const both = { ...modules, "components/counter.js": "/_vf/assets/js.js" };
+    assertEquals(resolveReleaseAssetModuleUrl(both, "/components/counter.js"), "/_vf/assets/js.js");
+    assertEquals(resolveReleaseAssetModuleUrl(both, "/_vf_modules/components/counter.js"), null);
+  });
+
+  it("counts MJS assets when checking for ambiguous legacy addresses", () => {
+    const modules = { "components/counter.mjs": "/_vf/assets/mjs.js" };
+    const address = "/_vf_modules/components/counter.js";
+    assertEquals(resolveReleaseAssetModuleUrl(modules, address), "/_vf/assets/mjs.js");
+    assertEquals(
+      resolveReleaseAssetModuleUrl(
+        { ...modules, "components/counter.jsx": "/_vf/assets/jsx.js" },
+        address,
+      ),
+      null,
+    );
+  });
+
+  it("retains source identity when resolving client reference release assets", () => {
+    for (const [client, sibling] of [["ts", "tsx"], ["js", "jsx"]]) {
+      const modules = {
+        [`components/counter.${client}`]: "/_vf/assets/client.js",
+        [`components/counter.${sibling}`]: "/_vf/assets/sibling.js",
+      };
+      assertEquals(
+        resolveReleaseAssetModuleUrl(modules, `/_vf_modules/components/counter.${client}.js`),
+        "/_vf/assets/client.js",
+      );
+      assertEquals(
+        resolveReleaseAssetModuleUrl(modules, "/_vf_modules/components/counter.js"),
+        null,
+      );
+      assertEquals(
+        resolveReleaseAssetModuleUrl({
+          [`components/counter.${sibling}`]: "/_vf/assets/sibling.js",
+        }, `/_vf_modules/components/counter.${client}.js`),
+        null,
+      );
+    }
+    assertEquals(
+      resolveReleaseAssetModuleUrl(
+        { "components/counter.mjs.tsx": "/_vf/assets/sibling.js" },
+        "/_vf_modules/components/counter.mjs.js",
+      ),
+      null,
+    );
+  });
+
   it("reads the document import map instead of relying on failed imports", () => {
     const doc = {
       querySelector: (selector: string) =>

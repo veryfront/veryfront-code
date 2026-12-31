@@ -9,6 +9,7 @@ import { READ_OPERATION_EXTENSION_PRIORITY } from "#veryfront/platform/adapters/
 import { stripKnownExtension } from "#veryfront/platform/adapters/fs/veryfront/stat-operations-helpers.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
+import { MAX_WORKER_MODULE_SOURCE_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import { FILE_EXTENSIONS, getLoaderForFile } from "./loader-helpers.ts";
 
 interface ProjectBoundaryRoots {
@@ -105,6 +106,15 @@ const MODULE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 
 /** The endings of a file that a hosted project reads for a path without an ending. */
 const HOSTED_FILE_EXTENSIONS = [...FILE_EXTENSIONS, ...READ_OPERATION_EXTENSION_PRIORITY];
+
+/** A bounded read of a bare stem may itself try extensions. Probe named files first. */
+function identityCandidates(path: string, stem: string): string[] {
+  if (path.endsWith(".mjs")) return [path];
+  const named = READ_OPERATION_EXTENSION_PRIORITY.map((extension) => stem + extension);
+  if (path !== stem) return [path, ...named.filter((candidate) => candidate !== path)];
+  named.push(stem + ".mjs");
+  return pathHelper.basename(path).includes(".") ? [path, ...named] : [...named, path];
+}
 
 /** The first ending with which the folder's listing has a file of this path's name. */
 function findExtension(
@@ -233,8 +243,11 @@ export async function createProjectSourceSnapshot(
     return file;
   }
 
-  async function readUncached(logicalPath: string): Promise<ProjectSourceFile> {
-    const readPath = await resolveAuthorizedReadPath(logicalPath, roots);
+  async function readUncached(
+    logicalPath: string,
+    authorized?: string,
+  ): Promise<ProjectSourceFile> {
+    const readPath = authorized ?? await resolveAuthorizedReadPath(logicalPath, roots);
     let contents = snapshots.get(readPath);
     if (!contents) {
       contents = recordFailure(() => adapter.fs.readFile(readPath));
@@ -301,6 +314,24 @@ export async function createProjectSourceSnapshot(
     return read === listed ? listedPath : path;
   }
 
+  function sourceChanged(): never {
+    failedRead = true;
+    throw new TypeError("Project source changed during module resolution");
+  }
+
+  // The bundler may resolve the recovered filename again before loading it.
+  // Keep the bytes that established its identity for both kinds of read.
+  async function rememberExactFile(logicalPath: string, readPath: string, contents: string) {
+    if (!snapshots.has(readPath)) snapshots.set(readPath, Promise.resolve(contents));
+    if (!files.has(logicalPath)) {
+      files.set(logicalPath, readUncached(logicalPath, readPath));
+    }
+    const file = await read(logicalPath);
+    if (file.readPath !== readPath || file.contents !== contents) sourceChanged();
+    if (!located.has(logicalPath)) located.set(logicalPath, Promise.resolve(logicalPath));
+    return logicalPath;
+  }
+
   async function locateUncached(path: string): Promise<string | null> {
     const readable = await firstReadable(FILE_EXTENSIONS.map((extension) => path + extension));
     // A virtual file system reads `x.ts` for `x`, and for `x.js`, without
@@ -313,6 +344,31 @@ export async function createProjectSourceSnapshot(
     if (readable === null) return stem === path ? await folderIndex(path) : await typedFile(path);
 
     const names = await listFiles(pathHelper.dirname(path));
+    if (names === null && typeof adapter.fs.readFileBytesWithinLimit === "function") {
+      // A hosted compatibility read can answer an extensionless name from
+      // an .mjs file even without a listing. Recover its name with the exact
+      // reader before the worker decides whether to register its exports.
+      const reader = captureBoundedTextReader(adapter.fs, "Project source identity");
+      const original = await readText(path);
+      for (const candidate of identityCandidates(path, stem)) {
+        const authorized = await resolveAuthorizedReadPath(candidate, roots);
+        try {
+          const exact = await recordFailure(
+            () => reader.readUtf8(authorized, MAX_WORKER_MODULE_SOURCE_BYTES, "Project source"),
+            (error) => error instanceof TypeError && error.message.startsWith("Project source"),
+          );
+          // A sibling may still have the old contents. Only a missing file
+          // allows probing another name in the adapter's resolution order.
+          if (exact.content !== original) sourceChanged();
+          return rememberExactFile(candidate, authorized, exact.content);
+        } catch (error) {
+          if (!isNotFoundError(error) && (error as { status?: number } | null)?.status !== 404) {
+            throw error;
+          }
+        }
+      }
+      sourceChanged();
+    }
     // A file system can also ignore the case of a name.
     const written = pathHelper.basename(path).toLowerCase();
     if ([...names ?? []].some((name) => name.toLowerCase() === written)) return path;

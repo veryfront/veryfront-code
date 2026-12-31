@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
+  assertExists,
   assertRejects,
   assertStrictEquals,
   assertThrows,
@@ -140,4 +141,24 @@ describe("logical capture imports", () => {
       "Unscoped file import",
     );
   });
+});
+
+it("captures filename defaults for source-qualified modules", async () => {
+  const capture = new ModuleSourceCapture({ maxEntries: 8, maxBytes: 1024 * 1024 });
+  const adapter = createMockAdapter();
+  const root = resolve("virtual-capture");
+  adapter.fs.files.set(`${root}/Widget.ts`, "export const Widget = 1;");
+  const path = await captureResolvedModule(
+    "_vf_modules/Widget.ts.js",
+    createModuleFetcherContext(root, adapter, root, "capture-test"),
+    () => Promise.resolve(null),
+    capture,
+  );
+  const modules = capture.take();
+  assertEquals(modules.length, 2);
+  assertExists(path);
+  const captured = modules[1];
+  assertExists(captured);
+  assertEquals(captured.url, toFileUrl(path).href);
+  assertEquals(captured.source.includes("Widget as default"), true);
 });

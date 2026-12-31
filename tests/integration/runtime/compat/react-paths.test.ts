@@ -1033,21 +1033,23 @@ describe("react-paths", () => {
     const { createMockAdapter } = await import("#veryfront/platform/adapters/mock.ts");
     const directory = mkdtempSync(join(tmpdir(), "recursive-peer-"));
     const adapter = createMockAdapter();
-    const sources = new Map([
-      [
-        "/virtual/parent.ts",
-        'import React from "react"; import { child } from "./child.js"; export const value = React.version + child;',
-      ],
-      ["/virtual/child.ts", 'import React from "react"; export const child = React.version;'],
-    ]);
+    const sources = adapter.fs.files;
+    for (
+      const [path, source] of [
+        [
+          "parent.ts",
+          'import React from "react"; import { child } from "./child.js"; export const value = React.version + child;',
+        ],
+        ["child.ts", 'import React from "react"; export const child = React.version;'],
+      ]
+    ) sources.set(path!, source!);
     adapter.fs.resolveFile = (path: string) =>
-      Promise.resolve(sources.has(`/virtual/${path}.ts`) ? `/virtual/${path}.ts` : null);
+      Promise.resolve(sources.has(`${path}.ts`) ? `${path}.ts` : null);
     let generation = "old";
-    adapter.fs.readFile = (path: string) => {
-      if (path === "/virtual/child.ts") generation = "new";
-      const source = sources.get(path);
-      if (source === undefined) throw Object.assign(new Error("Not found"), { code: "ENOENT" });
-      return Promise.resolve(source);
+    const readExact = adapter.fs.readFileBytesWithinLimit!.bind(adapter.fs);
+    adapter.fs.readFileBytesWithinLimit = (path: string, byteLimit: number) => {
+      if (path === "child.ts") generation = "new";
+      return readExact(path, byteLimit);
     };
     const original = Reflect.get(Module, "_resolveFilename");
     const entries = new Set([

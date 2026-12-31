@@ -68,7 +68,7 @@ import {
 } from "#veryfront/transforms/mdx/esm-module-loader/cache/index.ts";
 import { ensureHttpBundlesExist } from "#veryfront/transforms/esm/http-cache.ts";
 import { extractHttpBundlePaths, verifiedHttpBundlePaths } from "./http-bundle-helpers.ts";
-import { rewriteCrossProjectImport, rewriteLocalImports } from "./import-rewriter.ts";
+import { rewriteCrossProjectImports, rewriteLocalImports } from "./import-rewriter.ts";
 import { transformCrossProjectImportFlow } from "./cross-project-import-loader.ts";
 import { SSRCacheManager } from "./ssr-cache-manager.ts";
 import { SSRCircuitBreaker } from "./ssr-circuit-breaker.ts";
@@ -691,7 +691,9 @@ export class SSRModuleLoader {
     try {
       return (await withSpan(
         SpanNames.SSR_DYNAMIC_IMPORT,
-        () => import(`file://${cacheEntry.tempPath}?v=${cacheEntry.contentHash}`),
+        // The artifact path already includes its content hash. Importing it with
+        // a query creates a second instance alongside dependency imports.
+        () => import(`file://${cacheEntry.tempPath}`),
         { "ssr.file": fileName },
       )) as Record<string, unknown>;
     } catch (importError) {
@@ -1341,11 +1343,7 @@ export class SSRModuleLoader {
         ): Promise<ModuleCacheEntry> => {
           throwIfAborted(sharedSignal);
           const { localImportPaths, crossProjectPaths } = dependencies;
-          let transformed = compiled;
-
-          for (const [specifier, tempPath] of crossProjectPaths.entries()) {
-            transformed = await rewriteCrossProjectImport(transformed, specifier, tempPath);
-          }
+          let transformed = await rewriteCrossProjectImports(compiled, crossProjectPaths);
 
           transformed = await rewriteLocalImports(
             transformed,

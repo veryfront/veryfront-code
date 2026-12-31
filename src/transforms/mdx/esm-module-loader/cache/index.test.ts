@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertExists, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join, toFileUrl } from "#veryfront/compat/path";
 import {
@@ -416,7 +416,7 @@ describe("MDX module path cache", () => {
     const projectDir = await makeTempDir({ prefix: "vf-mdx-remove-log-project-" });
     const filePath = join(projectDir, "app/page.tsx");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("unresolved"));
-    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.js", "19.1.1");
+    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.tsx.js", "19.1.1");
     const localFs = getLocalFs();
     const originalRemove = localFs.remove.bind(localFs);
     const originalDebug = log.debug.bind(log);
@@ -843,6 +843,60 @@ describe("invalidateModulePaths — disk persistence", () => {
 });
 
 describe("lookupMdxEsmCache", () => {
+  it("never takes a legacy transport entry as proof of the authored source", async () => {
+    const cacheDir = await makeTempDir({ prefix: "vf-legacy-alias-" });
+    try {
+      const cache = await getModulePathCache(cacheDir);
+      const path = join(cacheDir, buildMdxEsmModuleFileName("legacy"));
+      await writeTextFile(path, "export default 1;");
+      cache.set(buildMdxEsmPathCacheKey("_vf_modules/lib/helper.js"), path);
+      for (const ending of ["ts", "tsx", "js", "jsx"]) {
+        assertEquals(await lookupMdxEsmCache(`lib/helper.${ending}`, cacheDir), { status: "miss" });
+      }
+    } finally {
+      clearModulePathCache();
+      await remove(cacheDir, { recursive: true });
+    }
+  });
+
+  it("does not consume or invalidate another source's qualified cache key", async () => {
+    const cacheDir = await makeTempDir({ prefix: "vf-mdx-qualified-alias-" });
+    try {
+      for (const extension of ["ts", "tsx", "jsx", "mdx", "md", "js", "mjs"]) {
+        clearModulePathCache();
+        const source = `lib/helper.${extension}`;
+        const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("qualifiedalias"));
+        const key = buildMdxEsmPathCacheKey(`_vf_modules/${source}.js`, "19.1.1");
+        await writeTextFile(cachedPath, "export default 42;");
+        await writeTextFile(join(cacheDir, "_index.json"), JSON.stringify({ [key]: cachedPath }));
+        assertEquals(
+          await lookupMdxEsmCache(
+            `${source}.js`,
+            cacheDir,
+            undefined,
+            undefined,
+            undefined,
+            "19.1.1",
+          ),
+          { status: "miss" },
+          extension,
+        );
+        assertEquals(invalidateMdxEsmModule(cacheDir, `${source}.js`, undefined, "19.1.1"), false);
+        assertEquals((await getModulePathCache(cacheDir)).get(key), cachedPath);
+        assertEquals(
+          await lookupMdxEsmCache(source, cacheDir, undefined, undefined, undefined, "19.1.1"),
+          {
+            status: "hit",
+            path: cachedPath,
+          },
+        );
+      }
+    } finally {
+      clearModulePathCache();
+      await remove(cacheDir, { recursive: true });
+    }
+  });
+
   it("keeps cached modules whose encoded file URL dependencies exist", async () => {
     clearModulePathCache();
 
@@ -851,7 +905,7 @@ describe("lookupMdxEsmCache", () => {
     const filePath = join(projectDir, "app/page.tsx");
     const dependencyPath = join(cacheDir, "_pins/on%3Asnapshot/lib/value.mjs");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("encodeddep"));
-    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.js", "19.1.1");
+    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.tsx.js", "19.1.1");
 
     try {
       await getLocalFs().mkdir(join(cacheDir, "_pins/on%3Asnapshot/lib"), {
@@ -893,7 +947,7 @@ describe("lookupMdxEsmCache", () => {
     const filePath = join(projectDir, "app/page.tsx");
     const missingDependency = join(projectDir, "vf-missing-dependency.mjs");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("missingdep"));
-    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.js", "19.1.1");
+    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.tsx.js", "19.1.1");
 
     try {
       await writeTextFile(
@@ -945,7 +999,7 @@ describe("lookupMdxEsmCache", () => {
     const projectDir = await makeTempDir({ prefix: "vf-mdx-foreign-project-" });
     const filePath = join(projectDir, "app/page.tsx");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("foreignpaths"));
-    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.js", "19.1.1");
+    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.tsx.js", "19.1.1");
 
     try {
       await writeTextFile(
@@ -992,7 +1046,7 @@ describe("lookupMdxEsmCache", () => {
     const dependencyDir = join(getMdxEsmCacheDir(), "vf-mdx-local-paths-dependency");
     const dependencyPath = join(dependencyDir, "local-dep.mjs");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("localpaths"));
-    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.js", "19.1.1");
+    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.tsx.js", "19.1.1");
 
     try {
       await getLocalFs().mkdir(dependencyDir, { recursive: true });
@@ -1034,7 +1088,7 @@ describe("lookupMdxEsmCache", () => {
     const projectDir = await makeTempDir({ prefix: "vf-mdx-project-" });
     const filePath = join(projectDir, "components/Button.tsx");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("react18"));
-    const react18Key = buildMdxEsmPathCacheKey("_vf_modules/components/Button.js", "18.3.1");
+    const react18Key = buildMdxEsmPathCacheKey("_vf_modules/components/Button.tsx.js", "18.3.1");
 
     try {
       await writeTextFile(cachedPath, `export default "react18";`);
@@ -1080,7 +1134,7 @@ describe("lookupMdxEsmCache — stale verified artifact (#2077)", () => {
     const projectDir = await makeTempDir({ prefix: "vf-mdx-stale-project-" });
     const filePath = join(projectDir, "app/page.tsx");
     const cachedPath = join(cacheDir, buildMdxEsmModuleFileName("page7b82"));
-    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.js", "19.1.1");
+    const key = buildMdxEsmPathCacheKey("_vf_modules/app/page.tsx.js", "19.1.1");
 
     try {
       await writeTextFile(cachedPath, `export default 1;`);
@@ -1472,6 +1526,67 @@ describe("invalidateMdxEsmModule (#2077 self-heal)", () => {
 });
 
 describe("invalidateModulePaths — edge cases", () => {
+  it("invalidates qualified addresses and persists source edits across reloads", async () => {
+    clearModulePathCache();
+    const cacheDir = await makeTempDir({ prefix: "vf-qualified-invalidate-" });
+    try {
+      for (const ext of ["ts", "tsx", "js", "jsx", "mjs", "mdx", "md"]) {
+        for (const suffix of ["", "?v=1#part", "?url=https://example.test/x"]) {
+          const address = `_vf_modules/lib/constants.${ext}.js${suffix}`;
+          const cache = await getModulePathCache(cacheDir);
+          const path = await cacheModule(address, "export const value = 1;", cacheDir, cache, log);
+          const key = buildMdxEsmPathCacheKey(address);
+          verifiedModuleDeps.set(`${path}:${key}`, true);
+          invalidateModulePaths([`lib/constants.${ext}`]);
+          await waitForDiskCleanup();
+          assertEquals(cache.has(key), false, ext);
+          assertEquals(verifiedModuleDeps.has(`${path}:${key}`), false, ext);
+          assertEquals(await exists(path!), false, ext);
+          clearModulePathCache();
+          assertEquals((await getModulePathCache(cacheDir)).has(key), false, ext);
+        }
+      }
+    } finally {
+      await remove(cacheDir, { recursive: true });
+      clearModulePathCache();
+    }
+  });
+
+  it("looks up and self-heals exact source entries alongside older addresses", async () => {
+    clearModulePathCache();
+    const cacheDir = await makeTempDir({ prefix: "vf-qualified-lookup-" });
+    try {
+      const cache = await getModulePathCache(cacheDir);
+      const oldPath = await cacheModule(
+        "_vf_modules/lib/constants.js",
+        "export const value = 1;",
+        cacheDir,
+        cache,
+        log,
+      );
+      const exactPath = await cacheModule(
+        "_vf_modules/lib/constants.ts.js",
+        "export const value = 2;",
+        cacheDir,
+        cache,
+        log,
+      );
+      assertExists(exactPath);
+      assertEquals(await lookupMdxEsmCache("lib/constants.ts", cacheDir), {
+        status: "hit",
+        path: exactPath,
+      });
+      assertEquals(invalidateMdxEsmModule(cacheDir, "lib/constants.ts"), true);
+      await waitForDiskCleanup();
+      assertEquals(cache.has(buildMdxEsmPathCacheKey("_vf_modules/lib/constants.ts.js")), false);
+      assertEquals(cache.has(buildMdxEsmPathCacheKey("_vf_modules/lib/constants.js")), false);
+      assertEquals(oldPath !== exactPath, true);
+    } finally {
+      await remove(cacheDir, { recursive: true });
+      clearModulePathCache();
+    }
+  });
+
   it("clears verifiedModuleDeps so stale entries can't bypass validation", async () => {
     clearModulePathCache();
 

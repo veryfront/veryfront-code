@@ -304,7 +304,29 @@ describe("ReadOperations", () => {
       assertEquals(fileListCalls, 0);
     });
 
-    it("marks only published fallback variants as expected missing", async () => {
+    for (const [source, sibling] of [["ts", "tsx"], ["js", "jsx"]]) {
+      it(`never substitutes ${sibling} bytes for a named ${source} source`, async () => {
+        const calls: string[] = [];
+        const readOps = createReadyReadOps(
+          createMockClient({
+            getPublishedFileContentBytesWithinLimit: (path: string) => {
+              calls.push(path);
+              return path === `components/counter.${sibling}`
+                ? Promise.resolve(new Uint8Array([7]))
+                : Promise.reject(notFoundError());
+            },
+          }),
+          false,
+          createReleaseContext(),
+        );
+        await assertRejects(() =>
+          readOps.readFileBytesWithinLimit(`components/counter.${source}`, 4)
+        );
+        assertEquals(calls, [`components/counter.${source}`]);
+      });
+    }
+
+    it("fails when the explicitly named published source is missing", async () => {
       const exactCalls: Array<[string, boolean | undefined]> = [];
       const readOps = createReadyReadOps(
         createMockClient({
@@ -326,11 +348,8 @@ describe("ReadOperations", () => {
         createReleaseContext("release-probe"),
       );
 
-      assertEquals([...await readOps.readFileBytesWithinLimit("pages/home.ts", 1)], [6]);
-      assertEquals(exactCalls, [
-        ["pages/home.ts", undefined],
-        ["pages/home.tsx", true],
-      ]);
+      await assertRejects(() => readOps.readFileBytesWithinLimit("pages/home.ts", 1));
+      assertEquals(exactCalls, [["pages/home.ts", undefined]]);
     });
 
     it("continues bounded extension resolution after missing candidates", async () => {
@@ -391,13 +410,13 @@ describe("ReadOperations", () => {
         createReleaseContext(),
       );
       const publishedError = await assertRejects(() =>
-        publishedOps.readFileBytesWithinLimit("pages/home.ts", 4)
+        publishedOps.readFileBytesWithinLimit("pages/home", 4)
       );
       assertEquals(publishedError === failure, true);
-      assertEquals(publishedCalls, ["pages/home.ts", "pages/home.tsx", "pages/home.jsx"]);
+      assertEquals(publishedCalls, ["pages/home.tsx", "pages/home.ts", "pages/home.jsx"]);
     });
 
-    it("reports the requested path after every published sibling is missing", async () => {
+    it("reports the requested path when the named published source is missing", async () => {
       const calls: string[] = [];
       const readOps = createReadyReadOps(
         createMockClient({
@@ -415,14 +434,7 @@ describe("ReadOperations", () => {
         Error,
         "404 Not Found: pages/home.ts",
       );
-      assertEquals(calls, [
-        "pages/home.ts",
-        "pages/home.tsx",
-        "pages/home.jsx",
-        "pages/home.js",
-        "pages/home.mdx",
-        "pages/home.md",
-      ]);
+      assertEquals(calls, ["pages/home.ts"]);
     });
 
     it("does not substitute source extensions for a missing published data file", async () => {
