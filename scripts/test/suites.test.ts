@@ -3,6 +3,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   buildTestProcessEnv,
   DENO_TEST_ENV,
+  denoLeakTraceFlags,
   hasDenoPermissionFlag,
   LEAF_TEST_SUITES,
   partitionDenoSuiteFiles,
@@ -265,5 +266,25 @@ describe("process isolation", () => {
       assertEquals(shouldRunDenoBatchInParallel(true, [studio]), false);
       assertEquals(shouldRunDenoBatchInParallel(true, [files[2]!]), true);
     }
+  });
+});
+
+describe("mutable Error leak trace compatibility", () => {
+  it("isolates the hostile-global file while tracing every peer", () => {
+    const hostile =
+      "src/server/handlers/request/project-run-execute.handler.test.ts";
+    const peer = "src/tool.test.ts";
+    const batches = partitionDenoSuiteFiles([
+      peer,
+      hostile,
+      "src/other.test.ts",
+    ], null);
+    assertEquals(batches, [[peer], [hostile], ["src/other.test.ts"]]);
+    assertEquals(batches.map(denoLeakTraceFlags), [["--trace-leaks"], [], [
+      "--trace-leaks",
+    ]]);
+    assertEquals(shouldRunDenoBatchInParallel(true, [hostile]), false);
+    assertEquals(denoLeakTraceFlags([peer, hostile]), ["--trace-leaks"]);
+    assertEquals(denoLeakTraceFlags([]), ["--trace-leaks"]);
   });
 });
