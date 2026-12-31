@@ -2343,9 +2343,8 @@ export class WorkerPool {
 
   /** During a handover one of the two workers holds no slot. */
   private isBesideSlots(entry: PoolEntry): boolean {
-    const { warmUp } = entry;
-    return entry.handedOver || warmUp !== undefined &&
-        (entry.retirementRequested || this.pool.get(warmUp.from.workerKey) === warmUp.from);
+    const from = entry.warmUp?.from;
+    return entry.handedOver || from !== undefined && this.pool.get(from.workerKey) === from;
   }
 
   /** Whether a request that this worker would have runs on its successor. */
@@ -3156,9 +3155,12 @@ export class WorkerPool {
 
   private isBusy(entry: PoolEntry): boolean {
     if (entry.activeRequests > 0) return true;
-    // A successor that still starts holds a slot once the old worker is gone.
-    // It must not keep that from a request, however long it takes to answer.
-    if (entry.warmUp && !entry.warmUp.ready && !this.isBesideSlots(entry)) return false;
+    // Nothing is lost with a successor that still starts. It must not keep a
+    // slot from a request once the old worker is gone, nor outlive its own.
+    if (
+      entry.warmUp && !entry.warmUp.ready &&
+      (entry.retirementRequested || !this.isBesideSlots(entry))
+    ) return false;
     return entry.worker.hasPendingRequests || entry.healthCheckInFlight;
   }
 

@@ -3209,7 +3209,8 @@ testSuite("WorkerPool - per-project limits", () => {
       starting.all()[0]!.becomeTerminal("crashed");
       await assertRejects(() => starting.long);
       await starting.finish("other", other("other"));
-      assertEquals(starting.all().length, 3);
+      // Its unanswered ping doesn't keep it beside the worker that has its slot.
+      assertEquals(starting.all().slice(1).map((worker) => worker.terminateCalls), [1, 0]);
 
       const { run, all, finish, long } = await nearLimit("api", { maxPoolSize: 10 });
       const first = run("first");
@@ -3233,7 +3234,13 @@ testSuite("WorkerPool - per-project limits", () => {
         "other",
         pool!.execute("scope-b", ["/tmp"], makeRequest("other"), { projectKey: "project-b" }),
       );
-      assertEquals(all().length, 3);
+      assertEquals(all().map(({ terminateCalls }) => terminateCalls), [1, 1, 0]);
+    });
+
+    it("hands over a worker that is no part of the runners' memory total", async () => {
+      const { all, finish, long } = await nearLimit("api", { runnerMemoryTotalBudgetBytes: 1 });
+      assertEquals(all().length, 2);
+      await finish("r19", long);
     });
 
     it("stops both workers when their scope is evicted", async () => {
