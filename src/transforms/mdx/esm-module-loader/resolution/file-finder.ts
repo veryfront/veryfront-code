@@ -57,11 +57,6 @@ const FRAMEWORK_PREFIX = "_veryfront/";
 const sourceFiles = new WeakMap<object, Map<string, FileResolutionResult>>();
 const MAX_SOURCE_FILES_PER_FILESYSTEM = 16;
 
-type ModuleReaders = {
-  project(path: string): Promise<string | Uint8Array>;
-  framework(path: string, root: string): Promise<string | Uint8Array>;
-};
-
 async function sourceKey(
   normalizedPath: string,
   adapter: RuntimeAdapter,
@@ -90,17 +85,17 @@ async function sourceKey(
   }
 }
 
-export async function resolveModuleFile(
+async function readCachedSourceFile(
   normalizedPath: string,
   adapter: RuntimeAdapter,
-  projectDir?: string,
-  readers?: ModuleReaders,
+  projectDir: string | undefined,
+  read: () => Promise<FileResolutionResult | null>,
 ): Promise<FileResolutionResult | null> {
   const key = await sourceKey(normalizedPath, adapter, projectDir);
   const cache = sourceFiles.get(adapter.fs);
   const cached = key === undefined ? undefined : cache?.get(key);
   if (cached) return { ...cached };
-  const result = await readModuleFile(normalizedPath, adapter, projectDir, readers);
+  const result = await read();
   if (result && key !== undefined && await sourceKey(normalizedPath, adapter, projectDir) === key) {
     const entries = cache ?? new Map<string, FileResolutionResult>();
     if (entries.size >= MAX_SOURCE_FILES_PER_FILESYSTEM) {
@@ -112,11 +107,14 @@ export async function resolveModuleFile(
   return result;
 }
 
-async function readModuleFile(
+export async function resolveModuleFile(
   normalizedPath: string,
   adapter: RuntimeAdapter,
   projectDir?: string,
-  readers?: ModuleReaders,
+  readers?: {
+    project(path: string): Promise<string | Uint8Array>;
+    framework(path: string, root: string): Promise<string | Uint8Array>;
+  },
 ): Promise<FileResolutionResult | null> {
   const normalized = canonicalizeContainedModulePath(normalizedPath);
   if (!normalized) {
@@ -152,43 +150,48 @@ async function readModuleFile(
 
   const hasKnownExt = /\.(?:[cm]?[jt]sx?|mdx?)$/.test(filePathWithoutJs);
   if (!isFramework && hasKnownExt) {
-    // The exact file always wins. Index resolvers and directory fallbacks can
-    // substitute a sibling, so read that file directly first. An import with
-    // another ending (`./X.jsx` for `X.tsx`) falls back like the server render.
-    const useLocalPath = projectDir !== undefined && !adapter.fs.resolveFile;
-    const path = useLocalPath
-      ? join(stripTrailingSlashes(projectDir), filePathWithoutJs)
-      : filePathWithoutJs;
-    const readProjectFile = readers?.project ??
-      (useLocalPath ? (path: string) => getLocalFs().readTextFile(path) : readExactProjectFile);
-    const statFile = (path: string) =>
-      useLocalPath ? getLocalFs().stat(path) : adapter.fs.stat(path);
-    // A directory named like a candidate is a miss, as in the module server.
-    // Ask the filesystem instead of reading the error code.
-    const readCandidate = async (path: string) => {
-      try {
-        return await tryReadFile(path, readProjectFile);
-      } catch (error) {
-        const info = await statFile(path).catch(() => undefined);
-        if (info?.isDirectory) return null;
-        throw error;
+    return await readCachedSourceFile(normalizedPath, adapter, projectDir, async () => {
+      // The exact file always wins. Index resolvers and directory fallbacks can
+      // substitute a sibling, so read that file directly first. An import with
+      // another ending (`./X.jsx` for `X.tsx`) falls back like the server render.
+      const useLocalPath = projectDir !== undefined && !adapter.fs.resolveFile;
+      const path = useLocalPath
+        ? join(stripTrailingSlashes(projectDir), filePathWithoutJs)
+        : filePathWithoutJs;
+      const readProjectFile = readers?.project ??
+        (useLocalPath ? (path: string) => getLocalFs().readTextFile(path) : readExactProjectFile);
+      const statFile = (path: string) =>
+        useLocalPath ? getLocalFs().stat(path) : adapter.fs.stat(path);
+      // A directory named like a candidate is a miss, as in the module server.
+      // Ask the filesystem instead of reading the error code.
+      const readCandidate = async (path: string) => {
+        try {
+          return await tryReadFile(path, readProjectFile);
+        } catch (error) {
+          const info = await statFile(path).catch(() => undefined);
+          if (info?.isDirectory) return null;
+          throw error;
+        }
+      };
+      const exact = await readCandidate(path);
+      if (exact) return exact;
+      // The named file is missing. Probe the module server's candidates in its
+      // order with the exact reader, so an index with another extension order
+      // cannot pick a different file than the browser gets.
+      const { groups } = listModuleSourceCandidates(
+        filePathWithoutJs,
+        rawPath.replace(/\?.*$/s, ""),
+      );
+      const fallbacks = new Set(groups.flat().filter((candidate) => !candidate.endsWith(".src")));
+      for (const candidate of fallbacks) {
+        const fallbackPath = useLocalPath
+          ? join(stripTrailingSlashes(projectDir), candidate)
+          : candidate;
+        const result = await readCandidate(fallbackPath);
+        if (result) return result;
       }
-    };
-    const exact = await readCandidate(path);
-    if (exact) return exact;
-    // The named file is missing. Probe the module server's candidates in its
-    // order with the exact reader, so an index with another extension order
-    // cannot pick a different file than the browser gets.
-    const { groups } = listModuleSourceCandidates(filePathWithoutJs, rawPath.replace(/\?.*$/s, ""));
-    const fallbacks = new Set(groups.flat().filter((candidate) => !candidate.endsWith(".src")));
-    for (const candidate of fallbacks) {
-      const fallbackPath = useLocalPath
-        ? join(stripTrailingSlashes(projectDir), candidate)
-        : candidate;
-      const result = await readCandidate(fallbackPath);
-      if (result) return result;
-    }
-    return null;
+      return null;
+    });
   }
   const filePathWithoutExt = hasKnownExt
     ? filePathWithoutJs.replace(/\.(tsx|ts|jsx|js|mdx)$/, "")
