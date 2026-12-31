@@ -27621,7 +27621,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Front",
     "icon": "front.svg",
     "description":
-      "Read Front shared-inbox conversations and messages and send replies on behalf of your team",
+      "Read and triage Front shared-inbox conversations, draft and send replies, comment, tag, and manage contacts",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -27646,6 +27646,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Conversations",
       "description": "List conversations",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api2.frontapp.com/conversations",
@@ -27697,6 +27698,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Conversation",
       "description": "Get conversation",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api2.frontapp.com/conversations/{conversationId}",
@@ -27714,6 +27716,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Conversation Messages",
       "description": "List conversation messages",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api2.frontapp.com/conversations/{conversationId}/messages",
@@ -27760,6 +27763,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Reply to Conversation",
       "description": "Reply and archive conversation by default",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api2.frontapp.com/conversations/{conversationId}/messages",
@@ -27812,6 +27816,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Conversation",
       "description": "Update conversation",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://api2.frontapp.com/conversations/{conversationId}",
@@ -27848,6 +27853,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Conversations",
       "description": "Search conversations",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api2.frontapp.com/conversations/search/{query}",
@@ -27893,6 +27899,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Teammates",
       "description": "List teammates",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api2.frontapp.com/teammates",
@@ -27913,6 +27920,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Inboxes",
       "description": "List inboxes",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api2.frontapp.com/inboxes",
@@ -27937,6 +27945,528 @@ export const connectors: IntegrationConfig[] = [
             "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "is_private" }],
             "outputFields": [{ "name": "_pagination", "kind": "object" }],
             "omitted": "links and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "front__create_draft",
+      "name": "Create Draft Reply",
+      "description":
+        "Create a draft reply in a conversation for a teammate to review; it is not sent",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api2.frontapp.com/conversations/{conversationId}/drafts",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Conversation ID to draft a reply in, e.g. cnv_55c8c149",
+            "required": true,
+          },
+        },
+        "body": {
+          "body": {
+            "type": "string",
+            "description": "Body of the draft (HTML supported for email)",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Body of the draft (HTML supported for email)",
+            },
+            "required": true,
+          },
+          "to": {
+            "type": "array",
+            "description": "Recipient handles (e.g. email addresses) for when the draft is sent",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Recipient handles (e.g. email addresses) for when the draft is sent",
+            },
+          },
+          "cc": {
+            "type": "array",
+            "description": "Recipient handles who get a copy once the draft is sent",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Recipient handles who get a copy once the draft is sent",
+            },
+          },
+          "bcc": {
+            "type": "array",
+            "description": "Recipient handles who get a blind copy once the draft is sent",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Recipient handles who get a blind copy once the draft is sent",
+            },
+          },
+          "subject": { "type": "string", "description": "Subject of the draft (email only)" },
+          "channel_id": {
+            "type": "string",
+            "description":
+              "Channel ID the draft would be sent from; defaults to the conversation's channel",
+          },
+          "author_id": {
+            "type": "string",
+            "description":
+              "ID of the teammate the draft is created for; defaults to the token's teammate",
+          },
+          "mode": {
+            "type": "string",
+            "description":
+              "private (visible to the author only, the default) or shared (visible to teammates with access)",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["private", "shared"],
+              "description":
+                "private (visible to the author only, the default) or shared (visible to teammates with access)",
+            },
+          },
+        },
+      },
+    }, {
+      "id": "front__list_conversation_comments",
+      "name": "List Conversation Comments",
+      "description": "List internal teammate comments on a conversation",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api2.frontapp.com/conversations/{conversationId}/comments",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Conversation ID, e.g. cnv_55c8c149",
+            "required": true,
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["_results"],
+            "collectionName": "comments",
+            "itemFields": [{ "name": "id" }, { "name": "body" }, { "name": "posted_at" }, {
+              "name": "is_pinned",
+            }],
+            "outputFields": [{ "name": "_pagination", "kind": "object" }],
+            "omitted": "author objects, attachments, links, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "front__add_comment",
+      "name": "Add Comment",
+      "description": "Add an internal comment to a conversation; customers never see it",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api2.frontapp.com/conversations/{conversationId}/comments",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Conversation ID to comment on, e.g. cnv_55c8c149",
+            "required": true,
+          },
+        },
+        "body": {
+          "body": {
+            "type": "string",
+            "description": "Comment text (Markdown supported)",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Comment text (Markdown supported)",
+            },
+            "required": true,
+          },
+          "author_id": {
+            "type": "string",
+            "description":
+              "ID of the teammate posting the comment; defaults to the token's teammate",
+          },
+          "is_pinned": { "type": "boolean", "description": "Pin the comment in the conversation" },
+        },
+      },
+    }, {
+      "id": "front__list_tags",
+      "name": "List Tags",
+      "description": "List the company tags available for conversations",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api2.frontapp.com/tags",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Max number of results per page (up to 100)",
+            "default": 25,
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Token from the previous response's _pagination.next URL to fetch the next page",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["_results"],
+            "collectionName": "tags",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "highlight" }, {
+              "name": "is_private",
+            }],
+            "outputFields": [{ "name": "_pagination", "kind": "object" }],
+            "omitted": "descriptions, links, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "front__create_tag",
+      "name": "Create Tag",
+      "description": "Create a company tag",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api2.frontapp.com/tags",
+        "body": {
+          "name": {
+            "type": "string",
+            "description": "Name of the tag",
+            "inputSchema": { "type": "string", "minLength": 1, "description": "Name of the tag" },
+            "required": true,
+          },
+          "description": { "type": "string", "description": "Description of the tag" },
+          "highlight": {
+            "type": "string",
+            "description": "Highlight colour of the tag",
+            "inputSchema": {
+              "type": "string",
+              "enum": [
+                "grey",
+                "pink",
+                "red",
+                "orange",
+                "yellow",
+                "green",
+                "light-blue",
+                "blue",
+                "purple",
+              ],
+              "description": "Highlight colour of the tag",
+            },
+          },
+          "is_visible_in_conversation_lists": {
+            "type": "boolean",
+            "description": "Show the tag in conversation lists",
+          },
+        },
+      },
+    }, {
+      "id": "front__add_conversation_tags",
+      "name": "Add Conversation Tags",
+      "description": "Add tags to a conversation and keep its existing tags",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api2.frontapp.com/conversations/{conversationId}/tags",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Conversation ID to tag, e.g. cnv_55c8c149",
+            "required": true,
+          },
+        },
+        "body": {
+          "tag_ids": {
+            "type": "array",
+            "description": 'Tag IDs to add, e.g. ["tag_123"]',
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 },
+              "description": 'Tag IDs to add, e.g. ["tag_123"]',
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "front__remove_conversation_tags",
+      "name": "Remove Conversation Tags",
+      "description": "Remove tags from a conversation and keep its other tags",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api2.frontapp.com/conversations/{conversationId}/tags",
+        "params": {
+          "conversationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Conversation ID to untag, e.g. cnv_55c8c149",
+            "required": true,
+          },
+        },
+        "body": {
+          "tag_ids": {
+            "type": "array",
+            "description": 'Tag IDs to remove, e.g. ["tag_123"]',
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 },
+              "description": 'Tag IDs to remove, e.g. ["tag_123"]',
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "front__list_contacts",
+      "name": "List Contacts",
+      "description": "List contacts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api2.frontapp.com/contacts",
+        "params": {
+          "q": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Search query object filtering by update time, e.g. q[updated_after]=1700000000 (Unix seconds)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Max number of results per page (up to 100)",
+            "default": 25,
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Token from the previous response's _pagination.next URL to fetch the next page",
+          },
+          "sort_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Field used to sort the contacts: created_at or updated_at",
+          },
+          "sort_order": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort order: asc or desc",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["_results"],
+            "collectionName": "contacts",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "description" }, {
+              "name": "is_private",
+            }, { "name": "updated_at" }],
+            "outputFields": [{ "name": "_pagination", "kind": "object" }],
+            "omitted": "handles, links, lists, custom fields, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "front__get_contact",
+      "name": "Get Contact",
+      "description": "Get a contact with its handles, lists and custom fields",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api2.frontapp.com/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Contact ID (e.g. crd_123) or a resource alias such as alt:email:ada@example.com",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "front__create_contact",
+      "name": "Create Contact",
+      "description": "Create a contact with at least one handle",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api2.frontapp.com/contacts",
+        "body": {
+          "handles": {
+            "type": "array",
+            "description":
+              'Handles for the contact, e.g. [{"handle":"ada@example.com","source":"email"}]',
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["handle", "source"],
+                "additionalProperties": false,
+                "properties": {
+                  "handle": { "type": "string", "minLength": 1 },
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "twitter",
+                      "email",
+                      "phone",
+                      "facebook",
+                      "intercom",
+                      "front_chat",
+                      "custom",
+                    ],
+                  },
+                },
+              },
+              "description":
+                'Handles for the contact, e.g. [{"handle":"ada@example.com","source":"email"}]',
+            },
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Contact name" },
+          "description": { "type": "string", "description": "Contact description" },
+          "links": {
+            "type": "array",
+            "description": 'Links for the contact, e.g. ["https://example.com"]',
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": 'Links for the contact, e.g. ["https://example.com"]',
+            },
+          },
+          "list_names": {
+            "type": "array",
+            "description": "Contact list names the contact belongs to; creates missing lists",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Contact list names the contact belongs to; creates missing lists",
+            },
+          },
+          "custom_fields": {
+            "type": "object",
+            "description":
+              'Custom field values keyed by the field name defined in Front, e.g. {"Plan":"Pro"}',
+          },
+        },
+      },
+    }, {
+      "id": "front__update_contact",
+      "name": "Update Contact",
+      "description": "Update a contact's name, description, links, lists or custom fields",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api2.frontapp.com/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Contact ID (e.g. crd_123) or a resource alias such as alt:email:ada@example.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Contact name" },
+          "description": { "type": "string", "description": "Contact description" },
+          "links": {
+            "type": "array",
+            "description":
+              'Links for the contact, e.g. ["https://example.com"]; replaces the existing links',
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description":
+                'Links for the contact, e.g. ["https://example.com"]; replaces the existing links',
+            },
+          },
+          "list_names": {
+            "type": "array",
+            "description":
+              "Contact list names the contact belongs to; replaces the existing lists and creates missing ones",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description":
+                "Contact list names the contact belongs to; replaces the existing lists and creates missing ones",
+            },
+          },
+          "custom_fields": {
+            "type": "object",
+            "description":
+              'Custom field values keyed by the field name defined in Front, e.g. {"Plan":"Pro"}; replaces all custom fields',
+          },
+        },
+      },
+    }, {
+      "id": "front__list_contact_conversations",
+      "name": "List Contact Conversations",
+      "description": "List the conversations a contact is part of",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api2.frontapp.com/contacts/{contactId}/conversations",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Contact ID (e.g. crd_123) or a resource alias such as alt:email:ada@example.com",
+            "required": true,
+          },
+          "q": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Search query object filtering by status, e.g. q[statuses][]=assigned (statuses: assigned, unassigned, archived, trashed)",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Max number of results per page (up to 100)",
+            "default": 25,
+          },
+          "page_token": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Token from the previous response's _pagination.next URL to fetch the next page",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["_results"],
+            "collectionName": "conversations",
+            "itemFields": [{ "name": "id" }, { "name": "subject" }, { "name": "status" }, {
+              "name": "created_at",
+            }, { "name": "is_private" }],
+            "outputFields": [{ "name": "_pagination", "kind": "object" }],
+            "omitted":
+              "assignee/recipient objects, tags, links, and provider-specific payload fields",
           },
         },
       },
