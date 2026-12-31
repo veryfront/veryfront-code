@@ -4,7 +4,7 @@ import { Renderer } from "../../../src/rendering/renderer.ts";
 import type { ReleaseCheckQueue } from "../../../src/rendering/release-check-queue.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
-import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, readTextFile, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join, relative } from "#veryfront/compat/path";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
@@ -23,6 +23,7 @@ import { DYNAMIC_ROUTE_ERROR, FILE_NOT_FOUND, INVALID_ROUTE_FILE } from "#veryfr
 import { MAX_WORKER_MODULE_SOURCE_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { runInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
+import { __setServerLoadForTests } from "../../../src/rendering/spare-build.ts";
 import { findAppRouterComponents } from "../../../src/rendering/orchestrator/isolated-app-router.ts";
 import type { RenderPipeline } from "../../../src/rendering/orchestrator/pipeline.ts";
 import {
@@ -64,6 +65,8 @@ const FILES: Record<string, string> = {
     '---\ndescription: metadata\n---\n\nexport const text = "metadata";\n\n# Metadata\n\nAll of `* from` and metadata is shown; export metadata too.\n',
   "pages/note.mdx": `import { Card } from "../components/Card.tsx";\n\n# Note\n\n<Card />\n`,
 };
+
+const IDLE = { heapUsedPercent: () => 0, cpuShare: () => Promise.resolve(0) };
 
 /** More text than one step of the check compiles. */
 const LONG = "word ".repeat(50_000);
@@ -228,7 +231,11 @@ async function check(
 }
 
 describe("rendering/isolated-page-check", () => {
+  // The machine that runs the tests may be busy.
+  beforeEach(() => __setServerLoadForTests(IDLE));
+
   afterEach(async () => {
+    __setServerLoadForTests(undefined);
     for (const flag of FLAGS) Deno.env.delete(flag);
     await __resetPoolForTests();
     takeEvaluatedOnHost();
@@ -278,6 +285,53 @@ describe("rendering/isolated-page-check", () => {
       () => Promise.reject(new ProjectBuildLimitError("busy")),
     );
     await visit();
+  }
+
+  // Asks twice before it lists the pages and before the page, then before each
+  // Markdown file it compiles: the layout, and the page for server and browser.
+  for (const [page, turnsBefore] of [["pages/data.tsx", 5], ["pages/note.mdx", 7]] as const) {
+    it(`works on ${page} only while no visitor waits`, async () => {
+      const { "lib/label.ts": label = "", "components/Card.tsx": card = "" } = FILES;
+      const files = {
+        "lib/label.ts": label,
+        "components/Card.tsx": card,
+        "pages/layout.mdx": "<main>{props.children}</main>\n",
+        [page]: FILES[page]!,
+      };
+      await inProject(files, async (projectDir, renderer) => {
+        const asked = Promise.withResolvers<void>();
+        let visitors = true, turns = 0;
+        __setServerLoadForTests({
+          ...IDLE,
+          hasVisitors: () => {
+            asked.resolve();
+            if (!visitors) turns++;
+            return visitors;
+          },
+        });
+        const limiter = getProjectBuildLimiter();
+        const run = limiter.run;
+        /** The turns before each build, and those in it. */
+        const builds: [before: number, within: number][] = [];
+        using _run = stub(
+          limiter,
+          "run",
+          async function (this: typeof limiter, ...args) {
+            const before = turns;
+            const result = await Reflect.apply(run, limiter, args);
+            builds.push([before, turns - before]);
+            return result;
+          } as typeof run,
+        );
+        const checked = check(projectDir, renderer);
+        await asked.promise;
+        assertEquals(builds, []);
+        visitors = false;
+        assertEquals(await checked, { [page]: [] });
+        assertEquals(builds[0]?.[0], turnsBefore);
+        assertEquals(builds.every(([, within]) => within > 0), true);
+      });
+    });
   }
 
   it("tries a busy build again and logs the page as ready", async () => {
@@ -535,12 +589,15 @@ describe("rendering/isolated-page-check", () => {
           ))
       );
       const reads = parallelMap(Array(20).fill(0), () => requests.promise);
+      // The check would wait for these builds, as visitors go first.
+      __setServerLoadForTests({ ...IDLE, hasVisitors: () => false });
       try {
         const problems = await check(projectDir, renderer);
         assertEquals(problems["pages/item/[id].tsx"], []);
         assertEquals(problems["pages/index.tsx"], []);
         assertEquals(problems["pages/named.mdx"], []);
       } finally {
+        __setServerLoadForTests(undefined);
         requests.resolve();
         await Promise.all([...builds, ...lookups, reads]);
       }

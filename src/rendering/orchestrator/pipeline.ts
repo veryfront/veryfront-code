@@ -110,6 +110,7 @@ import {
   type TrialRenderOptions,
 } from "../project-render-trial.ts";
 import { getProjectRenderStage } from "../project-render-stage.ts";
+import { type GiveWay, runInSpareTime, type WhileWaiting } from "../spare-build.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import {
@@ -2020,27 +2021,41 @@ export class RenderPipeline {
   async checkIsolatedRender(
     options: RenderOptions = {},
     results: IsolatedPageCheckResult[] = [],
+    whileWaiting?: WhileWaiting,
   ): Promise<IsolatedPageCheckResult[]> {
     const { projectDir, adapter, config } = this.config;
-    const signal = options.abortSignal;
-    const files = await listProjectPageFiles({ projectDir, adapter, config, signal });
-    // Import rewriting and dependency pinning may open these outside the module graph.
-    for (const name of ["deno.json", "package.json"]) {
-      throwIfAborted(signal);
-      try {
-        await assertInProject(adapter, projectDir, pathHelper.join(projectDir, name));
-      } catch (error) {
-        if (!isCanonicalNotFoundError(error)) throw error;
-      }
-    }
+    const signal = options.abortSignal ?? new AbortController().signal;
+    const files = await runInSpareTime(
+      async () => {
+        // Import rewriting and dependency pinning may open these outside the module graph.
+        for (const name of ["deno.json", "package.json"]) {
+          signal.throwIfAborted();
+          try {
+            await assertInProject(adapter, projectDir, pathHelper.join(projectDir, name));
+          } catch (error) {
+            if (!isCanonicalNotFoundError(error)) throw error;
+          }
+        }
+        return await listProjectPageFiles({ projectDir, adapter, config, signal });
+      },
+      signal,
+      whileWaiting,
+    );
     for (const file of files) {
-      throwIfAborted(signal);
       try {
-        const problems = await runInBackground(() => this.checkPageFile(file, options));
-        throwIfAborted(signal);
+        const problems = await runInSpareTime(
+          (giveWay) =>
+            runInBackground(
+              () => this.checkPageFile(file, options, giveWay),
+              () => giveWay(signal),
+            ),
+          signal,
+          whileWaiting,
+        );
+        signal.throwIfAborted();
         if (problems) results.push({ path: file.path, problems });
       } catch (error) {
-        throwIfAborted(signal);
+        signal.throwIfAborted();
         results.push(failedPageCheck(file.path, error));
       }
     }
@@ -2054,7 +2069,8 @@ export class RenderPipeline {
    */
   private async checkPageFile(
     file: ProjectPageFile,
-    options: RenderOptions = {},
+    options: RenderOptions,
+    giveWay: GiveWay,
   ): Promise<string[] | undefined> {
     const { projectDir, adapter, config, pageRenderer, pageResolver } = this.config;
     const signal = options.abortSignal;
@@ -2118,6 +2134,7 @@ export class RenderPipeline {
     );
     return await checkIsolatedPage({
       lasting: getProjectRenderStage(options.projectId) === "trial",
+      giveWay,
       pageInfo,
       nestedLayouts,
       layoutBundle,
@@ -2135,6 +2152,7 @@ export class RenderPipeline {
           config,
           dependencies: snapshot.dependencies,
           background: true,
+          giveWay,
         }),
     });
   }

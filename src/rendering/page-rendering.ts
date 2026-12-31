@@ -13,6 +13,7 @@ import { getProjectReact } from "#veryfront/react";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
 import { flattenRouteParams } from "#veryfront/routing";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
+import { takeContentTurn } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { compileServerContent } from "#veryfront/transforms/mdx/compiler/server-content.ts";
 import { isMdxSyntaxError } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import {
@@ -300,6 +301,7 @@ export async function prepareMDXPageBundles(
   const { frontmatter, content, path } = pageInfo.entity;
   const fmArg = frontmatter && Object.keys(frontmatter).length > 0 ? frontmatter : undefined;
 
+  await takeContentTurn();
   const ssrBundle = await awaitAbortable(
     compileServerContent(
       "development",
@@ -317,6 +319,7 @@ export async function prepareMDXPageBundles(
   if (options?.precompiledModule) {
     pageBundle.clientModuleCode = options.precompiledModule;
   } else {
+    await takeContentTurn();
     const browserBundle = await awaitAbortable(
       compileContent(
         "development",

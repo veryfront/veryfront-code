@@ -15,6 +15,11 @@ import {
 import { __setIsolatedRenderCheckSinkForTests } from "../../../src/rendering/orchestrator/isolated-page-check.ts";
 import { PROJECT_RENDER_STAGES_ENV } from "../../../src/rendering/project-render-stage.ts";
 import { __clearTranspiledModuleSourceCacheForTests } from "#veryfront/routing/api/module-loader/loader.ts";
+import {
+  backgroundBuildKey,
+  getProjectBuildLimiter,
+} from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import { isRendering } from "#veryfront/rendering/renderer-concurrency.ts";
 import { __setServerLoadForTests, __spareBuildForTests } from "#veryfront/rendering/spare-build.ts";
 import {
   __resetRenderTrialsForTests,
@@ -82,7 +87,6 @@ describe("rendering/project-render-trial", () => {
     Deno.env.set(PROJECT_RENDER_STAGES_ENV, `${name}-pages-production:${stage}`);
     // The machine that runs the tests may be busy.
     __setServerLoadForTests({
-      hasVisitors: () => false,
       heapUsedPercent: () => 0,
       cpuShare: () => Promise.resolve(0),
     });
@@ -538,6 +542,30 @@ export default function Page({ value }) { ${run("page")} return <p>{value}</p>; 
       assertEquals([takeRuns(), outcomes], [[], []]);
     });
   });
+
+  for (const stage of ["check", "trial", "enforced"] as const) {
+    it(`builds nothing beside the first visit of a release (${stage})`, async () => {
+      const limiter = getProjectBuildLimiter();
+      let builds = 0;
+      let beside = 0;
+      const run = limiter.run;
+      using _run = stub(
+        limiter,
+        "run",
+        function (this: typeof limiter, ...args) {
+          if (args[0].startsWith(backgroundBuildKey(""))) {
+            builds++;
+            if (isRendering() || limiter.hasForegroundBuilds) beside++;
+          }
+          return Reflect.apply(run, limiter, args);
+        } as typeof run,
+      );
+      await inStage(`first-visit-${stage}`, stage, { "pages/a.tsx": page("a") }, async (trial) => {
+        assertEquals([builds > 0, beside], [true, 0]);
+        await assertShown(await trial.visit("/a"), "shown");
+      });
+    });
+  }
 
   it("leaves a file that is no page to the server", async () => {
     const files = { "pages/text.ts": 'export default () => new Response("plain");\n' };

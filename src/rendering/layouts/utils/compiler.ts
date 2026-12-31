@@ -19,14 +19,20 @@ export async function compileMDXLayouts(
 
   if (!mdxLayouts.length) return;
 
-  // Background work has turns of its own, so it takes none from the visitors.
-  const bundles = await parallelMap(mdxLayouts, async (layout) => {
+  const compile = async (layout: LayoutItem) => {
     const path = layout.path!;
     const content = await adapter.fs.readFile(path);
     throwIfAborted(signal);
     const bundle = await compileMDX(content, { isLayout: true }, path);
     return { layout, bundle };
-  }, isInBackground() ? { concurrency: 1 } : undefined);
+  };
+  const bundles: Awaited<ReturnType<typeof compile>>[] = [];
+  if (isInBackground()) {
+    // Takes none of the turns that visitors need, and can wait for them without a limit.
+    for (const layout of mdxLayouts) bundles.push(await compile(layout));
+  } else {
+    bundles.push(...await parallelMap(mdxLayouts, compile));
+  }
 
   // Nothing may change the layouts of a render that was already rejected.
   throwIfAborted(signal);
