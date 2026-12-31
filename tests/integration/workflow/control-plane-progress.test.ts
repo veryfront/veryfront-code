@@ -216,6 +216,38 @@ describe("a workflow run whose progress the control plane keeps", () => {
     assertEquals(calls, ids);
   });
 
+  it("saves once per step while no pause check is due", async () => {
+    const saves = async (now?: () => number) => {
+      const api = new FakeApi();
+      const calls: string[] = [];
+      const ids = Array.from({ length: 10 }, (_, index) => `step-${index}`);
+      const { body } = await dispatch(
+        api,
+        workflow({
+          id: "publish",
+          steps: ids.map((id, index) => {
+            const node = toolStep(id, calls);
+            return index === 0 ? node : dependsOn(node, ids[index - 1]!);
+          }),
+          output: (context) => context["step-9"],
+        }).definition,
+        {},
+        undefined,
+        now ? { now } : {},
+      );
+      assertEquals(body.success, true, JSON.stringify(body));
+      assertEquals(calls, ids);
+      return api.version;
+    };
+    const start = Date.now();
+    // Time stands still, so only the first boundary asks for a pause.
+    const joined = await saves(() => start);
+    // Every look at the clock is two seconds later, so every boundary asks.
+    let clock = start;
+    const separate = await saves(() => clock += 2_000);
+    assertEquals(separate - joined, 8);
+  });
+
   it("leaves a pause that a person asked for to that person", async () => {
     const api = new FakeApi();
     api.pauseRequested = true;
