@@ -124,3 +124,75 @@ for (const visible of replayCases) {
     assertEquals(reasoning([message]), visible.reasoning);
   });
 }
+
+it("replays original thinking for a masked transcript split around a provider tool", () => {
+  const thinking = {
+    type: "thinking",
+    thinking: "look up user@example.org",
+    signature: "test-signature",
+  };
+  const providerCall = {
+    type: "server_tool_use",
+    id: "srvtool-1",
+    name: "web_search",
+    input: { query: "q" },
+    caller: { type: "direct" },
+  };
+  const providerResult = {
+    type: "web_search_tool_result",
+    tool_use_id: providerCall.id,
+    caller: { type: "direct" },
+    content: [],
+  };
+  const trailingText = { type: "text", text: "Wrote to user@example.org." };
+  const leading = {
+    id: "assistant",
+    role: "assistant",
+    parts: [
+      { type: "reasoning", text: "look up [EMAIL]" },
+      {
+        type: "tool-call",
+        toolCallId: providerCall.id,
+        toolName: providerCall.name,
+        args: providerCall.input,
+        providerExecuted: true,
+      },
+    ],
+  } as Message;
+  const tool = {
+    id: "assistant",
+    role: "tool",
+    parts: [{
+      type: "tool-result",
+      toolCallId: providerCall.id,
+      toolName: providerCall.name,
+      result: [],
+      providerExecuted: true,
+    }],
+  } as Message;
+  const trailing = {
+    id: "assistant",
+    role: "assistant",
+    parts: [{ type: "text", text: "Wrote to [EMAIL]." }],
+  } as Message;
+  const blocks = [thinking, providerCall, providerResult, trailingText];
+  applyProviderReplayCheckpointsToMessages([leading, tool, trailing], [{
+    version: 1,
+    messageId: "assistant",
+    provider: "anthropic",
+    providerBlocks: blocks.map((block) => ({
+      type: "provider-block",
+      provider: "anthropic",
+      block,
+    })),
+    providerBlockPositions: [0, 1, 2, 3],
+    totalPartCount: 4,
+  }]);
+  assertEquals(readAttachedProviderMetadata(leading), {
+    anthropic: { rawAssistantMessages: [[thinking, providerCall]] },
+  });
+  assertEquals(readAttachedProviderMetadata(trailing), {
+    anthropic: { rawAssistantMessages: [[providerResult, trailingText]] },
+  });
+  assertEquals(reasoning([leading]), "look up [EMAIL]");
+});

@@ -1300,17 +1300,22 @@ function normalizeTranscriptVisibleProjection(
 }
 
 // An agent that masks streamed output stores masked text and reasoning, while
-// the checkpoint keeps the provider's original blocks for replay.
-function maskTranscriptVisibleText(
-  parts: readonly Record<string, unknown>[],
-): Record<string, unknown>[] {
-  return mapPrivateArray(
-    parts,
+// the checkpoint keeps the provider's original blocks for replay. The anchor
+// matches either the original transcript or its masked form.
+function transcriptMatchesCheckpoint(
+  checkpointParts: readonly Record<string, unknown>[],
+  targetParts: readonly Record<string, unknown>[],
+): boolean {
+  const target = stringifyChatJson(normalizeTranscriptVisibleProjection(targetParts));
+  const masked = mapPrivateArray(
+    checkpointParts,
     (part) =>
       (part.type === "text" || part.type === "reasoning") && typeof part.text === "string"
         ? { ...part, text: filterOutputPII(part.text) }
         : part,
   );
+  return stringifyChatJson(normalizeTranscriptVisibleProjection(checkpointParts)) === target ||
+    stringifyChatJson(normalizeTranscriptVisibleProjection(masked)) === target;
 }
 
 function projectCheckpointVisibleParts(
@@ -1408,12 +1413,8 @@ function assertCheckpointMatchesProjection(
     checkpointProjection,
     (part) => part.type !== "tool-result",
   );
-  const target = stringifyChatJson(normalizeTranscriptVisibleProjection(targetProjection));
-  const matchesTarget = (parts: readonly Record<string, unknown>[]) =>
-    stringifyChatJson(normalizeTranscriptVisibleProjection(parts)) === target;
   if (
-    !(matchesTarget(checkpointVisibleParts) ||
-      matchesTarget(maskTranscriptVisibleText(checkpointVisibleParts))) ||
+    !transcriptMatchesCheckpoint(checkpointVisibleParts, targetProjection) ||
     stringifyChatJson(checkpointProviderToolResults) !==
       stringifyChatJson(targetProviderToolResults)
   ) {
@@ -1595,18 +1596,15 @@ function assertCheckpointMatchesSplitAssistantTurns(
     const rawSegmentProjection = projectCheckpointVisibleParts(
       createCheckpointForRawBlocks(checkpoint, flatMapPrivateArray(rawSegment, (group) => group)),
     );
-    const rawSegmentAssistantProjection = normalizeTranscriptVisibleProjection(
-      filterPrivateArray(rawSegmentProjection, (part) => part.type !== "tool-result"),
-    );
-    const assistantProjection = normalizeTranscriptVisibleProjection(
-      flatMapPrivateArray(assistantMatches[index]!.parts, (part) => {
-        const projected = toTranscriptVisibleProviderPart(part, providerExecutedToolCallIds);
-        return projected ? [projected] : [];
-      }),
-    );
+    const assistantProjection = flatMapPrivateArray(assistantMatches[index]!.parts, (part) => {
+      const projected = toTranscriptVisibleProviderPart(part, providerExecutedToolCallIds);
+      return projected ? [projected] : [];
+    });
     if (
-      stringifyChatJson(rawSegmentAssistantProjection) !==
-        stringifyChatJson(assistantProjection)
+      !transcriptMatchesCheckpoint(
+        filterPrivateArray(rawSegmentProjection, (part) => part.type !== "tool-result"),
+        assistantProjection,
+      )
     ) {
       invalidCheckpoint("checkpoint split assistant segment does not match its anchor");
     }
