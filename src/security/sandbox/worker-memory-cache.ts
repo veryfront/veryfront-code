@@ -12,6 +12,8 @@ interface StoredEntry {
   request: Request;
   status: number;
   statusText: string;
+  url: string;
+  redirected: boolean;
   headers: [string, string][];
   body: Uint8Array | null;
 }
@@ -52,12 +54,33 @@ function matches(
   return true;
 }
 
+function restoreResponseMetadata(
+  response: Response,
+  url: string,
+  redirected: boolean,
+): Response {
+  // ResponseInit cannot set the final URL or redirect flag. Preserve both on
+  // cloned cache hits too, while the native clone still manages the body.
+  const clone = response.clone.bind(response);
+  Object.defineProperties(response, {
+    url: { value: url, configurable: true },
+    redirected: { value: redirected, configurable: true },
+    clone: {
+      value: () => restoreResponseMetadata(clone(), url, redirected),
+      configurable: true,
+      writable: true,
+    },
+  });
+  return response;
+}
+
 function toResponse(entry: StoredEntry): Response {
-  return new Response(entry.body === null ? null : entry.body.slice(), {
+  const response = new Response(entry.body === null ? null : entry.body.slice(), {
     status: entry.status,
     statusText: entry.statusText,
     headers: entry.headers,
   });
+  return restoreResponseMetadata(response, entry.url, entry.redirected);
 }
 
 /** A request the Cache API may store: GET over http or https. */
@@ -85,13 +108,19 @@ async function toEntry(request: RequestInfo | URL, response: Response): Promise<
     request: new Request(stored.url, { headers: stored.headers }),
     status: response.status,
     statusText: response.statusText,
+    url: response.url,
+    redirected: response.redirected,
     headers: [...response.headers],
     body: response.body === null ? null : new Uint8Array(await response.arrayBuffer()),
   };
 }
 
+type FetchRequest = (request: Request) => Promise<Response>;
+
 class MemoryCache implements Cache {
   #entries: StoredEntry[] = [];
+
+  constructor(private readonly fetchRequest: FetchRequest) {}
 
   async match(
     request: RequestInfo | URL,
@@ -116,20 +145,18 @@ class MemoryCache implements Cache {
     // failed batch stores nothing.
     // Nothing is fetched unless every request could be stored.
     const batch = Array.from(requests, toStorableRequest);
-    for (const [index, request] of batch.entries()) {
-      if (
-        batch.some((other, at) => at < index && matches({ request: other, headers: [] }, request))
-      ) {
-        throw new DOMException("Cache.addAll: the batch repeats a request", "InvalidStateError");
-      }
-    }
     const entries = await Promise.all(batch.map(async (request) => {
-      const response = await fetch(request);
+      const response = await this.fetchRequest(request);
       if (!response.ok) {
         throw new TypeError(`Cache.addAll: a request answered ${response.status}`);
       }
       return await toEntry(request, response);
     }));
+    for (const [index, entry] of entries.entries()) {
+      if (entries.some((other, at) => at < index && matches(other, entry.request))) {
+        throw new DOMException("Cache.addAll: the batch repeats a request", "InvalidStateError");
+      }
+    }
     for (const entry of entries) this.#store(entry);
   }
 
@@ -164,13 +191,15 @@ class MemoryCache implements Cache {
 }
 
 class MemoryCacheStorage implements CacheStorage {
-  #caches = new Map<string, MemoryCache>();
+  readonly #caches = new Map<string, MemoryCache>();
+
+  constructor(private readonly fetchRequest: FetchRequest) {}
 
   async open(name: string): Promise<Cache> {
     const key = String(name);
     let cache = this.#caches.get(key);
     if (!cache) {
-      cache = new MemoryCache();
+      cache = new MemoryCache(this.fetchRequest);
       this.#caches.set(key, cache);
     }
     return cache;
@@ -204,11 +233,14 @@ class MemoryCacheStorage implements CacheStorage {
 }
 
 /** Replace the global `caches` with one held in this worker's memory. */
-export function installMemoryCacheStorage(target: typeof globalThis = globalThis): void {
+export function installMemoryCacheStorage(
+  target: typeof globalThis = globalThis,
+  fetchRequest: FetchRequest = (request) => fetch(request),
+): void {
   Object.defineProperty(target, "caches", {
     configurable: true,
     enumerable: true,
     writable: false,
-    value: new MemoryCacheStorage(),
+    value: new MemoryCacheStorage(fetchRequest),
   });
 }
