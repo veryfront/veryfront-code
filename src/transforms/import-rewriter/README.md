@@ -28,9 +28,9 @@ Served by the local module server. Contains:
 
 ### External URLs
 
-| URL                                | Purpose               |
-| ---------------------------------- | --------------------- |
-| `https://esm.sh/*`                 | NPM packages via CDN  |
+| URL                | Purpose              |
+| ------------------ | -------------------- |
+| `https://esm.sh/*` | NPM packages via CDN |
 
 ## Import Strategies
 

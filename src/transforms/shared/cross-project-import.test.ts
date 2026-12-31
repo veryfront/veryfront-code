@@ -41,7 +41,6 @@ describe("transforms/shared/cross-project-import", () => {
         assertEquals(isCrossProjectImport(specifier), false);
       });
     }
-
   });
 
   describe("unsupportedCrossProjectImportError", () => {
