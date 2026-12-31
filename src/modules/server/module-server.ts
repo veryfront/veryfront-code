@@ -807,8 +807,10 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             projectSlug,
             branch,
             releaseId: options.releaseId!,
-            // Do not reuse responses selected by the older filename policy.
-            runtimeVersion: `${VERSION}:source-filenames-v1`,
+            // Do not reuse responses selected by another filename policy.
+            runtimeVersion: `${VERSION}:source-filenames-v2${
+              requiresProductionManifestAdmission ? ":hosted" : ""
+            }`,
             reactVersion: state.reactVersion,
             dependencyPinningCacheKey: state.dependencyPinningCacheKey,
             moduleServerOrigin: url.origin,
@@ -1448,6 +1450,7 @@ async function findSourceFile(
     basePathExtension: candidates.basePathExtension,
     requestedExtension: candidates.requestedExtension,
     reactVersion,
+    hostedRelease: context.hostedRelease,
   });
 
   // Check embedded polyfills first (no filesystem access needed).

@@ -8,7 +8,17 @@ import { handleModuleBatch } from "#veryfront/modules/server/module-batch-handle
 import { serveModule } from "#veryfront/modules/server/module-server.ts";
 import { parseLocalImports } from "#veryfront/transforms/esm/import-parser.ts";
 import { resolveModuleFile } from "#veryfront/transforms/mdx/esm-module-loader/resolution/file-finder.ts";
-import { buildRelease, registerBuildExtensions } from "./page-module-imports.test-helpers.ts";
+import {
+  RELEASE_MODULE_RUNTIME_VERSION_PARAM,
+  RELEASE_MODULE_VERSION_PARAM,
+} from "#veryfront/release-assets/constants.ts";
+import { VERSION } from "#veryfront/utils";
+import { registerManifestFetcherForRelease } from "#veryfront/release-assets/manifest-cache.ts";
+import {
+  buildRelease,
+  registerBuildExtensions,
+  requestModule,
+} from "./page-module-imports.test-helpers.ts";
 
 const component = (mark: string) => `export default function X() { return "MARK(${mark})"; }`;
 const SPECIFIERS = ["../components/X", "@/components/X"];
@@ -194,6 +204,97 @@ describe("imports of a file or a folder with its name", () => {
     });
     try {
       assertEquals(Object.keys(release.manifest.modules), ["pages/other.tsx"]);
+    } finally {
+      await release.dispose();
+    }
+  });
+
+  const SCRIPT_PAGE = "export default () => " +
+    '<script type="module" src="/_vf_modules/components/X.js" />;';
+
+  it("serves the file that a release contains for a script address", async () => {
+    await registerBuildExtensions();
+    const release = await buildRelease({
+      config: {} as VeryfrontConfig,
+      files: {
+        "pages/index.tsx": SCRIPT_PAGE,
+        "src/components/X.tsx": component("src/components/X.tsx"),
+        "lib/components/X.tsx": component("lib/components/X.tsx"),
+      },
+    });
+    try {
+      assertEquals(Object.keys(release.manifest.modules).sort(), [
+        "lib/components/X.tsx",
+        "pages/index.tsx",
+      ]);
+      const { status, body } = await requestModule(release, "components/X.tsx", "production");
+      assertEquals(status, 200);
+      assertStringIncludes(body, "MARK(lib/components/X.tsx)");
+    } finally {
+      await release.dispose();
+    }
+  });
+
+  it("answers only files that pages load when a release lists more", async () => {
+    await registerBuildExtensions();
+    const extra = "src/components/X/index.tsx";
+    const release = await buildRelease({
+      config: {} as VeryfrontConfig,
+      files: { ...projectFiles("../components/X", [extra]), "pages/other.tsx": component("other") },
+    });
+    try {
+      const { modules } = release.manifest;
+      const manifest = {
+        ...release.manifest,
+        modules: { ...modules, [extra]: modules["pages/other.tsx"]! },
+      };
+      registerManifestFetcherForRelease(
+        release.releaseId,
+        () => Promise.resolve({ state: "ready", manifest_version: 1, manifest }),
+      );
+      assertEquals((await requestModule(release, "pages/other.tsx", "production")).status, 200);
+      assertEquals((await requestModule(release, extra, "production")).status, 404);
+    } finally {
+      await release.dispose();
+    }
+  });
+
+  it("keeps lookups of hosted releases and other modes apart", async () => {
+    await registerBuildExtensions();
+    const files = {
+      "pages/index.tsx": SCRIPT_PAGE,
+      "src/components/X/index.tsx": component("src/components/X/index.tsx"),
+      "src/lib/Y.tsx": component("src/lib/Y.tsx"),
+      "lib/lib/Y.tsx": component("lib/lib/Y.tsx"),
+      "pages/other.tsx": SCRIPT_PAGE.replace("components/X.js", "lib/Y.js"),
+    };
+    const release = await buildRelease({ config: {} as VeryfrontConfig, files });
+    // Addresses with both versions are the ones whose responses are cached.
+    const query = new URLSearchParams({
+      [RELEASE_MODULE_VERSION_PARAM]: release.releaseId,
+      [RELEASE_MODULE_RUNTIME_VERSION_PARAM]: VERSION,
+    });
+    const request = async (path: string, isLocalProject: boolean) => {
+      const response = await serveModule(new Request(`${ORIGIN}/${path}?${query}`), {
+        projectId: release.projectId,
+        projectDir: release.dir,
+        adapter: denoAdapter,
+        mode: "production",
+        releaseId: release.releaseId,
+        isLocalProject,
+        isProxyMode: !isLocalProject,
+        config: release.project.config,
+      });
+      return { status: response.status, body: await response.text() };
+    };
+    try {
+      assertEquals((await request("components/X.js", false)).status, 404);
+      assertStringIncludes(
+        (await request("components/X.js", true)).body,
+        "MARK(src/components/X/index.tsx)",
+      );
+      assertStringIncludes((await request("lib/Y.js", true)).body, "MARK(src/lib/Y.tsx)");
+      assertStringIncludes((await request("lib/Y.js", false)).body, "MARK(lib/lib/Y.tsx)");
     } finally {
       await release.dispose();
     }

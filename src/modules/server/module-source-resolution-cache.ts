@@ -36,6 +36,8 @@ export function buildSourceMissCacheKey(options: {
   basePathExtension?: string | null;
   requestedExtension?: string | null;
   reactVersion?: string;
+  /** Hosted releases look up other files, so their misses count only for them. */
+  hostedRelease?: boolean;
 }): string {
   return [
     options.resolver,
@@ -48,6 +50,7 @@ export function buildSourceMissCacheKey(options: {
     options.basePath,
     options.basePathExtension ?? "",
     options.requestedExtension ?? "",
+    options.hostedRelease ? "hosted-release" : "",
   ].join("\0");
 }
 
