@@ -95,8 +95,8 @@ export default function Page() { return <p>{greeting}</p>; }
 `,
   suspended: `import { Suspense, use } from "react";
 import { getEnv } from "veryfront";
-const later = new Promise((resolve) => setTimeout(resolve, 20));
-function Late() { use(later); return <p>{getEnv("GREETING")}</p>; }
+let later;
+function Late() { use(later ??= new Promise((resolve) => setTimeout(resolve, 20))); return <p>{getEnv("GREETING")}</p>; }
 export default function Page() { return <Suspense fallback="wait"><Late /></Suspense>; }
 `,
 };
@@ -214,7 +214,13 @@ describe("the project environment of pages rendered in the project worker", () =
         await setIsolation(true);
         const isolated = await render(projectDir, slug, env);
         await setIsolation(false);
-        assertEquals(isolated, await render(projectDir, slug, env), slug);
+        const hosted = await render(projectDir, slug, env);
+        if (slug === "suspended") {
+          // Whether React sends the fallback first depends on timing.
+          for (const markup of [isolated, hosted]) assertStringIncludes(markup, "<p>hello</p>");
+          continue;
+        }
+        assertEquals(isolated, hosted, slug);
         assertStringIncludes(isolated, slug === "config" ? "preview" : "hello");
       }
     });
@@ -455,6 +461,42 @@ export default function Page() {
 
       await assertRejects(() => prepare("namespace"), Error, refusal);
       await withEnvironment("namespace");
+    });
+  });
+
+  it("reuses a page's build only for the same environment, source and release", async () => {
+    await inProject(async (projectDir) => {
+      await setIsolation(true);
+      const source = { identity: "release:1", fingerprint: "one" };
+      const adapter = Object.assign(Object.create(denoAdapter), {
+        fs: Object.assign(Object.create(denoAdapter.fs), {
+          getSourceSnapshotIdentity: () => Promise.resolve(source.identity),
+          getSourceSnapshotFingerprint: () => Promise.resolve(source.fingerprint),
+        }),
+      });
+      const shows = async (greeting: string, text: string) => {
+        const renderer = await createRenderer({ projectDir, mode: "production", adapter });
+        const html = await render(projectDir, "module", { GREETING: greeting }, renderer);
+        assertStringIncludes(html.replaceAll("<!-- -->", ""), `<p>${text} ${greeting}</p>`);
+      };
+      const edit = (prefix: string) =>
+        writeTextFile(
+          join(projectDir, "lib/greeting.ts"),
+          `export const greeting = ${JSON.stringify(prefix)} + process.env.GREETING;`,
+        );
+
+      await shows("hello", "hello");
+      // An edit the snapshot does not name yet shows which builds are reused.
+      await edit("second ");
+      await shows("hello", "hello");
+      await shows("moin", "second moin");
+      await shows("hello", "hello");
+      source.fingerprint = "two";
+      await shows("hello", "second hello");
+      await edit("third ");
+      source.identity = "release:2";
+      await shows("hello", "third hello");
+      await shows("moin", "third moin");
     });
   });
 

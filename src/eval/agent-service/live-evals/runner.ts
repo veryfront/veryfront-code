@@ -634,7 +634,6 @@ function buildCanonicalLiveEvalCreateRunBody(input: {
   prepared: PreparedLiveEvalInput | null;
   conversationId: string;
   userMessageId: string;
-  clientRunId: string;
   directBody: LiveEvalRequestBody;
 }): RunsInput<"createRun">["body"] {
   const projectId = validateCanonicalConversationInput(input);
@@ -654,7 +653,6 @@ function buildCanonicalLiveEvalCreateRunBody(input: {
       agent_admission: {
         mode: "hosted",
         input_message_id: input.userMessageId,
-        client_run_id: input.clientRunId,
       },
     },
   } satisfies RunsInput<"createRun">["body"];
@@ -817,7 +815,6 @@ async function runCanonicalConversationLiveEval(input: {
     prompt,
     signal,
   });
-  const clientRunId = `run_${crypto.randomUUID()}`;
   let admittedRunId: string | null = null;
   let terminal = false;
   let cancelledAfterUnfinishedStream = false;
@@ -827,7 +824,6 @@ async function runCanonicalConversationLiveEval(input: {
       body: buildCanonicalLiveEvalCreateRunBody({
         ...input,
         userMessageId,
-        clientRunId,
         directBody,
       }),
     }, { signal });

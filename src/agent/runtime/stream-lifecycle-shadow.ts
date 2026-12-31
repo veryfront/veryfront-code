@@ -236,6 +236,8 @@ function equalUsage(
     legacy.reasoningTokens === usage.reasoningTokens &&
     legacy.billableInputTokens === usage.billableInputTokens &&
     legacy.billableOutputTokens === usage.billableOutputTokens &&
+    // Compare internal provider costs and deprecated charge USD fields for parity.
+    // Customer charges use costCredits.
     legacy.costUsd === usage.costUsd &&
     legacy.providerInputCostUsd === usage.providerInputCostUsd &&
     legacy.providerOutputCostUsd === usage.providerOutputCostUsd &&

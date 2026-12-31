@@ -1090,6 +1090,20 @@ describe("hydration-script-builder/runtime/router", () => {
     assertEquals(call.options.headers, { "X-Veryfront-Prefetch": "1" });
   });
 
+  it("sets the release of a prefetched page before its module list, also when it has none", async () => {
+    for (const releaseId of ["two", undefined]) {
+      const harness = createRouterHarness();
+      const calls: unknown[] = [];
+      harness.window.__veryfrontSetReleaseId = (value) => calls.push(value);
+      harness.window.__veryfrontSetReleaseAssetModules = (value) => calls.push(value);
+      const releaseAssetModules = { "pages/b.tsx": "/assets/b.js" };
+      harness.setNextPageData({ pagePath: "pages/b.tsx", releaseId, releaseAssetModules });
+      harness.router.prefetch("/b");
+      await flushUntil(() => calls.length >= 2);
+      assertEquals(calls, [releaseId ?? null, releaseAssetModules]);
+    }
+  });
+
   it("does not reload the active document for a speculative module snapshot conflict", async () => {
     const harness = createRouterHarness({
       hydrationDependencyPinningCacheKey: "on:snapshot-a",

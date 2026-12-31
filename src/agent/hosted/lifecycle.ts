@@ -23,13 +23,21 @@ export interface HostedLifecycleTerminalState {
     // projects this metadata on the way to the span and must carry them too.
     billableInputTokens?: number;
     billableOutputTokens?: number;
+    /** Internal provider cost in USD. Use `costCredits` for customer charges. */
     costUsd?: number;
+    /** Internal provider cost for input in USD. */
     providerInputCostUsd?: number;
+    /** Internal provider cost for output in USD. */
     providerOutputCostUsd?: number;
+    /** Total internal provider cost in USD. */
     providerCostUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontInputChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontOutputChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontBilledUsd?: number;
     costCredits?: number;
     costSource?: "gateway" | "missing" | "partial";

@@ -2,7 +2,6 @@ interface MockElement {
   tagName?: string;
   getAttribute?: (name: string) => string | null;
   parentElement?: MockElement | null;
-  _attributes?: Map<string, string>;
 }
 
 interface MockLocation {
@@ -11,12 +10,24 @@ interface MockLocation {
   hash: string;
 }
 
+interface MutableElement extends MockElement {
+  setAttribute(name: string, value: string): void;
+  hasAttribute(name: string): boolean;
+}
+
+interface NavigationGlobals {
+  location: MockLocation;
+  scrollY: number;
+  HTMLAnchorElement: new () => MutableElement;
+  HTMLElement: new () => MutableElement;
+}
+
 export function setupNavigationHandlerMocks(): {
   mockLocation: MockLocation;
   setScrollY: (value: number) => void;
   cleanup: () => void;
 } {
-  const g = globalThis as any;
+  const g = globalThis as NavigationGlobals;
 
   const originalLocation = g.location;
   const originalScrollY = g.scrollY;
@@ -71,8 +82,8 @@ export function setupNavigationHandlerMocks(): {
 export function createMockAnchor(
   href: string,
   attributes: Record<string, string> = {},
-): any {
-  const MockHTMLAnchorElement = (globalThis as any).HTMLAnchorElement;
+): MutableElement {
+  const MockHTMLAnchorElement = (globalThis as NavigationGlobals).HTMLAnchorElement;
   if (!MockHTMLAnchorElement) {
     throw new Error("MockHTMLAnchorElement not set up. Call setupNavigationHandlerMocks() first.");
   }
@@ -91,8 +102,8 @@ export function createMockAnchor(
 export function createMockElement(
   tagName: string,
   attributes: Record<string, string> = {},
-): MockElement {
-  const MockHTMLElement = (globalThis as any).HTMLElement;
+): MockElement & { _attributes?: Map<string, string> } {
+  const MockHTMLElement = (globalThis as NavigationGlobals).HTMLElement;
   if (!MockHTMLElement) {
     const attrs = new Map<string, string>(Object.entries(attributes));
     return {
@@ -111,5 +122,5 @@ export function createMockElement(
   }
 
   element.parentElement = null;
-  return element as MockElement;
+  return element;
 }

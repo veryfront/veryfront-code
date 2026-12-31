@@ -69,9 +69,6 @@ export function createAgUiFinalizeTracker<TChunk>(
       if (typeof nextMetadata.billableOutputTokens === "number") {
         metadata.billableOutputTokens = nextMetadata.billableOutputTokens;
       }
-      if (typeof nextMetadata.costUsd === "number") {
-        metadata.costUsd = nextMetadata.costUsd;
-      }
       if (typeof nextMetadata.providerCostUsd === "number") {
         metadata.providerCostUsd = nextMetadata.providerCostUsd;
       }
@@ -80,18 +77,6 @@ export function createAgUiFinalizeTracker<TChunk>(
       }
       if (typeof nextMetadata.providerOutputCostUsd === "number") {
         metadata.providerOutputCostUsd = nextMetadata.providerOutputCostUsd;
-      }
-      if (typeof nextMetadata.veryfrontChargeUsd === "number") {
-        metadata.veryfrontChargeUsd = nextMetadata.veryfrontChargeUsd;
-      }
-      if (typeof nextMetadata.veryfrontInputChargeUsd === "number") {
-        metadata.veryfrontInputChargeUsd = nextMetadata.veryfrontInputChargeUsd;
-      }
-      if (typeof nextMetadata.veryfrontOutputChargeUsd === "number") {
-        metadata.veryfrontOutputChargeUsd = nextMetadata.veryfrontOutputChargeUsd;
-      }
-      if (typeof nextMetadata.veryfrontBilledUsd === "number") {
-        metadata.veryfrontBilledUsd = nextMetadata.veryfrontBilledUsd;
       }
       if (typeof nextMetadata.costCredits === "number") {
         metadata.costCredits = nextMetadata.costCredits;

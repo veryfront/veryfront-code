@@ -24,14 +24,13 @@ import { createSecureFs } from "#veryfront/security";
 import { isExplicitlyLocalProject } from "#veryfront/security/project-locality.ts";
 import { DEPENDENCY_SNAPSHOT_STORE_UNAVAILABLE, getErrorMessage } from "#veryfront/errors";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
-import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
 import {
   markRequestProfilePhase,
   metrics,
   type ModuleServeStatus,
   profilePhase,
 } from "#veryfront/observability";
-import { injectContext, withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { injectNodePositions } from "#veryfront/transforms/plugins/babel-node-positions.ts";
 import { parseProjectDomain } from "#veryfront/server/utils/domain-parser.ts";
 import {
@@ -46,7 +45,6 @@ import {
   resolveFrameworkSourcePath,
 } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import { getReactUrls, REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
-import { readLimitedCrossProjectSource } from "./cross-project-source-limit.ts";
 import { readBoundedModuleSource } from "./module-source-reader.ts";
 import { sha256Short } from "#veryfront/cache/hash.ts";
 import {
@@ -98,7 +96,6 @@ import {
 import { isProjectInDependencyPinningCohort } from "#veryfront/transforms/esm/dependency-pinning-cohort.ts";
 import {
   appendDependencyPinningPathKey,
-  crossProjectSourcePath,
   extractDependencyPinningPathKey,
 } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -730,136 +727,6 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         }
       }
 
-      if (kind.kind === "cross-project-versioned" || kind.kind === "cross-project-latest") {
-        const crossProjectSlug = kind.slug;
-        const crossVersion = kind.kind === "cross-project-versioned" ? kind.version : "latest";
-
-        if (!crossProjectSlug || !kind.path) {
-          return moduleNotFound(method, "Invalid cross-project import path");
-        }
-
-        // The remote project's configuration is unavailable here, so enforce
-        // the framework-owned default private roots before any registry fetch.
-        const crossPath = admitBrowserModulePath(crossProjectSourcePath(kind.path));
-        if (crossPath === null) {
-          logger.warn("Rejected protected cross-project browser module path", {
-            project: crossProjectSlug,
-            path: kind.path,
-          });
-          return moduleRejected(method);
-        }
-        const dependencyState = await resolveDependencyState();
-        if (!dependencyState) return unknownDependencySnapshot(method);
-        const {
-          dependencyPinningCacheKey,
-          dependencyPinningDependencies,
-          dependencyPinningConfiguredVersions,
-          reactVersion,
-          reactPeers,
-        } = dependencyState;
-
-        const projectRef = crossVersion === "latest"
-          ? crossProjectSlug
-          : `${crossProjectSlug}@${crossVersion}`;
-
-        logger.debug("Cross-project import", {
-          projectRef,
-          path: crossPath,
-          isLatest: crossVersion === "latest",
-        });
-
-        try {
-          const source = await fetchCrossProjectSource(projectRef, crossPath);
-          if (!source) {
-            return moduleNotFound(
-              method,
-              `Cross-project module not found: ${projectRef}/@/${crossPath}`,
-            );
-          }
-
-          const isSSR = isSSRModuleRequest(req, url, options);
-          if (!isSSR && isScriptModuleSource(crossPath)) {
-            const boundaryReason = await inspectBrowserSourceBoundary(source, crossPath);
-            if (boundaryReason) {
-              logger.warn("Rejected server-only cross-project source from browser endpoint", {
-                projectRef,
-                path: crossPath,
-                reason: boundaryReason,
-              });
-              return moduleRejected(method);
-            }
-          }
-          const crossProjectModuleServerUrl = `/_vf_modules/_cross/${projectRef}/@`;
-          let moduleServerUrl: string | undefined = crossProjectModuleServerUrl;
-          if (!isSSR) {
-            if (!dependencyPinningCacheKey.startsWith("on:")) moduleServerUrl = url.origin;
-            else if (pathPin.found) moduleServerUrl = undefined;
-          }
-
-          const code = await transformModuleToServable({
-            source,
-            sourceFile: crossPath,
-            projectDir,
-            adapter,
-            transformOpts: {
-              projectId: effectiveProjectId,
-              dev,
-              ssr: isSSR,
-              moduleServerUrl,
-              moduleServerOrigin: url.origin,
-              reactVersion,
-              reactPeers,
-              dependencyPinningCacheKey,
-              dependencyPinningDependencies,
-              dependencyPinningConfiguredVersions,
-              dependencyPinningSource: dependencySource,
-              serverExternalPackages: config?.build?.serverExternalPackages,
-            },
-            isSSR,
-            ssrRewriteOptions: {
-              reactVersion,
-              reactPeers,
-              crossProjectRef: projectRef,
-              projectDir,
-              projectId: effectiveProjectId,
-              resolveCacheBuster: createSSRTargetCacheBusterResolver({
-                secureFs,
-                projectDir,
-                currentModulePath: crossPath,
-                crossProjectRef: projectRef,
-                projectId: effectiveProjectId,
-                releaseId: options.releaseId,
-                reactVersion,
-              }),
-            },
-            releaseRewriteOptions: {
-              releaseId: options.releaseId,
-              dependencyCacheRoot,
-              readDependencySource: (path) => platformFs.readTextFile(path),
-            },
-            profile: true,
-          });
-
-          return createModuleResponse(method, code, HTTP_OK, {
-            "Content-Type": "application/javascript; charset=utf-8",
-            "Cache-Control": "no-cache",
-          });
-        } catch (error) {
-          const errorMsg = getErrorMessage(error);
-          logger.error("Cross-project error", { projectRef, error: errorMsg });
-          const clientError = getClientModuleError(dev, error, errorMsg);
-          return createModuleResponse(
-            method,
-            `// Transform Error\nthrow new Error(${JSON.stringify(clientError)});`,
-            HTTP_SERVER_ERROR,
-            {
-              "Content-Type": "application/javascript; charset=utf-8",
-              "Cache-Control": "no-cache",
-            },
-          );
-        }
-      }
-
       // dev-module path (kind.kind === "dev-module")
 
       let requestedPath = url.pathname.replace(DEV_MODULE_PREFIX, "");
@@ -1453,7 +1320,6 @@ function createSSRTargetCacheBusterResolver(options: {
   secureFs: ReturnType<typeof createSecureFs>;
   projectDir: string;
   currentModulePath: string;
-  crossProjectRef?: string;
   projectId?: string;
   projectSlug?: string | null;
   branch?: string | null;
@@ -1464,21 +1330,9 @@ function createSSRTargetCacheBusterResolver(options: {
 
   return (target) => {
     const targetPath = resolveSSRImportTargetModulePath(target, options.currentModulePath);
-    const key = `${options.crossProjectRef ?? "local"}\0${targetPath}`;
-    let promise = versions.get(key);
+    let promise = versions.get(targetPath);
     if (!promise) {
       promise = (async () => {
-        if (options.crossProjectRef) {
-          const prefix = `_cross/${options.crossProjectRef}/@/`;
-          const child = targetPath.startsWith(prefix)
-            ? targetPath.slice(prefix.length)
-            : targetPath;
-          const path = admitBrowserModulePath(crossProjectSourcePath(child));
-          if (path === null) return undefined;
-          const source = await fetchCrossProjectSource(options.crossProjectRef, path);
-          return source === null ? undefined : await sha256Short(`${path}\0${source}`);
-        }
-
         const findResult = await findSourceFile(
           options.secureFs,
           options.projectDir,
@@ -1499,7 +1353,7 @@ function createSSRTargetCacheBusterResolver(options: {
         const source = await readSourceFileForVersion(options.secureFs, findResult);
         return await sha256Short(`${findResult.path}\0${source}`);
       })();
-      versions.set(key, promise);
+      versions.set(targetPath, promise);
     }
     return promise;
   };
@@ -1867,35 +1721,4 @@ function createModuleResponse(
 ): Response {
   metrics.recordModuleServe(classifyModuleServeStatus(status));
   return new Response(method === "HEAD" ? null : body, { status, headers });
-}
-
-async function fetchCrossProjectSource(
-  projectRef: string,
-  filePath: string,
-): Promise<string | null> {
-  const apiBaseUrl = getApiBaseUrlEnv();
-  const registryBaseUrl = apiBaseUrl.replace(/\/api\/?$/, "");
-  const registryUrl = `${registryBaseUrl}/${projectRef}/@/${filePath}`;
-
-  const headers = new Headers();
-  injectContext(headers);
-
-  const response = await fetch(registryUrl, { headers });
-  if (!response.ok) {
-    logger.warn("Cross-project fetch failed", {
-      registryUrl,
-      status: response.status,
-    });
-    return null;
-  }
-
-  try {
-    return await readLimitedCrossProjectSource(response, registryUrl);
-  } catch (error) {
-    logger.warn("Cross-project source too large", {
-      registryUrl,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  }
 }

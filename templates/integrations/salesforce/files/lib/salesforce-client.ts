@@ -37,7 +37,7 @@ interface SalesforceAccount {
   Description?: string;
   CreatedDate: string;
   LastModifiedDate: string;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 interface SalesforceContact {
@@ -58,7 +58,7 @@ interface SalesforceContact {
   Description?: string;
   CreatedDate: string;
   LastModifiedDate: string;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 interface SalesforceOpportunity {
@@ -78,7 +78,7 @@ interface SalesforceOpportunity {
   ForecastCategory?: string;
   CreatedDate: string;
   LastModifiedDate: string;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 interface SalesforceLead {
@@ -103,7 +103,7 @@ interface SalesforceLead {
   Rating?: string;
   CreatedDate: string;
   LastModifiedDate: string;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 /** Validate a Salesforce record ID (15 or 18 character alphanumeric). */
@@ -164,7 +164,7 @@ async function salesforceFetch<T>(
   return response.json();
 }
 
-export function query<T = any>(userId: string, soql: string): Promise<SalesforceQueryResponse<T>> {
+export function query<T = Record<string, unknown>>(userId: string, soql: string): Promise<SalesforceQueryResponse<T>> {
   return salesforceFetch<SalesforceQueryResponse<T>>(
     userId,
     `/query?q=${encodeURIComponent(soql)}`,
@@ -284,8 +284,8 @@ export function createAccount(userId: string, data: {
   NumberOfEmployees?: number;
   AnnualRevenue?: number;
   Description?: string;
-  [key: string]: any;
-}): Promise<{ id: string; success: boolean; errors: any[] }> {
+  [key: string]: unknown;
+}): Promise<{ id: string; success: boolean; errors: unknown[] }> {
   return salesforceFetch(userId, "/sobjects/Account", {
     method: "POST",
     body: JSON.stringify(data),
@@ -378,8 +378,8 @@ export function createContact(userId: string, data: {
   MailingPostalCode?: string;
   MailingCountry?: string;
   Description?: string;
-  [key: string]: any;
-}): Promise<{ id: string; success: boolean; errors: any[] }> {
+  [key: string]: unknown;
+}): Promise<{ id: string; success: boolean; errors: unknown[] }> {
   return salesforceFetch(userId, "/sobjects/Contact", {
     method: "POST",
     body: JSON.stringify(data),
@@ -468,8 +468,8 @@ export function createOpportunity(userId: string, data: {
   LeadSource?: string;
   Description?: string;
   NextStep?: string;
-  [key: string]: any;
-}): Promise<{ id: string; success: boolean; errors: any[] }> {
+  [key: string]: unknown;
+}): Promise<{ id: string; success: boolean; errors: unknown[] }> {
   return salesforceFetch(userId, "/sobjects/Opportunity", {
     method: "POST",
     body: JSON.stringify(data),
@@ -534,8 +534,8 @@ export function createLead(userId: string, data: {
   Website?: string;
   Description?: string;
   Rating?: string;
-  [key: string]: any;
-}): Promise<{ id: string; success: boolean; errors: any[] }> {
+  [key: string]: unknown;
+}): Promise<{ id: string; success: boolean; errors: unknown[] }> {
   return salesforceFetch(userId, "/sobjects/Lead", {
     method: "POST",
     body: JSON.stringify({ ...data, Status: data.Status ?? "Open - Not Contacted" }),

@@ -13,6 +13,7 @@ import {
   appendQueryParam,
   componentCacheKey,
   normalizeReleaseAssetModulePath,
+  uniqueReleaseId,
 } from "./module-urls.ts";
 
 const VERYFRONT_RUNTIME_VERSION = VERSION;
@@ -42,6 +43,18 @@ export interface ComponentLoader {
   setHMRRefreshTimestamp(timestamp: string | null): void;
 }
 
+/** How many of the latest releases keep their components, and their lists. */
+const MAX_RELEASES = 3;
+
+/** Set an entry as the latest one, and return the keys that had to go for it. */
+function keepLatest<T>(entries: Map<string, T>, key: string, value: T): string[] {
+  entries.delete(key);
+  entries.set(key, value);
+  const dropped = [...entries.keys()].slice(0, -MAX_RELEASES);
+  for (const oldest of dropped) entries.delete(oldest);
+  return dropped;
+}
+
 export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoader {
   const { window, moduleServerUrl } = deps;
   const { DEBUG, log, logError } = deps.logging;
@@ -51,6 +64,10 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
 
   let releaseId: string | null = null;
   let releaseAssetModules: Record<string, string> | null = null;
+  /** Everything pages of a release have listed, for the latest releases with a list. */
+  const modulesByRelease = new Map<string, Record<string, string>>();
+  /** The latest releases, with or without a list, whose components stay. */
+  const recentReleases = new Map<string, true>();
   let studioEmbed = false;
   let hmrRefreshTimestamp: string | null = null;
 
@@ -63,12 +80,12 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     }
 
     for (const key of componentCache.keys()) {
-      if (key === path || key.startsWith(path + "|vf_pins|")) {
+      if (key === path || key.startsWith(path + "|vf_")) {
         componentCache.delete(key);
       }
     }
     for (const key of loadingPromises.keys()) {
-      if (key === path || key.startsWith(path + "|vf_pins|")) {
+      if (key === path || key.startsWith(path + "|vf_")) {
         loadingPromises.delete(key);
       }
     }
@@ -76,13 +93,29 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
   }
 
   function setReleaseId(value: string | null): void {
-    releaseId = typeof value === "string" && value ? value : null;
+    const next = typeof value === "string" && value ? value : null;
+    // A list belongs to the release it came with, never to the one after it.
+    if (next !== releaseId) useReleaseAssetModules(next ? modulesByRelease.get(next) : null);
+    releaseId = next;
     window.__veryfrontReleaseId = releaseId;
+    const release = uniqueReleaseId(next);
+    if (!release) return;
+    for (const dropped of keepLatest(recentReleases, release, true)) {
+      for (const key of componentCache.keys()) {
+        if (key.endsWith("|vf_release|" + dropped)) componentCache.delete(key);
+      }
+    }
+    const modules = modulesByRelease.get(release);
+    if (modules) keepLatest(modulesByRelease, release, modules);
   }
 
-  function appendReleaseModuleVersion(url: string): string {
-    if (!releaseId || url.includes("vf_release=")) return url;
-    let versionedUrl = appendQueryParam(url, "vf_release", encodeURIComponent(releaseId));
+  function appendReleaseModuleVersion(
+    url: string,
+    pageReleaseId: string | null | undefined,
+  ): string {
+    const release = pageReleaseId ?? releaseId;
+    if (!release || url.includes("vf_release=")) return url;
+    let versionedUrl = appendQueryParam(url, "vf_release", encodeURIComponent(release));
     versionedUrl = appendQueryParam(
       versionedUrl,
       "vf_runtime",
@@ -91,11 +124,25 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     return versionedUrl;
   }
 
-  function setReleaseAssetModules(value: Record<string, string> | null): void {
-    releaseAssetModules = value && typeof value === "object" && !Array.isArray(value)
-      ? value
-      : null;
+  function useReleaseAssetModules(modules: Record<string, string> | null | undefined): void {
+    releaseAssetModules = modules ?? null;
     window.__veryfrontReleaseAssetModules = releaseAssetModules;
+  }
+
+  /**
+   * Take the list a page came with. Lists of one release add up, so a page
+   * that is still loading keeps its own while another one is prefetched.
+   * Without an id of its own, two lists may be of two deployments, and the
+   * last one counts alone.
+   */
+  function setReleaseAssetModules(value: Record<string, string> | null): void {
+    const listed = value && typeof value === "object" && !Array.isArray(value) ? value : null;
+    const release = uniqueReleaseId(releaseId);
+    if (!release) return useReleaseAssetModules(listed);
+    if (!listed) return;
+    const modules = { ...modulesByRelease.get(release), ...listed };
+    keepLatest(modulesByRelease, release, modules);
+    useReleaseAssetModules(modules);
   }
 
   /**
@@ -103,15 +150,24 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
    * other URL shape — but only outside Studio embed and HMR, where the point is
    * to serve freshly compiled modules instead.
    */
-  function resolveReleaseAssetModuleUrl(key: string): string | null {
-    if (!releaseAssetModules || studioEmbed || hmrRefreshTimestamp) return null;
+  function resolveReleaseAssetModuleUrl(
+    key: string,
+    page: PageDataPayload | undefined,
+  ): string | null {
+    // A page still loading when a newer release arrives finishes with its own list.
+    const release = uniqueReleaseId(page?.releaseId);
+    const kept = release ? modulesByRelease.get(release) : null;
+    const own = page?.releaseAssetModules;
+    let modules = kept && own ? { ...own, ...kept } : kept ?? own;
+    if (!release) modules ??= releaseAssetModules ?? undefined;
+    if (!modules || studioEmbed || hmrRefreshTimestamp) return null;
 
-    if (releaseAssetModules[key]) return releaseAssetModules[key] as string;
+    if (modules[key]) return modules[key] as string;
 
     // A named source must never fall back to another source ending.
     if (/\.(tsx|ts|jsx|mdx|js|mjs)$/.test(key)) return null;
     const candidates = [".tsx", ".ts", ".jsx", ".mdx", ".js", ".mjs"]
-      .map((extension) => releaseAssetModules![key + extension])
+      .map((extension) => modules[key + extension])
       .filter((value): value is string => typeof value === "string");
     if (candidates.length === 1) return candidates[0]!;
 
@@ -126,7 +182,7 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     const endpoint = /^\/?_vf_modules\//.test(path);
     const normalized = normalizeReleaseAssetModulePath(path);
     const key = endpoint ? normalized.replace(/\.js$/, "") : normalized;
-    const releaseAssetUrl = resolveReleaseAssetModuleUrl(key);
+    const releaseAssetUrl = resolveReleaseAssetModuleUrl(key, moduleData);
     if (releaseAssetUrl) return releaseAssetUrl;
 
     const suffix = /[?#].*$/s.exec(path)?.[0] ?? "";
@@ -145,7 +201,9 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
 
     if (embedInStudio) url = appendQueryParam(url, "studio_embed", "true");
     if (hmrRefreshTimestamp) url = appendQueryParam(url, "t", hmrRefreshTimestamp);
-    if (!embedInStudio && !hmrRefreshTimestamp) url = appendReleaseModuleVersion(url);
+    if (!embedInStudio && !hmrRefreshTimestamp) {
+      url = appendReleaseModuleVersion(url, moduleData?.releaseId);
+    }
     url = appendDependencyPinningVersion(url, moduleData);
 
     return url;
@@ -203,7 +261,9 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
           );
         }
 
-        componentCache.set(cacheKey, component);
+        // Its release may have been dropped while the component was loading.
+        const release = uniqueReleaseId(moduleData?.releaseId);
+        if (!release || recentReleases.has(release)) componentCache.set(cacheKey, component);
         return component;
       } catch (error) {
         if (isDependencySnapshotConflict(error)) throw error;

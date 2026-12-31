@@ -155,8 +155,9 @@ import { type ModuleServerOptions, serveModule } from "#veryfront/modules/server
 ```
 
 `serveModule` handles canonical and legacy module URL prefixes, snippet
-modules, cross-project modules, SSR query identities, release-aware response
-caching, and HEAD response semantics. Hosted callers should supply a validated
+modules, SSR query identities, release-aware response caching, and HEAD
+response semantics. It refuses the reserved `/_vf_modules/_cross/` namespace
+with 400. Hosted callers should supply a validated
 request-bound `importMapIdentity` and the project/source identities used by
 their filesystem adapter.
 

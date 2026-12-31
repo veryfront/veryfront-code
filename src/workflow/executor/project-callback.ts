@@ -22,8 +22,7 @@ const weakMapSet = WeakMap.prototype.set;
 const weakSetAdd = WeakSet.prototype.add;
 const weakSetHas = WeakSet.prototype.has;
 
-// deno-lint-ignore no-explicit-any -- accepts a function with any signature
-type AnyFunction = (...args: any[]) => any;
+type AnyFunction = (...args: never[]) => unknown;
 
 /** What project code answered: the value it returned or the error it threw. */
 export type ProjectFunctionReply =
@@ -203,7 +202,7 @@ export function callProjectFunction(
   args: unknown[],
   options: ProjectCallOptions = {},
 ): unknown {
-  const call = startProjectCall(fn as AnyFunction, receiver, args, options);
+  const call = startProjectCall(fn as (...args: unknown[]) => unknown, receiver, args, options);
   return call instanceof PendingProjectCall ? call.answer : call;
 }
 

@@ -21,6 +21,79 @@ export interface ContentCompileInput {
   studioEmbed?: boolean;
 }
 
+/** Longer frontmatter gives no key, so its page is built each time. */
+const MAX_KEY_FRONTMATTER_CHARS = 200_000;
+
+/** What a value counts for by itself; JSON also writes the gaps of a list. */
+function sizeOf(value: unknown): number {
+  return typeof value === "string" || Array.isArray(value) ? value.length + 1 : 1;
+}
+
+/** Whether `value` is an object literal, a list or a Date, without a JSON form of its own. */
+function isPlainObject(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype === Date.prototype) return Reflect.ownKeys(value).length === 0;
+  return (prototype === null || prototype === Object.prototype || prototype === Array.prototype) &&
+    !("toJSON" in value);
+}
+
+/**
+ * Whether `frontmatter` is short and reads the same each time: no functions,
+ * accessors or classes but Date. Runs none of its code, and stops at the limit
+ * also when a few values are used many times.
+ */
+function isShortPlainData(frontmatter: Record<string, unknown>): boolean {
+  let left = MAX_KEY_FRONTMATTER_CHARS;
+  const values: unknown[] = [frontmatter];
+  while (values.length > 0) {
+    const value = values.pop();
+    left -= sizeOf(value);
+    if (left < 0 || typeof value === "function") return false;
+    if (typeof value !== "object" || value === null) continue;
+    if (!isPlainObject(value)) return false;
+    for (const key in value) {
+      const property = Object.getOwnPropertyDescriptor(value, key);
+      left -= key.length + 1;
+      if (left < 0 || !property || !("value" in property)) return false;
+      values.push(property.value);
+    }
+  }
+  return true;
+}
+
+/**
+ * Names everything `inputs` adds to a build, so two builds share a name only
+ * when they compile alike. `undefined` when the frontmatter is long or cannot
+ * be named; such a page is built each time.
+ */
+export function contentInputsKey(
+  inputs: ReadonlyMap<string, ContentCompileInput> = new Map(),
+): string | undefined {
+  try {
+    const parts: unknown[] = [];
+    for (const [path, { frontmatter = {}, studioEmbed }] of inputs) {
+      if (!isShortPlainData(frontmatter)) return undefined;
+      // The compiler puts the frontmatter in the module as this same JSON. A
+      // given name also hides the file's own value, even when JSON drops it,
+      // and the compiler compares `prose` with `false` before serializing.
+      const json = JSON.stringify({ ...frontmatter });
+      if (json.length > MAX_KEY_FRONTMATTER_CHARS) return undefined;
+      parts.push(
+        path,
+        studioEmbed === true,
+        Object.keys(frontmatter),
+        frontmatter.prose === false,
+        json,
+      );
+    }
+    return JSON.stringify(parts);
+  } catch {
+    /* expected: a cycle or a big integer, which compiling reports if it matters */
+    return undefined;
+  }
+}
+
 /** A Markdown or MDX file that exists but does not compile. */
 export class ContentCompileError extends Error {}
 

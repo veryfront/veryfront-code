@@ -16,7 +16,7 @@ export default tool({
           "Range in A1 notation where to write data (e.g., 'Sheet1!A1', 'Sheet1!A1:D5')",
         ),
       values: v
-        .array(v.array(v.any()))
+        .array(v.array(v.unknown()))
         .describe(
           "2D array of values to write. Each inner array represents a row. Example: [['Name', 'Age'], ['John', 30], ['Jane', 25]]",
         ),

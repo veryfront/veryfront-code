@@ -125,6 +125,7 @@ import {
 import {
   ContentCompileError,
   type ContentCompileInput,
+  contentInputsKey,
   withCompiledContent,
 } from "./compiled-content-source.ts";
 import { tryGetRegistryScopeId } from "#veryfront/cache/cache-key-builder.ts";
@@ -291,8 +292,7 @@ export function prepareRenderModule(
 
 /**
  * Build one component without layouts, such as a custom 404 page, for
- * rendering in its project worker. Its stylesheets are not reported, so an
- * unchanged component is built once per source snapshot.
+ * rendering in its project worker. Its stylesheets are not reported.
  */
 export function prepareComponentModule(
   options: RenderModuleOptions,
@@ -3025,14 +3025,34 @@ const TRANSPILED_SOURCE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
  */
 const TRANSPILED_SOURCE_CACHE_TTL_MS = 5 * 60 * 1000;
 
-const transpiledModuleSources = new LRUCache<string, string>({
-  maxEntries: TRANSPILED_SOURCE_CACHE_MAX_ENTRIES,
-  maxSizeBytes: TRANSPILED_SOURCE_CACHE_MAX_BYTES,
-  ttlMs: TRANSPILED_SOURCE_CACHE_TTL_MS,
-  // UTF-16 code units, the upper bound of what the string holds in memory.
-  estimateSizeOf: (source) => source.length * 2,
-});
+/** Holds the text, not the build's reader, which keeps every file of the build. */
+interface BuiltStylesheet extends Omit<CSSImportReference, "read"> {
+  readonly contents: string;
+}
+
+/** What a build made, and the stylesheets a page render module imports. */
+interface BuiltModule {
+  readonly source: string;
+  readonly stylesheets: readonly BuiltStylesheet[];
+  /** UTF-16 code units of the source and the stylesheets. */
+  readonly length: number;
+}
+
+function createBuiltModuleCache(): LRUCache<string, BuiltModule> {
+  return new LRUCache<string, BuiltModule>({
+    maxEntries: TRANSPILED_SOURCE_CACHE_MAX_ENTRIES,
+    maxSizeBytes: TRANSPILED_SOURCE_CACHE_MAX_BYTES,
+    ttlMs: TRANSPILED_SOURCE_CACHE_TTL_MS,
+    // The upper bound of what the strings hold in memory.
+    estimateSizeOf: ({ length }) => length * 2,
+  });
+}
+
+const transpiledModuleSources = createBuiltModuleCache();
 registerLRUCache("api-transpiled-module-source-cache", transpiledModuleSources);
+/** Page render modules, which are large, take no room from routes and data modules. */
+const transpiledPageSources = createBuiltModuleCache();
+registerLRUCache("page-render-module-source-cache", transpiledPageSources);
 
 const TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES = 256;
 /**
@@ -3045,7 +3065,8 @@ const TRANSPILED_SOURCE_FAILURE_CACHE_TTL_MS = 30 * 1000;
 /**
  * Builds that failed. A handler for mutable source is created anew for every
  * request, so without this a route that cannot build runs its whole failing
- * build again on each one.
+ * build again on each one. A page's failure is not remembered: the next visit
+ * builds it again.
  */
 const transpiledModuleSourceFailures = new LRUCache<string, { readonly error: unknown }>({
   maxEntries: TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES,
@@ -3056,6 +3077,7 @@ registerLRUCache("api-transpiled-module-source-failure-cache", transpiledModuleS
 /** @internal */
 export function __clearTranspiledModuleSourceCacheForTests(): void {
   transpiledModuleSources.clear();
+  transpiledPageSources.clear();
   transpiledModuleSourceFailures.clear();
   transpiledModuleSourceBuilds.clear();
   transpiledModuleSourceGeneration += 1;
@@ -3112,7 +3134,7 @@ async function transpiledModuleSourceKey(
 }
 
 /** Builds in progress, so concurrent requests for one module share a build. */
-const transpiledModuleSourceBuilds = new Map<string, { readonly source: Promise<string> }>();
+const transpiledModuleSourceBuilds = new Map<string, { readonly built: Promise<BuiltModule> }>();
 /** Advanced by every invalidation, so a build that began before one is not kept. */
 let transpiledModuleSourceGeneration = 0;
 
@@ -3130,11 +3152,13 @@ export function clearTranspiledModuleSourcesForProject(
     if (identity) prefixes.push(`project:${identity}${REUSE_KEY_SEPARATOR}`);
   }
   if (prefixes.length === 0) return;
-  const stale: string[] = [];
-  for (const key of transpiledModuleSources.keys()) {
-    if (prefixes.some((prefix) => key.startsWith(prefix))) stale.push(key);
+  for (const sources of [transpiledModuleSources, transpiledPageSources]) {
+    const stale: string[] = [];
+    for (const key of sources.keys()) {
+      if (prefixes.some((prefix) => key.startsWith(prefix))) stale.push(key);
+    }
+    for (const key of stale) sources.delete(key);
   }
-  for (const key of stale) transpiledModuleSources.delete(key);
   const staleFailures: string[] = [];
   for (const key of transpiledModuleSourceFailures.keys()) {
     if (prefixes.some((prefix) => key.startsWith(prefix))) staleFailures.push(key);
@@ -3149,20 +3173,21 @@ export function clearTranspiledModuleSourcesForProject(
 async function reuseTranspiledModuleSource(
   adapter: RuntimeAdapter,
   scope: readonly string[] | undefined,
-  build: () => Promise<string>,
-): Promise<string> {
+  sources: LRUCache<string, BuiltModule>,
+  build: () => Promise<BuiltModule>,
+): Promise<BuiltModule> {
   if (scope === undefined) return await build();
   const key = await currentTranspiledModuleSourceKey(adapter, scope);
   if (key === undefined) return await build();
 
-  const reused = transpiledModuleSources.get(key);
+  const reused = sources.get(key);
   if (reused !== undefined) return reused;
 
   const failed = transpiledModuleSourceFailures.get(key);
   if (failed !== undefined) throw failed.error;
 
   const building = transpiledModuleSourceBuilds.get(key);
-  if (building) return await building.source;
+  if (building) return await building.built;
 
   const generation = transpiledModuleSourceGeneration;
   // The source may have moved on while the build read it. Keep the outcome
@@ -3173,16 +3198,17 @@ async function reuseTranspiledModuleSource(
     generation === transpiledModuleSourceGeneration;
   const refusalsBefore = projectBuildLimitRefusalCount();
   const entry = {
-    source: (async () => {
-      let source: string;
+    built: (async () => {
+      let built: BuiltModule;
       try {
-        source = await build();
+        built = await build();
       } catch (error) {
         // A build refused for lack of capacity says nothing about the source.
         // The bundler reports a refusal inside the build as an ordinary build
         // error, so any refusal while this build ran rules the failure out.
         // Neither does a build that could not read the source.
         if (
+          sources !== transpiledPageSources &&
           !(error instanceof ProjectBuildLimitError) && !isUnreadableSourceError(error) &&
           projectBuildLimitRefusalCount() === refusalsBefore && await stillCurrent()
         ) {
@@ -3190,13 +3216,13 @@ async function reuseTranspiledModuleSource(
         }
         throw error;
       }
-      if (await stillCurrent()) transpiledModuleSources.set(key, source);
-      return source;
+      if (await stillCurrent()) sources.set(key, built);
+      return built;
     })(),
   };
   transpiledModuleSourceBuilds.set(key, entry);
   try {
-    return await entry.source;
+    return await entry.built;
   } finally {
     if (transpiledModuleSourceBuilds.get(key) === entry) {
       transpiledModuleSourceBuilds.delete(key);
@@ -3250,8 +3276,13 @@ function suppliedConfigKey(config: VeryfrontConfig | undefined): string {
 }
 
 function reusedBuildKind(
-  options: { workerRender?: boolean; inertComponentImports?: boolean },
-): "component" | "data" | "route" {
+  options: {
+    workerRender?: boolean;
+    inertComponentImports?: boolean;
+    renderStylesheets?: CSSImportReference[];
+  },
+): "page" | "component" | "data" | "route" {
+  if (options.renderStylesheets) return "page";
   if (options.workerRender) return "component";
   return options.inertComponentImports ? "data" : "route";
 }
@@ -3269,15 +3300,16 @@ function suppliedDependenciesKey(
 /**
  * Build a module, or reuse the build of the same module from the same source.
  */
-function buildTranspiledModuleSource(
+async function buildTranspiledModuleSource(
   options: Parameters<typeof buildTranspiledModuleSourceUncached>[0] & { background?: boolean },
 ): Promise<string> {
-  // A render build also reports its stylesheets through `renderStylesheets`,
-  // and resolved decorator options come from outside the source snapshot, so
-  // neither is described by the reuse key.
-  const reusable = options.renderStylesheets === undefined &&
-    options.resolvedDecoratorOptions === undefined &&
-    (options.renderLayoutPaths?.length ?? 0) === 0;
+  const isPage = options.renderStylesheets !== undefined;
+  const contentKey = contentInputsKey(options.renderContent);
+  // Resolved decorator options come from outside the source snapshot, so the
+  // reuse key does not describe them. A caller that asks for the sources gets
+  // them only from a build. A page checked in the background is built once.
+  const reusable = options.resolvedDecoratorOptions === undefined && contentKey !== undefined &&
+    options.renderSources === undefined && !(isPage && options.background);
   const scope = reusable
     ? [
       buildProjectKey(options.projectDir),
@@ -3292,35 +3324,51 @@ function buildTranspiledModuleSource(
         : "plain-render",
       suppliedDependenciesKey(options.renderDependencies),
       options.acceptVariableKeys === true ? "variable-keys" : "checked-keys",
+      frameKeyParts((options.renderLayoutPaths ?? []).map((path) => pathHelper.resolve(path))),
+      contentKey,
       // A request must not get the failure of a build that reads less.
       ...(options.background ? ["background"] : []),
     ]
     : undefined;
-  return reuseTranspiledModuleSource(
+  const { source, stylesheets } = await reuseTranspiledModuleSource(
     options.adapter,
     scope,
+    isPage ? transpiledPageSources : transpiledModuleSources,
     async () =>
       await buildFromSnapshot(
         await createProjectSourceSnapshot(options.projectDir, options.adapter, {
           maxFileBytes: options.background ? MAX_WORKER_MODULE_SOURCE_BYTES : undefined,
         }),
         async (sourceSnapshot) => {
-          const source = await buildTranspiledModuleSourceUncached(options, sourceSnapshot);
+          const stylesheets: CSSImportReference[] = [];
+          const source = await buildTranspiledModuleSourceUncached(
+            { ...options, renderStylesheets: stylesheets },
+            sourceSnapshot,
+          );
           // A build can go on without a file, but then it may differ from a request's.
           if (sourceSnapshot.hasRefusedLongFile()) {
             throw new RangeError("A source file is too long to read in the background");
           }
-          return source;
+          const built: BuiltStylesheet[] = [];
+          for (const { readPath, moduleKey, read } of isPage ? stylesheets : []) {
+            built.push({ readPath, moduleKey, contents: await read!() });
+          }
+          const length = built.reduce((sum, { contents }) => sum + contents.length, source.length);
+          return { source, stylesheets: built, length };
         },
       ),
   );
+  for (const { contents, ...stylesheet } of stylesheets) {
+    options.renderStylesheets?.push({ ...stylesheet, read: () => Promise.resolve(contents) });
+  }
+  return source;
 }
 
 /** Tells a build that could not read the project's source from one its source fails. */
 async function buildFromSnapshot(
   sourceSnapshot: ProjectSourceSnapshot,
-  build: (sourceSnapshot: ProjectSourceSnapshot) => Promise<string>,
-): Promise<string> {
+  build: (sourceSnapshot: ProjectSourceSnapshot) => Promise<BuiltModule>,
+): Promise<BuiltModule> {
   try {
     return await build(sourceSnapshot);
   } catch (error) {

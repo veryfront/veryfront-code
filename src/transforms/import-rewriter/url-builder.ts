@@ -447,11 +447,6 @@ export function buildVeryfrontModuleUrl(path: string): string {
 const sourceEnding = /\.(?:(?:tsx?|jsx|mdx)(?:\.js)*|(?:js|mjs)\.js(?:\.js)*)$/;
 const matchSourceEnding = sourceEnding.exec.bind(sourceEnding);
 
-/** Registry reads use authored filenames. Only qualified children carry a transport suffix. */
-export function crossProjectSourcePath(path: string): string {
-  return path.endsWith(".js") && matchSourceEnding(path) ? path.slice(0, -3) : path;
-}
-
 /**
  * Preserve explicit source endings before the JavaScript transport suffix.
  * Filenames resembling qualified addresses get an additional transport suffix.

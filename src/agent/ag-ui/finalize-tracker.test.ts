@@ -17,6 +17,7 @@ describe("agent/ag-ui-finalize-tracker", () => {
         cacheReadInputTokens?: number;
         reasoningTokens?: number;
       };
+      costUsd?: number;
       providerCostUsd?: number;
       providerInputCostUsd?: number;
       providerOutputCostUsd?: number;
@@ -37,6 +38,7 @@ describe("agent/ag-ui-finalize-tracker", () => {
         cacheCreation1hInputTokens: chunk.usage?.cacheCreation1hInputTokens,
         cacheReadInputTokens: chunk.usage?.cacheReadInputTokens,
         reasoningTokens: chunk.usage?.reasoningTokens,
+        costUsd: chunk.costUsd,
         providerCostUsd: chunk.providerCostUsd,
         providerInputCostUsd: chunk.providerInputCostUsd,
         providerOutputCostUsd: chunk.providerOutputCostUsd,
@@ -62,6 +64,7 @@ describe("agent/ag-ui-finalize-tracker", () => {
         cacheReadInputTokens: 2,
         reasoningTokens: 1,
       },
+      costUsd: 0.003,
       providerCostUsd: 0.001,
       providerInputCostUsd: 0.0004,
       providerOutputCostUsd: 0.0006,
@@ -92,10 +95,6 @@ describe("agent/ag-ui-finalize-tracker", () => {
         providerInputCostUsd: 0.0004,
         providerOutputCostUsd: 0.0006,
         providerCostUsd: 0.001,
-        veryfrontInputChargeUsd: 0.001,
-        veryfrontOutputChargeUsd: 0.0015,
-        veryfrontChargeUsd: 0.0025,
-        veryfrontBilledUsd: 0.1,
         costCredits: 1,
         costSource: "gateway",
       },
@@ -113,10 +112,6 @@ describe("agent/ag-ui-finalize-tracker", () => {
         providerOutputCostUsd: 0.0006,
         providerCostUsd: 0.001,
         reasoningTokens: 1,
-        veryfrontBilledUsd: 0.1,
-        veryfrontInputChargeUsd: 0.001,
-        veryfrontOutputChargeUsd: 0.0015,
-        veryfrontChargeUsd: 0.0025,
       },
     });
   });
@@ -125,19 +120,19 @@ describe("agent/ag-ui-finalize-tracker", () => {
     const tracker = createAgUiFinalizeTracker<{
       billingMode?: "direct" | "deferred";
       usageCaptureStatus?: "complete" | "partial" | "missing";
-      costUsd?: number;
+      costCredits?: number;
     }>({
       getMetadataFromChunk: (chunk) => ({
         billingMode: chunk.billingMode,
         usageCaptureStatus: chunk.usageCaptureStatus,
-        costUsd: chunk.costUsd,
+        costCredits: chunk.costCredits,
       }),
     });
 
     tracker.observeChunk({
       billingMode: "deferred",
       usageCaptureStatus: "partial",
-      costUsd: 0.02,
+      costCredits: 2,
     });
     tracker.observeChunk({ billingMode: "direct" });
 
@@ -153,8 +148,8 @@ describe("agent/ag-ui-finalize-tracker", () => {
       "the observed usage capture status must survive later chunks that omit it",
     );
     assertEquals(
-      response?.metadata?.costUsd,
-      0.02,
+      response?.metadata?.costCredits,
+      2,
       "the observed cost must survive later chunks that omit it",
     );
   });

@@ -80,10 +80,7 @@ export async function rewriteWithImportRewriteCore(input: TransformCoreInput): P
   const rewritten = rewrites.size === 0 ? input.code : applyImportEdits(parsed, rewrites);
   const pinningEnabled = input.context.dependencyPinningCacheKey?.startsWith("on:") === true;
   const isBrowserPinning = input.context.target === "browser" && pinningEnabled;
-  const isCrossProjectSSRPinning = input.context.target === "ssr" &&
-    pinningEnabled &&
-    input.context.moduleServerUrl?.includes("/_vf_modules/_cross/") === true;
-  if (!isBrowserPinning && !isCrossProjectSSRPinning) {
+  if (!isBrowserPinning) {
     return rewritten;
   }
 
@@ -105,9 +102,7 @@ export async function rewriteWithImportRewriteCore(input: TransformCoreInput): P
     `${moduleServerBase}/${sourceModulePath(relativeFilePath)}`,
     input.context.dependencyPinningCacheKey,
   );
-  return applyComputedDynamicImportPinning(computedParsed, modulePath, {
-    ssr: isCrossProjectSSRPinning,
-  });
+  return applyComputedDynamicImportPinning(computedParsed, modulePath);
 }
 
 function rewriteOne(

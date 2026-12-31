@@ -173,10 +173,11 @@ async function jiraFetch<T>(
   });
 
   if (!response.ok) {
-    const error = await response.json().catch(() => ({} as unknown));
-    const message = (error as any)?.errorMessages?.join(", ") ||
-      (error as any)?.message ||
-      response.statusText;
+    const error: { errorMessages?: string[]; message?: string } | null =
+      await response.json().catch(() => ({}));
+    let message = error?.errorMessages?.join(", ");
+    if (!message) message = error?.message;
+    if (!message) message = response.statusText;
 
     throw new Error(`Jira API error: ${response.status} ${message}`);
   }
@@ -393,12 +394,15 @@ export function extractDescriptionText(description: unknown): string {
 
   const texts: string[] = [];
 
-  function extractText(node: any): void {
-    if (node?.type === "text" && node.text) {
-      texts.push(node.text);
+  function extractText(node: unknown): void {
+    if (typeof node !== "object" || node === null) return;
+    if ("type" in node && node.type === "text" && "text" in node &&
+      node.text) {
+      // ADF text nodes carry strings; join retains coercion for unusual provider values.
+      texts.push(node.text as string);
     }
 
-    if (Array.isArray(node?.content)) {
+    if ("content" in node && Array.isArray(node.content)) {
       node.content.forEach(extractText);
     }
   }

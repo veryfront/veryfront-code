@@ -76,26 +76,13 @@ function readCanonicalRequestMessageId(body: unknown): string {
   return typeof message.id === "string" ? message.id : "";
 }
 
-function readCanonicalClientRunId(body: unknown): string {
-  if (typeof body !== "object" || body === null || !("config" in body)) return "";
-  const config = body.config;
-  if (typeof config !== "object" || config === null || !("agent_admission" in config)) return "";
-  const admission = config.agent_admission;
-  if (typeof admission !== "object" || admission === null || !("client_run_id" in admission)) {
-    return "";
-  }
-  return typeof admission.client_run_id === "string" ? admission.client_run_id : "";
-}
-
 function createRuntimeInvocationFromCanonicalInput(input: Record<string, unknown>) {
   return RuntimeAgentRunInvocationSchema.parse({
     run: {
       agentServiceId: "veryfront",
       agentId: "veryfront",
       conversationId: CONVERSATION_ID,
-      runId: readCanonicalClientRunId({
-        config: { agent_admission: { client_run_id: "run_adapter" } },
-      }),
+      runId: RUN_ID,
       messageId: "66666666-6666-4666-8666-666666666666",
       inputAnchorMessageId: readCanonicalRequestMessageId({ input }),
       requestedByUserId: USER_ID,
@@ -258,10 +245,8 @@ describe("conversation-backed live eval canonical routing", () => {
     });
     assertEquals(requests[1]?.headers.get("Authorization"), "Bearer fixture-token");
     const userMessageId = readCanonicalRequestMessageId(requests[1]?.body);
-    const clientRunId = readCanonicalClientRunId(requests[1]?.body);
     const canonicalInput = readCanonicalInput(requests[1]?.body);
     assertEquals(userMessageId, USER_MESSAGE_ID);
-    assertStringIncludes(clientRunId, "run_");
     assertEquals(requests[1]?.body, {
       project_id: PROJECT_ID,
       title: "Delegation root voice",
@@ -302,7 +287,6 @@ describe("conversation-backed live eval canonical routing", () => {
         agent_admission: {
           mode: "hosted",
           input_message_id: USER_MESSAGE_ID,
-          client_run_id: clientRunId,
         },
       },
     });

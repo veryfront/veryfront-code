@@ -113,7 +113,7 @@ export class AnthropicAdminClient {
     });
 
     if (!response.ok) {
-      let errorData: any = {};
+      let errorData: { error?: { message?: string } } | null = {};
       try {
         errorData = await response.json();
       } catch {
