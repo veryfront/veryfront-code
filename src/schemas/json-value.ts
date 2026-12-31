@@ -397,8 +397,12 @@ interface SnapshotStack {
 // Reserve child visits in reverse stack order. Capture descriptors left to
 // right before descending into any child, even for stateful proxies. Reuse
 // the private buffer across siblings instead of resizing it for every pop.
-function reserveChildren(stack: SnapshotStack, value: object, count: number): number {
-  stack.frames[stack.size++] = { kind: "exit", value };
+function reserveChildren(
+  stack: SnapshotStack,
+  exitFrame: Extract<SnapshotFrame, { kind: "exit" }>,
+  count: number,
+): number {
+  stack.frames[stack.size++] = exitFrame;
   stack.size += count;
   if (stack.size > stack.frames.length) stack.frames.length = stack.size;
   return stack.size - 1;
@@ -435,7 +439,7 @@ function snapshotArray(
   const canonical: BoundedJsonValue[] = [];
   if (detachPrototypes) objectSetPrototypeOf(canonical, null);
   canonical.length = length;
-  const last = reserveChildren(stack, value, length);
+  const last = reserveChildren(stack, { kind: "exit", value }, length);
   for (let index = 0; index < length; index++) {
     const descriptor = reflectGetOwnPropertyDescriptor(value, `${index}`);
     if (!descriptor || !("value" in descriptor) || descriptor.enumerable !== true) {
@@ -481,7 +485,7 @@ function snapshotObject(
 
   const canonical: { [key: string]: BoundedJsonValue } = {};
   if (detachPrototypes) objectSetPrototypeOf(canonical, null);
-  const last = reserveChildren(stack, value, ownKeys.length);
+  const last = reserveChildren(stack, { kind: "exit", value }, ownKeys.length);
   for (let index = 0; index < ownKeys.length; index++) {
     const key = ownKeys[index] as string;
     const childPath = appendSnapshotPath(frame.path, key);
