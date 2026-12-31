@@ -509,11 +509,14 @@ function normalizeFinishReason(
   }
 }
 
-// `cachedInputTokens` is handled above with its `cacheReadInputTokens`
-// fallback, so it is excluded here to avoid picking the raw (fallback-less)
-// field a second time.
-const RUNTIME_USAGE_TAIL_FIELDS_WITHOUT_CACHED_INPUT = RUNTIME_USAGE_OPTIONAL_TAIL_FIELDS.filter(
-  (field) => field !== "cachedInputTokens",
+// Cached input uses its fallback below; customer charges are reported in credits.
+const STREAM_USAGE_TAIL_FIELDS = RUNTIME_USAGE_OPTIONAL_TAIL_FIELDS.filter(
+  (field) =>
+    field !== "cachedInputTokens" &&
+    field !== "veryfrontInputChargeUsd" &&
+    field !== "veryfrontOutputChargeUsd" &&
+    field !== "veryfrontChargeUsd" &&
+    field !== "veryfrontBilledUsd",
 );
 
 function normalizeRuntimeUsage(
@@ -530,6 +533,6 @@ function normalizeRuntimeUsage(
     outputTokens,
     totalTokens: usage.totalTokens ?? inputTokens + outputTokens,
     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-    ...pickDefinedUsageFields(usage, RUNTIME_USAGE_TAIL_FIELDS_WITHOUT_CACHED_INPUT),
+    ...pickDefinedUsageFields(usage, STREAM_USAGE_TAIL_FIELDS),
   };
 }
