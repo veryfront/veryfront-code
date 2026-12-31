@@ -106,8 +106,7 @@ describe("agentic-workflow template integration", {
       await writeTextFile(join(context.projectDir, "deno.json"), createTestDenoConfig());
       await scaffoldTemplate(context.projectDir, "agentic-workflow");
 
-      const port = await context.allocatePort();
-      const server = await context.startDevServer({ port, enableHMR: false });
+      const server = await context.startDevServer({ enableHMR: false });
 
       const dashboardResponse = await fetch(`http://127.0.0.1:${server.port}/`);
       assertEquals(dashboardResponse.status, 200);
@@ -133,8 +132,7 @@ describe("agentic-workflow template integration", {
         await writeTextFile(join(context.projectDir, "deno.json"), createTestDenoConfig());
         await scaffoldTemplate(context.projectDir, "agentic-workflow");
 
-        const port = await context.allocatePort();
-        const server = await context.startDevServer({ port, enableHMR: false });
+        const server = await context.startDevServer({ enableHMR: false });
         const baseUrl = `http://127.0.0.1:${server.port}`;
 
         const startResponse = await postJson(baseUrl, "/api/workflows/content-pipeline/start", {
