@@ -10,7 +10,7 @@ const body = {
   projectId: "project_1",
   kind: "workflow",
   target: "workflow:publish",
-};
+} as const;
 
 describe("project run execute request", () => {
   it("preserves execution input, options and normalized URL", () => {
@@ -87,7 +87,7 @@ describe("project run execute request", () => {
       { type: "deadline", wait_id: "wait" },
       { type: "child_run", wait_id: "wait" },
       { type: "manual" },
-    ]
+    ] as const
   ) {
     it(`preserves ${resume.type} resume data`, () => {
       assertEquals(parseExecuteRequest({ ...body, resume }, body.runId).resume, resume);
