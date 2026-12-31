@@ -1468,6 +1468,34 @@ function redactRestoredCsiSchemeUrls(
 const URL_BOUNDARY_PROSE_REMAINDER = /^(?:[A-Za-z0-9!(),;-]|(?!\s)\P{ASCII})+$/u;
 const URL_BOUNDARY_PROSE_SEPARATOR = /[!(),;]/g;
 
+function isRejectedUnicodeHostBoundary(
+  matched: string,
+  index: number,
+  prefix: string,
+  character: RegExpExecArray,
+): boolean {
+  try {
+    new IntrinsicURL(prefix + character[0]);
+    return false;
+  } catch {
+    URL_BOUNDARY_PROSE_SEPARATOR.lastIndex = index + character[0].length;
+    const separator = ReflectApply(RegExpPrototypeExec, URL_BOUNDARY_PROSE_SEPARATOR, [
+      matched,
+    ]) as RegExpExecArray | null;
+    if (separator !== null) {
+      try {
+        new IntrinsicURL(
+          ReflectApply(StringPrototypeSlice, matched, [0, separator.index]) as string,
+        );
+        return false;
+      } catch {
+        // The rejected character remains invalid in its following label context.
+      }
+    }
+    return true;
+  }
+}
+
 function acceptedUnicodeHostMatchEnd(matched: string, matchIndex: number): number {
   try {
     new IntrinsicURL(matched);
@@ -1499,24 +1527,7 @@ function acceptedUnicodeHostMatchEnd(matched: string, matchIndex: number): numbe
       } catch {
         continue;
       }
-      try {
-        new IntrinsicURL(prefix + character[0]);
-        continue;
-      } catch {
-        URL_BOUNDARY_PROSE_SEPARATOR.lastIndex = index + character[0].length;
-        const separator = ReflectApply(RegExpPrototypeExec, URL_BOUNDARY_PROSE_SEPARATOR, [
-          matched,
-        ]) as RegExpExecArray | null;
-        if (separator !== null) {
-          try {
-            new IntrinsicURL(
-              ReflectApply(StringPrototypeSlice, matched, [0, separator.index]) as string,
-            );
-            continue;
-          } catch {
-            // The rejected character remains invalid in its following label context.
-          }
-        }
+      if (isRejectedUnicodeHostBoundary(matched, index, prefix, character)) {
         return matchIndex + index;
       }
     }
@@ -1618,11 +1629,12 @@ function redactMachinePaths(value: string): string {
  * Redaction precedes truncation so credentials cannot be split before matching.
  */
 export function summarizeConfigLoadCause(error: unknown): string | undefined {
-  const message = typeof error === "string"
-    ? error
-    : isIntrinsicError(error)
-    ? readOwnDataString(error, "message")
-    : undefined;
+  let message: string | undefined;
+  if (typeof error === "string") {
+    message = error;
+  } else if (isIntrinsicError(error)) {
+    message = readOwnDataString(error, "message");
+  }
   if (message === undefined) return undefined;
   const retainedLine = (ReflectApply(StringPrototypeSplit, message, ["\n", 1]) as string[])[0] ??
     "";

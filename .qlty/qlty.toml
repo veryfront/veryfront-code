@@ -108,6 +108,13 @@ match.rules = ["gitleaks:generic-api-key"]
 match.file_patterns = ["src/runs/contract/pin.json"]
 set.ignored = true
 
+# Config-load cause redaction intentionally matches terminal control characters
+# and ANSI CSI introducers so they can be removed before logging.
+[[triage]]
+match.rules = ["radarlint-js:typescript:S6324", "oxc:eslint(no-control-regex)"]
+match.file_patterns = ["src/config/loader-cause-summary.ts"]
+set.ignored = true
+
 # Tests nest describe/it callbacks, poison built-in prototypes on purpose to
 # prove hardening, and sort plain string lists. These three rules account for
 # most findings in test files and none of them is a defect there.
