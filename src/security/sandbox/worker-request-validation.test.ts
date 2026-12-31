@@ -8,6 +8,7 @@ import {
   requirePlainDataRecord,
   requireRecordShape,
   requireString,
+  snapshotStringRecord,
 } from "./worker-request-validation.ts";
 
 describe("worker request validation", () => {
@@ -68,6 +69,25 @@ describe("worker request validation", () => {
       () => requireString(null, "sourceIntegrationPolicy.mode"),
       TypeError,
       "Invalid source integration policy manifest",
+    );
+  });
+});
+
+describe("worker string collection snapshots", () => {
+  it("copies string records and array values under one budget", () => {
+    assertEquals(
+      snapshotStringRecord({ a: "1", b: ["2", "3"] }, "params", true),
+      { a: "1", b: ["2", "3"] },
+    );
+    assertThrows(
+      () => snapshotStringRecord({ a: ["1"] }, "cookies", false),
+      TypeError,
+      "Invalid worker request cookies",
+    );
+    assertThrows(
+      () => snapshotStringRecord({ a: "1", b: "2" }, "headers", false, undefined, 3),
+      TypeError,
+      "Invalid worker request headers",
     );
   });
 });
