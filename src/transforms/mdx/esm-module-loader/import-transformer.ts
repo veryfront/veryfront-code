@@ -82,6 +82,7 @@ import {
   assertMdxModuleImportCount,
   assertMdxModuleSourceSize,
   MAX_MDX_MODULE_CODE_BYTES,
+  MAX_MDX_MODULE_GRAPH_ENTRIES,
   MAX_MDX_MODULE_TRANSFORM_CONCURRENCY,
   ModuleSourceLimitError,
   utf8ByteLength,
@@ -661,7 +662,8 @@ function jsxSourceExtension(path: string): string | undefined {
 /**
  * Whether a file that loads in place, or a project file it reaches through
  * static relative imports, has a static project import that cannot resolve
- * there. Each file is read once, so import cycles end.
+ * there. Each file is read once, so import cycles end. A graph larger than the
+ * module loader admits stays in place, since the loader would refuse it.
  */
 async function reachesUnresolvedProjectImport(
   entry: string,
@@ -689,6 +691,7 @@ async function reachesUnresolvedProjectImport(
       if (!(await isFileOnDisk(target))) {
         if (!(await resolves(target))) return true;
       } else if (!setHas(seen, target)) {
+        if (pending.length >= MAX_MDX_MODULE_GRAPH_ENTRIES) return false;
         setAdd(seen, target);
         primordialArrayPush(pending, target);
       }

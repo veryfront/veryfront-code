@@ -169,6 +169,18 @@ describe("rewriteMdxProjectFileImports", () => {
     }
   });
 
+  it("leaves an escaped file in place when its graph is larger than the loader admits", async () => {
+    const files: Record<string, string> = {};
+    const imports: string[] = [];
+    for (let index = 0; index <= 500; index++) {
+      imports.push(`import "./f${index}.ts";`);
+      files[`lib/f${index}.ts`] = index === 500 ? `import "@/lib/missing.ts";` : "";
+    }
+    files["lib/a b.ts"] = `${imports.join("\n")}\nexport const value = "a";`;
+    const { result, address } = await rewriteImport("lib/a%20b.ts", files);
+    assertEquals(result, `import { value } from "${address}";`);
+  });
+
   it("gives escaped files the module loader address that unescaped ones get", async () => {
     for (
       const [specifier, files, expected] of [
