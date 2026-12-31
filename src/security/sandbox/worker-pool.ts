@@ -2489,7 +2489,10 @@ export class WorkerPool {
       if (other.projectKey !== entry.projectKey) continue;
       // One handover at a time, so a project never has more than one extra busy thread.
       if (other.kind === entry.kind && (other.handedOver || other.warmUp)) return false;
-      missing.delete(other.kind);
+      // One that takes no new requests can't answer such a call.
+      if (!other.handedOver && !other.retireOnIdle && !other.retirementRequested) {
+        missing.delete(other.kind);
+      }
     }
     const requests = Math.floor(this.config.maxRequestsPerWorker * HANDOVER_SHARE);
     const age = this.config.maxWorkerAgeMs * HANDOVER_SHARE;
