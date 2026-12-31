@@ -806,7 +806,12 @@ export class ReadOperations {
           normalizedPath,
         )
         ? undefined
-        : this.fileListIndex.peekContent(normalizedPath, fileListCacheKey, effectiveContentContext);
+        : this.fileListIndex.peekContent(
+          normalizedPath,
+          fileListCacheKey,
+          effectiveContentContext,
+          this.cache.getImmutableL1Ttl(),
+        );
       if (indexed !== undefined) {
         logContentMetric("FILE_LIST_HIT", {
           path: normalizedPath,

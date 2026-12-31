@@ -1,7 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { IMMUTABLE_L1_MAX_TTL_MS } from "#veryfront/cache/immutable-l1.ts";
 import { FileListIndex } from "./file-list-index.ts";
 
 describe("platform/adapters/fs/veryfront/file-list-index", () => {
@@ -434,19 +433,20 @@ describe("platform/adapters/fs/veryfront/file-list-index", () => {
   });
 
   describe("peekContent", () => {
-    it("serves indexed content only within the immutable L1 bound", async () => {
+    it("serves indexed content only within the given maximum age", async () => {
+      const L1_TTL_MS = 5_000;
       const index = new FileListIndex(
         () => Promise.resolve([{ path: "a.ts", content: "content-a" }]),
         () => 1,
       );
-      assertEquals(index.peekContent("a.ts"), undefined, "no index built yet");
+      assertEquals(index.peekContent("a.ts", undefined, undefined, L1_TTL_MS), undefined);
 
       assertEquals(await index.lookup("a.ts"), "content-a");
-      assertEquals(index.peekContent("a.ts"), "content-a");
+      assertEquals(index.peekContent("a.ts", undefined, undefined, L1_TTL_MS), "content-a");
+      assertEquals(index.peekContent("a.ts", undefined, undefined, 0), undefined, "tier disabled");
 
-      (index as unknown as { indexBuiltAt: number }).indexBuiltAt = Date.now() -
-        (IMMUTABLE_L1_MAX_TTL_MS + 1);
-      assertEquals(index.peekContent("a.ts"), undefined, "older than the L1 bound");
+      (index as unknown as { indexBuiltAt: number }).indexBuiltAt = Date.now() - (L1_TTL_MS + 1);
+      assertEquals(index.peekContent("a.ts", undefined, undefined, L1_TTL_MS), undefined);
       assertEquals(index.isKnownMissing("b.ts"), true, "known-missing keeps its own limit");
     });
   });
