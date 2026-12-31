@@ -11,8 +11,7 @@ import { buildNativeRunEventFrame, buildToolCallStatusChangedEvent } from "./nat
  * `StreamUsage`/`AgUiRunFinishedMetadata` cache and billing fields this
  * adapter forwards verbatim. A narrower list than the runtime's full usage
  * tail (`RUNTIME_USAGE_OPTIONAL_TAIL_FIELDS`): AG-UI run-finished metadata
- * only ever reports the combined provider/veryfront cost and charge totals
- * here, not their input/output splits.
+ * reports provider costs and customer credits.
  */
 const AG_UI_USAGE_METADATA_TAIL_FIELDS = [
   "cachedInputTokens",
@@ -22,10 +21,9 @@ const AG_UI_USAGE_METADATA_TAIL_FIELDS = [
   "reasoningTokens",
   "billableInputTokens",
   "billableOutputTokens",
-  "costUsd",
   "providerCostUsd",
-  "veryfrontChargeUsd",
-  "veryfrontBilledUsd",
+  "providerInputCostUsd",
+  "providerOutputCostUsd",
   "costCredits",
   "costSource",
   "billingMode",
