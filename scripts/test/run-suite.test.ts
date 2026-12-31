@@ -237,6 +237,8 @@ describe("worker memory accounting", () => {
     const tasks = "tests/integration/security/isolated-task-runs.test.ts";
     const workflows =
       "tests/integration/security/isolated-workflow-runs.test.ts";
+    const limits =
+      "tests/integration/security/sandbox/worker-pool-limits.test.ts";
     const peer = "tests/integration/runs/canonical-v1-read.test.ts";
     const isolated = [
       ...WORKER_POOL_UNIT_FILES,
@@ -257,6 +259,7 @@ describe("worker memory accounting", () => {
       inline,
       ragStore,
       handoff,
+      limits,
     ];
     for (const limit of [50, 100, null]) {
       assertEquals(
