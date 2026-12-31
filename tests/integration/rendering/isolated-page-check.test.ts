@@ -58,6 +58,11 @@ const ALIASES = `---\ntext: &text ${"x".repeat(10_000)}\nlist: [${
   Array(90).fill("*text").join(", ")
 }]\n---\n\n# Aliases\n`;
 
+/** Neither its text nor its frontmatter is long, but both together are. */
+const LONG_TOGETHER = `---\ntext: &text ${"x".repeat(9_000)}\nlist: [${
+  Array(12).fill("*text").join(", ")
+}]\n---\n\n${"Some words. ".repeat(9_000)}\n`;
+
 /** Pages the worker cannot render, with the reason the check gives. */
 const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
   "pages/broken.tsx": [
@@ -93,6 +98,14 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
   "pages/aliased.mdx": [
     `import Body from "../lib/aliases.md";\n\n<Body />\n`,
     "a module that does not build",
+  ],
+  "pages/together.mdx": [
+    `import Body from "../lib/together.md";\n\n<Body />\n`,
+    "a module that does not build",
+  ],
+  "pages/capital.tsx": [
+    `import Body from "../lib/Capital.MDX";\nexport default () => <Body />;\n`,
+    'the component "Missing" without an import in MDX',
   ],
   "pages/folder/index.mdx": ["# Folder\n", "layouts or packages that cannot be read"],
   "pages/wide.mdx": [
@@ -169,6 +182,8 @@ describe("rendering/isolated-page-check", () => {
       "lib/body.mdx": "# Body\n\n<Lost />\n",
       "lib/long.md": LONG,
       "lib/aliases.md": ALIASES,
+      "lib/together.md": LONG_TOGETHER,
+      "lib/Capital.MDX": "# Capital\n\n<Missing />\n",
       "pages/folder/layout.mdx": ALIASES,
       "layouts/wide.md": LONG,
     }, async (projectDir, renderer) => {

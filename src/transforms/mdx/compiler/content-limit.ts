@@ -42,18 +42,20 @@ export function isLongContent(content: string, frontmatter?: Record<string, unkn
   return left < 0;
 }
 
+/** The same, with the frontmatter that the content still has, as compiling adds it. */
+function isLongFile(content: string, frontmatter?: Record<string, unknown>): boolean {
+  if (isLongContent(content)) return true;
+  const { body, frontmatter: all } = extractFrontmatter(content, frontmatter);
+  return isLongContent(body, all);
+}
+
 /** Refuse long content in background work. */
 export function assertContentLimit(
   content: string,
   frontmatter?: Record<string, unknown>,
   inBackground = isInBackground(),
 ): void {
-  if (!inBackground) return;
-  if (
-    isLongContent(content, frontmatter) ||
-    // Compiling adds the frontmatter that the content still has.
-    isLongContent("", extractFrontmatter(content, frontmatter).frontmatter)
-  ) {
+  if (inBackground && isLongFile(content, frontmatter)) {
     throw new RangeError("The content is too long to compile in the background");
   }
 }

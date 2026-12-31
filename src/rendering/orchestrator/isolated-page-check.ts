@@ -63,7 +63,7 @@ function isRenderData(value: unknown): boolean {
 /** A component name that some MDX of the page neither imports nor defines. */
 function missingComponent(sources: ReadonlyMap<string, string>): string | undefined {
   for (const [path, code] of sources) {
-    const name = path.endsWith(".mdx") && /_missingMdxReference\("([^"]+)"/.exec(code)?.[1];
+    const name = /\.mdx$/i.test(path) && /_missingMdxReference\("([^"]+)"/.exec(code)?.[1];
     if (name) return name;
   }
   return undefined;
