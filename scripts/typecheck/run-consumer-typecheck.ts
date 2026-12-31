@@ -4,11 +4,9 @@
  * Typechecks {@link ./fixtures} — documented UI, chat, and trigger composition
  * — against the BUILT npm package (`npm/esm/**.d.ts`) using a real
  * `@types/react`, exactly the way an external app compiles the published
- * declarations. This is the gap `deno check` (Deno's own react types + source)
- * and a source-level `tsc` both leave open: it is what caught, and now guards
- * against, the dnt react-shim regression that stripped `children`/`className`/
- * event handlers from every `extends React.HTMLAttributes` component's public
- * type. See ./README.md.
+ * declarations. Source-level checks cannot detect declaration generation
+ * dropping React HTML attributes such as `children`, `className`, or event
+ * handlers. See ./README.md.
  *
  * Preflight:
  *   - Needs the TypeScript compiler from `storybook/node_modules` (the repo's

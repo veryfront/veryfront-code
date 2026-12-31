@@ -1,3 +1,4 @@
+import { resolveProjectModulePath } from "#veryfront/transforms/shared/alias-containment.ts";
 import { replaceSpecifiers } from "./lexer.ts";
 import { withSpanSync } from "#veryfront/observability/tracing/otlp-setup.ts";
 import {
@@ -85,30 +86,11 @@ export function resolveRelativeImports(
 
           if (!moduleServerUrl) return rewrittenSpecifier;
 
-          const resolvedPath = resolveRelativePath(fileDir, rewrittenSpecifier);
+          const resolvedPath = resolveProjectModulePath(fileDir, rewrittenSpecifier);
           return `${moduleServerUrl}/${resolvedPath}`;
         });
       },
       { "transforms.has_module_server": !!moduleServerUrl },
     ),
   );
-}
-
-function resolveRelativePath(currentDir: string, importPath: string): string {
-  return resolvePath(currentDir.split("/").filter(Boolean), importPath).join("/");
-}
-
-function resolvePath(baseParts: string[], relativePath: string): string[] {
-  const resolvedParts = [...baseParts];
-
-  for (const part of relativePath.split("/").filter(Boolean)) {
-    if (part === "..") {
-      resolvedParts.pop();
-      continue;
-    }
-    if (part === ".") continue;
-    resolvedParts.push(part);
-  }
-
-  return resolvedParts;
 }

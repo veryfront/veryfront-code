@@ -137,7 +137,6 @@ src/build/
 ├── renderer/             Build-time MDX and script bundling services
 ├── utils/                Build-local utilities
 ├── index.ts              Public `veryfront/build` package surface
-├── vendor-bundle.ts
 └── vendor-cache.ts
 ```
 

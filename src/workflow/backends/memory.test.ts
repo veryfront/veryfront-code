@@ -3684,7 +3684,7 @@ describe("MemoryBackend", () => {
       assertExists(first);
       assertExists(second);
 
-      // This completion order used to prepend second after first and reverse
+      // This completion order must not prepend second after first and reverse
       // the mailbox to evt-second,evt-first.
       await backend.restoreRunEventDelivery("run-events", "evw-first", first);
       await backend.restoreRunEventDelivery("run-events", "evw-second", second);

@@ -4,6 +4,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { __injectCachesForTests } from "#veryfront/transforms/esm/transform-cache.ts";
 import { clearModulePathCache } from "../cache/index.ts";
 import {
@@ -67,25 +68,21 @@ function createSlowProject() {
   const entryReadStarted = Promise.withResolvers<void>();
   const releaseEntryRead = Promise.withResolvers<void>();
 
-  const adapter = {
-    env: { get: (_key: string) => undefined },
-    fs: {
-      resolveFile: (path: string) => {
-        const candidate = `/virtual/${path}.ts`;
-        return Promise.resolve(sourceByPath.has(candidate) ? candidate : null);
-      },
-      readFile: async (path: string) => {
-        if (path.startsWith("/virtual/")) reads.push(path);
-        if (path === "/virtual/page.ts") {
-          entryReadStarted.resolve();
-          await releaseEntryRead.promise;
-        }
-        const source = sourceByPath.get(path);
-        if (source === undefined) throw new Error(`File not found: ${path}`);
-        return source;
-      },
-    },
-  } as unknown as RuntimeAdapter;
+  const adapter = createMockAdapter();
+  for (const [path, source] of sourceByPath) adapter.fs.files.set(path, source);
+  adapter.fs.resolveFile = (path: string) => {
+    const candidate = `/virtual/${path}.ts`;
+    return Promise.resolve(sourceByPath.has(candidate) ? candidate : null);
+  };
+  const readExact = adapter.fs.readFileBytesWithinLimit!.bind(adapter.fs);
+  adapter.fs.readFileBytesWithinLimit = async (path: string, byteLimit: number) => {
+    if (path.startsWith("/virtual/")) reads.push(path);
+    if (path === "/virtual/page.ts") {
+      entryReadStarted.resolve();
+      await releaseEntryRead.promise;
+    }
+    return await readExact(path, byteLimit);
+  };
 
   return {
     adapter,

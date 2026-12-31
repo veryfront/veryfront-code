@@ -220,9 +220,8 @@ describe("MODEL_MAX_OUTPUT_TOKENS covers the catalog", () => {
     assertEquals(tooLow, []);
   });
 
-  // Codex P2 on veryfront-code#4514: the first version stopped INSERTING at the
-  // cap but still returned true, so every id past it warned on every call --
-  // the exact log flood the cap exists to prevent.
+  // Stopping insertion at the cap while still reporting a new id would warn for
+  // every id past it on every call -- the log flood the cap exists to prevent.
   it("stops warning once the dedup cap is reached", () => {
     const records = captureUnknownModelWarnings(() => {
       for (let i = 0; i < 300; i++) getModelMaxOutputTokens(`unknown/model-${i}`);
@@ -236,7 +235,7 @@ describe("MODEL_MAX_OUTPUT_TOKENS covers the catalog", () => {
     assertEquals(pastCap.length, 0);
   });
 
-  // Codex P2: a model id is caller-supplied and can be as large as the request
+  // A model id is caller-supplied and can be as large as the request
   // body allows, so the entry count alone does not bound retained memory.
   it("bounds the retained length of an oversized model id", () => {
     const huge = `unknown/${"x".repeat(50_000)}`;

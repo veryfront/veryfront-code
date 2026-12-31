@@ -20,6 +20,7 @@ import {
   isEsmShUrl,
   normalizeExtension,
   parseEsmShUrl,
+  sourceModulePath,
 } from "./url-builder.ts";
 
 describe("transforms/import-rewriter/url-builder", () => {
@@ -405,6 +406,13 @@ describe("transforms/import-rewriter/url-builder", () => {
   });
 
   describe("buildCrossProjectUrl", () => {
+    it("escapes authored filenames resembling qualified children", () => {
+      assertEquals(
+        buildCrossProjectUrl("demo", null, "Child.ts.js?raw#part"),
+        "/_vf_modules/_cross/demo/@/Child.ts.js.js?raw#part",
+      );
+    });
+
     it("should build cross-project URL with version", () => {
       assertEquals(
         buildCrossProjectUrl("my-project", "1.0.0", "components/Button.tsx"),
@@ -653,4 +661,15 @@ describe("buildPinnedEsmShUrl", () => {
     assertEquals(parseEsmShUrl(pinned)?.packageName, "@dnd-kit/core");
     assertEquals(parseEsmShUrl(pinned)?.subpath, "/dist");
   });
+});
+
+describe("authored filenames resembling transport addresses", () => {
+  for (const ending of ["ts.js", "tsx.js", "jsx.js", "js.js", "mjs.js", "mdx.js", "ts.js.js"]) {
+    it(`escapes the transport suffix of ${ending}`, () => {
+      assertEquals(
+        sourceModulePath(`../lib/helper.${ending}?v=1`),
+        `../lib/helper.${ending}.js?v=1`,
+      );
+    });
+  }
 });

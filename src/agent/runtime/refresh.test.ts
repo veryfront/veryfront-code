@@ -4942,7 +4942,7 @@ describe("agent runtime refresh hooks", () => {
     });
     assertEquals(streamed.includes("stream done"), true);
     assertEquals(streamed.includes("Guide"), true);
-    // `read_secret` is no longer withheld: a skill's `allowed-tools` is spec
+    // `read_secret` is not withheld: a skill's `allowed-tools` is spec
     // pre-approval metadata, not an authorization boundary. `load_skill_reference`
     // stays gated on the skill actually advertising a reference file.
     const expectedToolNames = [

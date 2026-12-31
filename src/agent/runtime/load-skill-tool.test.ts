@@ -3723,7 +3723,7 @@ Deno.test("createRuntimeLoadSkillTool snapshots tool inventory without invoking 
 });
 
 Deno.test("load_skill tool description carries the orchestration policy the result no longer does", () => {
-  // Regression for the gap Codex found on veryfront/veryfront-code#3473.
+  // See veryfront/veryfront-code#3473.
   // buildAgentCallContext (call-context.ts) skips the generated
   // <available_skills> block when an agent authors its own, so the system
   // prompt cannot be relied on to carry this policy. The tool description is

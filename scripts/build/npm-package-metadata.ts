@@ -38,11 +38,9 @@ const ROOT_OPTIONAL_RUNTIME_PEER_FALLBACK_RANGES: Record<string, string> = {
  * dependency tree.
  *
  * @veryfront/ext-content-mdx drags @mdx-js/mdx -> @types/mdx@2.0.14, and that
- * file references the *global* JSX namespace that @types/react@19 no longer
- * declares. Because tsc auto-includes everything under node_modules/@types,
- * `npm install veryfront` broke a previously-clean `tsc --noEmit` in any
- * consumer project without skipLibCheck, naming a package the developer never
- * imported. It is also roughly 45% of the installed tree.
+ * file references a global JSX namespace absent from @types/react@19.
+ * Because tsc auto-includes node_modules/@types, installing it can break
+ * consumers without skipLibCheck even when they never import MDX.
  *
  * `optionalDependencies` is not the right home: npm installs optional
  * dependencies by default and only tolerates their *installation failure*, so

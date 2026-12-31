@@ -62,6 +62,8 @@ export interface ProjectWorkOptions
    * worker of its own: a module that fails to load ends no other work there.
    */
   describes?: boolean;
+  /** Stop this invocation's private worker before returning, including after cancellation. */
+  disposable?: boolean;
 }
 
 const reportedErrors = new WeakSet<Error>();
@@ -80,7 +82,7 @@ export type RunProjectWork = (input: unknown, options: ProjectWorkOptions) => Pr
 /**
  * Prepare one project module for work of `kind`. `scopeId` is the pool scope
  * of the source the module comes from: work of one source, environment and
- * integration policy shares a worker.
+ * integration policy shares a worker unless the invocation requests a disposable worker.
  */
 export async function prepareProjectWork(
   ctx: HandlerContext,
@@ -97,7 +99,7 @@ export async function prepareProjectWork(
     config: ctx.config ?? undefined,
   });
 
-  return async (input, { timeoutMs, describes = false, ...options }) => {
+  return async (input, { timeoutMs, describes = false, disposable = false, ...options }) => {
     // Middleware decides about a visitor, as a route does. A run selects its own environment.
     if (kind === "middleware" && isProjectEnvUnavailable(getProjectEnvSnapshot())) {
       throw PROJECT_EXECUTION_UNAVAILABLE.create({
@@ -112,7 +114,9 @@ export async function prepareProjectWork(
     );
     if (!identity) throw UNKNOWN_ERROR.create({ detail: "The project worker has no identity" });
     const { workerId } = await resolveWorkerGeneration("work", identity);
-    const response = await getWorkerPool().execute(workerId, [projectDir], {
+    const pool = getWorkerPool();
+    const execute = disposable ? pool.executeDisposable.bind(pool) : pool.execute.bind(pool);
+    const response = await execute(workerId, [projectDir], {
       type: "run-work",
       id: crypto.randomUUID(),
       kind,

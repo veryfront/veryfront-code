@@ -69,13 +69,12 @@ describe("Hydration Parity", () => {
   });
 
   describe("Relative imports", () => {
-    it("should normalize extensions consistently", async () => {
+    it("should retain the source ending before the transport suffix", async () => {
       const code = `import { helper } from "./utils.tsx";`;
 
       const ssrResult = await rewriteImports(code, createContext({ target: "ssr" }));
 
-      expect(ssrResult).toContain("./utils.js");
-      expect(ssrResult).not.toContain("./utils.tsx");
+      expect(ssrResult).toBe(`import { helper } from "./utils.tsx.js";`);
     });
 
     it("should handle path aliases consistently", async () => {
@@ -535,17 +534,17 @@ describe("Strategy Unit Tests", () => {
   });
 
   describe("RelativeStrategy", () => {
-    it("should normalize TypeScript extensions", async () => {
+    it("should retain TypeScript and JSX source endings", async () => {
       const testCases = [
-        { input: "./utils.ts", expected: "./utils.js" },
-        { input: "./utils.tsx", expected: "./utils.js" },
-        { input: "./utils.jsx", expected: "./utils.js" },
+        { input: "./utils.ts", expected: "./utils.ts.js" },
+        { input: "./utils.tsx", expected: "./utils.tsx.js" },
+        { input: "./utils.jsx", expected: "./utils.jsx.js" },
       ];
 
       for (const { input, expected } of testCases) {
         const code = `import { x } from "${input}";`;
         const result = await rewriteImports(code, createContext({ target: "ssr" }));
-        expect(result).toContain(expected);
+        expect(result).toBe(`import { x } from "${expected}";`);
       }
     });
   });

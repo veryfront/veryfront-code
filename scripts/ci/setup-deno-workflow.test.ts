@@ -1004,7 +1004,7 @@ jobs:
                 asRecord(job.strategy, "producer strategy").matrix,
                 "producer matrix",
               ).shard,
-              [1, 2, 3],
+              [1, 2, 3, 4, 5, 6],
               "only shard 1 may warm the complete cache",
             );
           }
@@ -1417,7 +1417,7 @@ it("public release upload uses an isolated token after publisher artifacts are r
 });
 
 describe("parallel integration workflow contract", () => {
-  it("keeps the three-shard root and CLI inventories complete and disjoint", async () => {
+  it("keeps the six-shard root and CLI inventories complete and disjoint", async () => {
     const suites = [
       "integration:legacy-tests-root",
       "integration:cli",
@@ -1426,7 +1426,7 @@ describe("parallel integration workflow contract", () => {
       suites.map((suite) => planSuiteFiles({ suite })),
     );
     const shards = await Promise.all(
-      [1, 2, 3].map((index) => planIntegrationShard({ index, total: 3 })),
+      [1, 2, 3, 4, 5, 6].map((index) => planIntegrationShard({ index, total: 6 })),
     );
     const files = shards.flatMap((plans) =>
       plans.flatMap((plan) => plan.files)
@@ -1457,7 +1457,7 @@ describe("parallel integration workflow contract", () => {
     );
   });
 
-  it("runs three complete shards through the existing suite profiles without retries", async () => {
+  it("runs six complete shards through the existing suite profiles without retries", async () => {
     const workflow = await parseYamlFile(`${WORKFLOWS_DIR}/cicd.yml`);
     const jobs = asRecord(workflow.jobs, "jobs");
     const job = asRecord(jobs["tests-integration"], "integration shards");
@@ -1470,8 +1470,11 @@ describe("parallel integration workflow contract", () => {
       1,
       2,
       3,
+      4,
+      5,
+      6,
     ]);
-    assertEquals(job.name, "tests (integration shard ${{ matrix.shard }}/3)");
+    assertEquals(job.name, "tests (integration shard ${{ matrix.shard }}/6)");
     assertEquals(job.needs, ["tested-run"]);
     const steps = asSteps(job.steps, "integration steps");
     assert(!steps.some((step) => String(step.uses).includes("retry")));
@@ -1483,7 +1486,7 @@ describe("parallel integration workflow contract", () => {
     );
     for (
       const required of [
-        "planIntegrationShard({ index, total: 3 })",
+        "planIntegrationShard({ index, total: 6 })",
         "for (const { suite, files: selected } of plans)",
         "DENO_SUITE_PROFILES[suite]",
         "if (selected.length === 0) continue;",

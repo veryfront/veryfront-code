@@ -1860,8 +1860,8 @@ describe("push receipt source snapshot", () => {
 
   it("classifies a project link this account cannot see as project-link-stale", async () => {
     // Switching accounts leaves .veryfront/project.json pointing at a project
-    // the new token cannot read. The lookup 404s by uuid, which used to reach
-    // the CLI boundary as a bare Error and render as [unknown-error].
+    // the new token cannot read. Classify the UUID lookup's 404 at the CLI
+    // boundary so the user gets a recovery action.
     const envKeys = [
       "VERYFRONT_API_TOKEN",
       "VERYFRONT_API_URL",

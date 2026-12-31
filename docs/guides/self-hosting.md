@@ -92,9 +92,18 @@ Of the route's `context`, only `userId` reaches the run there; the server sets
 everything else.
 
 With `WORKER_ISOLATION_AGENTS=1`, the project worker evaluates agent, tool and
-prompt modules. The host still runs the agent loop, model calls and tool approvals,
-and sends each tool call to the worker. An agent run fails with an error that
-names the setting when the agent, one of its tools or an agent it delegates to
+prompt modules. The host runs the agent loop, model calls and tool approvals.
+Each project tool call starts a fresh worker. Allow for startup time on every
+call. Module-level counters, caches and connection pools do not carry over.
+
+Concurrent calls share the project's worker and CPU limits. On a server with
+one CPU and the default limits, the calls run one at a time. Queue time counts
+toward the 30-minute tool deadline. A full queue rejects the call. The run can
+cancel a queued call before it starts. On cancellation, a running tool has up
+to `WORKER_STREAM_CANCEL_GRACE_MS` to finish cleanup before the worker stops.
+
+An agent run fails with an error that names the setting when the agent,
+one of its tools or an agent it delegates to
 uses something the worker cannot provide yet: agent hooks and middleware,
 `mcpServers`, `memory`, `sandbox`, `outputSchema`, a tool `approval` function or
 delegated integration tools.

@@ -83,11 +83,7 @@ export function formatBuildOutputPath(projectDir: string, outputDir: string): st
  * Decide where the build writes.
  *
  * `-o/--output` wins, then `build.outDir` from veryfront.config.ts, then
- * `dist`. `build.outDir` used to be read into the config object and dropped:
- * the build wrote (and cleared) `dist` regardless, with no warning, so the
- * documented way to keep the framework out of a project's own `dist/` did
- * nothing. A relative `outDir` resolves against the project directory, which
- * is how a config file naturally reads.
+ * `dist`. Relative output paths resolve against the project directory.
  */
 export function resolveBuildOutputDir(
   projectDir: string,
@@ -249,10 +245,8 @@ export async function assertConfiguredBuildOutputPhysicallyContained(
  * would recursively delete the project's own source — or the workspace above
  * it. This is why the check is opt-out via `clearsOutputDir`: a caller that
  * only writes into the directory, like the embedded preset, carries no such
- * risk and must not be blocked. That was unreachable while `build.outDir` was ignored; now that the
- * config value is honored, a stale compatibility-era config could reach it.
- * Failing loudly is the only safe answer: silently substituting `dist` would
- * reintroduce the ignored-configuration bug this change exists to fix.
+ * risk and must not be blocked. Reject unsafe paths explicitly rather than
+ * silently substituting `dist`, so the configured output remains meaningful.
  */
 function assertOutputDirExcludesProject(
   projectDir: string,
@@ -306,8 +300,7 @@ export function buildCommand(options: BuildOptions): Promise<void> {
           outputDir = resolveBuildOutputDir(options.projectDir, options.outputDir, config);
           if (!isJsonMode()) displayBuildConfig({ ...options, outputDir });
           // Compose the project's extensions before anything that resolves a
-          // contract. Only server bootstrap used to do this, so the build ran
-          // with whatever one-off shims had been added and failed on the rest.
+          // contract, including builds that never start a server.
           extensions = await setupBuildCliExtensions(options.projectDir, config);
           await ensureBuiltinContentProcessor();
           await assertConfiguredBuildOutputPhysicallyContained(adapter, options.projectDir, config);

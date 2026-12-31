@@ -2206,7 +2206,7 @@ describe("RedisBackend", () => {
 
       // Force the exact inter-command race: the reader has revision 1 from
       // XREAD, then 64 later approval writes prune revision 1 from the
-      // companion journal before the old separate HGETALL can read it.
+      // companion journal before a separate HGETALL could read it.
       racingRedis.afterObservationRead = async () => {
         for (let index = 0; index < 64; index++) {
           await writer.savePendingApproval(run.id, approval(`apr-later-${index}`));
@@ -3086,7 +3086,7 @@ describe("RedisBackend", () => {
     it("names the run when a patch persists a lossy value", async () => {
       // Creation usually writes only `input`. Patches write the accumulated
       // node outputs, so a patch is where a warning actually fires, and it
-      // used to arrive with no run to attribute it to.
+      // must name the run it belongs to.
       const runId = "run-patch-warning";
       await backend.createRun(createTestRun(runId));
 
