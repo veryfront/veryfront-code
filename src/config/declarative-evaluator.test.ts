@@ -1,3 +1,4 @@
+import { runPermissionlessWorker } from "../../tests/_helpers/permissionless-worker.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
@@ -53,38 +54,6 @@ function repeatedList(value: string, count: number): string {
   return new Array<string>(count).fill(value).join(",");
 }
 
-async function runPermissionlessWorker(source: string): Promise<unknown> {
-  const workerUrl = URL.createObjectURL(
-    new Blob([source], { type: "text/javascript" }),
-  );
-  const workerOptions: WorkerOptions & {
-    deno: { permissions: "none" };
-  } = {
-    type: "module",
-    deno: { permissions: "none" },
-  };
-  const worker = new Worker(workerUrl, workerOptions);
-
-  try {
-    return await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        reject(new Error("Permissionless evaluator Worker timed out"));
-      }, 5_000);
-      worker.onmessage = (event: MessageEvent<unknown>) => {
-        clearTimeout(timeout);
-        resolve(event.data);
-      };
-      worker.onerror = (event: ErrorEvent) => {
-        event.preventDefault();
-        clearTimeout(timeout);
-        reject(new Error(`Permissionless evaluator Worker failed: ${event.message}`));
-      };
-    });
-  } finally {
-    worker.terminate();
-    URL.revokeObjectURL(workerUrl);
-  }
-}
 
 describe("evaluateDeclarativeConfig", () => {
   it("evaluates a representative documented configuration as a frozen snapshot", async () => {

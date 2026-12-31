@@ -81,6 +81,62 @@ describe("coverage shard collection", () => {
     });
   });
 
+  it("collects the permissionless evaluator worker before process exit", async () => {
+    await withTempDir(async (root) => {
+      const fixture = join(root, "permissionless.test.ts");
+      const helper = new URL(
+        "../../_helpers/permissionless-worker.ts",
+        import.meta.url,
+      );
+      const evaluator = new URL(
+        "../../../src/config/declarative-evaluator.ts",
+        import.meta.url,
+      );
+      const parser = new URL(
+        "../../../extensions/ext-parser-babel/src/parser-only.ts",
+        import.meta.url,
+      );
+      const source = `
+        import { evaluateDeclarativeConfigWithParser } from ${
+        JSON.stringify(evaluator.href)
+      };
+        import { BabelParseOnlyParser } from ${JSON.stringify(parser.href)};
+        const result = await evaluateDeclarativeConfigWithParser({
+          source: 'export default {title: "coverage"}',
+          environmentName: "test", environment: {},
+        }, new BabelParseOnlyParser());
+        globalThis.postMessage(result.title);
+      `;
+      await Deno.writeTextFile(
+        fixture,
+        `
+        import { runPermissionlessWorker } from ${JSON.stringify(helper.href)};
+        Deno.test("permissionless evaluator", async () => {
+          const result = await runPermissionlessWorker(${
+          JSON.stringify(source)
+        });
+          if (result !== "coverage") throw new Error("Missing worker result");
+        });
+      `,
+      );
+      let entries = 0;
+      await runShardBatches(
+        join(root, "coverage"),
+        [[fixture]],
+        undefined,
+        async (dir) => {
+          for await (const file of Deno.readDir(dir)) {
+            const profile = JSON.parse(
+              await Deno.readTextFile(join(dir, file.name)),
+            );
+            if (profile.url === evaluator.href) entries++;
+          }
+        },
+      );
+      assertEquals(entries, 1);
+    });
+  });
+
   it("reports all batches once from a single collection", async () => {
     await withTempDir(async (dir) => {
       const runs: string[] = [];
