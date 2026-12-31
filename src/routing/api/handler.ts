@@ -648,7 +648,13 @@ export class APIRouteHandler {
           };
           response = isAppRoute
             ? await executePreparedAppRoute(applicationRequest, match, pathname, preparedOptions)
-            : await executePreparedPagesRoute(applicationRequest, match, pathname, preparedOptions);
+            : await executePreparedPagesRoute(
+              applicationRequest,
+              match,
+              pathname,
+              preparedOptions,
+              adapter.fs,
+            );
         } else if (isAppRoute) {
           response = await executeAppRoute(
             route.handler,
