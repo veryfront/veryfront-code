@@ -225,7 +225,10 @@ export class RenderTrial {
         provisional.accept();
         throw error;
       }
-      if (isAnswer(error, provisional.dispatched) && provisional.accept()) throw error;
+      if (isAnswer(error, provisional.dispatched) && provisional.accept()) {
+        this.record.unbuilt.delete(this.input.path);
+        throw error;
+      }
       if (!this.#lacksBuild(error, provisional, build)) this.#classify(error, provisional);
     }
     provisional.discard();

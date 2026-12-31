@@ -8,8 +8,9 @@
  * Importing a new, empty module from the context captured when this file was
  * evaluated replaces it.
  *
- * Not covered: callbacks that fire while a module's top-level `await` is still
- * pending, `import()` calls that loaded code makes itself, and the first lazy
+ * Not covered: callbacks that fire between module evaluation starting and the
+ * reset completing, including synchronous evaluation and pending top-level
+ * `await`, `import()` calls that loaded code makes itself, and the first lazy
  * `import()` of a framework module made inside a request. The next reset
  * after a newly evaluated module clears what those leave behind.
  *
