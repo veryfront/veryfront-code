@@ -1,3 +1,7 @@
+import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
+import { __setProjectBuildLimiterForTests } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import type { MiddlewareHandler } from "#veryfront/middleware/core/types.ts";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { createAdapter } from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
@@ -24,6 +28,8 @@ function search(paths: string[], pattern: string): string[] {
 
 export interface StoredSite {
   name: string;
+  /** Render project code in its own worker, as hosted sites do. */
+  isolated?: boolean;
   /** Left out to let the files decide. */
   router?: "app" | "pages";
   app?: string | false;
@@ -54,7 +60,7 @@ export type SiteRequest = (
 ) => Promise<Response>;
 
 /** Serve a project stored in the API through the server's request handlers. */
-export async function withStoredSite(
+async function serveStoredSite(
   {
     name,
     router,
@@ -189,5 +195,32 @@ export async function withStoredSite(
   } finally {
     removeManifest?.();
     adapter.dispose();
+  }
+}
+
+/** Serve a stored site with the requested project execution mode. */
+export async function withStoredSite(
+  site: StoredSite,
+  run: (request: SiteRequest, handlers: ReadonlyArray<Handler>) => Promise<void>,
+): Promise<void> {
+  if (!site.isolated) return await serveStoredSite(site, run);
+  const flags = ["WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_DATA", "WORKER_ISOLATION_SSR"];
+  const previous = flags.map((flag) => Deno.env.get(flag));
+  try {
+    for (const flag of flags) Deno.env.set(flag, "1");
+    await __resetPoolForTests();
+    await runWithExactSourceIntegrationPolicy(
+      { schemaVersion: 1, mode: "unrestricted" },
+      () => serveStoredSite(site, run),
+    );
+  } finally {
+    for (const [index, flag] of flags.entries()) {
+      const value = previous[index];
+      if (value === undefined) Deno.env.delete(flag);
+      else Deno.env.set(flag, value);
+    }
+    await __resetPoolForTests();
+    __setProjectBuildLimiterForTests(undefined)?.close();
+    await stopEsbuild();
   }
 }
