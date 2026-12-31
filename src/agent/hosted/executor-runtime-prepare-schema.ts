@@ -69,6 +69,7 @@ export const getExecutorRuntimePrepareRequestSchema = defineSchema((v) =>
     temperature: v.number().min(0).max(2).optional(),
     thinking: v.object({ enabled: v.boolean(), budgetTokens: getPositiveLimit().optional() })
       .strict().optional(),
+    filterStreamedPII: v.literal(true).optional(),
     maxSteps: getPositiveLimit().optional(),
     maxOutputTokens: getPositiveLimit().optional(),
     allowedToolNames: getNames().optional(),

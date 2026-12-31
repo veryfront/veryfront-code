@@ -725,138 +725,142 @@ describe("executor runtime preparation", () => {
     );
   }
 
-  it("passes authored knowledge, tool loading, and result context through managed executor preparation", async () => {
-    const visibleTools: string[][] = [];
-    const providerInputs: ModelRuntimeCallOptions[] = [];
-    const knowledgeSelector = {
-      "knowledge/public/**": true,
-      "knowledge/private/**": false,
-    };
-    const resultContextLimits = {
-      maxInlineBytes: 4,
-      previewBytes: 4,
-      maxSectionBytes: 8,
-    };
-    const definition = {
-      id: "coder",
-      name: "Coder",
-      description: "Codes",
-      instructions: "Synthetic source instructions.",
-      model: modelId,
-      tools: ["large_result"],
-      toolLoading: "eager",
-      toolResultContext: resultContextLimits,
-      knowledge: knowledgeSelector,
-      knowledgeSearchFirst: false,
-      security: { output: { filterStreamedPII: true } },
-      mcpServers: [{
-        kind: "veryfront-studio",
-        required: false,
-        toolPolicy: { allow: ["veryfront__search_knowledge"] },
-      }],
-    } satisfies RuntimeAgentMarkdownDefinition;
-    const largeResultTool = tool({
-      id: "large_result",
-      description: "Return an oversized result",
-      inputSchema: defineSchema((v) => v.object({}))(),
-      execute: () => "synthetic-large-result",
-    });
-    let capturedInput: Parameters<typeof createPreparedHostedRuntimeAgent>[0] | undefined;
-    const owner = createRuntimePreparationCore({
-      binding,
-      source,
-      grant: {
-        ...grant,
-        allowedToolNames: ["large_result", "veryfront__search_knowledge"],
-        execution: { kind: "ephemeral", projectId: "project-1", branchId: "branch-1" },
-      },
-      facades: {
-        resolveModelRuntime: () => ({
-          ...model,
-          doStream(options: ModelRuntimeCallOptions) {
-            providerInputs.push(options);
-            visibleTools.push(options.tools?.map((toolDefinition) => toolDefinition.name) ?? []);
-            return visibleTools.length === 1
-              ? finishStream("large_result")
-              : finishStream(undefined, {}, "Synthetic answer");
-          },
-        }),
-        hostTools: new Map(),
-        remoteToolSources: new Map(),
-        hostedKnowledgeContext: {
-          authToken: "broker-knowledge-token",
-          projectId: "project-1",
-          branch: "branch-1",
-        },
-        projectSteering: {
-          prepare: ({ definition }) =>
-            Promise.resolve({
-              agent: definition,
-              initialProjectInstructions: "Synthetic source instructions.",
-            }),
-          refresh: () => "Synthetic source instructions.",
-        },
-        cleanup: () => Promise.resolve(),
-      },
-      project: {
-        signal: new AbortController().signal,
-        prepare: () =>
-          Promise.resolve({
-            description: discoverySuccess({ source, definition }),
-            localTools: { large_result: largeResultTool },
-            sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
-          }),
-        instantiate: (options, runtimeOptions) => {
-          capturedInput = options;
-          return createPreparedHostedRuntimeAgent(options, runtimeOptions);
-        },
-        retainTask: () => {},
-        close: () => Promise.resolve(),
-      },
-    });
-
-    try {
-      const prepared = await prepare(owner);
-      assert(prepared && typeof prepared === "object" && !Array.isArray(prepared));
-      assertEquals(prepared.ok, true);
-      assertEquals(capturedInput?.options.knowledge, knowledgeSelector);
-      assertEquals(capturedInput?.options.knowledgeSearchFirst, false);
-      assertEquals(capturedInput?.options.security, { output: { filterStreamedPII: true } });
-      assertEquals(capturedInput?.options.toolLoading, "eager");
-      assertEquals(capturedInput?.options.toolResultContext, resultContextLimits);
-
-      const preparedValue = prepared.value;
-      assert(
-        preparedValue !== null && typeof preparedValue === "object" &&
-          !Array.isArray(preparedValue),
-      );
-      const handle = preparedValue.preparedRuntimeHandle;
-      assert(typeof handle === "string");
-      const operation = owner.operations.get("agent.stream");
-      assert(operation?.mode === "stream");
-      const events = await Array.fromAsync(operation.handle({
-        preparedRuntimeHandle: handle,
-        messages: [{
-          id: "synthetic-message",
-          role: "user",
-          parts: [{ type: "text", text: "Synthetic question" }],
-          timestamp: 1,
+  for (const own of [undefined, false, true]) {
+    it(`passes authored context and inherited masking through managed executor preparation (${own})`, async () => {
+      const visibleTools: string[][] = [];
+      const providerInputs: ModelRuntimeCallOptions[] = [];
+      const knowledgeSelector = {
+        "knowledge/public/**": true,
+        "knowledge/private/**": false,
+      };
+      const resultContextLimits = {
+        maxInlineBytes: 4,
+        previewBytes: 4,
+        maxSectionBytes: 8,
+      };
+      const definition = {
+        id: "coder",
+        name: "Coder",
+        description: "Codes",
+        instructions: "Synthetic source instructions.",
+        model: modelId,
+        tools: ["large_result"],
+        toolLoading: "eager",
+        toolResultContext: resultContextLimits,
+        knowledge: knowledgeSelector,
+        knowledgeSearchFirst: false,
+        ...(own === undefined ? {} : { security: { output: { filterStreamedPII: own } } }),
+        mcpServers: [{
+          kind: "veryfront-studio",
+          required: false,
+          toolPolicy: { allow: ["veryfront__search_knowledge"] },
         }],
-      }, {
+      } satisfies RuntimeAgentMarkdownDefinition;
+      const largeResultTool = tool({
+        id: "large_result",
+        description: "Return an oversized result",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: () => "synthetic-large-result",
+      });
+      let capturedInput: Parameters<typeof createPreparedHostedRuntimeAgent>[0] | undefined;
+      const owner = createRuntimePreparationCore({
         binding,
-        signal: new AbortController().signal,
-        deadline: Date.now() + 30_000,
-      }));
+        source,
+        grant: {
+          ...grant,
+          allowedToolNames: ["large_result", "veryfront__search_knowledge"],
+          execution: { kind: "ephemeral", projectId: "project-1", branchId: "branch-1" },
+        },
+        facades: {
+          resolveModelRuntime: () => ({
+            ...model,
+            doStream(options: ModelRuntimeCallOptions) {
+              providerInputs.push(options);
+              visibleTools.push(options.tools?.map((toolDefinition) => toolDefinition.name) ?? []);
+              return visibleTools.length === 1
+                ? finishStream("large_result")
+                : finishStream(undefined, {}, "Synthetic answer");
+            },
+          }),
+          hostTools: new Map(),
+          remoteToolSources: new Map(),
+          hostedKnowledgeContext: {
+            authToken: "broker-knowledge-token",
+            projectId: "project-1",
+            branch: "branch-1",
+          },
+          projectSteering: {
+            prepare: ({ definition }) =>
+              Promise.resolve({
+                agent: definition,
+                initialProjectInstructions: "Synthetic source instructions.",
+              }),
+            refresh: () => "Synthetic source instructions.",
+          },
+          cleanup: () => Promise.resolve(),
+        },
+        project: {
+          signal: new AbortController().signal,
+          prepare: () =>
+            Promise.resolve({
+              description: discoverySuccess({ source, definition }),
+              localTools: { large_result: largeResultTool },
+              sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+            }),
+          instantiate: (options, runtimeOptions) => {
+            capturedInput = options;
+            return createPreparedHostedRuntimeAgent(options, runtimeOptions);
+          },
+          retainTask: () => {},
+          close: () => Promise.resolve(),
+        },
+      });
 
-      assertCleanCompletion(events);
-      assertEquals(visibleTools[0]?.includes("large_result"), true);
-      assertEquals(visibleTools[0]?.includes("veryfront__search_knowledge"), true);
-      assert(providerInputs[1] !== undefined);
-      assertEquals(JSON.stringify(providerInputs[1]).includes("tool_result_reference"), true);
-    } finally {
-      await owner.close();
-    }
-  });
+      try {
+        const prepared = await prepare(owner, { agentId: "coder", filterStreamedPII: true });
+        assert(prepared && typeof prepared === "object" && !Array.isArray(prepared));
+        assertEquals(prepared.ok, true);
+        assertEquals(capturedInput?.options.knowledge, knowledgeSelector);
+        assertEquals(capturedInput?.options.knowledgeSearchFirst, false);
+        assertEquals(capturedInput?.options.security, {
+          output: { filterStreamedPII: own ?? true },
+        });
+        assertEquals(capturedInput?.options.toolLoading, "eager");
+        assertEquals(capturedInput?.options.toolResultContext, resultContextLimits);
+
+        const preparedValue = prepared.value;
+        assert(
+          preparedValue !== null && typeof preparedValue === "object" &&
+            !Array.isArray(preparedValue),
+        );
+        const handle = preparedValue.preparedRuntimeHandle;
+        assert(typeof handle === "string");
+        const operation = owner.operations.get("agent.stream");
+        assert(operation?.mode === "stream");
+        const events = await Array.fromAsync(operation.handle({
+          preparedRuntimeHandle: handle,
+          messages: [{
+            id: "synthetic-message",
+            role: "user",
+            parts: [{ type: "text", text: "Synthetic question" }],
+            timestamp: 1,
+          }],
+        }, {
+          binding,
+          signal: new AbortController().signal,
+          deadline: Date.now() + 30_000,
+        }));
+
+        assertCleanCompletion(events);
+        assertEquals(visibleTools[0]?.includes("large_result"), true);
+        assertEquals(visibleTools[0]?.includes("veryfront__search_knowledge"), true);
+        assert(providerInputs[1] !== undefined);
+        assertEquals(JSON.stringify(providerInputs[1]).includes("tool_result_reference"), true);
+      } finally {
+        await owner.close();
+      }
+    });
+  }
 
   it("keeps skill references and scripts outside a loader-only grant after loading a skill", async () => {
     const visible: string[][] = [];

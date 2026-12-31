@@ -319,6 +319,8 @@ export interface DurableRootRunDescriptor {
 
 /** Public API contract for chat runtime overrides. */
 export interface ChatRuntimeOverrides {
+  /** Enable inherited streamed answer masking when the agent has no own setting. */
+  filterStreamedPII?: true;
   allowedTools?: string[];
   thinking?: false | number;
   maxSteps?: number;

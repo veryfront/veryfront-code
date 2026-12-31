@@ -379,3 +379,14 @@ describe("canonical managed broker preparation", () => {
     assertEquals(result.cleaned, 1);
   });
 });
+
+it("carries inherited stream masking into managed runtime preparation", async () => {
+  const result = await fixture({
+    forwardedProps: { runtimeOverrides: { filterStreamedPII: true } },
+  });
+  try {
+    assertEquals(result.started?.prepare, { ...result.started?.prepare, filterStreamedPII: true });
+  } finally {
+    await result.close();
+  }
+});

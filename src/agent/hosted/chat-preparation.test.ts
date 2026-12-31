@@ -4728,3 +4728,78 @@ for (
     );
   });
 }
+
+Deno.test("prepareHostedChatExecution inherits project caller masking without replacing an authored setting", async () => {
+  for (
+    const own of [undefined, {}, { output: { filterStreamedPII: false } }, {
+      output: { filterStreamedPII: true },
+    }]
+  ) {
+    let recordedOptions:
+      | {
+        toolLoading?: unknown;
+        toolResultContext?: unknown;
+        knowledge?: unknown;
+        knowledgeSearchFirst?: unknown;
+        security?: unknown;
+      }
+      | undefined;
+
+    await prepareHostedChatExecution({
+      request: createParsedHostedChatRequest({
+        conversationId: "conversation-1",
+        projectId: "project-1",
+        durableRootRun: {
+          runId: "10000000-0000-4000-8000-000000000006",
+          messageId: "message-1",
+          latestEventId: 3,
+          latestExternalEventSequence: 2,
+        },
+        forwardedProps: {
+          runtimeOverrides: { filterStreamedPII: true },
+        },
+      }),
+      agentConfig: {
+        id: "agent-1",
+        model: "configured-model",
+        toolLoading: "deferred",
+        toolResultContext: { maxInlineBytes: 32, previewBytes: 16 },
+        knowledge: { "knowledge/public/**": true, "knowledge/private/**": false },
+        knowledgeSearchFirst: false,
+        ...(own === undefined ? {} : { security: own }),
+      },
+      apiUrl: "https://api.example.com",
+      abortSignal: new AbortController().signal,
+      resolveModelId: (modelId) => modelId,
+      fetchSteering: () => Promise.resolve({ instructions: "", skills: [] }),
+      buildInstructions: () => "Agent instructions",
+      createRuntime: (options) => {
+        recordedOptions = options;
+        return Promise.resolve({
+          runtimeKind: "framework",
+          modelId: options.model ?? "configured-model",
+          cleanup: () => Promise.resolve(),
+          agent: {
+            stream: () =>
+              Promise.resolve({
+                steps: Promise.resolve([]),
+                toUIMessageStream: async function* () {},
+              }),
+          },
+        });
+      },
+    });
+
+    assertEquals(recordedOptions?.toolLoading, "deferred");
+    assertEquals(recordedOptions?.toolResultContext, { maxInlineBytes: 32, previewBytes: 16 });
+    assertEquals(recordedOptions?.knowledge, {
+      "knowledge/public/**": true,
+      "knowledge/private/**": false,
+    });
+    assertEquals(recordedOptions?.knowledgeSearchFirst, false);
+    assertEquals(
+      recordedOptions?.security,
+      own?.output?.filterStreamedPII === false ? own : { output: { filterStreamedPII: true } },
+    );
+  }
+});

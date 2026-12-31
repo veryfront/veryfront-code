@@ -16,8 +16,8 @@ export interface AgentSecurityConfig {
      * `invoke_agent`, agents used as tools) are masked too. A sub-agent can turn
      * this off for itself with `false`. A hosted run cannot read that from a saved
      * agent's code, and `security: false` has no effect in Markdown frontmatter, so
-     * those sub-agents are masked. A sub-agent that runs as its own project run does
-     * not take the setting over and needs its own. A warning names it.
+     * those sub-agents are masked. Older frameworks running a separate project run need their own setting.
+     * A compatibility warning names those sub-agents.
      *
      * @default false
      */

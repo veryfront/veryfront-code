@@ -1214,13 +1214,14 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
             bootstrapHostedChildRunWithSelection(bootstrap, {
               signal: abortSignal,
               overrides: resolvedInput,
+              filterStreamedPII: callerMasksStreams,
               publishParentRunEvents: options.context.publishParentRunEvents,
               onAdmitted: () => {
                 if (!callerMasksStreams) return;
                 warnAboutAgentSecurityOnce(
                   childAgentId,
-                  "runs as its own project run, so it does not take over the streaming masking " +
-                    "of the agent that starts it. It needs its own setting: set " +
+                  "runs as its own project run. Older framework versions ignore inherited streaming " +
+                    "masking. To mask its stream on those versions, set " +
                     "security.output.filterStreamedPII to true in this sub-agent.",
                   targetProjectId ?? undefined,
                 );

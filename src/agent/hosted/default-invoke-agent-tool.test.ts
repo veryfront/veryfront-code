@@ -1620,8 +1620,10 @@ it("masks and reports a sub-agent that runs as its own project run", async () =>
       }
       if (pathname.endsWith("/tools")) return Response.json({ data: [{ id: "calculator" }] });
       const body = await request.json();
-      // The run contract has no field for the setting.
-      assertEquals(JSON.stringify(body).includes("filterStreamedPII"), false);
+      assertEquals(
+        body.config.forwarded_props.runtimeOverrides.filterStreamedPII,
+        inheritedSecurity?.output?.filterStreamedPII === true ? true : undefined,
+      );
       return Response.json({
         id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
         run_id: "child-run",
