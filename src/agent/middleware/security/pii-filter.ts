@@ -195,6 +195,7 @@ function compactPhonePattern(): RegExp {
   const tokens = [
     String.raw`(?<![\w+.-])([a-z][a-z\d+.-]*:\\?/\\?/)`,
     String.raw`(?<![\w+.:/-])-?${operand}(?:[ \t]*\+${operand})+`,
+    String.raw`\([ \t]*\d+(?:[ \t]*[-+*/][ \t]*\d+)+[ \t]*\)[ \t]+\+\d+`,
     String.raw`=[ \t]*\([ \t]*\w+(?:[ \t]*[-+*/][ \t]*\w+)*[ \t]*\)[ \t]+\+\d+`,
     String.raw`\b[a-z_]\w*\[\d+\][ \t]+\+\d+`,
     String.raw`(?<![\w)\]+-])(${number})`,
@@ -236,12 +237,17 @@ const DIFF_HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 const INFIX = String.raw`\([ \t]*\w+(?:[ \t]*[-+*/][ \t]*\w+)+[ \t]*\)`;
 const SUM_SUFFIX = String.raw`[ \t]+\+\d+`;
 const PAREN_SUM = new RegExpConstructor(
-  String.raw`^[ \t]*(?:(?:${INFIX}|\d+/\d+)${SUM_SUFFIX}|\([a-z_]\w*\)${SUM_SUFFIX}(?=[,;]))`,
+  String
+    .raw`^[ \t]*(?:(?:${INFIX}|(?!24/7[ \t])\d+(?:[-*/]\d+)+)${SUM_SUFFIX}|\(\w+\)${SUM_SUFFIX}(?=,[ \t]*\w+\[\d+\][ \t]*[+*/-]))`,
 );
-const SOURCE_CALL = /^\+?[ \t]*[A-Za-z_$][\w$.]*\(.*\)(?:[ \t]*[;{])?[ \t]*$/;
-const CONTROL_FLOW = /^\+?[ \t]*(?:if|while|switch)[ \t]*\(.*\)[ \t]*\{[ \t]*$/;
-const INDENTED_ASSIGNMENT = /^\+[ \t]+[A-Za-z_$][\w$]*[ \t]*=.*;[ \t]*$/;
-const SOURCE_RETURN = /^\+?[ \t]*(?:return|throw|yield)[ \t]+\+\d+;[ \t]*$/;
+const CALL_NAME = String.raw`(?:[\w$]+\.[\w$.]+|print|Number|parseInt)`;
+const CALL_ARGUMENTS = String.raw`\((?:[^();]|\([^();]*\))*\)`;
+const SOURCE_CALL = new RegExpConstructor(
+  String.raw`^\+?[ \t]*${CALL_NAME}${CALL_ARGUMENTS}[ \t]*(?:[;{]|$)`,
+);
+const CONTROL_FLOW = /^\+?[ \t]*(?:if|while|switch)[ \t]*\([^;]*\)[ \t]*\{[ \t]*$/;
+const INDENTED_ASSIGNMENT = /^\+[ \t]+[A-Za-z_$][\w$]*[ \t]*=[^;]*;[ \t]*$/;
+const SOURCE_RETURN = /^\+?[ \t]*(?:return|throw|yield)[ \t]+\+\d+;/;
 const BINDING = String.raw`[A-Za-z_$][\w$]*[ \t]*(?::[ \t]*[\w$.]+[ \t]*)?=`;
 const KEYWORD = String.raw`[ \t]*(?:const|let|var)[ \t]+`;
 const DECLARATION = new RegExpConstructor(String.raw`^${KEYWORD}${BINDING}`);
@@ -359,7 +365,7 @@ function declarationEnd(line: string): number {
       escaped = !escaped && char === "\\";
     } else if (char === ";" || char === "\\") {
       if (
-        char === ";" && applyRegExp(regexpExec, DECLARATION, [privateTextSlice(line, index + 1)])
+        char === ";" && startsStatement(privateTextSlice(line, index + 1))
       ) continue;
       return index + 1;
     } else if (char === "'" || char === '"' || char === "`") {
@@ -808,6 +814,7 @@ export function createStreamingPIIFilter(json = false) {
   let prefix = true;
   const listPrefix = /[> \t*+\d.)-]/;
   let holdLine = false;
+  let parentheses = 0;
   let ticks = 0;
   let inline = 0;
   // Checked only after `:` and `/`, so that no other character looks back.
@@ -845,13 +852,13 @@ export function createStreamingPIIFilter(json = false) {
         // and any potential hunk header or addition until the line settles.
         if (code === 10 || code === 13) {
           prefix = true;
-          ticks = inline = 0;
+          parentheses = ticks = inline = 0;
           holdLine = false;
           if (code === 13) continue;
         } else {
-          if ((code === 126 && prefix) || (code === 40 && pending[index - 1] === "=")) {
-            holdLine = true;
-          }
+          if (prefix && (code === 126 || code === 40)) holdLine = true;
+          if (code === 40) parentheses++;
+          if (code === 41 && parentheses) parentheses--;
           if (code === 96) {
             ticks++;
             if (prefix && ticks >= 3) holdLine = true;
@@ -863,11 +870,11 @@ export function createStreamingPIIFilter(json = false) {
             ticks = 0;
             prefix = false;
           }
-          if (prefix && (code === 40 || code === 43 || code === 64)) holdLine = true;
+          if (prefix && (code === 43 || code === 64)) holdLine = true;
           if (prefix && applyRegExp(regexpExec, listPrefix, [pending[index]])) continue;
           prefix = false;
         }
-        if (inUrl || holdLine || inline) continue;
+        if (inUrl || holdLine || inline || parentheses) continue;
         declarationPrefix.lastIndex = index;
         if (applyRegExp(regexpExec, declarationPrefix, [pending])) {
           holdLine = true;
@@ -894,7 +901,7 @@ export function createStreamingPIIFilter(json = false) {
           0;
       inUrl = holdLine = false;
       prefix = true;
-      inline = ticks = 0;
+      parentheses = inline = ticks = 0;
       return text;
     },
   };
