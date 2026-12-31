@@ -51,6 +51,13 @@ function isMalformedSpecifierSyntaxError(error: unknown): boolean {
   return error instanceof SyntaxError && error.message.includes("module specifier");
 }
 
+export class LocalModuleFetchError extends Error {
+  constructor(cause: TypeError) {
+    super(cause.message, { cause });
+    this.name = "LocalModuleFetchError";
+  }
+}
+
 /** Return the sanitized runtime failure for a dependency error that can stay lazy. */
 export function dynamicDependencyFailure(
   modulePath: string,
@@ -63,6 +70,14 @@ export function dynamicDependencyFailure(
       name: "MissingModuleError",
       message:
         `[Veryfront] Missing module: ${modulePath}. This module or file does not exist in your project.`,
+    };
+  }
+
+  if (error instanceof LocalModuleFetchError) {
+    return {
+      name: error.name,
+      message:
+        `[Veryfront] Dynamic import failed for ${modulePath}: could not fetch from the local dev server.`,
     };
   }
 

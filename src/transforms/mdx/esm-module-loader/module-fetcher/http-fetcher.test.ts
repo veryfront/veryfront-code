@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
@@ -9,6 +9,7 @@ import { HttpModuleBodyTooLargeError } from "../../../shared/http-module-respons
 import { makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
 import { join, toFileUrl } from "#veryfront/compat/path/index.ts";
 import { buildMissingModuleError } from "../missing-module.ts";
+import { dynamicDependencyFailure } from "./nested-imports.ts";
 
 describe("module-fetcher/http-fetcher", () => {
   it("refuses to reach the dev server when the project is not local", async () => {
@@ -70,7 +71,26 @@ describe("module-fetcher/http-fetcher", () => {
     assertEquals(attempts[1]!.projectSlug, "docs");
   });
 
-  it("does not retry when the fetch was aborted", async () => {
+  it("defers a dev-server connection failure for a dynamic import", async () => {
+    const logger = { debug: () => {}, warn: () => {} } as unknown as Logger;
+    const adapter = { env: { get: () => undefined } } as unknown as RuntimeAdapter;
+    const cause = new TypeError("fetch failed");
+    const error = await assertRejects(() =>
+      fetchModuleViaHTTP("mod.js", adapter, async () => null, logger, "docs", true, undefined, {
+        fetchFn: () => Promise.reject(cause),
+      })
+    );
+
+    assertInstanceOf(error, Error);
+    assertEquals(error.cause, cause);
+    assertEquals(dynamicDependencyFailure("mod.js", error), {
+      name: "LocalModuleFetchError",
+      message:
+        "[Veryfront] Dynamic import failed for mod.js: could not fetch from the local dev server.",
+    });
+  });
+
+  it("does not retry or defer an aborted fetch", async () => {
     const logger = { debug: () => {}, warn: () => {} } as unknown as Logger;
     const adapter = {
       env: { get: (k: string) => (k === "VERYFRONT_DEV_PORT" ? "3001" : undefined) },
@@ -82,11 +102,12 @@ describe("module-fetcher/http-fetcher", () => {
       return Promise.reject(new DOMException("Local module fetch timed out", "AbortError"));
     }) as unknown as typeof fetch;
 
-    await assertRejects(() =>
+    const error = await assertRejects(() =>
       fetchModuleViaHTTP("mod.js", adapter, async () => null, logger, "docs", true, undefined, {
         fetchFn,
       })
     );
+    assertEquals(dynamicDependencyFailure("mod.js", error), null);
     // A timeout must not be re-issued against localhost; that would double the wait.
     assertEquals(calls, 1);
   });

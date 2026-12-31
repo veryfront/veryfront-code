@@ -85,7 +85,7 @@ const FILE_FORMS: typeof LOCAL_FORMS = {
     specifier: "data.ts",
     files: {
       "lib/data.ts":
-        `try { await import("./missing.ts"); } catch {}\nconst { more } = await import("./more.ts");\nexport const value = more;`,
+        `let rejected = false;\ntry { await import("./missing.ts"); } catch { rejected = true; }\nconst { more } = await import("./more.ts");\nexport const value = rejected ? more : "missing import resolved";`,
       "lib/more.ts": `export const more = "${VALUE}";`,
     },
   },
