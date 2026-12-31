@@ -857,22 +857,23 @@ started it, so set the option on the sub-agent there.
 throws an error. Any other unknown `security` value or setting has no effect.
 The agent keeps its default protections and logs a warning that names the setting.
 
-| Data                      | Label           | What the agent masks                                                                                                                                                                                             |
-| ------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Email address             | `[EMAIL]`       | Addresses such as `user@example.com`. An SSH remote such as `git@example.com:org/repo.git` stays as it is.                                                                                                       |
-| Phone number              | `[PHONE]`       | 10-digit numbers with at least one separator, such as `(555) 123-4567`, `555-123-4567` and `555 1234567`, with or without a country code such as `+1`. Also 10 digits with a leading `+`, such as `+5551234567`. |
-| US Social Security number | `[SSN]`         | Numbers written as `123-45-6789`.                                                                                                                                                                                |
-| Card number               | `[CREDIT_CARD]` | 16-digit numbers, and 15-digit numbers that start with 34 or 37, that pass the card checksum.                                                                                                                    |
+| Data                      | Label           | What the agent masks                                                                                                                                                                                                                      |
+| ------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Email address             | `[EMAIL]`       | Addresses such as `user@example.com`. An SSH remote such as `git@example.com:org/repo.git` stays as it is.                                                                                                                                |
+| Phone number              | `[PHONE]`       | 10-digit numbers with at least one separator, such as `(555) 123-4567`, `555-123-4567` and `555 1234567`, with or without a country code such as `+1`. Also `+` followed by 8 to 15 digits, starting with 1 to 9, such as `+15551234567`. |
+| US Social Security number | `[SSN]`         | Numbers written as `123-45-6789`.                                                                                                                                                                                                         |
+| Card number               | `[CREDIT_CARD]` | 16-digit numbers, and 15-digit numbers that start with 34 or 37, that pass the card checksum.                                                                                                                                             |
 
-Three kinds of numbers are not masked as phone numbers:
+Two kinds of numbers are not masked as phone numbers:
 
 - **10 digits without a separator or a leading `+`**, such as `1766789012`. These
   are often timestamps, order numbers or IDs in URLs.
 - **A single dot after the first 3 digits**, such as `555.1234567`. This looks like
   a decimal number.
-- **A leading `+` and 11 to 15 digits without a separator**, such as
-  `+15551234567`. With a separator after the country code, as in `+1 5551234567`,
-  the number is masked.
+
+Complete answers from `generate()` mask compact international phone numbers by default,
+including `+15551234567` and `+4915112345678`. Compact numbers inside identifiers,
+HTTP URLs, backtick code spans and added code lines keep their plus signs.
 
 Any other 10-digit number with phone separators is masked wherever it appears, including
 in a URL. International numbers with other groupings, such as

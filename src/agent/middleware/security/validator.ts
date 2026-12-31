@@ -166,13 +166,11 @@ const PII_REPLACEMENTS: Array<{
 ];
 
 /**
- * Phone number shapes: 10 digits with at least one separator or a leading `+`,
- * with or without a country code.
+ * Phone number shapes with separators, with or without a country code.
  *
  * Three shapes are more often something else and stay as they are: 10 bare
  * digits, such as a timestamp or an ID, a single dot after 3 digits, which
- * looks like a decimal, and a country code that runs into the number without a
- * separator, such as `+15551234567`.
+ * looks like a decimal, and compact numbers embedded in identifiers.
  *
  * Every quantifier is bounded, so matching stays linear. The streaming filter
  * cuts text only after characters that cannot change a match. Keep both in step.
@@ -186,10 +184,8 @@ function phoneNumberPattern(): RegExp {
   const shapes = [
     // `+1 555 123 4567`, `+1.5551234567`, `+1(555) 123-4567`
     String.raw`\+\d{1,3}(?:${gap}|(?=\())${anyNumber}`,
-    // `a+15551234567`
-    String.raw`(?<=\w)\+\d{1,3}${anyNumber}`,
-    // `+555-123-4567`, `+5551234567`
-    String.raw`(?<!\w)\+${anyNumber}`,
+    // A compact number is handled separately, with its surrounding context.
+    String.raw`(?!\+\d{10}\b)(?<!\w)\+${anyNumber}`,
     // `(555) 123-4567`, `(555)1234567`, `555) 123-4567`
     String.raw`(?:\(|\b)\d{3}\)${gap}?${digits}`,
     // `555-123-4567`, `555 1234567`
@@ -300,6 +296,36 @@ function privateMatcher(pattern: RegExp): RegExp {
   const matcher = new RegExpConstructor(pattern.source, pattern.flags);
   defineOwnDataProperty(matcher, "exec", regexpExec);
   return matcher;
+}
+
+/**
+ * Compact international numbers need a leading plus and 8 to 15 digits.
+ * Consume URL tokens, explicit code spans and added code lines before trying
+ * a number, so their plus signs keep their meaning. Each alternative scans
+ * disjoint tokens or a bounded number of digits.
+ */
+function compactPhonePattern(): RegExp {
+  const end = String.raw`(?![\w+-])(?!\.\d)`;
+  const number = String.raw`\+[1-9]\d{7,14}${end}`;
+  const tokens = [
+    String.raw`\x60{3}[\s\S]*?(?:\x60{3}|(?![\s\S]))`,
+    String.raw`\x60{2}[\s\S]*?(?:\x60{2}|(?![\s\S]))`,
+    String.raw`\x60[^\x60]*(?:\x60|(?![\s\S]))`,
+    String.raw`\bhttps?://[^\s<>"\x60]*`,
+    String.raw`^\+(?![1-9]\d{7,14}${end})[^\n]*`,
+    String.raw`(?<![\w/?.=&+\x60-])(${number})`,
+  ];
+  return new RegExp(joinPrivateArray(tokens, "|"), "gm");
+}
+
+const COMPACT_PHONE = privateMatcher(compactPhonePattern());
+
+function maskCompactPhones(input: string): string {
+  COMPACT_PHONE.lastIndex = 0;
+  return applyRegExp(regexpReplace, COMPACT_PHONE, [
+    input,
+    (match: string, phone: string | undefined) => phone ? "[PHONE]" : match,
+  ]) as string;
 }
 
 function isAsciiWord(code: number): boolean {
@@ -613,7 +639,7 @@ export function filterOutputPII(output: string, json = false): string {
     );
   }
   if (applyRegExp(regexpExec, MASKABLE_TEXT, [output]) === null) return output;
-  let filtered = maskEmailAddresses(output);
+  let filtered = maskCompactPhones(maskEmailAddresses(output));
   for (let index = 0; index < PII_MATCHERS.length; index++) {
     const { matcher, replacement } = PII_MATCHERS[index]!;
     filtered = replaceShared(filtered, matcher, replacement);
@@ -830,7 +856,11 @@ export function createStreamingPIIFilter(json = false) {
       },
     };
   }
-  const boundary = /[^A-Z0-9_@.%+()\s-]|(?<![0-9)])\s/gi;
+  const boundary = /[^A-Z0-9_@.%+():/?=&`\s-]|(?<![0-9)])\s/iy;
+  let codeDelimiter = 0;
+  let ticks = 0;
+  let addedLine = false;
+  let lineStart = true;
   // Checked only after `:` and `/`, so that no other character looks back.
   const heldPrefix = /(?<=\d[:/]|\bssh:\/{0,2}|\bgit@[A-Z0-9.-]+[:/])/iy;
   function isHeld(end: number): boolean {
@@ -849,10 +879,25 @@ export function createStreamingPIIFilter(json = false) {
     push(delta: string): string {
       const previous = pending.length;
       pending += delta;
-      boundary.lastIndex = previous;
       let end = 0;
-      while (applyRegExp(regexpExec, boundary, [pending])) {
-        if (!isHeld(boundary.lastIndex)) end = boundary.lastIndex;
+      for (let index = previous; index < pending.length; index++) {
+        const code = privateTextCharCodeAt(pending, index);
+        if (code === 96) {
+          ticks++;
+          continue;
+        }
+        if (ticks) {
+          if (!codeDelimiter) codeDelimiter = ticks;
+          else if (ticks === codeDelimiter) codeDelimiter = 0;
+          ticks = 0;
+        }
+        if (lineStart && code === 43) addedLine = true;
+        lineStart = code === 10;
+        if (lineStart) addedLine = false;
+        if (codeDelimiter || addedLine) continue;
+        boundary.lastIndex = index;
+        const match = applyRegExp(regexpExec, boundary, [pending]) as RegExpExecArray | null;
+        if (match?.index === index && !isHeld(index + 1)) end = index + 1;
       }
       // Preserve a single provider chunk when possible. A following delta
       // or the end of the segment settles its last token.

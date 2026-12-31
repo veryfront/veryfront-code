@@ -125,13 +125,35 @@ describe("streamed assistant PII", () => {
       "id-1766789012",
       "2026-12-31 1766789012",
       "12:30 1766789012",
-      // `+` and 11 to 15 digits without a separator.
-      "+15551234567",
-      "+442079460958",
-      "+123456789012345",
       "+1555-123-4567",
-      "[Call](tel:+15551234567) 1766789012",
     ].map((text): [string, string] => [text, text]),
+    ["+15551234567: call +4915112345678", "[PHONE]: call [PHONE]"],
+    ["+15551234567)", "[PHONE])"],
+    [
+      '```js\nconst s = "`";\nconst n = +15551234567;\n```\nCall +4915112345678',
+      '```js\nconst s = "`";\nconst n = +15551234567;\n```\nCall [PHONE]',
+    ],
+    ["``code +15551234567`` Call +4915112345678", "``code +15551234567`` Call [PHONE]"],
+    ["+15551234567", "[PHONE]"],
+    ["+4915112345678", "[PHONE]"],
+    ["+442079460958", "[PHONE]"],
+    ["+123456789012345", "[PHONE]"],
+    ["+12345678", "[PHONE]"],
+    ["Call +15551234567 or +4915112345678.", "Call [PHONE] or [PHONE]."],
+    ["[Call](tel:+15551234567) 1766789012", "[Call](tel:[PHONE]) 1766789012"],
+    ["x+12345678", "x+12345678"],
+    ["a+15551234567", "a+15551234567"],
+    ["+0123456789", "+0123456789"],
+    ["+1234567", "+1234567"],
+    ["+12345678901234567", "+12345678901234567"],
+    ["+15551234567id", "+15551234567id"],
+    ["https://example.org/search?q=+15551234567", "https://example.org/search?q=+15551234567"],
+    ["https://example.org/+15551234567", "https://example.org/+15551234567"],
+    ["2026-12-31T12:30:00+0100", "2026-12-31T12:30:00+0100"],
+    ["`+15551234567`", "`+15551234567`"],
+    ["```js\nconst n = +15551234567;\n```", "```js\nconst n = +15551234567;\n```"],
+    ["+const n = +15551234567;", "+const n = +15551234567;"],
+    ["const next = x+12345678;", "const next = x+12345678;"],
     // The user@host part of an SSH remote is not an email address.
     ...[
       "git clone git@github.com:org/repo.git",
@@ -163,7 +185,7 @@ describe("streamed assistant PII", () => {
     ["1.555.1234567", "1.[PHONE]"],
     ["+1.5551234567", "[PHONE]"],
     ["a+1 5551234567", "a[PHONE]"],
-    ["a+15551234567", "a[PHONE]"],
+    ["a+15551234567", "a+15551234567"],
     ["+5551234567", "[PHONE]"],
     ["+555.1234567", "[PHONE]"],
     // Only ssh:// makes the slash form a remote, and a path follows the colon directly.
@@ -219,6 +241,7 @@ describe("streamed assistant PII", () => {
   });
 
   const structuredCases: Array<[json: string, expected: string | Error]> = [
+    ['{"phone":"+15551234567","other":"+4915112345678"}', '{"phone":"[PHONE]","other":"[PHONE]"}'],
     ['{"user@example.org":1}', '{"[EMAIL]":1}'],
     [
       '{"a":[{"user@example.org":{"b":"user@example.org"}}]}',
