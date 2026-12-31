@@ -196,7 +196,16 @@ describe("isBareModuleSpecifier", () => {
         `${specifier} is resolved through the import map or an installed package`,
       );
     }
-    for (const specifier of ["./local.ts", "../local.ts", "/abs/local.ts", "https://x/mod.js"]) {
+    for (
+      const specifier of [
+        "./local.ts",
+        "../local.ts",
+        "/abs/local.ts",
+        "https://x/mod.js",
+        " file:///abs/local.ts",
+        "fi\tle:///abs/local.ts",
+      ]
+    ) {
       assertEquals(
         isBareModuleSpecifier(specifier),
         false,
@@ -3757,6 +3766,25 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       () => loadHandlerModule({ projectDir: tmpDir, modulePath, adapter, config: undefined }),
       Error,
       "dynamic code generation",
+    );
+  });
+
+  it("reserves the framework's internal prefix in project import maps", async () => {
+    const projectDir = await makeTempDir();
+    await fs.writeTextFile(
+      join(projectDir, "deno.json"),
+      JSON.stringify({ imports: { "#veryfront/helper": "./helper.ts" } }),
+    );
+    await fs.writeTextFile(join(projectDir, "helper.ts"), "export const value = 1;");
+    const modulePath = join(projectDir, "route.ts");
+    await fs.writeTextFile(
+      modulePath,
+      'import { value } from "#veryfront/helper"; export const GET = () => new Response(String(value));',
+    );
+    await assertRejects(
+      () => loadHandlerModule({ projectDir, modulePath, adapter, config: undefined }),
+      Error,
+      "Use a public Veryfront import",
     );
   });
 

@@ -63,6 +63,7 @@ import {
   type LocalWorkerSpecifier,
   restrictedRuntimeModuleReason,
   type SourceAnalyzer,
+  urlParserForm,
   type ValidatedModuleScan,
   validateHTTPImports,
   validateModuleSpecifierHosts,
@@ -1108,6 +1109,8 @@ export function isBareModuleSpecifier(specifier: string): boolean {
   ) {
     return false;
   }
+  // A name the URL parser would read differently is not one an import map resolves.
+  if (urlParserForm(specifier) !== specifier) return false;
   return !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(specifier);
 }
 

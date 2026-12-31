@@ -104,6 +104,17 @@ const UNVALIDATED_SUBPROCESS_LOADER_MODULES = new Set([
   "node:test",
 ]);
 
+const PROJECT_IMPORT_RULE = "Use a public Veryfront import or a project-relative path";
+
+/**
+ * The form the URL parser reads: it drops leading and trailing C0 controls and
+ * spaces, and every tab and newline, before it looks for a scheme.
+ */
+export function urlParserForm(specifier: string): string {
+  // deno-lint-ignore no-control-regex
+  return specifier.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "").replace(/[\t\n\r]/g, "");
+}
+
 /**
  * Why importing `specifier` cannot be checked against the allow-list, or null
  * when the module is not restricted. URL schemes are case-insensitive, so the
@@ -111,10 +122,9 @@ const UNVALIDATED_SUBPROCESS_LOADER_MODULES = new Set([
  */
 export function restrictedRuntimeModuleReason(specifier: string): string | null {
   // Check authored names before linkage turns public package imports into file URLs.
-  if (
-    specifier === "#veryfront" || specifier.startsWith("#veryfront/") || /^file:/i.test(specifier)
-  ) {
-    return "Use a public Veryfront import or a project-relative path";
+  const parsed = urlParserForm(specifier);
+  if (parsed === "#veryfront" || parsed.startsWith("#veryfront/") || /^file:/i.test(parsed)) {
+    return PROJECT_IMPORT_RULE;
   }
   const normalized = specifier.toLowerCase();
   if (CODE_EVALUATION_MODULES.has(normalized)) {
@@ -132,11 +142,16 @@ export function restrictedRuntimeModuleReason(specifier: string): string | null 
   return null;
 }
 
-function assertNoRestrictedRuntimeModules(specifiers: readonly string[]): void {
+function assertNoRestrictedRuntimeModules(
+  specifiers: readonly string[],
+  path: string | undefined,
+): void {
   for (const specifier of specifiers) {
     const reason = restrictedRuntimeModuleReason(specifier);
     if (reason === null) continue;
-    throw createApiImportRejection(`[API] handler build failed: ${reason}.`);
+    // Name the project file, never the specifier, which may be a framework path.
+    const location = reason === PROJECT_IMPORT_RULE && path !== undefined ? `${path}: ` : "";
+    throw createApiImportRejection(`[API] handler build failed: ${location}${reason}.`);
   }
 }
 
@@ -330,7 +345,7 @@ export async function validateHTTPImports(
 
   const specifiers = [...analysis.moduleSpecifiers];
   validateModuleSpecifierHosts(specifiers, allowedHosts);
-  assertNoRestrictedRuntimeModules(specifiers);
+  assertNoRestrictedRuntimeModules(specifiers, options.path);
   const workerViolation = firstWorkerViolation(analysis.workers);
   if (workerViolation !== null) {
     throw createApiImportRejection(

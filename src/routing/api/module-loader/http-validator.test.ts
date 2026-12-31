@@ -530,7 +530,14 @@ describe("routing/api/module-loader/http-validator", () => {
   describe("validateHTTPImports", () => {
     it("uses the same project import rules for static and lazy modules", async () => {
       const file = new URL("../../../utils/html-escape.ts", import.meta.url).href;
-      for (const name of ["#veryfront/utils/html-escape.ts", file]) {
+      const names = [
+        "#veryfront/utils/html-escape.ts",
+        file,
+        ` ${file}`,
+        file.replace("file:", "fi\\tle:"),
+        ` #veryfront/utils/html-escape.ts`,
+      ];
+      for (const name of names) {
         for (
           const source of [
             `import "${name}";`,
@@ -539,11 +546,11 @@ describe("routing/api/module-loader/http-validator", () => {
           ]
         ) {
           const error = await assertRejects(
-            () => validateHTTPImports(source, []),
+            () => validateHTTPImports(source, [], { path: "api/route.ts" }),
             Error,
-            "Use a public Veryfront import",
+            "api/route.ts: Use a public Veryfront import",
           );
-          assert(!error.message.includes(name));
+          assert(error instanceof Error && !error.message.includes(file));
         }
       }
     });
