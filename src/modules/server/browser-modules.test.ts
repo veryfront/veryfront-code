@@ -2501,6 +2501,21 @@ describe("browser modules", () => {
     assertEquals(seconds < 5 ? "fast" : seconds, "fast");
   });
 
+  it("reads exported layouts with the page format's fence rules", async () => {
+    for (const root of ["pages/index", "app/page"]) {
+      for (const [extension, listed] of [["md", true], ["mdx", false]] as const) {
+        const path = `${root}.${extension}`;
+        const paths = await collectPaths({
+          [path]: '<pre>\n```\n</pre>\n\nexport const layout = "Docs";\n',
+          "layouts/Docs.tsx": 'import "../lib/layout-client.ts"; export default () => null;',
+          "lib/layout-client.ts": "export {};",
+        });
+        assertEquals([path, paths.includes("layouts/Docs.tsx")], [path, listed]);
+        assertEquals([path, paths.includes("lib/layout-client.ts")], [path, listed]);
+      }
+    }
+  });
+
   it("reads the layout of a page as the renderer does", async () => {
     for (
       const [layout, isListed] of [
