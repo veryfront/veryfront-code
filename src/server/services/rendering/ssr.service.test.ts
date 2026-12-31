@@ -13,6 +13,7 @@ import type { HandlerContext } from "../../handlers/types.ts";
 import type { RendererAdapter } from "../../shared/renderer-factory.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
+import { handleMDXPage } from "#veryfront/rendering/page-rendering.ts";
 import { compileMDXRuntime } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import {
   FILE_NOT_FOUND,
@@ -1413,6 +1414,57 @@ describe("server/services/rendering/ssr.service", () => {
           assertEquals(entries.some((entry) => entry.level === "error"), true);
         } finally {
           unsubscribe();
+        }
+      });
+
+      it("returns 500 without reporting invalid hosted MDX page syntax", async () => {
+        const captured: unknown[] = [];
+        setApplicationErrorReporter({
+          capture(error) {
+            captured.push(error);
+            return "event-id";
+          },
+          flush: () => Promise.resolve(true),
+        });
+        try {
+          const ctx = makeCtx({ isLocalProject: false, allowHostProjectCodeExecution: true });
+          const adapter = createMockRendererAdapter({
+            renderPage: async (slug) => {
+              await handleMDXPage(
+                {
+                  entity: {
+                    id: "page-1",
+                    slug,
+                    path: "/project/pages/test-page.mdx",
+                    content: "hello <Unclosed>",
+                    frontmatter: {},
+                    kind: "mdx",
+                    type: "page",
+                    isPage: true,
+                    isLayout: false,
+                    isComponent: false,
+                  },
+                },
+                slug,
+                "/project",
+                {},
+                adapter.compileMDX,
+                ctx.adapter,
+                { isLocalProject: false },
+              );
+              throw new Error("Invalid page compiled");
+            },
+          });
+          const service = new SSRService({ rendererProvider: createMockRendererProvider(adapter) });
+          const result = await service.renderPage(ctx, makeRenderOptions());
+          assertEquals(result.status, 500);
+          assertEquals(result.failure?.kind, "server-error");
+          const failure = result.failure?.kind === "server-error" && result.failure.error;
+          assertInstanceOf(failure, VeryfrontError);
+          assertEquals(failure.slug, "mdx-compile-error");
+          assertEquals(captured.length, 0);
+        } finally {
+          setApplicationErrorReporter(undefined);
         }
       });
 
