@@ -65,6 +65,7 @@ describe("rendering/project-render-trial", () => {
     logged = [];
     setEnv(PROJECT_RENDER_STAGES_ENV, "one:trial,two:check");
     Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    Deno.env.set("WORKER_ISOLATION_PROCESS_LAUNCHER", "/usr/bin/env");
     Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
     __setRenderTrialSinkForTests((_message, context) => logged.push(context));
     recordReadyPages(RELEASE, [PAGE.path]);
@@ -75,6 +76,7 @@ describe("rendering/project-render-trial", () => {
     deleteEnv(PROJECT_RENDER_STAGES_ENV);
     deleteEnv(RENDER_TRIAL_TIMEOUT_ENV);
     Deno.env.delete("WORKER_ISOLATION_PROCESS");
+    Deno.env.delete("WORKER_ISOLATION_PROCESS_LAUNCHER");
     Deno.env.delete("WORKER_ISOLATION_ENABLED");
     __setRenderTrialSinkForTests(undefined);
     __resetRenderTrialsForTests();
@@ -116,12 +118,37 @@ describe("rendering/project-render-trial", () => {
     assertEquals(startRenderTrial({ ...PAGE, releaseId: "release-2" }), undefined);
     recordReadyPages({ ...RELEASE, projectId: "two" }, [PAGE.path]);
     assertEquals(startRenderTrial({ ...PAGE, projectId: "two" }), undefined);
-    Deno.env.delete("WORKER_ISOLATION_PROCESS");
-    assertEquals(startRenderTrial(PAGE), undefined);
-    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
-    assert(startRenderTrial(PAGE));
     deleteEnv(PROJECT_RENDER_STAGES_ENV);
     assertEquals(startRenderTrial(PAGE), undefined);
+  });
+
+  it("tries no page on a server that starts no processes, and says so once per page", async () => {
+    for (
+      const [name, value] of [
+        ["WORKER_ISOLATION_ENABLED", undefined],
+        ["WORKER_ISOLATION_PROCESS", undefined],
+        ["WORKER_ISOLATION_PROCESS_LAUNCHER", undefined],
+        ["WORKER_ISOLATION_PROCESS_LAUNCHER", "/no/such/launcher"],
+      ] as const
+    ) {
+      __resetRenderTrialsForTests();
+      recordReadyPages(RELEASE, [PAGE.path]);
+      const before = Deno.env.get(name)!;
+      if (value) Deno.env.set(name, value);
+      else Deno.env.delete(name);
+      await __resetPoolForTests();
+      for (const _visit of [1, 2]) assertEquals(startRenderTrial(PAGE), undefined);
+      const reason = `no-process (${name})`;
+      assertEquals(logged.splice(0), [{
+        ...RELEASE,
+        page: PAGE.page,
+        outcome: "not-tried",
+        reason,
+      }]);
+      Deno.env.set(name, before);
+      await __resetPoolForTests();
+      assert(startRenderTrial(PAGE));
+    }
   });
 
   describe("a page without a finished build", () => {

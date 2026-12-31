@@ -86,7 +86,8 @@ export function createRenderContext(
   }
 
   const projectId = ctx.projectId ?? ctx.projectSlug!;
-  const environment: RenderEnvironment = ctx.requestContext?.mode ?? unnamedEnvironment(projectId);
+  const environment: RenderEnvironment = ctx.requestContext?.mode ??
+    unnamedEnvironment(projectId, ctx.resolvedEnvironment);
   const branch = ctx.requestContext?.branch ?? null;
   const projectSlug = ctx.projectSlug ?? ctx.projectId!;
   const isLocal = !!ctx.isLocalProject;

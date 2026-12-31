@@ -112,7 +112,11 @@ import {
 import { getProjectRenderStage } from "../project-render-stage.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
-import { projectExecutionUnavailableDetail, rendersOnlyInWorker } from "../ssr-isolation-gate.ts";
+import {
+  assertOwnProcess,
+  projectExecutionUnavailableDetail,
+  rendersOnlyInWorker,
+} from "../ssr-isolation-gate.ts";
 import { findAppRouterComponents } from "./isolated-app-router.ts";
 import {
   assertIsolatedRenderSupported,
@@ -1438,6 +1442,7 @@ export class RenderPipeline {
       options = this.withBoundaryMode(options, clientBoundaries);
 
       const isolatedRender = rendersOnlyInWorker(options);
+      assertOwnProcess(options);
       const internalPreResolvedData = (options as InternalRenderOptions | undefined)?.[
         PRE_RESOLVED_DATA
       ];
@@ -2173,6 +2178,7 @@ export class RenderPipeline {
     options?: RenderOptions,
   ): Promise<PageDataResponse> {
     const isolatedRender = rendersOnlyInWorker(options);
+    assertOwnProcess(options);
     setupSSRGlobals();
     const dependencyPinningSource = options?.dependencyPinningSource ??
       this.getDependencyPinningSource();

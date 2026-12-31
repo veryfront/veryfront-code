@@ -366,12 +366,16 @@ export default function Page() {
   it("does so for a project whose releases render only in its worker", async () => {
     await setIsolation(false);
     Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
+    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    Deno.env.set("WORKER_ISOLATION_PROCESS_LAUNCHER", "/usr/bin/env");
     Deno.env.set(PROJECT_RENDER_STAGES_ENV, "stored-data:enforced");
     await __resetPoolForTests();
     try {
       await readStoredPageData();
     } finally {
       Deno.env.delete(PROJECT_RENDER_STAGES_ENV);
+      Deno.env.delete("WORKER_ISOLATION_PROCESS");
+      Deno.env.delete("WORKER_ISOLATION_PROCESS_LAUNCHER");
     }
   });
 

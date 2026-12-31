@@ -14,6 +14,7 @@ const FLAGS = ["WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS", "WORKER_I
 
 describe("where the pages of a project with a render stage render", () => {
   const set = async (stages: string, ...flags: string[]) => {
+    Deno.env.set("WORKER_ISOLATION_PROCESS_LAUNCHER", launcher);
     for (const flag of FLAGS) {
       if (flags.includes(flag)) Deno.env.set(flag, "1");
       else Deno.env.delete(flag);
@@ -23,10 +24,14 @@ describe("where the pages of a project with a render stage render", () => {
     await __resetPoolForTests();
   };
 
+  let launcher = "/usr/bin/env";
+
   beforeEach(() => set("shop:enforced", "WORKER_ISOLATION_ENABLED"));
   afterEach(async () => {
     await set("");
     Deno.env.delete(PROJECT_RENDER_STAGES_ENV);
+    Deno.env.delete("WORKER_ISOLATION_PROCESS_LAUNCHER");
+    launcher = "/usr/bin/env";
   });
 
   it("names the project of a request as the renderer does", () => {
@@ -47,6 +52,9 @@ describe("where the pages of a project with a render stage render", () => {
       "production",
       "preview",
     ]);
+    // Resolved elsewhere, which counts only for the enforced project.
+    assertEquals(unnamedEnvironment("shop", "preview"), "preview");
+    assertEquals(unnamedEnvironment("other", "production"), "preview");
   });
 
   it("logs the stage of each project and what keeps it from working", async () => {
@@ -75,21 +83,32 @@ describe("where the pages of a project with a render stage render", () => {
     };
     const stages = "a:check,b:trial,c:enforced,d:enforce,e:trial,e:trial";
     const ignored = ["warn", ["d", "e"]];
+    const withoutProcess = (missing: string) => [
+      ["info", "check", "server", "server", false],
+      ["warn", "trial", "server", "server", false, missing],
+      ["error", "enforced", "refused", "server", false, missing],
+      ignored,
+    ];
     await set(stages);
-    assertEquals(log(), [
-      ["info", "check", "server", "server", false],
-      ["warn", "trial", "server", "server", false, "WORKER_ISOLATION_ENABLED"],
-      ["warn", "enforced", "server", "server", false, "WORKER_ISOLATION_ENABLED"],
-      ignored,
-    ]);
+    assertEquals(log(), withoutProcess("WORKER_ISOLATION_ENABLED"));
     await set(stages, "WORKER_ISOLATION_ENABLED");
+    assertEquals(log(), withoutProcess("WORKER_ISOLATION_PROCESS"));
+    for (launcher of ["", "launcher", "/no/such/launcher"]) {
+      await set(stages, "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS");
+      assertEquals(log(), withoutProcess("WORKER_ISOLATION_PROCESS_LAUNCHER"));
+    }
+    launcher = "/usr/bin/env";
+    await set(stages, "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS");
     assertEquals(log(), [
       ["info", "check", "server", "server", false],
-      ["warn", "trial", "server", "server", false, "WORKER_ISOLATION_PROCESS"],
-      ["info", "enforced", "worker", "server", false],
+      ["info", "trial", "server", "server", false],
+      ["info", "enforced", "process", "server", false],
       ignored,
     ]);
+    // A worker inside the server is enough for the setting for all projects, but not for the stage.
     await set("c:enforced", "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_SSR");
-    assertEquals(log(), [["info", "enforced", "worker", "worker", false]]);
+    assertEquals(log(), [
+      ["error", "enforced", "refused", "worker", false, "WORKER_ISOLATION_PROCESS"],
+    ]);
   });
 });
