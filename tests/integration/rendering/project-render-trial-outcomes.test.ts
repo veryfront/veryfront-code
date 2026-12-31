@@ -617,14 +617,14 @@ describe("rendering/project-render-trial", () => {
       assertEquals(await trial.run(() => Promise.reject(error)), undefined);
       await time.tickAsync(0);
       trial.renderedHere();
-      return logged.splice(0).map(({ outcome, reason }) => `${outcome} ${reason}`);
+      return logged.splice(0).map(({ outcome, reason }) => [outcome, reason]);
     };
-    assertEquals(await starting(Promise.resolve(true)), ["not-started starting"]);
+    assertEquals(await starting(Promise.resolve(true)), [["not-started", "starting"]]);
     // It says nothing about the project's worker.
     assertEquals(recentRenderTrialFailure(PAGE.projectSlug, 60_000), undefined);
     assertEquals(await starting(Promise.resolve(false)), [
-      "not-started start-failed",
-      "not-started starting",
+      ["not-started", "start-failed"],
+      ["not-started", "starting"],
     ]);
     assertEquals(startRenderTrial(PAGE), undefined);
     await time.tickAsync(30_000);
