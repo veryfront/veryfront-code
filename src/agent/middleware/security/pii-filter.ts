@@ -194,21 +194,18 @@ function compactPhonePattern(): RegExp {
   const operand = String.raw`\d+(?:\.\d+)?(?:e[+-]?\d+)?`;
   const additions = String.raw`(?:[ \t]*\+\d+)+`;
   const tokens = [
+    String.raw`\b(?:sum|total):?[ \t]*${SUM}`,
     String.raw`(?<![\w+.-])([a-z][a-z\d+.-]*:\\?/\\?/)`,
-    String
-      .raw`(?<![\w+./-])(?<!\d:)(?!(?:24/7|\d{1,2}-\d{1,2})[ \t])\d+[-*/]\d+(?=[ \t])${additions}`,
-    String.raw`\b(?:sum|total):?[ \t]*-?${operand}(?:[ \t]*\+[ \t]*${operand})+`,
-    String
-      .raw`\([ \t]*(?!(?:24/7|\d{1,2}-\d{1,2})[ \t]*\))\d+(?:[ \t]*[-+*/][ \t]*\d+)*[ \t]*\)(?=[ \t])${additions}`,
-    String.raw`=[ \t]*\([ \t]*\w+(?:[ \t]*[-+*/][ \t]*\w+)*[ \t]*\)(?=[ \t])${additions}`,
+    String.raw`=[ \t]*\([ \t]*\w+(?:[ \t]*[-+*/][ \t]*\w+)+[ \t]*\)(?=[ \t])${additions}`,
+    String.raw`\b[a-z_]\w*\[\d+\]\+\d+`,
     String.raw`[,=][ \t]*[a-z_]\w*\[\d+\](?=[ \t])${additions}`,
-    String.raw`${number}[ \t]*(?:[*/][ \t]*|[-+][ \t]+)${operand}(?=[ \t]*(?:[;=\r\n]|$))`,
-    String.raw`(?<![\w)\]+-])(${number})`,
+    String.raw`(?<=\d[ \t]{1,8})${number}(?=[ \t]*=[ \t]*\d)`,
+    String
+      .raw`(?<![\w+-])${number}(?:[ \t]*(?:[*/][ \t]*|[-+][ \t]+)${operand})+(?=[ \t]*(?:[;=\r\n]|$))`,
+    String.raw`(?<![\w+-])(${number})`,
   ];
   return new RegExp(joinPrivateArray(tokens, "|"), "gi");
 }
-
-const COMPACT_PHONE = privateMatcher(compactPhonePattern());
 
 const URL_DELIMITERS = privateMatcher(
   /[\s<>"\x60|{}^()]|\\(?!\/)|\](?=\()|\[(?![\w:.-]*\](?!\())/g,
@@ -241,21 +238,27 @@ const CODE_DELIMITERS = privateMatcher(/\x60+/g);
 const DIFF_HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 const SUM_SUFFIX = String.raw`[ \t]+\+\d+`;
 const TERM = String.raw`\d+(?:\.\d+)?(?:[eE][+-]?\d+)?`;
+const BINARY = String
+  .raw`(?!(?:24/7|\d{1,2}-\d{1,2}|\d{1,2}/\d{4})[ \t])${TERM}[ \t]*[-*/][ \t]*${TERM}(?:[ \t]+[-*/][ \t]+${TERM})*`;
+const PARENTHESES = String
+  .raw`\([ \t]*(?!(?:24/7|\d{1,2}-\d{1,2})[ \t]*\))\d+(?:[ \t]*[-+*/][ \t]*\d+)*[ \t]*\)`;
+const SUM = String.raw`(?:${BINARY}|${PARENTHESES}|-?${TERM})(?:[ \t]*\+[ \t]*${TERM})+`;
 const PAREN_SUM = new RegExpConstructor(
-  String
-    .raw`^[ \t]*(?:-?${TERM}(?:[ \t]*\+[ \t]*${TERM})+|\(\w+\)${SUM_SUFFIX}(?=,[ \t]*\w+\[\d+\][ \t]*[+*/-]))`,
+  String.raw`^[ \t]*(?:${SUM}|\(\w+\)\+\d+|\(\w+\)${SUM_SUFFIX}(?=,[ \t]*\w+\[\d+\][ \t]*[+*/-]))`,
 );
+const COMPACT_PHONE = privateMatcher(compactPhonePattern());
 const CALL_NAME = String.raw`(?:[\w$]+\.[\w$.]+|print|Number|parseInt)`;
 const CALL_ARGUMENTS = String
   .raw`\((?:[^();"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\([^();]*\))*\)`;
 const SOURCE_CALL = new RegExpConstructor(
   String.raw`^\+?[ \t]*(?:return[ \t]+)?${CALL_NAME}${CALL_ARGUMENTS}[ \t]*(?:[;{]|$)`,
 );
+const FUNCTION_START = /^\+?[ \t]*function[ \t]+[\w$]+[ \t]*\([^;]*\)[ \t]*\{/;
 const CONTROL_FLOW = /^\+?[ \t]*(?:if|while|switch)[ \t]*\([^;]*\)[ \t]*\{/;
 const TERMINATED_ASSIGNMENT = /^\+[ \t]{2,}[A-Za-z_$][\w$]*[ \t]*=[^;]*;[ \t]*$/;
 const RETURN_VALUE = String.raw`(?:\(?\+\d[\d \t().+*/-]*|"\+\d+"|'\+\d+')`;
 const SOURCE_RETURN = new RegExpConstructor(
-  String.raw`^\+?[ \t]*(?:return|throw|yield)[ \t]+${RETURN_VALUE};`,
+  String.raw`^\+?[ \t]*(?:return|throw|yield)[ \t]+${RETURN_VALUE}(?:;|$)`,
 );
 const BINDING = String.raw`[A-Za-z_$][\w$]*[ \t]*(?::[ \t]*[\w$.]+[ \t]*)?=`;
 const KEYWORD = String.raw`[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+`;
@@ -352,6 +355,7 @@ const SOURCE_STATEMENTS = [
   DECLARATION,
   ADDED_ASSIGNMENT,
   SOURCE_CALL,
+  FUNCTION_START,
   CONTROL_FLOW,
   SOURCE_RETURN,
   TERMINATED_ASSIGNMENT,
@@ -364,22 +368,40 @@ function startsStatement(line: string): boolean {
   );
 }
 
+function afterQuotedText(line: string, start: number): number {
+  const quote = line[start];
+  let index = start + 1;
+  while (index < line.length) {
+    const char = line[index++];
+    if (char === quote) break;
+    if (char === "\\") index++;
+  }
+  return index;
+}
+
+function startsBlock(line: string): boolean {
+  return applyRegExp(regexpExec, CONTROL_FLOW, [line]) !== null ||
+    applyRegExp(regexpExec, FUNCTION_START, [line]) !== null;
+}
+
 /** A declaration ends at an unquoted terminator. Keep any following prose maskable. */
 function declarationEnd(line: string): number {
-  let quote = "";
-  let escaped = false;
-  for (let index = 0; index < line.length; index++) {
-    const char = line[index]!;
-    if (quote) {
-      if (!escaped && char === quote) quote = "";
-      escaped = !escaped && char === "\\";
-    } else if (char === ";" || char === "}" || char === "\\") {
-      if (
-        char === ";" && startsStatement(privateTextSlice(line, index + 1))
-      ) continue;
-      return index + 1;
-    } else if (char === "'" || char === '"' || char === "`") {
-      quote = char;
+  const block = startsBlock(line);
+  let braces = 0;
+  let index = 0;
+  while (index < line.length) {
+    const char = line[index++];
+    if (char === "'" || char === '"' || char === "`") {
+      index = afterQuotedText(line, index - 1);
+    } else if (char === "{") {
+      braces++;
+    } else if (char === "}") {
+      braces--;
+      if (block && !braces) return index;
+    } else if (char === "\\") {
+      return index;
+    } else if (char === ";" && !startsStatement(privateTextSlice(line, index))) {
+      return index;
     }
   }
   return line.length;
@@ -809,7 +831,7 @@ export function createStreamingPIIFilter(json = false) {
   }
   const boundary = /[^A-Z0-9_@.%+():/?=&[\]`\\\s-]|(?<![0-9+)\]])\s/iy;
   const declarationPrefix =
-    /(?<=\b(?:export|const|let|var|return|throw|yield|if|while|switch)|=)[ \t]/y;
+    /(?<=\b(?:export|const|let|var|return|throw|yield|if|while|switch|function)|=)[ \t]/y;
   const mathPrefix = /(?<=\b(?:sum|total):?)[ \t]/iy;
   const urlPrefix = /:\\?\/\\?\/$/;
   const urlEnd = /[\s<>"`|{}^]/;
@@ -868,7 +890,9 @@ export function createStreamingPIIFilter(json = false) {
           holdLine = false;
           if (code === 13) continue;
         } else {
-          if (prefix && (code === 126 || code === 40)) holdLine = true;
+          if (prefix && (code === 126 || code === 40 || code === 47 || code === 42)) {
+            holdLine = true;
+          }
           if (code === 40) parentheses++;
           if (code === 41 && parentheses) parentheses--;
           if (code === 96) {
