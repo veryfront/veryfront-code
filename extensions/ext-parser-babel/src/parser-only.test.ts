@@ -1,3 +1,4 @@
+import { runPermissionlessWorker } from "../../../tests/_helpers/permissionless-worker.ts";
 import {
   assert,
   assertEquals,
@@ -226,31 +227,15 @@ describe("BabelParseOnlyParser", () => {
       };
       globalThis.postMessage({ astType: ast.type, deniedCapabilities });
     `;
-    const workerUrl = URL.createObjectURL(
-      new Blob([workerSource], { type: "text/javascript" }),
-    );
-    const workerOptions: WorkerOptions & {
-      deno: { permissions: "none" };
-    } = {
-      type: "module",
-      deno: { permissions: "none" },
-    };
-    const worker = new Worker(workerUrl, workerOptions);
-
-    try {
-      const result = await receiveWorkerMessage(worker);
-      assertEquals(result, {
-        astType: "File",
-        deniedCapabilities: {
-          env: true,
-          read: true,
-          net: true,
-        },
-      });
-    } finally {
-      worker.terminate();
-      URL.revokeObjectURL(workerUrl);
-    }
+    const result = await runPermissionlessWorker(workerSource, "parser");
+    assertEquals(result, {
+      astType: "File",
+      deniedCapabilities: {
+        env: true,
+        read: true,
+        net: true,
+      },
+    });
   });
 });
 
@@ -278,28 +263,4 @@ function reachableNpmPackageNames(info: {
     pending.push(...npmPackage.dependencies ?? []);
   }
   return names;
-}
-
-function receiveWorkerMessage(worker: Worker): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      reject(
-        new Error(
-          "Permissionless parser Worker did not respond within 5 seconds",
-        ),
-      );
-    }, 5_000);
-
-    worker.onmessage = (event: MessageEvent<unknown>) => {
-      clearTimeout(timeout);
-      resolve(event.data);
-    };
-    worker.onerror = (event: ErrorEvent) => {
-      event.preventDefault();
-      clearTimeout(timeout);
-      reject(
-        new Error(`Permissionless parser Worker failed: ${event.message}`),
-      );
-    };
-  });
 }

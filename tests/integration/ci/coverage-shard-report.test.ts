@@ -146,6 +146,34 @@ describe("coverage shard collection", () => {
     });
   }
 
+  it("preserves the timeout when a permissionless worker never yields", async () => {
+    // terminate() can't interrupt a synchronous loop. Keep it out of the
+    // test process and stop the child as soon as the helper rejects.
+    const helper = new URL("../../_helpers/permissionless-worker.ts", import.meta.url);
+    const output = await new Deno.Command(Deno.execPath(), {
+      args: [
+        "eval",
+        "--unstable-worker-options",
+        `
+        import { runPermissionlessWorker } from ${JSON.stringify(helper.href)};
+        try {
+          await runPermissionlessWorker("while (true) {}");
+        } catch (error) {
+          console.log(error.message);
+          Deno.exit(0);
+        }
+        throw new Error("Expected the worker to time out");
+        `,
+      ],
+      signal: AbortSignal.timeout(10_000),
+    }).output();
+    assert(output.success, new TextDecoder().decode(output.stderr));
+    assertEquals(
+      new TextDecoder().decode(output.stdout).trim(),
+      "Permissionless evaluator Worker timed out",
+    );
+  });
+
   it("reports all batches once from a single collection", async () => {
     await withTempDir(async (dir) => {
       const runs: string[] = [];
