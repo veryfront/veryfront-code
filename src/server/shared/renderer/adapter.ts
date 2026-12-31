@@ -36,6 +36,7 @@ import type { DocumentState } from "#veryfront/routing/page-data-address.ts";
 import { computeContentSourceId } from "#veryfront/cache/keys.ts";
 import { isExtendedFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { unnamedEnvironment } from "#veryfront/rendering/ssr-isolation-gate.ts";
 
 const logger = rendererLogger.component("renderer-adapter");
 
@@ -216,7 +217,7 @@ function resolveEnvironment(ctx: HandlerContext): "preview" | "production" {
     return "preview";
   }
 
-  return ctx.requestContext?.mode ?? "preview";
+  return ctx.requestContext?.mode ?? unnamedEnvironment(ctx.projectId ?? ctx.projectSlug);
 }
 
 /**

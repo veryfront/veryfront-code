@@ -17,10 +17,18 @@
 import { PROJECT_EXECUTION_UNAVAILABLE, VeryfrontError } from "#veryfront/errors";
 import { unwrapDataResponseMetadataError } from "#veryfront/data/response-metadata.ts";
 import {
+  getHostEnvBoolean,
   getIsolationPosture,
   isSSRIsolationEnabled,
+  WORKER_ISOLATION_PROCESS_ENV,
 } from "#veryfront/security/sandbox/worker-pool.ts";
-import { getProjectRenderStage } from "./project-render-stage.ts";
+import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { rendererLogger } from "#veryfront/utils";
+import {
+  getProjectRenderStage,
+  parseProjectRenderStages,
+  PROJECT_RENDER_STAGES_ENV,
+} from "./project-render-stage.ts";
 
 export const SSR_ISOLATION_UNAVAILABLE_DETAIL =
   "This project's pages render only in its worker, and this page render path cannot run in a project worker yet, " +
@@ -34,15 +42,17 @@ export interface PageRenderTarget {
   readonly environment?: string;
 }
 
-/** The target of a request's page. */
+/** The target of a request's page, named as the renderer names it. */
 export function pageRenderTargetOf(ctx: {
+  readonly enriched?: PageRenderTarget;
+  readonly projectSlug?: string;
   readonly projectId?: string;
   readonly resolvedEnvironment?: string;
   readonly requestContext?: { readonly mode?: string };
 }): PageRenderTarget {
   return {
-    projectId: ctx.projectId,
-    environment: ctx.resolvedEnvironment ?? ctx.requestContext?.mode,
+    projectId: ctx.enriched?.projectId ?? ctx.projectId ?? ctx.projectSlug,
+    environment: ctx.enriched?.environment ?? ctx.resolvedEnvironment ?? ctx.requestContext?.mode,
   };
 }
 
@@ -56,6 +66,42 @@ export function rendersOnlyInWorker(target: PageRenderTarget | undefined): boole
   if (isSSRIsolationEnabled()) return true;
   return target?.environment !== "preview" && getIsolationPosture().master &&
     getProjectRenderStage(target?.projectId) === "enforced";
+}
+
+/** The environment of a request that names none. An enforced project's page then counts as released. */
+export function unnamedEnvironment(projectId: string | undefined): "preview" | "production" {
+  return rendersOnlyInWorker({ projectId }) && !isSSRIsolationEnabled() ? "production" : "preview";
+}
+
+/**
+ * Say at startup where the pages of each listed project render. No stage covers
+ * previews, so none of these projects is separated from the server.
+ */
+export function logProjectRenderStages(): void {
+  const value = getHostEnv(PROJECT_RENDER_STAGES_ENV);
+  if (!value?.trim()) return;
+  const { master, ssr } = getIsolationPosture();
+  const inProcesses = getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false);
+  const ignored: string[] = [];
+  for (const [projectId, stage] of parseProjectRenderStages(value, ignored)) {
+    const inEffect = stage === "check" || master && (stage === "enforced" || inProcesses);
+    rendererLogger[inEffect ? "info" : "warn"]("Project render stage", {
+      projectId,
+      stage,
+      releases: ssr.effective || inEffect && stage === "enforced" ? "worker" : "server",
+      previews: ssr.effective ? "worker" : "server",
+      separated: false,
+      ...(inEffect ? {} : {
+        missing: master ? WORKER_ISOLATION_PROCESS_ENV : "WORKER_ISOLATION_ENABLED",
+      }),
+    });
+  }
+  if (ignored.length > 0) {
+    rendererLogger.warn(
+      `${PROJECT_RENDER_STAGES_ENV} lists projects twice or without a known stage; their pages render as if they were not listed`,
+      { projectIds: ignored },
+    );
+  }
 }
 
 /** Whether a host-realm page render must be refused. */

@@ -65,7 +65,7 @@ import { installModuleLoadGuard } from "#veryfront/security/module-load-guard.ts
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { requireProjectProcess } from "#veryfront/security/project-process-requirement.ts";
 import { getIsolationPosture } from "#veryfront/security/sandbox/worker-pool.ts";
-import { logProjectRenderStages } from "#veryfront/rendering/project-render-stage.ts";
+import { logProjectRenderStages } from "#veryfront/rendering/ssr-isolation-gate.ts";
 import { runStartupDiscovery } from "./startup-discovery.ts";
 import { prepareStarterModules } from "./starter-module-preparation.ts";
 import { runRequestInterceptor } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
