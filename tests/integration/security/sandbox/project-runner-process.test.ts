@@ -609,6 +609,45 @@ describe("project runner process", () => {
     }
   });
 
+  runnerIt("keeps the Cache API of project code in memory", async () => {
+    const directory = await makeTempDir({ prefix: "vf-launcher-test-" });
+    const launcher = `${directory}/launcher.sh`;
+    const record = `${directory}/cache-mode`;
+    await Deno.writeTextFile(
+      launcher,
+      `#!/bin/sh\nprintf '%s' "$DENO_CACHE_DB_MODE" > '${record}'\nexec "$@"\n`,
+      { mode: 0o700 },
+    );
+    const route = `
+      export async function POST() {
+        const cache = await caches.open("runner-test");
+        await cache.put("https://project.example/cached", new Response("from cache"));
+        const hit = await cache.match("https://project.example/cached");
+        return new Response(await hit.text(), { status: 200 });
+      }
+    `;
+    try {
+      await withLauncher(launcher, async () => {
+        const worker = startRunnerWorker();
+        try {
+          const response = await worker.execute(await routeRequest("c1", route));
+          assertEquals((response as WorkerResponse).type, "result");
+          const result = (response as { response: { status: number; body: Uint8Array } })
+            .response;
+          assertEquals(result.status, 200);
+          assertEquals(new TextDecoder().decode(result.body), "from cache");
+        } finally {
+          await worker.shutdown();
+        }
+      });
+
+      // On disk, Deno aborts the runner when the sandbox denies the database.
+      assertEquals(await Deno.readTextFile(record), "memory");
+    } finally {
+      await Deno.remove(directory, { recursive: true });
+    }
+  });
+
   runnerIt("starts no runner when the configured launcher is missing", async () => {
     const directory = await makeTempDir({ prefix: "vf-launcher-test-" });
     try {

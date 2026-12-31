@@ -168,7 +168,14 @@ export function canPrestartProjectRunner(command?: readonly string[]): boolean {
 function runnerEnvironment(): Record<string, string> {
   // The runner starts from an empty environment. These settings only tell Deno
   // where its module cache is and keep its output plain.
-  const env: Record<string, string> = { NO_COLOR: "1", DENO_NO_UPDATE_CHECK: "1" };
+  const env: Record<string, string> = {
+    NO_COLOR: "1",
+    DENO_NO_UPDATE_CHECK: "1",
+    // The launcher's sandbox gives the runner no writable directory. Deno
+    // aborts the whole process when the Cache API cannot open its database on
+    // disk, so project code that calls `caches.open` keeps it in memory.
+    DENO_CACHE_DB_MODE: "memory",
+  };
   for (const key of ["DENO_DIR", "HOME"]) {
     const value = getHostEnv(key);
     if (value) env[key] = value;
