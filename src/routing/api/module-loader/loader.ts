@@ -83,7 +83,12 @@ import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
 import * as pathHelper from "#veryfront/compat/path";
 import { readProjectTypeScriptCompilerOptions } from "./project-typescript-config.ts";
 import { cwd } from "#veryfront/compat/process.ts";
-import { FILE_EXTENSIONS, getLoaderForFile, validateModulePath } from "./loader-helpers.ts";
+import {
+  FILE_EXTENSIONS,
+  getLoaderForFile,
+  projectDependencySource,
+  validateModulePath,
+} from "./loader-helpers.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { isVirtualFilesystem } from "#veryfront/platform/adapters/fs/wrapper.ts";
@@ -841,6 +846,9 @@ async function inspectDirectGraphModule(options: {
 
   const source = await readDirectGraphSource(fs, filePath);
   if (source === null) return "reject";
+  // The direct loader would evaluate the original file. Bundle the replacement
+  // so validation and evaluation see the same source.
+  if (projectDependencySource(filePath, source) !== source) return "bundle";
 
   // Reuse the parser-aware public validator so direct and bundled routes
   // enforce the same remote-import, Worker, and generated-code contract.
@@ -2677,6 +2685,7 @@ function buildTranspiledModuleSourceUncached(options: {
       const prepareSource: PrepareProjectSource = async (filePath, contents) => {
         // JSON is parsed as data and cannot execute imports.
         if (isJSONModulePath(filePath)) return contents;
+        contents = projectDependencySource(filePath, contents);
         const path = projectModuleLabel(filePath, projectDir);
         const own = (acceptVariableKeys || !!dataImports) &&
           await isProjectOwnFile(sourceSnapshot, filePath);
