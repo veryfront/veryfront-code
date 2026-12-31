@@ -174,7 +174,13 @@ export function normalizePromptConfig(value: unknown): NormalizedPromptConfig {
       throw new TypeError("Prompt id must not be empty");
     }
   }
-  if (typeof description.value !== "string") {
+  // Studio serializes the button name in suggestion when description is explicitly null.
+  // Normalize only static text here so public agent metadata never invokes getContent.
+  const studio = description.value === null && id.value !== undefined &&
+    typeof suggestion.value === "string" && suggestion.value.length > 0 &&
+    typeof content.value === "string" && content.value.length > 0;
+  const label = studio ? suggestion.value : description.value;
+  if (typeof label !== "string") {
     throw new TypeError("Prompt description must be a string");
   }
   assertOptionalStringProperty(suggestion, "Prompt suggestion");
@@ -190,8 +196,8 @@ export function normalizePromptConfig(value: unknown): NormalizedPromptConfig {
 
   return ObjectFreeze({
     id: id.value as string | undefined,
-    description: description.value,
-    suggestion: suggestion.value as string | undefined,
+    description: label,
+    suggestion: (studio ? content.value : suggestion.value) as string | undefined,
     content: content.value as string | undefined,
     generate: generate.value as PromptConfig["generate"],
     mcp: snapshotPromptMCPConfig(mcp.value as PromptMCPConfig | undefined),

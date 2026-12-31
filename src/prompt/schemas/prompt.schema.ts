@@ -47,10 +47,11 @@ export const getPromptConfigSchema = defineSchema((v) => {
     (value) => typeof value === "function",
     "Expected a prompt generator function",
   );
+  const id = v.string().refine((value) => value.trim().length > 0, {
+    message: "Prompt id must not be empty",
+  });
   const common = {
-    id: v.string().refine((value) => value.trim().length > 0, {
-      message: "Prompt id must not be empty",
-    }).optional(),
+    id: id.optional(),
     description: v.string(),
     /** Example message text to use as a chat suggestion */
     suggestion: v.string().optional(),
@@ -61,6 +62,14 @@ export const getPromptConfigSchema = defineSchema((v) => {
   // At least one content source is required. Static content intentionally
   // takes precedence when both fields are supplied.
   return v.union([
+    v.object({
+      ...common,
+      id,
+      description: v.null(),
+      suggestion: v.string().min(1),
+      content: v.string().min(1),
+      generate: generator.optional(),
+    }),
     v.object({
       ...common,
       content: v.string(),
