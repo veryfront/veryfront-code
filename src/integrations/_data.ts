@@ -32258,7 +32258,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "gong",
     "displayName": "Gong",
     "icon": "gong.svg",
-    "description": "Read call recordings metadata, call content, and users from Gong",
+    "description":
+      "Read Gong calls, transcripts, users, activity and interaction statistics, answered scorecards and brief types",
     "auth": {
       "type": "basic",
       "requiredApis": [{
@@ -32287,6 +32288,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Calls",
       "description": "List calls",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gong.io/v2/calls",
@@ -32332,6 +32334,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Call",
       "description": "Get call",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gong.io/v2/calls/{callId}",
@@ -32350,6 +32353,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Calls Extensive",
       "description": "Get detailed calls",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.gong.io/v2/calls/extensive",
@@ -32376,6 +32380,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Call Transcripts",
       "description": "Get call transcripts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.gong.io/v2/calls/transcript",
@@ -32398,6 +32403,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Users",
       "description": "List users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gong.io/v2/users",
@@ -32414,6 +32420,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get User",
       "description": "Get user",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.gong.io/v2/users/{userId}",
@@ -32426,6 +32433,292 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "user" },
+      },
+    }, {
+      "id": "gong__list_aggregate_activity",
+      "name": "List Aggregate Activity",
+      "description": "List activity totals by user",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.gong.io/v2/stats/activity/aggregate",
+        "body": {
+          "filter": {
+            "type": "object",
+            "description":
+              "Use complete days in the company time zone. Include fromDate and exclude toDate. Optionally select users.",
+            "inputSchema": {
+              "description":
+                "Use complete days in the company time zone. Include fromDate and exclude toDate. Optionally select users.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fromDate", "toDate"],
+              "properties": {
+                "fromDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Inclusive start date (YYYY-MM-DD, company time zone)",
+                },
+                "toDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Exclusive end date (YYYY-MM-DD, company time zone)",
+                },
+                "userIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Gong user IDs. Omit to include all matching users.",
+                },
+              },
+            },
+            "required": true,
+          },
+          "cursor": {
+            "type": "string",
+            "description":
+              "Copy records.cursor from the previous page to continue with the same filter.",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["usersAggregateActivityStats"],
+            "collectionName": "usersAggregateActivityStats",
+            "itemFields": [{ "name": "userId" }, {
+              "name": "userAggregateActivityStats",
+              "kind": "object",
+            }],
+            "outputFields": [{ "name": "records", "kind": "object" }],
+            "omitted": "email addresses and reporting window",
+          },
+        },
+      },
+    }, {
+      "id": "gong__list_daily_activity",
+      "name": "List Daily Activity",
+      "description": "List daily call IDs by user",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.gong.io/v2/stats/activity/day-by-day",
+        "body": {
+          "filter": {
+            "type": "object",
+            "description":
+              "Use complete days in the company time zone. Include fromDate and exclude toDate. Optionally select users.",
+            "inputSchema": {
+              "description":
+                "Use complete days in the company time zone. Include fromDate and exclude toDate. Optionally select users.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fromDate", "toDate"],
+              "properties": {
+                "fromDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Inclusive start date (YYYY-MM-DD, company time zone)",
+                },
+                "toDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Exclusive end date (YYYY-MM-DD, company time zone)",
+                },
+                "userIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Gong user IDs. Omit to include all matching users.",
+                },
+              },
+            },
+            "required": true,
+          },
+          "cursor": {
+            "type": "string",
+            "description":
+              "Copy records.cursor from the previous page to continue with the same filter.",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["usersDetailedActivities"],
+            "collectionName": "usersDetailedActivities",
+            "itemFields": [{ "name": "userId" }],
+            "outputFields": [{ "name": "records", "kind": "object" }],
+            "omitted": "email addresses and daily call ID lists",
+          },
+        },
+      },
+    }, {
+      "id": "gong__list_interaction_stats",
+      "name": "List Interaction Stats",
+      "description": "List interaction metrics by user",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.gong.io/v2/stats/interaction",
+        "body": {
+          "filter": {
+            "type": "object",
+            "description":
+              "Use complete days in the company time zone. Include fromDate and exclude toDate. Optionally select users.",
+            "inputSchema": {
+              "description":
+                "Use complete days in the company time zone. Include fromDate and exclude toDate. Optionally select users.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fromDate", "toDate"],
+              "properties": {
+                "fromDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Inclusive start date (YYYY-MM-DD, company time zone)",
+                },
+                "toDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Exclusive end date (YYYY-MM-DD, company time zone)",
+                },
+                "userIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Gong user IDs. Omit to include all matching users.",
+                },
+              },
+            },
+            "required": true,
+          },
+          "cursor": {
+            "type": "string",
+            "description":
+              "Copy records.cursor from the previous page to continue with the same filter.",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["peopleInteractionStats"],
+            "collectionName": "peopleInteractionStats",
+            "itemFields": [{ "name": "userId" }],
+            "outputFields": [{ "name": "records", "kind": "object" }],
+            "omitted": "email addresses and individual metrics",
+          },
+        },
+      },
+    }, {
+      "id": "gong__list_answered_scorecards",
+      "name": "List Answered Scorecards",
+      "description": "List answered call scorecards",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.gong.io/v2/stats/activity/scorecards",
+        "body": {
+          "filter": {
+            "type": "object",
+            "description":
+              "Filter by call dates, review dates, method, scored users or scorecards. Send {} for all manual reviews.",
+            "inputSchema": {
+              "description":
+                "Filter by call dates, review dates, method, scored users or scorecards. Send {} for all manual reviews.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "callFromDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Inclusive start date for calls (YYYY-MM-DD, company time zone)",
+                },
+                "callToDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Exclusive end date for calls (YYYY-MM-DD, company time zone)",
+                },
+                "reviewFromDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Inclusive start date for reviews (YYYY-MM-DD, company time zone)",
+                },
+                "reviewToDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                  "description": "Exclusive end date for reviews (YYYY-MM-DD, company time zone)",
+                },
+                "reviewMethod": {
+                  "type": "string",
+                  "enum": ["MANUAL", "AUTOMATIC", "BOTH"],
+                  "description": "Select human or AI reviews, or both. Gong defaults to MANUAL.",
+                },
+                "reviewedUserIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Gong IDs of scored users",
+                },
+                "scorecardIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Gong scorecard IDs",
+                },
+              },
+            },
+            "required": true,
+          },
+          "cursor": {
+            "type": "string",
+            "description":
+              "Copy records.cursor from the previous page to continue with the same filter.",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["answeredScorecards"],
+            "collectionName": "answeredScorecards",
+            "itemFields": [
+              { "name": "answeredScorecardId" },
+              { "name": "scorecardId" },
+              { "name": "scorecardName" },
+              { "name": "callId" },
+              { "name": "reviewedUserId" },
+              { "name": "reviewMethod" },
+              { "name": "reviewTime" },
+            ],
+            "outputFields": [{ "name": "records", "kind": "object" }],
+            "omitted": "answers and reviewer details",
+          },
+        },
+      },
+    }, {
+      "id": "gong__list_brief_types",
+      "name": "List Brief Types",
+      "description": "List available brief templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.gong.io/v2/settings/briefs",
+        "params": {
+          "workspaceId": {
+            "type": "string",
+            "in": "query",
+            "description": "Gong workspace ID. Omit to include all workspaces.",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["briefs"],
+            "collectionName": "briefs",
+            "itemFields": [{ "name": "briefId" }, { "name": "briefName" }, {
+              "name": "workspaceId",
+            }, { "name": "status" }],
+            "omitted": "descriptions and creator details",
+          },
+        },
       },
     }],
     "prompts": [{
@@ -32468,6 +32761,7 @@ export const connectors: IntegrationConfig[] = [
         "Authentication is HTTP Basic: base64(accessKey:accessKeySecret) in the Authorization header",
         "Default rate limits are 3 calls/second and 10,000 calls/day; a 429 response includes a Retry-After header",
         "List Calls requires fromDateTime and toDateTime and caps the window at 90 days per request",
+        "For activity and interaction reports, use complete days in the company time zone. Gong prepares the previous day's statistics at 00:30.",
       ],
       "documentation": "https://gong.app.gong.io/settings/api/documentation",
     },
