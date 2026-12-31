@@ -24,7 +24,6 @@
     "unified": "npm:unified@11.0.5",
     "unist-util-visit": "npm:unist-util-visit@5.1.0",
     "mdast-util-to-string": "npm:mdast-util-to-string@4.0.0",
-    "mdast-util-from-markdown": "npm:mdast-util-from-markdown@2.1.0",
     "micromark": "npm:micromark@4.0.2",
     "parse5": "npm:parse5@8.1.1",
     "github-slugger": "npm:github-slugger@2.0.0",

@@ -129,6 +129,19 @@ Body`;
       }
     }
 
+    it("keeps code in an unclosed fence through the end of the document", () => {
+      const content = '~~~~ts\n~~~\nexport const title = "Example";';
+      const result = extractFrontmatter(content, undefined, "markdown");
+      assertEquals(result.body, content);
+      assertEquals(result.frontmatter, {});
+    });
+
+    it("ends an unclosed list fence when the declaration is outside the list", () => {
+      const content = '- Item\n\n  ```js\n  const sample = 1;\n\nexport const title = "Page";';
+      const result = extractFrontmatter(content);
+      assertEquals(result.frontmatter, { title: "Page" });
+    });
+
     for (const fence of ["```", "~~~~", "  ```"]) {
       it(`preserves literal exports inside ${JSON.stringify(fence)} code fences`, () => {
         const content = [

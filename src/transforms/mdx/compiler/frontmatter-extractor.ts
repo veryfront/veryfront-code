@@ -1,12 +1,10 @@
-import { fromMarkdown } from "npm:mdast-util-from-markdown@2.1.0";
-import { visit } from "npm:unist-util-visit@5.1.0";
 import { extract } from "#veryfront/compat/std/front-matter-yaml.ts";
 
 export interface FrontmatterExtractionResult {
   body: string;
   frontmatter: Record<string, unknown>;
-  /** Literal declarations extracted as page metadata. */
-  exportBindings?: string[];
+  /** Offsets in the YAML-free MDX body, before import rewriting. */
+  exportBindings?: Array<{ name: string; start: number; end: number }>;
 }
 
 const FRONTMATTER_SYNTAX_ERROR = Symbol.for("veryfront.transforms.mdx.frontmatter-syntax-error");
@@ -60,37 +58,42 @@ function parseExportValue(rawValue: string): unknown {
   return rawValue.replace(/^['"`]|['"`]$/g, "");
 }
 
-function extractExportConstants(
-  body: string,
-  mode: "preserve" | "mdx" | "markdown",
-): { body: string; exports: Record<string, unknown> } {
-  const exportRegex =
-    /^export\s+const\s+(\w+)\s*=\s*(['"`][^'"`\n]*['"`]|\d+(?:\.\d+)?|true|false|null)\s*(?:;\s*)?$/gm;
-
-  const codeRanges: Array<[number, number]> = [];
-  visit(fromMarkdown(body), "code", (node) => {
-    const start = node.position?.start.offset;
-    const end = node.position?.end.offset;
-    if (start !== undefined && end !== undefined) codeRanges.push([start, end]);
-  });
-  const exports: Record<string, unknown> = {};
-  const extractedBody = body.replace(exportRegex, (declaration, key, rawValue, offset) => {
-    if (codeRanges.some(([start, end]) => offset >= start && offset < end)) return declaration;
-    exports[key] = parseExportValue(rawValue);
-    if (mode === "markdown") return "";
-    const prefix = mode === "mdx" && offset > 0 && !/\n[ \t]*\r?\n$/.test(body.slice(0, offset))
-      ? "\n"
-      : "";
-    // MDX ESM blocks end at a blank line, including before an adjacent heading.
-    if (
-      mode !== "mdx" || /\n[ \t]*\r?\n/.test(declaration) ||
-      offset + declaration.length === body.length
-    ) {
-      return prefix + declaration;
+// Only declarations at column zero are metadata. A list fence ends at
+// dedent, even without an explicit closing marker. Quoted fences have a
+// ">" prefix and cannot contain a declaration at column zero.
+function fencedRanges(body: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let fence: { marker: string; start: number; indent: number } | undefined;
+  let listIndent = 0;
+  for (const { 0: line, index } of body.matchAll(/^.*$/gm)) {
+    if (!line.trim()) continue;
+    const indent = line.length - line.trimStart().length;
+    if (fence && indent >= fence.indent) {
+      const closing = line.trim();
+      if (
+        indent <= fence.indent + 3 && closing.startsWith(fence.marker) &&
+        /^(`+|~+)$/.test(closing)
+      ) {
+        ranges.push([fence.start, index + line.length]);
+        fence = undefined;
+      }
+      continue;
     }
-    return prefix + declaration + (declaration.endsWith("\n") ? "\n" : "\n\n");
-  });
-  return { body: extractedBody, exports };
+    if (fence) {
+      ranges.push([fence.start, index]);
+      fence = undefined;
+    }
+    if (indent < listIndent) listIndent = 0;
+    const prefix = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})+/.exec(line)?.[0];
+    if (prefix) listIndent = prefix.length;
+    const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.slice(listIndent));
+    if (!opening) continue;
+    const marker = opening[1]!;
+    if (marker.startsWith("`") && opening[2]!.includes("`")) continue;
+    fence = { marker, start: index, indent: listIndent };
+  }
+  if (fence) ranges.push([fence.start, body.length]);
+  return ranges;
 }
 
 export function extractFrontmatter(
@@ -100,7 +103,19 @@ export function extractFrontmatter(
 ): FrontmatterExtractionResult {
   const { body: yamlBody, frontmatter: yamlFrontmatter } = extractYamlFrontmatter(content);
 
-  const { body, exports } = extractExportConstants(yamlBody, exportMode);
+  const exports: Record<string, unknown> = {};
+  const exportBindings: NonNullable<FrontmatterExtractionResult["exportBindings"]> = [];
+  const ranges = yamlBody.includes("export") ? fencedRanges(yamlBody) : [];
+  let range = 0;
+  const exportRegex =
+    /^export\s+const\s+(\w+)\s*=\s*(['"`][^'"`\n]*['"`]|\d+(?:\.\d+)?|true|false|null)(?:\s*;)?[ \t]*$/gm;
+  const body = yamlBody.replace(exportRegex, (declaration, key, rawValue, start) => {
+    while (range < ranges.length && ranges[range]![1] <= start) range++;
+    if (range < ranges.length && ranges[range]![0] <= start) return declaration;
+    exports[key] = parseExportValue(rawValue);
+    exportBindings.push({ name: key, start, end: start + declaration.length });
+    return exportMode === "markdown" ? "" : declaration;
+  });
 
   const frontmatter: Record<string, unknown> = {
     ...yamlFrontmatter,
@@ -108,5 +123,5 @@ export function extractFrontmatter(
     ...exports,
   };
 
-  return { body, frontmatter, exportBindings: Object.keys(exports) };
+  return exportMode === "mdx" ? { body, frontmatter, exportBindings } : { body, frontmatter };
 }

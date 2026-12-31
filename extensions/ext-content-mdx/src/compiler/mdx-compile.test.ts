@@ -95,6 +95,51 @@ describe("compileMdx frontmatter binding", () => {
     assertEquals(program.text, "42");
   });
 
+  it("keeps local declarations after metadata in the same module", async () => {
+    const { text, frontmatter, code } = await compileAndRender([
+      'import React from "react";',
+      'export const title = "Page";',
+      "const answer = 42;",
+      "",
+      "# {answer}",
+    ].join("\n"));
+
+    assertEquals(text, "42");
+    assertEquals(frontmatter, { title: "Page" });
+    assertEquals(code.includes("export const answer"), false);
+  });
+
+  it("keeps a local declaration between metadata exports out of the page text", async () => {
+    const { text, frontmatter } = await compileAndRender([
+      'export const title = "Page";',
+      "const label = title.toUpperCase();",
+      "export const count = 42;",
+      "",
+      "<p>{label} {count}</p>",
+    ].join("\r\n"));
+
+    assertEquals(text, "PAGE 42");
+    assertEquals(frontmatter, { title: "Page", count: 42 });
+  });
+
+  it("keeps local bindings available to the following module export", async () => {
+    const { text, frontmatter } = await compileAndRender([
+      'export const title = "Page";',
+      "const label = title.toUpperCase();",
+      "export function heading() { return label; }",
+      "",
+      "# {heading()}",
+    ].join("\n"));
+
+    assertEquals(text, "PAGE");
+    assertEquals(frontmatter, { title: "Page" });
+  });
+
+  it("leaves declarations after a blank line as Markdown", async () => {
+    const { text } = await compileAndRender('export const title = "Page";\n\nconst answer = 42;');
+    assertEquals(text, "const answer = 42;");
+  });
+
   it("renders Markdown immediately following a literal export", async () => {
     for (const ending of [";", ""]) {
       for (const following of ["# {title}", "Text {title}", "<p>{title}</p>"]) {

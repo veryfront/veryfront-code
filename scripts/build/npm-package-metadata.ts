@@ -152,6 +152,7 @@ export const EXTENSION_OWNED_DEPENDENCIES = [
 	"tw-animate-css",
 	"tailwindcss-animate",
 	"unified",
+	"unist-util-visit",
 	"vfile",
 	"ws",
 	"yaml",

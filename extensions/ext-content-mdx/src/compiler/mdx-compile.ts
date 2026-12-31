@@ -1,6 +1,7 @@
 import { MDX_SOURCE_LIMIT } from "veryfront/errors";
 import { compile } from "@mdx-js/mdx";
-import type { Program } from "acorn";
+import { Parser, type Program } from "acorn";
+import acornJsx from "acorn-jsx";
 import type { Root } from "mdast";
 import { visit } from "unist-util-visit";
 import type { Pluggable } from "unified";
@@ -22,28 +23,68 @@ type PluggableList = Pluggable[];
 // bounded independently of the syntax tree budget.
 const MAX_MDX_SOURCE_CHARACTERS = 256 * 1024;
 
-function remarkMetadataBindings(names: string[]): (tree: Root) => void {
+const moduleParser = Parser.extend(acornJsx());
+type LocalDeclarations = Map<string, Program["body"]>;
+type MetadataBindings = NonNullable<ReturnType<typeof extractFrontmatter>["exportBindings"]>;
+
+// MDX accepts only imports and exports in an ESM block. Keep adjacent local
+// declarations in the module AST without exposing them as named exports.
+function localDeclarations(source: string): Program["body"] {
+  if (!/^\r?\n[ \t]*(?:const|let|var|function|class|async\s+function)\b/.test(source)) return [];
+  try {
+    const { body } = moduleParser.parse(source, { ecmaVersion: "latest", sourceType: "module" });
+    return body.every(({ type }) =>
+        type === "VariableDeclaration" || type === "FunctionDeclaration" ||
+        type === "ClassDeclaration"
+      )
+      ? body
+      : [];
+  } catch (error) {
+    if (error instanceof SyntaxError) return [];
+    throw error;
+  }
+}
+
+function prepareMetadata(source: string, bindings: MetadataBindings) {
+  const locals: LocalDeclarations = new Map();
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const [index, { name, start, end }] of bindings.entries()) {
+    const before = source.slice(cursor, start);
+    parts.push(before);
+    if (before.trim() && !/\n[ \t]*\r?\n$/.test(before)) parts.push("\n");
+    parts.push(source.slice(start, end));
+    const following = source.slice(end, bindings[index + 1]?.start);
+    const boundary = following.search(/\r?\n(?:[ \t]*\r?\n|export\s|import\s|#{1,6}\s)/);
+    const adjacent = boundary < 0 ? following : following.slice(0, boundary);
+    const declarations = localDeclarations(adjacent);
+    locals.set(name, declarations);
+    cursor = end + (declarations.length ? adjacent.trimEnd().length : 0);
+    // A blank line ends the ESM block before an adjacent heading or paragraph.
+    if (cursor < source.length && !/^\r?\n[ \t]*\r?\n/.test(source.slice(cursor))) parts.push("\n");
+  }
+  parts.push(source.slice(cursor));
+  return { body: parts.join(""), locals };
+}
+
+function remarkMetadataBindings(locals: LocalDeclarations): (tree: Root) => void {
   return (tree) => {
     visit(tree, "mdxjsEsm", (node) => {
       const program = node.data?.estree as Program | undefined;
       if (!program) return;
       // Metadata literals stay local so browser transforms can remove bindings
       // that only a server data function reads.
-      program.body = program.body.map((statement) => localMetadataDeclaration(statement, names));
+      program.body = program.body.flatMap((statement) => {
+        if (
+          statement.type !== "ExportNamedDeclaration" ||
+          statement.declaration?.type !== "VariableDeclaration"
+        ) return [statement];
+        const id = statement.declaration.declarations[0]?.id;
+        const declarations = id?.type === "Identifier" ? locals.get(id.name) : undefined;
+        return declarations ? [statement.declaration, ...declarations] : [statement];
+      });
     });
   };
-}
-
-function localMetadataDeclaration(statement: Program["body"][number], names: string[]) {
-  if (
-    statement.type !== "ExportNamedDeclaration" ||
-    statement.declaration?.type !== "VariableDeclaration"
-  ) return statement;
-  return statement.declaration.declarations.every(({ id }) =>
-      id.type === "Identifier" && names.includes(id.name)
-    )
-    ? statement.declaration
-    : statement;
 }
 
 export async function compileMdx(options: ContentCompileOptions): Promise<ContentProcessingResult> {
@@ -78,14 +119,14 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
     rehypePlugins.push([rehypeNodePositions, { filePath }] as Pluggable);
   }
 
-  const { body: extractedBody, frontmatter: extractedFrontmatter, exportBindings } =
-    extractFrontmatter(
-      content,
-      providedFrontmatter,
-      "mdx",
-    );
+  const { body: source, frontmatter: extractedFrontmatter, exportBindings } = extractFrontmatter(
+    content,
+    providedFrontmatter,
+    "mdx",
+  );
 
-  remarkPlugins.unshift([remarkMetadataBindings, exportBindings ?? []]);
+  const { body: extractedBody, locals } = prepareMetadata(source, exportBindings ?? []);
+  remarkPlugins.unshift([remarkMetadataBindings, locals]);
 
   const shouldRewriteImports = !options.preserveImports && Boolean(filePath) &&
     (target === "browser" || target === "server");
