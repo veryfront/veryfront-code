@@ -1,3 +1,4 @@
+import { captureHostedAgentRuntimeContext } from "#veryfront/agent/runtime/run-runtime-context.ts";
 import { runWithWorkerProjectCredential } from "#veryfront/agent/hosted/worker-agent-project-services.ts";
 import { createRecoveryStreamBarrier } from "#veryfront/runtime/recovery-stream-barrier.ts";
 import { decodeNativeText } from "./native-recovery-text.ts";
@@ -216,6 +217,7 @@ const runtimeInferenceCredentials = createPrivateWeakStore<object, string>();
 const runtimeManualPauseCapabilities = createPrivateWeakStore<object, AgentManualPause>();
 const runtimeChildRunAuthorities = createPrivateWeakStore<object, DelegatedChildRunAuthority>();
 const IntrinsicReflectApply = Reflect.apply;
+const IntrinsicHasOwn = Object.hasOwn;
 const IntrinsicSetHas = Set.prototype.has;
 const _Set = Set;
 const IntrinsicArrayIsArray = Array.isArray;
@@ -1729,6 +1731,15 @@ export async function createRuntimeAgentStreamResponse(
   try {
     projectWriter?.bindObservationSink(modelCallContextRelay.sink);
     managedRecovery?.writer?.bindObservationSink(modelCallContextRelay.sink);
+    // Framework execution starts here, before resolving authored prompts or tools.
+    // Override streams cannot attest entry, even if they emit lookalike metadata.
+    const runtimeFactory = IntrinsicHasOwn(deps, "createRuntime") ? deps.createRuntime : undefined;
+    if (!runtimeFactory && !managedRecovery && projectWriter?.persistProjectEntry) {
+      await projectWriter.persistProjectEntry(
+        captureHostedAgentRuntimeContext(modelCallContextRelay.sink),
+      );
+      assertDetachedExecutionCurrent(input);
+    }
     const executionModel = getAgentExecutionConfig(agent.config).model ??
       resolveConfiguredAgentModel();
     const forwardedAllowedRemoteToolNames = getAllowedRemoteToolNames(input.forwardedProps);
@@ -2026,7 +2037,9 @@ export async function createRuntimeAgentStreamResponse(
     delegatedChildRuns = childRuns;
     const withDelegatedChildRuns = <T>(operation: () => Promise<T>): Promise<T> =>
       childRuns ? childRuns.run(operation) : operation();
-    const runtimeOverride = deps.createRuntime?.(runtimeAgent, mergedTools);
+    const runtimeOverride = runtimeFactory
+      ? IntrinsicReflectApply(runtimeFactory, deps, [runtimeAgent, mergedTools])
+      : undefined;
     const runtimeDispatch = runtimeOverride
       ? { kind: "override" as const, runtime: runtimeOverride }
       : {

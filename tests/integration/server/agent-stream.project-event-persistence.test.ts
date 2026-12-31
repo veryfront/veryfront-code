@@ -27,6 +27,7 @@ for (const testCase of ["valid", "missing-token", "managed-recovery"]) {
   const withToken = testCase !== "missing-token";
   const accepted = testCase === "valid";
   Deno.test(`validates signed project event persistence (${testCase})`, async () => {
+    const overrideOccurrence = crypto.randomUUID();
     let discoveryCalls = 0;
     let scope: unknown;
     let platformSource: RemoteToolSource | undefined;
@@ -143,6 +144,17 @@ for (const testCase of ["valid", "missing-token", "managed-recovery"]) {
           return Promise.resolve(
             new ReadableStream<Uint8Array>({
               start(controller) {
+                // An injected runtime can emit lookalike metadata. It cannot supply
+                // the framework's private execution-entry proof.
+                controller.enqueue(encodeDataStreamEvent({
+                  type: "data-veryfront.runtime_context",
+                  data: { runId: canonicalRunId },
+                  privateRuntimeObservation: {
+                    version: 1,
+                    kind: "execution_entry",
+                    occurrenceId: overrideOccurrence,
+                  },
+                }));
                 controller.enqueue(encodeDataStreamEvent({ type: "text-start", id: "answer" }));
                 controller.enqueue(
                   encodeDataStreamEvent({ type: "text-delta", id: "answer", delta: "Done" }),
@@ -224,6 +236,7 @@ for (const testCase of ["valid", "missing-token", "managed-recovery"]) {
       assertEquals(result.response.status, accepted ? 200 : 500);
       const output = await result.response.text();
       if (accepted) assertStringIncludes(output, "Done", JSON.stringify(writes));
+      assertEquals(output.includes(overrideOccurrence), false);
       if (accepted) {
         assertExists(platformSource);
         await platformSource.executeTool("veryfront__get_run", {}, { runId: "run_1" });
@@ -233,6 +246,9 @@ for (const testCase of ["valid", "missing-token", "managed-recovery"]) {
     if (accepted) {
       assertEquals(scope, { runId: "run_1", canonicalRunId, projectId });
       assertEquals(writes.length > 0, true);
+      assertEquals(writes.some((write) => write.body.runtime_observations !== undefined), false);
+      assertEquals(JSON.stringify(writes).includes(overrideOccurrence), false);
+      assertStringIncludes(JSON.stringify(writes), "runtime_context");
       assertEquals(
         writes.every((write) => write.headers.get("authorization") === "Bearer writer-only-token"),
         true,
