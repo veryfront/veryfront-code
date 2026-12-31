@@ -204,7 +204,10 @@ export interface ChatMessageMetadata {
   usage?: ChatMessageMetadataUsage;
   billableInputTokens?: number;
   billableOutputTokens?: number;
-  /** @deprecated AG-UI chunk encoders omit this field. Use `costCredits` for customer charges. */
+  /**
+   * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+   * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+   */
   costUsd?: number;
   /** Internal provider cost for input in USD. Report `costCredits` to customers. */
   providerInputCostUsd?: number;
@@ -212,13 +215,25 @@ export interface ChatMessageMetadata {
   providerOutputCostUsd?: number;
   /** Total internal provider cost in USD. Report `costCredits` to customers. */
   providerCostUsd?: number;
-  /** @deprecated AG-UI chunk encoders omit this field. Use `costCredits` for customer charges. */
+  /**
+   * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+   * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+   */
   veryfrontInputChargeUsd?: number;
-  /** @deprecated AG-UI chunk encoders omit this field. Use `costCredits` for customer charges. */
+  /**
+   * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+   * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+   */
   veryfrontOutputChargeUsd?: number;
-  /** @deprecated AG-UI chunk encoders omit this field. Use `costCredits` for customer charges. */
+  /**
+   * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+   * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+   */
   veryfrontChargeUsd?: number;
-  /** @deprecated AG-UI chunk encoders omit this field. Use `costCredits` for customer charges. */
+  /**
+   * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+   * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+   */
   veryfrontBilledUsd?: number;
   /** Customer charge reported in credits. */
   costCredits?: number;
