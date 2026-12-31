@@ -40,6 +40,8 @@ export interface ProjectSourceSnapshot {
   locate(path: string): Promise<string | null>;
   /** Whether a read failed for another reason than that no such file exists. */
   hasFailedRead(): boolean;
+  /** Whether a file was refused because it is longer than `maxFileBytes`. */
+  hasRefusedLongFile(): boolean;
 }
 
 /** Whether the path names a directory, which an import can do by mistake. */
@@ -203,16 +205,19 @@ async function resolveAuthorizedReadPath(
  * All host-backed reads use the authorized canonical path. Repeated consumers
  * (dependency discovery, bundling, and post-build rewriting) receive the same
  * immutable source bytes rather than reopening a path that may have changed.
+ * `maxFileBytes` refuses a longer file before any of it is read.
  */
 export async function createProjectSourceSnapshot(
   projectDir: string,
   adapter: RuntimeAdapter,
+  { maxFileBytes }: { maxFileBytes?: number } = {},
 ): Promise<ProjectSourceSnapshot> {
   const roots = await resolveProjectRoots(projectDir);
   const snapshots = new Map<string, Promise<string>>();
   const files = new Map<string, Promise<ProjectSourceFile>>();
   const listings = new Map<string, Promise<ReadonlySet<string> | null>>();
   let failedRead = false;
+  let refusedLongFile = false;
 
   /**
    * Notes a failed read. A build may go on without a file, for example with the
@@ -250,7 +255,13 @@ export async function createProjectSourceSnapshot(
     const readPath = authorized ?? await resolveAuthorizedReadPath(logicalPath, roots);
     let contents = snapshots.get(readPath);
     if (!contents) {
-      contents = recordFailure(() => adapter.fs.readFile(readPath));
+      contents = recordFailure(async () => {
+        if (maxFileBytes !== undefined && (await adapter.fs.stat(readPath)).size > maxFileBytes) {
+          refusedLongFile = true;
+          throw new RangeError("A source file is too long to read in the background");
+        }
+        return await adapter.fs.readFile(readPath);
+      });
       snapshots.set(readPath, contents);
     }
 
@@ -416,6 +427,7 @@ export async function createProjectSourceSnapshot(
     read,
     locate,
     hasFailedRead: () => failedRead,
+    hasRefusedLongFile: () => refusedLongFile,
     readTextFile: readText,
     async readTextFileWithinLimit(
       path: string,

@@ -175,11 +175,8 @@ export function logIsolatedRenderCheckFailure(
   release: { projectId: string | undefined; releaseId: string },
   error: unknown,
 ): void {
-  const failure = error instanceof VeryfrontError
-    ? error.slug
-    : error instanceof Error
-    ? error.name
-    : "unknown";
+  let failure = error instanceof Error ? error.name : "unknown";
+  if (error instanceof VeryfrontError) failure = error.slug;
   sink("Isolated render check failed", { ...release, failure });
 }
 

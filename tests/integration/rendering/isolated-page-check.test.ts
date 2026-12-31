@@ -389,6 +389,31 @@ describe("rendering/isolated-page-check", () => {
     });
   });
 
+  it("reads nothing that a page imports and that is too long for the worker", async () => {
+    const text = "x".repeat(MAX_WORKER_MODULE_SOURCE_BYTES);
+    const page = (name: string) =>
+      `import value from "../lib/${name}";\nexport default () => <p>{String(value)}</p>;\n`;
+    const files = {
+      "pages/code.tsx": page("long.ts"),
+      "pages/json.tsx": page("long.json"),
+      "pages/plain.tsx": "export default () => <p>shown</p>;\n",
+      "lib/long.ts": `// ${text}\nexport default 1;\n`,
+      "lib/long.json": JSON.stringify({ text }),
+    };
+    const unread = ["a module that does not build"];
+    await inProject(files, async (projectDir, renderer) => {
+      assertEquals(await check(projectDir, renderer), {
+        "pages/code.tsx": unread,
+        "pages/json.tsx": unread,
+        "pages/plain.tsx": [],
+      });
+    });
+    const plain = { "pages/plain.tsx": files["pages/plain.tsx"] };
+    await inProject({ ...plain, "deno.json": files["lib/long.json"] }, async (dir, renderer) => {
+      assertEquals(await check(dir, renderer), { "pages/plain.tsx": unread });
+    });
+  });
+
   it("reads no loading or error component outside the project", async () => {
     await withTempDir(async (outside) => {
       await writeTextFile(join(outside, "own.tsx"), "export default () => null;\n");

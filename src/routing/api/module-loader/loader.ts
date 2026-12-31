@@ -379,6 +379,7 @@ function prepareWorkerModule(
           background ? `background:${projectKey}` : projectKey,
           ({ analyze }) =>
             buildTranspiledModuleSource({
+              background,
               modulePath,
               projectDir,
               adapter,
@@ -3257,7 +3258,7 @@ function suppliedDependenciesKey(
  * Build a module, or reuse the build of the same module from the same source.
  */
 function buildTranspiledModuleSource(
-  options: Parameters<typeof buildTranspiledModuleSourceUncached>[0],
+  options: Parameters<typeof buildTranspiledModuleSourceUncached>[0] & { background?: boolean },
 ): Promise<string> {
   // A render build also reports its stylesheets through `renderStylesheets`,
   // and resolved decorator options come from outside the source snapshot, so
@@ -3279,6 +3280,8 @@ function buildTranspiledModuleSource(
         : "plain-render",
       suppliedDependenciesKey(options.renderDependencies),
       options.acceptVariableKeys === true ? "variable-keys" : "checked-keys",
+      // A request must not get the failure of a build that reads less.
+      ...(options.background ? ["background"] : []),
     ]
     : undefined;
   return reuseTranspiledModuleSource(
@@ -3286,8 +3289,17 @@ function buildTranspiledModuleSource(
     scope,
     async () =>
       await buildFromSnapshot(
-        await createProjectSourceSnapshot(options.projectDir, options.adapter),
-        (sourceSnapshot) => buildTranspiledModuleSourceUncached(options, sourceSnapshot),
+        await createProjectSourceSnapshot(options.projectDir, options.adapter, {
+          maxFileBytes: options.background ? MAX_WORKER_MODULE_SOURCE_BYTES : undefined,
+        }),
+        async (sourceSnapshot) => {
+          const source = await buildTranspiledModuleSourceUncached(options, sourceSnapshot);
+          // A build can go on without a file, but then it may differ from a request's.
+          if (sourceSnapshot.hasRefusedLongFile()) {
+            throw new RangeError("A source file is too long to read in the background");
+          }
+          return source;
+        },
       ),
   );
 }
