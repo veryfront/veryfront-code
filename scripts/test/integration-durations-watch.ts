@@ -37,8 +37,14 @@ export const RUNS_TO_READ = 4;
  * code on the same runners, so they are not independent samples.
  */
 export const MIN_RUN_GAP_MINUTES = 10;
-/** Average saving on the slowest shard that makes the table worth refreshing. */
-export const STALE_SECONDS = 30;
+/**
+ * Average held-out saving on the slowest shard that makes a refresh worth it.
+ * The held-out table comes from runs alongside the one scored, which a
+ * committed table never is, so it overstates what a refresh gains later: on
+ * 2026-12-31, a 44s held-out saving matched about 20s on the following runs.
+ * 60s here is roughly 30s of real gain.
+ */
+export const STALE_SECONDS = 60;
 
 const SHARD_JOB = /^tests \(integration shard (\d+)\/(\d+)\)$/;
 
