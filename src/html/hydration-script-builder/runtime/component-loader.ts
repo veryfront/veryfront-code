@@ -108,7 +108,7 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     url: string,
     pageReleaseId: string | null | undefined,
   ): string {
-    const release = pageReleaseId || releaseId;
+    const release = pageReleaseId ?? releaseId;
     if (!release || url.includes("vf_release=")) return url;
     let versionedUrl = appendQueryParam(url, "vf_release", encodeURIComponent(release));
     versionedUrl = appendQueryParam(
