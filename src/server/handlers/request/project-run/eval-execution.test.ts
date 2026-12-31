@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import { datasets, evalTool, metrics, runEval } from "#veryfront/eval";
 import { runTask } from "#veryfront/task/runner.ts";
@@ -15,7 +16,8 @@ const definition = evalTool({
   metrics: [metrics.answer.contains({ text: "Paris" }).gate()],
 });
 
-async function execute(config: Record<string, unknown>) {
+async function execute(config: Record<string, unknown>, context: Partial<HandlerContext> = {}) {
+  const calls: ToolExecutionContext[] = [];
   const uploads: EvalReportUploadInput[] = [];
   const request: ProjectRunExecuteRequest = {
     runId: "run-1",
@@ -24,10 +26,16 @@ async function execute(config: Record<string, unknown>) {
     projectId: "project-1",
     config,
   };
-  const echo = { id: "echo", execute: (input: { text: string }) => Promise.resolve(input.text) };
+  const echo = {
+    id: "echo",
+    execute: (input: { text: string }, context: ToolExecutionContext) => {
+      calls.push(context);
+      return Promise.resolve(input.text);
+    },
+  };
   const response = await executeEvalTaskRun(
     request,
-    { projectDir: "/project", adapter: { fs: {} } } as unknown as HandlerContext,
+    { projectDir: "/project", adapter: { fs: {} }, ...context } as unknown as HandlerContext,
     new Request("http://localhost/run"),
     new AbortController().signal,
     {
@@ -49,7 +57,7 @@ async function execute(config: Record<string, unknown>) {
       now: () => 0,
     },
   );
-  return { response, uploads };
+  return { response, uploads, calls };
 }
 
 describe("server/handlers/request/project-run/eval-execution", () => {
@@ -57,6 +65,50 @@ describe("server/handlers/request/project-run/eval-execution", () => {
     const { response, uploads } = await execute({ eval_id: "echo-check" });
     assertEquals([response.success, response.error], [true, undefined]);
     assertEquals(uploads.map((upload) => upload.report.records[0]?.output), ["Paris"]);
+  });
+
+  it("preserves the selected preview branch and named environment for tool calls", async () => {
+    const { response, calls } = await execute({ eval_id: "echo-check" }, {
+      projectSlug: "fixture-project",
+      branchName: "feature-tools",
+      environmentName: "Development",
+      resolvedEnvironment: "preview",
+    });
+    assertEquals(response.success, true);
+    assertEquals(
+      calls.map((
+        { projectId, projectSlug, branch, environmentName, productionMode, releaseId },
+      ) => ({ projectId, projectSlug, branch, environmentName, productionMode, releaseId })),
+      [{
+        projectId: "project-1",
+        projectSlug: "fixture-project",
+        branch: "feature-tools",
+        environmentName: "Development",
+        productionMode: false,
+        releaseId: undefined,
+      }],
+    );
+  });
+
+  it("preserves release-backed tool execution context", async () => {
+    const { response, calls } = await execute({ eval_id: "echo-check" }, {
+      environmentName: "Production",
+      resolvedEnvironment: "production",
+      releaseId: "release-1",
+    });
+    assertEquals(response.success, true);
+    assertEquals(
+      calls.map(({ environmentName, productionMode, releaseId }) => ({
+        environmentName,
+        productionMode,
+        releaseId,
+      })),
+      [{
+        environmentName: "Production",
+        productionMode: true,
+        releaseId: "release-1",
+      }],
+    );
   });
 
   it("asks for the eval to run when none is named", async () => {

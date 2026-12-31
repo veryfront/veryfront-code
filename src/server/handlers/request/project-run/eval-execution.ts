@@ -1003,6 +1003,10 @@ function createEvalRunAdapters(
   const execute = createToolAdapter(tool, {
     projectId: request.projectId,
     projectSlug: ctx.projectSlug,
+    productionMode: (ctx.resolvedEnvironment ?? ctx.requestContext?.mode) === "production",
+    releaseId: ctx.releaseId,
+    branch: ctx.branchName ?? ctx.requestContext?.branch,
+    environmentName: ctx.environmentName,
   });
   return {
     value: {
