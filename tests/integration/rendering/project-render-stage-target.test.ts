@@ -99,14 +99,22 @@ describe("where the pages of a project with a render stage render", () => {
       await set(stages, "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS");
       assertEquals(log(), withoutProcess("WORKER_ISOLATION_PROCESS_LAUNCHER"));
     }
-    launcher = "/usr/bin/env";
-    await set(stages, "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS");
-    assertEquals(log(), [
-      ["info", "check", "server", "server", false],
-      ["info", "trial", "server", "server", false],
-      ["info", "enforced", "process", "server", false],
-      ignored,
-    ]);
+    const groupOnly = await Deno.makeTempFile();
+    try {
+      // Only its group may run it, which can include the server.
+      await Deno.chmod(groupOnly, 0o650);
+      for (launcher of ["/usr/bin/env", groupOnly]) {
+        await set(stages, "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_PROCESS");
+        assertEquals(log(), [
+          ["info", "check", "server", "server", false],
+          ["info", "trial", "server", "server", false],
+          ["info", "enforced", "process", "server", false],
+          ignored,
+        ]);
+      }
+    } finally {
+      await Deno.remove(groupOnly);
+    }
     // A worker inside the server is enough for the setting for all projects, but not for the stage.
     await set("c:enforced", "WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_SSR");
     assertEquals(log(), [

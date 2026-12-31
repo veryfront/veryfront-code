@@ -4,7 +4,7 @@
  * @module security/project-execution
  */
 
-import { accessSync, constants, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { readOwnDataProperty, requiresIsolatedProjectRuntime } from "./project-locality.ts";
 import { isIsolatedApiPreparationSupported } from "./sandbox/isolation-capability.ts";
@@ -73,13 +73,16 @@ export function findProjectProcessGap(): string | undefined {
   return isProjectRunnerProcessSupported() ? undefined : "a runtime that can start processes";
 }
 
-/** Whether the path is a file that this server can run. Unknown counts as no. */
+/**
+ * Whether the path is a file that someone can run. Whether that includes this
+ * server shows when a process starts: `accessSync` doesn't know its groups.
+ */
 function isExecutableFile(path: string): boolean {
   try {
-    accessSync(path, constants.X_OK);
-    return statSync(path).isFile();
+    const stat = statSync(path);
+    return stat.isFile() && (stat.mode & 0o111) !== 0;
   } catch (_) {
-    // Missing, not executable or not readable: no process can start with it.
+    // Missing or out of reach: no process can start with it.
     return false;
   }
 }
