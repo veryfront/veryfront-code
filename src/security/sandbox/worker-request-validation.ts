@@ -1,4 +1,5 @@
 import { isProxy } from "#veryfront/platform/compat/primordials/proxy.ts";
+import type { WorkerSkillCatalogEntry } from "#veryfront/skill/worker-catalog.ts";
 
 const apply = Reflect.apply;
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -226,7 +227,7 @@ export function byteLengthOf(bytes: Uint8Array): number {
 }
 
 export function defineDataProperty(
-  target: object,
+  target: DataRecord | unknown[] | WorkerSkillCatalogEntry,
   key: PropertyKey,
   value: unknown,
 ): void {
