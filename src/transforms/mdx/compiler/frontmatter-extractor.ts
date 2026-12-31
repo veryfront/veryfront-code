@@ -102,7 +102,7 @@ function htmlBlockEnd(line: string): RegExp | undefined {
   const text = line.replace(/^ {0,3}/, "");
   const rawTag = /^<(script|pre|style|textarea)(?:\s|>|$)/i.exec(text);
   if (rawTag) return new RegExp(`</${rawTag[1]}>`, "i");
-  if (text.startsWith("<!--")) return /-->/;
+  if (text.startsWith("<!--")) return /--!?>/;
   if (text.startsWith("<?")) return /\?>/;
   if (text.startsWith("<![CDATA[")) return /\]\]>/;
   if (/^<![A-Z]/.test(text)) return />/;

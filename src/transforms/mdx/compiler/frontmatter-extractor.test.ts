@@ -42,6 +42,8 @@ Body text`;
       const html of [
         "<pre>\n```\n</pre>",
         "<!--\n~~~\n-->",
+        "<!--\n~~~\n--!>",
+        "<!-- same-line --!>",
         "<script>\n```\n</script>",
         "<?instruction\n```\n?>",
         "<!DECLARATION\n```\n>",
