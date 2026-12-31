@@ -1604,6 +1604,42 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(second.sha256, single.sha256);
     });
 
+    it("lets requests for one module take a single place of their project", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const paths = ["busy.ts", "other.ts"].map((name) => join(projectDir, name));
+      for (const path of paths) {
+        await fs.writeTextFile(path, `export const GET = () => new Response("one");`);
+      }
+      const { adapter: counted } = snapshotAdapter({
+        fingerprint: "fingerprint-1",
+        identity: "branch:reuse-places",
+      });
+      const prepare = (modulePath: string) =>
+        prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
+      const one = new ProjectBuildLimiter({
+        maxConcurrentBuildsPerProject: 1,
+        maxQueuedBuildsPerProject: 1,
+      });
+      const previous = __setProjectBuildLimiterForTests(one);
+      try {
+        const [busy, other] = paths as [string, string];
+        const built = await Promise.all([busy, busy, busy, busy, other].map(prepare));
+        assertEquals(new Set(built.slice(0, 4).map(({ sha256 }) => sha256)).size, 1);
+        // The bound still holds for different modules.
+        __clearTranspiledModuleSourceCacheForTests();
+        const third = join(projectDir, "third.ts");
+        await fs.writeTextFile(third, `export const GET = () => new Response("three");`);
+        const results = await Promise.allSettled([busy, other, third].map(prepare));
+        const refused = results.filter((result) => result.status === "rejected");
+        assertEquals(refused.length, 1);
+        assert(refused[0]!.reason instanceof ProjectBuildLimitError);
+      } finally {
+        __setProjectBuildLimiterForTests(previous);
+        one.close();
+      }
+    });
+
     it("fails a handler that cannot build once while the snapshot is unchanged", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();

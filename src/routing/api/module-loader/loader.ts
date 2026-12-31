@@ -381,24 +381,23 @@ function prepareWorkerModule(
       const acceptVariableKeys = deniesUnlistedImports();
       try {
         const projectKey = buildProjectKey(projectDir);
-        const source = await getProjectBuildLimiter().run(
-          background ? `background:${projectKey}` : projectKey,
-          ({ analyze }) =>
-            buildTranspiledModuleSource({
-              background,
-              modulePath,
-              projectDir,
-              adapter,
-              analyze,
-              config,
-              allowHostTypeScriptConfigReads: false,
-              frameworkLinkage: "worker",
-              inertComponentImports: kind === "data",
-              workerRender: kind === "render" || kind === "component",
-              acceptVariableKeys,
-              ...render,
-            }),
-        );
+        const source = await buildTranspiledModuleSource({
+          background,
+          modulePath,
+          projectDir,
+          adapter,
+          config,
+          allowHostTypeScriptConfigReads: false,
+          frameworkLinkage: "worker",
+          inertComponentImports: kind === "data",
+          workerRender: kind === "render" || kind === "component",
+          acceptVariableKeys,
+          ...render,
+        }, (build) =>
+          getProjectBuildLimiter().run(
+            background ? `background:${projectKey}` : projectKey,
+            ({ analyze }) => build(analyze),
+          ));
         // Not part of the build: requests with and without an environment share one.
         if (kind === "render" || kind === "component") assertEnvironmentAvailable(source);
         const bytes = new TextEncoder().encode(source);
@@ -2541,12 +2540,11 @@ async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRo
     modulePath,
     projectDir,
     adapter,
-    analyze,
     config,
     resolvedDecoratorOptions: decoratorOptions,
     allowHostTypeScriptConfigReads,
     frameworkLinkage: "host",
-  });
+  }, (build) => build(analyze));
   return await loadModuleFromCode(
     source,
     fs,
@@ -3299,9 +3297,14 @@ function suppliedDependenciesKey(
 
 /**
  * Build a module, or reuse the build of the same module from the same source.
+ * Only a build runs through `runBuild`, so requests that wait for the build of
+ * another one take none of the project's places.
  */
 async function buildTranspiledModuleSource(
-  options: Parameters<typeof buildTranspiledModuleSourceUncached>[0] & { background?: boolean },
+  options:
+    & Omit<Parameters<typeof buildTranspiledModuleSourceUncached>[0], "analyze">
+    & { background?: boolean },
+  runBuild: (build: (analyze: SourceAnalyzer) => Promise<BuiltModule>) => Promise<BuiltModule>,
 ): Promise<string> {
   const isPage = options.renderStylesheets !== undefined;
   const contentKey = contentInputsKey(options.renderContent);
@@ -3330,33 +3333,34 @@ async function buildTranspiledModuleSource(
       ...(options.background ? ["background"] : []),
     ]
     : undefined;
+  const build = async (analyze: SourceAnalyzer) =>
+    await buildFromSnapshot(
+      await createProjectSourceSnapshot(options.projectDir, options.adapter, {
+        maxFileBytes: options.background ? MAX_WORKER_MODULE_SOURCE_BYTES : undefined,
+      }),
+      async (sourceSnapshot) => {
+        const stylesheets: CSSImportReference[] = [];
+        const source = await buildTranspiledModuleSourceUncached(
+          { ...options, analyze, renderStylesheets: stylesheets },
+          sourceSnapshot,
+        );
+        // A build can go on without a file, but then it may differ from a request's.
+        if (sourceSnapshot.hasRefusedLongFile()) {
+          throw new RangeError("A source file is too long to read in the background");
+        }
+        const built: BuiltStylesheet[] = [];
+        for (const { readPath, moduleKey, read } of isPage ? stylesheets : []) {
+          built.push({ readPath, moduleKey, contents: await read!() });
+        }
+        const length = built.reduce((sum, { contents }) => sum + contents.length, source.length);
+        return { source, stylesheets: built, length };
+      },
+    );
   const { source, stylesheets } = await reuseTranspiledModuleSource(
     options.adapter,
     scope,
     isPage ? transpiledPageSources : transpiledModuleSources,
-    async () =>
-      await buildFromSnapshot(
-        await createProjectSourceSnapshot(options.projectDir, options.adapter, {
-          maxFileBytes: options.background ? MAX_WORKER_MODULE_SOURCE_BYTES : undefined,
-        }),
-        async (sourceSnapshot) => {
-          const stylesheets: CSSImportReference[] = [];
-          const source = await buildTranspiledModuleSourceUncached(
-            { ...options, renderStylesheets: stylesheets },
-            sourceSnapshot,
-          );
-          // A build can go on without a file, but then it may differ from a request's.
-          if (sourceSnapshot.hasRefusedLongFile()) {
-            throw new RangeError("A source file is too long to read in the background");
-          }
-          const built: BuiltStylesheet[] = [];
-          for (const { readPath, moduleKey, read } of isPage ? stylesheets : []) {
-            built.push({ readPath, moduleKey, contents: await read!() });
-          }
-          const length = built.reduce((sum, { contents }) => sum + contents.length, source.length);
-          return { source, stylesheets: built, length };
-        },
-      ),
+    () => runBuild(build),
   );
   for (const { contents, ...stylesheet } of stylesheets) {
     options.renderStylesheets?.push({ ...stylesheet, read: () => Promise.resolve(contents) });
