@@ -399,6 +399,33 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       assertEquals(importedUrls.length, 5);
     });
 
+    it("keeps a list while newer releases bring none", () => {
+      const { loader } = createLoaderHarness();
+      loader.setReleaseId("1");
+      loader.setReleaseAssetModules({ "layouts/a.tsx": "/assets/layout1.js" });
+      for (const release of ["2", "3", "4", "1"]) loader.setReleaseId(release);
+      const url = loader.pathToModuleUrl("layouts/a.tsx", false, { releaseId: "1" });
+      assertEquals(url, "/assets/layout1.js");
+    });
+
+    it("finishes a page with its own list next to a new one of its release", () => {
+      const { loader } = createLoaderHarness();
+      const page = {
+        releaseId: "1",
+        releaseAssetModules: { "layouts/a.tsx": "/assets/layout1.js" },
+      };
+      for (const release of ["1", "2", "3", "4"]) {
+        loader.setReleaseId(release);
+        loader.setReleaseAssetModules({ "layouts/a.tsx": `/assets/layout${release}.js` });
+      }
+      loader.setReleaseId("1");
+      loader.setReleaseAssetModules({ "pages/b.tsx": "/assets/b1.js" });
+      const urls = ["layouts/a.tsx", "pages/b.tsx"].map((path) =>
+        loader.pathToModuleUrl(path, false, page)
+      );
+      assertEquals(urls, ["/assets/layout1.js", "/assets/b1.js"]);
+    });
+
     it("doesn't keep a component whose release was dropped while it loaded", async () => {
       const { loader, importedUrls } = createLoaderHarness();
       loader.setReleaseId("1");
