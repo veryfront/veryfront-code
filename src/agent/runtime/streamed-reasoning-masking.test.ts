@@ -68,6 +68,7 @@ for (const mode of ["legacy", "shadow", "active"] as const) {
         agUi: agUi.filter((e) => e.event === "ReasoningMessageContent").map((e) => e.payload.delta)
           .join(""),
         stream: events.filter((e) => e.type === "reasoning-delta").map((e) => e.delta).join(""),
+        streamSigned: events.some((e) => e.type === "reasoning-end" && e.signature !== undefined),
         run: encodeConversationRunEvents(events).filter((e) =>
           e.type === "REASONING_MESSAGE_CONTENT"
         ).map((e) => e.delta).join(""),
@@ -82,6 +83,7 @@ for (const mode of ["legacy", "shadow", "active"] as const) {
         saved: expected,
         // The signature covers the original text, so a masked segment drops it.
         signed: !enabled,
+        streamSigned: !enabled,
         finished: expected,
       });
     });

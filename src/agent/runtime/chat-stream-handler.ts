@@ -1180,6 +1180,7 @@ function createReasoningDelivery(
 ) {
   if (!callbacks?.filterPII) return undefined;
   const delivered = createPrivateMap<string, string>();
+  const received = createPrivateMap<string, string>();
   let active: { id: string; filter: ReturnType<typeof createStreamingPIIFilter> } | undefined;
   function emit(id: string, delta: string) {
     if (!delta) return;
@@ -1200,15 +1201,20 @@ function createReasoningDelivery(
     write(id: string, text: string) {
       if (active?.id !== id) flush();
       active ??= { id, filter: createStreamingPIIFilter() };
+      received.set(id, (received.get(id) ?? "") + text);
       emit(id, active.filter.push(text));
     },
     flush,
+    // A provider signature covers the original text only, so a segment whose
+    // text masking changed is delivered and saved without it.
+    keepsSignature(id: string) {
+      return (delivered.get(id) ?? "") === (received.get(id) ?? "");
+    },
     commit(state: ChatStreamState) {
       for (let index = 0; index < state.reasoningParts.length; index++) {
         if (!hasOwn(state.reasoningParts, index)) continue;
         const part = state.reasoningParts[index]!;
         const text = delivered.get(part.id) ?? "";
-        // A provider signature covers the original text only.
         if (text !== part.text) delete part.signature;
         part.text = text;
       }
@@ -1319,6 +1325,21 @@ async function processActiveStream(
             continue;
           }
           if (event.type === "text-end") delivery.flush();
+          if (
+            event.type === "reasoning-end" && event.signature !== undefined &&
+            reasoning?.keepsSignature(event.id) === false
+          ) {
+            sendSSE(
+              controller,
+              encoder,
+              withRuntimeStepMessageObservation({
+                type: "reasoning-end",
+                id: event.id,
+                ...(event.redactedData ? { redactedData: event.redactedData } : {}),
+              }, callbacks),
+            );
+            continue;
+          }
           let occurrenceId: string | undefined;
           if (
             event.type === "tool-input-start" &&
@@ -1674,7 +1695,9 @@ export function processStreamInternal(
         withRuntimeStepMessageObservation({
           type: "reasoning-end",
           id: activeReasoningId,
-          ...(reasoningPart?.signature ? { signature: reasoningPart.signature } : {}),
+          ...(reasoningPart?.signature && reasoning?.keepsSignature(activeReasoningId) !== false
+            ? { signature: reasoningPart.signature }
+            : {}),
           ...(reasoningPart?.redactedData ? { redactedData: reasoningPart.redactedData } : {}),
         }, callbacks),
       );
