@@ -2609,7 +2609,7 @@ export function buildFailure(
         isApiImportRejection(error.detail) ||
         isProjectSourceDiagnostic(error, projectDir, workingDir)
       )
-    ? createApiImportRejection(message)
+    ? createApiImportRejection(message, errors[0]?.detail)
     : toError(createError({ type: "api", message }));
 }
 
