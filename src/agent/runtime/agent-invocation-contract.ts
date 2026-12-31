@@ -435,6 +435,7 @@ export const getRuntimeAgentRuntimeOverridesSchema = defineSchema((v) =>
     thinking: v.union([v.literal(false), v.number().int().positive()]).optional(),
     maxSteps: v.number().int().positive().optional(),
     maxOutputTokens: v.number().int().positive().optional(),
+    filterStreamedPII: v.literal(true).optional(),
   }).strip()
 );
 

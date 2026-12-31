@@ -836,10 +836,14 @@ setting over depends on how it runs:
   sub-agents. This covers `delegates`, `invoke_agent` and agents used as tools.
   `filterStreamedPII: false` or `security: false` in the sub-agent keeps its stream
   unmasked, with the two exceptions below.
-- **As its own project run:** the sub-agent needs its own `filterStreamedPII: true`.
-  A hosted run can start a saved agent this way when that agent uses tools from
-  its project. The answer it returns to your agent is masked, but its own stream
-  and saved conversation are not. The run logs a warning.
+- **As its own project run:** a hosted run passes enabled masking to the saved
+  agent when it uses tools from its project. The sub-agent takes it over only
+  when it has no streaming masking setting of its own. An explicit
+  `filterStreamedPII: false` or `security: false` keeps its own behavior, subject
+  to the exceptions below. Older framework versions
+  ignore the inherited setting, so set `filterStreamedPII: true` on those
+  sub-agents to mask their stream and saved conversation. The caller logs a
+  compatibility warning and masks the answer returned to it either way.
 
 In two cases, turning masking off in the sub-agent has no effect:
 

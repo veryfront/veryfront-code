@@ -13,6 +13,7 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { HostedChildForkToolInput } from "./child-tool-input.ts";
 
 export type ProjectChildSelection = {
+  filterStreamedPII?: boolean;
   signal?: AbortSignal;
   observationDeadline?: AbortSignal;
   publishParentRunEvents?: (events: InvokeAgentChildRunProgressEvent[]) => Promise<void> | void;
@@ -117,7 +118,7 @@ async function resolveProjectSelection(input: ProjectChildRequest) {
 }
 
 function projectConfig(
-  { overrides }: ProjectChildSelection,
+  { overrides, filterStreamedPII }: ProjectChildSelection,
   { names, defaultMaxSteps }: ResolvedProjectTools,
 ) {
   const { tools, model, thinking, max_steps, temperature } = overrides;
@@ -125,6 +126,7 @@ function projectConfig(
     throw new Error("Project agent runs do not support a temperature override.");
   }
   const parsed = getRuntimeAgentRuntimeOverridesSchema().safeParse({
+    ...(filterStreamedPII === true ? { filterStreamedPII: true } : {}),
     allowedTools: tools === undefined ? undefined : names,
     thinking: thinking === 0 ? false : thinking,
     maxSteps: max_steps === undefined ? undefined : Math.max(max_steps, defaultMaxSteps ?? 0),
@@ -310,6 +312,7 @@ async function admitProjectChild(input: ProjectChildRequest) {
     max_steps,
     temperature,
     thinking,
+    ...(input.selection.filterStreamedPII === true ? [true] : []),
   ]));
   const existing = await findAdmission(input, digest);
   if (existing === "inherited") return undefined;
