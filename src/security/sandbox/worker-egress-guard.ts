@@ -1452,6 +1452,8 @@ export function startWorkerEgressSocksProxy(
       try {
         const connection = await listener.accept();
         if (handlers.size >= MAX_WORKER_EGRESS_SOCKS_CONNECTIONS) {
+          // A connection dropped here must not go unnoticed by an undecided render.
+          renderGate?.admitsUnmarked();
           safeClose(connection);
           continue;
         }

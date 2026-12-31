@@ -627,6 +627,27 @@ describe("worker-egress-guard admission and shutdown", () => {
     }
   });
 
+  it("ends an undecided render whose raw connection is over the limit", async () => {
+    const gate = new ProvisionalRenderGate({ onClose: () => {}, onRefused: () => {} });
+    const proxy = startWorkerEgressSocksProxy({}, undefined, undefined, gate);
+    const render = new ProvisionalRender();
+    gate.add(render, () => true);
+    const connect = () => Deno.connect({ hostname: "127.0.0.1", port: proxy.config.port });
+    const held = await Promise.all(Array.from({ length: 32 }, connect));
+    try {
+      // The proxy says nothing until a client speaks, so none of these counts yet.
+      assertEquals(render.state, "undecided");
+      const over = await connect();
+      await over.read(new Uint8Array(1)).catch(() => null);
+      closeTestConnection(over);
+      assertEquals(render.accept(), false);
+    } finally {
+      for (const connection of held) closeTestConnection(connection);
+      proxy.close();
+      await proxy.closed;
+    }
+  });
+
   it("rejects broker requests without the per-broker authentication token", async () => {
     let upstreamHits = 0;
     const targetServer = Deno.serve(

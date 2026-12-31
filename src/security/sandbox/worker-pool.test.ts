@@ -4988,23 +4988,31 @@ testSuite("WorkerPool - provisional renders", () => {
     }
   });
 
-  it("gives the slot away although a refused page still runs", async () => {
-    const { pool, renders, worker, finish } = start(2, { maxPoolSize: 1, maxWorkersPerProject: 1 });
-    try {
-      await finish(0);
-      renders[0]!.provisional.accept();
-      worker.renderGate!.admitsRequest("POST", renders[1]!.provisional.mark);
-      await assertRejects(() => renders[1]!.result, ProvisionalWriteError);
-      await settleTurns();
-      assertEquals(worker.terminateCalls, 0);
-      const route = pool.execute("routes", ["/tmp"], makeRequest("route"));
-      route.catch(() => {});
-      await settleTurns();
-      assertEquals(worker.terminateCalls, 1);
-    } finally {
-      await pool.shutdown();
-    }
-  });
+  for (const end of ["refused", "discarded"]) {
+    it(`gives the slot away although a ${end} page still runs`, async () => {
+      const { pool, renders, worker, finish } = start(2, {
+        maxPoolSize: 1,
+        maxWorkersPerProject: 1,
+      });
+      try {
+        await finish(0);
+        renders[0]!.provisional.accept();
+        const { provisional, result } = renders[1]!;
+        if (end === "discarded") provisional.discard();
+        else worker.renderGate!.admitsRequest("POST", provisional.mark);
+        await assertRejects(() => result);
+        assertEquals(provisional.state, end);
+        await settleTurns();
+        assertEquals(worker.terminateCalls, 0);
+        const route = pool.execute("routes", ["/tmp"], makeRequest("route"));
+        route.catch(() => {});
+        await settleTurns();
+        assertEquals(worker.terminateCalls, 1);
+      } finally {
+        await pool.shutdown();
+      }
+    });
+  }
 
   it("ends the worker at once when its only page is thrown away while it runs", async () => {
     const { pool, renders, worker } = start(1);

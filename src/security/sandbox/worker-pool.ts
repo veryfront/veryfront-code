@@ -2928,7 +2928,7 @@ export class WorkerPool {
     let abandoned = false;
     const onAbort = () => {
       if (!signal) return;
-      abandoned = provisional?.state === "refused" && entry.lingerTimer !== undefined;
+      abandoned = provisional?.signal.aborted === true && entry.lingerTimer !== undefined;
       if (workerCancels || abandoned || entry.activeRequests > 1) {
         released = true;
         release.reject(abortReason(signal));

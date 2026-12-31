@@ -33,7 +33,7 @@ type RenderState = "undecided" | "accepted" | "discarded" | "refused";
 export class ProvisionalRender {
   /** Names the render to the gateway. Never logged or shown. */
   readonly mark = `${crypto.randomUUID()}${crypto.randomUUID()}`;
-  readonly #refusal = new AbortController();
+  readonly #end = new AbortController();
   readonly #gates = new Set<ProvisionalRenderGate>();
   #state: RenderState = "undecided";
   #begun = false;
@@ -49,9 +49,9 @@ export class ProvisionalRender {
     return this.#state;
   }
 
-  /** Aborts when a request of the render's worker is refused before the decision. */
+  /** Aborts once the result can't be accepted any more. */
   get signal(): AbortSignal {
-    return this.#refusal.signal;
+    return this.#end.signal;
   }
 
   /** Whether project code may have run for this render. */
@@ -74,6 +74,7 @@ export class ProvisionalRender {
     if (this.#state !== "undecided") return;
     this.#state = "discarded";
     for (const gate of this.#gates) gate.close();
+    this.#end.abort(new DOMException("The render was thrown away", "AbortError"));
   }
 
   /** @internal The worker of `gate` gets the render. */
@@ -89,7 +90,7 @@ export class ProvisionalRender {
     if (this.#state !== "undecided") return;
     this.#refusedForOther = forOther;
     this.#state = "refused";
-    this.#refusal.abort(new ProvisionalWriteError());
+    this.#end.abort(new ProvisionalWriteError());
   }
 }
 
