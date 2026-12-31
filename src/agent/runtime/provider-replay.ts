@@ -1301,21 +1301,36 @@ function normalizeTranscriptVisibleProjection(
 
 // An agent that masks streamed output stores masked text and reasoning, while
 // the checkpoint keeps the provider's original blocks for replay. The anchor
-// matches either the original transcript or its masked form.
+// matches the original transcript or a form the stream filter can deliver:
+// text masked per block or across adjacent blocks, as plain text or as JSON.
 function transcriptMatchesCheckpoint(
   checkpointParts: readonly Record<string, unknown>[],
   targetParts: readonly Record<string, unknown>[],
 ): boolean {
   const target = stringifyChatJson(normalizeTranscriptVisibleProjection(targetParts));
-  const masked = mapPrivateArray(
-    checkpointParts,
-    (part) =>
-      (part.type === "text" || part.type === "reasoning") && typeof part.text === "string"
-        ? { ...part, text: filterOutputPII(part.text) }
-        : part,
-  );
-  return stringifyChatJson(normalizeTranscriptVisibleProjection(checkpointParts)) === target ||
-    stringifyChatJson(normalizeTranscriptVisibleProjection(masked)) === target;
+  const matches = (parts: readonly Record<string, unknown>[]) =>
+    stringifyChatJson(normalizeTranscriptVisibleProjection(parts)) === target;
+  const mask = (parts: readonly Record<string, unknown>[], json: boolean) =>
+    mapPrivateArray(
+      parts,
+      (part) =>
+        (part.type === "text" || part.type === "reasoning") && typeof part.text === "string"
+          ? { ...part, text: filterOutputPII(part.text, json && part.type === "text") }
+          : part,
+    );
+  const joined = normalizeTranscriptVisibleProjection(checkpointParts);
+  if (
+    matches(checkpointParts) || matches(mask(checkpointParts, false)) ||
+    matches(mask(joined, false))
+  ) {
+    return true;
+  }
+  try {
+    return matches(mask(joined, true));
+  } catch {
+    // JSON masking refuses some documents; the stream would have refused them too.
+    return false;
+  }
 }
 
 function projectCheckpointVisibleParts(

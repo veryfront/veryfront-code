@@ -28,7 +28,10 @@ for (const mode of ["legacy", "shadow", "active"] as const) {
           { type: "reasoning-start", id: "r2" },
           { type: "reasoning-delta", id: "r2", delta: " then 555-123-" },
           { type: "reasoning-delta", id: "r2", delta: "4567" },
-          { type: "reasoning-end", id: "r2" },
+          { type: "reasoning-end", id: "r2", signature: "clean-signature" },
+          { type: "reasoning-start", id: "r3" },
+          { type: "reasoning-delta", id: "r3", delta: " done" },
+          { type: "reasoning-end", id: "r3", signature: "kept-signature" },
           { type: "text-delta", text: "Done." },
           { type: "finish", finishReason: "stop" },
         ],
@@ -60,40 +63,44 @@ for (const mode of ["legacy", "shadow", "active"] as const) {
       const events = (await response.text()).split("\n")
         .filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)));
       const expected = enabled
-        ? "think [EMAIL] then [PHONE]"
-        : "think user@example.org then 555-123-4567";
+        ? "think [EMAIL] then [PHONE] done"
+        : "think user@example.org then 555-123-4567 done";
+      // A signature covers the original text, so a masked segment drops it.
+      const signatures = enabled
+        ? [undefined, undefined, "kept-signature"]
+        : ["test-signature", "clean-signature", "kept-signature"];
       const state = createAgUiEncoderState();
       const agUi = events.flatMap((e) => mapRuntimeStreamEventToAgUiEvents(state, e));
       assertEquals({
         agUi: agUi.filter((e) => e.event === "ReasoningMessageContent").map((e) => e.payload.delta)
           .join(""),
         stream: events.filter((e) => e.type === "reasoning-delta").map((e) => e.delta).join(""),
-        streamSigned: events.some((e) => e.type === "reasoning-end" && e.signature !== undefined),
+        streamSigned: events.flatMap((e) => e.type === "reasoning-end" ? [e.signature] : []),
         run: encodeConversationRunEvents(events).filter((e) =>
           e.type === "REASONING_MESSAGE_CONTENT"
         ).map((e) => e.delta).join(""),
         saved: reasoning(await runtime.getMemory().getMessages()),
         signed: (await runtime.getMemory().getMessages()).flatMap((m) => m.parts)
-          .some((p) => p.type === "reasoning" && "signature" in p && p.signature !== undefined),
+          .flatMap((p) => p.type === "reasoning" && "signature" in p ? [p.signature] : []),
         finished: reasoning(finished[0]!.messages),
       }, {
         agUi: expected,
         stream: expected,
         run: expected,
         saved: expected,
-        // The signature covers the original text, so a masked segment drops it.
-        signed: !enabled,
-        streamSigned: !enabled,
+        signed: signatures.filter((signature) => signature !== undefined),
+        streamSigned: signatures,
         finished: expected,
       });
     });
   }
 }
 
+const rawText = ["Mail user@", "example.org now."];
 const replayCases = [
-  { name: "original", reasoning: "think user@example.org", text: "Mail user@example.org." },
-  { name: "masked", reasoning: "think [EMAIL]", text: "Mail [EMAIL]." },
-  { name: "altered", reasoning: "think someone else", text: "Mail [EMAIL]." },
+  { name: "original", reasoning: "think user@example.org", text: "Mail user@example.org now." },
+  { name: "masked", reasoning: "think [EMAIL]", text: "Mail [EMAIL] now." },
+  { name: "altered", reasoning: "think someone else", text: "Mail [EMAIL] now." },
 ];
 
 for (const visible of replayCases) {
@@ -111,7 +118,7 @@ for (const visible of replayCases) {
         { type: "text", text: visible.text },
       ],
     };
-    const blocks = [raw, { type: "text", text: "Mail user@example.org." }];
+    const blocks = [raw, ...rawText.map((text) => ({ type: "text", text }))];
     const apply = () =>
       applyProviderReplayCheckpointsToMessages([message], [{
         version: 1,
@@ -122,8 +129,8 @@ for (const visible of replayCases) {
           provider: "anthropic",
           block,
         })),
-        providerBlockPositions: [0, 1],
-        totalPartCount: 2,
+        providerBlockPositions: [0, 1, 2],
+        totalPartCount: 3,
       }]);
     if (visible.name === "altered") {
       assertThrows(apply, Error, "checkpoint provider blocks do not match");
@@ -207,4 +214,32 @@ it("replays original thinking for a masked transcript split around a provider to
     anthropic: { rawAssistantMessages: [[providerResult, trailingText]] },
   });
   assertEquals(reasoning([leading]), "look up [EMAIL]");
+});
+
+it("replays a structured answer masked as JSON", () => {
+  const raw = { type: "thinking", thinking: "plan", signature: "test-signature" };
+  const text = { type: "text", text: '{"note":"a\\nuser@example.org"}' };
+  const message: Message = {
+    id: "assistant",
+    role: "assistant",
+    parts: [
+      { type: "reasoning", text: "plan" },
+      { type: "text", text: '{"note":"a\\n[EMAIL]"}' },
+    ],
+  };
+  applyProviderReplayCheckpointsToMessages([message], [{
+    version: 1,
+    messageId: message.id,
+    provider: "anthropic",
+    providerBlocks: [raw, text].map((block) => ({
+      type: "provider-block",
+      provider: "anthropic",
+      block,
+    })),
+    providerBlockPositions: [0, 1],
+    totalPartCount: 2,
+  }]);
+  assertEquals(readAttachedProviderMetadata(message), {
+    anthropic: { rawAssistantMessages: [[raw, text]] },
+  });
 });
