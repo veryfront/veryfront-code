@@ -26,13 +26,27 @@ const cases: Case[] = [
     "create_draft",
     "POST",
     "/conversations/cnv_1/drafts",
-    { conversationId: "cnv_1", body: "Thanks!", to: ["ada@example.com"], mode: "shared" },
+    {
+      conversationId: "cnv_1",
+      body: "Thanks!",
+      channel_id: "cha_1",
+      to: ["ada@example.com"],
+      mode: "shared",
+    },
     {},
-    { body: "Thanks!", to: ["ada@example.com"], mode: "shared" },
+    { body: "Thanks!", channel_id: "cha_1", to: ["ada@example.com"], mode: "shared" },
   ],
-  ["list_conversation_comments", "GET", "/conversations/cnv_1/comments", {
-    conversationId: "cnv_1",
-  }, {}, null],
+  ["list_channels", "GET", "/channels", {}, {}, null],
+  [
+    "list_conversation_comments",
+    "GET",
+    "/conversations/cnv_1/comments",
+    {
+      conversationId: "cnv_1",
+    },
+    {},
+    null,
+  ],
   [
     "add_comment",
     "POST",
@@ -69,11 +83,19 @@ const cases: Case[] = [
     {},
     { tag_ids: ["tag_1"] },
   ],
-  ["list_contacts", "GET", "/contacts", { sort_by: "updated_at", sort_order: "desc" }, {
-    limit: "25",
-    sort_by: "updated_at",
-    sort_order: "desc",
-  }, null],
+  [
+    "list_contacts",
+    "GET",
+    "/contacts",
+    { updated_after: 1700000000, updated_before: 1800000000, sort_order: "desc" },
+    {
+      "q[updated_after]": "1700000000",
+      "q[updated_before]": "1800000000",
+      limit: "25",
+      sort_order: "desc",
+    },
+    null,
+  ],
   ["get_contact", "GET", "/contacts/crd_1", { contactId: "crd_1" }, {}, null],
   [
     "create_contact",
@@ -95,8 +117,8 @@ const cases: Case[] = [
     "list_contact_conversations",
     "GET",
     "/contacts/crd_1/conversations",
-    { contactId: "crd_1", page_token: "tok" },
-    { limit: "25", page_token: "tok" },
+    { contactId: "crd_1", statuses: ["assigned"], page_token: "tok" },
+    { "q[statuses][]": "assigned", limit: "25", page_token: "tok" },
     null,
   ],
 ];
@@ -166,8 +188,35 @@ describe("front high-priority operations", () => {
     }
     assertEquals([...parameters("create_draft").required ?? []].sort(), [
       "body",
+      "channel_id",
       "conversationId",
     ]);
+  });
+
+  it("sends every requested contact conversation status as its own filter", async () => {
+    const tool = spec("list_contact_conversations");
+    await executeLocalIntegrationEndpoint({
+      connectorName: "front",
+      toolId: tool.id!,
+      endpoint: tool.endpoint!,
+      args: { contactId: "crd_1", statuses: ["assigned", "archived"] },
+      authHeaders: {},
+      allowedOrigin: ORIGIN,
+      transport: (request) => {
+        const url = new URL(request.url);
+        assertEquals(url.searchParams.getAll("q[statuses][]"), ["assigned", "archived"]);
+        assertEquals(url.searchParams.has("q"), false);
+        return Promise.resolve(Response.json({ _results: [] }));
+      },
+    });
+  });
+
+  it("rejects a draft without a channel before transport", async () => {
+    await assertRejects(
+      () => execute("create_draft", { conversationId: "cnv_1", body: "Thanks!" }),
+      Error,
+      "channel_id",
+    );
   });
 
   it("rejects empty tag lists before transport", async () => {

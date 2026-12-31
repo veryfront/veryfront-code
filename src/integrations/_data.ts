@@ -28008,7 +28008,14 @@ export const connectors: IntegrationConfig[] = [
           "channel_id": {
             "type": "string",
             "description":
-              "Channel ID the draft would be sent from; defaults to the conversation's channel",
+              "Channel ID the draft would be sent from, e.g. cha_123 (see List Channels)",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 1,
+              "description":
+                "Channel ID the draft would be sent from, e.g. cha_123 (see List Channels)",
+            },
+            "required": true,
           },
           "author_id": {
             "type": "string",
@@ -28025,6 +28032,27 @@ export const connectors: IntegrationConfig[] = [
               "description":
                 "private (visible to the author only, the default) or shared (visible to teammates with access)",
             },
+          },
+        },
+      },
+    }, {
+      "id": "front__list_channels",
+      "name": "List Channels",
+      "description": "List the channels (addresses) drafts and messages can be sent from",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api2.frontapp.com/channels",
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["_results"],
+            "collectionName": "channels",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "address" }, {
+              "name": "type",
+            }, { "name": "is_private" }],
+            "outputFields": [{ "name": "_pagination", "kind": "object" }],
+            "omitted": "settings, links, and provider-specific payload fields",
           },
         },
       },
@@ -28242,11 +28270,17 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api2.frontapp.com/contacts",
         "params": {
-          "q": {
-            "type": "string",
+          "updated_after": {
+            "type": "number",
             "in": "query",
-            "description":
-              "Search query object filtering by update time, e.g. q[updated_after]=1700000000 (Unix seconds)",
+            "description": "Only contacts updated after this Unix time in seconds",
+            "queryName": "q[updated_after]",
+          },
+          "updated_before": {
+            "type": "number",
+            "in": "query",
+            "description": "Only contacts updated before this Unix time in seconds",
+            "queryName": "q[updated_before]",
           },
           "limit": {
             "type": "number",
@@ -28438,11 +28472,12 @@ export const connectors: IntegrationConfig[] = [
               "Contact ID (e.g. crd_123) or a resource alias such as alt:email:ada@example.com",
             "required": true,
           },
-          "q": {
-            "type": "string",
+          "statuses": {
+            "type": "string[]",
             "in": "query",
             "description":
-              "Search query object filtering by status, e.g. q[statuses][]=assigned (statuses: assigned, unassigned, archived, trashed)",
+              "Only conversations in these statuses: assigned, unassigned, archived or trashed",
+            "queryName": "q[statuses][]",
           },
           "limit": {
             "type": "number",

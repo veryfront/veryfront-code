@@ -1262,6 +1262,19 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "page" }],
     "omitted": "ticket descriptions, conversations, and provider-specific payload fields",
   },
+  "front__list_channels": {
+    "collectionKeys": ["_results"],
+    "collectionName": "channels",
+    "itemFields": [
+      { "name": "id" },
+      { "name": "name" },
+      { "name": "address" },
+      { "name": "type" },
+      { "name": "is_private" },
+    ],
+    "outputFields": [{ "name": "_pagination", "kind": "object" }],
+    "omitted": "settings, links, and provider-specific payload fields",
+  },
   "front__list_contact_conversations": {
     "collectionKeys": ["_results"],
     "collectionName": "conversations",
