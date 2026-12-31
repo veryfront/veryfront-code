@@ -82,6 +82,8 @@ interface HarnessOptions {
   hasMiddleware?: boolean;
   /** Runs the pause before a request is repeated, which the harness leaves out otherwise. */
   repeatsRequests?: boolean;
+  /** Collects what the router leaves for "right after this" instead of running it. */
+  laterTasks?: Array<() => void>;
   routerRuntimeExportsNavigationStore?: boolean;
 }
 
@@ -361,6 +363,7 @@ function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
     // same way the old `new Function` harness did. Only work for "right after this" runs.
     setTimeout: (callback: () => void, delay?: number) => {
       const isPause = options.repeatsRequests === true && (delay === 500 || delay === 1000);
+      if (delay === 0 && options.laterTasks) return options.laterTasks.push(callback);
       if (delay === 0 || isPause) queueMicrotask(callback);
       return 0;
     },
@@ -1419,6 +1422,45 @@ describe("hydration-script-builder/runtime/router", () => {
         { method: "push", href: "/other" },
         { method: "replace", href: "/twice" },
       ]);
+    });
+
+    it("lets another router take a quick click first and opens only the newest page", async () => {
+      const laterTasks: Array<() => void> = [];
+      const harness = createRouterHarness({
+        laterTasks,
+        fetchImpl: (url) =>
+          url.includes("slow") ? new Promise(() => {}) : Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ pagePath: "page", params: {} }),
+          }),
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      harness.window.veryFrontRouter = { navigationSequence: 1, isOpening: () => false };
+      const settle = async () => {
+        for (let step = 0; step < 40; step++) await Promise.resolve();
+      };
+      const runLaterTasks = async () => {
+        for (const task of laterTasks.splice(0)) task();
+        await settle();
+      };
+      await harness.runtime.navigateSPA("/kept");
+      harness.historyCalls.length = 0;
+
+      void harness.runtime.navigateSPA("/slow");
+      void harness.runtime.navigateSPA("/kept");
+      await settle();
+      assertEquals(harness.historyCalls, []);
+      harness.window.location.href = "https://veryfront.test/kept";
+      await runLaterTasks();
+      assertEquals(harness.historyCalls, [{ method: "replace", href: "/kept" }]);
+
+      void harness.runtime.navigateSPA("/slow");
+      void harness.runtime.navigateSPA("/kept");
+      await settle();
+      await harness.runtime.navigateSPA("/other");
+      await runLaterTasks();
+      assertEquals(harness.historyCalls.slice(1), [{ method: "push", href: "/other" }]);
     });
 
     it("keeps the hash of an entry when both routers leave going back to the browser", async () => {

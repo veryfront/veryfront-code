@@ -818,7 +818,13 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       currentAbortController = null;
       const startNext = startNextNavigation;
       startNextNavigation = undefined;
-      if (startNext) void startNext();
+      const newest = navigationCount;
+      if (startNext && window.veryFrontRouter) {
+        // The other router can get the same click after this one.
+        setTimeout(() => {
+          if (newest === navigationCount) void startNext();
+        }, 0);
+      } else if (startNext) void startNext();
       else processPageDataPrefetchQueue();
     }
   }
