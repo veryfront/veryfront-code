@@ -25340,7 +25340,7 @@ export const connectors: IntegrationConfig[] = [
     "name": "folk",
     "displayName": "folk",
     "icon": "folk.svg",
-    "description": "Manage people, companies, and groups in folk CRM",
+    "description": "Manage people, companies, groups, objects, notes and tasks in folk CRM",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -25364,6 +25364,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List People",
       "description": "List people",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.folk.app/v1/people",
@@ -25403,6 +25404,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Person",
       "description": "Get person",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.folk.app/v1/people/{personId}",
@@ -25421,18 +25423,37 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Person",
       "description": "Create person",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.folk.app/v1/people",
         "body": {
           "firstName": { "type": "string", "description": "First name" },
           "lastName": { "type": "string", "description": "Last name" },
-          "emails": { "type": "array", "description": 'Email addresses, e.g. ["jane@acme.com"]' },
+          "emails": {
+            "type": "array",
+            "description": 'Email addresses, e.g. ["jane@acme.com"]',
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": 'Email addresses, e.g. ["jane@acme.com"]',
+            },
+          },
           "jobTitle": { "type": "string", "description": "Job title" },
           "description": { "type": "string", "description": "Free-text description" },
           "groups": {
             "type": "array",
             "description": 'Group IDs to add the person to, e.g. [{ "id": "grp_..." }]',
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "minLength": 40, "maxLength": 40 } },
+                "required": ["id"],
+                "additionalProperties": false,
+              },
+              "description": 'Group IDs to add the person to, e.g. [{ "id": "grp_..." }]',
+            },
           },
         },
         "response": { "transform": "data" },
@@ -25442,6 +25463,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Person",
       "description": "Update person",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://api.folk.app/v1/people/{personId}",
@@ -25456,7 +25478,15 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "firstName": { "type": "string", "description": "First name" },
           "lastName": { "type": "string", "description": "Last name" },
-          "emails": { "type": "array", "description": "Email addresses" },
+          "emails": {
+            "type": "array",
+            "description": "Email addresses",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Email addresses",
+            },
+          },
           "jobTitle": { "type": "string", "description": "Job title" },
           "description": { "type": "string", "description": "Free-text description" },
         },
@@ -25467,6 +25497,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Companies",
       "description": "List companies",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.folk.app/v1/companies",
@@ -25490,16 +25521,35 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Company",
       "description": "Create company",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.folk.app/v1/companies",
         "body": {
           "name": { "type": "string", "description": "Company name", "required": true },
           "description": { "type": "string", "description": "Free-text description" },
-          "urls": { "type": "array", "description": 'Company URLs, e.g. ["https://acme.com"]' },
+          "urls": {
+            "type": "array",
+            "description": 'Company URLs, e.g. ["https://acme.com"]',
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": 'Company URLs, e.g. ["https://acme.com"]',
+            },
+          },
           "groups": {
             "type": "array",
             "description": 'Group IDs to add the company to, e.g. [{ "id": "grp_..." }]',
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "minLength": 40, "maxLength": 40 } },
+                "required": ["id"],
+                "additionalProperties": false,
+              },
+              "description": 'Group IDs to add the company to, e.g. [{ "id": "grp_..." }]',
+            },
           },
         },
         "response": { "transform": "data" },
@@ -25509,6 +25559,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Groups",
       "description": "List groups",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.folk.app/v1/groups",
@@ -25523,6 +25574,812 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "Cursor from a previous response for pagination",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__get_company",
+      "name": "Get Company",
+      "description": "Get a company",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.folk.app/v1/companies/{companyId}",
+        "params": {
+          "companyId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk company ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__update_company",
+      "name": "Update Company",
+      "description": "Update a company",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.folk.app/v1/companies/{companyId}",
+        "params": {
+          "companyId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk company ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": {
+            "type": "string",
+            "description": "Company name",
+            "inputSchema": { "type": "string", "maxLength": 1000, "description": "Company name" },
+          },
+          "description": {
+            "type": "string",
+            "description": "Free-text description",
+            "inputSchema": {
+              "type": "string",
+              "maxLength": 5000,
+              "description": "Free-text description",
+            },
+          },
+          "industry": {
+            "type": "string",
+            "description": "Industry",
+            "inputSchema": { "type": "string", "maxLength": 1000, "description": "Industry" },
+          },
+          "employeeRange": {
+            "type": "string",
+            "description": "Employee range",
+            "inputSchema": {
+              "type": "string",
+              "enum": [
+                "1-10",
+                "11-50",
+                "51-200",
+                "201-500",
+                "501-1000",
+                "1001-5000",
+                "5001-10000",
+                "10000+",
+              ],
+              "description": "Employee range",
+            },
+          },
+          "emails": {
+            "type": "array",
+            "description": "Email addresses; the first is primary. Replaces the current list",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "maxLength": 254 },
+              "maxItems": 20,
+              "description": "Email addresses; the first is primary. Replaces the current list",
+            },
+          },
+          "phones": {
+            "type": "array",
+            "description": "Phone numbers; the first is primary. Replaces the current list",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "maxLength": 30 },
+              "maxItems": 20,
+              "description": "Phone numbers; the first is primary. Replaces the current list",
+            },
+          },
+          "urls": {
+            "type": "array",
+            "description": "URLs; the first is primary. Replaces the current list",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "maxLength": 2048 },
+              "maxItems": 20,
+              "description": "URLs; the first is primary. Replaces the current list",
+            },
+          },
+          "addresses": {
+            "type": "array",
+            "description": "Addresses; the first is primary. Replaces the current list",
+            "inputSchema": {
+              "type": "array",
+              "items": { "type": "string", "maxLength": 500 },
+              "maxItems": 20,
+              "description": "Addresses; the first is primary. Replaces the current list",
+            },
+          },
+          "groups": {
+            "type": "array",
+            "description":
+              "Groups the company must be in after the update, replacing its current groups; leave out to keep them",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "minLength": 40, "maxLength": 40 } },
+                "required": ["id"],
+                "additionalProperties": false,
+              },
+              "maxItems": 100,
+              "description":
+                "Groups the company must be in after the update, replacing its current groups; leave out to keep them",
+            },
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__list_notes",
+      "name": "List Notes",
+      "description": "List notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.folk.app/v1/notes",
+        "params": {
+          "entity.id": {
+            "type": "string",
+            "in": "query",
+            "description": "Only notes linked to this person, company or object ID",
+          },
+          "query": {
+            "type": "string",
+            "in": "query",
+            "description": "Full-text search in note content",
+          },
+          "createdAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Only notes created after this ISO 8601 date-time",
+          },
+          "createdBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Only notes created before this ISO 8601 date-time",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to return (1-100)",
+            "default": 20,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from a previous response for pagination",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__get_note",
+      "name": "Get Note",
+      "description": "Get a note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.folk.app/v1/notes/{noteId}",
+        "params": {
+          "noteId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk note ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__create_note",
+      "name": "Create Note",
+      "description": "Create a note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.folk.app/v1/notes",
+        "body": {
+          "entity": {
+            "type": "object",
+            "description":
+              'Person, company or object the note is linked to, e.g. { "id": "per_..." }',
+            "inputSchema": {
+              "type": "object",
+              "properties": { "id": { "type": "string", "minLength": 40, "maxLength": 40 } },
+              "required": ["id"],
+              "additionalProperties": false,
+              "description":
+                'Person, company or object the note is linked to, e.g. { "id": "per_..." }',
+            },
+            "required": true,
+          },
+          "visibility": {
+            "type": "string",
+            "description": "public (whole workspace) or private (only you)",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["public", "private"],
+              "description": "public (whole workspace) or private (only you)",
+            },
+            "required": true,
+          },
+          "content": {
+            "type": "string",
+            "description": "Note content in plain text or markdown",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100000,
+              "description": "Note content in plain text or markdown",
+            },
+            "required": true,
+          },
+          "parentNote": {
+            "type": "object",
+            "description": 'Parent note when this note is a reply, e.g. { "id": "nte_..." }',
+            "inputSchema": {
+              "type": "object",
+              "properties": { "id": { "type": "string", "minLength": 40, "maxLength": 40 } },
+              "required": ["id"],
+              "additionalProperties": false,
+              "description": 'Parent note when this note is a reply, e.g. { "id": "nte_..." }',
+            },
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__update_note",
+      "name": "Update Note",
+      "description": "Update a note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.folk.app/v1/notes/{noteId}",
+        "params": {
+          "noteId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk note ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "content": {
+            "type": "string",
+            "description": "Note content in plain text or markdown",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100000,
+              "description": "Note content in plain text or markdown",
+            },
+          },
+          "visibility": {
+            "type": "string",
+            "description": "public (whole workspace) or private (only you)",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["public", "private"],
+              "description": "public (whole workspace) or private (only you)",
+            },
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__list_tasks",
+      "name": "List Tasks",
+      "description": "List tasks",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.folk.app/v1/tasks",
+        "params": {
+          "onlyAssignedToMe": {
+            "type": "string",
+            "in": "query",
+            "description": '"true" to list only tasks assigned to the API key owner',
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to return (1-100)",
+            "default": 20,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from a previous response for pagination",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__get_task",
+      "name": "Get Task",
+      "description": "Get a task",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.folk.app/v1/tasks/{taskId}",
+        "params": {
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk task ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__create_task",
+      "name": "Create Task",
+      "description": "Create a task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.folk.app/v1/tasks",
+        "body": {
+          "entity": {
+            "type": "object",
+            "description":
+              'Person, company or object the task is linked to, e.g. { "id": "per_..." }',
+            "inputSchema": {
+              "type": "object",
+              "properties": { "id": { "type": "string", "minLength": 40, "maxLength": 40 } },
+              "required": ["id"],
+              "additionalProperties": false,
+              "description":
+                'Person, company or object the task is linked to, e.g. { "id": "per_..." }',
+            },
+            "required": true,
+          },
+          "title": {
+            "type": "string",
+            "description": "Task title",
+            "inputSchema": { "type": "string", "maxLength": 255, "description": "Task title" },
+            "required": true,
+          },
+          "dueAt": {
+            "type": "string",
+            "description": "Due date (YYYY-MM-DD)",
+            "inputSchema": {
+              "type": "string",
+              "maxLength": 10,
+              "format": "date",
+              "minLength": 10,
+              "description": "Due date (YYYY-MM-DD)",
+            },
+            "required": true,
+          },
+          "dueTime": {
+            "type": "string",
+            "description": "Due time (HH:mm)",
+            "inputSchema": {
+              "type": "string",
+              "maxLength": 5,
+              "minLength": 5,
+              "description": "Due time (HH:mm)",
+            },
+          },
+          "description": {
+            "type": "string",
+            "description": "Task description in markdown",
+            "inputSchema": {
+              "type": "string",
+              "maxLength": 10000,
+              "description": "Task description in markdown",
+            },
+          },
+          "recurrenceFrequency": {
+            "type": "string",
+            "description": "Recurrence frequency; leave out for a one-off task",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["weekday", "weekly", "biweekly", "monthly", "quarterly", "yearly"],
+              "description": "Recurrence frequency; leave out for a one-off task",
+            },
+          },
+          "assignedUsers": {
+            "type": "array",
+            "description":
+              "Assigned users by id or by email, not both; defaults to the API key owner",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string", "minLength": 40, "maxLength": 40 },
+                  "email": { "type": "string", "maxLength": 254 },
+                },
+                "additionalProperties": false,
+              },
+              "maxItems": 50,
+              "description":
+                "Assigned users by id or by email, not both; defaults to the API key owner",
+            },
+          },
+          "isPublic": {
+            "type": "boolean",
+            "description": "Visible to the whole workspace (true) or only to assignees (false)",
+            "inputSchema": {
+              "type": "boolean",
+              "description": "Visible to the whole workspace (true) or only to assignees (false)",
+            },
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__update_task",
+      "name": "Update Task",
+      "description": "Update a task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.folk.app/v1/tasks/{taskId}",
+        "params": {
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk task ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "title": {
+            "type": "string",
+            "description": "Task title",
+            "inputSchema": { "type": "string", "maxLength": 255, "description": "Task title" },
+          },
+          "dueAt": {
+            "type": "string",
+            "description": "Due date (YYYY-MM-DD)",
+            "inputSchema": {
+              "type": "string",
+              "maxLength": 10,
+              "format": "date",
+              "minLength": 10,
+              "description": "Due date (YYYY-MM-DD)",
+            },
+          },
+          "dueTime": {
+            "type": "string",
+            "description": "Due time (HH:mm)",
+            "inputSchema": {
+              "type": "string",
+              "maxLength": 5,
+              "minLength": 5,
+              "description": "Due time (HH:mm)",
+            },
+          },
+          "description": {
+            "type": "string",
+            "description": "Task description in markdown",
+            "inputSchema": {
+              "type": "string",
+              "maxLength": 10000,
+              "description": "Task description in markdown",
+            },
+          },
+          "recurrenceFrequency": {
+            "type": "string",
+            "description": "Recurrence frequency; leave out for a one-off task",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["weekday", "weekly", "biweekly", "monthly", "quarterly", "yearly"],
+              "description": "Recurrence frequency; leave out for a one-off task",
+            },
+          },
+          "assignedUsers": {
+            "type": "array",
+            "description":
+              "Assigned users by id or by email, not both; defaults to the API key owner",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string", "minLength": 40, "maxLength": 40 },
+                  "email": { "type": "string", "maxLength": 254 },
+                },
+                "additionalProperties": false,
+              },
+              "maxItems": 50,
+              "description":
+                "Assigned users by id or by email, not both; defaults to the API key owner",
+            },
+          },
+          "isPublic": {
+            "type": "boolean",
+            "description": "Visible to the whole workspace (true) or only to assignees (false)",
+            "inputSchema": {
+              "type": "boolean",
+              "description": "Visible to the whole workspace (true) or only to assignees (false)",
+            },
+          },
+          "entity": {
+            "type": "object",
+            "description": "Move the task to this person, company or object",
+            "inputSchema": {
+              "type": "object",
+              "properties": { "id": { "type": "string", "minLength": 40, "maxLength": 40 } },
+              "required": ["id"],
+              "additionalProperties": false,
+              "description": "Move the task to this person, company or object",
+            },
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__mark_task_done",
+      "name": "Mark Task Done",
+      "description": "Mark a task as done",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.folk.app/v1/tasks/{taskId}/mark-as-done",
+        "params": {
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk task ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "completedAt": {
+            "type": "string",
+            "description": "Completion time (ISO 8601 date-time)",
+            "inputSchema": {
+              "type": "string",
+              "maxLength": 30,
+              "format": "date-time",
+              "description": "Completion time (ISO 8601 date-time)",
+            },
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__list_objects",
+      "name": "List Objects",
+      "description": "List group objects",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.folk.app/v1/groups/{groupId}/{objectType}",
+        "params": {
+          "groupId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk group ID",
+            "required": true,
+          },
+          "objectType": {
+            "type": "string",
+            "in": "path",
+            "description": "Object type name as shown in folk, e.g. Deals (case-sensitive)",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to return (1-100)",
+            "default": 20,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from a previous response for pagination",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__get_object",
+      "name": "Get Object",
+      "description": "Get a group object",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.folk.app/v1/groups/{groupId}/{objectType}/{objectId}",
+        "params": {
+          "groupId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk group ID",
+            "required": true,
+          },
+          "objectType": {
+            "type": "string",
+            "in": "path",
+            "description": "Object type name as shown in folk, e.g. Deals (case-sensitive)",
+            "required": true,
+          },
+          "objectId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk object ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__create_object",
+      "name": "Create Object",
+      "description": "Create a group object",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.folk.app/v1/groups/{groupId}/{objectType}",
+        "params": {
+          "groupId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk group ID",
+            "required": true,
+          },
+          "objectType": {
+            "type": "string",
+            "in": "path",
+            "description": "Object type name as shown in folk, e.g. Deals (case-sensitive)",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": {
+            "type": "string",
+            "description": "Object name",
+            "inputSchema": { "type": "string", "maxLength": 1000, "description": "Object name" },
+          },
+          "companies": {
+            "type": "array",
+            "description":
+              'Linked companies, e.g. [{ "id": "com_..." }]; companies outside the group are ignored',
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "minLength": 40, "maxLength": 40 } },
+                "required": ["id"],
+                "additionalProperties": false,
+              },
+              "maxItems": 20,
+              "description":
+                'Linked companies, e.g. [{ "id": "com_..." }]; companies outside the group are ignored',
+            },
+          },
+          "people": {
+            "type": "array",
+            "description":
+              'Linked people, e.g. [{ "id": "per_..." }]; people outside the group are ignored',
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "minLength": 40, "maxLength": 40 } },
+                "required": ["id"],
+                "additionalProperties": false,
+              },
+              "maxItems": 20,
+              "description":
+                'Linked people, e.g. [{ "id": "per_..." }]; people outside the group are ignored',
+            },
+          },
+          "customFieldValues": {
+            "type": "object",
+            "description":
+              'Custom field values by field name, e.g. { "Stage": "Won" }. Select fields take exact option labels; an unknown label creates a new option',
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": true,
+              "description":
+                'Custom field values by field name, e.g. { "Stage": "Won" }. Select fields take exact option labels; an unknown label creates a new option',
+            },
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "folk__update_object",
+      "name": "Update Object",
+      "description": "Update a group object",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.folk.app/v1/groups/{groupId}/{objectType}/{objectId}",
+        "params": {
+          "groupId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk group ID",
+            "required": true,
+          },
+          "objectType": {
+            "type": "string",
+            "in": "path",
+            "description": "Object type name as shown in folk, e.g. Deals (case-sensitive)",
+            "required": true,
+          },
+          "objectId": {
+            "type": "string",
+            "in": "path",
+            "description": "folk object ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": {
+            "type": "string",
+            "description": "Object name",
+            "inputSchema": { "type": "string", "maxLength": 1000, "description": "Object name" },
+          },
+          "companies": {
+            "type": "array",
+            "description":
+              'Linked companies, e.g. [{ "id": "com_..." }]; companies outside the group are ignored',
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "minLength": 40, "maxLength": 40 } },
+                "required": ["id"],
+                "additionalProperties": false,
+              },
+              "maxItems": 20,
+              "description":
+                'Linked companies, e.g. [{ "id": "com_..." }]; companies outside the group are ignored',
+            },
+          },
+          "people": {
+            "type": "array",
+            "description":
+              'Linked people, e.g. [{ "id": "per_..." }]; people outside the group are ignored',
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "minLength": 40, "maxLength": 40 } },
+                "required": ["id"],
+                "additionalProperties": false,
+              },
+              "maxItems": 20,
+              "description":
+                'Linked people, e.g. [{ "id": "per_..." }]; people outside the group are ignored',
+            },
+          },
+          "customFieldValues": {
+            "type": "object",
+            "description":
+              'Custom field values by field name, e.g. { "Stage": "Won" }. Select fields take exact option labels; an unknown label creates a new option',
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": true,
+              "description":
+                'Custom field values by field name, e.g. { "Stage": "Won" }. Select fields take exact option labels; an unknown label creates a new option',
+            },
           },
         },
         "response": { "transform": "data" },
