@@ -6,6 +6,7 @@
 
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 
 export interface ReleaseCheckQueueOptions {
   /** How long the work for one release may take. */
@@ -40,9 +41,11 @@ export class ReleaseCheckQueue {
     this.pending.add(release);
     this.last = this.last.then(async () => {
       const cancel = new AbortController();
-      const timer = setTimeout(
-        () => cancel.abort(new Error("The check of the release took too long")),
-        this.options.timeoutMs,
+      const timer = runOutsideRequests(() =>
+        setTimeout(
+          () => cancel.abort(new Error("The check of the release took too long")),
+          this.options.timeoutMs,
+        )
       );
       try {
         await awaitAbortable(work(cancel.signal), cancel.signal);

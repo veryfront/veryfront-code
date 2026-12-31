@@ -49,6 +49,7 @@ const FILES: Record<string, string> = {
     mark("data")
   } return { props: {} }; }\n`,
   "pages/item/[id].tsx": PAGE.replaceAll("../lib", "../../lib"),
+  "pages/words.mdx": "# Metadata\n\nAll of `* from` and metadata is shown; export metadata too.\n",
   "pages/note.mdx": `import { Card } from "../components/Card.tsx";\n\n# Note\n\n<Card />\n`,
 };
 
@@ -74,6 +75,22 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
   "pages/loose.mdx": ["# Loose\n\n<Card />\n", 'the component "Card" without an import in MDX'],
   "pages/meta.mdx": [
     `export function generateMetadata() { return { title: "t" }; }\n\n# Meta\n`,
+    "metadata in MDX that is not plain frontmatter",
+  ],
+  "pages/meta-list.mdx": [
+    `import { info } from "../lib/info.ts";\n\nexport {\n  info as metadata\n}\n\n# Meta\n`,
+    "metadata in MDX that is not plain frontmatter",
+  ],
+  "pages/meta-all.mdx": [
+    `export * from "../lib/info.ts";\n\n# Meta\n`,
+    "metadata in MDX that is not plain frontmatter",
+  ],
+  "pages/meta-line.mdx": [
+    `export const size = 1; export const metadata = { title: "t" };\n\n# Meta\n`,
+    "metadata in MDX that is not plain frontmatter",
+  ],
+  "pages/meta-second.mdx": [
+    `export const size = 1, metadata = { title: "t" };\n\n# Meta\n`,
     "metadata in MDX that is not plain frontmatter",
   ],
   "pages/limit.mdx": [
@@ -191,6 +208,7 @@ describe("rendering/isolated-page-check", () => {
       ...Object.fromEntries(sources),
       "lib/body.mdx": "# Body\n\n<Lost />\n",
       "lib/long.md": LONG,
+      "lib/info.ts": `export const info = { title: "t" };\n`,
       "lib/aliases.md": ALIASES,
       "lib/together.md": LONG_TOGETHER,
       "lib/Capital.MDX": "# Capital\n\n<Missing />\n",
@@ -205,6 +223,7 @@ describe("rendering/isolated-page-check", () => {
         "pages/index.tsx": [],
         "pages/item/[id].tsx": [],
         "pages/note.mdx": [],
+        "pages/words.mdx": [],
         ...Object.fromEntries(problems),
       });
       assertEquals(takeEvaluatedOnHost(), []);
@@ -379,11 +398,11 @@ describe("rendering/isolated-page-check", () => {
     const release = { projectId: "page-check-pages-production", releaseId: "release-1" };
     const page = (path: string, problem: string) => ({
       ...release,
-      page: `/page-check-pages-production/${path}`,
+      page: path,
       problems: [problem],
     });
     assertEquals(await visitStoredProject({ name: "page-check", stage: "check" }, 3), [
-      { ...release, pageCount: 7, readyCount: 5 },
+      { ...release, pageCount: 8, readyCount: 6 },
       page("pages/broken.tsx", "a module that does not build"),
       page("pages/lost.mdx", "layouts or packages that cannot be read"),
     ]);
@@ -405,7 +424,7 @@ describe("rendering/isolated-page-check", () => {
     assertEquals(logged.map(({ page, problems, readyCount }) => [page, problems, readyCount]), [
       [undefined, undefined, 2],
       [
-        "/page-check-layouts-app-production/app/outer/inner/page.tsx",
+        "app/outer/inner/page.tsx",
         ["a server layout below a client layout"],
         undefined,
       ],

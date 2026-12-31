@@ -799,7 +799,7 @@ export class Renderer {
       async (abortSignal) => {
         const { pipeline } = this.createServicesForContext(ctx);
         const pages = await pipeline.checkIsolatedRender({ ...checkOptions, abortSignal });
-        logIsolatedRenderCheck({ projectId, releaseId }, pages);
+        logIsolatedRenderCheck({ projectId, releaseId }, pages, ctx.projectDir);
       },
       (error) =>
         logger.warn("Isolated render check failed", {

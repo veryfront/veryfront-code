@@ -7,6 +7,7 @@
  * @module rendering/orchestrator/isolated-page-check
  */
 
+import { relative } from "#veryfront/compat/path";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import { rendererLogger as logger, throwIfAborted } from "#veryfront/utils";
 import {
@@ -17,7 +18,6 @@ import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
 import { allIsolatedRenderBlockers } from "./isolated-render-blockers/index.ts";
 import {
   type IsolatedPageModulesInput,
-  mayExportMetadata,
   prepareIsolatedPageModules,
 } from "./isolated-page-render.ts";
 import type { IsolatedRenderSupportInput } from "./isolated-render-blockers/types.ts";
@@ -60,6 +60,13 @@ function isRenderData(value: unknown): boolean {
   return accepts(value, 0);
 }
 
+/**
+ * An export that names metadata or passes on another module. Compiled code starts
+ * each statement on a line of its own, which text of the page never does. The
+ * headings are an export that compiling adds.
+ */
+const EXPORTS_METADATA = /^export\b(?! const headings = \[)(?:\s*\*|[^;]*metadata)/im;
+
 /** Whether compiling reads the file as MDX: any content but a name that ends in `.md`. */
 const isMdx = (path: string): boolean => /\.mdx?$/i.test(path) && !path.endsWith(".md");
 
@@ -90,7 +97,7 @@ export async function checkIsolatedPage(
       checkedSources,
     });
     // Whether its value can leave the worker is only known once it has run.
-    if (contentBundle && mayExportMetadata(contentBundle)) {
+    if (contentBundle && EXPORTS_METADATA.test(contentBundle.compiledCode)) {
       return ["metadata in MDX that is not plain frontmatter"];
     }
     const { frontmatter } = input.pageInfo.entity;
@@ -132,6 +139,7 @@ let sink: CheckSink = logSink;
 export function logIsolatedRenderCheck(
   release: { projectId: string | undefined; releaseId: string },
   pages: readonly IsolatedPageCheckResult[],
+  projectDir: string,
 ): void {
   const ready = pages.filter(({ problems }) => problems.length === 0);
   sink("Isolated render check", {
@@ -141,7 +149,11 @@ export function logIsolatedRenderCheck(
   });
   for (const { path, problems } of pages) {
     if (problems.length > 0) {
-      sink("Isolated render check of a page", { ...release, page: path, problems });
+      sink("Isolated render check of a page", {
+        ...release,
+        page: relative(projectDir, path),
+        problems,
+      });
     }
   }
 }
