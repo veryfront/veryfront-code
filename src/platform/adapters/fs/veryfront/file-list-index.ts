@@ -1,4 +1,5 @@
 import { logger as baseLogger } from "#veryfront/utils";
+import { IMMUTABLE_L1_MAX_TTL_MS } from "#veryfront/cache/immutable-l1.ts";
 import type { ResolvedContentContext } from "./types.ts";
 
 const logger = baseLogger.component("read-operations");
@@ -146,23 +147,25 @@ export class FileListIndex {
    *
    * Same contract as `isKnownMissing`: memory only, and `undefined` for
    * anything short of a fresh index for the same scope and source snapshot.
+   * Served content is also no older than the immutable L1 bound.
    */
   peekContent(
     normalizedPath: string,
     cacheKey?: string,
     contentContext?: ResolvedContentContext | null,
   ): string | undefined {
-    if (!this.isFreshFor(cacheKey, contentContext)) return undefined;
+    if (!this.isFreshFor(cacheKey, contentContext, IMMUTABLE_L1_MAX_TTL_MS)) return undefined;
     return this.index!.get(normalizedPath);
   }
 
   private isFreshFor(
     cacheKey?: string,
     contentContext?: ResolvedContentContext | null,
+    maxAgeMs = INDEX_STALENESS_LIMIT_MS,
   ): boolean {
     if (!this.index || !this.pathSet || !this.indexFresh) return false;
     if (this.indexScopeKey !== (cacheKey ?? null)) return false;
-    if (Date.now() - this.indexBuiltAt >= INDEX_STALENESS_LIMIT_MS) return false;
+    if (Date.now() - this.indexBuiltAt >= maxAgeMs) return false;
     if (
       this.indexSnapshotVersion === undefined ||
       this.indexSnapshotVersion !== this.getSnapshotVersion?.()

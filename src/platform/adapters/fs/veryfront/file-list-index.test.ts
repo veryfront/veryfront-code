@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { IMMUTABLE_L1_MAX_TTL_MS } from "#veryfront/cache/immutable-l1.ts";
 import { FileListIndex } from "./file-list-index.ts";
 
 describe("platform/adapters/fs/veryfront/file-list-index", () => {
@@ -429,6 +430,24 @@ describe("platform/adapters/fs/veryfront/file-list-index", () => {
         { status: "unavailable", fresh: false },
         "a too-stale in-memory index must be discarded rather than served",
       );
+    });
+  });
+
+  describe("peekContent", () => {
+    it("serves indexed content only within the immutable L1 bound", async () => {
+      const index = new FileListIndex(
+        () => Promise.resolve([{ path: "a.ts", content: "content-a" }]),
+        () => 1,
+      );
+      assertEquals(index.peekContent("a.ts"), undefined, "no index built yet");
+
+      assertEquals(await index.lookup("a.ts"), "content-a");
+      assertEquals(index.peekContent("a.ts"), "content-a");
+
+      (index as unknown as { indexBuiltAt: number }).indexBuiltAt = Date.now() -
+        (IMMUTABLE_L1_MAX_TTL_MS + 1);
+      assertEquals(index.peekContent("a.ts"), undefined, "older than the L1 bound");
+      assertEquals(index.isKnownMissing("b.ts"), true, "known-missing keeps its own limit");
     });
   });
 });
