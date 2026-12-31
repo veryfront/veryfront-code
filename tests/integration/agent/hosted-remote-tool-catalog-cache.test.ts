@@ -182,7 +182,13 @@ describe("hosted remote tool catalog per-run cache", () => {
         await withMockFetch(async (input, init) => {
           // Observe the transport synchronously, before reading the request body yields.
           const body = init?.body;
-          if (typeof body !== "string" || JSON.parse(body).params?.name !== PROFILE_TOOL) {
+          const message = typeof body === "string" ? JSON.parse(body) : undefined;
+          if (message?.method === "tools/list") {
+            const response = await respond(input, init);
+            order.push("catalog answered");
+            return response;
+          }
+          if (message?.params?.name !== PROFILE_TOOL) {
             return respond(input, init);
           }
           order.push("profile dispatched");
@@ -211,7 +217,22 @@ describe("hosted remote tool catalog per-run cache", () => {
           });
           try {
             assertEquals(server.count("tools/list"), 1);
-            assertEquals(order, ["profile dispatched", "normalize", "profile answered"]);
+            if (admitted) {
+              // A bound hosted run requests the profile while the catalog is listed.
+              assertEquals(order[0], "profile dispatched");
+              assertEquals(
+                order.indexOf("profile dispatched") < order.indexOf("catalog answered"),
+                true,
+              );
+              assertEquals(order.filter((step) => step === "normalize"), ["normalize"]);
+            } else {
+              assertEquals(order, [
+                "catalog answered",
+                "profile dispatched",
+                "normalize",
+                "profile answered",
+              ]);
+            }
             assertEquals(phases, [
               "chat.listRemoteTools",
               "chat.fetchRemoteCatalog",
@@ -284,6 +305,29 @@ describe("hosted remote tool catalog per-run cache", () => {
 
     assertEquals(server.count("tools/list"), 1);
     assertEquals(server.count(`tools/call ${RUN_TOOL}`), 4);
+  });
+
+  it("requests the access profile while the catalog listing is in flight", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: null };
+    const sources = createRun(scope);
+    const context = { ...runContext(scope), runIdBindsToolAuthorization: true };
+    let release!: () => void;
+    server.listGate = new Promise((resolve) => release = resolve);
+
+    await withMockFetch(fakeFetch(server), async () => {
+      const step = prepareStep(sources, context);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assertEquals(server.count("tools/list"), 1);
+      assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
+      release();
+      assertEquals(await step, [RUN_TOOL]);
+      assertEquals(await callRunTool(sources, context), { status: "completed" });
+      assertEquals(await prepareStep(sources, context), [RUN_TOOL]);
+    });
+
+    assertEquals(server.count("tools/list"), 1);
+    assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
   });
 
   it("refetches the catalog when the project or branch changes", async () => {

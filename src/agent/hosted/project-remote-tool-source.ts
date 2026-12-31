@@ -799,6 +799,12 @@ function createHostedProjectRemoteToolSourceFromConfig(
   if (server.kind === "veryfront-api") markTrustedPlatformSource(source);
   const isPlatform = server.kind === "veryfront-api" || server.kind === "veryfront-studio";
   let accessProfileToolName = "veryfront__get_tool_access_profile";
+  const traceRemoteTools = Object.hasOwn(input, "traceRemoteTools")
+    ? input.traceRemoteTools
+    : undefined;
+  const resolveVisibility = server.kind === "veryfront-api"
+    ? createCachedVeryfrontApiToolVisibility(traceRemoteTools)
+    : undefined;
   const discoverySource = server.kind === "veryfront-api"
     ? inheritRemoteCallPreparation(
       source,
@@ -806,7 +812,20 @@ function createHostedProjectRemoteToolSourceFromConfig(
         id: source.id,
         ...forwardDispose(source),
         async listTools(context?: ToolExecutionContext) {
-          const definitions = await source.listTools(context);
+          const listing = source.listTools(context);
+          // Every fetched listing is filtered by the access profile. A hosted
+          // run bound to this deployment's API knows the operation's name
+          // before the listing, so the profile request overlaps it. A listing
+          // that names another operation still fetches under that name.
+          if (context?.runIdBindsToolAuthorization === true) {
+            resolveVisibility?.prefetch({
+              source,
+              projectId: context.projectId ?? null,
+              context,
+              profileToolName: accessProfileToolName,
+            });
+          }
+          const definitions = await listing;
           accessProfileToolName = resolveVeryfrontApiToolAccessProfileToolName(definitions);
           return definitions;
         },
@@ -848,12 +867,6 @@ function createHostedProjectRemoteToolSourceFromConfig(
       : {}),
     ...(onProjectSwitch !== undefined ? { onProjectSwitch } : {}),
   });
-  const traceRemoteTools = Object.hasOwn(input, "traceRemoteTools")
-    ? input.traceRemoteTools
-    : undefined;
-  const resolveVisibility = server.kind === "veryfront-api"
-    ? createCachedVeryfrontApiToolVisibility(traceRemoteTools)
-    : undefined;
   const hostedSource = createRunCachedHostedProjectRemoteToolSource(
     {
       source: policySource,
