@@ -1037,7 +1037,11 @@ describe("ReadOperations", () => {
     };
 
     it("serves indexed release files from memory without a persistent cache lookup", async () => {
-      assertEquals(await readIndexedReleaseFiles(5_000), { lookups: 0, writes: 0, apiFetchCount: 0 });
+      assertEquals(await readIndexedReleaseFiles(5_000), {
+        lookups: 0,
+        writes: 0,
+        apiFetchCount: 0,
+      });
     });
 
     it("keeps the persistent cache lookup while the immutable L1 tier is disabled", async () => {
