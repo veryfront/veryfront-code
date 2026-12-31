@@ -1,0 +1,20 @@
+name: PR attribution
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+
+concurrency:
+  group: pr-attribution-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  attribution:
+    uses: ./.github/workflows/attribution-check.yml
