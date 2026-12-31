@@ -192,13 +192,16 @@ function compactPhonePattern(): RegExp {
   const end = String.raw`(?![\w+])`;
   const number = String.raw`\+[1-9]\d{7,14}${end}`;
   const operand = String.raw`\d+(?:\.\d+)?(?:e[+-]?\d+)?`;
+  const additions = String.raw`(?:[ \t]*\+\d+)+`;
   const tokens = [
     String.raw`(?<![\w+.-])([a-z][a-z\d+.-]*:\\?/\\?/)`,
-    String.raw`(?<![\w+./-])(?<!\d:)(?!24/7[ \t])\d+[-*/]\d+[ \t]+\+\d+`,
+    String
+      .raw`(?<![\w+./-])(?<!\d:)(?!(?:24/7|\d{1,2}-\d{1,2})[ \t])\d+[-*/]\d+(?=[ \t])${additions}`,
     String.raw`(?<![\w+./-])(?<!\d:)-?${operand}(?:[ \t]*\+${operand})+`,
-    String.raw`\([ \t]*\d+(?:[ \t]*[-+*/][ \t]*\d+)*[ \t]*\)[ \t]+\+\d+`,
-    String.raw`=[ \t]*\([ \t]*\w+(?:[ \t]*[-+*/][ \t]*\w+)*[ \t]*\)[ \t]+\+\d+`,
-    String.raw`\b[a-z_]\w*\[\d+\][ \t]+\+\d+`,
+    String.raw`\([ \t]*\d+(?:[ \t]*[-+*/][ \t]*\d+)*[ \t]*\)(?=[ \t])${additions}`,
+    String.raw`=[ \t]*\([ \t]*\w+(?:[ \t]*[-+*/][ \t]*\w+)*[ \t]*\)(?=[ \t])${additions}`,
+    String.raw`\b[a-z_]\w*\[\d+\](?=[ \t])${additions}`,
+    String.raw`${number}[ \t]*[*/][ \t]*${operand}[ \t]*=`,
     String.raw`(?<![\w)\]+-])(${number})`,
   ];
   return new RegExp(joinPrivateArray(tokens, "|"), "gi");
@@ -244,9 +247,9 @@ const CALL_ARGUMENTS = String.raw`\((?:[^();]|\([^();]*\))*\)`;
 const SOURCE_CALL = new RegExpConstructor(
   String.raw`^\+?[ \t]*${CALL_NAME}${CALL_ARGUMENTS}[ \t]*(?:[;{]|$)`,
 );
-const CONTROL_FLOW = /^\+?[ \t]*(?:if|while|switch)[ \t]*\([^;]*\)[ \t]*\{[ \t]*$/;
+const CONTROL_FLOW = /^\+?[ \t]*(?:if|while|switch)[ \t]*\([^;]*\)[ \t]*\{/;
 const TERMINATED_ASSIGNMENT = /^\+[ \t]*[A-Za-z_$][\w$]*[ \t]*=[^;]*;[ \t]*$/;
-const SOURCE_RETURN = /^\+?[ \t]*(?:return|throw|yield)[ \t]+\(?\+\d[^;]*;/;
+const SOURCE_RETURN = /^\+?[ \t]*(?:return|throw|yield)[ \t]+\(?\+\d[\d \t().+*/-]*;/;
 const BINDING = String.raw`[A-Za-z_$][\w$]*[ \t]*(?::[ \t]*[\w$.]+[ \t]*)?=`;
 const KEYWORD = String.raw`[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+`;
 const DECLARATION = new RegExpConstructor(String.raw`^${KEYWORD}${BINDING}`);
@@ -303,6 +306,7 @@ function containerBody(line: string, context: CodeContext): string {
   if (quotes !== context.quotes) {
     context.fence = "";
     context.listIndent = 0;
+    context.oldLines = context.newLines = 0;
     context.quotes = quotes;
   }
   const body = privateTextSlice(line, start);
@@ -797,7 +801,8 @@ export function createStreamingPIIFilter(json = false) {
     };
   }
   const boundary = /[^A-Z0-9_@.%+():/?=&[\]`\\\s-]|(?<![0-9)\]])\s/iy;
-  const declarationPrefix = /(?<=\b(?:export|const|let|var|return|throw|yield)|=)[ \t]/y;
+  const declarationPrefix =
+    /(?<=\b(?:export|const|let|var|return|throw|yield|if|while|switch)|=)[ \t]/y;
   const urlPrefix = /:\\?\/\\?\/$/;
   const urlEnd = /[\s<>"`|{}^]/;
   let inUrl = false;
