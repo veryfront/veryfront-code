@@ -10,6 +10,7 @@ import {
   recordReadyPages,
   startRenderTrial,
 } from "#veryfront/rendering/project-render-trial.ts";
+import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import { ProjectIsolationManager } from "./project-isolation.ts";
 
 describe("server/runtime-handler/project-isolation", () => {
@@ -188,6 +189,8 @@ describe("server/runtime-handler/project-isolation", () => {
       __setRenderTrialSinkForTests(() => {});
       Deno.env.set(PROJECT_RENDER_STAGES_ENV, "proj-id:trial");
       Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+      Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
+      await __resetPoolForTests();
       const manager = createManager({ circuitBreakerThreshold: 1 });
       try {
         recordReadyPages(release, [path]);
@@ -197,10 +200,9 @@ describe("server/runtime-handler/project-isolation", () => {
           environment: "production",
           path,
           page: path,
+          startedAt: performance.now(),
         };
-        await startRenderTrial(page)?.run(() => Promise.reject(new Error("failed")), {
-          elapsedMs: 0,
-        });
+        await startRenderTrial(page)?.run(() => Promise.reject(new Error("failed")));
         for (const slug of ["tried", "other"]) {
           manager.startRequest(slug);
           manager.completeRequest(slug, true);
@@ -215,6 +217,8 @@ describe("server/runtime-handler/project-isolation", () => {
         unsubscribe();
         Deno.env.delete(PROJECT_RENDER_STAGES_ENV);
         Deno.env.delete("WORKER_ISOLATION_PROCESS");
+        Deno.env.delete("WORKER_ISOLATION_ENABLED");
+        await __resetPoolForTests();
         __setRenderTrialSinkForTests(undefined);
         __resetRenderTrialsForTests();
       }

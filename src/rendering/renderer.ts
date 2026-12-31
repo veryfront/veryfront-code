@@ -491,6 +491,7 @@ export class Renderer {
         );
         const effectiveOptions = {
           ...options,
+          trialStartedAt: startTime,
           reactPeers,
           reactRuntimeCacheScope,
           releaseAssetManifest: releaseManifest,
@@ -558,7 +559,8 @@ export class Renderer {
           const ownPageKey = this.getSingleflightKey(slug, effectiveCtx);
           if (ownRenderPages.has(ownPageKey)) return await renderOwn();
           const result = await this.renderShared(
-            () => render(sharedOptions, cacheKey, false),
+            // The page may render again for the request's own address, so it renders here.
+            () => render({ ...sharedOptions, trialStartedAt: undefined }, cacheKey, false),
             callerSignal,
           );
           if (result === "dependent" || result === "failed") {

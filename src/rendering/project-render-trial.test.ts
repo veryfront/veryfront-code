@@ -1,13 +1,16 @@
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
-import { PERMISSION_DENIED, PROJECT_WORKER_RESTARTED } from "#veryfront/errors";
+import { PERMISSION_DENIED, SECURITY_VIOLATION, SERVICE_OVERLOADED } from "#veryfront/errors";
 import { redirect } from "#veryfront/data/helpers.ts";
 import {
   ProvisionalRender,
   ProvisionalRenderGate,
 } from "#veryfront/security/sandbox/provisional-render.ts";
-import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  __resetPoolForTests,
+  WorkerPoolLimitError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { isolatedRenderUnsupported, ProjectRenderError } from "./isolated-worker-render.ts";
 import { PROJECT_RENDER_STAGES_ENV } from "./project-render-stage.ts";
@@ -30,8 +33,11 @@ const PAGE = {
   environment: "production",
   path: "/one/pages/index.tsx",
   page: "pages/index.tsx",
+  /** Right now, whenever a try starts. */
+  get startedAt() {
+    return performance.now();
+  },
 };
-const NOW = { elapsedMs: 0 };
 
 describe("rendering/project-render-trial", () => {
   let logged: Record<string, unknown>[] = [];
@@ -40,14 +46,17 @@ describe("rendering/project-render-trial", () => {
     logged = [];
     setEnv(PROJECT_RENDER_STAGES_ENV, "one:trial,two:check");
     Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
     __setRenderTrialSinkForTests((_message, context) => logged.push(context));
     recordReadyPages(RELEASE, [PAGE.path]);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await __resetPoolForTests();
     deleteEnv(PROJECT_RENDER_STAGES_ENV);
     deleteEnv(RENDER_TRIAL_TIMEOUT_ENV);
     Deno.env.delete("WORKER_ISOLATION_PROCESS");
+    Deno.env.delete("WORKER_ISOLATION_ENABLED");
     __setRenderTrialSinkForTests(undefined);
     __resetRenderTrialsForTests();
   });
@@ -74,7 +83,7 @@ describe("rendering/project-render-trial", () => {
   async function tryWith(error: unknown, begun: boolean) {
     const trial = startRenderTrial(PAGE);
     assert(trial);
-    assertEquals(await trial.run(inWorker(fail(error), begun), NOW), undefined);
+    assertEquals(await trial.run(inWorker(fail(error), begun)), undefined);
     trial.renderedHere();
     const { outcome, reason } = logged.at(-1)!;
     return { outcome, reason, again: startRenderTrial(PAGE) !== undefined };
@@ -103,7 +112,7 @@ describe("rendering/project-render-trial", () => {
       const result = await trial.run((options) => {
         render = options.provisional;
         return Promise.resolve("document");
-      }, NOW);
+      });
       trial.renderedHere();
       assertEquals(result, { value: "document" });
       assertEquals(render?.state, "accepted");
@@ -130,6 +139,11 @@ describe("rendering/project-render-trial", () => {
     const full = new WorkerPoolLimitError("project_queue_full", "full");
     assertEquals(await tryWith(full, false), {
       outcome: "not-started",
+      reason: "service-overloaded (project_queue_full)",
+      again: true,
+    });
+    assertEquals(await tryWith(SERVICE_OVERLOADED.create({ detail: "retiring" }), false), {
+      outcome: "not-started",
       reason: "service-overloaded",
       again: true,
     });
@@ -139,14 +153,24 @@ describe("rendering/project-render-trial", () => {
       reason: "service-overloaded",
       again: true,
     });
-    assertEquals(await tryWith(PROJECT_WORKER_RESTARTED.create({ detail: "other" }), true), {
+    assertEquals(await tryWith(new WorkerPoolLimitError("wall_time_budget", "other"), true), {
       outcome: "interrupted",
-      reason: "project-worker-restarted",
+      reason: "project-worker-restarted (wall_time_budget)",
       again: true,
     });
+    // The page itself could be the reason for these.
+    for (const limit of ["memory_budget", "cpu_budget"] as const) {
+      assertEquals(await tryWith(new WorkerPoolLimitError(limit, "over"), true), {
+        outcome: "failed",
+        reason: `project-worker-restarted (${limit})`,
+        again: false,
+      });
+      __resetRenderTrialsForTests();
+      recordReadyPages(RELEASE, [PAGE.path]);
+    }
     assertEquals(await tryWith(full, true), {
       outcome: "failed",
-      reason: "service-overloaded",
+      reason: "service-overloaded (project_queue_full)",
       again: false,
     });
     assertEquals(recentRenderTrialFailure("one-slug", 1_000), "page-code");
@@ -169,6 +193,14 @@ describe("rendering/project-render-trial", () => {
     });
   });
 
+  it("renders a page here when a check refuses its worker, not the page", async () => {
+    assertEquals(await tryWith(SECURITY_VIOLATION.create({ detail: "worker" }), false), {
+      outcome: "failed",
+      reason: "security-violation",
+      again: false,
+    });
+  });
+
   it("passes on what the page or a security check decided", async () => {
     const redirected = new Error("redirect", { cause: redirect("/elsewhere") });
     for (const answer of [redirected, PERMISSION_DENIED.create({ detail: "no" })]) {
@@ -177,8 +209,8 @@ describe("rendering/project-render-trial", () => {
       const error = await assertRejects(() =>
         trial.run((options) => {
           render = options.provisional;
-          return Promise.reject(answer);
-        }, NOW)
+          return inWorker(fail(answer))(options);
+        })
       );
       assertEquals(error, answer);
       assertEquals(render?.state, "accepted");
@@ -198,7 +230,7 @@ describe("rendering/project-render-trial", () => {
         const ended = inWorker(end, true, gate)(options);
         assertEquals(gate.admitsRequest("POST", options.provisional.mark), false);
         return ended;
-      }, NOW);
+      });
       trial.renderedHere();
       assertEquals(result, undefined);
       assertEquals(logged.at(-1), {
@@ -220,7 +252,7 @@ describe("rendering/project-render-trial", () => {
       gate.add(options.provisional, () => true);
       gate.admitsRequest("POST", other.mark);
       return Promise.reject(options.provisional.signal.reason);
-    }, NOW);
+    });
     trial.renderedHere();
     assertEquals([logged[0]?.outcome, logged[0]?.reason], ["interrupted", "other-page-sends"]);
     assert(startRenderTrial(PAGE));
@@ -235,7 +267,7 @@ describe("rendering/project-render-trial", () => {
       createGate().add(given.provisional, () => true);
       return new Promise<never>(() => {});
     };
-    assertEquals(await trial.run(never, { elapsedMs: 9_000 }), undefined);
+    assertEquals(await trial.run(never), undefined);
     trial.renderedHere();
     assertEquals(options?.timeoutMs, 500);
     assertEquals(options?.abortSignal.aborted, true);
@@ -244,9 +276,9 @@ describe("rendering/project-render-trial", () => {
   });
 
   it("starts nothing when no time is left", async () => {
-    const trial = startRenderTrial(PAGE)!;
+    const trial = startRenderTrial({ ...PAGE, startedAt: performance.now() - 9_900 })!;
     const render = () => Promise.reject(new Error("must not run"));
-    assertEquals(await trial.run(render, { elapsedMs: 9_900 }), undefined);
+    assertEquals(await trial.run(render), undefined);
     trial.renderedHere();
     assertEquals([logged[0]?.outcome, logged[0]?.reason], ["not-started", "no-time-left"]);
     assert(startRenderTrial(PAGE));
@@ -259,7 +291,7 @@ describe("rendering/project-render-trial", () => {
     const running = trial.run((options) => {
       render = options.provisional;
       return new Promise<never>(() => {});
-    }, { elapsedMs: 0, abortSignal: visitor.signal });
+    }, visitor.signal);
     visitor.abort(new Error("left"));
     await assertRejects(() => running, Error, "left");
     assertEquals(render?.state, "accepted");
@@ -270,7 +302,7 @@ describe("rendering/project-render-trial", () => {
 
   it("tells a page that fails here too from one that only fails in the worker", async () => {
     const trial = startRenderTrial(PAGE)!;
-    await trial.run(inWorker(fail(new Error("broken"))), NOW);
+    await trial.run(inWorker(fail(new Error("broken"))));
     trial.renderedHere(new Error("broken"));
     assertEquals([logged[0]?.outcome, logged[0]?.reason], ["failed-in-both", "error"]);
   });

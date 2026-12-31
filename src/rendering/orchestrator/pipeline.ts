@@ -1440,7 +1440,11 @@ export class RenderPipeline {
       const internalPreResolvedData = (options as InternalRenderOptions | undefined)?.[
         PRE_RESOLVED_DATA
       ];
-      if (!isolatedRender && !options.studioEmbed && !internalPreResolvedData) {
+      const { trialStartedAt } = options;
+      if (
+        trialStartedAt !== undefined && !isolatedRender && !options.studioEmbed &&
+        !internalPreResolvedData
+      ) {
         trial = startRenderTrial({
           projectId: options.projectId,
           projectSlug: options.projectSlug,
@@ -1448,6 +1452,7 @@ export class RenderPipeline {
           environment: options.environment,
           path: pathHelper.resolve(this.config.projectDir, pageInfo.entity.path),
           page: sourceFile,
+          startedAt: trialStartedAt,
         });
       }
       const isolatedRenderSupport = {
@@ -1610,10 +1615,7 @@ export class RenderPipeline {
       const isolatedStart = performance.now();
       const isolatedOutput = isolatedRender
         ? { value: await renderIsolated() }
-        : await trial?.run(renderIsolated, {
-          elapsedMs: isolatedStart - pipelineStartTime,
-          abortSignal: options?.abortSignal,
-        });
+        : await trial?.run(renderIsolated, options?.abortSignal);
       if (isolatedOutput) {
         // The project's process gets the whole query and doesn't report what it read.
         queryReads.markDependent();

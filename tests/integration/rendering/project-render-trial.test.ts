@@ -187,6 +187,18 @@ export default function Page({ value }) {
     });
   });
 
+  it("renders a page here whose result may only be right for another address", async () => {
+    await inStage("trial-shared", "trial", { "pages/a.tsx": page("a") }, async (trial) => {
+      // The home page can render once more in the background.
+      const tried = () => trial.outcomes.filter((outcome) => outcome.startsWith("pages/a"));
+      // Without a cookie the address without the param renders first, for all visitors.
+      await assertShown(await trial.visit("/a?utm_source=x", { cookie: "" }), "shown");
+      assertEquals([takeRuns(), tried()], [["a"], []]);
+      await assertShown(await trial.visit("/a"), "shown");
+      assertEquals([takeRuns(), tried()], [[], ["pages/a.tsx rendered"]]);
+    });
+  });
+
   it("answers as before when the page fails in both", async () => {
     const files = { "pages/broken.tsx": page("broken", 'throw new Error("always");') };
     await inStage("trial-broken", "trial", files, async ({ visit, outcomes }) => {
@@ -230,7 +242,7 @@ throw result;`,
       await assertShown(await trial.visit("/a"), "shown");
       assertEquals(takeRuns(), []);
       assertEquals(trial.outcomes, [
-        "pages/a.tsx not-started service-overloaded",
+        "pages/a.tsx not-started service-overloaded (project_queue_full)",
         "pages/a.tsx rendered",
       ]);
     });

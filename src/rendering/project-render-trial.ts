@@ -15,6 +15,7 @@ import { VeryfrontError } from "#veryfront/errors";
 import { ProvisionalRender } from "#veryfront/security/sandbox/provisional-render.ts";
 import {
   getHostEnvBoolean,
+  getIsolationPosture,
   WORKER_ISOLATION_PROCESS_ENV,
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
@@ -34,7 +35,7 @@ const logger = rendererLogger.component("project-render-trial");
 export const RENDER_TRIAL_TIMEOUT_ENV = "WORKER_ISOLATION_SSR_TRIAL_TIMEOUT_MS";
 const DEFAULT_TIMEOUT_MS = 5_000;
 const MIN_TIMEOUT_MS = 500;
-/** Since the request for the page began. What follows is time to render it here. */
+/** Since rendering was asked for, waiting and data functions included. What follows is time to render it here. */
 const LATEST_END_MS = 10_000;
 /** How long a release waits after its worker did not get to the page's code in time. */
 const PAUSE_MS = 30_000;
@@ -111,6 +112,8 @@ export interface RenderTrialInput extends TrialRelease {
   /** The page's file, and how the log names it. */
   readonly path: string;
   readonly page: string;
+  /** When rendering was asked for, by `performance.now()`. */
+  readonly startedAt: number;
 }
 
 /** What a render in the project's worker needs to be a try. */
@@ -124,6 +127,7 @@ export interface TrialRenderOptions {
 export function startRenderTrial(input: RenderTrialInput): RenderTrial | undefined {
   if (input.environment !== "production" || !input.releaseId) return undefined;
   if (getProjectRenderStage(input.projectId) !== "trial") return undefined;
+  if (!getIsolationPosture().master) return undefined;
   if (!getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false)) return undefined;
   const record = releases.get(releaseKey(input));
   if (!record?.ready.has(input.path) || record.kept.has(input.path)) return undefined;
@@ -143,10 +147,13 @@ export class RenderTrial {
    */
   async run<T>(
     render: (options: TrialRenderOptions) => Promise<T>,
-    { elapsedMs, abortSignal }: { elapsedMs: number; abortSignal?: AbortSignal },
+    abortSignal?: AbortSignal,
   ): Promise<{ value: T } | undefined> {
     const limitMs = parseRenderTrialTimeout(getHostEnv(RENDER_TRIAL_TIMEOUT_ENV));
-    const timeoutMs = Math.min(limitMs, Math.floor(LATEST_END_MS - elapsedMs));
+    const timeoutMs = Math.min(
+      limitMs,
+      Math.floor(this.input.startedAt + LATEST_END_MS - performance.now()),
+    );
     if (timeoutMs < MIN_TIMEOUT_MS) {
       this.#fail("not-started", "no-time-left", "waiting");
       return undefined;
@@ -175,7 +182,7 @@ export class RenderTrial {
         provisional.accept();
         throw error;
       }
-      if (isAnswer(error) && provisional.accept()) throw error;
+      if (isAnswer(error, provisional.begun) && provisional.accept()) throw error;
       this.#classify(error, provisional);
     }
     provisional.discard();
@@ -200,8 +207,8 @@ export class RenderTrial {
       this.#fail("interrupted", "other-page-sends", phase);
     } else if (provisional.state === "refused") {
       this.#fail("failed", "sends-while-rendering", phase);
-    } else if (error instanceof VeryfrontError && error.slug === "project-worker-restarted") {
-      this.#fail("interrupted", error.slug, phase);
+    } else if (wasInterrupted(error)) {
+      this.#fail("interrupted", failureReason(error), phase);
     } else if (!begun && isLimit(error)) {
       // A worker that does not start in time would only be started again.
       if (error instanceof TimeoutError) this.record.pausedUntil = Date.now() + PAUSE_MS;
@@ -224,21 +231,36 @@ export class RenderTrial {
   }
 }
 
-/** A result that the page or a security check decided on. Rendering again would not change it. */
-function isAnswer(error: unknown): boolean {
+/**
+ * A result that the page or a security check decided on. Rendering again would not change it.
+ * A refusal before the page's code is about the worker, which this process doesn't need.
+ */
+function isAnswer(error: unknown, begun: boolean): boolean {
   if (isSSRControlOutcome(error)) return true;
-  return error instanceof VeryfrontError && (error.status === 401 || error.status === 403);
+  return begun && error instanceof VeryfrontError && (error.status === 401 || error.status === 403);
+}
+
+/**
+ * Whether another request of the worker ended it. Memory and CPU time belong to
+ * all of its requests, so this page could be the reason for those limits.
+ */
+function wasInterrupted(error: unknown): boolean {
+  return error instanceof WorkerPoolLimitError && error.slug === "project-worker-restarted" &&
+    error.reason !== "memory_budget" && error.reason !== "cpu_budget";
 }
 
 function isLimit(error: unknown): boolean {
   return error instanceof TimeoutError || error instanceof WorkerPoolLimitError ||
-    error instanceof ProjectBuildLimitError;
+    error instanceof ProjectBuildLimitError ||
+    // A worker that is about to be replaced refuses with this.
+    (error instanceof VeryfrontError && error.slug === "service-overloaded");
 }
 
 /** A name for the log. The message may hold what the page works with. */
 function failureReason(error: unknown): string {
   if (error instanceof TimeoutError) return "timeout";
   if (error instanceof ProjectRenderError) return "page-error";
+  if (error instanceof WorkerPoolLimitError) return `${error.slug} (${error.reason})`;
   if (error instanceof VeryfrontError) return error.slug;
   return "error";
 }
