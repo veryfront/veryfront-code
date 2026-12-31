@@ -258,6 +258,62 @@ describe("imports of a file or a folder with its name", () => {
     }
   });
 
+  // The file lists are the ones that releases got before this lookup order existed.
+  // Such a release has to work without a new build.
+  for (
+    const { address, files, listed, served } of [
+      ...["tsx", "ts", "jsx", "js"].map((ext) => ({
+        address: "src/components/X.js",
+        files: [`components/X.${ext}`, "src/components/X/index.tsx"],
+        listed: [`components/X.${ext}`],
+        served: `components/X.${ext}`,
+      })),
+      {
+        address: "components/X.js",
+        files: ["src/components/X.tsx", "lib/components/X.tsx"],
+        listed: ["lib/components/X.tsx"],
+        served: "lib/components/X.tsx",
+      },
+      {
+        address: "components/X.js",
+        files: ["src/components/X.tsx"],
+        listed: ["src/components/X.tsx"],
+        served: "src/components/X.tsx",
+      },
+    ]
+  ) {
+    it(`serves ${address} from an older release with ${files.join(" and ")}`, async () => {
+      await registerBuildExtensions();
+      const release = await buildRelease({
+        config: {} as VeryfrontConfig,
+        files: {
+          "pages/index.tsx": SCRIPT_PAGE.replace("components/X.js", address),
+          ...Object.fromEntries(files.map((path) => [path, component(path)])),
+        },
+      });
+      try {
+        const page = release.manifest.modules["pages/index.tsx"]!;
+        const manifest = {
+          ...release.manifest,
+          modules: Object.fromEntries(["pages/index.tsx", ...listed].map((path) => [path, page])),
+        };
+        registerManifestFetcherForRelease(
+          release.releaseId,
+          () => Promise.resolve({ state: "ready", manifest_version: 1, manifest }),
+        );
+        const { status, body } = await requestModule(
+          release,
+          address.replace(/\.js$/, ".tsx"),
+          "production",
+        );
+        assertEquals(status, 200);
+        assertStringIncludes(body, `MARK(${served})`);
+      } finally {
+        await release.dispose();
+      }
+    });
+  }
+
   it("answers only files that pages load when a release lists more", async () => {
     await registerBuildExtensions();
     const extra = "src/components/X/index.tsx";
