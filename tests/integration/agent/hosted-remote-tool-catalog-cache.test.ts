@@ -395,6 +395,8 @@ describe("hosted remote tool catalog per-run cache", () => {
         await settlesWithin(server.listReceived.promise, "catalog listing was not requested");
         await settlesWithin(server.profileReceived.promise, "access profile was not requested");
         assertEquals(server.count("tools/list"), 1);
+        // Let the mock listing failure propagate before releasing the profile response.
+        await new Promise((resolve) => setTimeout(resolve, 0));
         assertEquals(ended, false);
       } finally {
         release();
