@@ -158,8 +158,8 @@ const VERSION_END = String.raw`(?![0-9A-Za-z-]|\.[0-9A-Za-z])`;
  */
 function tarballUrlPattern(name: string, version: string): RegExp {
   const scoped = /^(@[^/]+)\/(.+)$/.exec(name);
-  const basename = scoped ? scoped[2] : name;
-  const packagePath = scoped
+  const basename = scoped?.[2] ?? name;
+  const packagePath = scoped?.[1]
     ? `${escapeRegExp(scoped[1])}(?:/|%2[fF])${escapeRegExp(basename)}`
     // An unscoped name is its own path segment, not the tail of a scope.
     : `(?<!@[^/\\s]*/)${escapeRegExp(name)}`;
@@ -545,7 +545,7 @@ function parseRegistryConfiguration(): {
     fail("registry URL must use HTTP or HTTPS");
   }
   const authority = registryUrl.replace(/^[a-z]+:\/\//, "").split("/", 1)[0];
-  if (authority === "" || authority.includes("@")) {
+  if (!authority || authority.includes("@")) {
     fail("registry URL authority is invalid");
   }
   // While npm refuses the core package, the release ships it as a tested
@@ -2281,7 +2281,7 @@ async function checkStarterDevServer(
   for (const cookie of page.headers.getSetCookie()) {
     const match = /^__Host-vf_csrf=([^;]*)/.exec(cookie);
     if (match) {
-      csrfToken = match[1];
+      csrfToken = match[1] ?? "";
       break;
     }
   }
@@ -2434,7 +2434,7 @@ export default defineConfig({ router: "pages" });
 import * as client from "veryfront/index.client";
 import { Head } from "veryfront/head";
 // Keep every value export live so adding a server-only export fails this build.
-(globalThis as any).browserExports = client;
+(globalThis as typeof globalThis & { browserExports?: typeof client }).browserExports = client;
 export default function SaveButton() {
   return <><Head><title>Browser client build</title></Head><button onClick={() =>
     fetch('/api/save', { method: 'POST', headers: client.csrfMutationHeaders('/api/save') })

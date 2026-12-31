@@ -1,9 +1,12 @@
-import type {
-  GlobalWithBrowserAPIs,
-  MockHistory,
-  MockLocation,
-  MockNetworkInformation,
-} from "./test-helpers.ts";
+export interface MockNetworkInformation {
+  effectiveType: string;
+  saveData: boolean;
+  downlink?: number;
+  rtt?: number;
+}
+
+export type MockHistory = History;
+export type MockLocation = Omit<Location, "ancestorOrigins">;
 
 export function createMockNavigator(
   connection?: Partial<MockNetworkInformation>,
@@ -33,9 +36,8 @@ export function createMockHistory(options?: {
     if (!url) return;
 
     const urlStr = typeof url === "string" ? url : url.toString();
-    const global = globalThis as GlobalWithBrowserAPIs;
-    (global.location as unknown as MockLocation).pathname = urlStr;
-    (global.location as unknown as MockLocation).href = `${global.location.origin}${urlStr}`;
+    globalThis.location.pathname = urlStr;
+    globalThis.location.href = `${globalThis.location.origin}${urlStr}`;
   }
 
   return {
@@ -65,7 +67,7 @@ export function createMockHistory(options?: {
       if (newIndex < 0 || newIndex >= states.length) return;
 
       currentIndex = newIndex;
-      currentState = states[currentIndex].state;
+      currentState = states[currentIndex]!.state;
     },
 
     back(): void {
@@ -108,12 +110,13 @@ export function createMockLocation(url = "http://localhost:3000/"): MockLocation
 }
 
 export function setupRequestIdleCallback(): void {
-  const global = globalThis as GlobalWithBrowserAPIs;
+  const global = globalThis;
 
   if (!global.requestIdleCallback) {
     global.requestIdleCallback = (callback: IdleRequestCallback) => {
       const start = Date.now();
-      return setTimeout(() => {
+      const schedule: Window["setTimeout"] = setTimeout;
+      return schedule(() => {
         callback({
           didTimeout: false,
           timeRemaining: () => Math.max(0, 50 - (Date.now() - start)),

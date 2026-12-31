@@ -16,16 +16,8 @@ type ParseArgsFn = (
   options?: Record<string, unknown>,
 ) => { _: Array<string | number>; [key: string]: unknown };
 
-type ChildProcessModule = {
-  execFile: (file: string, args?: string[], options?: Record<string, unknown>) => unknown;
-};
-
-type UtilModule = {
-  promisify: (fn: (...args: unknown[]) => unknown) => (...args: unknown[]) => Promise<unknown>;
-};
-
-let childProcess: ChildProcessModule | null = null;
-let util: UtilModule | null = null;
+let childProcess: typeof import("node:child_process") | null = null;
+let util: typeof import("node:util") | null = null;
 let parseArgsFn: ParseArgsFn | null = null;
 
 async function loadDeps(): Promise<void> {
@@ -41,8 +33,8 @@ async function loadDeps(): Promise<void> {
     import("mri"),
   ]);
 
-  childProcess = childProcessModule as ChildProcessModule;
-  util = utilModule as UtilModule;
+  childProcess = childProcessModule;
+  util = utilModule;
   parseArgsFn = (mriModule as { default?: ParseArgsFn }).default ?? (mriModule as ParseArgsFn);
 }
 
@@ -89,11 +81,21 @@ function header(message: string) {
   log("=".repeat(message.length), colors.bold);
 }
 
+function errorMessage(cause: unknown): string {
+  return typeof cause === "object" && cause !== null && "message" in cause
+    ? String(cause.message)
+    : String(cause);
+}
+
+function commandOutput(cause: unknown, key: "stdout" | "stderr"): unknown {
+  return typeof cause === "object" && cause !== null && key in cause
+    ? Reflect.get(cause, key)
+    : undefined;
+}
+
 // Cross-platform command execution helper
-async function runCommand(cmd: string[], cwd?: string): Promise<{ success: boolean; stdout: string; stderr: string }> {
-  // @ts-ignore - Deno global
+async function runCommand(cmd: [string, ...string[]], cwd?: string): Promise<{ success: boolean; stdout: string; stderr: string }> {
   if (isDeno) {
-    // @ts-ignore - Deno global
     const command = new Deno.Command(cmd[0], {
       args: cmd.slice(1),
       cwd,
@@ -112,11 +114,11 @@ async function runCommand(cmd: string[], cwd?: string): Promise<{ success: boole
     try {
       const { stdout, stderr } = await execFile(cmd[0], cmd.slice(1), { cwd });
       return { success: true, stdout: String(stdout), stderr: String(stderr) };
-    } catch (error: any) {
+    } catch (error) {
       return {
         success: false,
-        stdout: String(error.stdout || ''),
-        stderr: String(error.stderr || ''),
+        stdout: String(commandOutput(error, "stdout") || ""),
+        stderr: String(commandOutput(error, "stderr") || ""),
       };
     }
   }
@@ -126,7 +128,6 @@ async function runCommand(cmd: string[], cwd?: string): Promise<{ success: boole
 // Helper to get Deno version (if running in Deno)
 function getDenoVersion(): string | null {
   if (isDeno) {
-    // @ts-ignore - Deno global
     return Deno.version.deno;
   }
   return null;
@@ -143,7 +144,7 @@ async function checkDenoVersion() {
     return true; // Not critical for Node.js/Bun
   }
 
-  const [major, minor] = denoVersion.split(".").map(Number);
+  const [major = NaN, minor = NaN] = denoVersion.split(".").map(Number);
 
   const requiredMajor = 1;
   const requiredMinor = 40;
@@ -191,7 +192,7 @@ async function checkDenoJson() {
     info("Make sure you\'re in the veryfront root directory");
     return false;
   } catch (e) {
-    error(`Error checking deno.json: ${e.message}`);
+    error(`Error checking deno.json: ${errorMessage(e)}`);
     return false;
   }
 }
@@ -218,7 +219,7 @@ async function checkEnvFile() {
     warning(".env.example also not found");
     return true; // Not critical
   } catch (e) {
-    error(`Error checking environment files: ${e.message}`);
+    error(`Error checking environment files: ${errorMessage(e)}`);
     return false;
   }
 }
@@ -240,8 +241,8 @@ async function cacheDependencies() {
         error("Failed to cache dependencies");
         return false;
       }
-    } catch (err: any) {
-      error(`Failed to cache dependencies: ${err.message}`);
+    } catch (err) {
+      error(`Failed to cache dependencies: ${errorMessage(err)}`);
       return false;
     }
   } else {
@@ -279,8 +280,8 @@ async function validateProjectStructure() {
       } else {
         warning(`${dir}/ directory not found`);
       }
-    } catch (e: any) {
-      error(`Error checking directory ${dir}: ${e.message}`);
+    } catch (e) {
+      error(`Error checking directory ${dir}: ${errorMessage(e)}`);
       allValid = false;
     }
   }
@@ -293,8 +294,8 @@ async function validateProjectStructure() {
         warning(`${file} not found`);
         allValid = false;
       }
-    } catch (e: any) {
-      error(`Error checking file ${file}: ${e.message}`);
+    } catch (e) {
+      error(`Error checking file ${file}: ${errorMessage(e)}`);
       allValid = false;
     }
   }
@@ -321,8 +322,8 @@ async function quickTypeCheck() {
         console.error(stderr);
         return false;
       }
-    } catch (err: any) {
-      error(`Type check failed: ${err.message}`);
+    } catch (err) {
+      error(`Type check failed: ${errorMessage(err)}`);
       return false;
     }
   } else {
@@ -394,7 +395,7 @@ async function runSetup() {
         allPassed = false;
       }
     } catch (err) {
-      error(`Failed to check ${check.name}: ${err.message}`);
+      error(`Failed to check ${check.name}: ${errorMessage(err)}`);
       allPassed = false;
     }
   }

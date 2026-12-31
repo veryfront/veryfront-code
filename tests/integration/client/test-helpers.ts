@@ -9,14 +9,14 @@ import {
   setupRequestIdleCallback,
 } from "./browser-mocks.ts";
 
-type GlobalWithBrowserAPIs = typeof globalThis & {
-  location: Location;
+type GlobalWithBrowserAPIs = {
+  location: MockLocation;
   history: History;
-  document: Document;
+  document: Document | ReturnType<typeof createMinimalDocument>;
   IntersectionObserver: typeof IntersectionObserver;
   MutationObserver: typeof MutationObserver;
   DOMParser: typeof DOMParser;
-  ReactDOM: unknown;
+  ReactDOM?: unknown;
   requestIdleCallback: (callback: IdleRequestCallback, options?: IdleRequestOptions) => number;
   cancelIdleCallback: (id: number) => void;
   MouseEvent: typeof MouseEvent;
@@ -202,7 +202,7 @@ export class MockDOMParser {
 }
 
 export interface MockRoot {
-  render(component: any): void;
+  render(component: unknown): void;
   unmount(): void;
 }
 
@@ -211,7 +211,7 @@ export const mockRoots = new Map<HTMLElement, MockRoot>();
 export const mockReactDOM = {
   createRoot: (element: HTMLElement): MockRoot => {
     const root: MockRoot = {
-      render(_component: any): void {
+      render(_component: unknown): void {
         // No-op in tests
       },
       unmount(): void {
@@ -242,7 +242,7 @@ export class FetchMock {
   }
 
   install(): void {
-    const global = globalThis as GlobalWithBrowserAPIs;
+    const global: GlobalWithBrowserAPIs = globalThis;
 
     global.fetch = async (input: URL | RequestInfo, init?: RequestInit) => {
       const url = typeof input === "string"
@@ -276,16 +276,24 @@ export class FetchMock {
   }
 
   uninstall(): void {
-    const global = globalThis as GlobalWithBrowserAPIs;
+    const global: GlobalWithBrowserAPIs = globalThis;
     global.fetch = originalFetch;
   }
+}
+
+function matchesAttribute(
+  attributes: MockElement["attributes"],
+  name: string,
+  value: string | undefined,
+): boolean {
+  return value === undefined ? name in attributes : attributes[name] === value;
 }
 
 /**
  * Helper function to match an element against a CSS selector
  * Supports: tag, [attr], [attr="value"], [attr='value']
  */
-function matchesSelector(element: any, selector: string): boolean {
+function matchesSelector(element: MockElement, selector: string): boolean {
   if (!element || !selector) return false;
 
   const tagMatch = selector.match(/^([a-zA-Z]+)?/);
@@ -303,11 +311,7 @@ function matchesSelector(element: any, selector: string): boolean {
     if (!element.attributes) return false;
     if (!attrName) continue;
 
-    if (attrValue !== undefined) {
-      if (element.attributes[attrName] !== attrValue) return false;
-    } else {
-      if (!(attrName in element.attributes)) return false;
-    }
+    if (!matchesAttribute(element.attributes, attrName, attrValue)) return false;
   }
 
   return true;
@@ -345,7 +349,7 @@ type MockElement = {
   removeEventListener: (type: string, listener: unknown) => void;
 };
 
-function createMinimalDocument(): any {
+function createMinimalDocument() {
   const elementsById = new Map<string, MockElement>();
 
   const head = {
@@ -414,7 +418,7 @@ function createMinimalDocument(): any {
     _children: [] as MockElement[],
   };
 
-  const doc: any = {
+  const doc = {
     head,
     body,
     addEventListener: (_type: string, _listener: unknown) => {},
@@ -490,7 +494,7 @@ function createMinimalDocument(): any {
           get() {
             if (!this._href) return "";
             try {
-              const global = globalThis as GlobalWithBrowserAPIs;
+              const global: GlobalWithBrowserAPIs = globalThis;
               const url = new URL(this._href, global.location?.origin || "http://localhost:3000");
               return url.href;
             } catch {
@@ -501,7 +505,7 @@ function createMinimalDocument(): any {
             this._href = value;
             this.attributes.href = value;
             try {
-              const global = globalThis as GlobalWithBrowserAPIs;
+              const global: GlobalWithBrowserAPIs = globalThis;
               const url = new URL(value, global.location?.origin || "http://localhost:3000");
               this.hostname = url.hostname;
               this.pathname = url.pathname;
@@ -557,7 +561,7 @@ function createMinimalDocument(): any {
     },
     getElementById: (id: string) => elementsById.get(id) || null,
     implementation: {
-      createHTMLDocument: (_title: string) => createMinimalDocument(),
+      createHTMLDocument: (_title: string): object => createMinimalDocument(),
     },
   };
 
@@ -597,7 +601,7 @@ export interface DOMEnvironment {
 export function setupDOMEnvironment(options: DOMEnvironmentOptions = {}): DOMEnvironment {
   const mockObservers: MockIntersectionObserver[] = [];
   const fetchMock = new FetchMock();
-  const global = globalThis as GlobalWithBrowserAPIs;
+  const global: GlobalWithBrowserAPIs = globalThis;
 
   const originalDocument = global.document;
   const originalIntersectionObserver = global.IntersectionObserver;
@@ -607,14 +611,20 @@ export function setupDOMEnvironment(options: DOMEnvironmentOptions = {}): DOMEnv
   const originalLocation = global.location;
   const originalHistory = global.history;
   const originalReactDOM = global.ReactDOM;
-  const originalAddEventListener = globalThis.addEventListener;
-  const originalRemoveEventListener = globalThis.removeEventListener;
-  const originalScrollTo = (globalThis as any).scrollTo;
+  const events: {
+    addEventListener?: (type: string, listener: EventListenerOrEventListenerObject) => void;
+    removeEventListener?: (type: string, listener: EventListenerOrEventListenerObject) => void;
+    dispatchEvent?: (event: Event) => boolean;
+    scrollTo?: (x: number, y: number) => void;
+  } = globalThis;
+  const originalAddEventListener = events.addEventListener;
+  const originalRemoveEventListener = events.removeEventListener;
+  const originalScrollTo = events.scrollTo;
 
   const eventListeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
 
-  if (typeof globalThis.addEventListener !== "function") {
-    (globalThis as any).addEventListener = (
+  if (typeof events.addEventListener !== "function") {
+    events.addEventListener = (
       type: string,
       listener: EventListenerOrEventListenerObject,
     ) => {
@@ -627,8 +637,8 @@ export function setupDOMEnvironment(options: DOMEnvironmentOptions = {}): DOMEnv
     };
   }
 
-  if (typeof globalThis.removeEventListener !== "function") {
-    (globalThis as any).removeEventListener = (
+  if (typeof events.removeEventListener !== "function") {
+    events.removeEventListener = (
       type: string,
       listener: EventListenerOrEventListenerObject,
     ) => {
@@ -636,8 +646,8 @@ export function setupDOMEnvironment(options: DOMEnvironmentOptions = {}): DOMEnv
     };
   }
 
-  if (typeof globalThis.dispatchEvent !== "function") {
-    (globalThis as any).dispatchEvent = (event: Event) => {
+  if (typeof events.dispatchEvent !== "function") {
+    events.dispatchEvent = (event: Event) => {
       const listeners = eventListeners.get(event.type);
       for (const listener of listeners ?? []) {
         if (typeof listener === "function") listener(event);
@@ -649,17 +659,18 @@ export function setupDOMEnvironment(options: DOMEnvironmentOptions = {}): DOMEnv
     };
   }
 
-  if (typeof (globalThis as any).scrollTo !== "function") {
-    (globalThis as any).scrollTo = (_x: number, _y: number) => {
+  if (typeof events.scrollTo !== "function") {
+    events.scrollTo = (_x: number, _y: number) => {
       // No-op in tests
     };
   }
 
-  const isSSRStubDocument = (originalDocument as any)?.__veryfrontSSRStub === true;
+  const isSSRStubDocument = originalDocument && "__veryfrontSSRStub" in originalDocument &&
+    originalDocument.__veryfrontSSRStub === true;
   if (
     !originalDocument || typeof originalDocument.createElement !== "function" || isSSRStubDocument
   ) {
-    global.document = createMinimalDocument() as unknown as Document;
+    global.document = createMinimalDocument();
   }
 
   global.IntersectionObserver = class extends MockIntersectionObserver {
@@ -680,10 +691,10 @@ export function setupDOMEnvironment(options: DOMEnvironmentOptions = {}): DOMEnv
   });
 
   const mockLocation = createMockLocation(options.url);
-  global.location = mockLocation as unknown as Location;
+  global.location = mockLocation;
 
   const mockHistory = createMockHistory();
-  global.history = mockHistory as unknown as History;
+  global.history = mockHistory;
 
   global.ReactDOM = mockReactDOM;
 
@@ -722,15 +733,15 @@ export function setupDOMEnvironment(options: DOMEnvironmentOptions = {}): DOMEnv
     global.history = originalHistory;
     global.ReactDOM = originalReactDOM;
 
-    if (originalAddEventListener) (globalThis as any).addEventListener = originalAddEventListener;
-    else delete (globalThis as any).addEventListener;
+    if (originalAddEventListener) events.addEventListener = originalAddEventListener;
+    else delete events.addEventListener;
 
     if (originalRemoveEventListener) {
-      (globalThis as any).removeEventListener = originalRemoveEventListener;
-    } else delete (globalThis as any).removeEventListener;
+      events.removeEventListener = originalRemoveEventListener;
+    } else delete events.removeEventListener;
 
-    if (originalScrollTo) (globalThis as any).scrollTo = originalScrollTo;
-    else delete (globalThis as any).scrollTo;
+    if (originalScrollTo) events.scrollTo = originalScrollTo;
+    else delete events.scrollTo;
 
     fetchMock.uninstall();
     mockObservers.length = 0;

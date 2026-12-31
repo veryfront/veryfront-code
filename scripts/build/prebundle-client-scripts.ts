@@ -112,8 +112,7 @@ console.log("[prebundle-client-scripts] Bundling client router...");
 const routerBundle = await generateClientModule({ forceSourceBundle: true });
 
 console.log("[prebundle-client-scripts] Bundling client prefetch...");
-// deno-lint-ignore no-explicit-any
-const prefetchBundle = await generatePrefetchScript(null as any, { forceSourceBundle: true });
+const prefetchBundle = await generatePrefetchScript(null, { forceSourceBundle: true });
 
 const clientStyles = (await Deno.readTextFile(clientStylesPath)).trimEnd();
 if (clientStyles.trim().length === 0) {
