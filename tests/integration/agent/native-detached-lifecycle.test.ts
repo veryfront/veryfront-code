@@ -874,9 +874,10 @@ it("persists real normal-agent model events before native terminal finalization"
     ]]);
     assertEquals(entrySequences, [1]);
     const modelBatch = batches[1]?.body;
-    assertEquals(modelBatch?.expected_previous_event_id, 5);
+    if (!modelBatch) throw new Error("Missing model capture batch");
+    assertEquals(modelBatch.expected_previous_event_id, 5);
     assertEquals(
-      (modelBatch?.events as Array<{ type: string }>).some((event) =>
+      (modelBatch.events as Array<{ type: string }>).some((event) =>
         event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED"
       ),
       true,
