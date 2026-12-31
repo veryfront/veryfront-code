@@ -521,9 +521,8 @@ Body`),
     });
 
     it("accepts the specification's own allowed-tools example on the strict path", () => {
-      // The grammar this PR removes rejected `Bash(git:*)`, which is the example
-      // in the Agent Skills specification. The strict file path had no coverage
-      // for it, so conformance was only proven on the lenient path.
+      // The Agent Skills specification uses `Bash(git:*)`. The strict file path
+      // must accept the same example as the lenient parser.
       assertEquals(
         validateSkillFileMetadata(
           { name: "test", description: "desc", "allowed-tools": "Bash(git:*) Bash(jq:*) Read" },

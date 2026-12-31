@@ -21715,7 +21715,7 @@ describe("server/handlers/request/project-run-execute.handler manual pause (#258
       let requests = 0;
       await withMockFetch(async () => {
         requests++;
-        // Bound the regression on the old implementation without cancelling the run.
+        // Bound the wait without cancelling the run.
         if (!authorized && requests > 3) return Response.json({ stop: false });
         return authorized
           ? Response.json({ stop: false })

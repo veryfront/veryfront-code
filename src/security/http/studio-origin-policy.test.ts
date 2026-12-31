@@ -42,7 +42,7 @@ describe("security/http/studio-origin-policy", () => {
   it("rejects tenant, insecure, and non-default-port hosted origins", () => {
     assertEquals(resolveTrustedStudioOrigin("https://project.preview.veryfront.com"), null);
     assertEquals(resolveTrustedStudioOrigin("https://project.production.veryfront.org"), null);
-    // studio.* subdomains are not deployed and are no longer trusted origins.
+    // Exclude undeployed studio.* subdomains from trusted origins.
     assertEquals(resolveTrustedStudioOrigin("https://studio.veryfront.com"), null);
     assertEquals(resolveTrustedStudioOrigin("https://studio.veryfront.org"), null);
     assertEquals(resolveTrustedStudioOrigin("http://studio.veryfront.com"), null);
