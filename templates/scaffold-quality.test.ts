@@ -24,10 +24,11 @@
  * @module templates/scaffold-quality.test
  */
 
+import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
-import { dirname, fromFileUrl, join } from "#veryfront/compat/path/index.ts";
+import { dirname, fromFileUrl, join, toFileUrl } from "#veryfront/compat/path/index.ts";
 import { walk } from "#std/fs.ts";
 import { runCommand } from "#veryfront/compat/process.ts";
 import { createProject } from "../cli/shared/project-creation.ts";
@@ -266,5 +267,158 @@ describe("scaffolded integrations", () => {
     } finally {
       await remove(rootDir, { recursive: true }).catch(() => {});
     }
+  });
+});
+
+async function scaffoldIntegrationClient(
+  name: "drive" | "docs-google" | "jira",
+  run: (root: string) => Promise<void>,
+) {
+  const root = await makeTempDir({ prefix: "integration-client-types-" });
+  try {
+    const integration = await loadIntegration(name);
+    if (!integration) throw new Error(`Missing integration: ${name}`);
+    const base = await loadIntegrationBaseFilesFromDirectory();
+    for (const file of mergeFiles(base, integration.files)) {
+      const target = join(root, file.path);
+      await Deno.mkdir(dirname(target), { recursive: true });
+      await Deno.writeTextFile(target, file.content);
+    }
+    await run(root);
+  } finally {
+    await remove(root, { recursive: true });
+  }
+}
+
+/** Run transport stubs in an isolated process with network access denied. */
+async function runIntegrationClientProbe(root: string, source: string): Promise<void> {
+  const path = join(root, "client-probe.ts");
+  await Deno.writeTextFile(
+    path,
+    `
+    import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+    import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+    ${source}
+  `,
+  );
+  const result = await runCommand("deno", {
+    args: [
+      "run",
+      "--no-check",
+      "--config",
+      REPO_CONFIG,
+      "--frozen",
+      "--node-modules-dir=none",
+      "--allow-read",
+      "--allow-env",
+      "--deny-net",
+      path,
+    ],
+    capture: true,
+  });
+  assertEquals(result.code, 0, result.stderr ?? result.stdout);
+}
+
+describe("integration client response types", () => {
+  for (
+    const [name, filename] of [["drive", "drive-oauth"], ["docs-google", "docs-google-oauth"], [
+      "jira",
+      "oauth",
+    ]] as const
+  ) {
+    it(`${name} preserves token fields, refresh fallback and HTTP errors`, async () => {
+      await scaffoldIntegrationClient(name, async (root) => {
+        await runIntegrationClientProbe(
+          root,
+          `
+interface Token {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: number;
+  tokenType: string;
+  scope?: string;
+}
+
+interface OAuthModule {
+  exchangeCodeForTokens(provider: object, code: string, redirectUri: string): Promise<Token>;
+  refreshAccessToken(provider: object, refreshToken: string): Promise<Token>;
+}
+
+const provider = {
+  name: "test",
+  authorizationUrl: "https://example.test/authorize",
+  tokenUrl: "https://example.test/token",
+  clientId: "client",
+  clientSecret: "secret",
+  scopes: ["read"],
+  callbackPath: "/callback",
+};
+
+        const oauth: OAuthModule = await import(${
+            JSON.stringify(toFileUrl(join(root, `lib/${filename}.ts`)).href)
+          });
+        await withMockFetch(() =>
+          Promise.resolve(Response.json({
+            access_token: "access",
+            refresh_token: "refresh",
+            token_type: "Bearer",
+            scope: "read",
+          })), async () => {
+          assertEquals(
+            await oauth.exchangeCodeForTokens(provider, "code", "https://example.test/callback"),
+            {
+              accessToken: "access",
+              refreshToken: "refresh",
+              expiresAt: undefined,
+              tokenType: "Bearer",
+              scope: "read",
+            },
+          );
+        });
+        await withMockFetch(
+          () => Promise.resolve(Response.json({ access_token: "next" })),
+          async () => {
+            assertEquals(await oauth.refreshAccessToken(provider, "saved"), {
+              accessToken: "next",
+              refreshToken: "saved",
+              expiresAt: undefined,
+              tokenType: "Bearer",
+              scope: undefined,
+            });
+          },
+        );
+        await withMockFetch(
+          () => Promise.resolve(new Response("rejected", { status: 400 })),
+          async () => {
+            await assertRejects(
+              () => oauth.refreshAccessToken(provider, "saved"),
+              Error,
+              "400 - rejected",
+            );
+          },
+        );
+        `,
+        );
+      });
+    });
+  }
+
+  it("Jira preserves nested description text and empty input", async () => {
+    await scaffoldIntegrationClient("jira", async (root) => {
+      const jira: { extractDescriptionText(value: unknown): string } = await import(
+        toFileUrl(join(root, "lib/jira-client.ts")).href
+      );
+      assertEquals(jira.extractDescriptionText("plain"), "plain");
+      assertEquals(jira.extractDescriptionText(null), "");
+      assertEquals(
+        jira.extractDescriptionText({
+          content: [{
+            type: "paragraph",
+            content: [{ type: "text", text: "hello" }, { type: "text", text: "world" }],
+          }],
+        }),
+        "hello world",
+      );
+    });
   });
 });

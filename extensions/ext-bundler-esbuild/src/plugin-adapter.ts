@@ -17,8 +17,12 @@ import type {
   OnResolveArgs,
   OnResolveResult,
 } from "veryfront/extensions/bundler";
-// deno-lint-ignore no-explicit-any
-type EsbuildPlugin = any;
+import type {
+  OnLoadResult as EsbuildOnLoadResult,
+  Plugin as EsbuildPlugin,
+  PluginBuild,
+  ResolveOptions,
+} from "esbuild";
 
 type PluginContextRunner = <T>(callback: () => T) => T;
 type PluginDisposeWrapper = (callback: () => unknown) => () => void;
@@ -51,12 +55,12 @@ export function toEsbuildPlugin(
     });
   return {
     name: plugin.name,
-    // deno-lint-ignore no-explicit-any
-    setup(build: any) {
+    setup(build: PluginBuild) {
       const bridged: BundlerPluginBuild = {
         resolve(path, options) {
           return runInContext(async () => {
-            const result = await build.resolve(path, options);
+            // Resolve kinds remain extensible in the framework contract.
+            const result = await build.resolve(path, options as ResolveOptions);
             return {
               ...result,
               errors: await checkMessages(result.errors),
@@ -65,15 +69,13 @@ export function toEsbuildPlugin(
           });
         },
         onResolve(options, callback) {
-          // deno-lint-ignore no-explicit-any
-          build.onResolve(options, (args: any) => {
+          build.onResolve(options, (args) => {
             // This plugin has already had its say about the import.
             return wasAsked(args) ? null : resolveImport(args, callback);
           });
         },
         onLoad(options, callback) {
-          // deno-lint-ignore no-explicit-any
-          build.onLoad(options, (args: any) =>
+          build.onLoad(options, (args) =>
             runInContext(async () => {
               const loadArgs: OnLoadArgs = {
                 path: args.path,
@@ -84,7 +86,8 @@ export function toEsbuildPlugin(
               };
               const result = await callback(loadArgs);
               if (result == null) return result ?? null;
-              return await checkLoaded(result as OnLoadResult, loadArgs);
+              // The framework keeps loader names extensible; esbuild validates its supported names.
+              return await checkLoaded(result as OnLoadResult, loadArgs) as EsbuildOnLoadResult;
             }));
         },
         onDispose(callback) {

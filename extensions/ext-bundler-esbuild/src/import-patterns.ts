@@ -9,6 +9,8 @@
  * @module extensions/ext-bundler-esbuild/import-patterns
  */
 
+import type { PluginBuild } from "esbuild";
+
 import type {
   BundleOptions,
   BundlerMessage,
@@ -187,10 +189,8 @@ export class ImportPatterns {
   plugin() {
     return {
       name: IMPORT_PATTERNS,
-      // deno-lint-ignore no-explicit-any
-      setup: (build: any) => {
-        // deno-lint-ignore no-explicit-any
-        build.onResolve({ filter: /.*/ }, async ({ path, ...args }: any) => {
+      setup: (build: PluginBuild) => {
+        build.onResolve({ filter: /.*/ }, async ({ path, ...args }) => {
           const file = this.#moved.get(args.resolveDir);
           if (!file) return;
           const { errors, ...result } = await build.resolve(path, {
@@ -338,8 +338,7 @@ export class ImportPatterns {
         stdin: { ...stdin, resolveDir: missingFolder(stepsUp) },
         plugins: [{
           name: IMPORT_PATTERNS,
-          // deno-lint-ignore no-explicit-any
-          setup: (build: any) => {
+          setup: (build: PluginBuild) => {
             build.onResolve({ filter: /.*/ }, ({ path, kind }: OnResolveArgs) => {
               kinds.set(path, (kinds.get(path) ?? new Set()).add(kind));
               return missing.has(kind) ? undefined : { path, external: true };

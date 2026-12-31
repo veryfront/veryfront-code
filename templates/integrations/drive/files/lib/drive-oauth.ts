@@ -14,6 +14,14 @@ export interface OAuthProvider {
   callbackPath: string;
 }
 
+interface TokenResponse {
+  access_token: string;
+  refresh_token?: string;
+  expires_in?: number;
+  token_type?: string;
+  scope?: string;
+}
+
 function buildTokenRequest(
   provider: OAuthProvider,
   body: Record<string, string>,
@@ -33,7 +41,7 @@ async function fetchToken(
   provider: OAuthProvider,
   body: Record<string, string>,
   errorPrefix: string,
-): Promise<any> {
+): Promise<TokenResponse> {
   const response = await fetch(
     provider.tokenUrl,
     buildTokenRequest(provider, body),
@@ -45,7 +53,7 @@ async function fetchToken(
   throw new Error(`${errorPrefix}: ${response.status} - ${error}`);
 }
 
-function toOAuthToken(data: any, fallbackRefreshToken?: string): OAuthToken {
+function toOAuthToken(data: TokenResponse, fallbackRefreshToken?: string): OAuthToken {
   const expiresIn = data.expires_in;
 
   return {
