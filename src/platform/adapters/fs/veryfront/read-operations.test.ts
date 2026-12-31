@@ -983,6 +983,12 @@ describe("ReadOperations", () => {
         lookups.push(key);
         return getAsync(key);
       }) as typeof cache.getAsync;
+      const writes: string[] = [];
+      const set = cache.set.bind(cache);
+      cache.set = ((key: string, value: unknown) => {
+        writes.push(key);
+        return set(key, value);
+      }) as typeof cache.set;
       let apiFetchCount = 0;
       const files = [
         { path: "agents/a.ts", content: "agent a" },
@@ -1018,11 +1024,13 @@ describe("ReadOperations", () => {
       // The first read builds the file list index.
       assertEquals(await read("agents/a.ts"), "agent a");
       const lookupsAfterIndexBuilt = lookups.length;
+      const writesAfterIndexBuilt = writes.length;
 
       assertEquals(await read("agents/b.ts"), "agent b");
       assertEquals(await read("skills/s/SKILL.md"), "skill");
 
       assertEquals(lookups.length, lookupsAfterIndexBuilt);
+      assertEquals(writes.length, writesAfterIndexBuilt);
       assertEquals(apiFetchCount, 0);
     });
 

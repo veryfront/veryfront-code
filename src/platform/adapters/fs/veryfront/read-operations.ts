@@ -814,7 +814,6 @@ export class ReadOperations {
           cacheKey,
           isPreviewMode,
         });
-        this.cache.set(cacheKey, indexed);
         setRequestScopedFile(cacheKey, indexed);
         return indexed;
       }
