@@ -3191,11 +3191,11 @@ async function reuseTranspiledModuleSource(
   if (scope === undefined) return await runBuild(build);
   const startedAt = performance.now();
   const limiter = getProjectBuildLimiter();
-  for (let waited = false;; waited = true) {
-    // Whoever has waited for another request has only the rest of its time left.
-    const inTime = (work: Promise<BuiltModule>) => waited ? limiter.waitFor(work, startedAt) : work;
+  // Finding a build, waiting for one and building share one limit.
+  const inTime: RunModuleBuild = (build) => limiter.waitFor(runBuild(build), startedAt);
+  while (true) {
     const key = await currentTranspiledModuleSourceKey(adapter, scope, startedAt);
-    if (key === undefined) return await inTime(runBuild(build));
+    if (key === undefined) return await inTime(build);
 
     const reused = sources.get(key);
     if (reused !== undefined) return reused;
@@ -3205,7 +3205,15 @@ async function reuseTranspiledModuleSource(
 
     const building = transpiledModuleSourceBuilds.get(key);
     if (!building) {
-      return await inTime(startSharedBuild({ key, adapter, scope, sources, runBuild, build }));
+      return await startSharedBuild({
+        key,
+        adapter,
+        scope,
+        sources,
+        runBuild: inTime,
+        build,
+        startedAt,
+      });
     }
     try {
       return await limiter.waitFor(building.built, startedAt);
@@ -3227,14 +3235,15 @@ async function startSharedBuild(options: {
   sources: LRUCache<string, BuiltModule>;
   runBuild: RunModuleBuild;
   build: ModuleBuild;
+  startedAt: number;
 }): Promise<BuiltModule> {
-  const { key, adapter, scope, sources, runBuild, build } = options;
+  const { key, adapter, scope, sources, runBuild, build, startedAt } = options;
   const generation = transpiledModuleSourceGeneration;
   // The source may have moved on while the build read it. Keep the outcome
   // only if the snapshot it started from is still the current one and no
   // invalidation arrived meanwhile.
   const stillCurrent = async () =>
-    await currentTranspiledModuleSourceKey(adapter, scope) === key &&
+    await currentTranspiledModuleSourceKey(adapter, scope, startedAt) === key &&
     generation === transpiledModuleSourceGeneration;
   const refusalsBefore = projectBuildLimitRefusalCount();
   const { promise: built, resolve, reject } = Promise.withResolvers<BuiltModule>();
@@ -3272,6 +3281,8 @@ async function startSharedBuild(options: {
   let began = false;
   try {
     const result = await runBuild((analyze) => {
+      // The request gave up while it waited for a place.
+      if (entry.failed) return built;
       began = true;
       const work = build(analyze);
       work.then(resolve, fail);
@@ -3294,7 +3305,7 @@ async function startSharedBuild(options: {
 async function currentTranspiledModuleSourceKey(
   adapter: RuntimeAdapter,
   scope: readonly string[],
-  startedAt?: number,
+  startedAt: number,
 ): Promise<string | undefined> {
   try {
     return await getProjectBuildLimiter().waitFor(

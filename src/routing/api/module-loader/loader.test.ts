@@ -1746,8 +1746,8 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
           return this.runs++ === 0 ? Promise.race([own, expiry.promise]) : own;
         }
         override waitFor<T>(work: Promise<T>, startedAt?: number) {
-          // Both requests name the snapshot, and then the second one waits.
-          if (startedAt !== undefined && ++waits === 3) joined.resolve();
+          // Both requests name the snapshot. One waits for its build, then the other one too.
+          if (startedAt !== undefined && ++waits === 4) joined.resolve();
           return super.waitFor(work, startedAt);
         }
       }
@@ -1797,8 +1797,8 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
             }
             override waitFor<T>(work: Promise<T>, startedAt?: number) {
               if (startedAt !== undefined) waits.push(startedAt);
-              // Both requests named the snapshot, and now the second one waits.
-              if (waits.length === 3) {
+              // Both requests named the snapshot, and now both wait for the build.
+              if (waits.length === 4) {
                 if (!named) snapshot.fingerprint = undefined;
                 refusal.reject(new ProjectBuildLimitError("No place in time"));
               }
@@ -1812,8 +1812,8 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
             const refused = results.filter((result) => result.status === "rejected");
             assertEquals([refused.length, runs], [1, 2]);
             assert(refused[0]!.reason instanceof ProjectBuildLimitError);
-            // Naming the snapshot again and the build itself keep the first start.
-            assertEquals(waits.slice(2), [waits[2], waits[2], waits[2]]);
+            // Every step of a request, also a second try, counts from its start.
+            assertEquals(new Set(waits).size, 2);
           } finally {
             __setProjectBuildLimiterForTests(previous);
             limiter.close();
@@ -1832,19 +1832,25 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         identity: "branch:reuse-stalled",
       });
       let answers = 0;
+      let stalled = false;
       const adapter = {
         ...counted,
         fs: {
           ...counted.fs,
-          getSourceSnapshotIdentity: () =>
-            answers-- > 0 ? Promise.resolve("branch:reuse-stalled") : new Promise(() => {}),
+          getSourceSnapshotIdentity: () => {
+            if (answers-- > 0) return Promise.resolve("branch:reuse-stalled");
+            stalled = true;
+            return new Promise(() => {});
+          },
         },
       } as RuntimeAdapter;
       const options = { projectDir, modulePath, adapter, config: undefined };
       // Only naming the snapshot gets a short limit. The build may take its time.
       const short = new ProjectBuildLimiter({ buildBudgetMs: 200 });
       class ShortWaits extends ProjectBuildLimiter {
-        override waitFor<T>(work: Promise<T>) {
+        override waitFor<T>(work: Promise<T>, startedAt?: number) {
+          if (!stalled) return super.waitFor(work, startedAt);
+          stalled = false;
           return short.waitFor(work);
         }
       }
