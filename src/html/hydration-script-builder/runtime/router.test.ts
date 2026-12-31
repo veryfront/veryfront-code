@@ -1402,7 +1402,7 @@ describe("hydration-script-builder/runtime/router", () => {
               const signal = init?.signal as AbortSignal;
               const untilStopped = () =>
                 new Promise<never>((_resolve, reject) => {
-                  signal.addEventListener("abort", () => reject(signal.reason));
+                  signal.addEventListener("abort", () => reject(signal.reason as Error));
                 });
               return stalled === "response"
                 ? untilStopped()
