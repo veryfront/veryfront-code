@@ -105,13 +105,21 @@ export const getAgentPauseCheckpointSchema = defineSchema((v) =>
       cacheCreation1hInputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
       billableInputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
       billableOutputTokens: v.number().nonnegative().refine(Number.isFinite).optional(),
+      /** Internal provider cost in USD, not a customer charge. Report usage with `costCredits`. */
       costUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
+      /** Internal provider input cost in USD. Report usage with `costCredits`. */
       providerInputCostUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
+      /** Internal provider output cost in USD. Report usage with `costCredits`. */
       providerOutputCostUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
+      /** Internal provider cost in USD. Report usage with `costCredits`. */
       providerCostUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
+      /** @deprecated No longer populated. Report usage with `costCredits`. */
       veryfrontInputChargeUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
+      /** @deprecated No longer populated. Report usage with `costCredits`. */
       veryfrontOutputChargeUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
+      /** @deprecated No longer populated. Report usage with `costCredits`. */
       veryfrontChargeUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
+      /** @deprecated No longer populated. Report usage with `costCredits`. */
       veryfrontBilledUsd: v.number().nonnegative().refine(Number.isFinite).optional(),
       costCredits: v.number().nonnegative().refine(Number.isFinite).optional(),
       costSource: v.enum(["gateway", "missing", "partial"] as const).optional(),
