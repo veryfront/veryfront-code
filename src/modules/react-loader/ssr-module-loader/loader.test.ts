@@ -9,7 +9,6 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
-import { BUILD_FAILED, VeryfrontError } from "#veryfront/errors";
 import { FakeTime } from "#std/testing/time";
 import { join } from "#veryfront/compat/path";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
