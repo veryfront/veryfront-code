@@ -4887,15 +4887,26 @@ describe("WorkerPool runner selection", () => {
 });
 
 testSuite("WorkerPool - provisional renders", () => {
+  beforeEach(() => Deno.env.set("WORKER_ISOLATION_PROCESS", "1"));
+  afterEach(() => Deno.env.delete("WORKER_ISOLATION_PROCESS"));
+
   /** Runs `count` page renders on one worker. */
-  function start(count: number, config: Partial<WorkerPoolConfig & WorkerPoolLimitConfig> = {}) {
-    const controlled = createControlledPool({
-      healthCheckIntervalMs: 600_000,
-      maxConcurrentRequestsPerWorker: 8,
-      maxQueuedRequestsPerProject: 8,
-      requestWallTimeMs: 600_000,
-      ...config,
-    });
+  function start(
+    count: number,
+    config: Partial<WorkerPoolConfig & WorkerPoolLimitConfig> = {},
+    dependencies: Parameters<typeof createControlledPool>[2] = {},
+  ) {
+    const controlled = createControlledPool(
+      {
+        healthCheckIntervalMs: 600_000,
+        maxConcurrentRequestsPerWorker: 8,
+        maxQueuedRequestsPerProject: 8,
+        requestWallTimeMs: 600_000,
+        ...config,
+      },
+      {},
+      dependencies,
+    );
     const execute = (id: string, provisional = new ProvisionalRender()) => {
       const request = makeSSRRequest(id, { delivery: "string" });
       const result = controlled.pool.execute("site", ["/tmp"], request, { provisional });
@@ -4974,6 +4985,58 @@ testSuite("WorkerPool - provisional renders", () => {
       assertEquals(worker.terminateCalls, 1);
     } finally {
       await pool.shutdown();
+    }
+  });
+
+  it("gives the slot away although a refused page still runs", async () => {
+    const { pool, renders, worker, finish } = start(2, { maxPoolSize: 1, maxWorkersPerProject: 1 });
+    try {
+      await finish(0);
+      renders[0]!.provisional.accept();
+      worker.renderGate!.admitsRequest("POST", renders[1]!.provisional.mark);
+      await assertRejects(() => renders[1]!.result, ProvisionalWriteError);
+      await settleTurns();
+      assertEquals(worker.terminateCalls, 0);
+      const route = pool.execute("routes", ["/tmp"], makeRequest("route"));
+      route.catch(() => {});
+      await settleTurns();
+      assertEquals(worker.terminateCalls, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("ends the worker at once when its only page is thrown away while it runs", async () => {
+    const { pool, renders, worker } = start(1);
+    try {
+      renders[0]!.provisional.discard();
+      await settleTurns();
+      assertEquals(worker.terminateCalls, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("frees the worker when the host is short of memory", async () => {
+    const mib = 1024 * 1024;
+    const limits = [
+      start(2, {}, { getHeapUsedPercent: () => 75 }),
+      start(2, { runnerMemoryTotalBudgetBytes: 100 * mib }),
+    ];
+    for (const { pool, renders, worker, finish } of limits) {
+      try {
+        worker.runnerMemoryBytes = 200 * mib;
+        await finish(0);
+        await finish(1);
+        renders[0]!.provisional.accept();
+        renders[1]!.provisional.discard();
+        assertEquals(worker.terminateCalls, 0);
+        sampleMemory(pool);
+        await runHealthCheck(pool);
+        assertEquals(worker.terminateCalls, 1);
+      } finally {
+        await pool.shutdown();
+      }
     }
   });
 

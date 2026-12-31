@@ -6,6 +6,9 @@
  * request carries the mark of its render so that the gateway can tell the
  * renders of one worker apart. The mark decides nothing else.
  *
+ * Only a worker in a process of its own takes provisional renders. Workers that
+ * are threads of one process can reach each other without the gateway.
+ *
  * @module security/sandbox/provisional-render
  */
 
@@ -35,6 +38,12 @@ export class ProvisionalRender {
   #state: RenderState = "undecided";
   #begun = false;
   #hasBegun: (() => boolean) | undefined;
+  #refusedForOther = false;
+
+  /** Whether the refused request named another render, so this one may have sent nothing. */
+  get refusedForOther(): boolean {
+    return this.#refusedForOther;
+  }
 
   get state(): RenderState {
     return this.#state;
@@ -76,8 +85,9 @@ export class ProvisionalRender {
   }
 
   /** @internal */
-  refuse(): void {
+  refuse(forOther: boolean): void {
     if (this.#state !== "undecided") return;
+    this.#refusedForOther = forOther;
     this.#state = "refused";
     this.#refusal.abort(new ProvisionalWriteError());
   }
@@ -118,10 +128,8 @@ export class ProvisionalRenderGate {
   admitsRequest(method: string, mark: string | null): boolean {
     if (method === "GET" || method === "HEAD") return true;
     const render = mark === null ? undefined : this.#renders.get(mark);
-    if (!render) return this.admitsUnmarked();
-    if (render.state === "accepted") return true;
-    this.#refuse(render.state === "undecided" ? "undecided" : "discarded");
-    return false;
+    if (render?.state === "accepted") return true;
+    return this.#admits(render);
   }
 
   /**
@@ -130,10 +138,7 @@ export class ProvisionalRenderGate {
    * could be sending them.
    */
   admitsUnmarked(): boolean {
-    const undecided = this.#undecided().length > 0;
-    if (!undecided && !this.#closed) return true;
-    this.#refuse(undecided ? "undecided" : "discarded");
-    return false;
+    return this.#admits(undefined);
   }
 
   /** Count a request that was let through until it ends. */
@@ -167,12 +172,14 @@ export class ProvisionalRenderGate {
     return [...this.#renders.values()].filter(({ state }) => state === "undecided");
   }
 
-  #refuse(reason: RefusedWrite): void {
-    this.#events.onRefused(reason);
-    if (reason === "discarded") return;
+  #admits(sender: ProvisionalRender | undefined): boolean {
     const undecided = this.#undecided();
+    if (undecided.length === 0 && !this.#closed) return true;
+    this.#events.onRefused(undecided.length > 0 ? "undecided" : "discarded");
     // The caller of each render asks what its worker does as soon as it ends.
     this.#close(false);
-    for (const render of undecided) render.refuse();
+    // Code that the renders share may have sent it for any of them.
+    for (const render of undecided) render.refuse(sender !== undefined && sender !== render);
+    return false;
   }
 }

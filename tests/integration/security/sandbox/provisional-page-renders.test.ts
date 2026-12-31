@@ -3,8 +3,8 @@
  */
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
-import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { withEnv, withTempDir } from "#veryfront/testing/deno-compat.ts";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import {
   ProvisionalRender,
@@ -84,7 +84,10 @@ async function pageRequest(dir: string, source: string): Promise<RenderSSRReques
 testSuite("provisional page renders", () => {
   let pool: WorkerPool | undefined;
 
+  beforeEach(() => Deno.env.set("WORKER_ISOLATION_PROCESS", "1"));
+
   afterEach(async () => {
+    Deno.env.delete("WORKER_ISOLATION_PROCESS");
     await pool?.shutdown();
     pool = undefined;
   });
@@ -99,15 +102,8 @@ testSuite("provisional page renders", () => {
     return pool;
   }
 
-  for (const runner of ["worker", "process"]) {
-    const inRunner = (name: string, run: (dir: string) => Promise<void>) =>
-      it(`${name} in a ${runner}`, () =>
-        withEnv(
-          { WORKER_ISOLATION_PROCESS: runner === "process" ? "1" : "0" },
-          () => withTempDir(run),
-        ));
-
-    inRunner("sends what an accepted page left behind, also from a timer,", async (dir) => {
+  it("sends what an accepted page left behind, also from a timer", () =>
+    withTempDir(async (dir) => {
       await using target = startTarget();
       const url = `http://127.0.0.1:${target.port}`;
       const page = await pageRequest(
@@ -148,9 +144,42 @@ testSuite("provisional page renders", () => {
       for (const headers of target.headers) {
         assertEquals([...headers.keys()].filter((name) => name.startsWith("x-veryfront")), []);
       }
-    });
+    }));
 
-    inRunner("refuses a request that can't be repeated and ends undecided pages", async (dir) => {
+  it("runs only in a worker with a process of its own", () =>
+    withTempDir(async (dir) => {
+      Deno.env.delete("WORKER_ISOLATION_PROCESS");
+      const page = await pageRequest(dir, 'export default () => "page";');
+      const render = new ProvisionalRender();
+      await assertRejects(
+        () => start().execute("site", [dir], page, { provisional: render }),
+        Error,
+        "takes no provisional render",
+      );
+      assertEquals(render.begun, false);
+    }));
+
+  it("still knows that a page had begun after its process ended", () =>
+    withTempDir(async (dir) => {
+      await using target = startTarget();
+      const page = await pageRequest(
+        dir,
+        `export default async function Page() {
+  await fetch("http://127.0.0.1:${target.port}/wait/begun");
+  return "page";
+}`,
+      );
+      const render = new ProvisionalRender();
+      const running = start().execute("site", [dir], page, { provisional: render });
+      running.catch(() => {});
+      await target.arrived("begun");
+      await pool!.shutdown();
+      await assertRejects(() => running);
+      assert(render.begun);
+    }));
+
+  it("refuses a request that can't be repeated and ends undecided pages", () =>
+    withTempDir(async (dir) => {
       await using target = startTarget();
       const url = `http://127.0.0.1:${target.port}`;
       const reader = new ProvisionalRender();
@@ -189,8 +218,7 @@ testSuite("provisional page renders", () => {
       assertEquals(writer.accept(), false);
       assertEquals(reader.accept(), false);
       assertEquals(target.seen, ["GET /get"]);
-    });
-  }
+    }));
 
   it("refuses raw connections of an undecided page", async () => {
     await withTempDir(async (dir) => {

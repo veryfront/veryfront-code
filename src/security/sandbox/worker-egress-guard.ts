@@ -2084,7 +2084,7 @@ export function startWorkerEgressBroker(
    * caller owns it and removes it; without one the broker makes its own.
    */
   socketDirectoryOverride?: string,
-  /** Set for a worker that gets provisional renders. */
+  /** Set for a worker that gets provisional renders. It must use socket files. */
   renderGate?: ProvisionalRenderGate,
 ): WorkerEgressBroker {
   const runtime = getPinnedEgressRuntime(runtimeOverride);
@@ -2125,13 +2125,12 @@ export function startWorkerEgressBroker(
   // The broker's own fetches leave through `socks` on loopback, because
   // Deno's HTTP client reaches a SOCKS proxy only over TCP. A worker on socket
   // files gets a second listener and never learns the loopback credentials.
-  // With a gate the worker has its own listener too: only it is checked there.
   let socks: WorkerEgressSocksProxy;
   let workerSocks: WorkerEgressSocksProxy;
   try {
     socks = startWorkerEgressSocksProxy(options, runtime);
     try {
-      workerSocks = socksSocketPath === undefined && !renderGate
+      workerSocks = socksSocketPath === undefined
         ? socks
         : startWorkerEgressSocksProxy(options, runtime, socksSocketPath, renderGate);
     } catch (error) {
@@ -2154,24 +2153,27 @@ export function startWorkerEgressBroker(
   const activeRequests = new Set<BrokerRequestLease>();
   let open = true;
 
+  const hasToken = (request: Request) =>
+    constantTimeEqual(
+      new TextEncoder().encode(request.headers.get(BROKER_AUTH_HEADER) ?? ""),
+      tokenBytes,
+    );
+  const renderAdmits = (request: Request) =>
+    renderGate?.admitsRequest(request.method, request.headers.get(BROKER_RENDER_HEADER)) ?? true;
+
   const handleAdmittedRequest = async (
     request: Request,
     signal: AbortSignal,
     ended: Promise<void>,
   ): Promise<Response> => {
-    const receivedToken = new TextEncoder().encode(request.headers.get(BROKER_AUTH_HEADER) ?? "");
-    if (!constantTimeEqual(receivedToken, tokenBytes)) {
+    if (!hasToken(request)) {
       return brokerErrorResponse(
         "Worker network egress broker authentication failed",
         403,
       );
     }
-    if (renderGate) {
-      if (!renderGate.admitsRequest(request.method, request.headers.get(BROKER_RENDER_HEADER))) {
-        return brokerErrorResponse(PROVISIONAL_REQUEST_REFUSED, 403);
-      }
-      renderGate.trackWrite(request.method, ended);
-    }
+    if (!renderAdmits(request)) return brokerErrorResponse(PROVISIONAL_REQUEST_REFUSED, 403);
+    renderGate?.trackWrite(request.method, ended);
 
     const target = request.headers.get(BROKER_TARGET_HEADER);
     let targetUrl: URL;
@@ -2274,6 +2276,8 @@ export function startWorkerEgressBroker(
       return brokerErrorResponse("Worker egress broker closed", 503);
     }
     if (activeRequests.size >= MAX_WORKER_EGRESS_BROKER_REQUESTS) {
+      // A request dropped here must not go unnoticed by its undecided render either.
+      if (renderGate && hasToken(request)) renderAdmits(request);
       return brokerErrorResponse(
         "Worker network egress blocked: broker request admission limit reached",
         429,
@@ -2297,7 +2301,7 @@ export function startWorkerEgressBroker(
       server = tcpServer;
       httpBroker = { url: `http://127.0.0.1:${tcpServer.addr.port}/fetch`, token };
       netAllowlist = [
-        `${workerSocks.config.hostname}:${workerSocks.config.port}`,
+        `${socks.config.hostname}:${socks.config.port}`,
         `127.0.0.1:${tcpServer.addr.port}`,
       ];
     } else {

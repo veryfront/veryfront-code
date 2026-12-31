@@ -332,8 +332,8 @@ export interface ProjectWorkerOptions {
   /** Extension-owned renderer module imported only for isolated SSR requests. */
   isolatedSsrRendererModuleUrl?: string;
   /**
-   * Lets the worker take provisional renders. Called once when it must take no
-   * other render; `lingers` while accepted ones may still send requests.
+   * Lets a worker process take provisional renders. Called once when it must take
+   * no other render; `lingers` while accepted ones may still send requests.
    */
   onProvisionalClose?: (lingers: boolean) => void;
   /** Override for deterministic egress resolution tests. */
@@ -715,13 +715,15 @@ export class ProjectWorker {
     }
     this.allowInternalEgress = options.allowInternalEgress;
     const { onProvisionalClose } = options;
-    this.renderGate = onProvisionalClose && new ProvisionalRenderGate({
-      onClose: onProvisionalClose,
-      onRefused: (reason) =>
-        this.runInContext(() =>
-          logger.warn("Worker request refused for a provisional render", { reason })
-        ),
-    });
+    this.renderGate = onProvisionalClose && this.runner === "process"
+      ? new ProvisionalRenderGate({
+        onClose: onProvisionalClose,
+        onRefused: (reason) =>
+          this.runInContext(() =>
+            logger.warn("Worker request refused for a provisional render", { reason })
+          ),
+      })
+      : undefined;
   }
 
   get status(): WorkerStatus {
@@ -1485,14 +1487,7 @@ export class ProjectWorker {
 
   /** Whether a request can have reached project code: a runner reports before it loads any. */
   private runsProjectCode(worker: Worker | ProjectRunnerProcess | null): () => boolean {
-    return () => {
-      if (!(worker instanceof ProjectRunnerProcess)) return true;
-      try {
-        return worker.readMemoryBytes() !== undefined;
-      } catch {
-        return true;
-      }
-    };
+    return () => !(worker instanceof ProjectRunnerProcess) || worker.hasReported;
   }
 
   private closeControlPort(): void {

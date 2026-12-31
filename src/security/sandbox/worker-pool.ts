@@ -639,7 +639,9 @@ export interface WorkerExecuteOptions {
   hostServices?: WorkerHostServices;
   /**
    * Makes a page render provisional: the caller decides later whether its
-   * result counts, and may repeat it elsewhere. It never waits for a worker.
+   * result counts, and may repeat it elsewhere. It never waits for a worker,
+   * and only a worker process takes it. A worker that takes them gets no other
+   * renders: throwing one away can stop the worker.
    */
   provisional?: ProvisionalRender;
   /**
@@ -1348,7 +1350,7 @@ export class WorkerPool {
       isolatedSsrRendererModuleUrl: rendererModuleUrl ?? undefined,
       runner,
       ...(runner === "process" && this.runnerSpares ? { runnerSpares: this.runnerSpares } : {}),
-      ...(kind === "render"
+      ...(kind === "render" && runner === "process"
         ? {
           onProvisionalClose: (lingers: boolean) => {
             const entry = this.pool.get(projectId);
@@ -2218,12 +2220,14 @@ export class WorkerPool {
 
     const idle = counted
       .filter(({ projectId, entry }) =>
-        this.pool.get(projectId) === entry && !entry.retirementRequested && !this.isBusy(entry)
+        this.pool.get(projectId) === entry && !this.isBusy(entry) &&
+        (!entry.retirementRequested || entry.lingerTimer !== undefined)
       )
       .sort((a, b) => a.entry.lastAccessedAt - b.entry.lastAccessedAt);
     let retired = 0;
     for (const { projectId, entry, bytes } of idle) {
       if (total <= budget) break;
+      this.stopLingering(entry);
       this.requestRetirement(projectId, entry, "runner_memory_total");
       total -= bytes;
       retired++;
@@ -2920,15 +2924,16 @@ export class WorkerPool {
     let workerSettled: Promise<void> | undefined;
     let lingers: Promise<void> | undefined;
     let released = false;
+    /** The worker stays only to send what its accepted renders left behind. */
+    let abandoned = false;
     const onAbort = () => {
       if (!signal) return;
-      // The worker may still send what its accepted renders left behind.
-      const lingers = provisional?.state === "refused" && entry.lingerTimer !== undefined;
-      if (workerCancels || lingers || entry.activeRequests > 1) {
+      abandoned = provisional?.state === "refused" && entry.lingerTimer !== undefined;
+      if (workerCancels || abandoned || entry.activeRequests > 1) {
         released = true;
         release.reject(abortReason(signal));
         // A render that never ends must not hold the worker once it is alone.
-        if (entry.kind === "render" && workerSettled && !lingers) {
+        if (entry.kind === "render" && workerSettled && !abandoned) {
           this.watchLingeringWork(projectId, entry, workerSettled, false);
         }
       } else {
@@ -2982,7 +2987,7 @@ export class WorkerPool {
       return response;
     } finally {
       signal?.removeEventListener("abort", onAbort);
-      const settled = released ? workerSettled?.then(() => lingers) : lingers;
+      const settled = released && !abandoned ? workerSettled?.then(() => lingers) : lingers;
       // A disposable call keeps its admission until the private worker has stopped.
       if (this.disposableEntries.get(callerWorkerKey(projectId))?.has(entry)) {
         if (settled !== undefined) await this.waitForCleanup(settled);
@@ -3190,6 +3195,8 @@ export class WorkerPool {
 
   private isBusy(entry: PoolEntry): boolean {
     if (entry.activeRequests > 0) return true;
+    // Nobody waits for what else runs in a draining worker.
+    if (entry.lingerTimer !== undefined) return false;
     // Nothing is lost with a successor that still starts. It must not keep a
     // slot from a request once the old worker is gone, nor outlive its own.
     if (
@@ -3296,19 +3303,25 @@ export class WorkerPool {
     if (lingers && !this.shuttingDown && entry.lingerTimer === undefined) {
       entry.lingerTimer = runOutsideRequests(() =>
         setTimeout(() => {
-          this.stopLingering(entry);
-          if (this.isBusy(entry)) void this.terminateEntry(entry);
+          void this.terminateEntry(entry);
           this.tryFinalizeRetirement(workerKey, entry);
         }, RENDER_LINGER_MS)
       );
       unrefTimer(entry.lingerTimer);
     }
     this.requestRetirement(workerKey, entry, "render_discarded");
+    if (lingers) return;
+    // Every render still here was thrown away. Their callers hear of it first.
+    queueMicrotask(() => {
+      if (this.isBusy(entry)) void this.terminateEntry(entry);
+    });
   }
 
+  /** Stop a draining worker early, unless a caller still waits for a render there. */
   private stopLingering(entry: PoolEntry): void {
-    clearTimeout(entry.lingerTimer);
-    entry.lingerTimer = undefined;
+    if (entry.lingerTimer !== undefined && entry.activeRequests === 0) {
+      void this.terminateEntry(entry);
+    }
   }
 
   private tryFinalizeRetirement(projectId: string, entry: PoolEntry): boolean {
@@ -3359,7 +3372,8 @@ export class WorkerPool {
   private terminateEntry(entry: PoolEntry): Promise<void> {
     if (entry.shutdown) return entry.shutdown;
     clearTimeout(entry.idleTimer);
-    this.stopLingering(entry);
+    clearTimeout(entry.lingerTimer);
+    entry.lingerTimer = undefined;
 
     let workerShutdown: Promise<void>;
     try {
@@ -3463,6 +3477,7 @@ export class WorkerPool {
         const [projectId, entry] = entries[i]!;
         if (this.pool.get(projectId) !== entry) continue;
 
+        this.stopLingering(entry);
         this.requestRetirement(projectId, entry, "host_memory_pressure");
         entry.runInContext(() =>
           logger.debug("Retired worker due to host memory pressure", {

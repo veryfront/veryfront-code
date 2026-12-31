@@ -79,17 +79,29 @@ describe("ProvisionalRenderGate", () => {
     assertEquals(undecided.state, "refused");
   });
 
-  it("refuses what a discarded render still sends, without ending the others", () => {
+  it("refuses what a discarded render still sends, which ends undecided ones too", () => {
     const { events, gate, start } = setup();
-    const [discarded, other] = [start(), start()];
+    const [discarded, accepted, undecided] = [start(), start(), start()];
+    accepted.accept();
     discarded.discard();
     assertEquals(gate.admitsRequest("POST", discarded.mark), false);
-    assertEquals(other.state, "undecided");
-    assert(other.accept());
+    assertEquals(undecided.accept(), false);
+    assert(undecided.refusedForOther);
     // An unmarked one could be from the discarded render.
     assertEquals(gate.admitsUnmarked(), false);
-    assert(gate.admitsRequest("POST", other.mark));
-    assertEquals(events, ["closed, lingers", "discarded", "discarded"]);
+    assert(gate.admitsRequest("POST", accepted.mark));
+    assertEquals(events, ["closed, lingers", "undecided", "discarded"]);
+  });
+
+  it("tells the render that sent a refused request from the others", () => {
+    const { gate, start } = setup();
+    const [writer, other] = [start(), start()];
+    gate.admitsRequest("POST", writer.mark);
+    assertEquals([writer.refusedForOther, other.refusedForOther], [false, true]);
+    const unmarked = setup();
+    const only = unmarked.start();
+    unmarked.gate.admitsUnmarked();
+    assertEquals(only.refusedForOther, false);
   });
 
   it("does not linger without a render that may still send", () => {
