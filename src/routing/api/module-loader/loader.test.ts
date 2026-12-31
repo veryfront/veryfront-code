@@ -1435,7 +1435,8 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       // Each of these can compile or compose to something else.
       const changed: Parameters<typeof prepare>[] = [
         [[layout], { title: "two", day }],
-        [[layout], { title: "one", day: day.toJSON() }],
+        [[layout], { title: "one", day, hidden: undefined }],
+        [[layout], { title: "one", day: new Date(1) }],
         [[layout], { title: "one", day }, { studioEmbed: true }],
         [[other], { title: "one", day }],
         [[other, layout], { title: "one", day }],
@@ -1444,6 +1445,13 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       for (const args of changed) {
         assertEquals(await isBuilt(...args), true);
         assertEquals(await isBuilt(...args), false);
+      }
+      // Frontmatter that cannot be named is built each time.
+      const cycle: Record<string, unknown> = { title: "one" };
+      cycle.self = cycle;
+      for (const frontmatter of [cycle, { title: 1n }, { title: "x".repeat(200_001) }]) {
+        assertEquals(await isBuilt([layout], frontmatter), true);
+        assertEquals(await isBuilt([layout], frontmatter), true);
       }
       const background = { background: true };
       assertEquals(await isBuilt([layout], { title: "one", day }, background), true);

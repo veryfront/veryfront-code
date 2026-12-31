@@ -458,6 +458,42 @@ export default function Page() {
     });
   });
 
+  it("reuses a page's build only for the same environment, source and release", async () => {
+    await inProject(async (projectDir) => {
+      await setIsolation(true);
+      const source = { identity: "release:1", fingerprint: "one" };
+      const adapter = Object.assign(Object.create(denoAdapter), {
+        fs: Object.assign(Object.create(denoAdapter.fs), {
+          getSourceSnapshotIdentity: () => Promise.resolve(source.identity),
+          getSourceSnapshotFingerprint: () => Promise.resolve(source.fingerprint),
+        }),
+      });
+      const shows = async (greeting: string, text: string) => {
+        const renderer = await createRenderer({ projectDir, mode: "production", adapter });
+        const html = await render(projectDir, "module", { GREETING: greeting }, renderer);
+        assertStringIncludes(html.replaceAll("<!-- -->", ""), `<p>${text} ${greeting}</p>`);
+      };
+      const edit = (prefix: string) =>
+        writeTextFile(
+          join(projectDir, "lib/greeting.ts"),
+          `export const greeting = ${JSON.stringify(prefix)} + process.env.GREETING;`,
+        );
+
+      await shows("hello", "hello");
+      // An edit the snapshot does not name yet shows which builds are reused.
+      await edit("second ");
+      await shows("hello", "hello");
+      await shows("moin", "second moin");
+      await shows("hello", "hello");
+      source.fingerprint = "two";
+      await shows("hello", "second hello");
+      await edit("third ");
+      source.identity = "release:2";
+      await shows("hello", "third hello");
+      await shows("moin", "third moin");
+    });
+  });
+
   it("refuses a page that reads the environment when there is none to give", async () => {
     await inProject(async (projectDir) => {
       await setIsolation(true);

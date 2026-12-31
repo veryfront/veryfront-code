@@ -3022,10 +3022,15 @@ const TRANSPILED_SOURCE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
  */
 const TRANSPILED_SOURCE_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** Holds the text, not the build's reader, which keeps every file of the build. */
+interface BuiltStylesheet extends Omit<CSSImportReference, "read"> {
+  readonly contents: string;
+}
+
 /** What a build made, and the stylesheets a page render module imports. */
 interface BuiltModule {
   readonly source: string;
-  readonly stylesheets: readonly CSSImportReference[];
+  readonly stylesheets: readonly BuiltStylesheet[];
   /** UTF-16 code units of the source and the stylesheets. */
   readonly length: number;
 }
@@ -3339,13 +3344,18 @@ async function buildTranspiledModuleSource(
           if (sourceSnapshot.hasRefusedLongFile()) {
             throw new RangeError("A source file is too long to read in the background");
           }
-          let length = source.length;
-          for (const { read } of stylesheets) length += (await read?.())?.length ?? 0;
-          return { source, stylesheets, length };
+          const built: BuiltStylesheet[] = [];
+          for (const { readPath, moduleKey, read } of isPage ? stylesheets : []) {
+            built.push({ readPath, moduleKey, contents: await read!() });
+          }
+          const length = built.reduce((sum, { contents }) => sum + contents.length, source.length);
+          return { source, stylesheets: built, length };
         },
       ),
   );
-  for (const stylesheet of stylesheets) options.renderStylesheets?.push({ ...stylesheet });
+  for (const { contents, ...stylesheet } of stylesheets) {
+    options.renderStylesheets?.push({ ...stylesheet, read: () => Promise.resolve(contents) });
+  }
   return source;
 }
 
