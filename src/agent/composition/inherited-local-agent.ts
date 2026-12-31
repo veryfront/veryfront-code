@@ -1,3 +1,4 @@
+import { captureHostedAgentRuntimeContext } from "../runtime/run-runtime-context.ts";
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
 import type { createConnectedLocalPlatformTools } from "../ag-ui/connected-local-platform-tools.ts";
@@ -58,6 +59,7 @@ export function admitInheritedLocalTool(
 import { createDurableRunEventSink } from "../hosted/durable-run-event-sink.ts";
 import { runWithMandatoryRunEventSink } from "#veryfront/runtime/run-event-sink-context.ts";
 import {
+  bindRuntimeObservation,
   bindRuntimeObservationWriterCapability,
   createRuntimeObservationWriterCapability,
   revokeRuntimeObservationWriterCapability,
@@ -99,6 +101,7 @@ import { ORCHESTRATION_ERROR } from "#veryfront/errors";
 import { sanitizeBoundedDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
 
 const AbortSignalTimeout = AbortSignal.timeout;
+const randomUUID = crypto.randomUUID.bind(crypto);
 const retryDrainSignal = (signal?: AbortSignal) =>
   signal && !signal.aborted
     ? signal
@@ -161,7 +164,7 @@ export async function runInheritedLocalAgent(
     /** Host-configured origin for model calls, when it differs from the run API origin. */
     inferenceApiUrl?: string;
     fetch: typeof globalThis.fetch;
-    restoreAgentResponse?: boolean;
+    observeExecutionEntry?: true;
   },
   execute: (
     signal?: AbortSignal,
@@ -232,8 +235,11 @@ export async function runInheritedLocalAgent(
   const toolInputs = new Map<string, unknown>();
   const completedTools = new Set<string>();
   const toolStream = toolCallAdmissions ? createLocalToolStream() : undefined;
+  let entryAcknowledged = false;
   let streamErrorMessage: string | undefined;
   const onEvent = async (event: AgUiRuntimeStreamEvent) => {
+    // A delegated stream echoes the context already recorded under its own lease.
+    if (entryAcknowledged && event.type === "data-veryfront.runtime_context") return;
     if (
       event.type === "tool-input-start" && typeof event.toolCallId === "string" &&
       startedTools.has(event.toolCallId) && !toolStream
@@ -360,6 +366,32 @@ export async function runInheritedLocalAgent(
     if (drainFailure) throw drainFailure.error;
   };
   const executeUnderLease = async (signal?: AbortSignal): Promise<StepResult> => {
+    // Workflow steps call generate(), which has no streaming execution-entry chunk.
+    // Only the child lease holder records entry. A terminal replay never takes this path.
+    if (transport.observeExecutionEntry) {
+      signal?.throwIfAborted();
+      const chunk = {
+        type: "data-veryfront.runtime_context",
+        data: captureHostedAgentRuntimeContext(modelSink),
+      } as const;
+      bindRuntimeObservation(chunk, {
+        version: 1,
+        kind: "execution_entry",
+        occurrenceId: randomUUID(),
+      });
+      await mirror.handleChunk(chunk);
+      const timeout = retryDrainSignal();
+      const entry = await mirror.flush({
+        abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        waitForRetries: true,
+        throwOnTimeoutRetry: true,
+      });
+      if (entry.disabled || entry.pendingEventCount || entry.inFlight || entry.hasRetryTimer) {
+        throw new Error("Workflow agent execution entry could not be persisted");
+      }
+      entryAcknowledged = true;
+      signal?.throwIfAborted();
+    }
     const result: StepResult = await runWithMandatoryRunEventSink(
       modelSink,
       () =>

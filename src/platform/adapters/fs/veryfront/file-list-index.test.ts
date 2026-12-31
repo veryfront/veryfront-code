@@ -431,4 +431,32 @@ describe("platform/adapters/fs/veryfront/file-list-index", () => {
       );
     });
   });
+
+  describe("peekContent", () => {
+    it("serves indexed content only within the given maximum age", async () => {
+      const L1_TTL_MS = 5_000;
+      const files = [{ path: "a.ts", content: "content-a" }];
+      let age = 0;
+      const index = new FileListIndex(
+        () => Promise.resolve(files),
+        () => 1,
+        undefined,
+        (listing) => listing === files ? age : undefined,
+      );
+      assertEquals(index.peekContent("a.ts", undefined, undefined, L1_TTL_MS), undefined);
+
+      assertEquals(await index.lookup("a.ts"), "content-a");
+      assertEquals(index.peekContent("a.ts", undefined, undefined, L1_TTL_MS), "content-a");
+      assertEquals(index.peekContent("a.ts", undefined, undefined, 0), undefined, "tier disabled");
+
+      age = L1_TTL_MS;
+      assertEquals(index.peekContent("a.ts", undefined, undefined, L1_TTL_MS), undefined);
+      assertEquals(index.isKnownMissing("b.ts"), true, "known-missing keeps its own limit");
+      await index.match("b.ts");
+      assertEquals(index.peekContent("a.ts", undefined, undefined, L1_TTL_MS), undefined);
+      index.clear();
+      await index.findFirstMatch(["a.ts"]);
+      assertEquals(index.peekContent("a.ts", undefined, undefined, L1_TTL_MS), undefined);
+    });
+  });
 });

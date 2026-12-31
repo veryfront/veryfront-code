@@ -80,6 +80,7 @@ import {
   type WorkerEgressSocksProxyConfig,
 } from "./worker-egress-guard.ts";
 import { refuseWorkerCacheApi } from "./worker-cache-api.ts";
+import { runWithRenderMark } from "./worker-render-mark.ts";
 import {
   basename,
   dirname,
@@ -2274,6 +2275,7 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
       "projectEnv",
       "skills",
       "consoleLevelMask",
+      "renderMark",
     ],
     "payload",
   );
@@ -2319,6 +2321,7 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
   const dependencyPinning = snapshotSSRDependencyPinning(request);
   const prepared = snapshotPreparedPageRender(request, layoutModulePaths.length, budget);
   const projectEnv = readOptionalDataProperty(request, "projectEnv");
+  const renderMark = readOptionalDataProperty(request, "renderMark");
   return {
     type,
     id: requireString(
@@ -2344,6 +2347,16 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
     sourceIntegrationPolicy,
     ...prepared,
     ...(projectEnv.present ? { projectEnv: snapshotProjectEnv(projectEnv.value) } : {}),
+    ...(renderMark.present
+      ? {
+        renderMark: requireString(
+          renderMark.value,
+          "renderMark",
+          MAX_WORKER_REQUEST_ID_CHARS,
+          false,
+        ),
+      }
+      : {}),
     consoleLevelMask: snapshotConsoleLevelMask(request),
     ...snapshotWorkerSkillCatalogField(request),
   };
@@ -3975,7 +3988,7 @@ async function processSSRWorkerRequest(
     // A streamed render has no request log, so what it prints stays on the console.
     const { html, head } = await runWithWorkerConsole(
       request.id,
-      () => handleRenderSSR(request, execution),
+      () => runWithRenderMark(request.renderMark, () => handleRenderSSR(request, execution)),
       request.consoleLevelMask ?? 0,
     );
     if (execution.delivery === "stream") {

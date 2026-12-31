@@ -753,7 +753,8 @@ function stubForwardedHooks(
   stub: Node,
   forwarded: Set<string>,
   text: string,
-): Node[] {
+): { body: Node[]; originalNames: Map<string, string> } {
+  const originalNames = new Map<string, string>();
   const isHook = (name: string): boolean => SERVER_ONLY_EXPORTS.includes(name);
   const hookLocals = new Set([...SERVER_ONLY_EXPORTS, ...localsExportedAs(source, isHook)]);
   const body = source.flatMap((statement) => separateDestructuredHooks(statement, hookLocals));
@@ -766,9 +767,13 @@ function stubForwardedHooks(
     (isNode(statement.source) || bodiless.has(nodeName(specifier.local) ?? ""));
 
   const stubsFor = (specifier: Node, isOwn: boolean): Node[] => {
-    const id = { type: "Identifier", name: `${prefix}${exportName(specifier.exported)}` };
+    const name = `${prefix}${exportName(specifier.exported)}`;
+    const id = { type: "Identifier", name };
     const local = isOwn ? nodeName(specifier.local) : undefined;
-    if (local) forwarded.add(local);
+    if (local) {
+      forwarded.add(local);
+      originalNames.set(name, local);
+    }
     if (local && destructured.has(local)) stubOf.set(local, id);
     const declarator = { type: "VariableDeclarator", id, init: structuredClone(stub) };
     return [
@@ -794,7 +799,7 @@ function stubForwardedHooks(
 
   for (const name of namesInUse(body)) stubOf.delete(name);
   exportStubs(result, stubOf);
-  return result;
+  return { body: result, originalNames };
 }
 
 /** The bindings that the module's own code reads, and its default export. */
@@ -990,8 +995,9 @@ function emptyServerOnlyHooks(
   body: Node[],
   targets: Set<string>,
   stubs: { body: Node; init: Node },
-): boolean {
-  if (targets.size === 0) return false;
+): Set<string> {
+  const emptied = new Set<string>();
+  if (targets.size === 0) return emptied;
 
   let changed = false;
 
@@ -1002,6 +1008,7 @@ function emptyServerOnlyHooks(
       declaration.params = [];
       if (isNode(declaration.id)) dropComments(declaration.id);
       declaration.body = structuredClone(stubs.body);
+      emptied.add(name);
       changed = true;
       return;
     }
@@ -1011,25 +1018,44 @@ function emptyServerOnlyHooks(
       if (!name || !targets.has(name)) continue;
       [declarator, declarator.id].filter(isNode).forEach(keepOnlyJsxPragmas);
       declarator.init = structuredClone(stubs.init);
+      emptied.add(name);
       changed = true;
     }
   };
 
   for (const statement of body) {
     const declarations = declarationsIn(statement);
-    const wasChanged: boolean = changed;
     changed = false;
     declarations.forEach(emptyDeclaration);
     if (changed) [statement, ...declarations].forEach(keepOnlyJsxPragmas);
-    changed ||= wasChanged;
   }
-  return emptyHookAssignments(body, targets, stubs.init) || changed;
+  for (const { node, target, value } of hookAssignments(body, targets)) {
+    node[value] = structuredClone(stubs.init);
+    const name = nodeName(target);
+    if (name) emptied.add(name);
+  }
+  return emptied;
 }
 
-function emptyHookAssignments(body: Node[], targets: Set<string>, stub: Node): boolean {
-  const assignments = hookAssignments(body, targets);
-  for (const { node, value } of assignments) node[value] = structuredClone(stub);
-  return assignments.length > 0;
+/** Local bindings exposed to the browser under a name other than a data hook. */
+function browserExportBindings(statement: Node): string[] {
+  if (statement.type === "ExportDefaultDeclaration" && isNode(statement.declaration)) {
+    const name = nodeName(withoutCasts(statement.declaration));
+    return name ? [name] : [];
+  }
+  if (
+    statement.type !== "ExportNamedDeclaration" || isNode(statement.source) ||
+    statement.exportKind === "type"
+  ) return [];
+
+  const isBrowserExport = (name: string) => !SERVER_ONLY_EXPORTS.includes(name);
+  const names = runtimeNames(statement).filter(isBrowserExport);
+  for (const specifier of nodesOf(statement.specifiers)) {
+    if (specifier.exportKind === "type") continue;
+    const local = nodeName(specifier.local);
+    if (local && isBrowserExport(exportName(specifier.exported) ?? "")) names.push(local);
+  }
+  return names;
 }
 
 /**
@@ -2868,7 +2894,8 @@ export async function stripServerOnlyExports(
     body.map(({ declaration }) => declaration).filter(isNode).flatMap(destructuredNames),
   );
   const forwarded = new Set<string>();
-  body = stubForwardedHooks(body, stubs.init, forwarded, code);
+  const stubbed = stubForwardedHooks(body, stubs.init, forwarded, code);
+  body = stubbed.body;
 
   const { locals, unhandled } = exportedHookBindings(body);
   if (unhandled.length > 0) {
@@ -2882,7 +2909,8 @@ export async function stripServerOnlyExports(
   const assigned = hookAssignments(body, locals)
     .flatMap(({ node }) => [...freeReferencedIdentifiers(node)]);
 
-  if (!emptyServerOnlyHooks(body, locals, stubs)) return code;
+  const emptied = emptyServerOnlyHooks(body, locals, stubs);
+  if (emptied.size === 0) return code;
 
   const shared = takeSharedHooks(body, forwarded);
   if (
@@ -2945,6 +2973,14 @@ export async function stripServerOnlyExports(
 
   if (isContent) bodyOf(ast).forEach(dropComments);
   const generated = await parser.generate(ast);
+  for (const name of new Set(bodyOf(ast).flatMap(browserExportBindings))) {
+    if (!emptied.has(name)) continue;
+    logger.warn(
+      "This function is empty in the browser because you also export it as a server data function. " +
+        "Write the data function separately from the function you use in the browser.",
+      { file: logName(filePath), name: stubbed.originalNames.get(name) ?? name },
+    );
+  }
   return dropSourceMapSuffix(generated.code);
 }
 

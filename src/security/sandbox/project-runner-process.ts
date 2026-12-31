@@ -456,6 +456,11 @@ export class ProjectRunnerProcess {
     return this.memoryBytes;
   }
 
+  /** Whether the runner ever connected and reported, which it does before it creates the worker. */
+  get hasReported(): boolean {
+    return this.memoryBytes !== undefined;
+  }
+
   /**
    * Resident memory the runner process has taken on since it connected, in
    * bytes: the current figure minus the one it started from, for its reports
