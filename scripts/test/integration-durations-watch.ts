@@ -202,7 +202,7 @@ export async function readRunLogs(
       logs: await Promise.all(
         shards.map((job) =>
           api([
-            "--allow-escape-sequences",
+            ESCAPES_FLAG,
             `repos/${repository}/actions/jobs/${job.id}/logs`,
           ])
         ),
@@ -217,12 +217,26 @@ export async function readRunLogs(
   return runs;
 }
 
+const ESCAPES_FLAG = "--allow-escape-sequences";
+
 async function gh(args: readonly string[]): Promise<string> {
   const result = await new Deno.Command("gh", {
     args: ["api", ...args],
-    stderr: "inherit",
+    stderr: "piped",
   }).output();
-  if (!result.success) throw new Error(`gh api ${args.at(-1)} failed`);
+  const stderr = new TextDecoder().decode(result.stderr);
+  // Job logs carry ANSI colour codes, which newer gh refuses to print without
+  // this flag; older gh does not know the flag and prints them anyway.
+  if (
+    !result.success && args.includes(ESCAPES_FLAG) &&
+    stderr.includes(`unknown flag: ${ESCAPES_FLAG}`)
+  ) {
+    return gh(args.filter((arg) => arg !== ESCAPES_FLAG));
+  }
+  if (!result.success) {
+    console.error(stderr);
+    throw new Error(`gh api ${args.at(-1)} failed`);
+  }
   return new TextDecoder().decode(result.stdout);
 }
 
