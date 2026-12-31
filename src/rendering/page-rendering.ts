@@ -17,13 +17,9 @@ import { isMdxSyntaxError } from "#veryfront/transforms/mdx/compiler/mdx-compile
 import { markProjectComponentDiagnostic } from "#veryfront/errors/tenant-classification.ts";
 import { dirname, resolve } from "#veryfront/compat/path";
 import { toCanonicalProjectRelativePath } from "#veryfront/utils/project-relative-path.ts";
-import { parseImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
-import { stat } from "#veryfront/platform/compat/fs.ts";
+import { replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
-import {
-  assertContainedProjectAliasPath,
-  isContainedProjectAliasPath,
-} from "#veryfront/transforms/shared/alias-containment.ts";
+import { assertContainedProjectAliasPath } from "#veryfront/transforms/shared/alias-containment.ts";
 import { frameworkSourceKeyOf } from "#veryfront/transforms/mdx/esm-module-loader/resolution/module-path.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
@@ -292,62 +288,6 @@ function rethrowPageCompileError(error: unknown): never {
   throw error;
 }
 
-/** Files that never load as they are, because they or their imports need compiling. */
-const COMPILED_FILE = /\.(?:[jt]sx?|mdx?)$/;
-
-async function isExistingFile(path: string): Promise<boolean> {
-  try {
-    return (await stat(path)).isFile;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Return the address under which the module loader finds a local project's file,
- * or null to leave the import to the runtime: a file outside the project, a
- * package, or a file that needs no compiling (`.mjs`, say). Files whose address
- * has escaped characters stay with the runtime too: it loads them in place, and
- * they may depend on that, by reading `import.meta.url` for example.
- */
-async function localProjectImport(specifier: string, projectDir: string): Promise<string | null> {
-  const { path, suffix } = splitSpecifierSuffix(specifier);
-  const file = path.slice("file://".length);
-  let projectPath: string;
-  try {
-    projectPath = toCanonicalProjectRelativePath(projectDir, file, "MDX import");
-  } catch {
-    return null;
-  }
-  if (
-    /["'%]/.test(path) || /(?:^|\/)node_modules\//.test(projectPath) ||
-    frameworkSourceKeyOf(projectPath) !== null ||
-    !isContainedProjectAliasPath(projectPath)
-  ) return null;
-  const isFile = await isExistingFile(file);
-  if (isFile && !COMPILED_FILE.test(projectPath)) return null;
-  // The alias drops a `.js` ending, which could select `value.ts` for
-  // `value.js`. A module address with a second ending names that exact file.
-  if (isFile && projectPath.endsWith(".js")) {
-    return `/_vf_modules/${projectPath}.js${suffix}`;
-  }
-  return `@/${projectPath}${suffix}`;
-}
-
-/**
- * The compiler turns a local page's relative imports into file URLs. Loaded
- * that way, the files that a project file imports are never compiled, so send
- * project files through the module loader, as the project alias does.
- */
-async function loadLocalProjectImports(code: string, projectDir: string): Promise<string> {
-  const addresses = new Map<string, string | null>();
-  for (const { n: specifier } of await parseImports(code)) {
-    if (!specifier?.startsWith("file://")) continue;
-    addresses.set(specifier, await localProjectImport(specifier, projectDir));
-  }
-  return await replaceSpecifiers(code, (specifier) => addresses.get(specifier) ?? null);
-}
-
 export async function prepareMDXPageBundles(
   pageInfo: EntityInfo,
   projectDir: string,
@@ -397,8 +337,6 @@ export async function prepareMDXPageBundles(
       assertContainedProjectAliasPath(projectPath);
       return `@/${projectPath}${suffix}`;
     });
-  } else if (options?.isLocalProject) {
-    ssrBundle.compiledCode = await loadLocalProjectImports(ssrBundle.compiledCode, projectDir);
   }
 
   const pageBundle = ssrBundle as PageBundle;

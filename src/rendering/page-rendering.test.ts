@@ -198,49 +198,6 @@ describe("rendering/page-rendering", () => {
     );
   });
 
-  it("sends a local page's project imports through the project module loader", async () => {
-    for (
-      const [specifier, expected] of [
-        ["../lib/Counter", "@/lib/Counter"],
-        ["../lib/Counter.tsx", "@/lib/Counter.tsx"],
-        ["./Counter.tsx", "@/pages/Counter.tsx"],
-        ["/project/lib/Counter.tsx", "@/lib/Counter.tsx"],
-      ] as const
-    ) {
-      const { serverModuleCode } = await prepareMDXPageBundles(
-        createMDXPageInfo(`import Value from "${specifier}";\n\n<Value />`),
-        "/project",
-        { isLocalProject: true },
-      );
-      assertStringIncludes(serverModuleCode, `"${expected}"`);
-    }
-  });
-
-  it("leaves a local page's other file imports to the runtime", async () => {
-    for (
-      const [specifier, file] of [
-        ["../../outside.ts", "/outside.ts"],
-        ["/elsewhere/Card.tsx", "/elsewhere/Card.tsx"],
-        ["../node_modules/pkg/index.js", "/project/node_modules/pkg/index.js"],
-        ["../_veryfront/file.ts", "/project/_veryfront/file.ts"],
-        ["../lib/100%.ts", "/project/lib/100%.ts"],
-        ["../lib/a%23b.ts", "/project/lib/a%23b.ts"],
-        ["../lib/a%22b.ts", "/project/lib/a%22b.ts"],
-        ["../lib/a%5Cb.ts", "/project/lib/a%5Cb.ts"],
-        ["../lib/my file.ts", "/project/lib/my%20file.ts"],
-        ["../lib/my%20file.ts", "/project/lib/my%20file.ts"],
-        ["../lib/größe.ts", "/project/lib/gr%C3%B6%C3%9Fe.ts"],
-      ] as const
-    ) {
-      const { serverModuleCode } = await prepareMDXPageBundles(
-        createMDXPageInfo(`import Value from "${specifier}";\n\n<Value />`),
-        "/project",
-        { isLocalProject: true },
-      );
-      assertStringIncludes(serverModuleCode, `"file://${file}"`);
-    }
-  });
-
   it("preserves a precompiled browser bundle without leaking it into SSR", async () => {
     const pageInfo = createMDXPageInfo(
       [

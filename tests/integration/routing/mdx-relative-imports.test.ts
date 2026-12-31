@@ -24,13 +24,6 @@ const DATA = {
 
 /** Other ways to name the imported file, which local projects accept. */
 const LOCAL_FORMS: Record<string, { specifier: string; files: Record<string, string> }> = {
-  "a JavaScript file next to a TypeScript file": {
-    specifier: "data.js",
-    files: {
-      "lib/data.js": `export const value = "${VALUE}";`,
-      "lib/data.ts": `export const value = "other-value";`,
-    },
-  },
   "a TypeScript file by its .js name": {
     specifier: "data.js",
     files: { "lib/data.ts": DATA.flat },
@@ -56,8 +49,26 @@ const LOCAL_FORMS: Record<string, { specifier: string; files: Record<string, str
   },
 };
 
-/** The App Router with server components copies every module, so these forms are left out there. */
-const IN_PLACE_FORMS: typeof LOCAL_FORMS = {
+/**
+ * Forms that depend on how the imported file loads. The App Router with server
+ * components loads every file another way, so they are left out there.
+ */
+const FILE_FORMS: typeof LOCAL_FORMS = {
+  "a JavaScript file next to a TypeScript file": {
+    specifier: "data.js",
+    files: {
+      "lib/data.js": `export const value = "${VALUE}";`,
+      "lib/data.ts": `export const value = "other-value";`,
+    },
+  },
+  "a nested JavaScript file next to a TypeScript file": {
+    specifier: "data.js",
+    files: {
+      "lib/data.js": `import { more } from "./more.ts";\nexport const value = more;`,
+      "lib/data.ts": `export const value = "other-value";`,
+      "lib/more.ts": `export const more = "${VALUE}";`,
+    },
+  },
   "a native module that reads its own address": {
     specifier: "data.mjs",
     files: {
@@ -70,6 +81,33 @@ const IN_PLACE_FORMS: typeof LOCAL_FORMS = {
     files: {
       "lib/my data.ts":
         `export const value: string = import.meta.url.endsWith("/lib/my%20data.ts") ? "${VALUE}" : "moved";`,
+    },
+  },
+  "a file that imports a built-in module without its prefix": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `import { basename } from "path";\nexport const value: string = basename("/lib/${VALUE}");`,
+    },
+  },
+  "a file that uses React without importing it": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts": `export const value = React.createElement(React.Fragment, null, "${VALUE}");`,
+    },
+  },
+  "a file that tries a package that is not installed": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `export let value = "other-value";\ntry {\n  await import("vf-not-installed-package");\n} catch {\n  value = "${VALUE}";\n}`,
+    },
+  },
+  "a file with a project import that never runs": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `import type { Missing } from "./missing.ts";\nexport const load = () => import("./missing.txt");\nexport const value: Missing | string = "${VALUE}";`,
     },
   },
 };
@@ -125,7 +163,7 @@ interface Case {
 }
 
 function localFormCases(router: "app" | "pages", rsc: boolean): Case[] {
-  const forms = router === "app" && rsc ? LOCAL_FORMS : { ...LOCAL_FORMS, ...IN_PLACE_FORMS };
+  const forms = router === "app" && rsc ? LOCAL_FORMS : { ...LOCAL_FORMS, ...FILE_FORMS };
   return Object.entries(forms).map(([form, { specifier, files }]) => ({
     name: `load ${form} in a local project`,
     render: () => {

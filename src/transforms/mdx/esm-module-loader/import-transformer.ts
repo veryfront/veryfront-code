@@ -63,6 +63,8 @@ import {
   primordialPromiseThen,
 } from "#veryfront/platform/compat/primordials/promise.ts";
 import { isWithinDirectory } from "#veryfront/utils/path-utils.ts";
+import { toCanonicalProjectRelativePath } from "#veryfront/utils/project-relative-path.ts";
+import { isContainedProjectAliasPath } from "#veryfront/transforms/shared/alias-containment.ts";
 import { parseImports, replaceSpecifiers } from "../../esm/lexer.ts";
 import {
   ESBUILD_JSX_FACTORY,
@@ -73,6 +75,7 @@ import {
 } from "./constants.ts";
 import { getLocalFs } from "./cache/index.ts";
 import { buildMdxJsxCacheFileName } from "./cache-format.ts";
+import { frameworkSourceKeyOf } from "./resolution/module-path.ts";
 import { rewriteDntImports } from "./module-fetcher/index.ts";
 import {
   assertMdxModuleImportCount,
@@ -98,6 +101,11 @@ import type { ESMLoaderContext } from "./types.ts";
 
 const URI_SCHEME_PATTERN = /^[A-Za-z][A-Za-z\d+.-]*:/;
 const JSX_SOURCE_EXTENSION_PATTERN = /\.(tsx?|jsx?)$/;
+/** Specifiers that a copied file can't resolve: relative ones and the project alias. */
+const PROJECT_SPECIFIER_PATTERN = /^(?:\.{1,2}(?:\/|$)|@\/)/;
+/** Characters that change a module address, or that only an escaped one can hold. */
+const UNSAFE_ADDRESS_PATTERN = /["'%?#\\]/;
+const PACKAGE_DIRECTORY_PATTERN = /(?:^|\/)node_modules\//;
 const IntrinsicMap = Map;
 const IntrinsicSet = Set;
 const hostNow = Date.now;
@@ -553,6 +561,116 @@ async function readJsxImportSource(
   }
   logger.warn(`${LOG_PREFIX_MDX_LOADER} No adapter available to read JSX file: ${filePath}`);
   return undefined;
+}
+
+function matches(pattern: RegExp, value: string): boolean {
+  return IntrinsicReflectApply(RegExpPrototypeExec, pattern, [value]) !== null;
+}
+
+/** Whether loading this code runs a static import that matches. Dynamic ones may never run. */
+async function hasStaticProjectImport(code: string): Promise<boolean> {
+  for (const { n, d } of primordialArrayValues(await parseImports(code))) {
+    if (n && d === -1 && matches(PROJECT_SPECIFIER_PATTERN, n)) return true;
+  }
+  return false;
+}
+
+/** Compile a project file the way `transformJsxImports` does, before it is copied. */
+async function compileProjectSource(sourceCode: string, ext: string): Promise<string> {
+  const { transform } = await import("veryfront/extensions/bundler");
+  const result = await transform(sourceCode, {
+    loader: ext as "js" | "jsx" | "ts" | "tsx",
+    jsx: "transform",
+    jsxFactory: ESBUILD_JSX_FACTORY,
+    jsxFragment: ESBUILD_JSX_FRAGMENT,
+    format: "esm",
+  });
+  return result.code;
+}
+
+async function isFileOnDisk(path: string): Promise<boolean> {
+  try {
+    return (await getLocalFs().stat(path)).isFile;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Return the module loader's address for a project file that can't load from
+ * its file URL, or null when it can, or when the loader can't serve it either.
+ */
+async function projectFileModuleAddress(
+  filePath: string,
+  projectDir: string,
+  adapter: NonNullable<ESMLoaderContext["adapter"]>,
+): Promise<string | null> {
+  if (matches(UNSAFE_ADDRESS_PATTERN, filePath)) return null;
+  let path: string;
+  try {
+    path = toCanonicalProjectRelativePath(projectDir, filePath, "MDX import");
+  } catch {
+    // The file is outside the project.
+    return null;
+  }
+  if (
+    matches(PACKAGE_DIRECTORY_PATTERN, path) || frameworkSourceKeyOf(path) !== null ||
+    !isContainedProjectAliasPath(path)
+  ) return null;
+
+  if (!(await isFileOnDisk(filePath))) {
+    // `lib/data` names `lib/data.ts` or `lib/data/index.ts`, and `lib/data.js` can name either too.
+    return `/_vf_modules/${stringEndsWith(path, ".js") ? path : `${path}.js`}`;
+  }
+  // With the added ending, the address names exactly this file, not a sibling.
+  const address = `/_vf_modules/${path}.js`;
+  if (stringEndsWith(path, ".mdx")) return address;
+  const ext = (IntrinsicReflectApply(
+    RegExpPrototypeExec,
+    JSX_SOURCE_EXTENSION_PATTERN,
+    [path],
+  ) as RegExpExecArray | null)?.[1];
+  if (!ext) return null;
+  try {
+    const sourceCode = await readJsxImportSource(filePath, adapter, projectDir);
+    if (sourceCode === undefined) return null;
+    return await hasStaticProjectImport(await compileProjectSource(sourceCode, ext))
+      ? address
+      : null;
+  } catch {
+    // Not readable or not compilable: `transformJsxImports` reports it.
+    return null;
+  }
+}
+
+/**
+ * Send a local page's project files through the module loader when they can't
+ * load without it.
+ *
+ * The compiler turns relative imports into file URLs, and `transformJsxImports`
+ * copies each file to the cache. That works for a file on its own, but a copy
+ * that imports other project files can't find them. Every other file keeps
+ * loading as it is: the module loader is stricter, for example with packages
+ * that a file imports only when it needs them.
+ */
+export async function rewriteMdxProjectFileImports(
+  code: string,
+  projectDir: string,
+  adapter: ESMLoaderContext["adapter"],
+): Promise<string> {
+  if (!adapter) return code;
+  const addresses = new IntrinsicMap<string, string>();
+  for (const { n: specifier, d } of primordialArrayValues(await parseImports(code))) {
+    if (!specifier || d !== -1 || !stringStartsWith(specifier, "file://")) continue;
+    const address = await projectFileModuleAddress(
+      stringSlice(specifier, "file://".length),
+      projectDir,
+      adapter,
+    );
+    if (address) mapSet(addresses, specifier, address);
+  }
+  if (mapSize(addresses) === 0) return code;
+  return await replaceSpecifiers(code, (specifier) => mapGet(addresses, specifier) ?? null);
 }
 
 /**

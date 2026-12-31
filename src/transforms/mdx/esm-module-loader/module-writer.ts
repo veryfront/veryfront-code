@@ -52,6 +52,7 @@ import { extractFrameworkBundlePaths } from "../../shared/framework-bundle-paths
 import {
   pinSameOriginSSRModuleImports,
   rewriteMdxBoundaryImports,
+  rewriteMdxProjectFileImports,
   rewriteMdxRootDependencyImports,
   rewriteProjectAliasImports,
   transformJsxImports,
@@ -462,6 +463,9 @@ async function writeModuleESM(
 
     if (usesServerClientBoundaries(dependencyPinningSource)) {
       rewritten = await rewriteMdxBoundaryImports(rewritten, projectDir, !sourceCapture);
+    }
+    if (!sourceCapture && context.isLocalProject) {
+      rewritten = await rewriteMdxProjectFileImports(rewritten, projectDir, adapter);
     }
     const effectiveReactVersion = effectiveContext.reactVersion ??
       effectiveContext.reactPeers?.versions.react ?? resolveInstalledReactRange() ??
