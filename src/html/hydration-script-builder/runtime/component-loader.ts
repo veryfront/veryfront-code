@@ -51,6 +51,8 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
 
   let releaseId: string | null = null;
   let releaseAssetModules: Record<string, string> | null = null;
+  /** Everything pages of a release have listed, by release. */
+  const modulesByRelease = new Map<string, Record<string, string>>();
   let studioEmbed = false;
   let hmrRefreshTimestamp: string | null = null;
 
@@ -76,7 +78,10 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
   }
 
   function setReleaseId(value: string | null): void {
-    releaseId = typeof value === "string" && value ? value : null;
+    const next = typeof value === "string" && value ? value : null;
+    // A list belongs to the release it came with, never to the one after it.
+    if (next !== releaseId) useReleaseAssetModules(next ? modulesByRelease.get(next) : null);
+    releaseId = next;
     window.__veryfrontReleaseId = releaseId;
   }
 
@@ -91,11 +96,24 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     return versionedUrl;
   }
 
-  function setReleaseAssetModules(value: Record<string, string> | null): void {
-    releaseAssetModules = value && typeof value === "object" && !Array.isArray(value)
-      ? value
-      : null;
+  function useReleaseAssetModules(modules: Record<string, string> | null | undefined): void {
+    releaseAssetModules = modules ?? null;
     window.__veryfrontReleaseAssetModules = releaseAssetModules;
+  }
+
+  /**
+   * Take the list a page came with. Lists of one release add up, so a page
+   * that is still loading keeps its own while another one is prefetched.
+   * Without a release id, two lists may be of two deployments, and the last
+   * one counts alone.
+   */
+  function setReleaseAssetModules(value: Record<string, string> | null): void {
+    const listed = value && typeof value === "object" && !Array.isArray(value) ? value : null;
+    if (!releaseId) return useReleaseAssetModules(listed);
+    if (!listed) return;
+    const modules = { ...modulesByRelease.get(releaseId), ...listed };
+    modulesByRelease.set(releaseId, modules);
+    useReleaseAssetModules(modules);
   }
 
   /**
@@ -103,15 +121,20 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
    * other URL shape — but only outside Studio embed and HMR, where the point is
    * to serve freshly compiled modules instead.
    */
-  function resolveReleaseAssetModuleUrl(key: string): string | null {
-    if (!releaseAssetModules || studioEmbed || hmrRefreshTimestamp) return null;
+  function resolveReleaseAssetModuleUrl(
+    key: string,
+    pageReleaseId: string | null | undefined,
+  ): string | null {
+    // A page still loading when a newer release arrives finishes with its own.
+    const modules = pageReleaseId ? modulesByRelease.get(pageReleaseId) : releaseAssetModules;
+    if (!modules || studioEmbed || hmrRefreshTimestamp) return null;
 
-    if (releaseAssetModules[key]) return releaseAssetModules[key] as string;
+    if (modules[key]) return modules[key] as string;
 
     // A named source must never fall back to another source ending.
     if (/\.(tsx|ts|jsx|mdx|js|mjs)$/.test(key)) return null;
     const candidates = [".tsx", ".ts", ".jsx", ".mdx", ".js", ".mjs"]
-      .map((extension) => releaseAssetModules![key + extension])
+      .map((extension) => modules[key + extension])
       .filter((value): value is string => typeof value === "string");
     if (candidates.length === 1) return candidates[0]!;
 
@@ -126,7 +149,7 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     const endpoint = /^\/?_vf_modules\//.test(path);
     const normalized = normalizeReleaseAssetModulePath(path);
     const key = endpoint ? normalized.replace(/\.js$/, "") : normalized;
-    const releaseAssetUrl = resolveReleaseAssetModuleUrl(key);
+    const releaseAssetUrl = resolveReleaseAssetModuleUrl(key, moduleData?.releaseId);
     if (releaseAssetUrl) return releaseAssetUrl;
 
     const suffix = /[?#].*$/s.exec(path)?.[0] ?? "";

@@ -263,6 +263,90 @@ describe("hydration-script-builder/runtime/component-loader", () => {
     });
   });
 
+  describe("module lists of a release", () => {
+    const FULL = {
+      "pages/a.tsx": "/assets/a1.js",
+      "pages/b.tsx": "/assets/b1.js",
+      "layouts/a.tsx": "/assets/layout1.js",
+    };
+    const address = (path: string, release?: string) => {
+      const versions = release ? `?vf_release=${release}&vf_runtime=${VERSION}` : "";
+      return `/_vf_modules/${path}.js${versions}`;
+    };
+
+    it("keeps every address when each page brings the full list", () => {
+      const { loader } = createLoaderHarness();
+      for (let visit = 0; visit < 2; visit++) {
+        loader.setReleaseId("one");
+        loader.setReleaseAssetModules({ ...FULL });
+        for (const [path, asset] of Object.entries(FULL)) {
+          assertEquals(loader.pathToModuleUrl(path, false, { releaseId: "one" }), asset);
+          assertEquals(loader.pathToModuleUrl(path), asset);
+        }
+        assertEquals(loader.pathToModuleUrl("pages/other.tsx"), address("pages/other.tsx", "one"));
+      }
+    });
+
+    it("keeps a page's own modules while another page of the release is prefetched", async () => {
+      const { loader, importedUrls, window } = createLoaderHarness();
+      const page = { releaseId: "one" };
+      loader.setReleaseId("one");
+      loader.setReleaseAssetModules({
+        "pages/a.tsx": "/assets/a1.js",
+        "layouts/a.tsx": "/assets/layout1.js",
+      });
+      await loader.loadComponent("pages/a.tsx", page);
+      loader.setReleaseId("one");
+      loader.setReleaseAssetModules({ "pages/b.tsx": "/assets/b1.js" });
+      await loader.loadComponent("pages/b.tsx", page);
+      await loader.loadComponent("layouts/a.tsx", page);
+      assertEquals(importedUrls, ["/assets/a1.js", "/assets/b1.js", "/assets/layout1.js"]);
+      assertEquals(window.__veryfrontReleaseAssetModules, FULL);
+      // Page data without a list says nothing about the release's modules.
+      loader.setReleaseAssetModules(null);
+      assertEquals(loader.pathToModuleUrl("pages/a.tsx", false, page), "/assets/a1.js");
+    });
+
+    it("finishes a page with its own release when a newer one arrives", () => {
+      const { loader, window } = createLoaderHarness();
+      loader.setReleaseId("one");
+      loader.setReleaseAssetModules(FULL);
+      loader.setReleaseId("two");
+      // Between the two calls no module of the old release counts as the new one's.
+      assertEquals(window.__veryfrontReleaseAssetModules, null);
+      assertEquals(
+        loader.pathToModuleUrl("pages/a.tsx", false, { releaseId: "two" }),
+        address("pages/a.tsx", "two"),
+      );
+      loader.setReleaseAssetModules({ "pages/b.tsx": "/assets/b2.js" });
+
+      const old = { releaseId: "one" };
+      assertEquals(loader.pathToModuleUrl("layouts/a.tsx", false, old), "/assets/layout1.js");
+      assertEquals(loader.pathToModuleUrl("pages/b.tsx", false, old), "/assets/b1.js");
+      const current = { releaseId: "two" };
+      assertEquals(loader.pathToModuleUrl("pages/b.tsx", false, current), "/assets/b2.js");
+      assertEquals(
+        loader.pathToModuleUrl("pages/a.tsx", false, current),
+        address("pages/a.tsx", "two"),
+      );
+      // Back to a page whose data is cached from the old release.
+      loader.setReleaseId("one");
+      assertEquals(loader.pathToModuleUrl("pages/b.tsx", false, old), "/assets/b1.js");
+    });
+
+    it("never adds up lists without a release id", () => {
+      const { loader } = createLoaderHarness();
+      loader.setReleaseId(null);
+      loader.setReleaseAssetModules(FULL);
+      loader.setReleaseId(null);
+      loader.setReleaseAssetModules({ "pages/b.tsx": "/assets/b2.js" });
+      assertEquals(loader.pathToModuleUrl("pages/b.tsx"), "/assets/b2.js");
+      assertEquals(loader.pathToModuleUrl("pages/a.tsx"), address("pages/a.tsx"));
+      loader.setReleaseAssetModules(null);
+      assertEquals(loader.pathToModuleUrl("pages/b.tsx"), address("pages/b.tsx"));
+    });
+  });
+
   describe("release and embed switches", () => {
     it("mirrors its state onto window for the dev tooling that reads it", () => {
       const { loader, window } = createLoaderHarness();
