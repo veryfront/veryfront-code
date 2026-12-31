@@ -473,6 +473,41 @@ describe("release asset build executor", () => {
     assertEquals(routeForPage("app/layout.tsx"), null);
   });
 
+  for (const page of ["page.tsx", "open.tsx"]) {
+    it(`ignores unimported layout.mjs when publishing nested ${page}`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const pagePath = `app/nested/${page}`;
+      const client = makeClient([
+        { path: pagePath, content: '"use client"; export default () => null;' },
+        { path: "app/layout.mjs", content: "export const helper = 1;" },
+        // A broken sibling makes the build depend on finding a complete page closure.
+        { path: "app/broken.tsx", content: '"use client"; export default () => null;' },
+        {
+          path: "app/nested/layout.tsx",
+          content: '"use client"; export default ({ children }) => children;',
+        },
+      ], rec);
+      const result = await runReleaseAssetBuild(
+        baseInput(client, (source, path) => {
+          if (path.endsWith("app/broken.tsx")) return Promise.reject(new Error("compile error"));
+          return Promise.resolve(source);
+        }),
+        await tmp(),
+      );
+
+      assertEquals(result.success, true, result.error);
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      assertEquals(manifest.modules["app/layout.mjs"], undefined);
+      assertEquals(manifest.modules["app/broken.tsx"], undefined);
+      assertExists(manifest.modules[pagePath]);
+      assertExists(manifest.modules["app/nested/layout.tsx"]);
+      if (page === "page.tsx") {
+        assertEquals(manifest.routes["/nested"]?.modules, [pagePath, "app/nested/layout.tsx"]);
+      }
+    });
+  }
+
   it("publishes App Router pages when RSC is explicitly disabled", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
@@ -1676,6 +1711,60 @@ describe("release asset build executor", () => {
     assertExists(manifest);
     assertEquals(manifest.routes["/"], undefined);
     assertExists(manifest.routes["/ok"]);
+  });
+
+  for (const specifier of ["./client.mjs", "./client"]) {
+    it(`publishes an mjs client boundary imported as ${specifier}`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const files = [
+        {
+          path: "app/page.tsx",
+          content: `import Client from "${specifier}"; export default () => <Client />;`,
+        },
+        {
+          path: "app/client.mjs",
+          content: '"use client"; export default function Client() { return null; }',
+        },
+      ];
+      const result = await runReleaseAssetBuild(
+        baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+        await tmp(),
+      );
+      assertEquals(result.success, true, result.error);
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      assertExists(manifest.modules["app/client.mjs"]);
+      assertEquals(manifest.routes["/"]?.modules, ["app/client.mjs"]);
+    });
+  }
+
+  it("keeps mjs server sources out of browser seed directories", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const files = [
+      {
+        path: "app/page.tsx",
+        content: 'import { secret } from "../components/server.mjs"; ' +
+          'import Client from "../components/client.mjs"; export default () => <Client value={secret} />;',
+      },
+      {
+        path: "components/server.mjs",
+        content: '"use server"; export const secret = "SERVER_ONLY_MJS_MARKER";',
+      },
+      {
+        path: "components/client.mjs",
+        content: '"use client"; export default function Client() { return null; }',
+      },
+    ];
+    const result = await runReleaseAssetBuild(
+      baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+      await tmp(),
+    );
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertEquals(manifest.modules["components/server.mjs"], undefined);
+    assertExists(manifest.modules["components/client.mjs"]);
+    assert(rec.uploads.every((upload) => !upload.text.includes("SERVER_ONLY_MJS_MARKER")));
   });
 
   it("traverses mjs server helpers to find nested client boundaries", async () => {

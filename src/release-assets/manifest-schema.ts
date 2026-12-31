@@ -43,7 +43,7 @@ const {
   routeCssEntries: MAX_ROUTE_CSS_ENTRIES,
   totalRouteReferences: MAX_TOTAL_ROUTE_REFERENCES,
 } = RELEASE_ASSET_MANIFEST_LIMITS;
-const MODULE_EXTENSION_PATTERN = /\.(?:tsx?|jsx?|mdx|json)$/;
+const MODULE_EXTENSION_PATTERN = /\.(?:tsx?|jsx?|mjs|mdx|json)$/;
 const CANONICAL_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 const RELEASE_ASSET_DEPENDENCY_MODES = ["source", "immutable"] as const;
 
