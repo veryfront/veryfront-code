@@ -895,16 +895,24 @@ function parseDependencySection(
   return result;
 }
 
-function parsePackageDependencyMap(content: string): Record<string, string> {
+export function parsePackageDependencySections(content: string): {
+  dependencies: Record<string, string>;
+  devDependencies: Record<string, string>;
+} {
   const parsed: unknown = JSON.parse(content);
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("package.json root must be an object");
   }
   const pkg = parsed as Record<string, unknown>;
-  return copyDependencyMap(
-    parseDependencySection(pkg.dependencies, "dependencies"),
-    parseDependencySection(pkg.devDependencies, "devDependencies"),
-  );
+  return {
+    dependencies: parseDependencySection(pkg.dependencies, "dependencies"),
+    devDependencies: parseDependencySection(pkg.devDependencies, "devDependencies"),
+  };
+}
+
+function parsePackageDependencyMap(content: string): Record<string, string> {
+  const { dependencies, devDependencies } = parsePackageDependencySections(content);
+  return copyDependencyMap(dependencies, devDependencies);
 }
 
 export async function readProjectDependencyVersions(

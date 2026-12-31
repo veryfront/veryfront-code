@@ -1,3 +1,4 @@
+import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
 import { publishLocalModule } from "./cache/local-fs.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { getHttpBundleCacheDir } from "#veryfront/utils/cache-dir.ts";
@@ -16,7 +17,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  * @module build/transforms/mdx/esm-module-loader/import-transformer
  */
 
-import { fromFileUrl, join, toFileUrl } from "#veryfront/compat/path";
+import { dirname, fromFileUrl, join, resolve, toFileUrl } from "#veryfront/compat/path";
 import {
   projectModuleRelativePath,
   SERVER_JSX_IMPORT_SOURCE,
@@ -107,6 +108,7 @@ const PROJECT_SPECIFIER_PATTERN = /^(?:\.{1,2}(?:\/|$)|@\/)/;
 const PROJECT_SPECIFIER_HINT_PATTERN = /["'](?:\.{1,2}(?:\/|["'])|@\/)/;
 /** Characters that change a module address, or that only an escaped one can hold. */
 const UNSAFE_ADDRESS_PATTERN = /["'%?#\\]/;
+const UNSAFE_FILE_URL_PATTERN = /["'#?\\]/;
 const PACKAGE_DIRECTORY_PATTERN = /(?:^|\/)node_modules\//;
 const IntrinsicMap = Map;
 const IntrinsicSet = Set;
@@ -570,8 +572,8 @@ function matches(pattern: RegExp, value: string): boolean {
 }
 
 /**
- * Whether loading this code from the cache fails on a static import of a
- * project file. Dynamic imports may never run, so they don't count.
+ * Whether a static project import fails to resolve from the module's load
+ * location. Dynamic imports may never run, so they don't count.
  */
 async function hasUnresolvedProjectImport(
   code: string,
@@ -652,9 +654,12 @@ async function projectFileModuleAddress(
   adapter: NonNullable<ESMLoaderContext["adapter"]>,
   resolves: CopyImportResolver,
 ): Promise<string | null> {
-  if (matches(UNSAFE_ADDRESS_PATTERN, filePath)) return null;
+  const escaped = stringIncludes(filePath, "%");
+  if (matches(UNSAFE_FILE_URL_PATTERN, filePath)) return null;
   let path: string;
   try {
+    if (escaped) filePath = fromFileUrl(`file://${filePath}`);
+    if (matches(UNSAFE_ADDRESS_PATTERN, filePath)) return null;
     path = toCanonicalProjectRelativePath(projectDir, filePath, "MDX import");
   } catch {
     // The file is outside the project.
@@ -668,11 +673,11 @@ async function projectFileModuleAddress(
   // With the added ending, an existing file's address never selects a sibling.
   const address = `/_vf_modules/${path}.js`;
   if (!(await isFileOnDisk(filePath))) {
-    if (await resolves(filePath)) return null;
+    if (escaped || await resolves(filePath)) return null;
     // `lib/data` names `lib/data.ts` or `lib/data/index.ts`, and `lib/data.js` can name either too.
     return stringEndsWith(path, ".js") ? `/_vf_modules/${path}` : address;
   }
-  if (stringEndsWith(path, ".mdx")) return address;
+  if (stringEndsWith(path, ".mdx")) return escaped ? null : address;
   const ext = (IntrinsicReflectApply(
     RegExpPrototypeExec,
     JSX_SOURCE_EXTENSION_PATTERN,
@@ -685,7 +690,15 @@ async function projectFileModuleAddress(
       return null;
     }
     const compiled = await compileProjectSource(sourceCode, ext);
-    return await hasUnresolvedProjectImport(compiled, resolves) ? address : null;
+    // Escaped file URLs load in place. Resolve their relative imports against
+    // the original file, since a cache copy would lose its URL and siblings.
+    const resolvesFromSource: CopyImportResolver = async (specifier) => {
+      if (stringStartsWith(specifier, "@/")) return await resolves(specifier);
+      const target = fromFileUrl(new URL(specifier, toFileUrl(filePath)));
+      return await isFileOnDisk(target) || await resolves(target);
+    };
+    const resolveProjectImport = escaped ? resolvesFromSource : resolves;
+    return await hasUnresolvedProjectImport(compiled, resolveProjectImport) ? address : null;
   } catch {
     // Not readable or not compilable: `transformJsxImports` reports it.
     return null;
@@ -697,10 +710,10 @@ async function projectFileModuleAddress(
  * load without it.
  *
  * The compiler turns relative imports into file URLs, and `transformJsxImports`
- * copies each file to the cache. That works for a file on its own, but a copy
- * that imports other project files can't find them. Every other file keeps
- * loading as it is: the module loader is stricter, for example with packages
- * that a file imports only when it needs them.
+ * copies supported unescaped source files to the cache. A copy may fail to resolve
+ * other project files. Escaped file URLs load in place instead and only need
+ * the module loader when a project import cannot resolve there. Other files
+ * keep their existing load location.
  */
 export async function rewriteMdxProjectFileImports(
   code: string,
@@ -722,6 +735,30 @@ export async function rewriteMdxProjectFileImports(
     if (address) mapSet(addresses, specifier, address);
   }
   if (mapSize(addresses) === 0) return code;
+  return await replaceSpecifiers(code, (specifier) => mapGet(addresses, specifier) ?? null);
+}
+
+/** Resolve literal dynamic project imports without changing optional package imports. */
+async function rewriteDynamicProjectImports(
+  code: string,
+  filePath: string,
+  projectDir: string,
+): Promise<string | undefined> {
+  const addresses = new IntrinsicMap<string, string>();
+  for (const { n, d } of primordialArrayValues(await parseImports(code))) {
+    if (!n || d < 0 || !matches(PROJECT_SPECIFIER_PATTERN, n)) continue;
+    const { path: specifierPath, suffix } = splitSpecifierSuffix(n);
+    const path = stringStartsWith(specifierPath, "@/")
+      ? resolve(projectDir, stringSlice(specifierPath, 2))
+      : resolve(dirname(filePath), specifierPath);
+    if (!isWithinDirectory(projectDir, path)) continue;
+    const relative = toCanonicalProjectRelativePath(projectDir, path, "MDX dynamic import");
+    const address = stringEndsWith(relative, ".js") && !(await isFileOnDisk(path))
+      ? relative
+      : `${relative}.js`;
+    mapSet(addresses, n, `/_vf_modules/${address}${suffix}`);
+  }
+  if (mapSize(addresses) === 0) return undefined;
   return await replaceSpecifiers(code, (specifier) => mapGet(addresses, specifier) ?? null);
 }
 
@@ -792,6 +829,7 @@ export async function transformJsxImports(
   projectDir?: string,
   reactPeers?: LocalReactPeerSnapshot,
   reactVersion?: string,
+  resolveProjectModules?: (code: string) => Promise<string>,
 ): Promise<string> {
   const { transform } = await import("veryfront/extensions/bundler");
 
@@ -862,13 +900,10 @@ export async function transformJsxImports(
   );
   unrefTimer(selectedArtifactHeartbeat);
   /**
-   * An oversized source rejects the whole transform, but `parallelMap` runs on
-   * `Promise.all`, which does not cancel siblings. Throwing out of the callback
-   * would return the error while those siblings kept writing artifacts that no
-   * prune pass ever followed, so the failure is carried out instead and rethrown
-   * once every callback has settled and the cleanup has run.
+   * Rethrow fatal failures after the sibling transforms settle and their
+   * artifacts are covered by the same prune pass.
    */
-  let admissionFailure: ModuleSourceLimitError | JsxCacheCapacityError | undefined;
+  let fatalFailure: { error: unknown } | undefined;
 
   type JsxImportTransformResult = {
     specifier: string;
@@ -883,9 +918,29 @@ export async function transformJsxImports(
       const sourceCode = await readJsxImportSource(filePath, adapter, projectDir);
       if (sourceCode === undefined) return null;
 
+      const dynamicProjectCode =
+        resolveProjectModules && isProjectSourceFile(filePath, projectDir) &&
+          matches(PROJECT_SPECIFIER_HINT_PATTERN, sourceCode)
+          ? await rewriteDynamicProjectImports(
+            await compileProjectSource(sourceCode, ext),
+            filePath,
+            projectDir!,
+          )
+          : undefined;
+      let projectCode: string | undefined;
+      if (resolveProjectModules && dynamicProjectCode !== undefined) {
+        try {
+          projectCode = await resolveProjectModules(dynamicProjectCode);
+        } catch (error) {
+          // The resolver already defers recoverable dynamic-import failures.
+          fatalFailure ??= { error };
+          return null;
+        }
+      }
+      const cacheSource = projectCode === undefined ? sourceCode : `${sourceCode}\0${projectCode}`;
       const transformedFileName = buildMdxJsxCacheFileName(
         filePath,
-        peerScope ? `${sourceCode}\0${peerScope}` : sourceCode,
+        peerScope ? `${cacheSource}\0${peerScope}` : cacheSource,
       );
       const transformedPath = join(esmCacheDir, transformedFileName);
 
@@ -935,13 +990,15 @@ export async function transformJsxImports(
       };
       const loader = loaderMap[ext] ?? "tsx";
 
-      const result = await transform(sourceCode, {
-        loader,
-        jsx: "transform",
-        jsxFactory: ESBUILD_JSX_FACTORY,
-        jsxFragment: ESBUILD_JSX_FRAGMENT,
-        format: "esm",
-      });
+      const result = projectCode === undefined
+        ? await transform(sourceCode, {
+          loader,
+          jsx: "transform",
+          jsxFactory: ESBUILD_JSX_FACTORY,
+          jsxFragment: ESBUILD_JSX_FRAGMENT,
+          format: "esm",
+        })
+        : { code: projectCode };
 
       let transformed = result.code;
       if (!(await hasReactImport(transformed))) {
@@ -978,7 +1035,7 @@ export async function transformJsxImports(
       // be skipped: surface it the way the other MDX module limits do instead
       // of leaving an untransformed file:// specifier behind.
       if (error instanceof ModuleSourceLimitError || error instanceof JsxCacheCapacityError) {
-        admissionFailure ??= error;
+        fatalFailure ??= { error };
         return null;
       }
       logger.warn(
@@ -1001,7 +1058,7 @@ export async function transformJsxImports(
     );
 
     // Runs before the rethrow so the artifacts written by the siblings that kept
-    // going after the admission failure are still covered by a cleanup pass.
+    // going after the fatal failure are still covered by a cleanup pass.
     try {
       await pruneSupersededJsxArtifacts(esmCacheDir, writtenArtifacts);
     } catch {
@@ -1009,7 +1066,7 @@ export async function transformJsxImports(
       logger.debug(`${LOG_PREFIX_MDX_LOADER} Deferred JSX cache maintenance prune`);
     }
     await refreshSelectedArtifacts();
-    if (admissionFailure) throw admissionFailure;
+    if (fatalFailure) throw fatalFailure.error;
   } finally {
     hostClearInterval(selectedArtifactHeartbeat);
     // The initial sweep can finish while source reads or transforms are pending.

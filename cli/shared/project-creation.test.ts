@@ -11,6 +11,8 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { exists, makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
 import { join } from "veryfront/internal/platform/path";
 import { formatCLIError, VeryfrontError } from "veryfront/errors";
+import { findHostedConfigIncompatibility, getConfig } from "veryfront/config";
+import { runtime } from "#veryfront/platform/adapters/registry.ts";
 import { STARTER_TEMPLATE_NAMES } from "../../templates/types.ts";
 import {
   createProject,
@@ -109,6 +111,94 @@ describe("createProject", () => {
       }
     } finally {
       await remove(parentDir, { recursive: true }).catch(() => {});
+    }
+  });
+
+  it("starts every template with one address for each page", async () => {
+    const parentDir = await makeTempDir({ prefix: "veryfront-create-normalize-url-" });
+
+    try {
+      for (const template of STARTER_TEMPLATE_NAMES) {
+        const result = await createProject({ ...baseRequest(parentDir), name: template, template });
+        assertEquals(result.createdPaths.includes("veryfront.config.ts"), true, template);
+
+        // Read as a hosted project's config is read: as data, without running it.
+        const source = await Deno.readTextFile(join(result.projectDir, "veryfront.config.ts"));
+        assertEquals(await findHostedConfigIncompatibility(source, "veryfront.config.ts"), null);
+        const config = await getConfig(result.projectDir, await runtime.get());
+        assertEquals(config.middleware?.normalizeUrl, true, template);
+      }
+    } finally {
+      await remove(parentDir, { recursive: true }).catch(() => {});
+    }
+  });
+
+  it("creates a config that Deno loads without any installed package", async () => {
+    const parentDir = await makeTempDir({ prefix: "veryfront-create-bare-config-" });
+
+    try {
+      const { projectDir } = await createProject({ ...baseRequest(parentDir), runtime: "deno" });
+      await remove(join(projectDir, "package.json"));
+      const script = `const config = await import("./veryfront.config.ts");
+        console.log(JSON.stringify(config.default));`;
+      await Deno.writeTextFile(join(projectDir, "load.ts"), script);
+      const { code, stdout, stderr } = await new Deno.Command(Deno.execPath(), {
+        args: ["run", "--no-remote", "--no-npm", "load.ts"],
+        cwd: projectDir,
+      }).output();
+      assertEquals(code, 0, new TextDecoder().decode(stderr));
+      assertEquals(JSON.parse(new TextDecoder().decode(stdout)), {
+        middleware: { normalizeUrl: true },
+      });
+    } finally {
+      await remove(parentDir, { recursive: true }).catch(() => {});
+    }
+  });
+
+  it("keeps the framework defaults for root middleware that is already there", async () => {
+    for (const name of ["middleware.ts", "middleware.js", "middleware.mjs"]) {
+      for (const conflictPolicy of ["fail", "overwrite"] as const) {
+        const parentDir = await makeTempDir({ prefix: "veryfront-create-own-middleware-" });
+        try {
+          const mine = "export default (_c, next) => next();\n";
+          await Deno.writeTextFile(join(parentDir, name), mine);
+          const result = await createProject({
+            ...baseRequest(parentDir),
+            name: undefined,
+            conflictPolicy,
+          });
+          assertEquals(await Deno.readTextFile(join(parentDir, name)), mine);
+          assertEquals(result.createdPaths.includes("veryfront.config.ts"), false);
+          assertEquals(await exists(join(parentDir, "veryfront.config.ts")), false);
+        } finally {
+          await remove(parentDir, { recursive: true }).catch(() => {});
+        }
+      }
+    }
+  });
+
+  it("leaves an existing config as it is, also when it may overwrite files", async () => {
+    const mine = `export default { title: "Mine" };\n`;
+    for (const name of ["veryfront.config.ts", "veryfront.config.js", "veryfront.config.mjs"]) {
+      for (const conflictPolicy of ["fail", "overwrite"] as const) {
+        const parentDir = await makeTempDir({ prefix: "veryfront-create-own-config-" });
+        try {
+          await Deno.writeTextFile(join(parentDir, name), mine);
+          const result = await createProject({
+            ...baseRequest(parentDir),
+            name: undefined,
+            conflictPolicy,
+          });
+          assertEquals(await Deno.readTextFile(join(parentDir, name)), mine);
+          assertEquals(result.createdPaths.includes("veryfront.config.ts"), false);
+          assertEquals(
+            await exists(join(parentDir, "veryfront.config.ts")),
+            name === "veryfront.config.ts",
+          );
+        } finally {
+          await remove(parentDir, { recursive: true }).catch(() => {});
+        }
+      }
     }
   });
 
@@ -791,7 +881,8 @@ describe("createProject into the current directory", () => {
       // Run again over what the first run just wrote. Every one of those paths
       // has to come back named, which is what stops the conflict list drifting
       // when a new write lands in createProject and nobody mirrors it into
-      // scaffoldWritePaths. .gitignore is merged, so it stays off the list.
+      // scaffoldWritePaths. .gitignore is merged and an existing config is kept,
+      // so neither is on the list.
       const error = await createProject(request).then(
         () => null,
         (caught: unknown) => caught,
@@ -799,7 +890,7 @@ describe("createProject into the current directory", () => {
 
       assert(error instanceof Error, "expected the second run to reject");
       for (const path of written.createdPaths) {
-        if (path === ".gitignore") continue;
+        if (path === ".gitignore" || path === "veryfront.config.ts") continue;
         assertStringIncludes(error.message, path);
       }
     } finally {

@@ -33,6 +33,8 @@ const MAX_CACHED_PROJECTS = 200;
  * function, and never name a server component's files as files of a page.
  */
 const FIRST_TRUSTED_BUILDER_PATCH = 1254;
+/** First framework version whose release builds compile MDX that uses an `MDXProvider`. */
+const FIRST_MDX_PROVIDER_BUILDER_PATCH = 1299;
 
 export interface BrowserModuleScope {
   adapter: RuntimeAdapter;
@@ -209,11 +211,25 @@ export async function getBrowserModules(
   return entry?.modules ?? null;
 }
 
-function hasTrustedBuilder(manifest: ReleaseAssetManifest): boolean {
+function isBuiltSince(manifest: ReleaseAssetManifest, firstPatch: number): boolean {
   const version = /^(\d+)\.(\d+)\.(\d+)/.exec(manifest.builderVersion)?.slice(1).map(Number);
   if (!version) return false;
   const [major, minor, patch] = version as [number, number, number];
-  return major > 0 || minor > 1 || (minor === 1 && patch >= FIRST_TRUSTED_BUILDER_PATCH);
+  return major > 0 || minor > 1 || (minor === 1 && patch >= firstPatch);
+}
+
+function hasTrustedBuilder(manifest: ReleaseAssetManifest): boolean {
+  return isBuiltSince(manifest, FIRST_TRUSTED_BUILDER_PATCH);
+}
+
+/**
+ * True when the server renders this release's MDX with the components of an
+ * `MDXProvider`, but the release's own MDX files ignore them in the browser.
+ */
+function hasOutdatedMdx(manifest: ReleaseAssetManifest, modules: BrowserModules): boolean {
+  return modules.usesMdxProvider &&
+    !isBuiltSince(manifest, FIRST_MDX_PROVIDER_BUILDER_PATCH) &&
+    Object.keys(manifest.modules).some((path) => path.endsWith(".mdx"));
 }
 
 /** True when the release build found this file while following a page's imports. */
@@ -245,7 +261,9 @@ async function limitManifestToBrowserModules(
   scope: BrowserModuleScope,
 ): Promise<ReleaseAssetManifest> {
   const collected = hasTrustedBuilder(manifest) ? await getBrowserModules(scope) : null;
-  if (!collected?.complete || collected.provisional) return withoutModules(manifest);
+  if (
+    !collected?.complete || collected.provisional || hasOutdatedMdx(manifest, collected)
+  ) return withoutModules(manifest);
 
   let limited = manifests.get(manifest)?.get(collected);
   if (!limited) {

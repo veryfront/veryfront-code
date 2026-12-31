@@ -348,6 +348,7 @@ describe("rendering/orchestrator/MDXCompiler singleflight", () => {
       "export function jsx(type, props) { return { type, props }; }",
       "export const jsxs = jsx;",
     ].join("\n");
+    const NO_PROVIDER = "export const useMDXComponents = () => ({});";
 
     function collectText(node: unknown): string {
       if (typeof node === "string" || typeof node === "number") return String(node);
@@ -372,7 +373,7 @@ describe("rendering/orchestrator/MDXCompiler singleflight", () => {
       const code = compiledCode.replace(
         /(["'])react\/jsx-runtime\1/,
         JSON.stringify(dataUrl(FAKE_JSX_RUNTIME)),
-      );
+      ).replace(/(["'])veryfront\/mdx\1/, JSON.stringify(dataUrl(NO_PROVIDER)));
       const mod = await import(dataUrl(code));
       return collectText(mod.default({}));
     }

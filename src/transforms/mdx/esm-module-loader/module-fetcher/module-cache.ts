@@ -7,14 +7,19 @@
  * @module transforms/mdx/esm-module-loader/module-fetcher/module-cache
  */
 
-import { join, posix } from "#veryfront/compat/path";
+import { basename, join, posix } from "#veryfront/compat/path";
 import type { Logger } from "#veryfront/utils";
 import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import { LOG_PREFIX_MDX_LOADER } from "../constants.ts";
 import { publishLocalModule } from "../cache/local-fs.ts";
 import { getLocalFs, saveModulePathCache } from "../cache/index.ts";
 import { hashString } from "../utils/hash.ts";
-import { buildMdxEsmModuleFileName, buildMdxEsmPathCacheKey } from "../cache-format.ts";
+import {
+  buildMdxEsmModuleFileName,
+  buildMdxEsmPathCacheKey,
+  isTransientMdxModuleFileName,
+} from "../cache-format.ts";
+import { extractAllFilePaths } from "#veryfront/modules/react-loader/ssr-module-loader/http-bundle-helpers.ts";
 import { hasUnresolvedImports } from "./nested-imports.ts";
 import { recordModuleToSession } from "./render-sessions.ts";
 import { ensureFilenameDefaultExport } from "#veryfront/modules/loader-shared/filename-default-export.ts";
@@ -44,6 +49,11 @@ export function normalizePath(modulePath: string, parentModulePath?: string): st
     return invalidModulePath();
   }
   return isVfModulePath(resolvedPath) ? resolvedPath : `_vf_modules/${resolvedPath}`;
+}
+
+/** Transient artifacts carry a deferred fetch error through every ancestor in the graph. */
+export function hasTransientMdxModuleDependency(code: string): boolean {
+  return extractAllFilePaths(code).some((path) => isTransientMdxModuleFileName(basename(path)));
 }
 
 /**
@@ -78,7 +88,8 @@ export async function cacheModule(
   }
 
   const contentHash = hashString(normalizedPath + moduleCode);
-  const cachePath = join(esmCacheDir, buildMdxEsmModuleFileName(contentHash));
+  const transient = hasTransientMdxModuleDependency(moduleCode);
+  const cachePath = join(esmCacheDir, buildMdxEsmModuleFileName(contentHash, transient));
   const pathCacheKey = buildMdxEsmPathCacheKey(
     normalizedPath,
     reactVersion,
@@ -95,7 +106,7 @@ export async function cacheModule(
   try {
     const stat = await localFs.stat(cachePath);
     if (stat?.isFile) {
-      pathCache.set(pathCacheKey, cachePath);
+      if (!transient) pathCache.set(pathCacheKey, cachePath);
       log.debug(`${LOG_PREFIX_MDX_LOADER} Content cache hit: ${normalizedPath}`);
       recordModuleToSession(normalizedPath);
       return cachePath;
@@ -106,8 +117,11 @@ export async function cacheModule(
 
   await localFs.mkdir(esmCacheDir, { recursive: true });
   await publishLocalModule(cachePath, moduleCode);
-  pathCache.set(pathCacheKey, cachePath);
-  await saveModulePathCache(esmCacheDir);
+  // A transient artifact can serve this render. The next render resolves its imports again.
+  if (!transient) {
+    pathCache.set(pathCacheKey, cachePath);
+    await saveModulePathCache(esmCacheDir);
+  }
   log.debug(`${LOG_PREFIX_MDX_LOADER} Cached vf_module: ${normalizedPath} -> ${cachePath}`);
 
   recordModuleToSession(normalizedPath);

@@ -75,9 +75,11 @@ describe("rendering/project-render-trial", () => {
     if (!Deno.env.get(RENDER_TRIAL_TIMEOUT_ENV)) Deno.env.set(RENDER_TRIAL_TIMEOUT_ENV, "10000");
     Deno.env.set(PROJECT_RENDER_STAGES_ENV, `${name}-pages-production:${stage}`);
     __setIsolatedRenderCheckSinkForTests(() => checked.resolve());
-    __setRenderTrialSinkForTests((_message, { page, outcome, reason }) =>
-      outcomes.push([page, outcome, reason].filter(Boolean).join(" "))
-    );
+    __setRenderTrialSinkForTests((_message, { projectId, page, outcome, reason }) => {
+      // A page that the test before rendered in the background can end only now.
+      if (projectId !== `${name}-pages-production`) return;
+      outcomes.push([page, outcome, reason].filter(Boolean).join(" "));
+    });
     const site = {
       name,
       router: "pages" as const,
@@ -267,7 +269,8 @@ throw result;`,
         }`,
       };
       for (const name of names) files[`pages/${name}.tsx`] = page(name, failing);
-      if (kind === "hang") Deno.env.set(RENDER_TRIAL_TIMEOUT_ENV, "2000");
+      // Every hanging page takes this long, and a new worker has to start in it.
+      if (kind === "hang") Deno.env.set(RENDER_TRIAL_TIMEOUT_ENV, "5000");
       await inStage(`trial-${kind}`, "trial", files, async ({ visit, outcomes }) => {
         for (const name of names) await assertShown(await visit(`/${name}`), name);
         assertEquals(outcomes.length, names.length);

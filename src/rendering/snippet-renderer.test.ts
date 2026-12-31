@@ -635,5 +635,10 @@ Deno.test("snippet keys satisfy the API cache policy", () => {
       branch: "feature/one",
     }),
   );
+  assertEquals(key.startsWith("v3:"), true);
+  assertEquals(
+    snippetCacheKey("fixture-project", "0123456789abcdef").startsWith("v3-lookup:"),
+    true,
+  );
   assertEquals(isValidCacheKey(`snippet:${key}`), true);
 });

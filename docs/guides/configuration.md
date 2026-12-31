@@ -186,7 +186,8 @@ defineConfig({
 ```
 
 See [Get one address for each page](./middleware.md#get-one-address-for-each-page)
-before you turn it on.
+before you turn it on. Projects that `veryfront init` creates from a built-in
+template start with it on.
 
 ### React version
 

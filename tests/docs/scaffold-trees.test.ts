@@ -22,7 +22,12 @@ function readRepoFile(path: string): Promise<string> {
 }
 
 /** Written by the init flow for every template, so absent from the manifest. */
-const GENERATED_FILES = [".gitignore", "AGENTS.md", "package.json"] as const;
+const GENERATED_FILES = [
+  ".gitignore",
+  "AGENTS.md",
+  "package.json",
+  "veryfront.config.ts",
+] as const;
 
 interface DocumentedTree {
   doc: string;

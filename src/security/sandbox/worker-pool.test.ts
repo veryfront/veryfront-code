@@ -4950,6 +4950,32 @@ testSuite("WorkerPool - provisional renders", () => {
     }
   });
 
+  it("waits for the code of a thrown away page to stop when asked to", async () => {
+    const { pool, worker, finish, renders } = start(1);
+    try {
+      await finish(0);
+      renders[0]!.provisional.accept();
+      const provisional = new ProvisionalRender();
+      let hasEnded = false;
+      const ended = pool.execute(
+        "site",
+        ["/tmp"],
+        makeSSRRequest("waited", { delivery: "string" }),
+        { provisional, projectKey: "site", waitForStop: true },
+      ).catch(() => {
+        hasEnded = true;
+      });
+      provisional.discard();
+      await settleTurns();
+      assertEquals([hasEnded, worker.terminateCalls], [false, 0]);
+      worker.complete("waited");
+      await ended;
+      assertEquals(hasEnded, true);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
   it("ends the worker at once when no accepted page is left", async () => {
     const { pool, renders, worker, finish } = start(1);
     try {
@@ -5030,8 +5056,9 @@ testSuite("WorkerPool - provisional renders", () => {
 
   it("frees the worker when the host is short of memory", async () => {
     const mib = 1024 * 1024;
+    let used = 0;
     const limits = [
-      start(2, {}, { getHeapUsedPercent: () => 75 }),
+      start(2, {}, { getHeapUsedPercent: () => used }),
       start(2, { runnerMemoryTotalBudgetBytes: 150 * mib }),
     ];
     for (const { pool, renders, worker, finish } of limits) {
@@ -5042,6 +5069,7 @@ testSuite("WorkerPool - provisional renders", () => {
         renders[0]!.provisional.accept();
         renders[1]!.provisional.discard();
         assertEquals(worker.terminateCalls, 0);
+        used = 75;
         sampleMemory(pool);
         await runHealthCheck(pool);
         assertEquals(worker.terminateCalls, 1);
@@ -5252,6 +5280,96 @@ testSuite("WorkerPool - provisional renders", () => {
       const error = await rejection(renders[0]!.result);
       assertEquals([error.reason, worker.terminateCalls], ["pool_capacity", 1]);
       assertEquals(latestWorker(workers, "idle-api").terminateCalls, 0);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("ends for an ordinary render that needs its thread or its request", async () => {
+    for (const limit of [{ maxWorkerThreadsPerProject: 1 }, { maxActiveRequestsPerProject: 1 }]) {
+      const { pool, renders, worker, workers } = start(1, {
+        ...limit,
+        maxQueuedRequestsPerProject: 0,
+      });
+      try {
+        const request = makeSSRRequest("wanted", { delivery: "string" });
+        const wanted = pool.execute("site", ["/tmp"], request, { projectKey: "site" });
+        const error = await rejection(renders[0]!.result);
+        assertEquals([error.reason, worker.terminateCalls], ["pool_capacity", 1]);
+        await settleTurns();
+        latestWorker(workers, "site").complete("wanted");
+        assertEquals((await wanted).type, "result");
+      } finally {
+        await pool.shutdown();
+      }
+    }
+  });
+
+  it("ends before any idle worker when the host is short of memory", async () => {
+    let used = 0;
+    const { pool, workers, worker, renders } = start(1, {}, { getHeapUsedPercent: () => used });
+    try {
+      const idle = ordinary(pool, "idle");
+      latestWorker(workers, "idle-api").complete("idle-request");
+      await idle;
+      used = 75;
+      await runHealthCheck(pool);
+      assertEquals((await rejection(renders[0]!.result)).reason, "pool_capacity");
+      assertEquals([worker.terminateCalls, latestWorker(workers, "idle-api").terminateCalls], [
+        1,
+        0,
+      ]);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("is not replaced while the host is short of memory, so idle workers retire", async () => {
+    let used = 0;
+    const { pool, workers, worker, renders, execute } = start(1, {}, {
+      getHeapUsedPercent: () => used,
+    });
+    try {
+      const idle = ordinary(pool, "idle");
+      latestWorker(workers, "idle-api").complete("idle-request");
+      await idle;
+      used = 75;
+      await runHealthCheck(pool);
+      assertEquals((await rejection(renders[0]!.result)).reason, "pool_capacity");
+      const again = execute("again");
+      assertEquals((await rejection(again.result)).reason, "pool_capacity");
+      assertEquals([again.provisional.dispatched, latestWorker(workers, "site#provisional")], [
+        false,
+        worker,
+      ]);
+      await runHealthCheck(pool);
+      assertEquals(latestWorker(workers, "idle-api").terminateCalls, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("leaves its place to a new worker for a project whose import failed", async () => {
+    const { pool, workers, worker, renders } = start(1, { maxPoolSize: 2 });
+    try {
+      const run = (id: string) =>
+        pool.execute("other", ["/tmp"], makeRequest(id), { projectKey: "other" });
+      const broken = run("broken");
+      const long = run("long");
+      const original = latestWorker(workers, "other");
+      original.failModule("broken");
+      await broken;
+      const next = run("next");
+      assertEquals((await rejection(renders[0]!.result)).reason, "pool_capacity");
+      await settleTurns();
+      assertEquals(worker.terminateCalls, 1);
+      const other = [...workers.values()].flat()
+        .find(({ requests }) => requests.some(({ id }) => id === "next"));
+      assert(other && other !== original);
+      other.complete("next");
+      await next;
+      original.complete("long");
+      await long;
     } finally {
       await pool.shutdown();
     }

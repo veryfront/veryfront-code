@@ -159,6 +159,19 @@ testSuite("provisional page renders", () => {
       assertEquals(render.begun, false);
     }));
 
+  it("does not take a worker that never started for a page that began", () =>
+    withTempDir(async (dir) => {
+      const page = await pageRequest(dir, 'export default () => "page";');
+      const render = new ProvisionalRender();
+      const running = start().execute("site", [dir], page, { provisional: render });
+      running.catch(() => {});
+      // The worker has the page, but its process has only just been asked for.
+      while (!render.dispatched) await new Promise((resolve) => setTimeout(resolve));
+      await pool!.shutdown();
+      await assertRejects(() => running);
+      assertEquals([render.dispatched, render.begun], [true, false]);
+    }));
+
   it("still knows that a page had begun after its process ended", () =>
     withTempDir(async (dir) => {
       await using target = startTarget();

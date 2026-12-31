@@ -97,8 +97,11 @@ function getAgUiChatUiMessageBillingMetadata(
   AgUiRunFinishedMetadata,
   | "billableInputTokens"
   | "billableOutputTokens"
+  /** Internal provider cost for input in USD. Report `costCredits` to customers. */
   | "providerInputCostUsd"
+  /** Internal provider cost for output in USD. Report `costCredits` to customers. */
   | "providerOutputCostUsd"
+  /** Total internal provider cost in USD. Report `costCredits` to customers. */
   | "providerCostUsd"
   | "costCredits"
   | "costSource"
@@ -108,8 +111,11 @@ function getAgUiChatUiMessageBillingMetadata(
   return {
     billableInputTokens: messageMetadata?.billableInputTokens,
     billableOutputTokens: messageMetadata?.billableOutputTokens,
+    /** Internal provider cost for input in USD. Report `costCredits` to customers. */
     providerInputCostUsd: messageMetadata?.providerInputCostUsd,
+    /** Internal provider cost for output in USD. Report `costCredits` to customers. */
     providerOutputCostUsd: messageMetadata?.providerOutputCostUsd,
+    /** Total internal provider cost in USD. Report `costCredits` to customers. */
     providerCostUsd: messageMetadata?.providerCostUsd,
     costCredits: messageMetadata?.costCredits,
     costSource: messageMetadata?.costSource,

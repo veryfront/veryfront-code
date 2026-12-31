@@ -120,6 +120,7 @@ export function compileMDXRuntime(
           target,
           baseUrl,
           studioEmbed,
+          providerImportSource: "veryfront/mdx",
           ...(preserveImports === undefined ? {} : { preserveImports }),
         });
       } catch (error) {

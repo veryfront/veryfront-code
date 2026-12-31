@@ -39,6 +39,7 @@ import {
   readProjectLink,
   readProjectLinkForControlPlane,
 } from "./project-link.ts";
+import { isStarterConfig } from "./starter-config.ts";
 import { AUTHENTICATION_REQUIRED } from "veryfront/errors";
 import { isConnectionRefusedError, isRetryableConnectionError } from "../../src/proxy/retry.ts";
 
@@ -193,7 +194,11 @@ async function readConfigFileResolution(
       if (!allowModuleConfigExecution) {
         // Record that a module config exists so callers can refuse to guess a
         // project reference rather than silently inferring a different one.
-        skippedModuleConfigFile ??= `veryfront.config${ext}`;
+        // The config a starter is created with is known to name no project.
+        const source = await fs.readTextFile(configPath).catch(() => undefined);
+        if (source === undefined || !isStarterConfig(source)) {
+          skippedModuleConfigFile ??= `veryfront.config${ext}`;
+        }
         continue;
       }
 

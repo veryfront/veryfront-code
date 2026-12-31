@@ -2,15 +2,6 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
-import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
-import { PROJECT_RENDER_STAGES_ENV } from "#veryfront/rendering/project-render-stage.ts";
-import {
-  __resetRenderTrialsForTests,
-  __setRenderTrialSinkForTests,
-  recordReadyPages,
-  startRenderTrial,
-} from "#veryfront/rendering/project-render-trial.ts";
-import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import { ProjectIsolationManager } from "./project-isolation.ts";
 
 describe("server/runtime-handler/project-isolation", () => {
@@ -179,49 +170,6 @@ describe("server/runtime-handler/project-isolation", () => {
       assertEquals(stats?.totalTimeouts, 1);
       assertEquals(stats?.recentFailures, 1);
       manager.shutdown();
-    });
-
-    it("tells an opened circuit whose project has pages that fail in its worker", async () => {
-      const release = { projectId: "proj-id", releaseId: "release" };
-      const path = "/pages/index.tsx";
-      const entries: LogEntry[] = [];
-      const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
-      __setRenderTrialSinkForTests(() => {});
-      Deno.env.set(PROJECT_RENDER_STAGES_ENV, "proj-id:trial");
-      Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
-      Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
-      await __resetPoolForTests();
-      const manager = createManager({ circuitBreakerThreshold: 1 });
-      try {
-        recordReadyPages(release, [path]);
-        const page = {
-          ...release,
-          projectSlug: "tried",
-          environment: "production",
-          path,
-          page: path,
-          startedAt: performance.now(),
-        };
-        await startRenderTrial(page)?.run(() => Promise.reject(new Error("failed")));
-        for (const slug of ["tried", "other"]) {
-          manager.startRequest(slug);
-          manager.completeRequest(slug, true);
-        }
-        assertEquals(
-          entries.filter(({ message }) => message.includes("render trial"))
-            .map(({ project_slug, context }) => [project_slug, context]),
-          [["tried", { phase: "waiting" }]],
-        );
-      } finally {
-        manager.shutdown();
-        unsubscribe();
-        Deno.env.delete(PROJECT_RENDER_STAGES_ENV);
-        Deno.env.delete("WORKER_ISOLATION_PROCESS");
-        Deno.env.delete("WORKER_ISOLATION_ENABLED");
-        await __resetPoolForTests();
-        __setRenderTrialSinkForTests(undefined);
-        __resetRenderTrialsForTests();
-      }
     });
 
     it("should open circuit after reaching failure threshold", () => {

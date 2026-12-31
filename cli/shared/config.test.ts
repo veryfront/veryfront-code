@@ -46,6 +46,7 @@ import {
   loadEnv,
   markConfigFileSource,
 } from "veryfront/utils/env-loader";
+import { STARTER_CONFIG_FILE, STARTER_CONFIG_SOURCE } from "./starter-config.ts";
 import { deleteToken, saveToken } from "../auth/token-store.ts";
 import { VeryfrontError } from "veryfront/errors";
 
@@ -1113,6 +1114,38 @@ describe("resolveConfigWithAuthNoModule", () => {
       // local link, so link refuses in this directory.
       assertEquals((error as Error).message.includes("veryfront link"), false);
     }, { prefix: "vf-no-module-only-" });
+  });
+
+  it("still infers a project when the module config is the one a starter creates", async () => {
+    await withTempDir(async (tempDir) => {
+      await Deno.writeTextFile(
+        join(tempDir, "package.json"),
+        JSON.stringify({ name: "inferred-project" }),
+      );
+      const configPath = join(tempDir, STARTER_CONFIG_FILE);
+
+      for (
+        const source of [STARTER_CONFIG_SOURCE, STARTER_CONFIG_SOURCE.replaceAll("\n", "\r\n")]
+      ) {
+        await Deno.writeTextFile(configPath, source);
+        const config = await withoutTenantEnvironment(() =>
+          resolveConfigWithAuthNoModule(tempDir, noModuleEnv())
+        );
+        assertEquals(config.projectSlug, "inferred-project");
+      }
+
+      await Deno.writeTextFile(
+        configPath,
+        STARTER_CONFIG_SOURCE.replace("middleware:", 'projectSlug: "from-module", middleware:'),
+      );
+      await withoutTenantEnvironment(() =>
+        assertRejects(
+          () => resolveConfigWithAuthNoModule(tempDir, noModuleEnv()),
+          Error,
+          "veryfront.config.ts is the only project reference in this directory",
+        )
+      );
+    }, { prefix: "vf-no-module-starter-" });
   });
 
   it("refuses inference when an mjs module config is the only reference", async () => {
