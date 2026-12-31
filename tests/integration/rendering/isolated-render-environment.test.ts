@@ -26,6 +26,7 @@ import {
   runWithTrustedProjectEnv,
 } from "#veryfront/server/project-env/storage.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
+import { PROJECT_RENDER_STAGES_ENV } from "#veryfront/rendering/project-render-stage.ts";
 import { prepareComponentModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { waitFor } from "#veryfront/testing/deno-compat.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
@@ -359,6 +360,22 @@ export default function Page() {
 
   it("keeps stored page data of different environments apart", async () => {
     await setIsolation(true);
+    await readStoredPageData();
+  });
+
+  it("does so for a project whose releases render only in its worker", async () => {
+    await setIsolation(false);
+    Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
+    Deno.env.set(PROJECT_RENDER_STAGES_ENV, "stored-data:enforced");
+    await __resetPoolForTests();
+    try {
+      await readStoredPageData();
+    } finally {
+      Deno.env.delete(PROJECT_RENDER_STAGES_ENV);
+    }
+  });
+
+  async function readStoredPageData(): Promise<void> {
     setRendererInitializer(createDataRenderer());
     const ctx = {
       projectDir: "/project",
@@ -395,7 +412,7 @@ export default function Page() {
       await destroyRendererAdapter();
       setRendererInitializer();
     }
-  });
+  }
 
   it("clears the pages that another renderer stored for any environment", async () => {
     await setIsolation(true);

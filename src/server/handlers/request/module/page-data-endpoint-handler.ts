@@ -29,7 +29,10 @@ import {
   sanitizeQueryParamsForCacheKey,
 } from "#veryfront/cache/keys.ts";
 import type { PageDataResponse, RenderOptions } from "#veryfront/rendering/orchestrator/types.ts";
-import { projectExecutionUnavailableDetail } from "#veryfront/rendering/ssr-isolation-gate.ts";
+import {
+  pageRenderTargetOf,
+  projectExecutionUnavailableDetail,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
 import { PROJECT_EXECUTION_UNAVAILABLE } from "#veryfront/errors";
 import { resolveSSRControlOutcome } from "#veryfront/rendering/ssr-outcome.ts";
 import { isRedirectDestinationAllowed } from "#veryfront/utils/redirect-policy.ts";
@@ -227,7 +230,9 @@ export function handlePageDataEndpoint(
             ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
           )
           : null;
-        const environmentSuffix = canUsePageDataCache ? await environmentCacheSuffix() : "";
+        const environmentSuffix = canUsePageDataCache
+          ? await environmentCacheSuffix(pageRenderTargetOf(ctx))
+          : "";
         const entryKey = canUsePageDataCache
           ? buildPageDataCacheKey(
             ctx,
