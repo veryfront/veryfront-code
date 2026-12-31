@@ -1462,6 +1462,12 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         { title: "x".repeat(200_001) },
         { items: new Array(50_000) },
         { toJSON: (key: string) => key },
+        { title: { toJSON: () => "one" } },
+        {
+          get title() {
+            return "one";
+          },
+        },
       ];
       for (const frontmatter of unnamed) {
         assertEquals(await isBuilt([layout], frontmatter), true);

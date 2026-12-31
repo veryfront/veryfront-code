@@ -22,6 +22,17 @@ export interface ContentCompileInput {
   studioEmbed?: boolean;
 }
 
+/** Whether reading `value` always gives the same: no functions, accessors or classes but Date. */
+function isPlainData(value: unknown): boolean {
+  if (typeof value === "function") return false;
+  if (typeof value !== "object" || value === null) return true;
+  const own = Object.values(Object.getOwnPropertyDescriptors(value));
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype === Date.prototype) return own.length === 0;
+  return (prototype === null || prototype === Object.prototype || prototype === Array.prototype) &&
+    own.every((property) => "value" in property && isPlainData(property.value));
+}
+
 /** Longer frontmatter gives no key, so its page is built each time. */
 const MAX_KEY_FRONTMATTER_CHARS = 200_000;
 
@@ -36,7 +47,7 @@ export function contentInputsKey(
   try {
     const parts: unknown[] = [];
     for (const [path, { frontmatter = {}, studioEmbed }] of inputs) {
-      if (isLongContent("", frontmatter) || typeof frontmatter.toJSON === "function") {
+      if (isLongContent("", frontmatter) || !isPlainData(frontmatter)) {
         return undefined;
       }
       // The compiler puts the frontmatter in the module as this same JSON. A
