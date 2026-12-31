@@ -7,15 +7,15 @@
 import { getValidToken } from "./oauth.ts";
 
 function getEnv(key: string): string | undefined {
-  // @ts-ignore - Deno global
+  const { Deno, process } = globalThis as typeof globalThis & {
+    Deno?: { env: { get(key: string): string | undefined } };
+    process?: { env?: Record<string, string | undefined> };
+  };
   if (typeof Deno !== "undefined") {
-    // @ts-ignore - Deno global
     return Deno.env.get(key);
   }
 
-  // @ts-ignore - process global
   if (typeof process !== "undefined" && process.env) {
-    // @ts-ignore - process global
     return process.env[key];
   }
 

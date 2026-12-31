@@ -39,7 +39,7 @@ export default tool({
             .string()
             .describe("Range in A1 notation (e.g., 'A1', 'A1:D10')"),
           values: v
-            .array(v.array(v.any()))
+            .array(v.array(v.unknown()))
             .describe(
               "2D array of values to write. Example: [['Name', 'Age'], ['John', 30]]",
             ),

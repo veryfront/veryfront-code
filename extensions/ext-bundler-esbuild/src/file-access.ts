@@ -7,6 +7,8 @@
  * @module extensions/ext-bundler-esbuild/file-access
  */
 
+import type { OnLoadResult as EsbuildOnLoadResult, PluginBuild } from "esbuild";
+
 import type {
   BundleOptions,
   BundlerMessage,
@@ -191,11 +193,13 @@ export class FileAccess {
   plugin(load: (result: OnLoadResult, args: OnLoadArgs) => Promise<OnLoadResult>) {
     return {
       name: "veryfront-file-access",
-      // deno-lint-ignore no-explicit-any
-      setup: (build: any) => {
+      setup: (build: PluginBuild) => {
         const onLoad = async (args: OnLoadArgs) => {
           const result = await this.#read(args);
-          return result?.contents === undefined ? result : await load(result, args);
+          // The framework keeps loader names extensible; esbuild validates its supported names.
+          return (result?.contents === undefined ? result : await load(result, args)) as
+            | EsbuildOnLoadResult
+            | null;
         };
         build.onLoad({ filter: /.*/, namespace: "file" }, onLoad);
         build.onLoad({ filter: /.*/, namespace: "dataurl" }, onLoad);

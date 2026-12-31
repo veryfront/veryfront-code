@@ -10,7 +10,7 @@ export default tool({
   inputSchema: defineSchema((v) =>
     v.object({
       spreadsheetId: v.string().describe("The ID of the spreadsheet"),
-      chart: v.record(v.string(), v.any()).describe(
+      chart: v.record(v.string(), v.unknown()).describe(
         "Google Sheets API EmbeddedChart spec",
       ),
     })

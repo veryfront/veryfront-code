@@ -16,7 +16,7 @@ export default tool({
             range: v.string().describe(
               "A1 notation range to write (e.g., 'Sales!A1:D10')",
             ),
-            values: v.array(v.array(v.any())).describe(
+            values: v.array(v.array(v.unknown())).describe(
               "2D array of row values for this range",
             ),
             majorDimension: v.enum(["ROWS", "COLUMNS"] as const).optional(),

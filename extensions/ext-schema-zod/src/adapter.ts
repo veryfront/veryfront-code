@@ -65,15 +65,21 @@ function wrap<T>(zs: AnyZodSchema): Schema<T> {
   // The wrapper fakes the full Schema<T> surface; unsupported chainables on
   // unsuitable kinds (e.g. calling `.email()` on a number) throw at runtime
   // just like zod would.
-  // deno-lint-ignore no-explicit-any -- safe within this adapter
-  const anyZs = zs as any;
+  const chainables = zs as
+    & AnyZodSchema
+    & Pick<
+      z.ZodObject,
+      "strict" | "strip" | "passthrough" | "partial" | "extend" | "merge" | "omit" | "pick"
+    >
+    & Pick<z.ZodNumber, "min" | "max" | "int" | "positive" | "nonnegative">
+    & Pick<z.ZodString, "regex" | "email" | "url" | "uuid" | "datetime">;
   const s: Schema<T> = {
     _output: undefined as T,
     optional: () => wrap<T | undefined>(zs.optional()),
     nullable: () => wrap<T | null>(zs.nullable()),
     nullish: () => wrap<T | null | undefined>(zs.nullish()),
     default: (value: Exclude<T, undefined> | (() => Exclude<T, undefined>)) => {
-      const defaulted = anyZs.default(value);
+      const defaulted = chainables.default(value);
       if (typeof value !== "function") {
         recordStaticJsonSchemaDefault(defaulted, value);
       }
@@ -92,45 +98,49 @@ function wrap<T>(zs: AnyZodSchema): Schema<T> {
         // from the zod side here (path tracking is per-issue, not per-ctx),
         // so we emit `[]` and let callers pass their own `path` through
         // `addIssue({ path })`.
-        anyZs.superRefine((value: T, zodCtx: { addIssue: (arg: unknown) => void }) => {
+        chainables.superRefine((value: T, zodCtx) => {
           const ctx: RefinementCtx = {
             path: [],
             addIssue: (issue) =>
-              zodCtx.addIssue({
-                // String literal "custom" replaces the deprecated
-                // z.ZodIssueCode.custom enum (zod v4 prefers raw codes).
-                code: issue.code ?? "custom",
-                message: issue.message,
-                path: issue.path,
-              }),
+              zodCtx.addIssue(
+                {
+                  // String literal "custom" replaces the deprecated
+                  // z.ZodIssueCode.custom enum (zod v4 prefers raw codes).
+                  code: issue.code ?? "custom",
+                  message: issue.message,
+                  path: issue.path,
+                } as Parameters<typeof zodCtx.addIssue>[0],
+              ),
           };
           check(value, ctx);
         }),
       ),
     transform: <U>(fn: (value: T) => U) => wrap<U>(zs.transform(fn as never)),
-    strict: () => wrap<T>(anyZs.strict()),
-    strip: () => wrap<T>(anyZs.strip()),
-    passthrough: () => wrap<T & Record<string, unknown>>(anyZs.passthrough()),
-    partial: () => wrap<Partial<T>>(anyZs.partial()),
+    strict: () => wrap<T>(chainables.strict()),
+    strip: () => wrap<T>(chainables.strip()),
+    passthrough: () => wrap<T & Record<string, unknown>>(chainables.passthrough()),
+    partial: () => wrap<Partial<T>>(chainables.partial()),
     extend: <U extends Record<string, Schema<unknown>>>(shape: U) => {
       const zodShape = toZodShape(shape);
       return wrap<T & { [K in keyof U]: U[K] extends Schema<infer V> ? V : never }>(
-        anyZs.extend(zodShape),
+        chainables.extend(zodShape),
       );
     },
-    merge: <U>(other: Schema<U>) => wrap<T & U>(anyZs.merge(toZod(other))),
-    omit: <K extends keyof T>(keys: { [P in K]?: true }) => wrap<Omit<T, K>>(anyZs.omit(keys)),
-    pick: <K extends keyof T>(keys: { [P in K]?: true }) => wrap<Pick<T, K>>(anyZs.pick(keys)),
-    min: (value: number, message?: string) => wrap<T>(anyZs.min(value, message)),
-    max: (value: number, message?: string) => wrap<T>(anyZs.max(value, message)),
-    int: (message?: string) => wrap<T>(anyZs.int(message)),
-    positive: (message?: string) => wrap<T>(anyZs.positive(message)),
-    nonnegative: (message?: string) => wrap<T>(anyZs.nonnegative(message)),
-    regex: (pattern: RegExp, message?: string) => wrap<T>(anyZs.regex(pattern, message)),
-    email: (message?: string) => wrap<T>(anyZs.email(message)),
-    url: (message?: string) => wrap<T>(anyZs.url(message)),
-    uuid: (message?: string) => wrap<T>(anyZs.uuid(message)),
-    datetime: (message?: string) => wrap<T>(anyZs.datetime(message)),
+    merge: <U>(other: Schema<U>) => wrap<T & U>(chainables.merge(toZod(other) as z.ZodObject)),
+    omit: <K extends keyof T>(keys: { [P in K]?: true }) =>
+      wrap<Omit<T, K>>(chainables.omit(keys as Record<string, true>)),
+    pick: <K extends keyof T>(keys: { [P in K]?: true }) =>
+      wrap<Pick<T, K>>(chainables.pick(keys as Record<string, true>)),
+    min: (value: number, message?: string) => wrap<T>(chainables.min(value, message)),
+    max: (value: number, message?: string) => wrap<T>(chainables.max(value, message)),
+    int: (message?: string) => wrap<T>(chainables.int(message)),
+    positive: (message?: string) => wrap<T>(chainables.positive(message)),
+    nonnegative: (message?: string) => wrap<T>(chainables.nonnegative(message)),
+    regex: (pattern: RegExp, message?: string) => wrap<T>(chainables.regex(pattern, message)),
+    email: (message?: string) => wrap<T>(chainables.email(message)),
+    url: (message?: string) => wrap<T>(chainables.url(message)),
+    uuid: (message?: string) => wrap<T>(chainables.uuid(message)),
+    datetime: (message?: string) => wrap<T>(chainables.datetime(message)),
     pipe: <U>(next: Schema<U>): Schema<U> => wrap<U>(zs.pipe(toZod(next))),
     parse: (data: unknown): T => zs.parse(data) as T,
     safeParse: (data: unknown): ValidationResult<T> => {
@@ -891,6 +901,7 @@ export function createZodAdapter(): SchemaValidator {
     unknown: (): Schema<unknown> => wrap(withMissingInputValidation(z.unknown())),
     bigint: (): Schema<bigint> => wrap(z.bigint()),
     // deno-lint-ignore no-explicit-any -- contract mirrors zod's `any` constructor
+    // The SchemaValidator.any contract intentionally preserves unrestricted output inference.
     any: (): Schema<any> => wrap(withMissingInputValidation(z.any())),
     function: (): Schema<(...args: unknown[]) => unknown> =>
       // zod 4's z.function() is callable without args/returns and produces a
@@ -936,12 +947,9 @@ export function createZodAdapter(): SchemaValidator {
       schemas: T,
     ): Schema<T[number] extends Schema<infer U> ? U : never> => {
       const zodSchemas = schemas.map((s: Schema<unknown>) => toZod(s)) as [
-        // deno-lint-ignore no-explicit-any -- discriminated-union variants widen here
-        z.ZodObject<any>,
-        // deno-lint-ignore no-explicit-any -- discriminated-union variants widen here
-        z.ZodObject<any>,
-        // deno-lint-ignore no-explicit-any -- discriminated-union variants widen here
-        ...z.ZodObject<any>[],
+        z.ZodObject,
+        z.ZodObject,
+        ...z.ZodObject[],
       ];
       return wrap(z.discriminatedUnion(discriminator, zodSchemas));
     },

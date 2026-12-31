@@ -10,6 +10,8 @@
  * @module extensions/ext-bundler-esbuild/esbuild-bundler
  */
 
+import type { BuildResult, Message, OutputFile } from "esbuild";
+
 import type {
   BuildContext,
   BundleOptions,
@@ -39,6 +41,7 @@ import { ShortLines } from "./short-lines.ts";
 import { toEsbuildPlugin } from "./plugin-adapter.ts";
 import { checkSource, needsSourceCheck, withoutWarnings } from "./source-check.ts";
 
+// The loaded module includes service internals absent from esbuild's public declarations.
 // deno-lint-ignore no-explicit-any
 type EsbuildModule = any;
 
@@ -759,8 +762,7 @@ async function waitForServiceClose(service: EsbuildService): Promise<void> {
   }
 }
 
-// deno-lint-ignore no-explicit-any
-function toMessage(m: any): BundlerMessage {
+function toMessage(m: Message): BundlerMessage {
   return {
     text: m.text,
     location: m.location ?? null,
@@ -770,13 +772,11 @@ function toMessage(m: any): BundlerMessage {
   };
 }
 
-// deno-lint-ignore no-explicit-any
-function toMessages(ms: any[] | undefined): BundlerMessage[] {
+function toMessages(ms: Message[] | undefined): BundlerMessage[] {
   return (ms ?? []).map(toMessage);
 }
 
-// deno-lint-ignore no-explicit-any
-function toOutput(f: any): BundleOutput {
+function toOutput(f: OutputFile): BundleOutput {
   return {
     path: f.path,
     contents: f.contents,
@@ -924,8 +924,7 @@ async function runBuild(
   esbuild: EsbuildModule,
   options: BundleOptions,
   { fileAccess }: MappedBundleOptions,
-  // deno-lint-ignore no-explicit-any
-  build: () => Promise<any>,
+  build: () => Promise<BuildResult>,
 ): Promise<BundleResult> {
   try {
     const result = await build();

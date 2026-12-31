@@ -1286,11 +1286,11 @@ async function uploadMlflowJsonArtifact(input: {
 class MlflowNotFoundError extends Error {}
 class MlflowAlreadyExistsError extends Error {}
 
-async function readMlflowResponse(response: Response): Promise<any> {
+async function readMlflowResponse<T>(response: Response): Promise<T> {
   const text = await response.text();
   const payload = text ? JSON.parse(text) : {};
 
-  if (response.ok) return payload;
+  if (response.ok) return payload as T;
 
   const code = typeof payload.error_code === "string" ? payload.error_code : undefined;
   const message = typeof payload.message === "string" ? payload.message : response.statusText;
@@ -1305,13 +1305,26 @@ async function readMlflowResponse(response: Response): Promise<any> {
   );
 }
 
-async function mlflowGet(
+interface MlflowGetResponse {
+  "experiments/get-by-name": { experiment: { experiment_id: string } };
+  "artifacts/list": unknown;
+}
+
+interface MlflowPostResponse {
+  "experiments/create": { experiment_id: string };
+  "runs/search": unknown;
+  "runs/create": unknown;
+  "runs/log-batch": unknown;
+  "runs/update": unknown;
+}
+
+async function mlflowGet<E extends keyof MlflowGetResponse>(
   fetchImpl: EvalReportMlflowFetch,
   trackingUri: string,
   authHeaders: Record<string, string>,
-  endpoint: string,
+  endpoint: E,
   query: Record<string, string>,
-): Promise<any> {
+): Promise<MlflowGetResponse[E]> {
   const url = new URL(`${trackingUri}/api/2.0/mlflow/${endpoint}`);
   for (const [key, value] of Object.entries(query)) {
     url.searchParams.set(key, value);
@@ -1319,13 +1332,13 @@ async function mlflowGet(
   return readMlflowResponse(await fetchImpl(url, { headers: authHeaders }));
 }
 
-async function mlflowPost(
+async function mlflowPost<E extends keyof MlflowPostResponse>(
   fetchImpl: EvalReportMlflowFetch,
   trackingUri: string,
   authHeaders: Record<string, string>,
-  endpoint: string,
+  endpoint: E,
   body: unknown,
-): Promise<any> {
+): Promise<MlflowPostResponse[E]> {
   return readMlflowResponse(
     await fetchImpl(`${trackingUri}/api/2.0/mlflow/${endpoint}`, {
       method: "POST",

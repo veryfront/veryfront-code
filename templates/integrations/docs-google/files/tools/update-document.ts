@@ -12,7 +12,7 @@ export default tool({
       v.object({
         documentId: v.string().describe("The ID of the document to update"),
         requests: v
-          .array(v.any())
+          .array(v.unknown())
           .describe(
             "Array of batch update requests. See Google Docs API documentation for request types: insertText, deleteContentRange, replaceAllText, etc.",
           ),

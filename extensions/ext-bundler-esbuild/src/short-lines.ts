@@ -7,6 +7,8 @@
  * @module extensions/ext-bundler-esbuild/short-lines
  */
 
+import type { OnLoadResult as EsbuildOnLoadResult, Plugin, PluginBuild } from "esbuild";
+
 import type { BundleOptions, OnLoadArgs, OnLoadResult } from "veryfront/extensions/bundler";
 import { REFUSED_SETTINGS, withoutMapReferences } from "./file-access.ts";
 import { Buffer } from "node:buffer";
@@ -124,16 +126,15 @@ export class ShortLines {
   }
 
   /** Rewrites files that no plugin loaded. Has to be the last plugin of a build. */
-  // deno-lint-ignore no-explicit-any
-  plugin(prepare: (result: OnLoadResult, args: OnLoadArgs) => Promise<OnLoadResult>): any {
+  plugin(prepare: (result: OnLoadResult, args: OnLoadArgs) => Promise<OnLoadResult>): Plugin {
     const load = async (file: SourceFile, args: OnLoadArgs) => {
       const result = await this.#load(file);
-      return result && await prepare(result, args);
+      // The framework keeps loader names extensible; esbuild validates its supported names.
+      return (result && await prepare(result, args)) as EsbuildOnLoadResult | null;
     };
     return {
       name: "veryfront-short-lines",
-      // deno-lint-ignore no-explicit-any
-      setup: (build: any) => {
+      setup: (build: PluginBuild) => {
         build.onStart(() => {
           this.#messageSize = 0;
         });

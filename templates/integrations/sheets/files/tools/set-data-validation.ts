@@ -9,10 +9,10 @@ export default tool({
   inputSchema: defineSchema((v) =>
     v.object({
       spreadsheetId: v.string().describe("The ID of the spreadsheet"),
-      range: v.record(v.string(), v.any()).describe(
+      range: v.record(v.string(), v.unknown()).describe(
         "Google Sheets API GridRange",
       ),
-      rule: v.record(v.string(), v.any()).describe(
+      rule: v.record(v.string(), v.unknown()).describe(
         "Google Sheets API DataValidationRule",
       ),
     })

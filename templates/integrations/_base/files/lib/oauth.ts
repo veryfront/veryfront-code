@@ -16,6 +16,14 @@ export interface OAuthProvider {
   callbackPath: string;
 }
 
+interface TokenResponse {
+  access_token: string;
+  refresh_token?: string;
+  expires_in?: number;
+  token_type?: string;
+  scope?: string;
+}
+
 function getExpiresAt(expiresIn: unknown): number | undefined {
   if (typeof expiresIn !== "number" || expiresIn <= 0) return undefined;
   return Date.now() + expiresIn * 1000;
@@ -25,7 +33,7 @@ async function postTokenRequest(
   provider: OAuthProvider,
   body: Record<string, string>,
   errorPrefix: string,
-): Promise<any> {
+): Promise<TokenResponse> {
   const response = await fetch(provider.tokenUrl, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
