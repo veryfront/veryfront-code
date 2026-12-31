@@ -12,7 +12,7 @@ import { exists, makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
 import { join } from "veryfront/internal/platform/path";
 import { formatCLIError, VeryfrontError } from "veryfront/errors";
 import { findHostedConfigIncompatibility, getConfig } from "veryfront/config";
-import { getAdapter } from "#veryfront/platform/adapters/detect.ts";
+import { runtime } from "#veryfront/platform/adapters/registry.ts";
 import { STARTER_TEMPLATE_NAMES } from "../../templates/types.ts";
 import {
   createProject,
@@ -125,7 +125,7 @@ describe("createProject", () => {
         // Read as a hosted project's config is read: as data, without running it.
         const source = await Deno.readTextFile(join(result.projectDir, "veryfront.config.ts"));
         assertEquals(await findHostedConfigIncompatibility(source, "veryfront.config.ts"), null);
-        const config = await getConfig(result.projectDir, await getAdapter());
+        const config = await getConfig(result.projectDir, await runtime.get());
         assertEquals(config.middleware?.normalizeUrl, true, template);
       }
     } finally {
