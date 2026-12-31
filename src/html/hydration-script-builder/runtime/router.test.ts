@@ -85,7 +85,7 @@ interface HarnessOptions {
   /** Collects what the router leaves for "right after this" instead of running it. */
   laterTasks?: Array<() => void>;
   /** Collects the time limits of requests, which never pass otherwise. */
-  timeouts?: Array<() => void>;
+  timeouts?: Array<{ delay: number; stop: () => void }>;
   routerRuntimeExportsNavigationStore?: boolean;
 }
 
@@ -364,8 +364,11 @@ function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
     // Timers are stubbed out so no navigation leaves a live timer behind, the
     // same way the old `new Function` harness did. Only work for "right after this" runs.
     setTimeout: (callback: () => void, delay?: number) => {
-      const isPause = options.repeatsRequests === true && (delay === 500 || delay === 1000);
-      if (delay === 10_000 && options.timeouts) return options.timeouts.push(callback);
+      const isPause = options.repeatsRequests === true &&
+        (delay === 500 || delay === 1000);
+      if ((delay === 10_000 || delay === 60_000) && options.timeouts) {
+        return options.timeouts.push({ delay, stop: callback });
+      }
       if (delay === 0 && options.laterTasks) return options.laterTasks.push(callback);
       if (delay === 0 || isPause) queueMicrotask(callback);
       return 0;
@@ -1385,20 +1388,21 @@ describe("hydration-script-builder/runtime/router", () => {
       }
     });
 
-    for (const stalled of ["response", "body"]) {
+    for (const [stalled, limit, requestCount] of [["response", 10_000, 3], ["body", 60_000, 1]]) {
       it(`loads the page when the ${stalled} of its data never ends`, async () => {
         for (const isGoingBack of [false, true]) {
-          const timeouts: Array<() => void> = [];
+          const timeouts: Array<{ delay: number; stop: () => void }> = [];
           let requests = 0;
           const harness = createRouterHarness({
             pathname: "/slow",
             timeouts,
+            repeatsRequests: true,
             fetchImpl: (_url, init) => {
               requests++;
+              const signal = init?.signal as AbortSignal;
               const untilStopped = () =>
                 new Promise<never>((_resolve, reject) => {
-                  init?.signal?.addEventListener("abort", () =>
-                    reject(new DOMException("stopped", "AbortError")));
+                  signal.addEventListener("abort", () => reject(signal.reason));
                 });
               return stalled === "response"
                 ? untilStopped()
@@ -1406,21 +1410,42 @@ describe("hydration-script-builder/runtime/router", () => {
             },
           });
           harness.window.__veryfrontHydrationComplete?.();
+          const settle = async () => {
+            for (let step = 0; step < 40; step++) await Promise.resolve();
+          };
           const navigation = isGoingBack
             ? harness.runtime.navigateSPA("/slow", "none", true)
             : harness.runtime.navigateSPA("/next");
-          for (let step = 0; step < 40; step++) await Promise.resolve();
-          for (const stop of timeouts) stop();
+          await settle();
+          for (const { delay, stop } of timeouts) {
+            if (delay === limit) stop();
+            await settle();
+          }
           await navigation;
           assertEquals(
             [requests, harness.reloads(), harness.window.location.href],
             isGoingBack
-              ? [1, 1, "https://veryfront.test/slow"]
-              : [1, 0, "https://veryfront.test/next"],
+              ? [requestCount, 1, "https://veryfront.test/slow"]
+              : [requestCount, 0, "https://veryfront.test/next"],
           );
         }
       });
     }
+
+    it("stays where it is when the browser stops the request", async () => {
+      const stopped = new DOMException("stopped", "AbortError");
+      const harness = createRouterHarness({
+        pathname: "/home",
+        fetchImpl: () =>
+          Promise.resolve({ ok: true, status: 200, json: () => Promise.reject(stopped) }),
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      await harness.runtime.navigateSPA("/next");
+      assertEquals(
+        [harness.reloads(), harness.window.location.href],
+        [0, "https://veryfront.test/home"],
+      );
+    });
 
     it("stops reading the data of a page the visitor has left", async () => {
       const signals: AbortSignal[] = [];

@@ -48,6 +48,8 @@ import {
 import { handoffClientRouteMetadata } from "#veryfront/html/client-route-head.ts";
 
 const FETCH_TIMEOUT_MS = 10000;
+/** For the body alone: a slow connection may need long for it, but one that stalls must end. */
+const BODY_TIMEOUT_MS = 60000;
 const MAX_RETRIES = 2;
 const MAX_CACHE_SIZE = 50;
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -317,7 +319,9 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       const abortFromCaller = () => controller.abort();
       if (callerSignal?.aborted) controller.abort();
       callerSignal?.addEventListener("abort", abortFromCaller, { once: true });
-      const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      // Not an AbortError: the visitor still waits for this page.
+      const stop = () => controller.abort(new Error("Page data took too long"));
+      const timeout = setTimeout(stop, FETCH_TIMEOUT_MS);
 
       try {
         const response = await env.fetch(url, { ...options, signal: controller.signal });
@@ -325,7 +329,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
         if (response.ok) {
           // The caller still reads the body, which can stall too. Once it is read,
           // stopping the request changes nothing.
-          setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+          setTimeout(stop, BODY_TIMEOUT_MS);
           return response;
         }
         callerSignal?.removeEventListener("abort", abortFromCaller);
@@ -341,8 +345,8 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
         clearTimeout(timeout);
         callerSignal?.removeEventListener("abort", abortFromCaller);
 
-        // After a timeout the browser loads the page itself, which has more time.
-        if ((error as Error).name === "AbortError" || attempt === maxRetries) throw error;
+        if ((error as Error).name === "AbortError" && callerSignal?.aborted) throw error;
+        if (attempt === maxRetries) throw error;
 
         log("Fetch failed, retrying...", (error as Error).message);
         await sleep(Math.pow(2, attempt) * 500);
@@ -799,8 +803,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     } catch (error) {
       hideNavigationProgress();
 
-      // A request that took too long also ends with an AbortError, but the visitor still waits.
-      if (signal.aborted) {
+      if (signal.aborted || (error as Error).name === "AbortError") {
         log("Navigation aborted");
         return;
       }
