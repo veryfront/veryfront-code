@@ -188,6 +188,9 @@ export function buildMdxEsmCacheSchemaSample() {
     // cache identity (all of them development-compiled) cannot be served to a
     // production render. `cache-format.test.ts` fails if this line is dropped.
     devCompileVariant: MDX_MODULE_DEV_COMPILE_VARIANT,
+    // Older writers published authored JavaScript under the address now
+    // reserved for its sibling. Keep their persisted indexes out of this namespace.
+    sourcePath: mdxSourceModulePath(CACHE_SCHEMA_SAMPLE_SOURCE_PATH),
     pathKey: formatMdxEsmPathCacheKey(
       CACHE_NAMESPACE_SENTINEL,
       REACT_DEFAULT_VERSION,
@@ -280,6 +283,11 @@ export function buildMdxEsmTransformCacheKey(
     contentHash,
     cacheVariant,
   );
+}
+
+/** The transport address of a known source, including its authored ending. */
+export function mdxSourceModulePath(relativePath: string): string {
+  return `_vf_modules/${relativePath}.js`;
 }
 
 export function buildMdxEsmPathCacheKey(

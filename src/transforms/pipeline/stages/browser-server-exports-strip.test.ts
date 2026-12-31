@@ -2385,7 +2385,7 @@ export default function Page() { return null; }`,
       const sideEffectImports = code.matchAll(/import\s*["']([^"']+)["'];/g);
       assertEquals(
         Array.from(sideEffectImports, (match) => match[1]),
-        ["./client-metrics.js"],
+        ["./client-metrics.ts.js"],
         code,
       );
       assertEquals(occurrences(code, "initClientMetrics"), 0);

@@ -15,6 +15,8 @@ import {
   parseEsmShUrl,
 } from "#veryfront/transforms/shared/esm-sh-specifier.ts";
 
+import { splitSpecifierSuffix } from "../shared/specifier-suffix.ts";
+
 export { isEsmShUrl, type ParsedEsmShUrl, parseEsmShUrl };
 
 /**
@@ -442,9 +444,12 @@ export function buildCrossProjectUrl(
   version: string | null,
   path: string,
 ): string {
-  const modulePath = /\.(js|mjs|jsx|ts|tsx|mdx)$/.test(path) ? path : `${path}.tsx`;
+  const { path: filename, suffix } = splitSpecifierSuffix(path);
+  let modulePath = filename;
+  if (filename.endsWith(".js")) modulePath = sourceModulePath(filename);
+  else if (!/\.(mjs|jsx|ts|tsx|mdx)$/.test(filename)) modulePath += ".tsx";
   const projectRef = version && version !== "latest" ? `${projectSlug}@${version}` : projectSlug;
-  return `/_vf_modules/_cross/${projectRef}/@/${modulePath}`;
+  return `/_vf_modules/_cross/${projectRef}/@/${modulePath}${suffix}`;
 }
 
 /**
@@ -453,6 +458,26 @@ export function buildCrossProjectUrl(
 export function buildVeryfrontModuleUrl(path: string): string {
   const normalizedPath = path.replace(/\.(tsx?|jsx)$/, ".js");
   return `/_vf_modules/_veryfront/${normalizedPath}`;
+}
+
+const sourceEnding = /\.(?:(?:tsx?|jsx|mdx)(?:\.js)*|(?:js|mjs)\.js(?:\.js)*)$/;
+const matchSourceEnding = sourceEnding.exec.bind(sourceEnding);
+
+/** Registry reads use authored filenames. Only qualified children carry a transport suffix. */
+export function crossProjectSourcePath(path: string): string {
+  return path.endsWith(".js") && matchSourceEnding(path) ? path.slice(0, -3) : path;
+}
+
+/**
+ * Preserve explicit source endings before the JavaScript transport suffix.
+ * Filenames resembling qualified addresses get an additional transport suffix.
+ * Authored .js imports retain TypeScript's conventional .js-to-.ts lookup.
+ * Authored .mjs imports retain their native ESM address and directory lookup.
+ * Client-boundary references use their known filename, including .js, directly.
+ */
+export function sourceModulePath(specifier: string): string {
+  const { path, suffix } = splitSpecifierSuffix(specifier);
+  return matchSourceEnding(path) ? `${path}.js${suffix}` : specifier;
 }
 
 /**

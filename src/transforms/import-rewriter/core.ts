@@ -17,7 +17,7 @@ import {
   appendDependencyPinningPathKey,
   appendSameOriginDependencyPinningPathKey,
   appendSameOriginSSRDependencyPinningPathKey,
-  normalizeExtension,
+  sourceModulePath,
 } from "./url-builder.ts";
 import type {
   ImportRewriteStrategy,
@@ -102,7 +102,7 @@ export async function rewriteWithImportRewriteCore(input: TransformCoreInput): P
       ? input.context.filePath
       : null);
   const modulePath = relativeFilePath === null ? undefined : appendDependencyPinningPathKey(
-    `${moduleServerBase}/${normalizeExtension(relativeFilePath)}`,
+    `${moduleServerBase}/${sourceModulePath(relativeFilePath)}`,
     input.context.dependencyPinningCacheKey,
   );
   return applyComputedDynamicImportPinning(computedParsed, modulePath, {
