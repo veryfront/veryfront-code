@@ -270,6 +270,57 @@ function escapedImportCases(router: "app" | "pages", rsc: boolean): Case[] {
   ]);
 }
 
+/** Imports that load through more than one file, or name a file another way. */
+const ESCAPED_FOLDER_FORMS: typeof LOCAL_FORMS = {
+  "a deeper nested alias": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts": `import { more } from "./mid.ts";\nexport const value = more;`,
+      "lib/mid.ts": `export { more } from "@/lib/more.ts";`,
+    },
+  },
+  "a deeper nested extensionless import": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts": `import { more } from "./mid.ts";\nexport const value = more;`,
+      "lib/mid.ts": `export { more } from "./more";`,
+    },
+  },
+  "a file without its extension": LOCAL_FORMS["a file without its extension"]!,
+  "a TypeScript file by its .js name": LOCAL_FORMS["a TypeScript file by its .js name"]!,
+  "a folder's index file": LOCAL_FORMS["a folder's index file"]!,
+};
+
+function escapedFolderCases(router: "app" | "pages", rsc: boolean): Case[] {
+  const site = siteFiles(router, "");
+  const page = Object.keys(site)[0]!;
+  const mdxPage = site[page]!.replace("{ value }", "Data").replace("data.ts", "data.mdx")
+    .replace("<p>Value {value}</p>", "<Data />");
+  const mdx = (prefix: string): Case => ({
+    name: `load an MDX file in a project folder named "${prefix}"`,
+    render: () =>
+      renderLocalPage(router, rsc, {
+        [page]: mdxPage,
+        "lib/data.mdx": `<p>Value ${VALUE}</p>\n`,
+      }, prefix),
+  });
+  return [
+    mdx("vf-mdx-imports-"),
+    ...["vf mdx imports-", "vf-mdx-größe-"].flatMap((prefix) => [
+      mdx(prefix),
+      ...Object.entries(ESCAPED_FOLDER_FORMS).map(([form, { specifier, files }]) => ({
+        name: `load ${form} in a project folder named "${prefix}"`,
+        render: () =>
+          renderLocalPage(router, rsc, {
+            [page]: site[page]!.replace("data.ts", specifier),
+            "lib/more.ts": site["lib/more.ts"]!,
+            ...files,
+          }, prefix),
+      })),
+    ]),
+  ];
+}
+
 function importCases(
   router: "app" | "pages",
   rsc: boolean,
@@ -322,6 +373,7 @@ describe("relative imports in MDX pages and layouts", () => {
           const { name, render } of [
             ...localFormCases(router, rsc),
             ...escapedImportCases(router, rsc),
+            ...escapedFolderCases(router, rsc),
             ...importCases(router, rsc, "page"),
             ...importCases(router, rsc, "layout"),
           ]

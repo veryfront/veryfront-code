@@ -67,7 +67,6 @@ describe("rewriteMdxProjectFileImports", () => {
         ["lib/a.ts", `export const value = () => import("./more.ts");`],
         ["lib/a.ts", `import { more } from "./more.ts"; export const = ;`],
         ["lib/a.mjs", NESTED],
-        ["lib/a%20b.ts", NESTED],
         ["lib/a.ts?raw", NESTED],
         ["node_modules/pkg/index.js", NESTED],
         ["_veryfront/a.ts", NESTED],
@@ -137,6 +136,51 @@ describe("rewriteMdxProjectFileImports", () => {
       }
       const { result, address } = await rewriteImport(specifier, { [path]: NESTED, ...more });
       assertEquals(result, `import { value } from "${address}";`);
+    }
+  });
+
+  it("follows the relative imports of escaped files that load in place", async () => {
+    const more = { "lib/more.ts": `export const more = "more";` };
+    const mid = (source: string) => ({
+      "lib/a b.ts": `import { more } from "./mid.ts";\nexport const value = more;`,
+      "lib/mid.ts": source,
+      ...more,
+    });
+    for (
+      const files of [
+        mid(`export { more } from "@/lib/more.ts";`),
+        mid(`export { more } from "./more";`),
+        mid(`import "./a b.ts";\nexport { more } from "@/lib/more.ts";`),
+      ]
+    ) {
+      const { result } = await rewriteImport("lib/a%20b.ts", files);
+      assertEquals(result, `import { value } from "/_vf_modules/lib/a b.ts.js";`);
+    }
+    for (
+      const files of [
+        mid(`export { more } from "./more.ts";`),
+        // A cycle with nothing the runtime can't resolve stays in place.
+        mid(`import "./a b.ts";\nexport { more } from "./more.ts";`),
+        mid(`export const load = () => import("@/lib/more.ts");`),
+      ]
+    ) {
+      const { result, address } = await rewriteImport("lib/a%20b.ts", files);
+      assertEquals(result, `import { value } from "${address}";`);
+    }
+  });
+
+  it("gives escaped files the module loader address that unescaped ones get", async () => {
+    for (
+      const [specifier, files, expected] of [
+        ["lib/a%20b.js", { "lib/a b.ts": "" }, "lib/a b.js"],
+        ["lib/a%20b", { "lib/a b.ts": "" }, "lib/a b.js"],
+        ["lib/a%20b", { "lib/a b/index.ts": "" }, "lib/a b.js"],
+        ["lib/a%20b.ts", { "lib/a%20b.ts": "" }, "lib/a b.ts.js"],
+        ["lib/a%20b.mdx", { "lib/a b.mdx": "# A" }, "lib/a b.mdx.js"],
+      ] as [string, Record<string, string>, string][]
+    ) {
+      const { result } = await rewriteImport(specifier, files);
+      assertEquals(result, `import { value } from "/_vf_modules/${expected}";`);
     }
   });
 

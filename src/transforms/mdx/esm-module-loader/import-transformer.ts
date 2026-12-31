@@ -131,6 +131,7 @@ const MapPrototypeSet = Map.prototype.set;
 const MapSizeGetter = Object.getOwnPropertyDescriptor(Map.prototype, "size")!.get!;
 const SetPrototypeAdd = Set.prototype.add;
 const SetPrototypeDelete = Set.prototype.delete;
+const SetPrototypeHas = Set.prototype.has;
 const SetPrototypeForEach = Set.prototype.forEach;
 const hostClearInterval = globalThis.clearInterval.bind(globalThis);
 const hostSetInterval = globalThis.setInterval.bind(globalThis);
@@ -184,6 +185,10 @@ function pathBaseName(value: string): string {
 
 function setAdd<T>(set: Set<T>, value: T): void {
   IntrinsicReflectApply(SetPrototypeAdd, set, [value]);
+}
+
+function setHas<T>(set: Set<T>, value: T): boolean {
+  return IntrinsicReflectApply(SetPrototypeHas, set, [value]) as boolean;
 }
 
 function setDelete<T>(set: Set<T>, value: T): boolean {
@@ -644,6 +649,54 @@ function createCopyImportResolver(esmCacheDir: string): CopyImportResolver {
   };
 }
 
+/** The extension `compileProjectSource` compiles a path by, if it has one. */
+function jsxSourceExtension(path: string): string | undefined {
+  return (IntrinsicReflectApply(
+    RegExpPrototypeExec,
+    JSX_SOURCE_EXTENSION_PATTERN,
+    [path],
+  ) as RegExpExecArray | null)?.[1];
+}
+
+/**
+ * Whether a file that loads in place, or a project file it reaches through
+ * static relative imports, has a static project import that cannot resolve
+ * there. Each file is read once, so import cycles end.
+ */
+async function reachesUnresolvedProjectImport(
+  entry: string,
+  projectDir: string,
+  adapter: NonNullable<ESMLoaderContext["adapter"]>,
+  resolves: CopyImportResolver,
+): Promise<boolean> {
+  const pending = [entry];
+  const seen = new IntrinsicSet<string>();
+  setAdd(seen, entry);
+  for (let index = 0; index < pending.length; index++) {
+    const filePath = pending[index]!;
+    const ext = jsxSourceExtension(filePath);
+    if (!ext) continue;
+    const sourceCode = await readJsxImportSource(filePath, adapter, projectDir);
+    if (sourceCode === undefined || !matches(PROJECT_SPECIFIER_HINT_PATTERN, sourceCode)) continue;
+    const compiled = await compileProjectSource(sourceCode, ext);
+    for (const { n, d } of primordialArrayValues(await parseImports(compiled))) {
+      if (!n || d !== -1 || !matches(PROJECT_SPECIFIER_PATTERN, n)) continue;
+      if (stringStartsWith(n, "@/")) {
+        if (!(await resolves(n))) return true;
+        continue;
+      }
+      const target = fromFileUrl(new URL(n, toFileUrl(filePath)));
+      if (!(await isFileOnDisk(target))) {
+        if (!(await resolves(target))) return true;
+      } else if (!setHas(seen, target)) {
+        setAdd(seen, target);
+        primordialArrayPush(pending, target);
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Return the module loader's address for a project file that can't load from
  * its file URL, or null when it can, or when the loader can't serve it either.
@@ -673,32 +726,28 @@ async function projectFileModuleAddress(
   // With the added ending, an existing file's address never selects a sibling.
   const address = `/_vf_modules/${path}.js`;
   if (!(await isFileOnDisk(filePath))) {
-    if (escaped || await resolves(filePath)) return null;
+    if (await resolves(filePath)) return null;
     // `lib/data` names `lib/data.ts` or `lib/data/index.ts`, and `lib/data.js` can name either too.
     return stringEndsWith(path, ".js") ? `/_vf_modules/${path}` : address;
   }
-  if (stringEndsWith(path, ".mdx")) return escaped ? null : address;
-  const ext = (IntrinsicReflectApply(
-    RegExpPrototypeExec,
-    JSX_SOURCE_EXTENSION_PATTERN,
-    [path],
-  ) as RegExpExecArray | null)?.[1];
+  if (stringEndsWith(path, ".mdx")) return address;
+  const ext = jsxSourceExtension(path);
   if (!ext) return null;
   try {
+    // Escaped file URLs load in place, and so does every project file they
+    // import relatively. Check that whole graph against the original files,
+    // since a cache copy would lose its URL and siblings.
+    if (escaped) {
+      return await reachesUnresolvedProjectImport(filePath, projectDir, adapter, resolves)
+        ? address
+        : null;
+    }
     const sourceCode = await readJsxImportSource(filePath, adapter, projectDir);
     if (sourceCode === undefined || !matches(PROJECT_SPECIFIER_HINT_PATTERN, sourceCode)) {
       return null;
     }
     const compiled = await compileProjectSource(sourceCode, ext);
-    // Escaped file URLs load in place. Resolve their relative imports against
-    // the original file, since a cache copy would lose its URL and siblings.
-    const resolvesFromSource: CopyImportResolver = async (specifier) => {
-      if (stringStartsWith(specifier, "@/")) return await resolves(specifier);
-      const target = fromFileUrl(new URL(specifier, toFileUrl(filePath)));
-      return await isFileOnDisk(target) || await resolves(target);
-    };
-    const resolveProjectImport = escaped ? resolvesFromSource : resolves;
-    return await hasUnresolvedProjectImport(compiled, resolveProjectImport) ? address : null;
+    return await hasUnresolvedProjectImport(compiled, resolves) ? address : null;
   } catch {
     // Not readable or not compilable: `transformJsxImports` reports it.
     return null;
