@@ -244,8 +244,10 @@ class ControlledWorker {
     this.behavior = behavior;
   }
 
+  private pings = 0;
+
   get hasPendingRequests(): boolean {
-    return this.pending.size > 0 || this.streams.size > 0;
+    return this.pending.size > 0 || this.streams.size > 0 || this.pings > 0;
   }
 
   get idleListenerCount(): number {
@@ -393,7 +395,12 @@ class ControlledWorker {
   async isHealthy(timeoutMs?: number): Promise<boolean> {
     this.healthCheckCalls++;
     this.healthCheckTimeoutMs = timeoutMs;
-    return await (this.behavior.healthy ?? this.healthCheckResult);
+    this.pings++;
+    try {
+      return await (this.behavior.healthy ?? this.healthCheckResult);
+    } finally {
+      this.pings--;
+    }
   }
 
   terminate(): void {
@@ -3191,6 +3198,42 @@ testSuite("WorkerPool - per-project limits", () => {
       );
       assertEquals(all().map(({ terminateCalls }) => terminateCalls), [0, 0]);
       await finish("first", first);
+    });
+
+    it("treats a successor like any worker once the old one is gone", async () => {
+      const starting = await nearLimit("api", { maxPoolSize: 1, maxWorkersPerProject: 1 }, {
+        healthy: new Promise(() => {}),
+      });
+      const other = (id: string) =>
+        pool!.execute("scope-b", ["/tmp"], makeRequest(id), { projectKey: "project-b" });
+      starting.all()[0]!.becomeTerminal("crashed");
+      await assertRejects(() => starting.long);
+      await starting.finish("other", other("other"));
+      assertEquals(starting.all().length, 3);
+
+      const { run, all, finish, long } = await nearLimit("api", { maxPoolSize: 10 });
+      const first = run("first");
+      all()[0]!.becomeTerminal("crashed");
+      await assertRejects(() => long);
+      // It runs a request, so it is the project's one busy thread.
+      await assertRejects(
+        () => pool!.execute("scope-c", ["/tmp"], KINDS.api("second"), { projectKey: "project-a" }),
+        WorkerPoolLimitError,
+      );
+      await finish("first", first);
+    });
+
+    it("frees the slot of an idle worker while its successor still starts", async () => {
+      const { all, finish, long } = await nearLimit("api", {
+        maxPoolSize: 1,
+        maxWorkersPerProject: 1,
+      }, { healthy: new Promise(() => {}) });
+      await finish("r19", long);
+      await finish(
+        "other",
+        pool!.execute("scope-b", ["/tmp"], makeRequest("other"), { projectKey: "project-b" }),
+      );
+      assertEquals(all().length, 3);
     });
 
     it("stops both workers when their scope is evicted", async () => {

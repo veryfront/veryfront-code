@@ -2309,13 +2309,13 @@ export class WorkerPool {
   /**
    * Busy worker threads a project holds for one kind of work. A worker that
    * only finishes work its successor no longer takes is left out, or the
-   * successor could not start. So is a successor that has not taken over.
+   * successor could not start. So is a successor while the old worker serves.
    */
   private countProjectBusyThreads(projectKey: string, kind: WorkerWorkKind): number {
     let count = 0;
     for (const entry of this.pool.values()) {
       if (isProjectWorkKind(entry.kind) && entry.retirementRequested) continue;
-      if (entry.handedOver || entry.warmUp) continue;
+      if (this.isBesideSlots(entry)) continue;
       if (entry.projectKey === projectKey && entry.kind === kind && entry.activeRequests > 0) {
         count++;
       }
@@ -3155,9 +3155,11 @@ export class WorkerPool {
   }
 
   private isBusy(entry: PoolEntry): boolean {
-    return entry.activeRequests > 0 ||
-      entry.worker.hasPendingRequests ||
-      entry.healthCheckInFlight;
+    if (entry.activeRequests > 0) return true;
+    // A successor that still starts holds a slot once the old worker is gone.
+    // It must not keep that from a request, however long it takes to answer.
+    if (entry.warmUp && !entry.warmUp.ready && !this.isBesideSlots(entry)) return false;
+    return entry.worker.hasPendingRequests || entry.healthCheckInFlight;
   }
 
   private completeRequest(projectId: string, entry: PoolEntry): void {
