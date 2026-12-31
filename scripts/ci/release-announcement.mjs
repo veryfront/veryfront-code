@@ -70,12 +70,26 @@ function validateReceipt(receipt) {
     throw new Error("Invalid announcement timestamp");
   }
 }
+function quietWindowOpen(currentVersion, receipt, now) {
+  return receipt && currentVersion.includes("-") &&
+    compareVersions(currentVersion, receipt.version) > 0 &&
+    now - Date.parse(receipt.announced_at) >= 30 * 60_000;
+}
 /** currentVersion is the provenance-verified validated-release record. */
 export function selectAnnouncement(
-  { versions, currentVersion, receipt, mode = "publish", manualVersion = "", publishVersion = "" },
+  {
+    versions,
+    currentVersion,
+    receipt,
+    mode = "publish",
+    manualVersion = "",
+    publishVersion = "",
+    publishedAt = {},
+    now = Date.now(),
+  },
 ) {
   parts(currentVersion);
-  if (!["publish", "schedule", "manual"].includes(mode)) {
+  if (!["publish", "schedule", "manual", "quiet"].includes(mode)) {
     throw new Error("Invalid announcement mode");
   }
   const published = [...new Set(versions)];
@@ -90,6 +104,16 @@ export function selectAnnouncement(
   }
   if (!published.includes(currentVersion)) return null;
   if (receipt && compareVersions(currentVersion, receipt.version) <= 0) return null;
+  if (mode === "quiet") {
+    if (!quietWindowOpen(currentVersion, receipt, now)) return null;
+    const pending = published.filter((version) =>
+      version.includes("-") && compareVersions(version, receipt.version) > 0
+    );
+    if (!pending.every((version) => now - Date.parse(publishedAt[version]) >= 10 * 60_000)) {
+      return null;
+    }
+    return { version: currentVersion, reason: "quiet" };
+  }
   if (!currentVersion.includes("-")) return { version: currentVersion, reason: "stable" };
   if (mode === "schedule") return { version: currentVersion, reason: "hourly" };
   // One migration announcement establishes the cursor without counting old history.
@@ -230,7 +254,7 @@ export async function main() {
     throw new Error("GH_REPO and GH_TOKEN are required");
   }
   const mode = process.env.MODE;
-  if (!["publish", "schedule", "manual"].includes(mode)) {
+  if (!["publish", "schedule", "manual", "quiet"].includes(mode)) {
     throw new Error("Invalid announcement mode");
   }
   if (mode === "manual" && !process.env.VERSION) throw new Error("Manual version is required");
@@ -239,19 +263,34 @@ export async function main() {
     mode === "publish" && process.env.VERSION?.includes("-") &&
     process.env.VERSION !== current.version
   ) return;
+  const now = Date.now();
+  if (mode === "quiet") {
+    validateReceipt(receipt);
+    if (!quietWindowOpen(current.version, receipt, now)) {
+      console.log(JSON.stringify({ announced: false, version: current.version }));
+      return;
+    }
+  }
   // Keep assets and release bodies out of the parent process buffer. gh emits
   // one tag per line instead of complete release objects.
   const tagPages = gh([
     "api",
-    "--paginate",
+    // Quiet polling is bounded; hourly and publication modes retain the full history.
+    ...(mode === "quiet" ? [] : ["--paginate"]),
     "repos/veryfront/veryfront/releases?per_page=100",
     "--jq",
-    ".[] | select(.draft == false) | .tag_name",
+    mode === "quiet"
+      ? ".[] | select(.draft == false) | [.tag_name, .published_at] | @tsv"
+      : ".[] | select(.draft == false) | .tag_name",
   ]);
-  const versions = tagPages.trim().split("\n")
-    .filter((tag) => /^v\d/.test(tag)).map((tag) => tag.slice(1));
+  const releases = tagPages.trim().split("\n")
+    .filter((line) => /^v\d/.test(line)).map((line) => line.slice(1).split("\t"));
+  const versions = releases.map(([version]) => version);
+  const publishedAt = Object.fromEntries(releases);
   const selection = selectAnnouncement({
     versions,
+    publishedAt,
+    now,
     mode,
     currentVersion: current.version,
     receipt,
