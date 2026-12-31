@@ -1,6 +1,6 @@
 export function withMockFetch<T>(mock: typeof fetch | undefined, fn: () => T): T {
   const originalFetch = globalThis.fetch;
-  const globals: { fetch?: typeof fetch | undefined } = globalThis;
+  const globals: { fetch: typeof fetch | undefined } = globalThis;
   globals.fetch = mock;
 
   try {
