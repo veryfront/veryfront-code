@@ -239,7 +239,7 @@ describe("stream lifecycle shadow", () => {
     );
   });
 
-  it("detects divergence in cost and charge usage fields", () => {
+  it("compares provider costs and credits while ignoring charge USD", () => {
     const shadow = createStreamLifecycleShadow({
       availableToolNames: [],
       providerExecutedToolNames: [],
@@ -252,34 +252,30 @@ describe("stream lifecycle shadow", () => {
         outputTokens: 2,
         totalTokens: 3,
         providerCostUsd: 0.5,
-        veryfrontChargeUsd: 0.6,
+        costCredits: 2,
       },
     });
-    const agreeing = shadow.compareLegacySnapshot({
-      ...createStreamState(),
-      finishReason: "stop",
-      usage: {
-        promptTokens: 1,
-        completionTokens: 2,
-        totalTokens: 3,
-        providerCostUsd: 0.5,
-        veryfrontChargeUsd: 0.6,
-      },
-    });
-    assertEquals(agreeing, { count: 0, categories: [] });
+    const usage = {
+      promptTokens: 1,
+      completionTokens: 2,
+      totalTokens: 3,
+      providerCostUsd: 0.5,
+      costCredits: 2,
+      veryfrontInputChargeUsd: 0.2,
+      veryfrontOutputChargeUsd: 0.4,
+      veryfrontChargeUsd: 0.6,
+      veryfrontBilledUsd: 0.6,
+    };
+    const snapshot = { ...createStreamState(), finishReason: "stop" as const, usage };
+    assertEquals(shadow.compareLegacySnapshot(snapshot), { count: 0, categories: [] });
 
-    const diverging = shadow.compareLegacySnapshot({
-      ...createStreamState(),
-      finishReason: "stop",
-      usage: {
-        promptTokens: 1,
-        completionTokens: 2,
-        totalTokens: 3,
-        providerCostUsd: 0.75,
-        veryfrontChargeUsd: 0.6,
-      },
-    });
-    assertEquals(diverging, { count: 1, categories: ["usage"] });
+    for (const change of [{ providerCostUsd: 0.75 }, { costCredits: 3 }]) {
+      const diverging = shadow.compareLegacySnapshot({
+        ...snapshot,
+        usage: { ...usage, ...change },
+      });
+      assertEquals(diverging, { count: 1, categories: ["usage"] });
+    }
   });
 
   it("never reads from the provider", () => {

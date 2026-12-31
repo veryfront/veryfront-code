@@ -489,32 +489,37 @@ describe("input-utils", () => {
       assertEquals("cacheCreation1hInputTokens" in total, false);
     });
 
-    it("accumulates provider cost and billing amounts", () => {
+    it("sums provider costs and credits without carrying charge USD into run totals", () => {
       const total: UsageTotal = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
       accumulateUsage(total, {
         costUsd: 0.002,
+        providerInputCostUsd: 0.001,
+        providerOutputCostUsd: 0.0005,
         providerCostUsd: 0.0015,
+        veryfrontInputChargeUsd: 0.001,
+        veryfrontOutputChargeUsd: 0.002,
+        veryfrontChargeUsd: 0.003,
         veryfrontBilledUsd: 0.002,
         costCredits: 2,
       });
       accumulateUsage(total, {
         costUsd: 0.003,
+        providerInputCostUsd: 0.0005,
+        providerOutputCostUsd: 0.0005,
         providerCostUsd: 0.001,
         veryfrontBilledUsd: 0.004,
         costCredits: 3,
       });
-      assertEquals(total.costUsd, 0.005, "per-step costUsd must aggregate into the run total");
-      assertEquals(
-        total.providerCostUsd,
-        0.0025,
-        "per-step providerCostUsd must aggregate into the run total",
-      );
-      assertEquals(
-        total.veryfrontBilledUsd,
-        0.006,
-        "per-step veryfrontBilledUsd must aggregate into the run total",
-      );
-      assertEquals(total.costCredits, 5, "per-step costCredits must aggregate into the run total");
+      assertEquals(total, {
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        costUsd: 0.005,
+        providerInputCostUsd: 0.0015,
+        providerOutputCostUsd: 0.001,
+        providerCostUsd: 0.0025,
+        costCredits: 5,
+      });
     });
 
     it("collapses disagreeing cost attribution and keeps deferred billing sticky", () => {
