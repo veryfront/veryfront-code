@@ -53,6 +53,24 @@ describe("coverage shard durations", () => {
     );
   });
 
+  it("refuses logs that miss a file the current table lists as slow", () => {
+    const files = Array.from({ length: 40 }, (_, i) => `src/f${i}.test.ts`);
+    // Every file but the slow one: 39/40 passes the 95% file count.
+    const logs = files.slice(1).map((file) => `./${file} => t ... ok (1s)`);
+    const previous = { "src/f0.test.ts": 174 };
+    assertThrows(
+      () => parseCoverageLogs(logs, files, previous),
+      Error,
+      "Missing slow files (src/f0.test.ts 174s)",
+    );
+    // A fast file may go unmeasured; it keeps the fallback.
+    assertEquals(
+      Object.keys(parseCoverageLogs(logs, files, { "src/f0.test.ts": 1 }))
+        .length,
+      39,
+    );
+  });
+
   it("keeps reserved load off a shard and leaves no shard empty", () => {
     const durations = { a: 10, b: 10, c: 10, d: 1, e: 1 };
     const files = Object.keys(durations);

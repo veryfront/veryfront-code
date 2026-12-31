@@ -10,8 +10,8 @@
  * `update` reads the "coverage shard N/16" job logs of one or more CI runs
  * (from `gh api repos/<repo>/actions/jobs/<id>/logs`) and rewrites the file with
  * every planned coverage:unit file it measured, in seconds. It refuses logs that
- * measure under 95% of the planned files, so one shard's log cannot replace the
- * table. `predict` prints each shard's estimated load for the current tree,
+ * measure under 95% of the planned files or miss a file the current table lists
+ * as slow, so every shard's log has to be supplied. `predict` prints each shard's estimated load for the current tree,
  * reserved seconds included.
  */
 import { fileURLToPath } from "node:url";
@@ -35,14 +35,23 @@ const DURATIONS_PATH = fileURLToPath(
   new URL("./coverage-durations.json", import.meta.url),
 );
 
+/** A planned file the current table measured at least this long must be measured again. */
+export const SLOW_FILE_SECONDS = 5;
+
 /**
  * Per-file seconds for the planned coverage:unit files, from coverage shard job
  * logs. Uses the integration parser, which reads both parallel result lines and
  * the `running N tests from` header of a process-isolated file's serial batch.
+ *
+ * Refuses logs that measure under 95% of the planned files, or that miss a file
+ * `previous` lists at {@link SLOW_FILE_SECONDS} or more. The planner gives the
+ * slowest files a shard of their own, so a missing shard log can drop one slow
+ * file while the file count still looks complete.
  */
 export function parseCoverageLogs(
   logs: readonly string[],
   files: readonly string[],
+  previous: Readonly<Record<string, number>> = coverageDurations,
 ): Record<string, number> {
   const planned = new Set(files);
   const durations = Object.fromEntries(
@@ -51,6 +60,16 @@ export function parseCoverageLogs(
     ),
   );
   validateTimingCoverage(durations, files);
+  const missingSlow = files.filter((file) =>
+    !(file in durations) && (previous[file] ?? 0) >= SLOW_FILE_SECONDS
+  );
+  if (missingSlow.length > 0) {
+    throw new Error(
+      `Missing slow files (${
+        missingSlow.map((file) => `${file} ${previous[file]}s`).join(", ")
+      }). Supply every coverage shard's log.`,
+    );
+  }
   return durations;
 }
 
