@@ -308,18 +308,21 @@ function privateMatcher(pattern: RegExp): RegExp {
  * disjoint tokens or a bounded number of digits.
  */
 function compactPhonePattern(): RegExp {
-  const end = String.raw`(?![\w+-])(?!\.\d)`;
+  const end = String.raw`(?![\w+])`;
   const number = String.raw`\+[1-9]\d{7,14}${end}`;
   const tokens = [
-    String.raw`\bhttps?://`,
-    String.raw`(?<![\w.+-])(${number})`,
+    String.raw`(?<![\w+.-])([a-z][a-z\d+.-]*:\\?/\\?/)`,
+    String.raw`(?<![\w+.:/-])-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?:[ \t]*\+\d+)+`,
+    String.raw`(?<![\w)\]+-])(${number})`,
   ];
   return new RegExp(joinPrivateArray(tokens, "|"), "gi");
 }
 
 const COMPACT_PHONE = privateMatcher(compactPhonePattern());
 
-const URL_DELIMITERS = privateMatcher(/[\s<>"\x60|\\{}^()]|\](?=\()|\[(?![\w:.-]*\](?!\())/g);
+const URL_DELIMITERS = privateMatcher(
+  /[\s<>"\x60|{}^()]|\\(?!\/)|\](?=\()|\[(?![\w:.-]*\](?!\())/g,
+);
 
 /** Walk each URL once. An unmatched closing parenthesis ends a Markdown link. */
 function urlEndOffset(input: string, start: number): number {
@@ -340,54 +343,125 @@ interface CodeSpan {
   end: number;
 }
 
+const LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]{1,4}/;
 const CODE_FENCE = /^ {0,3}(\x60{3,}(?=[^\x60]*$)|~{3,})([^\n]*)$/;
+const FIRST_CONTENT = /[^ \t]/;
 const FENCE_END = /^[ \t\r]*$/;
 const CODE_DELIMITERS = privateMatcher(/\x60+/g);
-const DIFF_HUNK = /^@@ -\d+(?:,\d+)? \+\d+(?:,(\d+))? @@/;
+const DIFF_HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+const INDENTED_ASSIGNMENT = /^\+[ \t]+[A-Za-z_$][\w$]*[ \t]*=.*;[ \t]*$/;
+const ADDED_STATEMENT = /^\+[ \t]*(?:return|throw|yield)[ \t]+\+\d+;[ \t]*$/;
+const DECLARATION = /^[ \t]*(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=/;
 const ADDED_ASSIGNMENT = /^\+(?:[ \t]*(?:const|let|var)[ \t]+)?[A-Za-z_$][\w$]*[ \t]*=/;
 
 interface CodeContext {
   lineStart: boolean;
+  protectedLine: boolean;
   fence: string;
-  hunkLines: number;
+  quotes: number;
+  listIndent: number;
+  oldLines: number;
+  newLines: number;
 }
 
-/** The new-file count includes context and additions, but excludes deletions. */
-function addedCode(line: string, context: CodeContext): boolean {
+/** Count both sides so a literal fence in a diff cannot open a Markdown block. */
+function diffLine(line: string, context: CodeContext): boolean | undefined {
   const hunk = applyRegExp(regexpExec, DIFF_HUNK, [line]) as RegExpExecArray | null;
   if (hunk) {
-    context.hunkLines = textToNumber(hunk[1] ?? 1);
-    return false;
+    context.oldLines = textToNumber(hunk[1] ?? 1);
+    context.newLines = textToNumber(hunk[2] ?? 1);
+    return true;
   }
-  if (context.hunkLines > 0) {
-    const addition = privateTextStartsWith(line, "+");
-    if (addition || privateTextStartsWith(line, " ")) context.hunkLines--;
-    else if (!privateTextStartsWith(line, "-") && !privateTextStartsWith(line, "\\")) {
-      context.hunkLines = 0;
-    }
-    return addition;
+  if (!context.oldLines && !context.newLines) return undefined;
+  if (context.newLines && privateTextStartsWith(line, "+")) {
+    context.newLines--;
+    return true;
   }
-  return applyRegExp(regexpExec, ADDED_ASSIGNMENT, [line]) !== null;
+  if (context.oldLines && privateTextStartsWith(line, "-")) {
+    context.oldLines--;
+    return true;
+  }
+  if (context.oldLines && context.newLines && privateTextStartsWith(line, " ")) {
+    context.oldLines--;
+    context.newLines--;
+    return true;
+  }
+  if (privateTextStartsWith(line, "\\")) return true;
+  context.oldLines = context.newLines = 0;
+  return undefined;
 }
 
+/** Strip the enclosing quote and end a block when its container ends. */
+function containerBody(line: string, context: CodeContext): string {
+  let start = 0;
+  let quotes = 0;
+  const quote = / {0,3}> ?/y;
+  const inBlock = context.fence || context.oldLines || context.newLines;
+  while (!inBlock || quotes < context.quotes) {
+    if (!applyRegExp(regexpExec, quote, [line])) break;
+    start = quote.lastIndex;
+    quotes++;
+  }
+  if (quotes !== context.quotes) {
+    context.fence = "";
+    context.listIndent = 0;
+    context.quotes = quotes;
+  }
+  const body = privateTextSlice(line, start);
+  const content = applyRegExp(regexpExec, FIRST_CONTENT, [body]) as RegExpExecArray | null;
+  if (content && content.index < context.listIndent) {
+    context.fence = "";
+    context.listIndent = 0;
+  }
+  return body;
+}
+
+/** Fence indentation is relative to the list item, including continuation lines. */
 function codeLine(line: string, context: CodeContext): boolean {
-  if (!context.lineStart) return context.fence.length > 0;
-  // A diff context line can contain a literal Markdown fence.
-  if (context.hunkLines > 0 && privateTextStartsWith(line, " ")) return addedCode(line, context);
-  const fence = applyRegExp(regexpExec, CODE_FENCE, [line]) as RegExpExecArray | null;
+  const body = containerBody(line, context);
+  if (!context.fence) {
+    const diff = diffLine(body, context);
+    if (diff !== undefined) return diff;
+    const item = applyRegExp(regexpExec, LIST_ITEM, [body]) as RegExpExecArray | null;
+    if (item) context.listIndent = item[0].length;
+  }
+  const relative = privateTextSlice(body, context.listIndent);
+  const fence = applyRegExp(regexpExec, CODE_FENCE, [relative]) as RegExpExecArray | null;
   if (context.fence) {
     if (
       fence && privateTextStartsWith(fence[1]!, context.fence) &&
       applyRegExp(regexpExec, FENCE_END, [fence[2]])
-    ) {
-      context.fence = "";
-    }
+    ) context.fence = "";
     return true;
   }
-  if (!fence) return addedCode(line, context);
-  context.hunkLines = 0;
+  if (!fence) {
+    return applyRegExp(regexpExec, INDENTED_ASSIGNMENT, [body]) !== null ||
+      applyRegExp(regexpExec, ADDED_STATEMENT, [body]) !== null ||
+      applyRegExp(regexpExec, ADDED_ASSIGNMENT, [body]) !== null;
+  }
   context.fence = fence[1]!;
   return true;
+}
+
+/** A declaration ends at an unquoted terminator. Keep any following prose maskable. */
+function declarationEnd(line: string): number {
+  let quote = "";
+  let escaped = false;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]!;
+    if (quote) {
+      if (!escaped && char === quote) quote = "";
+      escaped = !escaped && char === "\\";
+    } else if (char === ";" || char === "\\") {
+      if (
+        char === ";" && applyRegExp(regexpExec, DECLARATION, [privateTextSlice(line, index + 1)])
+      ) continue;
+      return index + 1;
+    } else if (char === "'" || char === '"' || char === "`") {
+      quote = char;
+    }
+  }
+  return line.length;
 }
 
 /** A backslash escapes the first opening tick unless it is itself escaped. */
@@ -430,17 +504,23 @@ function inlineCodeSpans(line: string, offset: number, spans: CodeSpan[]): void 
 function compactCodeSpans(input: string, context: CodeContext): CodeSpan[] {
   const spans: CodeSpan[] = [];
   let start = 0;
+  const breaks = /\r\n?|\n/g;
   while (start < input.length) {
-    const newline = privateTextIndexOf(input, "\n", start);
-    const end = newline < 0 ? input.length : newline;
+    const newline = applyRegExp(regexpExec, breaks, [input]) as RegExpExecArray | null;
+    const end = newline?.index ?? input.length;
     const line = privateTextSlice(input, start, end);
-    if (codeLine(line, context)) {
+    if (context.lineStart) context.protectedLine = codeLine(line, context);
+    if (context.protectedLine) {
       pushPrivateArray(spans, { start, end });
     } else {
-      inlineCodeSpans(line, start, spans);
+      const split = context.lineStart && applyRegExp(regexpExec, DECLARATION, [line])
+        ? declarationEnd(line)
+        : 0;
+      if (split) pushPrivateArray(spans, { start, end: start + split });
+      inlineCodeSpans(privateTextSlice(line, split), start + split, spans);
     }
-    context.lineStart = newline >= 0;
-    start = end + 1;
+    context.lineStart = newline !== null;
+    start = newline ? breaks.lastIndex : end;
   }
   return spans;
 }
@@ -461,24 +541,43 @@ function startsCard(input: string, offset: number, phone: string): boolean {
   return false;
 }
 
-function maskCompactPhones(input: string, context: CodeContext): string {
+/** Advance past the whole URL before scanning for arithmetic or phone tokens. */
+function compactMatches(input: string, context: CodeContext): CodeSpan[] {
   const spans = compactCodeSpans(input, context);
+  const found: CodeSpan[] = [];
   let span = 0;
-  let urlEnd = 0;
   COMPACT_PHONE.lastIndex = 0;
-  return applyRegExp(regexpReplace, COMPACT_PHONE, [
-    input,
-    (match: string, phone: string | undefined, offset: number) => {
-      if (offset < urlEnd) return match;
-      if (!phone) {
-        urlEnd = urlEndOffset(input, offset + match.length);
-        return match;
+  let match = applyRegExp(regexpExec, COMPACT_PHONE, [input]) as RegExpExecArray | null;
+  while (match) {
+    if (match[1]) {
+      COMPACT_PHONE.lastIndex = urlEndOffset(input, COMPACT_PHONE.lastIndex);
+    } else if (match[2]) {
+      const start = match.index;
+      while (span < spans.length && spans[span]!.end <= start) span++;
+      if (
+        (span === spans.length || spans[span]!.start > start) && !startsCard(input, start, match[0])
+      ) {
+        pushPrivateArray(found, { start, end: COMPACT_PHONE.lastIndex });
       }
-      while (span < spans.length && spans[span]!.end <= offset) span++;
-      if (span < spans.length && spans[span]!.start <= offset) return match;
-      return startsCard(input, offset, phone) ? match : "[PHONE]";
-    },
-  ]) as string;
+    }
+    match = applyRegExp(regexpExec, COMPACT_PHONE, [input]) as RegExpExecArray | null;
+  }
+  return found;
+}
+
+function maskCompactPhones(input: string, context: CodeContext): string {
+  const found = compactMatches(input, context);
+  if (!found.length) return input;
+  let cursor = 0;
+  const parts: string[] = [];
+  for (let i = 0; i < found.length; i++) {
+    const { start, end } = found[i]!;
+    pushPrivateArray(parts, privateTextSlice(input, cursor, start));
+    pushPrivateArray(parts, "[PHONE]");
+    cursor = end;
+  }
+  pushPrivateArray(parts, privateTextSlice(input, cursor));
+  return joinPrivateArray(parts, "");
 }
 
 function isAsciiWord(code: number): boolean {
@@ -792,7 +891,15 @@ export function filterOutputPII(output: string, json = false): string {
     );
   }
   if (applyRegExp(regexpExec, MASKABLE_TEXT, [output]) === null) return output;
-  return maskPlainText(output, { lineStart: true, fence: "", hunkLines: 0 });
+  return maskPlainText(output, {
+    lineStart: true,
+    protectedLine: false,
+    fence: "",
+    quotes: 0,
+    listIndent: 0,
+    oldLines: 0,
+    newLines: 0,
+  });
 }
 
 function maskPlainText(output: string, context: CodeContext): string {
@@ -1013,12 +1120,22 @@ export function createStreamingPIIFilter(json = false) {
       },
     };
   }
-  const boundary = /[^A-Z0-9_@.%+():/?=&`\\\s-]|(?<![0-9)])\s/iy;
-  const urlPrefix = /\bhttps?:\/\/$/i;
-  const urlEnd = /[\s<>"`|\\{}^]/;
+  const boundary = /[^A-Z0-9_@.%+():/?=&\]`\\\s-]|(?<![0-9)])\s/iy;
+  const declarationPrefix = /(?<=\b(?:const|let|var))[ \t]/y;
+  const urlPrefix = /:\\?\/\\?\/$/;
+  const urlEnd = /[\s<>"`|{}^]/;
   let inUrl = false;
-  const context = { lineStart: true, fence: "", hunkLines: 0 };
-  let indent = 0;
+  const context = {
+    lineStart: true,
+    protectedLine: false,
+    fence: "",
+    quotes: 0,
+    listIndent: 0,
+    oldLines: 0,
+    newLines: 0,
+  };
+  let prefix = true;
+  const listPrefix = /[> \t*+\d.)-]/;
   let holdLine = false;
   let ticks = 0;
   let inline = 0;
@@ -1050,35 +1167,39 @@ export function createStreamingPIIFilter(json = false) {
         }
         if (
           code === SLASH && applyRegExp(regexpExec, urlPrefix, [
-            privateTextSlice(pending, index > 8 ? index - 8 : 0, index + 1),
+            privateTextSlice(pending, index > 10 ? index - 10 : 0, index + 1),
           ])
         ) inUrl = true;
-        // A fence can be indented by up to three spaces. Keep its prefix
+        // Keep a possible list marker and the indentation before a fence
         // and any potential hunk header or addition until the line settles.
-        if (code === 10) {
-          indent = ticks = inline = 0;
+        if (code === 10 || code === 13) {
+          prefix = true;
+          ticks = inline = 0;
           holdLine = false;
+          if (code === 13) continue;
         } else {
-          if (code === 126 && indent < 4) holdLine = true;
+          if (code === 126 && prefix) holdLine = true;
           if (code === 96) {
             ticks++;
-            if (indent < 4 && ticks >= 3) holdLine = true;
+            if (prefix && ticks >= 3) holdLine = true;
             continue;
           }
           if (ticks) {
             if (!inline) inline = openingTicks(pending, index - ticks, ticks);
             else if (ticks === inline) inline = 0;
             ticks = 0;
-            indent = 4;
+            prefix = false;
           }
-          if (code === 32 && indent < 3) {
-            indent++;
-            continue;
-          }
-          if (indent === 0 && (code === 43 || code === 64)) holdLine = true;
-          indent = 4;
+          if (prefix && (code === 43 || code === 64)) holdLine = true;
+          if (prefix && applyRegExp(regexpExec, listPrefix, [pending[index]])) continue;
+          prefix = false;
         }
         if (inUrl || holdLine || inline) continue;
+        declarationPrefix.lastIndex = index;
+        if (applyRegExp(regexpExec, declarationPrefix, [pending])) {
+          holdLine = true;
+          continue;
+        }
         boundary.lastIndex = index;
         const match = applyRegExp(regexpExec, boundary, [pending]) as RegExpExecArray | null;
         if (match?.index === index && !isHeld(index + 1)) end = index + 1;
@@ -1091,10 +1212,16 @@ export function createStreamingPIIFilter(json = false) {
     flush(): string {
       const text = take(pending.length);
       context.lineStart = true;
+      context.protectedLine = false;
       context.fence = "";
-      context.hunkLines = 0;
+      context.oldLines =
+        context.newLines =
+        context.quotes =
+        context.listIndent =
+          0;
       inUrl = holdLine = false;
-      indent = inline = ticks = 0;
+      prefix = true;
+      inline = ticks = 0;
       return text;
     },
   };
