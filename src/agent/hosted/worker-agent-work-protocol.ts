@@ -64,6 +64,7 @@ export const getWorkerPlatformCallSchema = defineSchema((v) =>
 );
 
 const getNameSchema = defineSchema((v) => v.string().min(1).max(1024));
+export const getWorkerToolNamesSchema = defineSchema((v) => v.array(getNameSchema()).max(1024));
 
 /**
  * What a tool learns about its call. It names the run and never carries a
@@ -117,7 +118,6 @@ export type WorkerAgentWorkInput = InferSchema<ReturnType<typeof getWorkerAgentW
 
 const getToolDescriptionSchema = defineSchema((v) => {
   const record = () => v.record(v.string(), getJsonValueSchema());
-  const names = () => v.array(getNameSchema()).max(1024);
   return v.object({
     /** Absent when the project gave no id and discovery names the tool. */
     id: getNameSchema().optional(),
@@ -129,18 +129,19 @@ const getToolDescriptionSchema = defineSchema((v) => {
     discovery: record().optional(),
     display: record().optional(),
     mcp: record().optional(),
-    sensitiveArguments: names().optional(),
+    sensitiveArguments: getWorkerToolNamesSchema().optional(),
     env: v.array(
       v.object({ name: getNameSchema(), required: v.boolean(), secret: v.boolean() }).strict(),
     ).max(1024).optional(),
-    delegatedPlatformTools: names().optional(),
+    delegatedPlatformTools: getWorkerToolNamesSchema().optional(),
+    delegatedIntegrationTools: getWorkerToolNamesSchema().optional(),
     /** Declaration metadata only; person access is not sent to project code. */
     actsForPerson: v.array(v.string().min(1).max(ACTS_FOR_PERSON_NAME_MAX_LENGTH))
       .max(ACTS_FOR_PERSON_NAMES_MAX).optional(),
     /** The approval policy the tool declares. */
     approval: record().optional(),
     /** Settings of the tool that only work in the project's process. */
-    unsupported: names(),
+    unsupported: getWorkerToolNamesSchema(),
   }).strict();
 });
 export type WorkerAgentToolDescription = InferSchema<ReturnType<typeof getToolDescriptionSchema>>;

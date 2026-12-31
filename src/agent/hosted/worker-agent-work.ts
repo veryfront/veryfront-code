@@ -34,6 +34,7 @@ import {
   AGENT_TOOL_DATA_EVENT_SERVICE,
   AGENT_TOOL_PLATFORM_CALL_SERVICE,
   getWorkerAgentWorkInputSchema,
+  getWorkerToolNamesSchema,
   type WorkerAgentModuleDescription,
   type WorkerAgentToolDescription,
   type WorkerAgentWorkInput,
@@ -137,8 +138,13 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     if (isPerCallToolApprovalPolicy(tool.approval)) unsupported.push("approval function");
     else approval = describeRecord("approval", tool.approval);
   }
-  if (tool.delegatedIntegrationTools && tool.delegatedIntegrationTools.length > 0) {
-    unsupported.push("delegatedIntegrationTools");
+  let delegatedIntegrationTools: string[] | undefined;
+  const declared = tool.delegatedIntegrationTools;
+  if (declared !== undefined) {
+    // Keep an invalid declaration out of the module description without losing the refusal.
+    const names = getWorkerToolNamesSchema().safeParse(declared);
+    if (names.success) delegatedIntegrationTools = names.data;
+    if (!names.success || names.data.length > 0) unsupported.push("delegatedIntegrationTools");
   }
   // The answer travels as JSON, which leaves out what is undefined.
   return {
@@ -153,6 +159,7 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     sensitiveArguments: tool.sensitiveArguments && [...tool.sensitiveArguments],
     env: tool.env?.map(({ name, required, secret }) => ({ name, required, secret })),
     delegatedPlatformTools: tool.delegatedPlatformTools && [...tool.delegatedPlatformTools],
+    delegatedIntegrationTools,
     actsForPerson: tool.actsForPerson && [...tool.actsForPerson],
     approval,
     unsupported,
