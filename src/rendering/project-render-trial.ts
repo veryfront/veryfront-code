@@ -261,12 +261,14 @@ function wasInterrupted(error: unknown, dispatched: boolean): boolean {
 }
 
 function isLimit(error: unknown): boolean {
-  return error instanceof TimeoutError || isOverload(error);
+  return error instanceof TimeoutError || error instanceof WorkerPoolLimitError ||
+    isOverload(error);
 }
 
+/** There was no room for the page. A worker that ran past its own budget is no overload. */
 function isOverload(error: unknown): boolean {
-  return error instanceof WorkerPoolLimitError ||
-    error instanceof ProjectBuildLimitError ||
+  if (error instanceof WorkerPoolLimitError) return error.budgetOutcome === undefined;
+  return error instanceof ProjectBuildLimitError ||
     // A worker that is about to be replaced refuses with this.
     (error instanceof VeryfrontError && error.slug === "service-overloaded");
 }

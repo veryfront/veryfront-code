@@ -208,6 +208,18 @@ describe("rendering/project-render-trial", () => {
       { error: new TimeoutError("render", 1), reason: "timeout" },
       { error: TIMEOUT_ERROR.create({ detail: "worker" }), reason: "timeout-error" },
       { error: new Error("exited"), reason: "error" },
+      {
+        error: new WorkerPoolLimitError("wall_time_budget", "too long", "overran"),
+        reason: "project-execution-limit-exceeded (wall_time_budget)",
+      },
+      {
+        error: new WorkerPoolLimitError("cpu_budget", "too much"),
+        reason: "project-worker-restarted (cpu_budget)",
+      },
+      {
+        error: new WorkerPoolLimitError("memory_budget", "too much"),
+        reason: "project-worker-restarted (memory_budget)",
+      },
     ];
     using time = new FakeTime();
     for (const { error, reason } of errors) {
