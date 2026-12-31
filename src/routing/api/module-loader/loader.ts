@@ -381,24 +381,24 @@ function prepareWorkerModule(
       const acceptVariableKeys = deniesUnlistedImports();
       try {
         const projectKey = buildProjectKey(projectDir);
-        const source = await getProjectBuildLimiter().run(
-          background ? `background:${projectKey}` : projectKey,
-          ({ analyze }) =>
-            buildTranspiledModuleSource({
-              background,
-              modulePath,
-              projectDir,
-              adapter,
-              analyze,
-              config,
-              allowHostTypeScriptConfigReads: false,
-              frameworkLinkage: "worker",
-              inertComponentImports: kind === "data",
-              workerRender: kind === "render" || kind === "component",
-              acceptVariableKeys,
-              ...render,
-            }),
-        );
+        const source = await buildTranspiledModuleSource({
+          background,
+          modulePath,
+          projectDir,
+          adapter,
+          config,
+          allowHostTypeScriptConfigReads: false,
+          frameworkLinkage: "worker",
+          inertComponentImports: kind === "data",
+          workerRender: kind === "render" || kind === "component",
+          acceptVariableKeys,
+          ...render,
+        }, (build, startedAt) =>
+          getProjectBuildLimiter().run(
+            background ? `background:${projectKey}` : projectKey,
+            ({ analyze }) => build(analyze),
+            startedAt,
+          ));
         // Not part of the build: requests with and without an environment share one.
         if (kind === "render" || kind === "component") assertEnvironmentAvailable(source);
         const bytes = new TextEncoder().encode(source);
@@ -2541,12 +2541,11 @@ async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRo
     modulePath,
     projectDir,
     adapter,
-    analyze,
     config,
     resolvedDecoratorOptions: decoratorOptions,
     allowHostTypeScriptConfigReads,
     frameworkLinkage: "host",
-  });
+  }, (build) => build(analyze));
   return await loadModuleFromCode(
     source,
     fs,
@@ -3133,8 +3132,24 @@ async function transpiledModuleSourceKey(
   return `${scope[0]}${REUSE_KEY_SEPARATOR}${digest}`;
 }
 
+type ModuleBuild = (analyze: SourceAnalyzer) => Promise<BuiltModule>;
+/**
+ * Runs a build in a place of its project, or refuses to start it. Its limit
+ * counts from `startedAt`, when the request for the module began.
+ */
+type RunModuleBuild = (build: ModuleBuild, startedAt?: number) => Promise<BuiltModule>;
+
+interface SharedBuild {
+  /** Settles when the build does, even after the request that began it gave up. */
+  readonly built: Promise<BuiltModule>;
+  /** Whether the request that began it ran into a limit, so its analyses are refused. */
+  limited: boolean;
+  /** Whether the build failed, or never began. */
+  failed: boolean;
+}
+
 /** Builds in progress, so concurrent requests for one module share a build. */
-const transpiledModuleSourceBuilds = new Map<string, { readonly built: Promise<BuiltModule> }>();
+const transpiledModuleSourceBuilds = new Map<string, SharedBuild>();
 /** Advanced by every invalidation, so a build that began before one is not kept. */
 let transpiledModuleSourceGeneration = 0;
 
@@ -3174,21 +3189,57 @@ async function reuseTranspiledModuleSource(
   adapter: RuntimeAdapter,
   scope: readonly string[] | undefined,
   sources: LRUCache<string, BuiltModule>,
-  build: () => Promise<BuiltModule>,
+  runBuild: RunModuleBuild,
+  build: ModuleBuild,
 ): Promise<BuiltModule> {
-  if (scope === undefined) return await build();
-  const key = await currentTranspiledModuleSourceKey(adapter, scope);
-  if (key === undefined) return await build();
+  if (scope === undefined) return await runBuild(build);
+  const startedAt = performance.now();
+  const limiter = getProjectBuildLimiter();
+  while (true) {
+    const key = await currentTranspiledModuleSourceKey(adapter, scope, startedAt);
+    if (key === undefined) return await runBuild(build, startedAt);
 
-  const reused = sources.get(key);
-  if (reused !== undefined) return reused;
+    const reused = sources.get(key);
+    if (reused !== undefined) return reused;
 
-  const failed = transpiledModuleSourceFailures.get(key);
-  if (failed !== undefined) throw failed.error;
+    const failed = transpiledModuleSourceFailures.get(key);
+    if (failed !== undefined) throw failed.error;
 
-  const building = transpiledModuleSourceBuilds.get(key);
-  if (building) return await building.built;
+    const building = transpiledModuleSourceBuilds.get(key);
+    if (!building) {
+      return await startSharedBuild({
+        key,
+        adapter,
+        scope,
+        sources,
+        runBuild,
+        build,
+        startedAt,
+      });
+    }
+    try {
+      return await limiter.waitFor(building.built, startedAt);
+    } catch (error) {
+      // The other request ran out of time or places. This one has time of its own.
+      if (!(building.limited && building.failed)) throw error;
+    }
+  }
+}
 
+/**
+ * Begin a build that others can wait for. The result is that of the request
+ * that begins it, which its own limit can end before the build is done.
+ */
+async function startSharedBuild(options: {
+  key: string;
+  adapter: RuntimeAdapter;
+  scope: readonly string[];
+  sources: LRUCache<string, BuiltModule>;
+  runBuild: RunModuleBuild;
+  build: ModuleBuild;
+  startedAt: number;
+}): Promise<BuiltModule> {
+  const { key, adapter, scope, sources, runBuild, build, startedAt } = options;
   const generation = transpiledModuleSourceGeneration;
   // The source may have moved on while the build read it. Keep the outcome
   // only if the snapshot it started from is still the current one and no
@@ -3197,46 +3248,71 @@ async function reuseTranspiledModuleSource(
     await currentTranspiledModuleSourceKey(adapter, scope) === key &&
     generation === transpiledModuleSourceGeneration;
   const refusalsBefore = projectBuildLimitRefusalCount();
-  const entry = {
-    built: (async () => {
-      let built: BuiltModule;
-      try {
-        built = await build();
-      } catch (error) {
-        // A build refused for lack of capacity says nothing about the source.
-        // The bundler reports a refusal inside the build as an ordinary build
-        // error, so any refusal while this build ran rules the failure out.
-        // Neither does a build that could not read the source.
-        if (
-          sources !== transpiledPageSources &&
-          !(error instanceof ProjectBuildLimitError) && !isUnreadableSourceError(error) &&
-          projectBuildLimitRefusalCount() === refusalsBefore && await stillCurrent()
-        ) {
-          transpiledModuleSourceFailures.set(key, { error });
-        }
-        throw error;
+  const { promise: built, resolve, reject } = Promise.withResolvers<BuiltModule>();
+  const entry: SharedBuild = { built, limited: false, failed: false };
+  const forget = () => {
+    if (transpiledModuleSourceBuilds.get(key) === entry) transpiledModuleSourceBuilds.delete(key);
+  };
+  const fail = (error: unknown) => {
+    entry.failed = true;
+    reject(error);
+  };
+  const keep = async () => {
+    try {
+      const result = await built;
+      if (await stillCurrent()) sources.set(key, result);
+    } catch (error) {
+      // A build refused for lack of capacity says nothing about the source.
+      // The bundler reports a refusal inside the build as an ordinary build
+      // error, so any refusal while this build ran rules the failure out.
+      // Neither does a build that could not read the source.
+      if (
+        sources !== transpiledPageSources &&
+        !(error instanceof ProjectBuildLimitError) && !isUnreadableSourceError(error) &&
+        projectBuildLimitRefusalCount() === refusalsBefore && await stillCurrent()
+      ) {
+        transpiledModuleSourceFailures.set(key, { error });
       }
-      if (await stillCurrent()) sources.set(key, built);
-      return built;
-    })(),
+    } finally {
+      forget();
+    }
   };
   transpiledModuleSourceBuilds.set(key, entry);
+  const kept = keep();
+
+  let began = false;
   try {
-    return await entry.built;
-  } finally {
-    if (transpiledModuleSourceBuilds.get(key) === entry) {
-      transpiledModuleSourceBuilds.delete(key);
+    const result = await runBuild((analyze) => {
+      began = true;
+      const work = build(analyze);
+      work.then(resolve, fail);
+      return work;
+    }, startedAt);
+    // An invalidation right after this request must not find the build unkept.
+    // Checking the source must not cost the request a finished build.
+    await getProjectBuildLimiter().waitFor(kept, startedAt).catch(() => {});
+    return result;
+  } catch (error) {
+    if (error instanceof ProjectBuildLimitError) entry.limited = true;
+    if (!began) {
+      forget();
+      fail(error);
     }
+    throw error;
   }
 }
 
-/** An adapter that fails to name its snapshot has not proven it: no reuse. */
+/** An adapter that fails to name its snapshot in time has not proven it: no reuse. */
 async function currentTranspiledModuleSourceKey(
   adapter: RuntimeAdapter,
   scope: readonly string[],
+  startedAt?: number,
 ): Promise<string | undefined> {
   try {
-    return await transpiledModuleSourceKey(adapter, scope);
+    return await getProjectBuildLimiter().waitFor(
+      transpiledModuleSourceKey(adapter, scope),
+      startedAt,
+    );
   } catch (error) {
     logger.debug("Source snapshot could not be named; building without reuse", {
       reason: redactedErrorMessage(error),
@@ -3299,9 +3375,14 @@ function suppliedDependenciesKey(
 
 /**
  * Build a module, or reuse the build of the same module from the same source.
+ * Only a build runs through `runBuild`, so requests that wait for the build of
+ * another one take none of the project's places.
  */
 async function buildTranspiledModuleSource(
-  options: Parameters<typeof buildTranspiledModuleSourceUncached>[0] & { background?: boolean },
+  options:
+    & Omit<Parameters<typeof buildTranspiledModuleSourceUncached>[0], "analyze">
+    & { background?: boolean },
+  runBuild: RunModuleBuild,
 ): Promise<string> {
   const isPage = options.renderStylesheets !== undefined;
   const contentKey = contentInputsKey(options.renderContent);
@@ -3330,33 +3411,35 @@ async function buildTranspiledModuleSource(
       ...(options.background ? ["background"] : []),
     ]
     : undefined;
+  const build = async (analyze: SourceAnalyzer) =>
+    await buildFromSnapshot(
+      await createProjectSourceSnapshot(options.projectDir, options.adapter, {
+        maxFileBytes: options.background ? MAX_WORKER_MODULE_SOURCE_BYTES : undefined,
+      }),
+      async (sourceSnapshot) => {
+        const stylesheets: CSSImportReference[] = [];
+        const source = await buildTranspiledModuleSourceUncached(
+          { ...options, analyze, renderStylesheets: stylesheets },
+          sourceSnapshot,
+        );
+        // A build can go on without a file, but then it may differ from a request's.
+        if (sourceSnapshot.hasRefusedLongFile()) {
+          throw new RangeError("A source file is too long to read in the background");
+        }
+        const built: BuiltStylesheet[] = [];
+        for (const { readPath, moduleKey, read } of isPage ? stylesheets : []) {
+          built.push({ readPath, moduleKey, contents: await read!() });
+        }
+        const length = built.reduce((sum, { contents }) => sum + contents.length, source.length);
+        return { source, stylesheets: built, length };
+      },
+    );
   const { source, stylesheets } = await reuseTranspiledModuleSource(
     options.adapter,
     scope,
     isPage ? transpiledPageSources : transpiledModuleSources,
-    async () =>
-      await buildFromSnapshot(
-        await createProjectSourceSnapshot(options.projectDir, options.adapter, {
-          maxFileBytes: options.background ? MAX_WORKER_MODULE_SOURCE_BYTES : undefined,
-        }),
-        async (sourceSnapshot) => {
-          const stylesheets: CSSImportReference[] = [];
-          const source = await buildTranspiledModuleSourceUncached(
-            { ...options, renderStylesheets: stylesheets },
-            sourceSnapshot,
-          );
-          // A build can go on without a file, but then it may differ from a request's.
-          if (sourceSnapshot.hasRefusedLongFile()) {
-            throw new RangeError("A source file is too long to read in the background");
-          }
-          const built: BuiltStylesheet[] = [];
-          for (const { readPath, moduleKey, read } of isPage ? stylesheets : []) {
-            built.push({ readPath, moduleKey, contents: await read!() });
-          }
-          const length = built.reduce((sum, { contents }) => sum + contents.length, source.length);
-          return { source, stylesheets: built, length };
-        },
-      ),
+    runBuild,
+    build,
   );
   for (const { contents, ...stylesheet } of stylesheets) {
     options.renderStylesheets?.push({ ...stylesheet, read: () => Promise.resolve(contents) });

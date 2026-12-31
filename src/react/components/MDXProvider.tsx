@@ -2,25 +2,24 @@ import React, { createContext, useContext, useMemo } from "react";
 import { isDirectComponentCall } from "#veryfront/react/direct-component-call.ts";
 import type { MDXComponents } from "#veryfront/types";
 
-const MDX_CONTEXTS_SYMBOL = Symbol.for("veryfront.react.mdx-contexts");
-const globalMdxContexts = globalThis as typeof globalThis & {
-  [MDX_CONTEXTS_SYMBOL]?: WeakMap<typeof createContext, React.Context<MDXComponents>>;
+const MDX_CONTEXT_KEY = Symbol.for("veryfront.react.mdx-contexts");
+const contextRegistry = globalThis as typeof globalThis & {
+  [MDX_CONTEXT_KEY]?: WeakMap<typeof createContext, React.Context<MDXComponents>>;
 };
 
-// A layout and the MDX page inside it can load this module from different
-// addresses, and must still share one context. Each React copy keeps its own,
-// because React 18 and React 19 cannot render each other's providers.
-function getMdxContext(): React.Context<MDXComponents> {
-  const contexts = globalMdxContexts[MDX_CONTEXTS_SYMBOL] ??= new WeakMap();
-  let context = contexts.get(createContext);
+// A layout and a page can load separate module copies. Their createContext
+// functions match only when they use the same React runtime.
+export function getMDXContext(factory: typeof createContext): React.Context<MDXComponents> {
+  const contexts = contextRegistry[MDX_CONTEXT_KEY] ??= new WeakMap();
+  let context = contexts.get(factory);
   if (!context) {
-    context = createContext<MDXComponents>({});
-    contexts.set(createContext, context);
+    context = factory<MDXComponents>({});
+    contexts.set(factory, context);
   }
   return context;
 }
 
-const MDXContext = getMdxContext();
+const MDXContext = getMDXContext(createContext);
 
 /** Props accepted by {@link MDXProvider}. */
 export interface MDXProviderProps {
@@ -50,7 +49,7 @@ export function MDXProvider({
  * Optional local entries override the current provider without mutating it.
  */
 export function useMDXComponents(components?: MDXComponents): MDXComponents {
-  // No provider can be around a component that React does not render.
+  // The RSC walker invokes components without a React dispatcher or parent context.
   if (isDirectComponentCall()) return { ...components };
   const contextComponents = useContext(MDXContext);
   return useMemo(

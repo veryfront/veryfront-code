@@ -225,6 +225,8 @@ export interface BrowserModules {
   complete: boolean;
   /** True when the check of a file did not finish. A later list can hold what it imports. */
   provisional: boolean;
+  /** True when a file's own code imports `veryfront/mdx`, and so can provide components to MDX. */
+  usesMdxProvider: boolean;
 }
 
 /** What one file imports, before the imports are matched to project files. */
@@ -1331,6 +1333,7 @@ class BrowserModuleCollector {
   readonly #followed = new Set<string>();
   #complete = true;
   #provisional = false;
+  #usesMdxProvider = false;
   /** Number of loose files left out because another file does not compile. */
   #unlisted = 0;
   /** True when a file was too large to read, so what it imports is not known. */
@@ -1398,6 +1401,7 @@ class BrowserModuleCollector {
       bundleable: server ? this.#listBundleable(server) : this.#browser,
       complete: this.#complete,
       provisional: this.#provisional,
+      usesMdxProvider: this.#usesMdxProvider,
     };
   }
 
@@ -1912,6 +1916,11 @@ class BrowserModuleCollector {
     if (audience === "browser" && imports.specifiers.some((name) => SERVER_MARKER.test(name))) {
       this.#keepOnServer(path);
       return;
+    }
+    if (audience === "browser") {
+      // Compiled MDX always imports it, so the file itself must name it too.
+      this.#usesMdxProvider ||= source.includes("veryfront/mdx") &&
+        imports.specifiers.includes("veryfront/mdx");
     }
     const name = path.slice(path.lastIndexOf("/") + 1);
     this.#addImports(imports, path, folder ? `${folder}/${name}` : name, audience);

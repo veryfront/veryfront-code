@@ -107,6 +107,7 @@ const PROJECT_SPECIFIER_PATTERN = /^(?:\.{1,2}(?:\/|$)|@\/)/;
 const PROJECT_SPECIFIER_HINT_PATTERN = /["'](?:\.{1,2}(?:\/|["'])|@\/)/;
 /** Characters that change a module address, or that only an escaped one can hold. */
 const UNSAFE_ADDRESS_PATTERN = /["'%?#\\]/;
+const UNSAFE_FILE_URL_PATTERN = /["'#?\\]/;
 const PACKAGE_DIRECTORY_PATTERN = /(?:^|\/)node_modules\//;
 const IntrinsicMap = Map;
 const IntrinsicSet = Set;
@@ -570,8 +571,8 @@ function matches(pattern: RegExp, value: string): boolean {
 }
 
 /**
- * Whether loading this code from the cache fails on a static import of a
- * project file. Dynamic imports may never run, so they don't count.
+ * Whether a static project import fails to resolve from the module's load
+ * location. Dynamic imports may never run, so they don't count.
  */
 async function hasUnresolvedProjectImport(
   code: string,
@@ -652,9 +653,12 @@ async function projectFileModuleAddress(
   adapter: NonNullable<ESMLoaderContext["adapter"]>,
   resolves: CopyImportResolver,
 ): Promise<string | null> {
-  if (matches(UNSAFE_ADDRESS_PATTERN, filePath)) return null;
+  const escaped = stringIncludes(filePath, "%");
+  if (matches(UNSAFE_FILE_URL_PATTERN, filePath)) return null;
   let path: string;
   try {
+    if (escaped) filePath = fromFileUrl(`file://${filePath}`);
+    if (matches(UNSAFE_ADDRESS_PATTERN, filePath)) return null;
     path = toCanonicalProjectRelativePath(projectDir, filePath, "MDX import");
   } catch {
     // The file is outside the project.
@@ -668,11 +672,11 @@ async function projectFileModuleAddress(
   // With the added ending, an existing file's address never selects a sibling.
   const address = `/_vf_modules/${path}.js`;
   if (!(await isFileOnDisk(filePath))) {
-    if (await resolves(filePath)) return null;
+    if (escaped || await resolves(filePath)) return null;
     // `lib/data` names `lib/data.ts` or `lib/data/index.ts`, and `lib/data.js` can name either too.
     return stringEndsWith(path, ".js") ? `/_vf_modules/${path}` : address;
   }
-  if (stringEndsWith(path, ".mdx")) return address;
+  if (stringEndsWith(path, ".mdx")) return escaped ? null : address;
   const ext = (IntrinsicReflectApply(
     RegExpPrototypeExec,
     JSX_SOURCE_EXTENSION_PATTERN,
@@ -685,7 +689,15 @@ async function projectFileModuleAddress(
       return null;
     }
     const compiled = await compileProjectSource(sourceCode, ext);
-    return await hasUnresolvedProjectImport(compiled, resolves) ? address : null;
+    // Escaped file URLs load in place. Resolve their relative imports against
+    // the original file, since a cache copy would lose its URL and siblings.
+    const resolvesFromSource: CopyImportResolver = async (specifier) => {
+      if (stringStartsWith(specifier, "@/")) return await resolves(specifier);
+      const target = fromFileUrl(new URL(specifier, toFileUrl(filePath)));
+      return await isFileOnDisk(target) || await resolves(target);
+    };
+    const resolveProjectImport = escaped ? resolvesFromSource : resolves;
+    return await hasUnresolvedProjectImport(compiled, resolveProjectImport) ? address : null;
   } catch {
     // Not readable or not compilable: `transformJsxImports` reports it.
     return null;
@@ -697,10 +709,10 @@ async function projectFileModuleAddress(
  * load without it.
  *
  * The compiler turns relative imports into file URLs, and `transformJsxImports`
- * copies each file to the cache. That works for a file on its own, but a copy
- * that imports other project files can't find them. Every other file keeps
- * loading as it is: the module loader is stricter, for example with packages
- * that a file imports only when it needs them.
+ * copies supported unescaped source files to the cache. A copy may fail to resolve
+ * other project files. Escaped file URLs load in place instead and only need
+ * the module loader when a project import cannot resolve there. Other files
+ * keep their existing load location.
  */
 export async function rewriteMdxProjectFileImports(
   code: string,

@@ -3,8 +3,7 @@ import "#veryfront/schemas/_test-setup.ts";
  * Integration tests for the `init` command
  *
  * Tests the full CLI flow from command to scaffolded project.
- * Note: init command scaffolds from templates and doesn't create veryfront.config.ts
- * (unlike the `new` command which creates a full project with config)
+ * The scaffold includes a generated veryfront.config.ts.
  *
  * @module cli/commands/init/init.integration.test
  */
