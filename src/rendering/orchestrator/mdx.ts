@@ -13,6 +13,7 @@ export interface MDXCompilerConfig {
   projectDir: string;
   mode: "development" | "production";
   mdxCacheAdapter: MDXCacheAdapter;
+  isLocalProject?: boolean;
   /** Enable node position injection for Studio Navigator */
   studioEmbed?: boolean;
 }
@@ -22,10 +23,7 @@ type MDXCompileResult = MdxBundle & {
   nodeMap?: Map<number, unknown>;
 };
 
-// Module-level so dedup spans compiler instances: the renderer creates an
-// MDXCompiler per render context, and the bundle cache key
-// (mdx:<version>:<mode>:<hash of source and seeded frontmatter>) is already
-// global, so the flight map can be too.
+// The same source and compile options can share work across render contexts.
 const compileFlight = new Singleflight<MDXCompileResult>();
 
 export class MDXCompiler {
@@ -36,6 +34,10 @@ export class MDXCompiler {
     frontmatter?: Record<string, unknown>,
     filePath?: string,
   ): Promise<MDXCompileResult> {
+    const hosted = this.config.isLocalProject === false;
+    // The compiler resolves imports against the source file. Identical MDX
+    // can produce different imports at different paths or on a hosted adapter.
+    const scope = JSON.stringify([this.config.projectDir, filePath, hosted]);
     const spanAttrs = {
       "mdx.file_path": filePath ?? "inline",
       "mdx.content_length": content.length,
@@ -49,25 +51,18 @@ export class MDXCompiler {
         assertContentLimit(content, frontmatter);
         const cachedBundle = await withSpan(
           SpanNames.MDX_CACHE_GET,
-          () => this.config.mdxCacheAdapter.getCachedBundle(content, frontmatter, filePath),
+          () => this.config.mdxCacheAdapter.getCachedBundle(content, frontmatter, filePath, scope),
           spanAttrs,
         );
 
         if (cachedBundle) return cachedBundle;
 
-        // Key includes projectDir and filePath because relative imports are
-        // resolved against the file's location: identical source in two
-        // places can compile to different modules, so only compiles of the
-        // same file may share an in-flight promise. The hash covers the
-        // seeded frontmatter, which the compiled body embeds.
         const contentHash = await this.config.mdxCacheAdapter.computeHash(content, frontmatter);
-        const flightKey = `mdx:${this.config.projectDir}:${this.config.mode}:${contentHash}:${
-          filePath ?? "inline"
-        }`;
+        const flightKey = JSON.stringify([scope, this.config.mode, contentHash]);
 
         return compileFlight.do(
           flightKey,
-          () => this.compileAndCache(content, frontmatter, filePath),
+          () => this.compileAndCache(content, frontmatter, filePath, hosted, scope),
         );
       },
       { ...spanAttrs, "mdx.mode": this.config.mode },
@@ -81,20 +76,24 @@ export class MDXCompiler {
 
   private async compileAndCache(
     content: string,
-    frontmatter?: Record<string, unknown>,
-    filePath?: string,
+    frontmatter: Record<string, unknown> | undefined,
+    filePath: string | undefined,
+    hosted: boolean,
+    scope: string,
   ): Promise<MDXCompileResult> {
-    const { compileContent } = await import("#veryfront/transforms/mdx/compiler/index.ts");
+    const { compileServerContent } = await import(
+      "#veryfront/transforms/mdx/compiler/server-content.ts"
+    );
 
     let bundle: MDXCompileResult;
     try {
-      bundle = (await compileContent(
+      bundle = (await compileServerContent(
         this.config.mode,
         this.config.projectDir,
         content,
         frontmatter,
         filePath,
-        "server",
+        { hosted },
       )) as MDXCompileResult;
     } catch (error) {
       const wrapped = wrapWithContext(error, "MDX compilation failed", { filePath });
@@ -105,7 +104,14 @@ export class MDXCompiler {
     try {
       await withSpan(
         SpanNames.MDX_CACHE_SET,
-        () => this.config.mdxCacheAdapter.setCachedBundle(content, bundle, filePath, frontmatter),
+        () =>
+          this.config.mdxCacheAdapter.setCachedBundle(
+            content,
+            bundle,
+            filePath,
+            frontmatter,
+            scope,
+          ),
         { "mdx.file_path": filePath ?? "inline" },
       );
 

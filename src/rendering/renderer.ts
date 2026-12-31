@@ -1638,6 +1638,7 @@ export class Renderer {
       projectDir: ctx.projectDir,
       mode: ctx.mode,
       mdxCacheAdapter,
+      isLocalProject: ctx.isLocalProject,
     });
 
     const compileMDX = mdxCompiler.compileMDX.bind(mdxCompiler);

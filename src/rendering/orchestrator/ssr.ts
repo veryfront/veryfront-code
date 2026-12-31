@@ -116,6 +116,7 @@ export class VeryfrontRenderer {
       projectDir,
       mode,
       mdxCacheAdapter: this.services.mdxCacheAdapter,
+      isLocalProject: this.isLocalProject,
     });
 
     this.layoutOrchestrator = new LayoutOrchestrator({
