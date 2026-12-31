@@ -231,6 +231,24 @@ function buildAgentStepOutput(fields: Record<string, unknown>): Record<string, u
   );
 }
 
+/**
+ * The request a workflow step makes of an agent that declares `answers`: one of them, as `object.answer`, so a later
+ * step or condition can read which. Only a step asks: the agent answers anyone else, in chat or by API, as it always
+ * does. An agent with an `outputSchema` of its own keeps it.
+ */
+function answersRequest(agent: Agent): { outputSchema?: Record<string, unknown> } {
+  const answers = agent.config?.answers;
+  if (!answers?.length || agent.config.outputSchema !== undefined) return {};
+  return {
+    outputSchema: {
+      type: "object",
+      properties: { answer: { type: "string", enum: [...answers] } },
+      required: ["answer"],
+      additionalProperties: false,
+    },
+  };
+}
+
 export class StepExecutor {
   private config: StepExecutorConfig;
   private nonCooperativeErrors = new WeakSet<Error>();
@@ -613,12 +631,18 @@ export class StepExecutor {
     const resolvedAgent = typeof agent === "string" ? this.getAgent(agent) : agent;
     const agentInput = typeof input === "string" ? input : JSON.stringify(input);
 
-    const response: AgentResponse = await callProjectFunction(
+    // A request with a schema types its response by that schema; the step stores whatever came back.
+    const response = (await callProjectFunction(
       getAgentInvocationCalls(resolvedAgent)?.generate ?? resolvedAgent.generate,
       resolvedAgent,
-      [{ input: agentInput, context, ...signalFields(abortSignal) }],
+      [{
+        input: agentInput,
+        context,
+        ...answersRequest(resolvedAgent),
+        ...signalFields(abortSignal),
+      }],
       { signal: abortSignal },
-    );
+    )) as AgentResponse;
     abortSignal?.throwIfAborted();
 
     // `object` is the validated structured output from the agent's
