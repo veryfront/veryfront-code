@@ -194,9 +194,9 @@ function compactPhonePattern(): RegExp {
   const operand = String.raw`\d+(?:\.\d+)?(?:e[+-]?\d+)?`;
   const tokens = [
     String.raw`(?<![\w+.-])([a-z][a-z\d+.-]*:\\?/\\?/)`,
-    String.raw`(?<![\w+.:/-])(?!24/7[ \t])\d+[-*/]\d+[ \t]+\+\d+`,
-    String.raw`(?<![\w+.:/-])-?${operand}(?:[ \t]*\+${operand})+`,
-    String.raw`\([ \t]*\d+(?:[ \t]*[-+*/][ \t]*\d+)+[ \t]*\)[ \t]+\+\d+`,
+    String.raw`(?<![\w+./-])(?<!\d:)(?!24/7[ \t])\d+[-*/]\d+[ \t]+\+\d+`,
+    String.raw`(?<![\w+./-])(?<!\d:)-?${operand}(?:[ \t]*\+${operand})+`,
+    String.raw`\([ \t]*\d+(?:[ \t]*[-+*/][ \t]*\d+)*[ \t]*\)[ \t]+\+\d+`,
     String.raw`=[ \t]*\([ \t]*\w+(?:[ \t]*[-+*/][ \t]*\w+)*[ \t]*\)[ \t]+\+\d+`,
     String.raw`\b[a-z_]\w*\[\d+\][ \t]+\+\d+`,
     String.raw`(?<![\w)\]+-])(${number})`,
@@ -246,7 +246,7 @@ const SOURCE_CALL = new RegExpConstructor(
 );
 const CONTROL_FLOW = /^\+?[ \t]*(?:if|while|switch)[ \t]*\([^;]*\)[ \t]*\{[ \t]*$/;
 const TERMINATED_ASSIGNMENT = /^\+[ \t]*[A-Za-z_$][\w$]*[ \t]*=[^;]*;[ \t]*$/;
-const SOURCE_RETURN = /^\+?[ \t]*(?:return|throw|yield)[ \t]+\+\d+[^;]*;/;
+const SOURCE_RETURN = /^\+?[ \t]*(?:return|throw|yield)[ \t]+\(?\+\d[^;]*;/;
 const BINDING = String.raw`[A-Za-z_$][\w$]*[ \t]*(?::[ \t]*[\w$.]+[ \t]*)?=`;
 const KEYWORD = String.raw`[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+`;
 const DECLARATION = new RegExpConstructor(String.raw`^${KEYWORD}${BINDING}`);
