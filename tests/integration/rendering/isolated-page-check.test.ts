@@ -49,7 +49,8 @@ const FILES: Record<string, string> = {
     mark("data")
   } return { props: {} }; }\n`,
   "pages/item/[id].tsx": PAGE.replaceAll("../lib", "../../lib"),
-  "pages/words.mdx": "# Metadata\n\nAll of `* from` and metadata is shown; export metadata too.\n",
+  "pages/words.mdx":
+    "---\ndescription: metadata\n---\n\n# Metadata\n\nAll of `* from` and metadata is shown; export metadata too.\n",
   "pages/note.mdx": `import { Card } from "../components/Card.tsx";\n\n# Note\n\n<Card />\n`,
 };
 
@@ -87,6 +88,15 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
   ],
   "pages/meta-line.mdx": [
     `export const size = 1; export const metadata = { title: "t" };\n\n# Meta\n`,
+    "metadata in MDX that is not plain frontmatter",
+  ],
+  "pages/meta-text.mdx": [
+    `export const mark = ";", metadata = {\n  title: "t",\n  unused: () => 1\n};\n\n# Meta\n`,
+    "metadata in MDX that is not plain frontmatter",
+  ],
+  "pages/meta-hidden.mdx": [
+    "export const text = `\nconst frontmatter = {\n};\nexport const headings = [{\n`;\n" +
+    "export const metadata = [{\n  unused: () => 1\n}];\n\n# Meta\n",
     "metadata in MDX that is not plain frontmatter",
   ],
   "pages/meta-second.mdx": [

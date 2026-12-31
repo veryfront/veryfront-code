@@ -18,6 +18,7 @@ import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
 import { allIsolatedRenderBlockers } from "./isolated-render-blockers/index.ts";
 import {
   type IsolatedPageModulesInput,
+  mayExportMetadata,
   prepareIsolatedPageModules,
 } from "./isolated-page-render.ts";
 import type { IsolatedRenderSupportInput } from "./isolated-render-blockers/types.ts";
@@ -60,12 +61,23 @@ function isRenderData(value: unknown): boolean {
   return accepts(value, 0);
 }
 
+/** The frontmatter and headings that compiling puts before the code of the page. */
+const ADDED_VALUES =
+  /^const frontmatter = \{(?:$[^]*?^)?\};\nexport const headings = \[(?:\{$[^]*?^\})?\];$/m;
+const IMPORT_LINES = /^import [^\n]*;$/gm;
+
 /**
- * An export that names metadata or passes on another module. Compiled code starts
- * each statement on a line of its own, which text of the page never does. The
- * headings are an export that compiling adds.
+ * Whether the page's own code may export metadata. Its text is left out, which
+ * compiling puts into a function after that code.
  */
-const EXPORTS_METADATA = /^export\b(?! const headings = \[)(?:\s*\*|[^;]*metadata)/im;
+function codeMayExportMetadata(compiledCode: string): boolean {
+  const content = compiledCode.lastIndexOf("\nfunction _createMdxContent(");
+  const code = content < 0 ? compiledCode : compiledCode.slice(0, content);
+  // Only the first match was added: the code of the page follows it.
+  return mayExportMetadata({
+    compiledCode: code.replace(ADDED_VALUES, "").replace(IMPORT_LINES, ""),
+  });
+}
 
 /** Whether compiling reads the file as MDX: any content but a name that ends in `.md`. */
 const isMdx = (path: string): boolean => /\.mdx?$/i.test(path) && !path.endsWith(".md");
@@ -97,7 +109,7 @@ export async function checkIsolatedPage(
       checkedSources,
     });
     // Whether its value can leave the worker is only known once it has run.
-    if (contentBundle && EXPORTS_METADATA.test(contentBundle.compiledCode)) {
+    if (contentBundle && codeMayExportMetadata(contentBundle.compiledCode)) {
       return ["metadata in MDX that is not plain frontmatter"];
     }
     const { frontmatter } = input.pageInfo.entity;
