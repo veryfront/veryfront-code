@@ -63911,7 +63911,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Qonto",
     "icon": "qonto.svg",
     "description":
-      "Read Qonto business banking data: organization bank accounts with balances, transactions, and transaction attachments",
+      "Read Qonto accounts, transactions, attachments, statements, clients, quotes, invoices, suppliers, labels, and memberships.",
     "auth": {
       "type": "api-key",
       "requiredApis": [{ "name": "Qonto Business API key", "enableUrl": "https://app.qonto.com" }],
@@ -63933,6 +63933,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Organization",
       "description": "Get organization",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://thirdparty.qonto.com/v2/organization",
@@ -63950,6 +63951,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Transactions",
       "description": "List transactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://thirdparty.qonto.com/v2/transactions",
@@ -64044,6 +64046,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Transaction",
       "description": "Get transaction",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://thirdparty.qonto.com/v2/transactions/{transactionId}",
@@ -64066,6 +64069,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Transaction Attachments",
       "description": "List transaction attachments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://thirdparty.qonto.com/v2/transactions/{transactionId}/attachments",
@@ -64089,6 +64093,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Upload Transaction Attachment",
       "description": "Start transaction attachment upload",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://thirdparty.qonto.com/v2/transactions/{transactionId}/attachments",
@@ -64123,6 +64128,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Attachment",
       "description": "Get attachment with expiring download URL",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://thirdparty.qonto.com/v2/attachments/{attachmentId}",
@@ -64141,6 +64147,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Supplier Invoices",
       "description": "List supplier invoices",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://thirdparty.qonto.com/v2/supplier_invoices",
@@ -64174,6 +64181,377 @@ export const connectors: IntegrationConfig[] = [
             "description": "Number of supplier invoices per page",
           },
         },
+      },
+    }, {
+      "id": "qonto__list_clients",
+      "name": "List Clients",
+      "description": "List Qonto clients",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/clients",
+        "params": {
+          "filter[name]": {
+            "type": "string",
+            "in": "query",
+            "description": "Match all or part of the client name (at least two characters)",
+          },
+          "filter[email]": {
+            "type": "string",
+            "in": "query",
+            "description": "Match the client email address",
+          },
+          "filter[vat_number]": {
+            "type": "string",
+            "in": "query",
+            "description": "Match the VAT number",
+          },
+          "filter[tax_identification_number]": {
+            "type": "string",
+            "in": "query",
+            "description": "Match the tax identification number",
+          },
+          "filter[updated_at_from]": {
+            "type": "string",
+            "in": "query",
+            "description": "Only updated at or after this ISO 8601 timestamp",
+          },
+          "filter[updated_at_to]": {
+            "type": "string",
+            "in": "query",
+            "description": "Only updated at or before this ISO 8601 timestamp",
+          },
+          "sort_by": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort by name, created_at, or updated_at with asc or desc, for example name:asc",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of clients per page",
+          },
+        },
+      },
+    }, {
+      "id": "qonto__get_client",
+      "name": "Get Client",
+      "description": "Get a Qonto client by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/clients/{clientId}",
+        "params": {
+          "clientId": {
+            "type": "string",
+            "in": "path",
+            "description": "Qonto client UUID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "client" },
+      },
+    }, {
+      "id": "qonto__list_client_invoices",
+      "name": "List Client Invoices",
+      "description": "List Qonto client invoices",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/client_invoices",
+        "params": {
+          "filter[status]": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated statuses from draft, unpaid, paid, and canceled",
+          },
+          "filter[created_at_from]": {
+            "type": "string",
+            "in": "query",
+            "description": "Only created at or after this ISO 8601 timestamp",
+          },
+          "filter[created_at_to]": {
+            "type": "string",
+            "in": "query",
+            "description": "Only created at or before this ISO 8601 timestamp",
+          },
+          "filter[updated_at_from]": {
+            "type": "string",
+            "in": "query",
+            "description": "Only updated at or after this ISO 8601 timestamp",
+          },
+          "filter[updated_at_to]": {
+            "type": "string",
+            "in": "query",
+            "description": "Only updated at or before this ISO 8601 timestamp",
+          },
+          "filter[due_date]": {
+            "type": "string",
+            "in": "query",
+            "description": "Exact due date (YYYY-MM-DD)",
+          },
+          "filter[due_date_from]": {
+            "type": "string",
+            "in": "query",
+            "description": "Earliest due date, inclusive (YYYY-MM-DD)",
+          },
+          "filter[due_date_to]": {
+            "type": "string",
+            "in": "query",
+            "description": "Latest due date, inclusive (YYYY-MM-DD)",
+          },
+          "exclude_imported": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Exclude imported invoices",
+          },
+          "sort_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by created_at:asc or created_at:desc",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of client invoices per page",
+          },
+        },
+      },
+    }, {
+      "id": "qonto__get_client_invoice",
+      "name": "Get Client Invoice",
+      "description": "Get a Qonto client invoice",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/client_invoices/{clientInvoiceId}",
+        "params": {
+          "clientInvoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Qonto client invoice UUID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "client_invoice" },
+      },
+    }, {
+      "id": "qonto__list_quotes",
+      "name": "List Quotes",
+      "description": "List Qonto quotes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/quotes",
+        "params": {
+          "filter[status]": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated statuses from pending_approval, approved, and canceled",
+          },
+          "filter[created_at_from]": {
+            "type": "string",
+            "in": "query",
+            "description": "Only created at or after this ISO 8601 timestamp",
+          },
+          "filter[created_at_to]": {
+            "type": "string",
+            "in": "query",
+            "description": "Only created at or before this ISO 8601 timestamp",
+          },
+          "sort_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by created_at:asc or created_at:desc",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of quotes per page",
+          },
+        },
+      },
+    }, {
+      "id": "qonto__get_quote",
+      "name": "Get Quote",
+      "description": "Get a Qonto quote by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/quotes/{quoteId}",
+        "params": {
+          "quoteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Qonto quote UUID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "quote" },
+      },
+    }, {
+      "id": "qonto__list_labels",
+      "name": "List Labels",
+      "description": "List Qonto labels",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/labels",
+        "params": {
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of labels per page",
+          },
+        },
+      },
+    }, {
+      "id": "qonto__get_label",
+      "name": "Get Label",
+      "description": "Get a Qonto label by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/labels/{labelId}",
+        "params": {
+          "labelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Qonto label UUID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "label" },
+      },
+    }, {
+      "id": "qonto__list_statements",
+      "name": "List Statements",
+      "description": "List Qonto statements",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/statements",
+        "params": {
+          "bank_account_ids[]": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Bank account UUIDs to include. Use either account IDs or IBANs.",
+          },
+          "ibans[]": {
+            "type": "string[]",
+            "in": "query",
+            "description": "IBANs to include. Use either IBANs or account IDs.",
+          },
+          "period_from": {
+            "type": "string",
+            "in": "query",
+            "description": "First statement period, for example 01-2026",
+          },
+          "period_to": {
+            "type": "string",
+            "in": "query",
+            "description": "Last statement period, for example 12-2026",
+          },
+          "sort_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by period:asc or period:desc",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of statements per page",
+          },
+        },
+      },
+    }, {
+      "id": "qonto__get_statement",
+      "name": "Get Statement",
+      "description": "Get a Qonto statement by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/statements/{statementId}",
+        "params": {
+          "statementId": {
+            "type": "string",
+            "in": "path",
+            "description": "Qonto statement UUID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "statement" },
+      },
+    }, {
+      "id": "qonto__list_memberships",
+      "name": "List Memberships",
+      "description": "List Qonto memberships",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/memberships",
+        "params": {
+          "page": { "type": "number", "in": "query", "description": "Page number (1-based)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of memberships per page",
+          },
+        },
+      },
+    }, {
+      "id": "qonto__get_supplier",
+      "name": "Get Supplier",
+      "description": "Get a Qonto supplier by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/suppliers/{supplierId}",
+        "params": {
+          "supplierId": {
+            "type": "string",
+            "in": "path",
+            "description": "Qonto supplier UUID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "qonto__get_supplier_invoice",
+      "name": "Get Supplier Invoice",
+      "description": "Get a Qonto supplier invoice",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://thirdparty.qonto.com/v2/supplier_invoices/{supplierInvoiceId}",
+        "params": {
+          "supplierInvoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Qonto supplier invoice UUID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "supplier_invoice" },
       },
     }],
     "prompts": [{
@@ -64225,7 +64603,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "The Authorization header is the raw 'organization-slug:secret-key' string — unlike most APIs there is no Bearer prefix and no encoding.",
         "This connector targets the production API (thirdparty.qonto.com/v2). The sandbox uses a different host (thirdparty-sandbox.staging.qonto.co) and additionally requires an X-Qonto-Staging-Token header.",
-        "Uploading an attachment to a transaction (POST /v2/transactions/{id}/attachments) requires a multipart/form-data file part, which this connector's JSON endpoint executor does not support yet — only listing attachments is included.",
+        "Use the hosted API to upload transaction attachments. The local executor does not support multipart uploads.",
       ],
       "documentation": "https://docs.qonto.com",
     },

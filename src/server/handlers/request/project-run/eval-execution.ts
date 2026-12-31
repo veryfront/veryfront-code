@@ -1002,6 +1002,7 @@ function createEvalRunAdapters(
   if (missing) return { response: failedEvalResponse(run, missing) };
   const execute = createToolAdapter(tool, {
     projectId: request.projectId,
+    userId: request.runCreatedByUserId,
     projectSlug: ctx.projectSlug,
     productionMode: (ctx.resolvedEnvironment ?? ctx.requestContext?.mode) === "production",
     releaseId: ctx.releaseId,

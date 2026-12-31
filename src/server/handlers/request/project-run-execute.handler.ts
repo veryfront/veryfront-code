@@ -21,10 +21,7 @@ import {
   getExecutorProjectRunInstallSchema,
   parseExecutorInstallation,
 } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
-import {
-  parseCanonicalProjectRunId,
-  parseProjectRunConfiguration,
-} from "./project-run-configuration.ts";
+import { parseDispatchUuid, parseProjectRunConfiguration } from "./project-run-configuration.ts";
 import type { RuntimeConfigurationReference } from "#veryfront/agent/runtime/runtime-configuration-reference.ts";
 import { getBaseLogger, serverLogger } from "#veryfront/utils";
 import {
@@ -915,8 +912,8 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
   if (!isRecord(value)) throw INPUT_VALIDATION_FAILED.create({ detail: "Expected object" });
 
   const runId = value.runId;
-  const canonicalRunId = parseCanonicalProjectRunId(value.canonicalRunId);
-  const executionAttemptId = parseCanonicalProjectRunId(value.executionAttemptId);
+  const canonicalRunId = parseDispatchUuid(value.canonicalRunId, "canonicalRunId");
+  const executionAttemptId = parseDispatchUuid(value.executionAttemptId, "executionAttemptId");
   const target = value.target;
   const projectId = value.projectId;
 
@@ -967,6 +964,10 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
     ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
     ...source,
     runId,
+    runCreatedByUserId: parseDispatchUuid(
+      getOwnDataProperty(value, "runCreatedByUserId"),
+      "runCreatedByUserId",
+    ),
     ...(value.schema_snapshot_protocol === undefined
       ? {}
       : { schema_snapshot_protocol: parseSchemaSnapshotProtocol(value.schema_snapshot_protocol) }),

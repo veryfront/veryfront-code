@@ -210,6 +210,7 @@ function resolveToolRun(
       return await tool.execute(input, {
         runId: request.runId,
         projectId: request.projectId,
+        userId: request.runCreatedByUserId,
         ...signalFields(signal),
       });
     },
