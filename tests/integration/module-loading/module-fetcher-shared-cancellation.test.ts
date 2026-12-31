@@ -5,6 +5,7 @@ import "#veryfront/schemas/_test-setup.ts";
  * compiled modules to a temporary cache directory.
  */
 
+import { stub } from "#std/testing/mock";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { afterAll, afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
@@ -15,8 +16,13 @@ import {
   createModuleFetcherContext,
   fetchAndCacheModule,
 } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/index.ts";
-import { resetSharedModuleFetches } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/shared-module-fetches.ts";
+import { normalizePath } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/module-cache.ts";
+import {
+  getSharedModuleFetchKey,
+  resetSharedModuleFetches,
+} from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/shared-module-fetches.ts";
 import { rendererLogger } from "#veryfront/utils";
+import { Singleflight } from "#veryfront/utils/singleflight.ts";
 
 /** How long a caller may take to give up after its abort. */
 const PROMPT_MS = 1_000;
@@ -139,10 +145,23 @@ describe("module fetcher shared resolution cancellation", () => {
       });
     const controller = new AbortController();
 
-    const leaderFetch = fetchAndCacheModule("/_vf_modules/page.js", render(controller.signal));
+    const modulePath = "/_vf_modules/page.js";
+    const leader = render(controller.signal);
+    const leaderFetch = fetchAndCacheModule(modulePath, leader);
     await step(project.entryReadStarted, "the leader reads the entry source");
-    const followerFetch = fetchAndCacheModule("/_vf_modules/page.js", render());
-    await delay(20);
+
+    const entryKey = await getSharedModuleFetchKey(leader, normalizePath(modulePath));
+    const followerJoined = Promise.withResolvers<void>();
+    const doFlight = Singleflight.prototype.do;
+    using _observeJoin = stub(Singleflight.prototype, "do", function (key, operation, options) {
+      const joiningEntry = key === entryKey && this.has(key);
+      const result = doFlight.call(this, key, operation, options);
+      // Singleflight registers the waiter synchronously before returning its promise.
+      if (joiningEntry) followerJoined.resolve();
+      return result;
+    });
+    const followerFetch = fetchAndCacheModule(modulePath, render());
+    await step(followerJoined.promise, "the follower joins the shared entry resolution");
 
     controller.abort(new Error("leader cancelled"));
     const leaderOutcome = await settleWithin(leaderFetch, PROMPT_MS);
