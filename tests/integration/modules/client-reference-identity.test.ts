@@ -345,21 +345,51 @@ const OLDER_SOURCE_LOOKUP_POLICIES = [
   `${VERSION}:source-filenames-v1:hosted`,
 ];
 
-function rememberStaleResponsesUnderOlderPolicies(
-  key: Omit<Parameters<typeof buildReleaseModuleResponseCacheKey>[0], "runtimeVersion">,
+type PolicyFreeCacheKey = Omit<
+  Parameters<typeof buildReleaseModuleResponseCacheKey>[0],
+  "runtimeVersion"
+>;
+
+function rememberResponseUnderPolicies(
+  key: PolicyFreeCacheKey,
+  runtimeVersions: string[],
+  marker: string,
 ): Promise<void[]> {
   return Promise.all(
-    OLDER_SOURCE_LOOKUP_POLICIES.map((runtimeVersion) =>
+    runtimeVersions.map((runtimeVersion) =>
       rememberReleaseModuleResponse(
         buildReleaseModuleResponseCacheKey({ ...key, runtimeVersion }),
         {
           status: 200,
           headers: [["Content-Type", "application/javascript"]],
-          body: 'export const stale = "sibling-marker";',
+          body: `export const cached = "${marker}";`,
         },
       )
     ),
   );
+}
+
+/**
+ * Seeds stale responses under every older policy, checks they are ignored, then
+ * proves the seeded key matches the server's own key by serving a response
+ * remembered under the current policy.
+ */
+async function assertOlderPoliciesIgnored(
+  key: PolicyFreeCacheKey,
+  currentPolicy: string,
+  serve: () => Promise<Response>,
+): Promise<void> {
+  await rememberResponseUnderPolicies(key, OLDER_SOURCE_LOOKUP_POLICIES, "sibling-marker");
+  const response = await serve();
+  assertEquals(response.status, 200);
+  const body = await response.text();
+  assertEquals(body.includes("sibling-marker"), false);
+  assertStringIncludes(body, "client-marker");
+
+  await rememberResponseUnderPolicies(key, [currentPolicy], "current-policy-marker");
+  const cached = await serve();
+  assertEquals(cached.status, 200);
+  assertStringIncludes(await cached.text(), "current-policy-marker");
 }
 
 it("does not reuse responses cached under the older source lookup policy", async () => {
@@ -384,22 +414,21 @@ it("does not reuse responses cached under the older source lookup policy", async
       mode: "production",
       reactVersion: REACT_DEFAULT_VERSION,
     };
-    await rememberStaleResponsesUnderOlderPolicies({
-      projectIdentity: options.projectId,
-      projectDir: dir,
-      projectSlug: null,
-      branch: null,
-      releaseId,
-      reactVersion: REACT_DEFAULT_VERSION,
-      moduleServerOrigin: "http://localhost",
-      releaseDependencyManifestVersion: null,
-      modulePath: "components/counter.js",
-    });
-    const response = await serveModule(request, options);
-    assertEquals(response.status, 200);
-    const body = await response.text();
-    assertEquals(body.includes("sibling-marker"), false);
-    assertStringIncludes(body, "client-marker");
+    await assertOlderPoliciesIgnored(
+      {
+        projectIdentity: options.projectId,
+        projectDir: dir,
+        projectSlug: null,
+        branch: null,
+        releaseId,
+        reactVersion: REACT_DEFAULT_VERSION,
+        moduleServerOrigin: "http://localhost",
+        releaseDependencyManifestVersion: null,
+        modulePath: "components/counter.js",
+      },
+      `${VERSION}:source-filenames-v2`,
+      () => serveModule(request.clone(), options),
+    );
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -472,36 +501,36 @@ it("does not reuse hosted release responses cached under the older source lookup
       isProxyMode: true,
       config: release.project.config,
     };
-    await rememberStaleResponsesUnderOlderPolicies({
-      projectIdentity: release.projectId,
-      projectDir: release.dir,
-      projectSlug: null,
-      branch: null,
-      releaseId: release.releaseId,
-      reactVersion: REACT_DEFAULT_VERSION,
-      moduleServerOrigin: "http://localhost",
-      releaseDependencyManifestVersion: null,
-      modulePath: "components/counter.js",
-    });
-    const response = await runWithRequestContext({
+    const context = {
       projectSlug: release.projectId,
       projectId: release.projectId,
       token: "test-token",
       productionMode: true,
       branch: null,
-    }, async () => {
-      await hosted.initialize();
-      return await serveModule(
-        new Request(
-          `http://localhost/_vf_modules/components/counter.js?vf_release=${release.releaseId}&vf_runtime=${VERSION}`,
-        ),
-        options,
-      );
-    });
-    assertEquals(response.status, 200);
-    const body = await response.text();
-    assertEquals(body.includes("sibling-marker"), false);
-    assertStringIncludes(body, "client-marker");
+    };
+    await runWithRequestContext(context, () => hosted.initialize());
+    await assertOlderPoliciesIgnored(
+      {
+        projectIdentity: release.projectId,
+        projectDir: release.dir,
+        projectSlug: null,
+        branch: null,
+        releaseId: release.releaseId,
+        reactVersion: REACT_DEFAULT_VERSION,
+        moduleServerOrigin: "http://localhost",
+        releaseDependencyManifestVersion: null,
+        modulePath: "components/counter.js",
+      },
+      `${VERSION}:source-filenames-v2:hosted`,
+      () =>
+        runWithRequestContext(context, () =>
+          serveModule(
+            new Request(
+              `http://localhost/_vf_modules/components/counter.js?vf_release=${release.releaseId}&vf_runtime=${VERSION}`,
+            ),
+            options,
+          )),
+    );
   } finally {
     hosted.dispose();
     await release.dispose();
