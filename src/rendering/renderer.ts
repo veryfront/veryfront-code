@@ -92,7 +92,10 @@ import { LayoutOrchestrator } from "./orchestrator/layout.ts";
 import { HTMLGenerator } from "./orchestrator/html.ts";
 import { SSROrchestrator } from "./orchestrator/ssr-orchestrator.ts";
 import { RenderPipeline } from "./orchestrator/pipeline.ts";
-import { logIsolatedRenderCheck } from "./orchestrator/isolated-page-check.ts";
+import {
+  logIsolatedRenderCheck,
+  logIsolatedRenderCheckFailure,
+} from "./orchestrator/isolated-page-check.ts";
 import { ReleaseCheckQueue } from "./release-check-queue.ts";
 import { getProjectRenderStage } from "./project-render-stage.ts";
 import { createLayoutComponentCache } from "./layouts/utils/component-loader.ts";
@@ -801,12 +804,7 @@ export class Renderer {
         const pages = await pipeline.checkIsolatedRender({ ...checkOptions, abortSignal });
         logIsolatedRenderCheck({ projectId, releaseId }, pages, ctx.projectDir);
       },
-      (error) =>
-        logger.warn("Isolated render check failed", {
-          projectId,
-          releaseId,
-          error: error instanceof Error ? error.message : String(error),
-        }),
+      (error) => logIsolatedRenderCheckFailure({ projectId, releaseId }, error),
     );
   }
 

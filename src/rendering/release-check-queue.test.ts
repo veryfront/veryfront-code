@@ -38,7 +38,7 @@ describe("rendering/release-check-queue", () => {
     queue.add("b", async () => next.resolve(), unexpected);
     await next.promise;
     assertEquals(signals[0]!.aborted, true);
-    assertEquals(errors.length, 1);
+    assertEquals(errors.map((error) => (error as Error).name), ["TimeoutError"]);
   });
 
   it("gives a failed release a limited number of further turns", async () => {

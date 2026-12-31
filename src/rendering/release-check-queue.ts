@@ -43,7 +43,10 @@ export class ReleaseCheckQueue {
       const cancel = new AbortController();
       const timer = runOutsideRequests(() =>
         setTimeout(
-          () => cancel.abort(new Error("The check of the release took too long")),
+          () =>
+            cancel.abort(
+              new DOMException("The check of the release took too long", "TimeoutError"),
+            ),
           this.options.timeoutMs,
         )
       );

@@ -9,6 +9,7 @@
 
 import { relative } from "#veryfront/compat/path";
 import { resolve } from "#veryfront/extensions/contracts.ts";
+import { VeryfrontError } from "#veryfront/errors";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
 import type { PageBundle } from "#veryfront/types";
@@ -168,6 +169,19 @@ export async function checkIsolatedPage(
 type CheckSink = (message: string, context: Record<string, unknown>) => void;
 const logSink: CheckSink = (message, context) => logger.info(message, context);
 let sink: CheckSink = logSink;
+
+/** Log the kind of failure that ended a check. Its message may name paths of the server. */
+export function logIsolatedRenderCheckFailure(
+  release: { projectId: string | undefined; releaseId: string },
+  error: unknown,
+): void {
+  const failure = error instanceof VeryfrontError
+    ? error.slug
+    : error instanceof Error
+    ? error.name
+    : "unknown";
+  sink("Isolated render check failed", { ...release, failure });
+}
 
 /** Log how many pages can render in the project worker, and what the others need. */
 export function logIsolatedRenderCheck(

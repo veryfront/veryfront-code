@@ -14,12 +14,16 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { parallelMap } from "#veryfront/utils/parallel.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { realpath, stat, symlink } from "node:fs/promises";
+import { FILE_NOT_FOUND } from "#veryfront/errors";
 import { MAX_WORKER_MODULE_SOURCE_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { runInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { findAppRouterComponents } from "../../../src/rendering/orchestrator/isolated-app-router.ts";
 import type { RenderPipeline } from "../../../src/rendering/orchestrator/pipeline.ts";
-import { __setIsolatedRenderCheckSinkForTests } from "../../../src/rendering/orchestrator/isolated-page-check.ts";
+import {
+  __setIsolatedRenderCheckSinkForTests,
+  logIsolatedRenderCheckFailure,
+} from "../../../src/rendering/orchestrator/isolated-page-check.ts";
 import { PROJECT_RENDER_STAGES_ENV } from "../../../src/rendering/project-render-stage.ts";
 import { withStoredSite } from "../routing/stored-site.test-helpers.ts";
 
@@ -470,6 +474,25 @@ describe("rendering/isolated-page-check", () => {
       { ...release, pageCount: 8, readyCount: 6 },
       page("pages/broken.tsx", "a module that does not build"),
       page("pages/lost.mdx", "layouts or packages that cannot be read"),
+    ]);
+  });
+
+  it("logs the kind of a failure and not its message", () => {
+    const release = { projectId: "one", releaseId: "release-1" };
+    const detail = "no such directory: /srv/files/pages";
+    const logged: Record<string, unknown>[] = [];
+    __setIsolatedRenderCheckSinkForTests((_message, context) => logged.push(context));
+    try {
+      logIsolatedRenderCheckFailure(release, new Deno.errors.NotFound(detail));
+      logIsolatedRenderCheckFailure(release, FILE_NOT_FOUND.create({ detail }));
+      logIsolatedRenderCheckFailure(release, detail);
+    } finally {
+      __setIsolatedRenderCheckSinkForTests(undefined);
+    }
+    assertEquals(logged, [
+      { ...release, failure: "NotFound" },
+      { ...release, failure: "file-not-found" },
+      { ...release, failure: "unknown" },
     ]);
   });
 
