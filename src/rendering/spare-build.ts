@@ -132,11 +132,42 @@ class CourteousBuild {
   }
 }
 
-let current: Promise<void> | undefined;
+let isTaken = false;
+/** What waits for its turn, in order. */
+const waiting: (() => void)[] = [];
+
+/** Give the turn to what waits longest. */
+function passTurnOn(): void {
+  const next = waiting.shift();
+  if (next) next();
+  else isTaken = false;
+}
+
+/** Wait for the turn. Whoever has it calls {@link passTurnOn} once. */
+async function takeTurn(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  if (!isTaken) {
+    isTaken = true;
+    return;
+  }
+  const turn = Promise.withResolvers<void>();
+  waiting.push(turn.resolve);
+  try {
+    await awaitAbortable(turn.promise, signal);
+  } catch (error) {
+    const index = waiting.indexOf(turn.resolve);
+    if (index >= 0) waiting.splice(index, 1);
+    // The turn came at the same moment.
+    else passTurnOn();
+    throw error;
+  }
+}
+
+let spareBuild: Promise<void> | undefined;
 
 /**
  * Build something once the server has room for it. Returns `false`, without
- * doing anything, while another one waits or runs. `ended` hears why the build
+ * doing anything, while another such build waits or runs. `ended` hears why the build
  * did not start or ran out of time for visitors, or how it failed, a build that
  * hangs included.
  */
@@ -144,9 +175,8 @@ export function startSpareBuild(
   build: (giveWay: GiveWay) => Promise<unknown>,
   ended: { skipped(reason: SkippedBuild): void; failed(error: unknown): void },
 ): boolean {
-  if (current) return false;
-  // The files that the visitor's request has read are not kept for this.
-  const work = runWithoutRequestScopedFileCache(async () => {
+  if (spareBuild !== undefined) return false;
+  const run = async () => {
     const shortage = await findShortage();
     if (shortage) return ended.skipped(shortage);
     const cancel = new AbortController();
@@ -163,31 +193,31 @@ export function startSpareBuild(
       if (lost) ended.skipped("gave-way");
       else ended.failed(error);
     }
-  }).finally(() => {
-    current = undefined;
+  };
+  // The files that the visitor's request has read are not kept for this.
+  spareBuild = runWithoutRequestScopedFileCache(async () => {
+    await takeTurn();
+    try {
+      await run();
+    } finally {
+      spareBuild = undefined;
+      passTurnOn();
+    }
   });
-  current = work;
   return true;
 }
 
-/** Take the place of the one build that may run. Resolves with what gives it back. */
-async function takePlace(signal: AbortSignal): Promise<() => void> {
+/** Wait for the turn and for room. Others get their turn while there is none. */
+async function takeTurnWithRoom(signal: AbortSignal): Promise<void> {
   while (true) {
-    while (current !== undefined) await awaitAbortable(current, signal);
-    signal.throwIfAborted();
-    const place = Promise.withResolvers<void>();
-    current = place.promise;
-    const giveBack = () => {
-      current = undefined;
-      place.resolve();
-    };
+    await takeTurn(signal);
+    let hasRoom = false;
     try {
-      if (await awaitAbortable(findShortage(), signal) === undefined) return giveBack;
-    } catch (error) {
-      giveBack();
-      throw error;
+      hasRoom = await awaitAbortable(findShortage(), signal) === undefined;
+    } finally {
+      if (!hasRoom) passTurnOn();
     }
-    giveBack();
+    if (hasRoom) return;
     await wait(RETRY_MS, signal);
   }
 }
@@ -203,7 +233,7 @@ export async function runInSpareTime<T>(
   whileWaiting: WhileWaiting = (wait) => wait,
 ): Promise<T> {
   for (let restarts = 0;; restarts++) {
-    const giveBack = await whileWaiting(takePlace(signal));
+    await whileWaiting(takeTurnWithRoom(signal));
     const courtesy = new CourteousBuild(whileWaiting);
     try {
       return await awaitAbortable(
@@ -217,14 +247,14 @@ export async function runInSpareTime<T>(
         throw error;
       }
     } finally {
-      giveBack();
+      passTurnOn();
     }
   }
 }
 
 /** Test seam: settles when no build waits or runs. */
 export async function __spareBuildForTests(): Promise<void> {
-  await current;
+  await spareBuild;
 }
 
 /** Test seam: replace what the server is doing, or parts of it; `undefined` restores it. */

@@ -20,6 +20,7 @@ import {
   getProjectBuildLimiter,
 } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { isRendering } from "#veryfront/rendering/renderer-concurrency.ts";
+import { sleep } from "#veryfront/utils/sleep.ts";
 import { __setServerLoadForTests, __spareBuildForTests } from "#veryfront/rendering/spare-build.ts";
 import {
   __resetRenderTrialsForTests,
@@ -48,6 +49,8 @@ const LAYOUT = "export default ({ children }) => <main>{children}</main>;\n";
 
 interface Trial {
   visit: (address: string, headers?: Record<string, string>) => Promise<Response>;
+  /** Visit another page until the worker has started, which no visitor waits for. */
+  startWorker: () => Promise<void>;
   /** What the log says about each page: file, outcome and reason. */
   outcomes: string[];
 }
@@ -106,6 +109,7 @@ describe("rendering/project-render-trial", () => {
         // Renders in the background too, so it doesn't note its runs.
         "pages/index.tsx": "export default () => <p>shown</p>;\n",
         "pages/layout.tsx": LAYOUT,
+        "pages/started.tsx": page("started"),
         ...files,
       },
     };
@@ -118,10 +122,21 @@ describe("rendering/project-render-trial", () => {
         );
       assertStringIncludes(await (await visit("/")).text(), "shown");
       await checked.promise;
-      takeRuns();
       await __spareBuildForTests();
+      const startWorker = async () => {
+        while (true) {
+          takeRuns();
+          await assertShown(await visit("/started"), "started");
+          await __spareBuildForTests();
+          if (!takeRuns().includes("started")) break;
+          await sleep(50);
+        }
+        outcomes.length = 0;
+      };
+      if (stage === "trial") await startWorker();
+      takeRuns();
       outcomes.length = 0;
-      await test({ visit, outcomes });
+      await test({ visit, startWorker, outcomes });
     });
   }
 
@@ -152,7 +167,7 @@ export default () => <><Head><meta name="own" content="1" /></Head><p>named</p><
 export default () => <p>item {useRouter().params.id}</p>;\n`,
     };
     const addresses = ["/data", "/named", "/words", "/item/1?a=b"];
-    await inStage("trial-same", "check", files, async ({ visit, outcomes }) => {
+    await inStage("trial-same", "check", files, async ({ visit, startWorker, outcomes }) => {
       const here = new Map<string, string>();
       for (const address of addresses) {
         here.set(address, lasting(await assertShown(await visit(address), "<main>")));
@@ -164,8 +179,7 @@ export default () => <p>item {useRouter().params.id}</p>;\n`,
         await (await visit(address)).body?.cancel();
         await __spareBuildForTests();
       }
-      takeRuns();
-      outcomes.length = 0;
+      await startWorker();
       for (const address of addresses) {
         assertEquals(
           lasting(await assertShown(await visit(address), "<main>")),
@@ -178,6 +192,19 @@ export default () => <p>item {useRouter().params.id}</p>;\n`,
         ["data.tsx", "named.tsx", "words.mdx", "item/[id].tsx"]
           .map((file) => `pages/${file} rendered`),
       );
+    });
+  });
+
+  it("renders a page here while its worker starts, and there once it has", async () => {
+    await inStage("trial-start", "trial", { "pages/a.tsx": page("a") }, async (trial) => {
+      await __resetPoolForTests();
+      for (const _visit of [1, 2]) await assertShown(await trial.visit("/a"), "shown");
+      // Nobody waited, and the second visitor did not start another worker.
+      assertEquals(takeRuns(), ["a", "a"]);
+      assertEquals(trial.outcomes, Array(2).fill("pages/a.tsx not-started starting"));
+      await trial.startWorker();
+      await assertShown(await trial.visit("/a"), "shown");
+      assertEquals([takeRuns(), trial.outcomes], [[], ["pages/a.tsx rendered"]]);
     });
   });
 
@@ -527,6 +554,8 @@ export default function Page({ value }) { ${run("page")} return <p>{value}</p>; 
       const now = Date.now;
       Date.now = () => now() + 30 * 60_000;
       try {
+        // The worker has reached its age limit by then.
+        await trial.startWorker();
         await assertShown(await visit("/a"), "shown");
       } finally {
         Date.now = now;
