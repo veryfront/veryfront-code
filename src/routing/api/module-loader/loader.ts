@@ -36,6 +36,7 @@ import {
   DEPENDENCY_NAMESPACE,
   isPackageInstalled,
 } from "./dependency-store-plugin.ts";
+import { isUnexportedFrameworkImport } from "#veryfront/transforms/shared/unexported-framework-import.ts";
 import { getDependencyStore } from "#veryfront/transforms/dependency-store/index.ts";
 import { createIsolatedPageEntrySource } from "./isolated-page-entry.ts";
 import {
@@ -44,6 +45,7 @@ import {
   BUNDLED_FRAMEWORK_SPECIFIERS,
   createPinnedDataPackagesPlugin,
   createWorkerRenderPlugin,
+  refuseUnexportedFrameworkImport,
   selectRenderPackageSource,
 } from "./worker-render-plugin.ts";
 import {
@@ -1957,10 +1959,12 @@ function createInertComponentImportsPlugin(): Plugin {
       // render; a data module that shares a file with them gets the stub too.
       build.onResolve(
         { filter: /^veryfront\// },
-        (args) =>
-          BUNDLED_FRAMEWORK_SPECIFIERS.has(args.path)
+        (args) => {
+          if (isUnexportedFrameworkImport(args.path)) return refuseUnexportedFrameworkImport();
+          return BUNDLED_FRAMEWORK_SPECIFIERS.has(args.path)
             ? { path: args.path, namespace: INERT_REACT_NAMESPACE }
-            : undefined,
+            : undefined;
+        },
       );
       build.onResolve(
         { filter: /\.[A-Za-z0-9]+(?:\?.*)?$/ },

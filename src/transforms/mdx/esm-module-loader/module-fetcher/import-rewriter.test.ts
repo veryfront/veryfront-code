@@ -29,6 +29,13 @@ describe("rewriteVeryfrontImports", () => {
     assertEquals(matches !== null && matches.length === 2, true);
   });
 
+  it("leaves an unexported path for the transform that removes types", () => {
+    for (const clause of ["type { ChatProps }", "{ type ChatProps }", "{ Head }"]) {
+      const code = `import ${clause} from "veryfront/react";\n`;
+      assertEquals(rewriteVeryfrontImports(code), code);
+    }
+  });
+
   it("does not rewrite non-veryfront bare specifiers", () => {
     const code = `import { z } from "zod";\n`;
     assertEquals(rewriteVeryfrontImports(code), code);

@@ -12,6 +12,7 @@ import {
   type RewriteContext,
   veryfrontStrategy,
 } from "../../../import-rewriter/index.ts";
+import { isUnexportedFrameworkImport } from "../../../shared/unexported-framework-import.ts";
 import { getLocalFs } from "../cache/index.ts";
 import {
   findStaticImportFromSpans,
@@ -117,11 +118,18 @@ export function rewriteVeryfrontModuleSpecifier(specifier: string): string | nul
 /**
  * Rewrite veryfront/* imports to /_vf_modules/_veryfront/ paths for MDX module loading.
  * Uses deno.json exports/imports as the source of truth and appends ?ssr=true.
+ *
+ * This can run on source that still has its types, where an import may be
+ * type-only and never load. An unexported path is therefore left as written:
+ * the transform that removes types refuses it if the import is still there.
  */
 export function rewriteVeryfrontImports(code: string): string {
   const matches = findBoundedStaticImportSpans(
     code,
-    (specifier) => stringStartsWith(specifier, "veryfront/") ? specifier : null,
+    (specifier) =>
+      stringStartsWith(specifier, "veryfront/") && !isUnexportedFrameworkImport(specifier)
+        ? specifier
+        : null,
   );
   const replacements: SourceSpanReplacement[] = [];
   for (const match of primordialArrayValues(matches)) {
