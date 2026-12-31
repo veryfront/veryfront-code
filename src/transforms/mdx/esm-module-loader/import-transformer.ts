@@ -17,7 +17,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  * @module build/transforms/mdx/esm-module-loader/import-transformer
  */
 
-import { dirname, fromFileUrl, join, resolve, toFileUrl } from "#veryfront/compat/path";
+import { dirname, fromFileUrl, isAbsolute, join, resolve, toFileUrl } from "#veryfront/compat/path";
 import {
   projectModuleRelativePath,
   SERVER_JSX_IMPORT_SOURCE,
@@ -659,11 +659,26 @@ function jsxSourceExtension(path: string): string | undefined {
   ) as RegExpExecArray | null)?.[1];
 }
 
+/** Deno's import.meta.resolve uses the resolver module's own scope. */
+async function loadSourceAliasLookup(
+  projectDir: string,
+  adapter: NonNullable<ESMLoaderContext["adapter"]>,
+) {
+  const { lookupImportMapEntry, readDenoImportMap } = await import(
+    "#veryfront/routing/api/module-loader/loader.ts"
+  );
+  const map = await readDenoImportMap({
+    readTextFile: (path) =>
+      readProjectJsxSourceWithinLimit(adapter.fs, path, describeProjectSource(path, projectDir)),
+  }, projectDir);
+  return (specifier: string, importer: string) =>
+    map && lookupImportMapEntry(map, specifier, importer);
+}
+
 /**
- * Whether a file that loads in place, or a project file it reaches through
- * static relative imports, has a static project import that cannot resolve
- * there. Each file is read once, so import cycles end. A graph larger than the
- * module loader admits stays in place, since the loader would refuse it.
+ * Follow static relative imports from files that load in place. Each file is
+ * read once, so cycles end. A graph larger than the module loader admits
+ * stays in place, since the loader would refuse it.
  */
 async function reachesUnresolvedProjectImport(
   entry: string,
@@ -674,27 +689,38 @@ async function reachesUnresolvedProjectImport(
   const pending = [entry];
   const seen = new IntrinsicSet<string>();
   setAdd(seen, entry);
+  let lookup: Awaited<ReturnType<typeof loadSourceAliasLookup>> | undefined;
+
+  async function resolvesFromSource(specifier: string, importer: string): Promise<boolean> {
+    if (stringStartsWith(specifier, "@/")) {
+      if (isDeno) lookup ??= await loadSourceAliasLookup(projectDir, adapter);
+      const mapped = lookup?.(specifier, importer);
+      if (mapped) {
+        return isAbsolute(mapped)
+          ? await isFileOnDisk(mapped)
+          : matches(URI_SCHEME_PATTERN, mapped);
+      }
+      return await resolves(specifier);
+    }
+    const target = fromFileUrl(new URL(specifier, toFileUrl(importer)));
+    if (!(await isFileOnDisk(target))) return await resolves(target);
+    if (stringEndsWith(target, ".mdx")) return false;
+    if (!setHas(seen, target)) {
+      setAdd(seen, target);
+      primordialArrayPush(pending, target);
+    }
+    return pending.length <= MAX_MDX_MODULE_GRAPH_ENTRIES;
+  }
+
   for (let index = 0; index < pending.length; index++) {
     const filePath = pending[index]!;
-    const ext = jsxSourceExtension(filePath);
+    const ext = stringEndsWith(filePath, ".mjs") ? "js" : jsxSourceExtension(filePath);
     if (!ext) continue;
     const sourceCode = await readJsxImportSource(filePath, adapter, projectDir);
     if (sourceCode === undefined || !matches(PROJECT_SPECIFIER_HINT_PATTERN, sourceCode)) continue;
     const compiled = await compileProjectSource(sourceCode, ext);
-    for (const { n, d } of primordialArrayValues(await parseImports(compiled))) {
-      if (!n || d !== -1 || !matches(PROJECT_SPECIFIER_PATTERN, n)) continue;
-      if (stringStartsWith(n, "@/")) {
-        if (!(await resolves(n))) return true;
-        continue;
-      }
-      const target = fromFileUrl(new URL(n, toFileUrl(filePath)));
-      if (!(await isFileOnDisk(target))) {
-        if (!(await resolves(target))) return true;
-      } else if (!setHas(seen, target)) {
-        if (pending.length >= MAX_MDX_MODULE_GRAPH_ENTRIES) return false;
-        setAdd(seen, target);
-        primordialArrayPush(pending, target);
-      }
+    if (await hasUnresolvedProjectImport(compiled, (n) => resolvesFromSource(n, filePath))) {
+      return pending.length <= MAX_MDX_MODULE_GRAPH_ENTRIES;
     }
   }
   return false;

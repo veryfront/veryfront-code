@@ -279,6 +279,13 @@ const ESCAPED_FOLDER_FORMS: typeof LOCAL_FORMS = {
       "lib/mid.ts": `export { more } from "@/lib/more.ts";`,
     },
   },
+  "an alias in a nested ES module": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts": 'export { more as value } from "./mid.mjs";',
+      "lib/mid.mjs": 'export { more } from "@/lib/more.ts";',
+    },
+  },
   "a deeper nested extensionless import": {
     specifier: "data.ts",
     files: {
@@ -308,6 +315,15 @@ function escapedFolderCases(router: "app" | "pages", rsc: boolean): Case[] {
     mdx("vf-mdx-imports-"),
     ...["vf mdx imports-", "vf-mdx-größe-"].flatMap((prefix) => [
       mdx(prefix),
+      {
+        name: `load a nested MDX file in a project folder named "${prefix}"`,
+        render: () =>
+          renderLocalPage(router, rsc, {
+            [page]: mdxPage.replace("data.mdx", "data.ts"),
+            "lib/data.ts": 'export { default } from "./more.mdx";',
+            "lib/more.mdx": `<p>Value ${VALUE}</p>\n`,
+          }, prefix),
+      },
       ...Object.entries(ESCAPED_FOLDER_FORMS).map(([form, { specifier, files }]) => ({
         name: `load ${form} in a project folder named "${prefix}"`,
         render: () =>

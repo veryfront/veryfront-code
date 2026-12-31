@@ -139,6 +139,21 @@ describe("rewriteMdxProjectFileImports", () => {
     }
   });
 
+  it("checks a nested Deno alias in the scope of its importer", async () => {
+    const files = {
+      "deno.json": JSON.stringify({ scopes: { "./lib/sub/": { "@/": "./mapped/" } } }),
+      "lib/a b.ts": 'export { value } from "./sub/mid.ts";',
+      "lib/sub/mid.ts": 'export { value } from "@/value.ts";',
+    };
+    const { result, address } = await rewriteImport("lib/a%20b.ts", {
+      ...files,
+      "mapped/value.ts": 'export const value = "scoped";',
+    });
+    assertEquals(result, `import { value } from "${address}";`);
+    const missing = await rewriteImport("lib/a%20b.ts", files);
+    assertEquals(missing.result, `import { value } from "/_vf_modules/lib/a b.ts.js";`);
+  });
+
   it("follows the relative imports of escaped files that load in place", async () => {
     const more = { "lib/more.ts": `export const more = "more";` };
     const mid = (source: string) => ({
@@ -166,6 +181,21 @@ describe("rewriteMdxProjectFileImports", () => {
     ) {
       const { result, address } = await rewriteImport("lib/a%20b.ts", files);
       assertEquals(result, `import { value } from "${address}";`);
+    }
+  });
+
+  it("routes nested MDX and unresolved imports in ES modules through the loader", async () => {
+    for (
+      const [file, source] of [
+        ["more.mdx", "# More"],
+        ["mid.mjs", 'export * from "@/lib/more.ts";'],
+      ] as const
+    ) {
+      const { result } = await rewriteImport("lib/a%20b.ts", {
+        "lib/a b.ts": `import "./${file}";`,
+        [`lib/${file}`]: source,
+      });
+      assertEquals(result, `import { value } from "/_vf_modules/lib/a b.ts.js";`);
     }
   });
 
