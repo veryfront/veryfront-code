@@ -125,6 +125,7 @@ import type { ProjectWorkHandler } from "./project-work-handler.ts";
 import { installWorkerConsole, runWithWorkerConsole } from "./worker-console.ts";
 import { withoutServerOnlyVariables } from "./worker-project-env.ts";
 import { createWorkerExitControls } from "./worker-exit-controls.ts";
+import { installMemoryCacheStorage } from "./worker-memory-cache.ts";
 import { composeIsolatedPage, publishWorkerRenderReact } from "./worker-page-render.ts";
 import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
 import { snapshotApplicationIdentity } from "#veryfront/security/application-auth/identity.ts";
@@ -4941,10 +4942,16 @@ function handleWorkerBootstrapMessage(
   const bootstrap = requireRecordShape(
     message,
     ["type", "options", "controlPort"],
-    ["rendererModuleUrl"],
+    ["rendererModuleUrl", "cacheStorage"],
     "bootstrap",
   );
   if (readDataProperty(bootstrap, "type") !== "initialize-egress") return;
+  const cacheStorage = readOptionalDataProperty(bootstrap, "cacheStorage");
+  if (cacheStorage.present) {
+    if (cacheStorage.value !== "memory") return invalidWorkerRequest("cacheStorage");
+    // Set before any project module loads, so project code only sees this one.
+    installMemoryCacheStorage();
+  }
 
   const port = readDataProperty(bootstrap, "controlPort");
   if (!(port instanceof NativeMessagePort)) {

@@ -110,7 +110,11 @@ async function main(): Promise<void> {
     send(event.data);
   };
   channel.port1.onmessageerror = () => Deno.exit(EXIT_PROTOCOL);
-  worker.postMessage({ ...start.bootstrap, controlPort: channel.port2 }, [channel.port2]);
+  // The runner has no writable directory for Deno's own Cache API.
+  worker.postMessage(
+    { ...start.bootstrap, cacheStorage: "memory", controlPort: channel.port2 },
+    [channel.port2],
+  );
 
   for await (const message of frames) channel.port1.postMessage(message);
   // The host closed the connection: nothing is left to serve.

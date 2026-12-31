@@ -623,7 +623,9 @@ describe("project runner process", () => {
         const cache = await caches.open("runner-test");
         await cache.put("https://project.example/cached", new Response("from cache"));
         const hit = await cache.match("https://project.example/cached");
-        return new Response(await hit.text(), { status: 200 });
+        // Deno's own Cache API is an accessor that keeps its data on disk.
+        const inMemory = "value" in Object.getOwnPropertyDescriptor(globalThis, "caches");
+        return new Response(inMemory ? await hit.text() : "on disk", { status: 200 });
       }
     `;
     try {
@@ -641,7 +643,8 @@ describe("project runner process", () => {
         }
       });
 
-      // On disk, Deno aborts the runner when the sandbox denies the database.
+      // Should Deno's own Cache API be reached, it must not abort the runner
+      // when the sandbox denies it the database on disk.
       assertEquals(await Deno.readTextFile(record), "memory");
     } finally {
       await Deno.remove(directory, { recursive: true });
