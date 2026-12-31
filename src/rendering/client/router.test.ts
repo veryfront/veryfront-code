@@ -930,7 +930,10 @@ describe("rendering/client/VeryfrontRouter — soft same-route navigation", () =
 describe("built router ownership", () => {
   it("leaves boot and the navigator to the active hydration router", async () => {
     const restore = installDom("https://example.com/");
-    const globals = globalThis as unknown as { __veryfrontRouter?: unknown };
+    const globals = globalThis as unknown as {
+      __veryfrontRouter?: unknown;
+      veryFrontRouter?: unknown;
+    };
     try {
       globals.__veryfrontRouter = {};
       const calls: string[] = [];
@@ -944,7 +947,7 @@ describe("built router ownership", () => {
       router.destroy();
     } finally {
       delete globals.__veryfrontRouter;
-      delete globalThis.veryFrontRouter;
+      delete globals.veryFrontRouter;
       restore();
     }
   });
