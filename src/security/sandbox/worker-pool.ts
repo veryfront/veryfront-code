@@ -35,11 +35,12 @@
  * a thread or an in-flight slot its own caller holds.
  *
  * Handover: near its request or age limit, an API, data or page render worker
- * gets a successor, in a slot that is free, if one more stays free for each of
- * these kinds that has no worker yet. The successor takes one request,
- * and all new ones once it has finished that, or once the old worker stops
- * taking any. The old worker finishes what it runs. A project has at most one
- * handover per kind at a time. A successor that fails before it took a request
+ * gets a successor. The successor takes one request, and all new ones once it
+ * has finished that, or once the old worker stops taking any. The old worker
+ * finishes what it runs. Until then the two hold one slot between them, so
+ * that a handover never costs other work its worker. A project has at most one
+ * handover per kind at a time, and the pool `maxWorkersPerProject` in all.
+ * Memory and CPU limits count both workers. A successor that fails before it took a request
  * is tried again after a pause, a few times. Meanwhile the old worker may pass
  * its request and age limits by a tenth, but none of the other limits.
  *
@@ -523,7 +524,7 @@ interface PoolEntry {
   /** A failed import stays cached until this multiplexed worker becomes idle. */
   retireOnIdle: boolean;
   /** Set while this worker prepares to take over from `from`. */
-  warmUp?: { readonly from: PoolEntry; ready: boolean };
+  warmUp: { readonly from: PoolEntry; ready: boolean } | undefined;
   /** Successors started for this worker so far. */
   successorAttempts: number;
   /** No other one starts before this time. */
@@ -1261,6 +1262,7 @@ export class WorkerPool {
     renderer?: IsolatedSsrRendererAdmission,
     callerProjectKey?: string,
     kind: WorkerWorkKind = renderer ? "render" : "api",
+    successorOf?: PoolEntry,
   ): ProjectWorker {
     if (this.shuttingDown) {
       throw this.createOverloadError("Worker pool is shutting down");
@@ -1303,7 +1305,7 @@ export class WorkerPool {
     }
 
     const projectKey = callerProjectKey ?? projectKeyOf(projectId, normalizedReadPaths);
-    this.ensureCapacityForAdmission(projectKey, kind);
+    if (!successorOf) this.ensureCapacityForAdmission(projectKey, kind);
 
     const runner = getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) ? "process" : "worker";
     const permissions = buildWorkerPermissions(
@@ -1346,6 +1348,7 @@ export class WorkerPool {
       streamsRender: false,
       overdueRequests: 0,
       retireOnIdle: false,
+      warmUp: successorOf && { from: successorOf, ready: false },
       successorAttempts: 0,
       nextSuccessorAt: 0,
       handedOver: false,
@@ -1534,7 +1537,8 @@ export class WorkerPool {
     let draining: PoolEntry | undefined;
     let warming: PoolEntry | undefined;
     let settled = false;
-    for (let number = 1; number <= this.config.maxWorkersPerProject; number++) {
+    // One more than the slots, for a successor beside them.
+    for (let number = 1; number <= this.config.maxWorkersPerProject + 1; number++) {
       const key = number === 1 ? callerKey : `${callerKey}${SUCCESSOR_KEY_SEPARATOR}${number}`;
       const entry = this.pool.get(key);
       if (!entry) {
@@ -2237,7 +2241,7 @@ export class WorkerPool {
     const countWork = () => [...this.pool.values()].filter(isWork).length;
     if (countWork() < limit) return;
     const victim = this.findIdleVictim(isWork);
-    if (victim) this.requestRetirement(victim[0], victim[1], "project_worker_limit");
+    if (victim) this.retireVictim(...victim, "project_worker_limit");
     if (countWork() < limit) return;
     throw new WorkerPoolLimitError(
       "project_worker_limit",
@@ -2253,7 +2257,7 @@ export class WorkerPool {
       const victim = this.findIdleVictim((entry) =>
         entry.projectKey === projectKey && slotsOf(entry.kind) === slots
       );
-      if (victim) this.requestRetirement(victim[0], victim[1], "project_worker_limit");
+      if (victim) this.retireVictim(...victim, "project_worker_limit");
       if (this.countWorkers(slots, projectKey) >= limit) {
         throw new WorkerPoolLimitError(
           "project_worker_limit",
@@ -2265,7 +2269,7 @@ export class WorkerPool {
     if (this.countWorkers(slots) < this.config.maxPoolSize) return;
 
     const victim = this.findIdleVictim((entry) => slotsOf(entry.kind) === slots);
-    if (victim) this.requestRetirement(victim[0], victim[1], "capacity_lru");
+    if (victim) this.retireVictim(...victim, "capacity_lru");
 
     const size = this.countWorkers(slots);
     if (size >= this.config.maxPoolSize) {
@@ -2274,6 +2278,16 @@ export class WorkerPool {
         `Worker pool capacity reached (${size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
       );
     }
+  }
+
+  /** Free a worker's slot. An unused successor goes too, or it would take the slot over. */
+  private retireVictim(workerKey: string, entry: PoolEntry, reason: string): void {
+    for (const [key, other] of [...this.pool]) {
+      if (other.warmUp?.from === entry && other.activeRequests === 0) {
+        this.requestRetirement(key, other, reason);
+      }
+    }
+    this.requestRetirement(workerKey, entry, reason);
   }
 
   /** Requests a project has in flight across its workers of one kind. */
@@ -2320,11 +2334,18 @@ export class WorkerPool {
     return entry.streamsRender ? 1 : this.config.maxConcurrentRequestsPerWorker;
   }
 
+  /** During a handover one of the two workers holds no slot. */
+  private isBesideSlots(entry: PoolEntry): boolean {
+    const { warmUp } = entry;
+    return entry.handedOver || warmUp !== undefined &&
+        (entry.retirementRequested || this.pool.get(warmUp.from.workerKey) === warmUp.from);
+  }
+
   /** Workers that hold these slots, of one project or of all. */
   private countWorkers(slots: ReturnType<typeof slotsOf>, projectKey?: string): number {
     let count = 0;
     for (const entry of this.pool.values()) {
-      if (slotsOf(entry.kind) !== slots) continue;
+      if (slotsOf(entry.kind) !== slots || this.isBesideSlots(entry)) continue;
       if (projectKey === undefined || entry.projectKey === projectKey) count++;
     }
     return count;
@@ -2345,7 +2366,8 @@ export class WorkerPool {
     }
     let best: [string, PoolEntry] | undefined;
     for (const [projectId, entry] of this.pool) {
-      if (!eligible(entry) || (!this.isTerminal(entry) && this.isBusy(entry))) continue;
+      if (!eligible(entry) || this.isBesideSlots(entry)) continue;
+      if (!this.isTerminal(entry) && this.isBusy(entry)) continue;
       if (!best) {
         best = [projectId, entry];
         continue;
@@ -2477,33 +2499,25 @@ export class WorkerPool {
     return entry;
   }
 
-  /** Whether to start this worker's successor now, in slots nobody else has to give up. */
+  /** Whether to start this worker's successor now. */
   private needsSuccessor(entry: PoolEntry, callerKey: string): boolean {
     if (
       isProjectWorkKind(entry.kind) || entry.warmUp || entry.retireOnIdle ||
       entry.successorAttempts >= MAX_SUCCESSOR_ATTEMPTS || Date.now() < entry.nextSuccessorAt ||
       this.disposableEntries.has(callerKey)
     ) return false;
-    const missing = new Set<WorkerWorkKind>(["api", "data", "render"]);
+    let handovers = 0;
     for (const other of this.pool.values()) {
-      if (other.projectKey !== entry.projectKey) continue;
+      if (!this.isBesideSlots(other)) continue;
       // One handover at a time, so a project never has more than one extra busy thread.
-      if (other.kind === entry.kind && (other.handedOver || other.warmUp)) return false;
-      // One that takes no new requests can't answer such a call.
-      if (!other.handedOver && !other.retireOnIdle && !other.retirementRequested) {
-        missing.delete(other.kind);
-      }
+      if (other.projectKey === entry.projectKey && other.kind === entry.kind) return false;
+      handovers++;
     }
     const requests = Math.floor(this.config.maxRequestsPerWorker * HANDOVER_SHARE);
     const age = this.config.maxWorkerAgeMs * HANDOVER_SHARE;
     const isDue = requests > 0 && entry.worker.requestCount >= requests ||
       age > 0 && Date.now() - entry.createdAt >= age;
-    // These kinds call each other, so each one without a worker keeps a slot:
-    // the successor's first request may wait for such a call.
-    return isDue &&
-      this.countWorkers("other", entry.projectKey) + missing.size <
-        this.config.maxWorkersPerProject &&
-      this.countWorkers("other") + missing.size < this.config.maxPoolSize;
+    return isDue && handovers < this.config.maxWorkersPerProject;
   }
 
   /**
@@ -2527,13 +2541,14 @@ export class WorkerPool {
         renderer,
         from.projectKey,
         from.kind,
+        from,
       );
       successor = this.pool.get(free);
     } catch (error) {
       this.successorFailed(from, false);
       from.runInContext(() => logger.debug("Worker successor could not start", { error }));
     }
-    if (successor) void this.warmUpSuccessor(from, successor);
+    if (successor) void this.warmUpSuccessor(successor);
   }
 
   /**
@@ -2547,9 +2562,9 @@ export class WorkerPool {
       : Date.now() + SUCCESSOR_RETRY_MS * 2 ** (from.successorAttempts - 1);
   }
 
-  private async warmUpSuccessor(from: PoolEntry, successor: PoolEntry): Promise<void> {
-    const warmUp = { from, ready: false };
-    successor.warmUp = warmUp;
+  private async warmUpSuccessor(successor: PoolEntry): Promise<void> {
+    const { warmUp } = successor;
+    if (!warmUp) return;
     successor.healthCheckInFlight = true;
     try {
       // A process can start slowly on a busy server, and the old worker serves meanwhile.

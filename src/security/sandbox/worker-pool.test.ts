@@ -3013,77 +3013,89 @@ testSuite("WorkerPool - per-project limits", () => {
       await finish("r19", long);
     });
 
-    it("takes no slot from anyone for a successor", async () => {
-      const alone = await nearLimit("api", { maxWorkersPerProject: 1 });
-      assertEquals(alone.all().length, 1);
-      await alone.finish("r19", alone.long);
-
-      const neighbour = (created: WorkerPool, finish: Finish) =>
-        finish("neighbour", created.execute("scope-b", ["/tmp"], makeRequest("neighbour")));
-      const full = await nearLimit("api", { maxPoolSize: 4 }, {}, neighbour);
-      assertEquals(full.all().length, 2);
-      assertEquals(full.all()[0]!.terminateCalls, 0);
-      await full.finish("r19", full.long);
-    });
-
-    it("leaves a slot for each kind of request that a successor's own code can make", async () => {
-      const neighbour = (created: WorkerPool, finish: Finish) =>
-        finish("neighbour", created.execute("scope-b", ["/tmp"], makeRequest("neighbour")));
-      const tight = await nearLimit("data", { maxWorkersPerProject: 3 });
-      assertEquals(tight.all().length, 1);
-      await tight.finish("r19", tight.long);
-      const full = await nearLimit("data", { maxPoolSize: 4 }, {}, neighbour);
-      assertEquals(full.all().length, 2);
-      await full.finish("r19", full.long);
-
-      const { run, workerOf, finish, long } = await nearLimit("data");
-      const first = run("first");
-      const nested = (["api", "render"] as const).map((kind) =>
+    it("leaves every slot to other work during a handover", async () => {
+      const start = (created: WorkerPool, id: string, scope: string, projectKey: string) =>
         [
-          kind,
-          pool!.execute(`scope-${kind}`, ["/tmp"], KINDS[kind](kind), {
-            projectKey: "project-a",
-          }),
-        ] as const
-      );
+          id,
+          created.execute(scope, ["/tmp"], KINDS.api(id), { projectKey }),
+        ] as const;
+      const { run, all, workerOf, finish, long } = await nearLimit("data", {
+        maxPoolSize: 4,
+        maxWorkersPerProject: 3,
+        maxQueuedRequestsPerProject: 0,
+        maxWorkerThreadsPerProject: 3,
+      });
+      const first = run("first");
+      // The rest of the project's slots, then the rest of the pool's.
+      const others = [
+        start(pool!, "second", "scope-b", "project-a"),
+        start(pool!, "third", "scope-c", "project-a"),
+        start(pool!, "neighbour", "scope-d", "project-b"),
+      ];
       await settleTurns();
-      assertEquals(workerOf("first"), 1);
-      for (const [id, running] of nested) await finish(id, running);
+      assertEquals([workerOf("r19"), workerOf("first"), all().length], [0, 1, 5]);
+      await assertRejects(() => start(pool!, "fourth", "scope-e", "project-a")[1]);
+      for (const [id, running] of others) await finish(id, running);
       await finish("first", first);
       await finish("r19", long);
     });
 
-    it("counts no worker that takes no more requests as one for its kind", async () => {
-      for (const ending of [false, true]) {
-        const others: Array<readonly [string, Promise<unknown>]> = [];
-        const { run, all, workerOf, finish, long } = await nearLimit(
-          "data",
-          { maxPoolSize: 8 },
-          {},
-          async (created, finish) => {
-            const start = (kind: "api" | "render", id: string) =>
-              created.execute(`scope-${kind}`, ["/tmp"], KINDS[kind](id), {
-                projectKey: "project-a",
-              });
-            others.push(["render", start("render", "render")], ["api", start("api", "api")]);
-            const last = start("api", "last");
-            await settleTurns();
-            await finish("last", last, {
-              type: "error",
-              id: "last",
-              error: { message: "load", name: "Error" },
-              moduleFailed: ending,
-            });
-          },
-        );
-        const first = run("first");
-        await settleTurns();
-        assertEquals(all().length, ending ? 3 : 4);
-        assertEquals(workerOf("first") === workerOf("r19"), ending);
-        for (const [id, running] of others) await finish(id, running);
-        await finish("first", first);
-        await finish("r19", long);
-      }
+    it("hands over with a single slot", async () => {
+      const { run, all, workerOf, finish, long } = await nearLimit("api", {
+        maxPoolSize: 1,
+        maxWorkersPerProject: 1,
+      });
+      // The waiting successor holds no slot that others could take.
+      await assertRejects(
+        () => pool!.execute("scope-b", ["/tmp"], makeRequest("other"), { projectKey: "project-b" }),
+        WorkerPoolLimitError,
+      );
+      assertEquals(all().map(({ terminateCalls }) => terminateCalls), [0, 0]);
+      await finish("first", run("first"));
+      const later = run("later");
+      await settleTurns();
+      assertEquals([workerOf("later"), all().length], [1, 2]);
+      await finish("later", later);
+      await finish("r19", long);
+      assertEquals(pool!.getStats().poolSize, 1);
+    });
+
+    it("hands over a few workers at a time in the whole pool", async () => {
+      const others: Array<Promise<unknown>> = [];
+      const { run, all, finish, long } = await nearLimit(
+        "api",
+        { maxPoolSize: 4, maxWorkersPerProject: 1 },
+        {},
+        async (created, finish) => {
+          const run = (id: string) => created.execute("scope-b", ["/tmp"], makeRequest(id));
+          for (let number = 1; number <= 18; number++) {
+            await finish(`b${number}`, run(`b${number}`));
+          }
+          const busy = run("b19");
+          await settleTurns();
+          others.push(busy);
+        },
+      );
+      assertEquals(all().length, 3);
+      // Without a successor the limit is the plain one, with no tenth on top.
+      await finish("r20", run("r20"));
+      await assertRejects(() => run("over"), WorkerPoolLimitError);
+      await finish("b19", others[0]!);
+      await finish("r19", long);
+    });
+
+    it("frees the slot of an idle worker together with its unused successor", async () => {
+      const { all, finish, long } = await nearLimit("api", {
+        maxPoolSize: 1,
+        maxWorkersPerProject: 1,
+      });
+      await finish("r19", long);
+      await finish(
+        "neighbour",
+        pool!.execute("scope-b", ["/tmp"], makeRequest("neighbour"), { projectKey: "project-b" }),
+      );
+      assertEquals(all().map(({ terminateCalls }) => terminateCalls), [1, 1, 0]);
+      assertEquals(pool!.getStats().poolSize, 1);
     });
 
     it("stops both workers when their scope is evicted", async () => {
