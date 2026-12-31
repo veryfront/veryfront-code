@@ -156,6 +156,15 @@ export function snapshotPromptMCPConfig(
   return parsePromptMCPConfig(config);
 }
 
+/** Match the id Studio derives from the name, including file ids with underscores. */
+function matchesStudioPromptId(id: string, name: string): boolean {
+  const title = name.trim();
+  const slug = /^[a-z0-9][a-z0-9_-]*$/.test(title) && !title.endsWith("-")
+    ? title
+    : title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(?:^-)|(?:-$)/g, "") || "my-prompt";
+  return id === slug.slice(0, 128).replace(/-+$/, "");
+}
+
 /** Validate and snapshot the construction boundary without invoking caller code. */
 export function normalizePromptConfig(value: unknown): NormalizedPromptConfig {
   if (!isObjectRecord(value)) {
@@ -174,12 +183,16 @@ export function normalizePromptConfig(value: unknown): NormalizedPromptConfig {
       throw new TypeError("Prompt id must not be empty");
     }
   }
-  // Studio serializes the button name in suggestion when description is explicitly null.
-  // Normalize only static text here so public agent metadata never invokes getContent.
-  const studio = description.value === null && id.value !== undefined &&
-    typeof suggestion.value === "string" && suggestion.value.length > 0 &&
-    typeof content.value === "string" && content.value.length > 0;
-  const label = studio ? suggestion.value : description.value;
+  // Structured writes can omit a description. Only a matching Studio name identifies
+  // a label, so an unrelated starter never sends the prompt's instructions.
+  const staticId = description.value === null && typeof id.value === "string" &&
+      typeof suggestion.value === "string" && suggestion.value.length > 0 &&
+      typeof content.value === "string" && content.value.length > 0
+    ? id.value
+    : undefined;
+  const studio = staticId !== undefined && typeof suggestion.value === "string" &&
+    matchesStudioPromptId(staticId, suggestion.value);
+  const label = studio ? suggestion.value : staticId ?? description.value;
   if (typeof label !== "string") {
     throw new TypeError("Prompt description must be a string");
   }

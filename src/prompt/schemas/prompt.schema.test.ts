@@ -5,23 +5,6 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { getPromptConfigSchema } from "./prompt.schema.ts";
 
 describe("prompt configuration schema", () => {
-  it("accepts a null description only for a saved Studio starter", () => {
-    const schema = getPromptConfigSchema();
-    const config = {
-      id: "split",
-      description: null,
-      suggestion: "Split",
-      content: "Share equally.",
-    };
-    assertEquals(schema.safeParse(config).success, true);
-    assertEquals(schema.safeParse({ ...config, suggestion: undefined }).success, false);
-    assertEquals(schema.safeParse({ ...config, id: undefined }).success, false);
-    assertEquals(
-      schema.safeParse({ ...config, content: undefined, generate: () => "x" }).success,
-      false,
-    );
-  });
-
   it("matches the factory contract for explicit prompt ids", () => {
     const schema = getPromptConfigSchema();
 

@@ -1244,8 +1244,9 @@ The runtime resolves the reference when it serves the agent's metadata
 
 Studio saves the button name as the description and the request as both
 `suggestion` and `content`. For a saved Studio prompt with a null description,
-an explicit id and both strings, the factory uses `suggestion` as the name and
-the static `content` as the message.
+the factory uses `suggestion` as the name and static `content` as the message
+when the name produces the saved id. Otherwise it keeps the suggestion as
+the message and labels the button with the id.
 
 The runtime never renders the prompt's content for a starter, so a prompt
 needs a `suggestion` to show as one. The runtime leaves out a reference when no

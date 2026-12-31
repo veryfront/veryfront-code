@@ -12,6 +12,7 @@ import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
 import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 import { registerSkill } from "#veryfront/skill/registry.ts";
 import { prompt } from "#veryfront/prompt/factory.ts";
+import type { PromptConfig } from "#veryfront/prompt/types.ts";
 import { promptRegistry, promptRegistryInternal } from "#veryfront/prompt/registry.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import type { HandlerContext } from "#veryfront/types";
@@ -764,7 +765,14 @@ describe("prompt-reference suggestions", () => {
       const name = "Split the bill";
       promptRegistry.register(
         "split-the-bill",
-        prompt({ id: "split-the-bill", description: null, suggestion: name, content }),
+        prompt(
+          {
+            id: "split-the-bill",
+            description: null,
+            suggestion: name,
+            content,
+          } as unknown as PromptConfig,
+        ),
       );
       promptRegistry.register(
         "edited",
