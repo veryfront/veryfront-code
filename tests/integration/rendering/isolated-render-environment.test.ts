@@ -287,8 +287,7 @@ export default function Page() {
         assertEquals(logs[index]!.sort(), [
           'error: render {"password":[REDACTED]}',
           `info: late ${name}`,
-          // The page loads once for its data and once to render.
-          'info: top {"password":[REDACTED]}',
+          // A page without a data function loads only to render.
           'info: top {"password":[REDACTED]}',
         ]);
       }
