@@ -106,7 +106,7 @@ export async function handleRSCEndpoint(
     projectDir,
     projectId,
     projectSlug,
-    environment,
+    renderTarget,
     contentSourceId,
     releaseId,
     branch,
@@ -153,7 +153,7 @@ export async function handleRSCEndpoint(
   const refusal = rscServerExecutionRefusal(
     sub,
     allowHostProjectCodeExecution === true,
-    { projectId, environment },
+    renderTarget,
   );
   if (refusal !== undefined) {
     const unavailable = createErrorResponseFromDefinition(
@@ -368,7 +368,7 @@ export async function handleRSCEndpoint(
 function rscServerExecutionRefusal(
   sub: string,
   hostGranted: boolean,
-  target: PageRenderTarget,
+  target: PageRenderTarget | undefined,
 ): string | undefined {
   if (!isRscServerExecutionEndpoint(sub)) return undefined;
   if (!hostGranted) {

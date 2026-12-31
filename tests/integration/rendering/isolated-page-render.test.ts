@@ -547,7 +547,7 @@ export default function Plain() {
       const renderer = await createRenderer({ projectDir: context.projectDir, mode: "production" });
       const error = await assertRejects(() => render(renderer, ""));
 
-      assertStringIncludes(String((error as Error).message), "WORKER_ISOLATION_SSR");
+      assertStringIncludes(String((error as Error).message), "render only in its worker");
       assertStringIncludes(String((error as Error).message), "script pages");
     });
   });

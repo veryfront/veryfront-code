@@ -424,9 +424,22 @@ export default function Page({ value }) { ${run("page")} return <p>{value}</p>; 
         "execute",
         () => Promise.reject(new WorkerPoolLimitError("project_queue_full", "full")),
       );
-      const refused = await visit("/data");
-      await refused.body?.cancel();
-      assertEquals(refused.status, 503);
+      for (
+        const address of [
+          "/data",
+          "/_veryfront/data/data.json",
+          "/_veryfront/page-data/data.json",
+          "/_veryfront/pages/data.js",
+        ]
+      ) {
+        const refused = await visit(address);
+        await refused.body?.cancel();
+        const { status, headers } = refused;
+        assertEquals(
+          [address, status, headers.get("cache-control"), Number(headers.get("retry-after")) > 0],
+          [address, 503, "no-store", true],
+        );
+      }
       assertEquals(takeRuns(), []);
     });
   });

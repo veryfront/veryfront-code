@@ -34,8 +34,8 @@ const PREPARED_MODULE_CAPACITY_MESSAGE = "prepared-module retention capacity";
 /** A typed 503 naming what isolated rendering cannot serve yet. */
 export function isolatedRenderUnsupported(feature: string): Error {
   return PROJECT_EXECUTION_UNAVAILABLE.create({
-    detail: `WORKER_ISOLATION_SSR renders pages in the project worker, which does not ` +
-      `support ${feature} yet; the page fails closed instead of rendering on the host`,
+    detail: `This project's pages render only in its worker, which does not support ` +
+      `${feature} yet; the page fails closed instead of rendering on the host`,
   });
 }
 

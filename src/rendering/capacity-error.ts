@@ -8,6 +8,7 @@ import { unwrapDataResponseMetadataError } from "#veryfront/data/response-metada
 import { VeryfrontError } from "#veryfront/errors";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { SSRTimeoutError } from "#veryfront/react/compat/ssr-adapter/timeout.ts";
+import { type PageRenderTarget, rendersOnlyInWorker } from "./ssr-isolation-gate.ts";
 import { StreamTimeoutError, TimeoutError } from "./utils/stream-utils.ts";
 
 /** The failure that a render wrapped to carry response metadata or an error page. */
@@ -34,4 +35,17 @@ export function getCapacityError(error: unknown): Error | null {
 /** Whether a render or data load failed on capacity or a deadline, so a second try adds load. */
 export function isCapacityError(error: unknown): boolean {
   return getCapacityError(error) !== null;
+}
+
+/**
+ * The worker limit that stopped a page which renders nowhere else. Its data and
+ * script then answer like the page itself: with the limit's status and retry delay.
+ */
+export function getWorkerOnlyLimit(
+  error: unknown,
+  target: PageRenderTarget,
+): WorkerPoolLimitError | undefined {
+  if (!rendersOnlyInWorker(target)) return undefined;
+  const limit = getCapacityError(error);
+  return limit instanceof WorkerPoolLimitError ? limit : undefined;
 }

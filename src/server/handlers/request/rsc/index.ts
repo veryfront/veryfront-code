@@ -26,6 +26,7 @@ import {
   createHandlerDependencyPinningSource,
   getHandlerDependencyPinningIdentity,
 } from "#veryfront/server/handlers/utils/dependency-pinning-source.ts";
+import { pageRenderTargetOf } from "#veryfront/rendering/ssr-isolation-gate.ts";
 import { isHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
 
 export class RSCHandler extends BaseHandler {
@@ -77,7 +78,7 @@ export class RSCHandler extends BaseHandler {
             pathname,
             projectDir: ctx.projectDir,
             ...dependencyPinningIdentity,
-            environment: ctx.resolvedEnvironment ?? ctx.requestContext?.mode,
+            renderTarget: pageRenderTargetOf(ctx),
             dependencyPinningSource,
             adapter: ctx.adapter,
             config: ctx.config,
