@@ -1,8 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "../../../transforms/mdx/compiler/__tests__/content-processor-setup.ts";
-import { FakeTime } from "#std/testing/time";
+import { spy } from "#std/testing/mock";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { Semaphore } from "#veryfront/modules/react-loader/ssr-module-loader/concurrency/semaphore.ts";
 import { runInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { compileMDXLayouts } from "./compiler.ts";
 import type { LayoutItem, MdxBundle } from "#veryfront/types";
@@ -145,25 +146,25 @@ describe("rendering/layouts/utils/compiler", () => {
       assertEquals(layouts[1].bundle?.compiledCode, "compiled:mdx content");
     });
 
-    it("lets a background compile wait as long as it needs", async () => {
-      using time = new FakeTime();
-      const layouts = ["/a.mdx", "/b.mdx"].map((path) =>
-        ({ kind: "mdx", path }) as unknown as LayoutItem
-      );
+    it("compiles in the background one by one, without a place that has a time limit", async () => {
+      using places = spy(Semaphore.prototype, "tryAcquire");
+      const adapter = createMockAdapter({ "/a.mdx": "a", "/b.mdx": "b" });
       const compile = createMockCompileMDX();
-      const visitors = Promise.withResolvers<void>();
-      let error: unknown;
-      const done = runInBackground(() =>
-        compileMDXLayouts(layouts, async (...args) => {
-          await visitors.promise;
-          return await compile(...args);
-        }, createMockAdapter({ "/a.mdx": "a", "/b.mdx": "b" }))
-      ).catch((reason) => error = reason);
-      await time.tickAsync(10 * 60_000);
-      visitors.resolve();
-      await done;
-      assertEquals(error, undefined);
+      let running = 0;
+      const compileAlone: typeof compile = async (...args) => {
+        assertEquals(++running, 1);
+        const bundle = await compile(...args);
+        running--;
+        return bundle;
+      };
+      const make = () =>
+        ["/a.mdx", "/b.mdx"].map((path) => ({ kind: "mdx", path }) as unknown as LayoutItem);
+      const layouts = make();
+      await runInBackground(() => compileMDXLayouts(layouts, compileAlone, adapter));
       assertEquals(layouts.map(({ bundle }) => bundle?.compiledCode), ["compiled:a", "compiled:b"]);
+      assertEquals(places.calls.length, 0);
+      await compileMDXLayouts(make(), compile, adapter);
+      assertEquals(places.calls.length, 2);
     });
   });
 });
