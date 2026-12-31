@@ -41,12 +41,8 @@ const CODEX_SECURITY_SUMMARY_ROW = new RegExp(
     "Security Review",
   ),
 );
-// The bot has used several wordings for an exhausted quota, and it keeps the
-// remediation sentence free to change: on 22 Dec 2026 it answered "Codex usage
-// limits have been reached for code reviews. Please check with the admins of
-// this repo to increase the limits by adding credits." Match the opening claim
-// only, so a new remediation sentence cannot turn a quota notice back into a
-// silent wait for the review timeout.
+// Match the quota claim independently of the remediation sentence, so wording
+// changes cannot turn a quota notice into a silent wait for the review timeout.
 const CODEX_USAGE_LIMIT =
   /^(?:You have reached your Codex usage limits|Codex usage limits have been reached)\b/i;
 // The review bot bills the code review and the optional security review against
@@ -382,7 +378,7 @@ function parseCompletedCodexSummary(comment) {
   ) {
     lines.splice(2, 2, "## Codex Review Summary");
   }
-  // The connector now includes its separate security-review display in this
+  // The connector includes its separate security-review display in this
   // comment. It is never code-review proof: retain the exact Code Review row,
   // head resolution, pinned identity, epoch and later reaction requirements.
   let securityDisplay;

@@ -861,8 +861,8 @@ describe("agent/runtime/call-context", () => {
           '<project_context>\nproject_reference: "stale-project"\nbranch_id: "stale-branch"\n</project_context>\n\n<studio_tabs>\nActive tab: /projects\n</studio_tabs>',
       });
 
-      // A host that still restates the runtime's own facts (the shape Studio
-      // used to send) must not give the model a second, possibly stale project
+      // A host that restates the runtime's own facts must not give the model
+      // a second, possibly stale project
       // reference: the runtime's block is authoritative and the duplicate goes.
       const dynamic = messages[1]?.content ?? "";
       assertEquals(dynamic.match(/<project_context>/g)?.length, 1);

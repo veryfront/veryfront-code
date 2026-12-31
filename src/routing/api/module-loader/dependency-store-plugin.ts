@@ -88,8 +88,9 @@ const EMPTY_IMPORT_MAP = { imports: {} };
 const BUILTIN_MODULES: ReadonlySet<string> = new Set(NODE_BUILTINS);
 
 /** Packages the framework links itself; they never come from the store. */
-function isFrameworkLinked(name: string): boolean {
-  return name === "veryfront" || name === "zod" || name.startsWith("@opentelemetry/") ||
+function isFrameworkLinked(name: string, linkZod: boolean): boolean {
+  return name === "veryfront" || (!linkZod && name === "zod") ||
+    name.startsWith("@opentelemetry/") ||
     BUILTIN_MODULES.has(name);
 }
 
@@ -192,6 +193,8 @@ export interface DependencyStorePluginOptions {
   lockfile?: LockfileManager;
   /** Limit store linking to these packages, preserving installed project copies. */
   packages?: ReadonlySet<string>;
+  /** Bundle the project's zod instead of relying on host framework linkage. */
+  linkZod?: boolean;
   /** What this build may take from the store. */
   budget?: BuildBudgetOptions;
   /** The registry build targets of a render build, over a URL's own. */
@@ -345,7 +348,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     const parsed = parseEsmShUrl(resolveBareSpecifier(bare, EMPTY_IMPORT_MAP));
     if (parsed === null || !NPM_PACKAGE_NAME.test(parsed.packageName)) return null;
     const name = parsed.packageName;
-    if (isFrameworkLinked(name)) return null;
+    if (isFrameworkLinked(name, options.linkZod === true)) return null;
     if (options.packages && !options.packages.has(name)) return null;
     if (options.packages && await isInstalled(name)) return null;
 
@@ -362,6 +365,11 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     }
 
     const declared = declaredDependencies.get(name);
+    if (name === "zod" && options.linkZod && !inlineVersion && declared === undefined) {
+      throw new Error(
+        'Declare "zod" in package.json dependencies to select the shared version for this import.',
+      );
+    }
     if (!inlineVersion && declared !== undefined && !isRegistryVersion(declared)) return null;
     // A bare React name receives a default from resolveBareSpecifier. The
     // project declaration takes precedence over that generated default.

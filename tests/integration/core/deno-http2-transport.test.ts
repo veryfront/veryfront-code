@@ -1,10 +1,11 @@
+import { spy } from "#std/testing/mock";
 import { it } from "#veryfront/testing/bdd.ts";
 import { connect, constants } from "node:http2";
 import { connect as connectTcp } from "node:net";
 import type { EventEmitter } from "node:events";
 import { DenoAdapter } from "#veryfront/platform/adapters/runtime/deno/adapter.ts";
 import { DualProtocolServer } from "#veryfront/platform/adapters/runtime/node/dual-protocol-server.ts";
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
 
 async function bounded<T>(promise: Promise<T>): Promise<T> {
   const timeout = AbortSignal.timeout(2000);
@@ -490,6 +491,11 @@ for (const code of ["EADDRINUSE", "ENOTFOUND"]) {
       code,
       syscall: "getaddrinfo",
     });
+    // A parallel test can claim the port as soon as it is released. Observe
+    // the original listener instead of trying to bind its address again.
+    using listen = spy(DualProtocolServer.prototype, "listen");
+    using serve = spy(Deno, "serve");
+    let released = false;
     let port = 0;
     let caught: unknown;
     try {
@@ -499,6 +505,18 @@ for (const code of ["EADDRINUSE", "ENOTFOUND"]) {
         nodeWebSocketServerProvider: null,
         onListen(address) {
           port = address.port;
+          const server = listen.calls[0]?.returned;
+          if (server) {
+            const bound = server.address();
+            assert(bound && typeof bound === "object");
+            assertEquals(bound.port, port);
+            server.once("close", () => released = !server.listening && server.address() === null);
+          } else {
+            const native = serve.calls[0]?.returned;
+            assert(native);
+            assertEquals(native.addr.port, port);
+            void native.finished.then(() => released = true);
+          }
           throw failure;
         },
       });
@@ -507,9 +525,8 @@ for (const code of ["EADDRINUSE", "ENOTFOUND"]) {
     } finally {
       await runtime.shutdown();
     }
-    assertEquals(caught === failure, true);
+    assertStrictEquals(caught, failure);
     assert(port > 0);
-    const rebound = Deno.listen({ hostname: "127.0.0.1", port });
-    rebound.close();
+    assert(released, "The original listener did not close");
   });
 }

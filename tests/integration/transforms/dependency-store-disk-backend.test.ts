@@ -78,7 +78,7 @@ describe("disk dependency backend", () => {
     const config = new URL("../../../deno.json", import.meta.url);
 
     const outputs = await Promise.all(["one", "two", "three", "four"].map(async (value) => {
-      const { success, stdout, stderr } = await new Deno.Command(Deno.execPath(), {
+      const output = await new Deno.Command(Deno.execPath(), {
         args: [
           "run",
           "--allow-read",
@@ -93,12 +93,21 @@ describe("disk dependency backend", () => {
           value,
         ],
       }).output();
-      if (!success) throw new Error(new TextDecoder().decode(stderr));
-      return new TextDecoder().decode(stdout).trim();
+      return output;
     }));
 
-    assertEquals(new Set(outputs).size, 1);
-    assertEquals(await createDiskDependencyBackend(directory).get("index:test.1:abc"), outputs[0]);
+    const values = outputs.map(({ success, code, signal, stdout, stderr }) => {
+      const decoder = new TextDecoder();
+      const text = decoder.decode(stdout);
+      assertEquals(
+        success,
+        true,
+        `child exited with code ${code}, signal ${signal}\n${text}\n${decoder.decode(stderr)}`,
+      );
+      return text.trim();
+    });
+    assertEquals(new Set(values).size, 1);
+    assertEquals(await createDiskDependencyBackend(directory).get("index:test.1:abc"), values[0]);
     assertEquals(await readdir(join(directory, "index", "test.1")), ["abc"]);
   });
 

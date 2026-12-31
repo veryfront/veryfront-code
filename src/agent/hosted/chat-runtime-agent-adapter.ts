@@ -48,7 +48,7 @@ export type HostedChatRuntimeAgentAdapterInput = {
   projectSlug?: string;
   /**
    * @deprecated Ignored. Hosted auth tokens are scoped to first-party MCP and
-   * are no longer forwarded to the runtime agent context.
+   * are not forwarded to the runtime agent context.
    */
   authToken?: string;
   maxOutputTokens?: number;

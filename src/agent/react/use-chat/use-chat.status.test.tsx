@@ -312,10 +312,9 @@ describe("react/agent/useChat status lifecycle", () => {
 
   it("keeps the code of a refusal that answered before the stream opened", async () => {
     // The route that refuses a run with no provider credential answers 503 with
-    // NO_MODEL_CREDENTIALS (`createAgUiRequestErrorResponse`). The code used to
-    // be dropped here, so the chat could not tell a setup gap from a provider
-    // outage and offered "Try again" for a run that re-fails identically
-    // (issue-inbox#5914).
+    // NO_MODEL_CREDENTIALS (`createAgUiRequestErrorResponse`). Without the code
+    // the chat cannot tell a setup gap from a provider outage and offers
+    // "Try again" for a run that re-fails identically (issue-inbox#5914).
     const restoreDom = installDom();
     installMockFetch(() =>
       Promise.resolve(

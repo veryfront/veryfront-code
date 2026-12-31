@@ -1,9 +1,6 @@
 /**
- * Environment every Deno-run test process receives. This prefix used to be
- * retyped on roughly ten deno.json task lines and again as object literals in
- * run-test-file.ts and coverage-ci.ts; the copies had already started to
- * drift, so the runners now read this single constant and the task lines
- * carry no environment at all.
+ * Shared environment for every Deno-run test process, keeping task and
+ * single-file runners consistent.
  */
 export const DENO_TEST_ENV: Readonly<Record<string, string>> = Object.freeze({
   DENO_TESTING: "1",
@@ -211,6 +208,9 @@ export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
   "src/transforms/mdx/esm-module-loader/utils/source-spans.test.ts",
 ]);
 
+const PROJECT_CODE_MARKER_TEST =
+  "tests/integration/security/project-code-marker.test.ts";
+
 /**
  * Files that need a process of their own.
  *
@@ -274,6 +274,9 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/security/isolated-rag-store-api-route.test.ts",
   "tests/integration/security/isolated-route-agent-handoff.test.ts",
   "tests/integration/security/isolated-streaming-api-route.test.ts",
+  // The marker starts multiple source runners. Keep their deno cache writes
+  // apart from peer read audits and their fail-fast flag local to this file.
+  PROJECT_CODE_MARKER_TEST,
   "tests/integration/security/project-worker-environment.test.ts",
   "tests/integration/security/isolated-eval-runs.test.ts",
   "tests/integration/security/isolated-task-runs.test.ts",
@@ -325,6 +328,21 @@ export function partitionDenoSuiteFiles(
   }
   if (parallel.length > 0 || batches.length === 0) batches.push(parallel);
   return batches;
+}
+
+/**
+ * Starting all remaining marker servers outlasts the batch monitor's grace
+ * period. Let Deno print the first assertion before the monitor interrupts it.
+ */
+export function denoBatchFailureFlags(
+  files: readonly string[],
+  flags: readonly string[],
+): string[] {
+  if (files.length !== 1 || files[0] !== PROJECT_CODE_MARKER_TEST) return [];
+  const explicit = flags.some((arg) =>
+    arg === "--fail-fast" || arg.startsWith("--fail-fast=")
+  );
+  return explicit ? [] : ["--fail-fast"];
 }
 
 /** Whether a batch may use Deno's parallel module workers. */
