@@ -9,6 +9,7 @@ import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/as
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { resolveModuleFile } from "./file-finder.ts";
+import { asyncLocalStorage } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 
 import { API_CLIENT_ERROR } from "#veryfront/errors";
 import type { VeryfrontApiClient } from "#veryfront/platform/adapters/veryfront-api-client/index.ts";
@@ -72,7 +73,168 @@ async function assertResolvedModuleFile(
   );
 }
 
+function sourceGraph(source?: string) {
+  let reads = 0;
+  const adapter = {
+    ...mockAdapter,
+    fs: {
+      ...mockAdapter.fs,
+      getSourceSnapshotIdentity: () => "release:project:one",
+      getSourceSnapshotVersion: () => 1,
+    },
+  };
+  const readers = {
+    project: (path: string) => {
+      reads++;
+      if (path.startsWith("src/") && path.endsWith(".tsx")) return Promise.resolve(source ?? path);
+      return Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    },
+    framework: () => Promise.resolve(""),
+  };
+  const load = async (id: number) => {
+    const path = `lib/Tool${id}.tsx`;
+    const result = await resolveModuleFile(`_vf_modules/${path}.js`, adapter, undefined, readers);
+    assertEquals(result?.sourceCode, source ?? `src/${path}`);
+  };
+  return { load, reads: () => reads };
+}
+
 describe("resolveModuleFile", () => {
+  it("retains all src fallbacks resolved concurrently on the first load", async () => {
+    const { load, reads } = sourceGraph();
+    const batch = () => Promise.all(Array.from({ length: 16 }, (_, id) => load(id)));
+    await batch();
+    const cold = reads();
+    assertEquals(cold > 16, true);
+    await batch();
+    assertEquals(reads() - cold, 0, "warm concurrent storage calls");
+  });
+
+  it("reuses src fallbacks across a graph larger than one batch", async () => {
+    const { load, reads } = sourceGraph();
+    for (let id = 0; id < 17; id++) await load(id);
+    const cold = reads();
+    assertEquals(cold > 17, true);
+    for (let id = 0; id < 17; id++) await load(id);
+    assertEquals(reads() - cold, 0, "warm sequential storage calls");
+  });
+
+  it("evicts the least recently read source when the byte budget fills", async () => {
+    // Eight 1.9 Mi-character sources fit in 32 MiB at two bytes per character.
+    const { load, reads } = sourceGraph("x".repeat(1_990_000));
+    for (let id = 0; id < 7; id++) await load(id);
+    await Promise.all([load(7), load(7)]);
+    const full = reads();
+    await load(0);
+    assertEquals(reads(), full, "duplicate inserts occupy one entry");
+    await load(8);
+    const afterEviction = reads();
+    await load(0);
+    assertEquals(reads(), afterEviction, "recently used source survives");
+    await load(1);
+    assertEquals(reads() > afterEviction, true, "least recently used source is read again");
+  });
+
+  it("caches source-qualified src fallback bytes per project, release and snapshot", async () => {
+    let identity = "release:project-a:one";
+    let version = 1;
+    let failure = true;
+    let present = false;
+    let calls = 0;
+    const files = new Map([["src/lib/Tool.tsx", "source"]]);
+    const read = (path: string): Promise<string> => {
+      calls++;
+      if (failure) return Promise.reject(new Error("temporary storage failure"));
+      if (present && files.has(path)) return Promise.resolve(files.get(path)!);
+      return Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    };
+    const adapter = {
+      ...mockAdapter,
+      fs: {
+        ...mockAdapter.fs,
+        resolveFile: () => Promise.resolve(null),
+        getSourceSnapshotIdentity: () => identity,
+        getSourceSnapshotVersion: () => version,
+      },
+    };
+    const readers = { project: read, framework: () => Promise.resolve("") };
+    const load = () =>
+      resolveModuleFile("_vf_modules/lib/Tool.tsx.js", adapter, undefined, readers);
+    await assertRejects(load, Error, "temporary storage failure");
+    failure = false;
+    assertEquals(await load(), null);
+    present = true;
+    calls = 0;
+    assertEquals((await load())?.sourceCode, "source");
+    const coldCalls = calls;
+    assertEquals(coldCalls > 1, true, "cold lookup probes fallback candidates");
+    calls = 0;
+    assertEquals((await load())?.sourceCode, "source");
+    assertEquals(calls, 0, "warm load makes no storage calls");
+    for (const next of ["release:project-a:two", "release:project-b:two"]) {
+      identity = next;
+      calls = 0;
+      await load();
+      assertEquals(calls, coldCalls, "project and release changes resolve again");
+    }
+    version++;
+    files.set("lib/Tool.tsx", "new exact source");
+    calls = 0;
+    assertEquals((await load())?.sourceCode, "new exact source");
+    assertEquals(calls, 1, "new snapshots prefer newly added exact files");
+  });
+
+  it("keeps cached source reads in their request authority and stable snapshot", async () => {
+    let version = 1;
+    let calls = 0;
+    let advance = true;
+    const read = () => {
+      calls++;
+      if (advance) version++;
+      return Promise.resolve("source");
+    };
+    const adapter = {
+      ...mockAdapter,
+      fs: {
+        ...mockAdapter.fs,
+        getSourceSnapshotIdentity: () => "release:project:one",
+        getSourceSnapshotVersion: () => version,
+      },
+    };
+    const load = (token: string) =>
+      asyncLocalStorage.run({
+        token,
+        projectSlug: "project",
+        productionMode: true,
+      }, () =>
+        resolveModuleFile("_vf_modules/lib/Tool.tsx.js", adapter, undefined, {
+          project: read,
+          framework: () => Promise.resolve(""),
+        }));
+    await load("test-reader-a");
+    advance = false;
+    await load("test-reader-a");
+    assertEquals(calls, 2, "a snapshot change during reading must not populate the cache");
+    await load("test-reader-a");
+    assertEquals(calls, 2);
+    await load("test-reader-b");
+    assertEquals(calls, 3, "different request authorities read independently");
+    await load("test-reader-a");
+    assertEquals(calls, 3);
+  });
+
+  it("reads source-qualified files again without snapshot metadata", async () => {
+    let calls = 0;
+    const readers = {
+      project: () => Promise.resolve(String(++calls)),
+      framework: () => Promise.resolve(""),
+    };
+    const load = () =>
+      resolveModuleFile("_vf_modules/lib/Tool.tsx.js", mockAdapter, undefined, readers);
+    assertEquals((await load())?.sourceCode, "1");
+    assertEquals((await load())?.sourceCode, "2");
+  });
+
   for (const [extension, sibling] of [[".ts", ".tsx"], [".js", ".jsx"]]) {
     it(`uses exact hosted published reads for ${extension} references`, async () => {
       const source = `components/Counter${extension}`;
