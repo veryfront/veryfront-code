@@ -1657,6 +1657,83 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       }
     });
 
+    it("keeps sharing a build after the first request for it gave up", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "slow.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const { adapter: counted } = snapshotAdapter({
+        fingerprint: "fingerprint-1",
+        identity: "branch:reuse-slow",
+      });
+      const hold = Promise.withResolvers<void>();
+      let builds = 0;
+      const slow = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          async readFile(path: string) {
+            if (basename(path) === basename(modulePath)) builds++;
+            await hold.promise;
+            return await counted.fs.readFile(path);
+          },
+        },
+      } as RuntimeAdapter;
+      const prepare = () =>
+        prepareHandlerModule({ projectDir, modulePath, adapter: slow, config: undefined });
+      const impatient = new ProjectBuildLimiter({ buildBudgetMs: 50 });
+      const previous = __setProjectBuildLimiterForTests(impatient);
+      try {
+        await assertRejects(prepare, ProjectBuildLimitError);
+        const buildsOfFirst = builds;
+        // A later request waits its own time for the same build.
+        await assertRejects(prepare, ProjectBuildLimitError);
+        assertEquals([buildsOfFirst, builds], [1, 1]);
+      } finally {
+        hold.resolve();
+        __setProjectBuildLimiterForTests(previous);
+        impatient.close();
+      }
+    });
+
+    it("builds for a waiting request when the first one got no place", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "wanted.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const { adapter: counted } = snapshotAdapter({
+        fingerprint: "fingerprint-1",
+        identity: "branch:reuse-no-place",
+      });
+      const prepare = () =>
+        prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
+      const refusal = Promise.withResolvers<never>();
+      let runs = 0;
+      class RefusingFirst extends ProjectBuildLimiter {
+        override run<T>(...args: Parameters<typeof ProjectBuildLimiter.prototype.run<T>>) {
+          return runs++ === 0 ? refusal.promise : super.run(...args);
+        }
+        // The second request waits by now, so the first can be refused.
+        override waitFor<T>(work: Promise<T>, startedAt?: number) {
+          if (startedAt !== undefined) {
+            refusal.reject(new ProjectBuildLimitError("No place in time"));
+          }
+          return super.waitFor(work, startedAt);
+        }
+      }
+      const limiter = new RefusingFirst();
+      const previous = __setProjectBuildLimiterForTests(limiter);
+      try {
+        const [first, second] = await Promise.allSettled([prepare(), prepare()]);
+        assert(first.status === "rejected" && first.reason instanceof ProjectBuildLimitError);
+        assert(second.status === "fulfilled");
+        assertEquals(runs, 2);
+      } finally {
+        __setProjectBuildLimiterForTests(previous);
+        limiter.close();
+      }
+    });
+
     it("goes on without reuse when the snapshot is not named in time", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();

@@ -358,9 +358,24 @@ export class ProjectBuildLimiter {
     this.limits = { ...DEFAULT_PROJECT_BUILD_LIMITS, ...limits };
   }
 
-  /** The longest that a build, or finding one to reuse, may take. */
-  get buildBudgetMs(): number {
-    return this.limits.buildBudgetMs;
+  /**
+   * Wait for work that takes no place, such as the build of another request,
+   * for as long as a build may take from `startedAt` on. The work goes on.
+   */
+  async waitFor<T>(work: Promise<T>, startedAt = performance.now()): Promise<T> {
+    const controller = new AbortController();
+    const { buildBudgetMs } = this.limits;
+    const left = Math.max(0, startedAt + buildBudgetMs - performance.now());
+    const budget = new BuildBudget(left, 0, () => {
+      controller.abort(
+        new ProjectBuildLimitError(`API route build exceeded its ${buildBudgetMs} ms budget`),
+      );
+    });
+    try {
+      return await raceAbort(work, controller.signal);
+    } finally {
+      budget.end();
+    }
   }
 
   /**
