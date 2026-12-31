@@ -195,6 +195,7 @@ function compactPhonePattern(): RegExp {
   const tokens = [
     String.raw`(?<![\w+.-])([a-z][a-z\d+.-]*:\\?/\\?/)`,
     String.raw`(?<![\w+.:/-])-?${operand}(?:[ \t]*\+${operand})+`,
+    String.raw`=[ \t]*\([ \t]*\w+(?:[ \t]*[-+*/][ \t]*\w+)*[ \t]*\)[ \t]+\+\d+`,
     String.raw`\b[a-z_]\w*\[\d+\][ \t]+\+\d+`,
     String.raw`(?<![\w)\]+-])(${number})`,
   ];
@@ -232,12 +233,19 @@ const FIRST_CONTENT = /[^ \t]/;
 const FENCE_END = /^[ \t\r]*$/;
 const CODE_DELIMITERS = privateMatcher(/\x60+/g);
 const DIFF_HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
-const PAREN_SUM = /^\([A-Za-z_]\w*\)[ \t]+\+\d+/;
-const SOURCE_CALL = /^\+?[ \t]*[A-Za-z_$][\w$.]*[ \t]*\(.*\)[ \t]*[;{][ \t]*$/;
+const INFIX = String.raw`\([ \t]*\w+(?:[ \t]*[-+*/][ \t]*\w+)+[ \t]*\)`;
+const SUM_SUFFIX = String.raw`[ \t]+\+\d+`;
+const PAREN_SUM = new RegExpConstructor(
+  String.raw`^[ \t]*(?:(?:${INFIX}|\d+/\d+)${SUM_SUFFIX}|\([a-z_]\w*\)${SUM_SUFFIX}(?=[,;]))`,
+);
+const SOURCE_CALL = /^\+?[ \t]*[A-Za-z_$][\w$.]*\(.*\)(?:[ \t]*[;{])?[ \t]*$/;
+const CONTROL_FLOW = /^\+?[ \t]*(?:if|while|switch)[ \t]*\(.*\)[ \t]*\{[ \t]*$/;
 const INDENTED_ASSIGNMENT = /^\+[ \t]+[A-Za-z_$][\w$]*[ \t]*=.*;[ \t]*$/;
 const SOURCE_RETURN = /^\+?[ \t]*(?:return|throw|yield)[ \t]+\+\d+;[ \t]*$/;
-const DECLARATION = /^[ \t]*(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=/;
-const ADDED_ASSIGNMENT = /^\+(?:[ \t]*(?:const|let|var)[ \t]+)?[A-Za-z_$][\w$]*[ \t]*=/;
+const BINDING = String.raw`[A-Za-z_$][\w$]*[ \t]*(?::[ \t]*[\w$.]+[ \t]*)?=`;
+const KEYWORD = String.raw`[ \t]*(?:const|let|var)[ \t]+`;
+const DECLARATION = new RegExpConstructor(String.raw`^${KEYWORD}${BINDING}`);
+const ADDED_ASSIGNMENT = new RegExpConstructor(String.raw`^\+(?:${KEYWORD})?${BINDING}`);
 
 interface CodeContext {
   lineStart: boolean;
@@ -328,6 +336,7 @@ const SOURCE_STATEMENTS = [
   DECLARATION,
   ADDED_ASSIGNMENT,
   SOURCE_CALL,
+  CONTROL_FLOW,
   SOURCE_RETURN,
   INDENTED_ASSIGNMENT,
 ];
@@ -783,7 +792,7 @@ export function createStreamingPIIFilter(json = false) {
     };
   }
   const boundary = /[^A-Z0-9_@.%+():/?=&[\]`\\\s-]|(?<![0-9)\]])\s/iy;
-  const declarationPrefix = /(?<=\b(?:const|let|var|return|throw|yield))[ \t]/y;
+  const declarationPrefix = /(?<=\b(?:const|let|var|return|throw|yield)|=)[ \t]/y;
   const urlPrefix = /:\\?\/\\?\/$/;
   const urlEnd = /[\s<>"`|{}^]/;
   let inUrl = false;
@@ -840,7 +849,9 @@ export function createStreamingPIIFilter(json = false) {
           holdLine = false;
           if (code === 13) continue;
         } else {
-          if (code === 126 && prefix) holdLine = true;
+          if ((code === 126 && prefix) || (code === 40 && pending[index - 1] === "=")) {
+            holdLine = true;
+          }
           if (code === 96) {
             ticks++;
             if (prefix && ticks >= 3) holdLine = true;
@@ -852,7 +863,7 @@ export function createStreamingPIIFilter(json = false) {
             ticks = 0;
             prefix = false;
           }
-          if (prefix && (code === 43 || code === 64)) holdLine = true;
+          if (prefix && (code === 40 || code === 43 || code === 64)) holdLine = true;
           if (prefix && applyRegExp(regexpExec, listPrefix, [pending[index]])) continue;
           prefix = false;
         }
