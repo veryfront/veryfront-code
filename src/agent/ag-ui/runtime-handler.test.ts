@@ -1,12 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
 import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
-import {
-  __setAgentAvatarUrlFetchForTests,
-  clearAgentAvatarUrlCache,
-} from "../runtime/agent-avatar-url.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { RunResumeSessionManager } from "../index.ts";
 import { createAgUiRuntimeHandler } from "./runtime-handler.ts";
@@ -176,46 +171,34 @@ describe("agent/ag-ui-runtime-handler", () => {
     assertStringIncludes(body, "event: TextMessageContent");
   });
 
-  it("sends a signed URL for a generated agent avatar in run events", async () => {
-    clearAgentAvatarUrlCache();
+  it("sends a generated agent avatar's own URL in run events", async () => {
     const testAgent = createTestAgent();
-    const avatarUrl = `${new URL(getApiBaseUrlEnv()).origin}/projects/demo-project/uploads/${
+    const avatarUrl = `https://api.example.com/projects/demo-project/uploads/${
       encodeURIComponent("assets/agents/assistant-1/avatar-0123456789abcdef01234567.svg")
     }`;
-    const signedUrl = "https://storage.example.com/avatar.svg?signature=abc";
     testAgent.agent.config.avatarUrl = avatarUrl;
     const handler = createAgUiRuntimeHandler({ agent: testAgent.agent });
 
-    __setAgentAvatarUrlFetchForTests(() =>
-      Promise.resolve(Response.json({ signed_url: signedUrl }))
-    );
-    let body: string;
-    try {
-      body = await runWithRuntimeRequestContext(
-        { projectSlug: "demo-project", token: "project-token", productionMode: true },
-        async () => {
-          const response = await handler(
-            new Request("http://localhost/api/ag-ui", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                threadId: crypto.randomUUID(),
-                runId: "run_avatar_1",
-                messages: [{ id: "user-1", role: "user", content: "Hello" }],
-              }),
+    const body = await runWithRuntimeRequestContext(
+      { projectSlug: "demo-project", token: "project-token", productionMode: true },
+      async () => {
+        const response = await handler(
+          new Request("http://localhost/api/ag-ui", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              threadId: crypto.randomUUID(),
+              runId: "run_avatar_1",
+              messages: [{ id: "user-1", role: "user", content: "Hello" }],
             }),
-          );
-          return await response.text();
-        },
-      );
-    } finally {
-      __setAgentAvatarUrlFetchForTests(undefined);
-    }
-    clearAgentAvatarUrlCache();
+          }),
+        );
+        return await response.text();
+      },
+    );
 
     assertStringIncludes(body, '"agentName":"assistant-1"');
-    assertStringIncludes(body, `"agent_avatar_url":${JSON.stringify(signedUrl)}`);
-    assertEquals(body.includes(JSON.stringify(avatarUrl)), false);
+    assertStringIncludes(body, `"agent_avatar_url":${JSON.stringify(avatarUrl)}`);
   });
 
   it("hands parsed runtime requests to a custom execute hook", async () => {
