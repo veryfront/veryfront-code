@@ -369,6 +369,17 @@ interface RenderBuildOptions {
   renderClientBoundaries?: boolean;
 }
 
+/** An analyzer that waits for `giveWay` before each file. */
+function withGiveWay(analyze: SourceAnalyzer, giveWay: () => Promise<void>): SourceAnalyzer {
+  return Object.assign(async (source: string, options: SourceParseOptions) => {
+    await giveWay();
+    return await analyze(source, options);
+  }, {
+    locateImportMeta: analyze.locateImportMeta,
+    analyzePatterns: analyze.analyzePatterns,
+  });
+}
+
 function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
@@ -412,15 +423,7 @@ function prepareWorkerModule(
             background || giveWay ? backgroundBuildKey(projectKey) : projectKey,
             ({ analyze, signal }) =>
               build(
-                giveWay
-                  ? Object.assign(async (code: string, parse: SourceParseOptions) => {
-                    await giveWay(signal);
-                    return await analyze(code, parse);
-                  }, {
-                    locateImportMeta: analyze.locateImportMeta,
-                    analyzePatterns: analyze.analyzePatterns,
-                  })
-                  : analyze,
+                giveWay ? withGiveWay(analyze, () => giveWay(signal)) : analyze,
               ),
             startedAt,
           ));
@@ -3135,7 +3138,7 @@ export function __clearTranspiledModuleSourceCacheForTests(): void {
   transpiledPageSources.clear();
   transpiledModuleSourceFailures.clear();
   transpiledModuleSourceBuilds.clear();
-  transpiledModuleSourceGeneration += 1;
+  keepableBuilds.clear();
 }
 
 const REUSE_KEY_SEPARATOR = "\u0000";
@@ -3206,8 +3209,8 @@ interface SharedBuild {
 
 /** Builds in progress, so concurrent requests for one module share a build. */
 const transpiledModuleSourceBuilds = new Map<string, SharedBuild>();
-/** Advanced by every invalidation, so a build that began before one is not kept. */
-let transpiledModuleSourceGeneration = 0;
+/** Keys of builds in progress. An invalidation of their project removes them, so they are not kept. */
+const keepableBuilds = new Set<{ readonly key: string }>();
 
 /**
  * Drop a project's reusable builds. A build also reads things the snapshot
@@ -3217,27 +3220,25 @@ let transpiledModuleSourceGeneration = 0;
 export function clearTranspiledModuleSourcesForProject(
   projectIdentities: readonly (string | undefined)[],
 ): void {
-  transpiledModuleSourceGeneration += 1;
-  const prefixes: string[] = [];
-  for (const identity of projectIdentities) {
-    if (identity) prefixes.push(`project:${identity}${REUSE_KEY_SEPARATOR}`);
+  const prefixes = projectIdentities.filter(Boolean).map((identity) =>
+    `project:${identity}${REUSE_KEY_SEPARATOR}`
+  );
+  // Without a name it can be any project's.
+  if (prefixes.length === 0) return keepableBuilds.clear();
+  const isTheirs = (key: string) => prefixes.some((prefix) => key.startsWith(prefix));
+  // Deleting the entry an iteration is on is safe for a Set and a Map.
+  for (const build of keepableBuilds) {
+    // A build outside of a named project can belong to any.
+    if (isTheirs(build.key) || !build.key.startsWith("project:")) keepableBuilds.delete(build);
   }
-  if (prefixes.length === 0) return;
-  for (const sources of [transpiledModuleSources, transpiledPageSources]) {
-    const stale: string[] = [];
-    for (const key of sources.keys()) {
-      if (prefixes.some((prefix) => key.startsWith(prefix))) stale.push(key);
-    }
-    for (const key of stale) sources.delete(key);
+  for (const builds of [transpiledModuleSources, transpiledPageSources]) {
+    for (const key of [...builds.keys()].filter(isTheirs)) builds.delete(key);
   }
-  const staleFailures: string[] = [];
-  for (const key of transpiledModuleSourceFailures.keys()) {
-    if (prefixes.some((prefix) => key.startsWith(prefix))) staleFailures.push(key);
+  for (const key of [...transpiledModuleSourceFailures.keys()].filter(isTheirs)) {
+    transpiledModuleSourceFailures.delete(key);
   }
-  for (const key of staleFailures) transpiledModuleSourceFailures.delete(key);
-  // Deleting the entry a Map iteration is on is safe.
   for (const key of transpiledModuleSourceBuilds.keys()) {
-    if (prefixes.some((prefix) => key.startsWith(prefix))) transpiledModuleSourceBuilds.delete(key);
+    if (isTheirs(key)) transpiledModuleSourceBuilds.delete(key);
   }
 }
 
@@ -3302,13 +3303,14 @@ async function startSharedBuild(options: {
   lasting: boolean;
 }): Promise<BuiltModule> {
   const { key, adapter, scope, sources, runBuild, build, startedAt, lasting } = options;
-  const generation = transpiledModuleSourceGeneration;
+  const keepable = { key };
+  keepableBuilds.add(keepable);
   // The source may have moved on while the build read it. Keep the outcome
   // only if the snapshot it started from is still the current one and no
   // invalidation arrived meanwhile.
   const stillCurrent = async () =>
     await currentTranspiledModuleSourceKey(adapter, scope) === key &&
-    generation === transpiledModuleSourceGeneration;
+    keepableBuilds.has(keepable);
   const refusalsBefore = projectBuildLimitRefusalCount();
   const { promise: built, resolve, reject } = Promise.withResolvers<BuiltModule>();
   const entry: SharedBuild = { built, limited: false, failed: false };
@@ -3336,6 +3338,7 @@ async function startSharedBuild(options: {
         transpiledModuleSourceFailures.set(key, { error });
       }
     } finally {
+      keepableBuilds.delete(keepable);
       forget();
     }
   };
@@ -3370,14 +3373,20 @@ async function buildAndKeepPage(
   scope: readonly string[],
   build: () => Promise<BuiltModule>,
 ): Promise<BuiltModule> {
-  const generation = transpiledModuleSourceGeneration;
   const key = await currentTranspiledModuleSourceKey(adapter, scope);
-  const result = await build();
-  if (
-    key !== undefined && await currentTranspiledModuleSourceKey(adapter, scope) === key &&
-    generation === transpiledModuleSourceGeneration
-  ) transpiledPageSources.set(key, result, LASTING_BUILD_MS);
-  return result;
+  if (key === undefined) return await build();
+  const keepable = { key };
+  keepableBuilds.add(keepable);
+  try {
+    const result = await build();
+    if (
+      await currentTranspiledModuleSourceKey(adapter, scope) === key &&
+      keepableBuilds.has(keepable)
+    ) transpiledPageSources.set(key, result, LASTING_BUILD_MS);
+    return result;
+  } finally {
+    keepableBuilds.delete(keepable);
+  }
 }
 
 /** An adapter that fails to name its snapshot in time has not proven it: no reuse. */
@@ -3451,45 +3460,51 @@ function suppliedDependenciesKey(
   );
 }
 
+type TranspiledModuleOptions =
+  & Omit<Parameters<typeof buildTranspiledModuleSourceUncached>[0], "analyze">
+  & { background?: boolean; finishedOnly?: boolean; lasting?: boolean };
+
+/** What tells one build from another, or `undefined` when that cannot be told. */
+function reusedBuildScope(options: TranspiledModuleOptions, isPage: boolean): string[] | undefined {
+  const contentKey = contentInputsKey(options.renderContent);
+  // Resolved decorator options come from outside the source snapshot, so the
+  // reuse key does not describe them.
+  if (options.resolvedDecoratorOptions !== undefined || contentKey === undefined) return undefined;
+  return [
+    buildProjectKey(options.projectDir),
+    pathHelper.resolve(options.projectDir),
+    pathHelper.resolve(options.modulePath),
+    options.frameworkLinkage,
+    reusedBuildKind(options),
+    options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
+    suppliedConfigKey(options.config),
+    options.workerRender && options.renderClientBoundaries && isRSCEnabled(options.config)
+      ? "rsc-boundaries"
+      : "plain-render",
+    suppliedDependenciesKey(options.renderDependencies),
+    options.acceptVariableKeys === true ? "variable-keys" : "checked-keys",
+    frameKeyParts((options.renderLayoutPaths ?? []).map((path) => pathHelper.resolve(path))),
+    contentKey,
+    // A request must not get the failure of a build that reads less.
+    ...(options.background && !isPage ? ["background"] : []),
+  ];
+}
+
 /**
  * Build a module, or reuse the build of the same module from the same source.
  * Only a build runs through `runBuild`, so requests that wait for the build of
  * another one take none of the project's places.
  */
 async function buildTranspiledModuleSource(
-  options:
-    & Omit<Parameters<typeof buildTranspiledModuleSourceUncached>[0], "analyze">
-    & { background?: boolean; finishedOnly?: boolean; lasting?: boolean },
+  options: TranspiledModuleOptions,
   runBuild: RunModuleBuild,
 ): Promise<string> {
   const isPage = options.renderStylesheets !== undefined;
-  const contentKey = contentInputsKey(options.renderContent);
-  // Resolved decorator options come from outside the source snapshot, so the
-  // reuse key does not describe them.
-  const describable = options.resolvedDecoratorOptions === undefined && contentKey !== undefined;
   // A caller that asks for the sources gets them only from a build. A page
   // checked in the background is built once.
-  const reusable = describable && options.renderSources === undefined &&
-    !(isPage && options.background);
-  const scope = reusable || describable && isPage && options.lasting
-    ? [
-      buildProjectKey(options.projectDir),
-      pathHelper.resolve(options.projectDir),
-      pathHelper.resolve(options.modulePath),
-      options.frameworkLinkage,
-      reusedBuildKind(options),
-      options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
-      suppliedConfigKey(options.config),
-      options.workerRender && options.renderClientBoundaries && isRSCEnabled(options.config)
-        ? "rsc-boundaries"
-        : "plain-render",
-      suppliedDependenciesKey(options.renderDependencies),
-      options.acceptVariableKeys === true ? "variable-keys" : "checked-keys",
-      frameKeyParts((options.renderLayoutPaths ?? []).map((path) => pathHelper.resolve(path))),
-      contentKey,
-      // A request must not get the failure of a build that reads less.
-      ...(options.background && !isPage ? ["background"] : []),
-    ]
+  const reusable = options.renderSources === undefined && !(isPage && options.background);
+  const scope = reusable || isPage && options.lasting
+    ? reusedBuildScope(options, isPage)
     : undefined;
   const build = async (analyze: SourceAnalyzer) =>
     await buildFromSnapshot(

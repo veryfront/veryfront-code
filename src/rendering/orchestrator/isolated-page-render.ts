@@ -335,6 +335,19 @@ export async function prepareIsolatedPageModules(
 }
 
 /**
+ * Build a page so that later tries find it. This can wait for a while and has no
+ * abort signal, so `input` holds nothing of the request that asked for it.
+ */
+export function buildForLaterVisits(
+  input: Omit<IsolatedPageModulesInput, "provisional" | "checkedSources">,
+): (giveWay: GiveWay) => Promise<void> {
+  return async (giveWay) => {
+    const modules = await prepareIsolatedPageModules({ ...input, lasting: true, giveWay });
+    if (modules.errorPath) await modules.build(modules.errorPath);
+  };
+}
+
+/**
  * Render the page in its project worker and assemble the document on the host.
  */
 export function renderPageInProjectWorker(

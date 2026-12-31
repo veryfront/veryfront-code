@@ -15,9 +15,12 @@ import { getHeapStats } from "#veryfront/utils/memory/index.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
 import process from "node:process";
 import { isRendering } from "./renderer-concurrency.ts";
+import { withTimeoutThrow } from "./utils/stream-utils.ts";
 
-/** How long a build waits for visitors before it is given up. */
+/** How long a build waits for room before it is given up. */
 const START_WAIT_MS = 30_000;
+/** Above the limit of the module build in it, which ends first unless something else hangs. */
+const MAX_BUILD_MS = 90_000;
 const CHECK_INTERVAL_MS = 50;
 const CPU_SAMPLE_MS = 1_000;
 /** The share of the server's processor time from which on it has none to spare. */
@@ -73,14 +76,18 @@ export type SkippedBuild = "busy" | "memory";
 
 /** Why the server has no room for a build now. Waits for visitors first. */
 async function findShortage(): Promise<SkippedBuild | undefined> {
+  const latest = AbortSignal.timeout(START_WAIT_MS);
   try {
-    await giveWay(AbortSignal.timeout(START_WAIT_MS));
+    // Visitors can come while the processor time is measured.
+    do {
+      await giveWay(latest);
+      if (await load.cpuShare(CPU_SAMPLE_MS) >= MAX_CPU_SHARE) return "busy";
+    } while (load.hasVisitors());
   } catch {
     return "busy";
   }
   // Without statistics there may be no memory.
-  if (!(load.heapUsedPercent() < MAX_HEAP_PERCENT)) return "memory";
-  return await load.cpuShare(CPU_SAMPLE_MS) < MAX_CPU_SHARE ? undefined : "busy";
+  return load.heapUsedPercent() < MAX_HEAP_PERCENT ? undefined : "memory";
 }
 
 /** What a build calls between two files. */
@@ -90,18 +97,28 @@ let current: Promise<void> | undefined;
 
 /**
  * Build something once the server has room for it. Returns `false`, without
- * doing anything, while another one waits or runs. `skipped` hears why the
- * build did not start. Neither callback may throw.
+ * doing anything, while another one waits or runs. `ended` hears why the build
+ * did not start, or how it failed, a build that hangs included.
  */
 export function startSpareBuild(
-  build: (giveWay: GiveWay) => Promise<void>,
-  skipped: (reason: SkippedBuild) => void,
+  build: (giveWay: GiveWay) => Promise<unknown>,
+  ended: { skipped(reason: SkippedBuild): void; failed(error: unknown): void },
 ): boolean {
   if (current) return false;
   const work = (async () => {
     const shortage = await findShortage();
-    if (shortage) skipped(shortage);
-    else await build(giveWay);
+    if (shortage) return ended.skipped(shortage);
+    const cancel = new AbortController();
+    try {
+      await withTimeoutThrow(
+        build((signal) => giveWay(AbortSignal.any([signal, cancel.signal]))),
+        MAX_BUILD_MS,
+        "Page build for later visits",
+      );
+    } catch (error) {
+      cancel.abort(error);
+      ended.failed(error);
+    }
   })().finally(() => {
     current = undefined;
   });

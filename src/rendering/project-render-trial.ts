@@ -238,14 +238,13 @@ export class RenderTrial {
     const { builtAt } = this.record;
     const { path } = this.input;
     if (Date.now() - (builtAt.get(path) ?? -Infinity) < LASTING_BUILD_MS) return "built-lately";
-    const started = startSpareBuild(async (giveWay) => {
+    const started = startSpareBuild((giveWay) => {
       builtAt.set(path, Date.now());
-      try {
-        await build(giveWay);
-      } catch (error) {
-        this.#log("build-failed", failureReason(error));
-      }
-    }, (reason) => this.#log("build-skipped", reason));
+      return build(giveWay);
+    }, {
+      skipped: (reason) => this.#log("build-skipped", reason),
+      failed: (error) => this.#log("build-failed", failureReason(error)),
+    });
     return started ? "build-follows" : "other-build";
   }
 

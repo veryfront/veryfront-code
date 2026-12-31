@@ -2413,6 +2413,34 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(reads(modulePath) > readsAfterFirst, true);
     });
 
+    it("keeps a build while another project is invalidated, not while its own is", async () => {
+      for (const [invalidated, kept] of [["own-project", false], ["other", true]] as const) {
+        __clearTranspiledModuleSourceCacheForTests();
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "overtaken-project-handler.ts");
+        await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+        const { adapter: counted, reads } = snapshotAdapter({
+          fingerprint: "fingerprint-1",
+          identity: "branch:reuse-m",
+        });
+        const adapter = {
+          ...counted,
+          fs: {
+            ...counted.fs,
+            readFile(path: string) {
+              clearTranspiledModuleSourcesForProject([invalidated]);
+              return counted.fs.readFile(path);
+            },
+          },
+        } as RuntimeAdapter;
+        const options = { projectDir, modulePath, config: undefined };
+        await prepareAsProject("own-project", { ...options, adapter });
+        const readsAfterFirst = reads(modulePath);
+        await prepareAsProject("own-project", { ...options, adapter: counted });
+        assertEquals(reads(modulePath) === readsAfterFirst, kept);
+      }
+    });
+
     for (
       const [name, snapshot] of [
         ["no fingerprint", { identity: "branch:reuse-f" }],

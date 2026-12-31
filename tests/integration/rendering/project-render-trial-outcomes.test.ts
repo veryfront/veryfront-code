@@ -228,6 +228,46 @@ describe("rendering/project-render-trial", () => {
       assertEquals(outcomes(), ["build-skipped busy"]);
     });
 
+    it("does not keep later builds waiting when it hangs", async () => {
+      const other = { ...PAGE, path: "/one/pages/other.tsx" };
+      recordReadyPages(RELEASE, [PAGE.path, other.path]);
+      const late = Promise.withResolvers<void>();
+      const began = Promise.withResolvers<void>();
+      await visit(() => {
+        began.resolve();
+        return late.promise;
+      });
+      await began.promise;
+      await time.tickAsync(90_000);
+      await __spareBuildForTests();
+      assertEquals(outcomes(), ["not-built build-follows", "build-failed timeout"]);
+      await visit(() => Promise.resolve(), other);
+      late.reject(new Error("too late"));
+      await __spareBuildForTests();
+      assertEquals(outcomes(), ["not-built build-follows"]);
+    });
+
+    it("does not start when a visitor or a memory shortage comes at the last moment", async () => {
+      const comes = async (change: Partial<typeof load>) => {
+        __setServerLoadForTests({
+          hasVisitors: () => load.visitors,
+          heapUsedPercent: () => load.heap,
+          cpuShare: () => Promise.resolve(Object.assign(load, change).cpu),
+        });
+        await visit(() => Promise.reject(new Error("must not run")));
+        await time.tickAsync(30_000);
+        await time.tickAsync(100);
+        await __spareBuildForTests();
+        return outcomes();
+      };
+      assertEquals(await comes({ visitors: true }), [
+        "not-built build-follows",
+        "build-skipped busy",
+      ]);
+      load.visitors = false;
+      assertEquals(await comes({ heap: 90 }), ["not-built build-follows", "build-skipped memory"]);
+    });
+
     it("lets visitors go first, before the build and between its files", async () => {
       // One tick runs only the timers that are already set.
       const pass = async () => {

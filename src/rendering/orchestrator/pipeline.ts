@@ -117,7 +117,7 @@ import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
 import { findAppRouterComponents } from "./isolated-app-router.ts";
 import {
   assertIsolatedRenderSupported,
-  prepareIsolatedPageModules,
+  buildForLaterVisits,
   renderPageInProjectWorker,
 } from "./isolated-page-render.ts";
 import type {
@@ -1618,22 +1618,19 @@ export class RenderPipeline {
       const isolatedOutput = isolatedRender ? { value: await renderIsolated() } : await trial?.run(
         renderIsolated,
         options?.abortSignal,
-        // The visitor's request does not end this build.
-        async (giveWay) => {
-          const { build, errorPath } = await prepareIsolatedPageModules({
-            ...isolatedRenderSupport,
-            pageRenderer: this.config.pageRenderer,
-            lasting: true,
-            giveWay,
-            // It can wait for a while, so it holds nothing of the visitor's request.
-            options: {
-              clientBoundaries,
-              studioEmbed: mergedOptions.studioEmbed,
-              dependencyPinningDependencies: mergedOptions.dependencyPinningDependencies,
-            },
-          });
-          if (errorPath) await build(errorPath);
-        },
+        buildForLaterVisits({
+          pageInfo,
+          nestedLayouts: layoutResult.nestedLayouts,
+          projectDir: this.config.projectDir,
+          adapter: this.config.adapter,
+          config: this.config.config,
+          pageRenderer: this.config.pageRenderer,
+          options: {
+            clientBoundaries,
+            studioEmbed: mergedOptions.studioEmbed,
+            dependencyPinningDependencies: mergedOptions.dependencyPinningDependencies,
+          },
+        }),
       );
       if (isolatedOutput) {
         // The project's process gets the whole query and doesn't report what it read.
