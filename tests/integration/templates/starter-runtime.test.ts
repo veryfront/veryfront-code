@@ -7,7 +7,7 @@ import { getTemplate } from "../../../templates/index.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 import { createTestDenoConfig } from "../../_helpers/import-maps.ts";
 
-describe("starter runtime policies", { sanitizeOps: false, sanitizeResources: false }, () => {
+describe("starter runtime policies", () => {
   it("serves document routes with the local command lifecycle", async () => {
     await withTestContext("starter-runtime", async (context) => {
       await writeTextFile(join(context.projectDir, "deno.json"), createTestDenoConfig());

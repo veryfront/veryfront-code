@@ -96,13 +96,23 @@ export function resolveKnownModulePathWithExtensions(
   } else if (existingExtension !== undefined && existingExtension !== ".json") {
     fallbackExtensions = extensions.filter((ext) => ext !== ".json");
   }
-  // An import names a file or the index of its folder, never a file elsewhere.
+  // Try the named file and the index of its folder first.
   const stems = [withoutExt, `${withoutExt}/index`];
   for (const stem of stems) {
     for (const ext of fallbackExtensions) {
       const candidate = `${stem}${ext}`;
       if (knownPaths.has(candidate)) return candidate;
     }
+  }
+
+  // A qualified browser address retains the authored source ending.
+  // Match the exact src/ fallback only after the root and its index miss.
+  if (
+    qualified && ownExtension && /^\.(?:tsx?|jsx?|mjs)$/.test(ownExtension) &&
+    extensions.includes(ownExtension)
+  ) {
+    const source = `src/${sourcePath}`;
+    if (knownPaths.has(source)) return source;
   }
 
   return null;

@@ -5,8 +5,15 @@ import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { waitForIntegrationBatch } from "../../../../../scripts/test/run-deno-suite.ts";
 
 describe("integration batch shutdown", () => {
-  for (const asynchronous of [false, true]) {
-    it(`preserves BDD assertion details before interruption (async: ${asynchronous})`, async () => {
+  for (
+    const { asynchronous, guarded } of [
+      { asynchronous: false, guarded: false },
+      { asynchronous: true, guarded: false },
+      { asynchronous: false, guarded: true },
+      { asynchronous: true, guarded: true },
+    ]
+  ) {
+    it(`preserves BDD assertion details before interruption (async: ${asynchronous}, guarded: ${guarded})`, async () => {
       const root = await makeTempDir();
       try {
         const bdd = new URL("../../../../../src/testing/bdd.ts", import.meta.url).href;
@@ -14,6 +21,11 @@ describe("integration batch shutdown", () => {
         await Deno.writeTextFile(
           root + "/assertion.test.ts",
           `import { describe, it } from ${JSON.stringify(bdd)};
+          ${
+            guarded
+              ? 'console.error = () => { throw new Error("diagnostic console unavailable"); };'
+              : ""
+          }
           describe("assertion diagnostics", () => {
             it("failed request", ${asynchronous ? "async" : ""} () => {
               ${asynchronous ? "await Promise.resolve();" : ""}

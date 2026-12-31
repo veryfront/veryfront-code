@@ -1599,6 +1599,39 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "nextPageToken" }, { "name": "resultSizeEstimate" }],
     "omitted": "large email bodies and provider-specific payload fields",
   },
+  "gong__list_aggregate_activity": {
+    "collectionKeys": ["usersAggregateActivityStats"],
+    "collectionName": "usersAggregateActivityStats",
+    "itemFields": [{ "name": "userId" }, {
+      "name": "userAggregateActivityStats",
+      "kind": "object",
+    }],
+    "outputFields": [{ "name": "records", "kind": "object" }],
+    "omitted": "email addresses and reporting window",
+  },
+  "gong__list_answered_scorecards": {
+    "collectionKeys": ["answeredScorecards"],
+    "collectionName": "answeredScorecards",
+    "itemFields": [
+      { "name": "answeredScorecardId" },
+      { "name": "scorecardId" },
+      { "name": "scorecardName" },
+      { "name": "callId" },
+      { "name": "reviewedUserId" },
+      { "name": "reviewMethod" },
+      { "name": "reviewTime" },
+    ],
+    "outputFields": [{ "name": "records", "kind": "object" }],
+    "omitted": "answers and reviewer details",
+  },
+  "gong__list_brief_types": {
+    "collectionKeys": ["briefs"],
+    "collectionName": "briefs",
+    "itemFields": [{ "name": "briefId" }, { "name": "briefName" }, { "name": "workspaceId" }, {
+      "name": "status",
+    }],
+    "omitted": "descriptions and creator details",
+  },
   "gong__list_calls": {
     "collectionKeys": ["calls"],
     "collectionName": "calls",
@@ -1613,6 +1646,20 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     ],
     "outputFields": [{ "name": "records", "kind": "object" }],
     "omitted": "media URLs, parties, and call system metadata",
+  },
+  "gong__list_daily_activity": {
+    "collectionKeys": ["usersDetailedActivities"],
+    "collectionName": "usersDetailedActivities",
+    "itemFields": [{ "name": "userId" }],
+    "outputFields": [{ "name": "records", "kind": "object" }],
+    "omitted": "email addresses and daily call ID lists",
+  },
+  "gong__list_interaction_stats": {
+    "collectionKeys": ["peopleInteractionStats"],
+    "collectionName": "peopleInteractionStats",
+    "itemFields": [{ "name": "userId" }],
+    "outputFields": [{ "name": "records", "kind": "object" }],
+    "omitted": "email addresses and individual metrics",
   },
   "google-analytics__list_account_summaries": {
     "collectionKeys": ["accountSummaries"],

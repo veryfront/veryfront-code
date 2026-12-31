@@ -744,6 +744,23 @@ async function resolveLocalImportPath(
   return absolutePath ? { specifier, absolutePath } : null;
 }
 
+// The hosted index also resolves routes, where Markdown has priority.
+// Plain Markdown is not a browser module. For an extensionless import,
+// prefer its TSX sibling without changing how the index resolves pages.
+async function resolveIndexedImport(
+  path: string,
+  adapter: RuntimeAdapter,
+): Promise<string | null> {
+  const resolved = await adapter.fs.resolveFile?.(path) ?? null;
+  if (!resolved || !stringEndsWith(resolved, ".md") || regExpTest(HAS_EXTENSION_RE, path)) {
+    return resolved;
+  }
+  const component = stringSlice(resolved, 0, -3) + ".tsx";
+  return typeof adapter.fs.stat === "function" && await checkFileExists(component, adapter)
+    ? component
+    : resolved;
+}
+
 /**
  * Path of the file a local import points at: an existing explicit path first,
  * then the adapter's resolution and extension and directory-index probes. Every local import
@@ -765,7 +782,7 @@ async function resolveExistingFilePath(
     try {
       // The adapter uses the absolute prefix to distinguish a project
       // directory from an identically named folder inside the project.
-      const resolved = await adapter.fs.resolveFile(basePath);
+      const resolved = await resolveIndexedImport(basePath, adapter);
       // Hosted indexes also rank Markdown for extensionless imports.
       // An explicit source suffix must keep the source-only fallback.
       if (resolved && (!sourceSpecifier || regExpTest(JAVASCRIPT_SOURCE_EXTENSION_RE, resolved))) {
@@ -811,7 +828,22 @@ async function resolveAliasImportPath(
   const adapter = containment.adapter;
   if (adapter?.fs.resolveFile) {
     try {
-      const resolved = await adapter.fs.resolveFile(normalizedPath);
+      let resolved = await resolveIndexedImport(normalizedPath, adapter);
+      // A qualified alias can name a source under src/. Accept only that
+      // exact file, since the index can also return a different extension.
+      if (
+        !resolved && containment.symlinkFree &&
+        regExpTest(SOURCE_SPECIFIER_EXTENSION_RE, normalizedPath)
+      ) {
+        const source = `src/${normalizedPath}`;
+        const candidate = await adapter.fs.resolveFile(source, { allowPagesPrefix: false });
+        if (
+          candidate &&
+          resolve(containment.projectDir, candidate) === resolve(containment.projectDir, source)
+        ) {
+          resolved = candidate;
+        }
+      }
       if (
         resolved &&
         (!javascriptSpecifier || regExpTest(JAVASCRIPT_SOURCE_EXTENSION_RE, resolved))
