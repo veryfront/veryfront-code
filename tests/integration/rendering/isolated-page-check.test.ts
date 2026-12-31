@@ -1,3 +1,7 @@
+import { FakeTime } from "#std/testing/time";
+import { spy, stub } from "#std/testing/mock";
+import { Renderer } from "../../../src/rendering/renderer.ts";
+import type { ReleaseCheckQueue } from "../../../src/rendering/release-check-queue.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -8,6 +12,7 @@ import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts"
 import {
   DEFAULT_PROJECT_BUILD_LIMITS,
   getProjectBuildLimiter,
+  ProjectBuildLimitError,
 } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { withEntityResolutionAdmission } from "#veryfront/types/entities/getEntityInfo.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -214,7 +219,7 @@ async function check(
   projectDir: string,
   renderer: Awaited<ReturnType<typeof createRenderer>>,
   abortSignal?: AbortSignal,
-): Promise<Record<string, readonly string[]>> {
+): Promise<Record<string, readonly string[] | null>> {
   const pipeline = Reflect.get(renderer, "renderPipeline") as RenderPipeline;
   const results = await pipeline.checkIsolatedRender({ abortSignal });
   return Object.fromEntries(
@@ -228,6 +233,173 @@ describe("rendering/isolated-page-check", () => {
     await __resetPoolForTests();
     takeEvaluatedOnHost();
   });
+
+  async function checkRelease(
+    files: Record<string, string>,
+    run: (visit: () => Promise<void>, pipeline: RenderPipeline) => Promise<void>,
+  ) {
+    const logged: Record<string, unknown>[] = [];
+    await inProject(files, async (projectDir, local) => {
+      const renderer = new Renderer();
+      const pipeline = Reflect.get(local, "renderPipeline") as RenderPipeline;
+      const queue = Reflect.get(renderer, "releaseChecks") as ReleaseCheckQueue;
+      Reflect.set(renderer, "createServicesForContext", () => ({ pipeline }));
+      const ctx = {
+        projectDir,
+        projectId: "trial",
+        releaseId: "release",
+        mode: "production",
+        environment: "production",
+      };
+      let turn = 0;
+      const visit = async () => {
+        Reflect.get(renderer, "scheduleIsolatedRenderCheck").call(renderer, ctx, {});
+        const drained = Promise.withResolvers<void>();
+        queue.add(String(++turn), async () => drained.resolve(), drained.reject);
+        await drained.promise;
+      };
+      Deno.env.set(PROJECT_RENDER_STAGES_ENV, "trial:check");
+      __setIsolatedRenderCheckSinkForTests((_message, context) => logged.push(context));
+      try {
+        await run(visit, pipeline);
+      } finally {
+        __setIsolatedRenderCheckSinkForTests(undefined);
+        Deno.env.delete(PROJECT_RENDER_STAGES_ENV);
+        await renderer.destroy();
+      }
+    });
+    return logged;
+  }
+
+  async function visitWhileBusy(visit: () => Promise<void>): Promise<void> {
+    using _busy = stub(
+      getProjectBuildLimiter(),
+      "run",
+      () => Promise.reject(new ProjectBuildLimitError("busy")),
+    );
+    await visit();
+  }
+
+  it("tries a busy build again and logs the page as ready", async () => {
+    const logged = await checkRelease(
+      { "pages/index.tsx": "export default () => null;" },
+      async (visit) => {
+        await visitWhileBusy(visit);
+        await visit();
+        await visit();
+      },
+    );
+    const release = { projectId: "trial", releaseId: "release" };
+    assertEquals(logged, [
+      { ...release, pageCount: 1, readyCount: 0, incomplete: true, uncheckedCount: 1 },
+      { ...release, page: "pages/index.tsx", checked: false },
+      { ...release, pageCount: 1, readyCount: 1 },
+    ]);
+  });
+
+  it("leaves a failed source read unchecked and checks the next page", async () => {
+    const files = {
+      "pages/index.tsx": PAGE,
+      "lib/label.ts": FILES["lib/label.ts"]!,
+      "pages/next.tsx": "export default () => null;",
+    };
+    await inProject(files, async (projectDir, renderer) => {
+      const pipeline = Reflect.get(renderer, "renderPipeline");
+      const { adapter } = Reflect.get(pipeline, "config") as { adapter: RuntimeAdapter };
+      const readFile = adapter.fs.readFile.bind(adapter.fs);
+      using _unavailable = stub(adapter.fs, "readFile", (path, options) => {
+        if (path.endsWith("/lib/label.ts")) return Promise.reject(new Error("unavailable"));
+        return readFile(path, options);
+      });
+      assertEquals(await check(projectDir, renderer), {
+        "pages/index.tsx": null,
+        "pages/next.tsx": [],
+      });
+    });
+  });
+
+  it("limits retries when the layout lookup stays unavailable", async () => {
+    const logged = await checkRelease(
+      { "pages/index.tsx": "export default () => null;" },
+      async (visit, pipeline) => {
+        const { layoutOrchestrator } = Reflect.get(pipeline, "config");
+        using lookup = stub(
+          layoutOrchestrator,
+          "collectLayouts",
+          () => Promise.reject(new Error("unavailable")),
+        );
+        for (let attempt = 0; attempt < 4; attempt++) {
+          await visit();
+        }
+        assertEquals(lookup.calls.length, 3);
+      },
+    );
+    const release = { projectId: "trial", releaseId: "release" };
+    assertEquals(
+      logged,
+      Array.from({ length: 3 }, () => [
+        { ...release, pageCount: 1, readyCount: 0, incomplete: true, uncheckedCount: 1 },
+        { ...release, page: "pages/index.tsx", checked: false },
+      ]).flat(),
+    );
+  });
+
+  it("logs completed pages as incomplete when the next page hangs", async () => {
+    const logged = await checkRelease(
+      { "pages/a.tsx": "", "pages/b.tsx": "" },
+      async (visit, pipeline) => {
+        using clock = new FakeTime();
+        let pages = 0;
+        Reflect.set(pipeline, "checkPageFile", () => {
+          if (++pages === 1) return Promise.resolve(["script pages"]);
+          clock.tick(10 * 60_000);
+          return new Promise(() => {});
+        });
+        await visit();
+        assertEquals(pages, 2);
+      },
+    );
+    const release = { projectId: "trial", releaseId: "release" };
+    assertEquals(logged, [
+      { ...release, pageCount: 1, readyCount: 0, incomplete: true },
+      { ...release, page: "pages/a.tsx", problems: ["script pages"] },
+      { ...release, failure: "TimeoutError" },
+    ]);
+  });
+
+  for (const name of ["deno.json", "package.json"]) {
+    it(`does not read ${name} linked outside the project during a page check`, async () => {
+      await withTempDir(async (outside) => {
+        const target = join(outside, name);
+        await writeTextFile(target, "{}");
+        await inProject(
+          { "pages/index.tsx": "export default () => null;" },
+          async (projectDir, renderer) => {
+            const link = join(projectDir, name);
+            await symlink(target, link);
+            const before = Deno.env.get("VERYFRONT_DEPENDENCY_PINNING");
+            Deno.env.set("VERYFRONT_DEPENDENCY_PINNING", "1");
+            try {
+              using sync = spy(Deno, "readTextFileSync");
+              using asyncRead = spy(Deno, "readTextFile");
+              await assertRejects(
+                () => check(projectDir, renderer),
+                RangeError,
+                "not inside the project",
+              );
+              const canonicalLink = join(await realpath(projectDir), name);
+              const paths = new Set([link, canonicalLink, target, await realpath(target)]);
+              const reads = [...sync.calls, ...asyncRead.calls];
+              assertEquals(reads.some(({ args }) => paths.has(String(args[0]))), false);
+            } finally {
+              if (before === undefined) Deno.env.delete("VERYFRONT_DEPENDENCY_PINNING");
+              else Deno.env.set("VERYFRONT_DEPENDENCY_PINNING", before);
+            }
+          },
+        );
+      });
+    });
+  }
 
   it("names what each page needs, without running the project's code", async () => {
     const sources = Object.entries(UNSUPPORTED).map(([path, [source]]) => [path, source]);

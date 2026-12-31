@@ -32,7 +32,7 @@ export class ReleaseCheckQueue {
   /** Whether `work` was added. A failure goes to `onError`. */
   add(
     release: string,
-    work: (signal: AbortSignal) => Promise<void>,
+    work: (signal: AbortSignal) => Promise<void | "incomplete">,
     onError: (error: unknown) => void,
   ): boolean {
     const attempt = (this.attempts.get(release) ?? 0) + 1;
@@ -51,8 +51,11 @@ export class ReleaseCheckQueue {
         )
       );
       try {
-        await awaitAbortable(work(cancel.signal), cancel.signal);
-        this.attempts.set(release, ReleaseCheckQueue.MAX_ATTEMPTS);
+        const result = await awaitAbortable(work(cancel.signal), cancel.signal);
+        this.attempts.set(
+          release,
+          result === "incomplete" ? attempt : ReleaseCheckQueue.MAX_ATTEMPTS,
+        );
       } catch (error) {
         this.attempts.set(release, attempt);
         onError(error);

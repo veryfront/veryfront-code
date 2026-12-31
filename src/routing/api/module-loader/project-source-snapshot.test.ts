@@ -189,6 +189,15 @@ describe("routing/api/module-loader/project-source-snapshot", () => {
     assertEquals(unavailable.hasFailedRead(), true);
   });
 
+  it("distinguishes the background size limit from a failed read", async () => {
+    const snapshot = await createProjectSourceSnapshot(PROJECT_DIR, {
+      fs: { stat: () => Promise.resolve({ size: 5 }) },
+    } as unknown as RuntimeAdapter, { maxFileBytes: 4 });
+    await assertRejects(() => snapshot.readTextFile(`${PROJECT_DIR}/long.ts`), RangeError);
+    assertEquals(snapshot.hasRefusedLongFile(), true);
+    assertEquals(snapshot.hasFailedRead(), false);
+  });
+
   it("does not count contents over the limit as a failed read", async () => {
     const snapshotOfBytes = (readFileBytesWithinLimit: () => Promise<Uint8Array>) =>
       createProjectSourceSnapshot(
