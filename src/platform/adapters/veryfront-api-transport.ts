@@ -90,6 +90,8 @@ export type TransportRetryConfig = BoundedRetryConfig;
 
 /** Options for one transport request. */
 export interface TransportRequestInit {
+  /** Observe the decoded reply without replacing the standard decoder or its retry policy. */
+  onResponseHeaders?: (headers: Headers) => void;
   /** Decode a response within the transport attempt, including its deadline and tracing. */
   onResponse?: VeryfrontApiTransportConfig<unknown>["onResponse"];
   method?: string;
@@ -223,6 +225,7 @@ function createValidatedVeryfrontApiTransport<T>(
       // begins. Retries and response parsing must not observe later mutation
       // of the request object, its headers, or its nested byte-limit options.
       const callerSignal = init.signal;
+      const onResponseHeaders = init.onResponseHeaders;
       callerSignal?.throwIfAborted();
       const maxResponseBytes = requireSuccessResponseByteLimit(init.maxResponseBytes);
       const jsonStringFieldWithinLimit = snapshotBoundedJsonFieldOptions(
@@ -336,12 +339,14 @@ function createValidatedVeryfrontApiTransport<T>(
             attemptStatus = res.redirected ? undefined : res.status;
             afterFetch?.(res.status, performance.now() - start);
             try {
-              return await (responseInit.onResponse ?? onResponse)(
+              const result = await (responseInit.onResponse ?? onResponse)(
                 res,
                 responseInit,
                 url,
                 signal,
               ) as T;
+              onResponseHeaders?.(res.headers);
+              return result;
             } catch (error) {
               // The retry wrapper otherwise replaces a 429 or 5xx with a generic
               // failure, even when the SDK makes only one attempt.
