@@ -1400,6 +1400,169 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(route.sha256 === first.sha256, false);
     });
 
+    it("builds a page once, with its stylesheets, for the same layouts and content", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const file = async (name: string, source: string) => {
+        await fs.writeTextFile(join(projectDir, name), source);
+        return join(projectDir, name);
+      };
+      const modulePath = await file("page.tsx", "export default () => null;");
+      const layout = await file(
+        "layout.tsx",
+        `import "./layout.css";\nexport default ({ children }) => children;`,
+      );
+      const other = await file("other.tsx", "export default ({ children }) => children;");
+      await file("layout.css", "p { color: red; }");
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-page" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const prepare = (
+        layoutPaths: string[],
+        frontmatter: Record<string, unknown>,
+        more: { studioEmbed?: boolean; background?: boolean; config?: VeryfrontConfig } = {},
+      ) =>
+        prepareRenderModule({
+          projectDir,
+          modulePath,
+          adapter: counted,
+          config: more.config,
+          layoutPaths,
+          background: more.background,
+          content: new Map([[modulePath, { frontmatter, studioEmbed: more.studioEmbed }]]),
+        });
+      const isBuilt = async (...args: Parameters<typeof prepare>) => {
+        const before = reads(modulePath);
+        const { stylesheets } = await prepare(...args);
+        const css = await Promise.all(stylesheets.map(({ read }) => read?.()));
+        assertEquals(css, args[0].includes(layout) ? ["p { color: red; }"] : []);
+        return reads(modulePath) > before;
+      };
+      const day = new Date(0);
+
+      assertEquals(await isBuilt([layout], { title: "one", day }), true);
+      assertEquals(await isBuilt([layout], { title: "one", day: new Date(0) }), false);
+      // Each of these can compile or compose to something else.
+      const changed: Parameters<typeof prepare>[] = [
+        [[layout], { title: "two", day }],
+        [[layout], { title: "one", day, hidden: undefined }],
+        [[layout], { title: "one", day: new Date(1) }],
+        [[layout], { title: "one", day }, { studioEmbed: true }],
+        [[layout], { title: "one", day }, {
+          config: { resolve: { importMap: { imports: { a: "https://esm.sh/a@1" } } } },
+        }],
+        [[layout], { title: "one", day }, {
+          config: { resolve: { importMap: { imports: { a: "https://esm.sh/a@2" } } } },
+        }],
+        [[layout], { title: "one", day }, { config: { security: { remoteHosts: ["a.test"] } } }],
+        [[other], { title: "one", day }],
+        [[other, layout], { title: "one", day }],
+        [[layout, other], { title: "one", day }],
+      ];
+      for (const args of changed) {
+        assertEquals(await isBuilt(...args), true);
+        assertEquals(await isBuilt(...args), false);
+      }
+      // Frontmatter that cannot be named is built each time.
+      const cycle: Record<string, unknown> = { title: "one" };
+      cycle.self = cycle;
+      // Thirty lists in the source, a billion values when each use counts.
+      let aliased: unknown[] = ["one"];
+      for (let depth = 0; depth < 30; depth++) aliased = [aliased, aliased];
+      const unnamed = [
+        cycle,
+        { title: 1n },
+        { title: "x".repeat(200_001) },
+        { items: Object.assign([], { length: 250_000 }) },
+        { items: aliased },
+        Object.fromEntries(Array.from({ length: 100_000 }, (_, index) => [`name${index}`, 1])),
+        Object.defineProperty({ title: "one" }, "toJSON", { value: () => "one" }),
+        { toJSON: (key: string) => key },
+        { title: { toJSON: () => "one" } },
+        {
+          get title() {
+            throw new Error("naming a build must not run this");
+          },
+        },
+      ];
+      for (const frontmatter of unnamed) {
+        assertEquals(await isBuilt([layout], frontmatter), true);
+        assertEquals(await isBuilt([layout], frontmatter), true);
+      }
+      const background = { background: true };
+      assertEquals(await isBuilt([layout], { title: "one", day }, background), true);
+      assertEquals(await isBuilt([layout], { title: "one", day }, background), true);
+      snapshot.fingerprint = "fingerprint-2";
+      assertEquals(await isBuilt([layout], { title: "one", day }), true);
+    });
+
+    it("builds a page again for its sources, other versions, and once it is dropped", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "page.tsx");
+      await fs.writeTextFile(modulePath, "export default () => null;");
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-page-again" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const isBuilt = async (more: Partial<Parameters<typeof prepareRenderModule>[0]> = {}) => {
+        const before = reads(modulePath);
+        await runWithRequestContext(
+          { projectSlug: "page-again-slug", projectId: "page-again", token: "test-token" },
+          () => prepareRenderModule({ projectDir, modulePath, adapter: counted, ...more }),
+        );
+        return reads(modulePath) > before;
+      };
+
+      assertEquals([await isBuilt(), await isBuilt()], [true, false]);
+      for (let time = 0; time < 2; time++) {
+        const sources = new Map<string, string>();
+        assertEquals(await isBuilt({ sources }), true);
+        assertEquals(sources.size, 1);
+      }
+      const dependencies = { a: "1.0.0" };
+      assertEquals([await isBuilt({ dependencies }), await isBuilt({ dependencies })], [
+        true,
+        false,
+      ]);
+      clearTranspiledModuleSourcesForProject(["another-project"]);
+      assertEquals(await isBuilt(), false);
+      clearTranspiledModuleSourcesForProject(["page-again"]);
+      assertEquals([await isBuilt(), await isBuilt()], [true, false]);
+    });
+
+    it("builds a page on the next visit after a package download failed", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "page.tsx");
+      // Downloads are kept on disk, so each run asks for a package of its own.
+      const url = `https://esm.sh/vf-page-retry-${crypto.randomUUID()}@1.0.0`;
+      await fs.writeTextFile(
+        modulePath,
+        `import { label } from "${url}";\nexport default () => label;`,
+      );
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-page-failure" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const prepare = () => prepareRenderModule({ projectDir, modulePath, adapter: counted });
+
+      await withMockFetch(
+        () => Promise.resolve(new Response("unavailable", { status: 503 })),
+        async () => {
+          await assertRejects(prepare);
+        },
+      );
+      const code = `export const label = "downloaded";`;
+      await withMockFetch(
+        () =>
+          Promise.resolve(
+            new Response(code, { headers: { "content-type": "application/javascript" } }),
+          ),
+        async () => {
+          assertMatch((await prepare()).module.source, /downloaded/);
+          const readsPerBuild = reads(modulePath);
+          await prepare();
+          assertEquals(reads(modulePath), readsPerBuild);
+        },
+      );
+    });
+
     it("does not reuse a component built with other package versions", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();
