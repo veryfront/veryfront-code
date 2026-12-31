@@ -254,6 +254,8 @@ export interface IsolatedPageModulesInput extends
     "pageInfo" | "nestedLayouts" | "options" | "projectDir" | "adapter" | "config" | "prepareModule"
   > {
   pageRenderer: Pick<PageRenderer, "getRegisteredComponentNames">;
+  /** Set for a check: no request needs the modules. Receives the project's own code in them. */
+  checkedSources?: Map<string, string>;
 }
 
 /**
@@ -276,6 +278,8 @@ export async function prepareIsolatedPageModules(
       dependencies: input.options.dependencyPinningDependencies,
       content: contentInputs(input),
       clientBoundaries: input.options.clientBoundaries,
+      background: input.checkedSources !== undefined,
+      sources: input.checkedSources,
     }));
   const pagePath = pageFile(input);
   const { loadingPath, errorPath } = await within(findAppRouterComponents({

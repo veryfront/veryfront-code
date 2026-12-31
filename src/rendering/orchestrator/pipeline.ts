@@ -2052,6 +2052,7 @@ export class RenderPipeline {
           adapter,
           config,
           dependencies: snapshot.dependencies,
+          background: true,
         }),
     });
   }

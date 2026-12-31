@@ -36,9 +36,12 @@ export interface IsolatedPageCheckInput extends IsolatedPageModulesInput {
   prepareDataModule: (modulePath: string) => Promise<PreparedWorkerModule>;
 }
 
-/** The limits a worker sets for the data of a render. */
-const MAX_DATA_DEPTH = 64;
-const MAX_DATA_NODES = 100_000;
+/**
+ * What a worker accepts as the data of a render, less what the rest of the
+ * page's context takes: the levels around its frontmatter, and its headings.
+ */
+const MAX_DATA_DEPTH = 62;
+const MAX_DATA_NODES = 50_000;
 
 /** Whether a worker accepts `value` as render data. */
 function isRenderData(value: unknown): boolean {
@@ -51,15 +54,16 @@ function isRenderData(value: unknown): boolean {
     if (typeof item !== "object") return false;
     const prototype = Object.getPrototypeOf(item);
     if (prototype !== null && prototype !== Object.prototype) return false;
-    return Object.values(item).every((entry) => accepts(entry, depth + 1));
+    // A key counts as a value too.
+    return Object.values(item).every((entry) => ++nodes && accepts(entry, depth + 1));
   };
   return accepts(value, 0);
 }
 
-/** A component name that compiled MDX neither imports nor defines. */
-function missingComponent(compiledModules: readonly (string | undefined)[]): string | undefined {
-  for (const code of compiledModules) {
-    const name = /_missingMdxReference\("([^"]+)"/.exec(code ?? "")?.[1];
+/** A component name that some MDX of the page neither imports nor defines. */
+function missingComponent(sources: ReadonlyMap<string, string>): string | undefined {
+  for (const [path, code] of sources) {
+    const name = path.endsWith(".mdx") && /_missingMdxReference\("([^"]+)"/.exec(code)?.[1];
     if (name) return name;
   }
   return undefined;
@@ -77,7 +81,11 @@ export async function checkIsolatedPage(
     const blockers = await allIsolatedRenderBlockers(input);
     if (blockers.length > 0) return blockers;
     await ensureIsolatedSsrRendererProvider();
-    const { contentBundle, errorPath, build } = await prepareIsolatedPageModules(input);
+    const checkedSources = new Map<string, string>();
+    const { contentBundle, errorPath, build } = await prepareIsolatedPageModules({
+      ...input,
+      checkedSources,
+    });
     // Whether its value can leave the worker is only known once it has run.
     if (contentBundle && mayExportMetadata(contentBundle)) {
       return ["metadata in MDX that is not plain frontmatter"];
@@ -87,10 +95,7 @@ export async function checkIsolatedPage(
       return ["frontmatter values other than plain data"];
     }
     // A layout or an App component may still pass it, which only a render shows.
-    const missing = missingComponent([
-      contentBundle?.compiledCode,
-      ...input.nestedLayouts.map((layout) => layout.bundle?.compiledCode),
-    ]);
+    const missing = missingComponent(checkedSources);
     if (missing !== undefined) return [`the component "${missing}" without an import in MDX`];
     if (errorPath) await build(errorPath);
     for (const path of input.dataModulePaths) {

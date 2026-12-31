@@ -5,6 +5,10 @@ import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join, relative } from "#veryfront/compat/path";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  DEFAULT_PROJECT_BUILD_LIMITS,
+  getProjectBuildLimiter,
+} from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import type { RenderPipeline } from "../../../src/rendering/orchestrator/pipeline.ts";
 import { __setIsolatedRenderCheckSinkForTests } from "../../../src/rendering/orchestrator/isolated-page-check.ts";
@@ -55,6 +59,14 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
   "pages/limit.mdx": [
     "---\nlimit: .inf\n---\n\n# Limit\n",
     "frontmatter values other than plain data",
+  ],
+  "pages/deep.mdx": [
+    `---\ndeep: ${"[".repeat(63)}${"]".repeat(63)}\n---\n\n# Deep\n`,
+    "frontmatter values other than plain data",
+  ],
+  "pages/inner.tsx": [
+    `import Body from "../lib/body.mdx";\nexport default () => <Body />;\n`,
+    'the component "Lost" without an import in MDX',
   ],
   "pages/absent.mdx": [
     "# Absent\n\n<Nowhere />\n",
@@ -112,12 +124,18 @@ describe("rendering/isolated-page-check", () => {
 
   it("names what each page needs, without running the project's code", async () => {
     const sources = Object.entries(UNSUPPORTED).map(([path, [source]]) => [path, source]);
-    await inProject({ ...FILES, ...Object.fromEntries(sources) }, async (projectDir, renderer) => {
+    await inProject({
+      ...FILES,
+      ...Object.fromEntries(sources),
+      "lib/body.mdx": "# Body\n\n<Lost />\n",
+    }, async (projectDir, renderer) => {
       assertEquals(await check(projectDir, renderer), {
         "pages/absent.mdx": [UNSUPPORTED["pages/absent.mdx"]![1]],
         "pages/broken.tsx": ["a module that does not build"],
         "pages/data.tsx": [],
+        "pages/deep.mdx": [UNSUPPORTED["pages/deep.mdx"]![1]],
         "pages/index.tsx": [],
+        "pages/inner.tsx": [UNSUPPORTED["pages/inner.tsx"]![1]],
         "pages/item/[id].tsx": [],
         "pages/limit.mdx": [UNSUPPORTED["pages/limit.mdx"]![1]],
         "pages/loose.mdx": [UNSUPPORTED["pages/loose.mdx"]![1]],
@@ -144,6 +162,23 @@ describe("rendering/isolated-page-check", () => {
         assertEquals(/shown|card/.test(html), true, path);
       }
       assertEquals(takeEvaluatedOnHost(), []);
+    });
+  });
+
+  it("takes no turn from the builds that requests need", async () => {
+    await inProject(FILES, async (projectDir, renderer) => {
+      const requests = Promise.withResolvers<void>();
+      const { maxConcurrentBuildsPerProject } = DEFAULT_PROJECT_BUILD_LIMITS;
+      const builds = Array.from(
+        { length: maxConcurrentBuildsPerProject },
+        () => getProjectBuildLimiter().run(`dir:${projectDir}`, () => requests.promise),
+      );
+      try {
+        assertEquals((await check(projectDir, renderer))["pages/index.tsx"], []);
+      } finally {
+        requests.resolve();
+        await Promise.all(builds);
+      }
     });
   });
 

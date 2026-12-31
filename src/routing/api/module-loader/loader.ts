@@ -235,12 +235,17 @@ export function prepareHandlerModule(
  * it, as it would in an API route.
  */
 export function prepareDataModule(options: RenderModuleOptions): Promise<PreparedWorkerModule> {
-  return prepareWorkerModule(options, "data", { renderDependencies: options.dependencies });
+  return prepareWorkerModule(options, "data", {
+    background: options.background,
+    renderDependencies: options.dependencies,
+  });
 }
 
 export interface RenderModuleOptions extends LoadModuleOptions {
   /** The render's captured package map; `package.json` as it is now without one. */
   dependencies?: Readonly<Record<string, string>>;
+  /** No request needs the build: it takes none of the turns that those have. */
+  background?: boolean;
 }
 
 /**
@@ -258,6 +263,8 @@ export function prepareRenderModule(
     /** How the page's Markdown and MDX modules compile. */
     content?: ReadonlyMap<string, ContentCompileInput>;
     clientBoundaries?: boolean;
+    /** Receives the code of each of the project's own modules in the graph. */
+    sources?: Map<string, string>;
   },
 ): Promise<PreparedRenderModule> {
   for (const layoutPath of options.layoutPaths ?? []) {
@@ -265,9 +272,11 @@ export function prepareRenderModule(
   }
   const stylesheets: CSSImportReference[] = [];
   return prepareWorkerModule(options, "render", {
+    background: options.background,
     renderLayoutPaths: options.layoutPaths ?? [],
     renderContent: options.content,
     renderStylesheets: stylesheets,
+    renderSources: options.sources,
     renderDependencies: options.dependencies,
     renderClientBoundaries: options.clientBoundaries,
   })
@@ -331,9 +340,11 @@ const PREPARED_MODULE_SPANS = {
 
 /** What only a build for a page render takes. */
 interface RenderBuildOptions {
+  background?: boolean;
   renderLayoutPaths?: readonly string[];
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
+  renderSources?: Map<string, string>;
   renderDependencies?: Readonly<Record<string, string>>;
   renderClientBoundaries?: boolean;
 }
@@ -341,7 +352,7 @@ interface RenderBuildOptions {
 function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
-  render: RenderBuildOptions = {},
+  { background, ...render }: RenderBuildOptions = {},
   reportSizeError = false,
 ): Promise<PreparedWorkerModule> {
   return withSpan(
@@ -363,8 +374,9 @@ function prepareWorkerModule(
 
       const acceptVariableKeys = deniesUnlistedImports();
       try {
+        const projectKey = buildProjectKey(projectDir);
         const source = await getProjectBuildLimiter().run(
-          buildProjectKey(projectDir),
+          background ? `background:${projectKey}` : projectKey,
           ({ analyze }) =>
             buildTranspiledModuleSource({
               modulePath,
@@ -2557,6 +2569,8 @@ function buildTranspiledModuleSourceUncached(options: {
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   /** Receives the stylesheets a worker render module imports. */
   renderStylesheets?: CSSImportReference[];
+  /** Receives the code of each of the project's own modules in the graph. */
+  renderSources?: Map<string, string>;
   /** The package map to build with instead of the project's `package.json`. */
   renderDependencies?: Readonly<Record<string, string>>;
   renderClientBoundaries?: boolean;
@@ -2677,6 +2691,9 @@ function buildTranspiledModuleSourceUncached(options: {
       const prepareSource: PrepareProjectSource = async (filePath, contents) => {
         // JSON is parsed as data and cannot execute imports.
         if (isJSONModulePath(filePath)) return contents;
+        if (options.renderSources && await isProjectOwnFile(sourceSnapshot, filePath)) {
+          options.renderSources.set(filePath, contents);
+        }
         const path = projectModuleLabel(filePath, projectDir);
         const own = (acceptVariableKeys || !!dataImports) &&
           await isProjectOwnFile(sourceSnapshot, filePath);
