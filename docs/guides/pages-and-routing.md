@@ -256,6 +256,11 @@ export default function DocsLayout({ children }: { children: React.ReactNode }) 
 }
 ```
 
+`MDXProvider` applies during server rendering and browser hydration in both
+routers. Use the provider from `veryfront/mdx`. Supply named components such as
+`Card` in the same map to use `<Card />` in MDX without an import. An explicit
+page `components` prop overrides the provider map.
+
 Nested providers inherit entries from outer providers. A nearer provider wins
 for duplicate keys. Call `useMDXComponents(localOverrides)` when a component
 needs the effective map; local entries take final precedence.
@@ -340,7 +345,7 @@ components are interactive.
 Client files, including `.client.tsx` files, and `veryfront dev` do not trigger it.
 
 A context provider in a layout that stays on the server doesn't reach client components in the browser.
-Put it in a client component that wraps the components that need it. The server log warns
+Put it in a client component, a file that starts with `"use client"`, that wraps the components that need it. The server log warns
 about most layouts that wrap `children` in such a provider.
 
 ## Navigation

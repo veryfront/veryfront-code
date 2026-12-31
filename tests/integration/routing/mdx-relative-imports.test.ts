@@ -83,6 +83,14 @@ const FILE_FORMS: typeof LOCAL_FORMS = {
         `export const value: string = import.meta.url.endsWith("/lib/my%20data.ts") ? "${VALUE}" : "moved";`,
     },
   },
+  "a file with an encoded space that imports relative JSON": {
+    specifier: "my%20data.ts",
+    files: {
+      "lib/my data.ts":
+        `import data from "./data.json" with { type: "json" };\nexport const value = data.value;`,
+      "lib/data.json": JSON.stringify({ value: VALUE }),
+    },
+  },
   "a file that imports a built-in module without its prefix": {
     specifier: "data.ts",
     files: {
@@ -153,6 +161,7 @@ async function renderLocalPage(
   router: "app" | "pages",
   rsc: boolean,
   files: Record<string, string>,
+  prefix = "vf-mdx-imports-",
 ): Promise<void> {
   // The folder's unique name also keeps earlier runs' cached modules out.
   await withTempDir(async (projectDir) => {
@@ -172,7 +181,7 @@ async function renderLocalPage(
       context,
     );
     await assertRendered(response);
-  }, { prefix: "vf-mdx-imports-" });
+  }, { prefix });
 }
 
 interface Case {
@@ -191,6 +200,30 @@ function localFormCases(router: "app" | "pages", rsc: boolean): Case[] {
       return renderLocalPage(router, rsc, { [page]: source, ...files });
     },
   }));
+}
+
+function escapedImportCases(router: "app" | "pages", rsc: boolean): Case[] {
+  const forms = {
+    "nested alias": DATA["nested alias"],
+    "nested extensionless": `import { more } from "./more";\nexport const value = more;`,
+  };
+  return Object.entries(forms).flatMap(([form, content]) => [
+    {
+      name: `load escaped project folder with ${form}`,
+      render: () => renderLocalPage(router, rsc, siteFiles(router, content), "vf mdx imports-"),
+    },
+    ...["my data.ts", "größe.ts"].map((file) => ({
+      name: `load escaped file name ${file} with ${form}`,
+      render: () => {
+        const site = siteFiles(router, content);
+        const page = Object.keys(site)[0]!;
+        site[page] = site[page]!.replace("data.ts", encodeURIComponent(file));
+        delete site["lib/data.ts"];
+        site[`lib/${file}`] = content;
+        return renderLocalPage(router, rsc, site);
+      },
+    })),
+  ]);
 }
 
 function importCases(
@@ -244,6 +277,7 @@ describe("relative imports in MDX pages and layouts", () => {
         for (
           const { name, render } of [
             ...localFormCases(router, rsc),
+            ...escapedImportCases(router, rsc),
             ...importCases(router, rsc, "page"),
             ...importCases(router, rsc, "layout"),
           ]

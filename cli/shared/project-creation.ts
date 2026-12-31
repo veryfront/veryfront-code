@@ -10,6 +10,7 @@ import { isNotFoundError } from "veryfront/fs";
 import { cliLogger as logger } from "#cli/utils";
 import { createFileSystem, type FileSystem } from "veryfront/internal/platform";
 import { join } from "veryfront/internal/platform/path";
+import { findVeryfrontConfigFile, VERYFRONT_CONFIG_FILES } from "veryfront/config";
 import { LOCKFILE_CLIENTS, NPM_FAMILY_CLIENTS } from "veryfront/utils/package-client";
 import { buildDenoConfig, createDenoConfig } from "../commands/init/deno-config-generator.ts";
 import {
@@ -49,6 +50,7 @@ import type {
 } from "../../templates/types.ts";
 import { validateProjectName } from "./project-name.ts";
 import type { RemoteTemplate, RemoteTemplateFile } from "./remote-template.ts";
+import { STARTER_CONFIG_FILE, STARTER_CONFIG_SOURCE } from "./starter-config.ts";
 
 export interface CreateProjectRequest {
   name?: string;
@@ -306,6 +308,11 @@ async function loadTemplateFiles(
 
   if (!files.some((file) => file.path === "AGENTS.md")) {
     files = mergeFiles(files, [{ path: "AGENTS.md", content: agentsGuide }]);
+  }
+
+  // A starter that ships its own config keeps it.
+  if (!files.some((file) => VERYFRONT_CONFIG_FILES.some((name) => name === file.path))) {
+    files = mergeFiles(files, [{ path: STARTER_CONFIG_FILE, content: STARTER_CONFIG_SOURCE }]);
   }
 
   return {
@@ -797,6 +804,16 @@ export async function createProject(
     assembly = assembleRemoteScaffold(template, request.integrations);
   }
   assertProjectCreationFileSystemCapabilities(fs);
+  // A config that is already there stays as it is, whatever the conflict policy:
+  // the generated one only holds defaults for a project that has none.
+  if (
+    !assembly.remote && await findVeryfrontConfigFile(projectDir, (path) => fs.exists(path))
+  ) {
+    assembly = {
+      ...assembly,
+      files: assembly.files.filter((file) => file.path !== STARTER_CONFIG_FILE),
+    };
+  }
   const writePaths = conflictWritePaths(assembly, request);
   const where = projectName === undefined ? "Directory" : `Directory "${projectName}"`;
 

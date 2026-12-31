@@ -720,6 +720,7 @@ export interface EvalUsageSummary {
   cacheCreation1hInputTokens?: number;
   cacheReadInputTokens?: number;
   reasoningTokens?: number;
+  /** Legacy USD cost total retained for adapter compatibility. */
   costUsd?: number;
   /** Internal provider cost for input in USD. */
   providerInputCostUsd?: number;
@@ -727,9 +728,13 @@ export interface EvalUsageSummary {
   providerOutputCostUsd?: number;
   /** Internal provider cost in USD. */
   providerCostUsd?: number;
+  /** @deprecated Eval records omit this charge. Use costCredits. */
   veryfrontInputChargeUsd?: number;
+  /** @deprecated Eval records omit this charge. Use costCredits. */
   veryfrontOutputChargeUsd?: number;
+  /** @deprecated Eval records omit this charge. Use costCredits. */
   veryfrontChargeUsd?: number;
+  /** @deprecated Eval records omit this charge. Use costCredits. */
   veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: EvalUsageCostSource;
@@ -881,6 +886,7 @@ export interface EvalModelReportSummary {
   totalTokens?: number;
   billableInputTokens?: number;
   billableOutputTokens?: number;
+  /** Legacy USD cost total retained for adapter compatibility. */
   costUsd?: number;
   /** Internal provider cost for input in USD. */
   providerInputCostUsd?: number;
@@ -888,9 +894,13 @@ export interface EvalModelReportSummary {
   providerOutputCostUsd?: number;
   /** Internal provider cost in USD. */
   providerCostUsd?: number;
+  /** @deprecated Eval records omit this charge. Use costCredits. */
   veryfrontInputChargeUsd?: number;
+  /** @deprecated Eval records omit this charge. Use costCredits. */
   veryfrontOutputChargeUsd?: number;
+  /** @deprecated Eval records omit this charge. Use costCredits. */
   veryfrontChargeUsd?: number;
+  /** @deprecated Eval records omit this charge. Use costCredits. */
   veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: EvalUsageCostSource;

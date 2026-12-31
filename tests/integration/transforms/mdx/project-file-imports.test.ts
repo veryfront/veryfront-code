@@ -118,6 +118,42 @@ describe("rewriteMdxProjectFileImports", () => {
     }
   });
 
+  it("decodes escaped file addresses only when a static project import needs the loader", async () => {
+    const more = { "lib/more.ts": `export const more = "more";` };
+    for (
+      const [specifier, path] of [
+        ["lib/a%20b.ts", "lib/a b.ts"],
+        ["lib/gr%C3%B6%C3%9Fe.ts", "lib/größe.ts"],
+      ] as const
+    ) {
+      for (
+        const source of [
+          `export { more } from "@/lib/more.ts";`,
+          `export { more } from "./more";`,
+        ]
+      ) {
+        const { result } = await rewriteImport(specifier, { [path]: source, ...more });
+        assertEquals(result, `import { value } from "/_vf_modules/${path}.js";`);
+      }
+      const { result, address } = await rewriteImport(specifier, { [path]: NESTED, ...more });
+      assertEquals(result, `import { value } from "${address}";`);
+    }
+  });
+
+  it("keeps ambiguous escaped file addresses with the runtime", async () => {
+    for (const character of ["#", "?", "%", "'", '"', "\\"]) {
+      const path = `lib/a${character}b.ts`;
+      const specifier = `lib/a${encodeURIComponent(character).replace("'", "%27")}b.ts`;
+      // Some characters are invalid in Windows filenames. The encoded
+      // address itself must still stay with the runtime on every platform.
+      const files = ["\\", '"', "?"].includes(character)
+        ? {}
+        : { [path]: `export * from "@/lib/more.ts";` };
+      const { result, address } = await rewriteImport(specifier, files);
+      assertEquals(result, `import { value } from "${address}";`);
+    }
+  });
+
   it("replaces an unexpected resolver file in the cache", async () => {
     await withTempDir(async (projectDir) => {
       const cacheDir = `${projectDir}/.cache`;
