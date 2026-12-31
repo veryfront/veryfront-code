@@ -44,6 +44,23 @@ function unknownKeys(value: Record<string, unknown>, path: string, known: string
 }
 
 /**
+ * Read the one known setting of an object and report everything else as ignored.
+ * An inherited setting or a Map entry has no effect, so it is reported as well.
+ */
+function readSetting(
+  container: Record<string, unknown>,
+  path: string,
+  key: string,
+): { setting: PropertyDescriptor | undefined; ignored: string[] } {
+  const ignored = unknownKeys(container, path, key);
+  const setting = getOwnPropertyDescriptor(container, key);
+  if (setting) return { setting, ignored };
+  if (key in container) ignored.push(`${path}.${key}`);
+  else if (!isPlainObject(container) && ignored.length === 0) ignored.push(path);
+  return { setting, ignored };
+}
+
+/**
  * Read an authored `security` value.
  *
  * Only `false` and `output.filterStreamedPII` have a meaning. Any other value
@@ -57,28 +74,23 @@ export function readAgentSecurityConfig(
 ): { config: false | AgentSecurityConfig | undefined; ignored: string[] } {
   if (security === undefined || security === false) return { config: security, ignored: [] };
   if (!isObject(security)) return { config: undefined, ignored: ["security"] };
-  const ignored = unknownKeys(security, "security", "output");
-  const descriptor = getOwnPropertyDescriptor(security, "output");
-  if (!descriptor) {
-    // An inherited setting has no effect. Neither has a Map entry.
-    if ("output" in security) ignored.push("security.output");
-    else if (!isPlainObject(security) && ignored.length === 0) ignored.push("security");
-    return { config: undefined, ignored };
-  }
+  const { setting, ignored } = readSetting(security, "security", "output");
+  if (!setting) return { config: undefined, ignored };
   // A getter is not read: it could answer differently the next time.
-  if (!objectHasOwn(descriptor, "value")) {
+  const isValue = objectHasOwn(setting, "value");
+  if (isValue && setting.value === undefined) return { config: undefined, ignored };
+  if (!isValue || !isObject(setting.value)) {
     return { config: undefined, ignored: [...ignored, "security.output"] };
   }
-  const output: unknown = descriptor.value;
-  if (output === undefined) return { config: undefined, ignored };
-  if (!isObject(output)) return { config: undefined, ignored: [...ignored, "security.output"] };
-  ignored.push(...unknownKeys(output, "security.output", "filterStreamedPII"));
-  const setting = getOwnPropertyDescriptor(output, "filterStreamedPII");
-  if (!setting) {
-    if ("filterStreamedPII" in output) ignored.push("security.output.filterStreamedPII");
-    else if (!isPlainObject(output) && ignored.length === 0) ignored.push("security.output");
-    return { config: undefined, ignored };
-  }
+  const output = readOutputConfig(setting.value);
+  return { config: output.config, ignored: [...ignored, ...output.ignored] };
+}
+
+function readOutputConfig(
+  output: Record<string, unknown>,
+): { config: AgentSecurityConfig | undefined; ignored: string[] } {
+  const { setting, ignored } = readSetting(output, "security.output", "filterStreamedPII");
+  if (!setting) return { config: undefined, ignored };
   const filterStreamedPII: unknown = setting.value;
   if (objectHasOwn(setting, "value") && filterStreamedPII === undefined) {
     return { config: undefined, ignored: [...ignored, "security.output.filterStreamedPII"] };
