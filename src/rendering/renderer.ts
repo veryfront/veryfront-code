@@ -93,6 +93,7 @@ import { HTMLGenerator } from "./orchestrator/html.ts";
 import { SSROrchestrator } from "./orchestrator/ssr-orchestrator.ts";
 import { RenderPipeline } from "./orchestrator/pipeline.ts";
 import {
+  type IsolatedPageCheckResult,
   logIsolatedRenderCheck,
   logIsolatedRenderCheckFailure,
 } from "./orchestrator/isolated-page-check.ts";
@@ -797,14 +798,21 @@ export class Renderer {
       dependencyPinningDependencies: options.dependencyPinningDependencies,
       dependencyPinningConfiguredVersions: options.dependencyPinningConfiguredVersions,
     };
+    const release = { projectId, releaseId };
+    const pages: IsolatedPageCheckResult[] = [];
     this.releaseChecks.add(
       JSON.stringify([projectId, releaseId]),
       async (abortSignal) => {
         const { pipeline } = this.createServicesForContext(ctx);
-        const pages = await pipeline.checkIsolatedRender({ ...checkOptions, abortSignal });
-        logIsolatedRenderCheck({ projectId, releaseId }, pages, ctx.projectDir);
+        await pipeline.checkIsolatedRender({ ...checkOptions, abortSignal }, pages);
+        abortSignal.throwIfAborted();
+        logIsolatedRenderCheck(release, pages, ctx.projectDir);
+        if (pages.some(({ problems }) => problems === null)) return "incomplete";
       },
-      (error) => logIsolatedRenderCheckFailure({ projectId, releaseId }, error),
+      (error) => {
+        logIsolatedRenderCheck(release, pages, ctx.projectDir, true);
+        logIsolatedRenderCheckFailure(release, error);
+      },
     );
   }
 
