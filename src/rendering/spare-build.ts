@@ -70,7 +70,7 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /** Wait until no visitor waits for this server. Rejects when `signal` aborts. */
-async function giveWay(signal: AbortSignal): Promise<void> {
+export async function giveWayToVisitors(signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   while (load.hasVisitors()) await wait(CHECK_INTERVAL_MS, signal);
 }
@@ -84,7 +84,7 @@ async function findShortage(): Promise<SkippedBuild | undefined> {
   try {
     // Visitors can come while the processor time is measured.
     do {
-      await giveWay(latest);
+      await giveWayToVisitors(latest);
       if (await load.cpuShare(CPU_SAMPLE_MS) >= MAX_CPU_SHARE) return "busy";
     } while (load.hasVisitors());
   } catch {
@@ -107,7 +107,7 @@ class CourteousBuild {
   async giveWay(signal: AbortSignal): Promise<void> {
     if (this.#waiting++ === 0) this.#waitingSince = Date.now();
     try {
-      await giveWay(signal);
+      await giveWayToVisitors(signal);
     } finally {
       if (--this.#waiting === 0) this.#gaveWayMs += Date.now() - this.#waitingSince;
     }

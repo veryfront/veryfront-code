@@ -110,6 +110,7 @@ import {
   type TrialRenderOptions,
 } from "../project-render-trial.ts";
 import { getProjectRenderStage } from "../project-render-stage.ts";
+import { giveWayToVisitors } from "../spare-build.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import {
@@ -2036,6 +2037,8 @@ export class RenderPipeline {
     for (const file of files) {
       throwIfAborted(signal);
       try {
+        // Visitors go first. A build of the check also asks before each file.
+        await giveWayToVisitors(signal ?? new AbortController().signal);
         const problems = await runInBackground(() => this.checkPageFile(file, options));
         throwIfAborted(signal);
         if (problems) results.push({ path: file.path, problems });
@@ -2118,6 +2121,7 @@ export class RenderPipeline {
     );
     return await checkIsolatedPage({
       lasting: getProjectRenderStage(options.projectId) === "trial",
+      giveWay: giveWayToVisitors,
       pageInfo,
       nestedLayouts,
       layoutBundle,
@@ -2135,6 +2139,7 @@ export class RenderPipeline {
           config,
           dependencies: snapshot.dependencies,
           background: true,
+          giveWay: giveWayToVisitors,
         }),
     });
   }
