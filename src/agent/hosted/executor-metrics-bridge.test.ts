@@ -39,7 +39,10 @@ function setup(
     { mode: "unary" }
   >;
   const send = (samples: unknown[], ctx = context()) =>
-    operation.handle({ samples }, ctx) as { accepted: number; dropped: number };
+    operation.handle({ samples } as Parameters<typeof operation.handle>[0], ctx) as {
+      accepted: number;
+      dropped: number;
+    };
   return { send, recorded, advance: (ms: number) => clock += ms, operation };
 }
 
