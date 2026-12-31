@@ -233,7 +233,6 @@ function buildStartRunBody(
     input.conversationId,
     "Durable canary conversation id",
   );
-  const runId = normalizeEvalString(input.runId, "Durable canary run id");
   const userMessageId = normalizeEvalString(
     input.userMessageId,
     "Durable canary user message id",
@@ -249,7 +248,7 @@ function buildStartRunBody(
         : { type: "main_branch" },
     },
     config: {
-      agent_admission: { mode: "hosted", input_message_id: userMessageId, client_run_id: runId },
+      agent_admission: { mode: "hosted", input_message_id: userMessageId },
     },
     input: {
       messages: [
@@ -373,6 +372,7 @@ export function createDurableRunCanaryApiClient(
     );
   }
   async function startDurableRun(input: DurableRunCanaryStartRunInput): Promise<void> {
+    normalizeEvalString(input.runId, "Durable canary run id");
     const response = await apiFetch("/runs", {
       method: "POST",
       headers: { "Idempotency-Key": `canary:${input.conversationId}:${input.runId}` },

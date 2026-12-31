@@ -43,7 +43,7 @@ Deno.test("durable canary admits once and reads canonical identity with the real
   assert(calls[0]);
   assertEquals(calls[0].body?.target, { type: "agent", id: "agent" });
   assertEquals(calls[0].body?.config, {
-    agent_admission: { mode: "hosted", input_message_id: message, client_run_id: "canary-key" },
+    agent_admission: { mode: "hosted", input_message_id: message },
   });
   assertEquals(calls[0].body?.input, {
     messages: [{ id: message, role: "user", parts: [{ type: "text", text: "prove output" }] }],
@@ -52,7 +52,7 @@ Deno.test("durable canary admits once and reads canonical identity with the real
       veryfront: { client: { id: "veryfront-studio", type: "web", platform: "durable-canary" } },
     },
   });
-  assert(calls[0].headers.get("Idempotency-Key"));
+  assertEquals(calls[0].headers.get("Idempotency-Key"), `canary:${conversation}:canary-key`);
   assertEquals(summary.latestEventId, 7);
   assertEquals(summary.latestExternalEventSequence, null);
   assertEquals(summary.messageId, message);
