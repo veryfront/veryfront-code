@@ -91,7 +91,7 @@ import {
   resolve as resolvePath,
   sep as PATH_SEP,
 } from "node:path";
-import { types as nodeUtilTypes } from "node:util";
+import { isProxy } from "#veryfront/platform/compat/primordials/proxy.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
 import {
@@ -168,6 +168,20 @@ import {
   settleWorkerHostCall,
   settleWorkerRequestHolds,
 } from "./worker-host-call.ts";
+import {
+  arrayElement,
+  type DataRecord,
+  includesExpectedKey,
+  invalidWorkerRequest,
+  MAX_WORKER_RECORD_ENTRIES,
+  MAX_WORKER_VALUE_CHARS,
+  readDataProperty,
+  readOptionalDataProperty,
+  requireDenseArray,
+  requirePlainDataRecord,
+  requireRecordShape,
+  requireString,
+} from "./worker-request-validation.ts";
 
 installWorkerConsole((message) => sendControlMessage(message));
 
@@ -194,7 +208,6 @@ const objectKeys = Object.keys;
 const ownKeys = Reflect.ownKeys;
 const isArray = Array.isArray;
 const NativeDate = Date;
-const isProxy = nodeUtilTypes.isProxy;
 const NativeAbortController = AbortController;
 const abortControllerAbort = AbortController.prototype.abort;
 const abortControllerSignalGetter = getOwnPropertyDescriptor(AbortController.prototype, "signal")!
@@ -216,7 +229,6 @@ const NativeURLSearchParams = URLSearchParams;
 const nativeTypeErrorPrototype = NativeTypeError.prototype;
 const nativeErrorStackGetter = getOwnPropertyDescriptor(new NativeError(), "stack")?.get;
 const objectPrototype = Object.prototype;
-const arrayPrototype = Array.prototype;
 const uint8ArrayPrototype = NativeUint8Array.prototype;
 const typedArrayPrototype = getPrototypeOf(uint8ArrayPrototype);
 const typedArrayBufferGetter = typedArrayPrototype
@@ -306,8 +318,6 @@ const MAX_WORKER_URL_CHARS = 64 * 1024;
 const MAX_WORKER_HEADER_COUNT = 1_024;
 const MAX_WORKER_HEADER_FIELD_CHARS = 64 * 1024;
 const MAX_WORKER_HEADER_UTF8_BYTES = 1024 * 1024;
-const MAX_WORKER_RECORD_ENTRIES = 4_096;
-const MAX_WORKER_VALUE_CHARS = 1024 * 1024;
 const MAX_WORKER_STRING_COLLECTION_VALUES = 16_384;
 const MAX_WORKER_STRING_COLLECTION_UTF8_BYTES = 4 * 1024 * 1024;
 const MAX_WORKER_PROJECT_ENV_UTF8_BYTES = 1024 * 1024;
@@ -752,8 +762,6 @@ function getIsolatedSsrRenderer(): Promise<Readonly<IsolatedSsrRenderer>> {
 // Trusted Control-Channel Request Snapshots
 // ---------------------------------------------------------------------------
 
-type DataRecord = Record<string, unknown>;
-
 interface DataSnapshotBudget {
   nodes: number;
   utf8Bytes: number;
@@ -764,16 +772,6 @@ interface StringSnapshotBudget {
   utf8Bytes: number;
   maxValues: number;
   maxUtf8Bytes: number;
-}
-
-function invalidWorkerRequest(field: string): never {
-  const isSourceIntegrationPolicy = field === "sourceIntegrationPolicy" ||
-    apply(stringStartsWith, field, ["sourceIntegrationPolicy."]);
-  throw new NativeTypeError(
-    isSourceIntegrationPolicy
-      ? "Invalid source integration policy manifest"
-      : `Invalid worker request ${field}`,
-  );
 }
 
 function encodeUtf8(value: string): Uint8Array {
@@ -789,172 +787,6 @@ function byteLengthOf(bytes: Uint8Array): number {
 
 function matches(pattern: RegExp, value: string): boolean {
   return apply(regexpTest, pattern, [value]) as boolean;
-}
-
-function requireString(
-  value: unknown,
-  field: string,
-  maxChars = MAX_WORKER_VALUE_CHARS,
-  allowEmpty = true,
-): string {
-  if (
-    typeof value !== "string" ||
-    value.length > maxChars ||
-    (!allowEmpty && value.length === 0)
-  ) {
-    return invalidWorkerRequest(field);
-  }
-  return value;
-}
-
-function requirePlainDataRecord(
-  value: unknown,
-  field: string,
-  maxEntries = MAX_WORKER_RECORD_ENTRIES,
-): { record: DataRecord; keys: string[] } {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    isProxy(value) ||
-    isArray(value)
-  ) {
-    return invalidWorkerRequest(field);
-  }
-
-  const prototype = getPrototypeOf(value);
-  if (prototype !== objectPrototype && prototype !== null) {
-    return invalidWorkerRequest(field);
-  }
-
-  const record = value as DataRecord;
-  const keys = objectKeys(record);
-  const reflectedKeys = ownKeys(record);
-  if (keys.length > maxEntries || reflectedKeys.length !== keys.length) {
-    return invalidWorkerRequest(field);
-  }
-
-  for (let index = 0; index < keys.length; index++) {
-    const key = keys[index]!;
-    const descriptor = getOwnPropertyDescriptor(record, key);
-    if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) {
-      return invalidWorkerRequest(field);
-    }
-  }
-
-  return { record, keys };
-}
-
-function includesExpectedKey(
-  expected: readonly string[],
-  key: string,
-): boolean {
-  for (let index = 0; index < expected.length; index++) {
-    if (expected[index] === key) return true;
-  }
-  return false;
-}
-
-function requireRecordShape(
-  value: unknown,
-  required: readonly string[],
-  optional: readonly string[],
-  field: string,
-): DataRecord {
-  const { record, keys } = requirePlainDataRecord(
-    value,
-    field,
-    required.length + optional.length,
-  );
-
-  if (keys.length < required.length) return invalidWorkerRequest(field);
-
-  for (let index = 0; index < keys.length; index++) {
-    const key = keys[index]!;
-    if (
-      !includesExpectedKey(required, key) &&
-      !includesExpectedKey(optional, key)
-    ) {
-      return invalidWorkerRequest(field);
-    }
-  }
-  for (let index = 0; index < required.length; index++) {
-    const key = required[index]!;
-    if (!getOwnPropertyDescriptor(record, key)) {
-      return invalidWorkerRequest(field);
-    }
-  }
-
-  return record;
-}
-
-function readDataProperty(record: DataRecord, key: string): unknown {
-  const descriptor = getOwnPropertyDescriptor(record, key);
-  if (!descriptor || !("value" in descriptor)) {
-    return invalidWorkerRequest(key);
-  }
-  return descriptor.value;
-}
-
-function readOptionalDataProperty(
-  record: DataRecord,
-  key: string,
-): { present: false } | { present: true; value: unknown } {
-  const descriptor = getOwnPropertyDescriptor(record, key);
-  if (!descriptor) return { present: false };
-  if (!("value" in descriptor)) return invalidWorkerRequest(key);
-  return { present: true, value: descriptor.value };
-}
-
-function requireDenseArray(
-  value: unknown,
-  field: string,
-  maxLength = MAX_WORKER_RECORD_ENTRIES,
-): unknown[] {
-  if (
-    !isArray(value) ||
-    isProxy(value) ||
-    getPrototypeOf(value) !== arrayPrototype
-  ) {
-    return invalidWorkerRequest(field);
-  }
-
-  const lengthDescriptor = getOwnPropertyDescriptor(value, "length");
-  const length = lengthDescriptor && "value" in lengthDescriptor
-    ? lengthDescriptor.value
-    : undefined;
-  if (
-    typeof length !== "number" ||
-    !numberIsSafeInteger(length) ||
-    length < 0 ||
-    length > maxLength
-  ) {
-    return invalidWorkerRequest(field);
-  }
-
-  const keys = objectKeys(value);
-  const reflectedKeys = ownKeys(value);
-  if (keys.length !== length || reflectedKeys.length !== length + 1) {
-    return invalidWorkerRequest(field);
-  }
-  for (let index = 0; index < length; index++) {
-    if (keys[index] !== NativeString(index)) {
-      return invalidWorkerRequest(field);
-    }
-    const descriptor = getOwnPropertyDescriptor(value, keys[index]!);
-    if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) {
-      return invalidWorkerRequest(field);
-    }
-  }
-
-  return value as unknown[];
-}
-
-function arrayElement(values: unknown[], index: number, field: string): unknown {
-  const descriptor = getOwnPropertyDescriptor(values, NativeString(index));
-  if (!descriptor || !("value" in descriptor)) {
-    return invalidWorkerRequest(field);
-  }
-  return descriptor.value;
 }
 
 function defineDataProperty(
