@@ -720,15 +720,15 @@ function isValidTaskDeadline(value: unknown): value is string {
   return NumberIsFinite(midnight) && new TaskDate(midnight).toISOString().slice(0, 10) === day;
 }
 
-function parseCanonicalProjectRunId(canonicalRunId: unknown): string | undefined {
+function parseDispatchUuid(value: unknown, field = "canonicalRunId"): string | undefined {
   if (
-    canonicalRunId !== undefined &&
-    (typeof canonicalRunId !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(canonicalRunId))
+    value !== undefined &&
+    (typeof value !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value))
   ) {
-    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid canonicalRunId" });
+    throw INPUT_VALIDATION_FAILED.create({ detail: `Invalid ${field}` });
   }
-  return canonicalRunId;
+  return value;
 }
 
 function storeProjectRunModelCaptureReceipts(
@@ -919,8 +919,8 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
   if (!isRecord(value)) throw INPUT_VALIDATION_FAILED.create({ detail: "Expected object" });
 
   const runId = value.runId;
-  const canonicalRunId = parseCanonicalProjectRunId(value.canonicalRunId);
-  const executionAttemptId = parseCanonicalProjectRunId(value.executionAttemptId);
+  const canonicalRunId = parseDispatchUuid(value.canonicalRunId);
+  const executionAttemptId = parseDispatchUuid(value.executionAttemptId);
   const target = value.target;
   const projectId = value.projectId;
 
@@ -971,6 +971,10 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
     ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
     ...source,
     runId,
+    runCreatedByUserId: parseDispatchUuid(
+      getOwnDataProperty(value, "runCreatedByUserId"),
+      "runCreatedByUserId",
+    ),
     ...(value.schema_snapshot_protocol === undefined
       ? {}
       : { schema_snapshot_protocol: parseSchemaSnapshotProtocol(value.schema_snapshot_protocol) }),
@@ -1264,7 +1268,7 @@ export function projectWorkflowRedisPrefix(
     `vf:workflow:project:${projectScope}:target:${targetKind}:environment:${environmentScope}:branch:${branchScope}:`;
   if (target.runtimeConfiguration === undefined) return prefix;
   const reference = snapshotRuntimeConfigurationReference(target.runtimeConfiguration);
-  const run = parseCanonicalProjectRunId(target.canonicalRunId);
+  const run = parseDispatchUuid(target.canonicalRunId);
   if (
     !run || reference.projectId !== projectId || canonical.kind !== "environment" ||
     reference.environmentId !== canonical.environmentId || target.runtimeTargetBranchId != null
