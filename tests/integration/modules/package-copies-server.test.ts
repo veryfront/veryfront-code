@@ -10,6 +10,8 @@ describe("files from another server", () => {
       args: [
         "run",
         "--no-check",
+        // Runtime imports can change the lockfile. Reuse the installed dependency tree.
+        "--node-modules-dir=manual",
         "--no-lock",
         "--allow-all",
         `--config=${fileURLToPath(new URL("../../../deno.json", import.meta.url))}`,

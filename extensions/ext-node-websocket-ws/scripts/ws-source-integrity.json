@@ -1,7 +1,7 @@
 {
   "package": "ws",
-  "version": "8.23.0",
-  "integrity": "sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==",
-  "sourceGraphSha256": "c6cc25388cc0890f2fe214b775d3ae56bd0c889cd5d98d2da4dde649ae3c133a",
+  "version": "8.23.4",
+  "integrity": "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==",
+  "sourceGraphSha256": "b4eb594a1eef99e127268cdfa346eea546eb402c144b59607c89fdd4de9a943f",
   "sourceFileCount": 17
 }

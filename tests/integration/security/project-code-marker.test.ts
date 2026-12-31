@@ -224,7 +224,11 @@ async function runServer(project: Project, env: Record<string, string>): Promise
   }).output();
   const stdout = new TextDecoder().decode(output.stdout);
   const log = stdout + new TextDecoder().decode(output.stderr);
-  assertEquals(output.code, 0, log);
+  assertEquals(
+    output.code,
+    0,
+    `child exited with code ${output.code}, signal ${output.signal}\n${log}`,
+  );
 
   const answers: ServerRun["answers"] = new Map();
   for (const [, json] of stdout.matchAll(/^report (.*)$/gm)) {
@@ -281,10 +285,17 @@ function assertRunsAsStated(run: ServerRun, kind: string): void {
   assertStringIncludes(answered.body, answer, message);
 }
 
-// Deno's --fail-fast stops between top-level tests, not between steps of a
-// describe block. Keep each server run independent so failures print promptly.
+// Deno checks --fail-fast between top-level tests. Log the assertion immediately
+// so it survives even if the batch monitor interrupts the process.
 function markerCase(name: string, run: () => Promise<void>): void {
-  it(`where project code runs > ${name}`, { ignore: !isDeno }, run);
+  it(`where project code runs > ${name}`, { ignore: !isDeno }, async () => {
+    try {
+      await run();
+    } catch (error) {
+      console.error(error);
+      throw error;
+    }
+  });
 }
 
 markerCase("states every kind of file", async () => {
@@ -317,24 +328,17 @@ markerCase("states every kind of file", async () => {
 
 for (const project of ["app-router", "pages-router", "middleware"] as const) {
   markerCase(`never runs the ${project} project in a shared server`, async () => {
-    try {
-      const run = await runServer(project, PROJECT_PROCESSES);
-      // The process ID also tells a worker thread of the server from a process.
-      for (const mark of run.marks) {
-        assertNotEquals(mark.pid, run.serverPid, `${mark.kind} ran in the server\n${run.log}`);
-      }
-      for (const kind of kindsOf(project)) assertRunsAsStated(run, kind);
-      if (project !== "app-router") return;
-      for (const [kind, answer] of Object.entries(DESCRIPTION_ANSWERS)) {
-        const answered = run.answers.get(kind);
-        assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
-        assertStringIncludes(answered!.body, answer, kind);
-      }
-    } catch (error) {
-      // The integration batch may interrupt a blocked sibling before Deno
-      // prints its deferred assertion report. Keep this failure observable.
-      console.error(error);
-      throw error;
+    const run = await runServer(project, PROJECT_PROCESSES);
+    // The process ID also tells a worker thread of the server from a process.
+    for (const mark of run.marks) {
+      assertNotEquals(mark.pid, run.serverPid, `${mark.kind} ran in the server\n${run.log}`);
+    }
+    for (const kind of kindsOf(project)) assertRunsAsStated(run, kind);
+    if (project !== "app-router") return;
+    for (const [kind, answer] of Object.entries(DESCRIPTION_ANSWERS)) {
+      const answered = run.answers.get(kind);
+      assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
+      assertStringIncludes(answered!.body, answer, `${kind}\n${run.log}`);
     }
   });
 
@@ -345,9 +349,13 @@ for (const project of ["app-router", "pages-router", "middleware"] as const) {
       assertEquals(run.marks, [], run.log);
       for (const kind of kindsOf(project)) {
         const { answer, answerWithoutIsolation = answer } = PROJECT_CODE[kind]!;
-        if (answerWithoutIsolation !== undefined) assertRefuses(run, kind, answerWithoutIsolation);
+        if (answerWithoutIsolation !== undefined) {
+          assertRefuses(run, kind, answerWithoutIsolation);
+        }
       }
-      if (project === "app-router") assertDescriptionRefused(run);
+      if (project === "app-router") {
+        assertDescriptionRefused(run);
+      }
     },
   );
 
@@ -370,17 +378,20 @@ markerCase("refuses API routes when no launcher starts the project process", asy
   assertRefuses(run, "pages-api-route", REFUSED_ROUTE);
 });
 
-markerCase("refuses runs and agent lists when no launcher starts the project process", async () => {
-  const run = await runServer("app-router", {
-    ...PROJECT_PROCESSES,
-    WORKER_ISOLATION_PROCESS_LAUNCHER: "",
-  });
-  for (const kind of ["task", "eval", "workflow"]) {
-    assertEquals(phasesOf(run, kind), [], run.log);
-    assertRefuses(run, kind, "WORKER_ISOLATION_PROCESS_LAUNCHER");
-  }
-  assertDescriptionRefused(run);
-});
+markerCase(
+  "refuses runs and agent lists when no launcher starts the project process",
+  async () => {
+    const run = await runServer("app-router", {
+      ...PROJECT_PROCESSES,
+      WORKER_ISOLATION_PROCESS_LAUNCHER: "",
+    });
+    for (const kind of ["task", "eval", "workflow"]) {
+      assertEquals(phasesOf(run, kind), [], run.log);
+      assertRefuses(run, kind, "WORKER_ISOLATION_PROCESS_LAUNCHER");
+    }
+    assertDescriptionRefused(run);
+  },
+);
 
 // The kinds a shared server refuses can still report a process of their own.
 markerCase("sees routes, pages and page data run in a project process", async () => {
@@ -389,12 +400,12 @@ markerCase("sees routes, pages and page data run in a project process", async ()
     assertEquals(phasesOf(run, kind), expectedPhases(kind), `${kind}\n${run.log}`);
     const answered = run.answers.get(kind);
     assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
-    assertStringIncludes(answered!.body, `${kind} output`, kind);
+    assertStringIncludes(answered!.body, `${kind} output`, `${kind}\n${run.log}`);
   }
   for (const kind of ["pages-page", "page-data"]) {
     const answer = run.answers.get(kind);
     assertEquals(answer?.status, 200, `${kind}\n${run.log}`);
-    assertStringIncludes(answer!.body, `${kind} output`, kind);
+    assertStringIncludes(answer!.body, `${kind} output`, `${kind}\n${run.log}`);
   }
   for (const mark of run.marks) assertNotEquals(mark.pid, run.serverPid, mark.kind);
 });
