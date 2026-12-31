@@ -64,7 +64,7 @@ export function resolveKnownModulePathWithExtensions(
   // file wins; an import with another ending falls back like the server render.
   // A bare `.js` module address is the transport suffix of an import without
   // ending, so it resolves in lookup order like the module server.
-  const qualified = isModuleAddress && /\.(tsx?|jsx?|mjs|mdx)\.js$/.test(normalized);
+  const qualified = isModuleAddress && /\.(tsx?|jsx?|mjs|mdx?)\.js$/.test(normalized);
   const bareScript = isModuleAddress && !qualified && normalized.endsWith(".js");
   const sourcePath = qualified || bareScript ? normalized.slice(0, -3) : normalized;
   // The transport of an import without ending names no file by itself, so an

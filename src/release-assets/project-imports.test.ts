@@ -73,6 +73,13 @@ describe("source-qualified release imports", () => {
       ),
       "components/Note.tsx",
     );
+    assertEquals(
+      resolveKnownModulePath(
+        "/_vf_modules/components/Note.md.js",
+        new Set(["components/Note.md", "components/Note.tsx"]),
+      ),
+      "components/Note.md",
+    );
   });
 
   it("does not let an extensionless file shadow a module", () => {

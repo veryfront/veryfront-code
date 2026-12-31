@@ -827,6 +827,16 @@ import { bar } from "./local.js";
       );
     });
 
+    it("drops the source ending when a qualified address falls back to a barrel", () => {
+      assertEquals(
+        resolveNestedImportBase(
+          "_vf_modules/widgets/Panel.jsx.js",
+          "/project/widgets/Panel/index.tsx",
+        ),
+        "_vf_modules/widgets/Panel/index.js",
+      );
+    });
+
     it("leaves a plain module untouched", () => {
       assertEquals(
         resolveNestedImportBase("_vf_modules/lib/constants.js", "/project/lib/constants.ts"),

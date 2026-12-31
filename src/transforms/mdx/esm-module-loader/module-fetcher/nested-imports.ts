@@ -483,7 +483,10 @@ export function resolveNestedImportBase(
   if (!actualFilePath || !namesIndexModule(actualFilePath)) return normalizedPath;
   if (namesIndexModule(normalizedPath, true)) return normalizedPath;
 
-  return `${stripFileExtension(normalizedPath)}/index.js`;
+  // A source-qualified address (`Panel.jsx.js`) that fell back to a barrel
+  // names the folder without its source ending too.
+  const folder = stripFileExtension(normalizedPath).replace(/\.(?:[cm]?[jt]sx?|mdx?)$/, "");
+  return `${folder}/index.js`;
 }
 
 /**
