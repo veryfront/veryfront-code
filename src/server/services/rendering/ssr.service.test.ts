@@ -13,6 +13,7 @@ import type { HandlerContext } from "../../handlers/types.ts";
 import type { RendererAdapter } from "../../shared/renderer-factory.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
+import { handleMDXPage } from "#veryfront/rendering/page-rendering.ts";
 import { compileMDXRuntime } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import {
   FILE_NOT_FOUND,
@@ -755,10 +756,8 @@ describe("server/services/rendering/ssr.service", () => {
       });
 
       it("counts an unreadable project source so the 404 is not silent", async () => {
-        // The old 500 raised a Sentry event per request. Dropping that must not
-        // leave an API-side regression invisible, so the condition is counted:
-        // an ordinary route miss stays uncounted, a source that cannot be read
-        // moves the counter.
+        // Count unreadable source separately so API faults remain visible without
+        // counting ordinary route misses.
         resetMetrics();
         const adapter = createMockRendererAdapter({
           renderPage: () => {
@@ -1418,6 +1417,57 @@ describe("server/services/rendering/ssr.service", () => {
         }
       });
 
+      it("returns 500 without reporting invalid hosted MDX page syntax", async () => {
+        const captured: unknown[] = [];
+        setApplicationErrorReporter({
+          capture(error) {
+            captured.push(error);
+            return "event-id";
+          },
+          flush: () => Promise.resolve(true),
+        });
+        try {
+          const ctx = makeCtx({ isLocalProject: false, allowHostProjectCodeExecution: true });
+          const adapter = createMockRendererAdapter({
+            renderPage: async (slug) => {
+              await handleMDXPage(
+                {
+                  entity: {
+                    id: "page-1",
+                    slug,
+                    path: "/project/pages/test-page.mdx",
+                    content: "hello <Unclosed>",
+                    frontmatter: {},
+                    kind: "mdx",
+                    type: "page",
+                    isPage: true,
+                    isLayout: false,
+                    isComponent: false,
+                  },
+                },
+                slug,
+                "/project",
+                {},
+                adapter.compileMDX,
+                ctx.adapter,
+                { isLocalProject: false },
+              );
+              throw new Error("Invalid page compiled");
+            },
+          });
+          const service = new SSRService({ rendererProvider: createMockRendererProvider(adapter) });
+          const result = await service.renderPage(ctx, makeRenderOptions());
+          assertEquals(result.status, 500);
+          assertEquals(result.failure?.kind, "server-error");
+          const failure = result.failure?.kind === "server-error" && result.failure.error;
+          assertInstanceOf(failure, VeryfrontError);
+          assertEquals(failure.slug, "mdx-compile-error");
+          assertEquals(captured.length, 0);
+        } finally {
+          setApplicationErrorReporter(undefined);
+        }
+      });
+
       for (const isLocalProject of [true, false]) {
         const kind = isLocalProject ? "runtime" : "server-error";
         it(`keeps direct and wrapped MDX source out of ${kind} logs`, async () => {
@@ -1613,8 +1663,6 @@ describe("server/services/rendering/ssr.service", () => {
           makeRenderOptions(),
         );
         assertEquals(result.status, 503);
-        // Overload used to reach the handler re-encoded as a generic
-        // server-error; the outcome union keeps it distinguishable.
         assertEquals(result.failure?.kind, "overloaded");
         assertEquals(result.cacheStrategy, "no-cache");
         assertEquals(result.isStreaming, false);

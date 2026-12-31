@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { isExpectedApplicationError } from "#veryfront/observability/application-errors.ts";
 import { MDXCompiler } from "./mdx.ts";
 import type { MDXCacheAdapter, MDXCompilationResult } from "#veryfront/transforms/mdx/index.ts";
 import { MDXCacheAdapter as RealMDXCacheAdapter } from "#veryfront/transforms/mdx/mdx-cache-adapter.ts";
@@ -56,6 +57,50 @@ describe("rendering/orchestrator/MDXCompiler singleflight", () => {
     // files that share this worker process.
     const { unregister } = await import("#veryfront/extensions/contracts.ts");
     unregister("ContentProcessor");
+  });
+
+  for (
+    const content of [
+      "hello <Unclosed>",
+      "<Unclosed>",
+      "---\ntitle: [broken\n---\n# Layout",
+      "export const title = ;",
+    ]
+  ) {
+    it(`keeps the wrapped layout syntax failure out of reporting for ${content.split("\n")[0]}`, async () => {
+      await registerExtMdx();
+      const compiler = new MDXCompiler({
+        projectDir: "/project",
+        mode: "production",
+        mdxCacheAdapter: makeMissAdapter(),
+      });
+      const failure = await assertRejects(
+        () => compiler.compileMDX(content, { isLayout: true }, "/project/layout.mdx"),
+        Error,
+        "MDX compilation failed",
+      );
+      assertEquals(isExpectedApplicationError(failure), true);
+    });
+  }
+
+  it("reports cache failures even with parser-like metadata", async () => {
+    await registerExtMdx();
+    const compiler = new MDXCompiler({
+      projectDir: "/project",
+      mode: "production",
+      mdxCacheAdapter: makeMissAdapter(() => {
+        throw Object.assign(new Error("Cache write failed"), {
+          source: "mdast-util-mdx-jsx",
+          ruleId: "end-tag-mismatch",
+        });
+      }),
+    });
+    const failure = await assertRejects(
+      () => compiler.compileMDX("# Layout", { isLayout: true }, "/project/layout.mdx"),
+      Error,
+      "Cache write failed",
+    );
+    assertEquals(isExpectedApplicationError(failure), false);
   });
 
   describe("concurrent compilations of the same content", () => {

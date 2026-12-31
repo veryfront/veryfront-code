@@ -27,8 +27,7 @@ describe("transforms/mdx/esm-module-loader/metadata/extractor", () => {
     });
 
     it("handles URL values without corrupting the colon", () => {
-      // The old key-quoting regex matched `https:` inside the URL value as a
-      // key and corrupted it.  The fix restricts quoting to {/,  positions.
+      // The colon in `https:` belongs to the URL value, not an object key.
       const code = `export const frontmatter = { url: "https://example.com" };`;
       const result = extractFrontmatter(code);
       assertEquals(result?.url, "https://example.com");

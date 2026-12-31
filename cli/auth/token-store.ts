@@ -1,3 +1,4 @@
+import nativeFs from "node:fs/promises";
 import { join } from "veryfront/internal/platform/path";
 import { createFileSystem } from "veryfront/internal/platform";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
@@ -67,12 +68,9 @@ export async function saveToken(token: string, env?: EnvironmentConfig): Promise
   const configDir = getConfigDir(env);
   const tokenPath = getTokenPath(env);
 
-  if (!(await fs.exists(configDir))) {
-    await fs.mkdir(configDir, { recursive: true });
-  }
-
-  await fs.writeTextFile(tokenPath, `${token}\n`);
-  await fs.chmod(tokenPath, TOKEN_FILE_PERMISSIONS);
+  await nativeFs.mkdir(configDir, { recursive: true, mode: 0o700 });
+  await fs.chmod(configDir, 0o700);
+  await writeLoginFile(tokenPath, `${token}\n`);
 
   const apiPath = getTokenApiPath(env);
   try {
@@ -80,8 +78,7 @@ export async function saveToken(token: string, env?: EnvironmentConfig): Promise
       apiUrl: getApiUrl(env),
       tokenSha256: await tokenFingerprint(normalizeStoredToken(token) ?? ""),
     };
-    await fs.writeTextFile(apiPath, JSON.stringify(record));
-    await fs.chmod(apiPath, TOKEN_FILE_PERMISSIONS);
+    await writeLoginFile(apiPath, JSON.stringify(record));
   } catch (error) {
     // Without the record the login is treated like one saved before it existed.
     cliLogger.debug("Failed to record the stored login's API:", error);
@@ -90,6 +87,35 @@ export async function saveToken(token: string, env?: EnvironmentConfig): Promise
     } catch {
       // A record left behind names the previous token, so it is ignored.
     }
+  }
+}
+
+/** Replace a login file using the same creation policy on each write. */
+async function writeLoginFile(path: string, text: string): Promise<void> {
+  const temporary = `${path}.${crypto.randomUUID()}.tmp`;
+  let created = false;
+  try {
+    await nativeFs.writeFile(temporary, text, {
+      flag: "wx",
+      mode: TOKEN_FILE_PERMISSIONS,
+    });
+    created = true;
+    await nativeFs.rename(temporary, path);
+  } catch (error) {
+    // A write can create a partial file before it rejects. An exclusive-create
+    // collision belongs to another writer and must be left alone.
+    if (created || (error as { code?: string }).code !== "EEXIST") {
+      try {
+        await nativeFs.unlink(temporary);
+      } catch (cleanupError) {
+        if ((cleanupError as { code?: string }).code !== "ENOENT") {
+          throw new AggregateError([error, cleanupError], "Could not save the login file.", {
+            cause: error,
+          });
+        }
+      }
+    }
+    throw error;
   }
 }
 
@@ -239,11 +265,9 @@ export async function rememberAcceptedLogin(
   now: number = Date.now(),
 ): Promise<void> {
   try {
-    const fs = createFileSystem();
     const path = getLoginCheckPath(env);
     const fingerprint = await loginFingerprint(apiUrl, token);
-    await fs.writeTextFile(path, JSON.stringify({ fingerprint, acceptedAt: now }));
-    await fs.chmod(path, TOKEN_FILE_PERMISSIONS);
+    await writeLoginFile(path, JSON.stringify({ fingerprint, acceptedAt: now }));
   } catch (error) {
     cliLogger.debug("Failed to remember the login check:", error);
   }

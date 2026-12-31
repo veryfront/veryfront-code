@@ -1139,9 +1139,8 @@ describe("ensureProjectDependenciesLoaded: pin cache warm-up independent of reac
   });
 
   it("warms the dep cache when config.react.version is set (was broken before fix)", async () => {
-    // Before this fix: resolveProjectReactVersion early-returned at step 1
-    // (config.react.version) without ever calling readProjectDependencyVersions,
-    // leaving getProjectDependenciesSync cold for the entire request.
+    // Even an explicit config.react.version must warm getProjectDependenciesSync
+    // for the rest of the request.
     await resolveProjectReactVersion({
       projectDir: tmpDir,
       config: { react: { version: "19.2.4" } },

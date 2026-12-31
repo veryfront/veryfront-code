@@ -1,4 +1,6 @@
 import { wrapWithContext } from "#veryfront/errors";
+import { markProjectComponentDiagnostic } from "#veryfront/errors/tenant-classification.ts";
+import { isMdxSyntaxError } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import type { MdxBundle } from "#veryfront/types";
 import type { MDXCacheAdapter } from "#veryfront/transforms/mdx/index.ts";
 import { SpanNames } from "#veryfront/observability";
@@ -80,8 +82,9 @@ export class MDXCompiler {
   ): Promise<MDXCompileResult> {
     const { compileContent } = await import("#veryfront/transforms/mdx/compiler/index.ts");
 
+    let bundle: MDXCompileResult;
     try {
-      const bundle = (await compileContent(
+      bundle = (await compileContent(
         this.config.mode,
         this.config.projectDir,
         content,
@@ -89,7 +92,13 @@ export class MDXCompiler {
         filePath,
         "server",
       )) as MDXCompileResult;
+    } catch (error) {
+      const wrapped = wrapWithContext(error, "MDX compilation failed", { filePath });
+      if (isMdxSyntaxError(error)) markProjectComponentDiagnostic(wrapped);
+      throw wrapped;
+    }
 
+    try {
       await withSpan(
         SpanNames.MDX_CACHE_SET,
         () => this.config.mdxCacheAdapter.setCachedBundle(content, bundle, filePath, frontmatter),

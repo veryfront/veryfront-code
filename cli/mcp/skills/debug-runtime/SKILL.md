@@ -16,7 +16,9 @@ Diagnose runtime errors by connecting to the dev server via MCP.
    veryfront dev
    ```
    MCP is available on the dev server port plus 2. The default URL is
-   `http://localhost:3002/mcp`.
+   `http://localhost:3002/mcp`. Copy both `url` and `headers` from the current
+   user-config `veryfront/mcp/<MCP_PORT>.json` record into your HTTP client.
+   Reload the settings after each dev restart, or use `veryfront mcp` for stdio.
 
 2. **Check for errors** (via MCP)
    Use `vf_get_errors` to get current runtime errors.
