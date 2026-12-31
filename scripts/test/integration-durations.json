@@ -61,7 +61,6 @@
   "tests/integration/adapters/websocket-runtime-globals.test.ts": 0.01,
   "tests/integration/agent/account-approval-rules-intrinsics.test.ts": 0.04,
   "tests/integration/agent/ag-ui-runtime-restrictions-intrinsics.test.ts": 0.06,
-  "tests/integration/agent/agent-avatar-url-host-transport.test.ts": 0.02,
   "tests/integration/agent/agent-runtime-step-tracing.test.ts": 0.13,
   "tests/integration/agent/agent-service-startup-evals.test.ts": 0.05,
   "tests/integration/agent/agent-visibility-intrinsics.test.ts": 0.01,

@@ -11,7 +11,7 @@ import {
 } from "./connected-local-runtime.ts";
 import { NO_MODEL_CREDENTIALS_CODE } from "../inference-setup.ts";
 import { missingCloudProjectHint } from "../inference-diagnostics.ts";
-import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
+import { agentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { getAgentExecutionConfig, getModelOverrideError } from "../runtime/execution-config.ts";
 import { resolveRuntimeToolLoading } from "../runtime/runtime-tool-config.ts";
@@ -586,8 +586,7 @@ async function createAgUiStreamResponse(
     onCancel,
     onComplete,
   } = options;
-  // Readers of run events may not read the agent's project; see agent-avatar-url.ts.
-  const deliveredAvatarUrl = await resolveAgentAvatarUrlForRunEvent(agentAvatarUrl);
+  const deliveredAvatarUrl = agentAvatarUrlForRunEvent(agentAvatarUrl);
 
   // A run that records its events is finalized only once they reached it:
   // the API refuses events for a run that already ended. A cancelled page
