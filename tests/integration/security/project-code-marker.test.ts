@@ -285,6 +285,18 @@ function assertRunsAsStated(run: ServerRun, kind: string): void {
   assertStringIncludes(answered.body, answer, message);
 }
 
+/** Print failures before the batch finishes in case another test hangs. */
+function serverTest(name: string, run: () => Promise<void>): void {
+  it(name, { ignore: !isDeno }, async () => {
+    try {
+      await run();
+    } catch (error) {
+      console.error(error);
+      throw error;
+    }
+  });
+}
+
 describe("where project code runs", () => {
   it("states every kind of file", { ignore: !isDeno }, async () => {
     const handlers: string[] = [];
@@ -317,43 +329,40 @@ describe("where project code runs", () => {
   });
 
   for (const project of ["app-router", "pages-router", "middleware"] as const) {
-    it(`never runs the ${project} project in a shared server`, { ignore: !isDeno }, async () => {
-      try {
-        const run = await runServer(project, PROJECT_PROCESSES);
-        // The process ID also tells a worker thread of the server from a process.
-        for (const mark of run.marks) {
-          assertNotEquals(mark.pid, run.serverPid, `${mark.kind} ran in the server\n${run.log}`);
-        }
-        for (const kind of kindsOf(project)) assertRunsAsStated(run, kind);
-        if (project !== "app-router") return;
-        for (const [kind, answer] of Object.entries(DESCRIPTION_ANSWERS)) {
-          const answered = run.answers.get(kind);
-          assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
-          assertStringIncludes(answered!.body, answer, `${kind}\n${run.log}`);
-        }
-      } catch (error) {
-        // Print the failure before the batch finishes in case another test hangs.
-        console.error(error);
-        throw error;
+    serverTest(`never runs the ${project} project in a shared server`, async () => {
+      const run = await runServer(project, PROJECT_PROCESSES);
+      // The process ID also tells a worker thread of the server from a process.
+      for (const mark of run.marks) {
+        assertNotEquals(mark.pid, run.serverPid, `${mark.kind} ran in the server\n${run.log}`);
+      }
+      for (const kind of kindsOf(project)) assertRunsAsStated(run, kind);
+      if (project !== "app-router") return;
+      for (const [kind, answer] of Object.entries(DESCRIPTION_ANSWERS)) {
+        const answered = run.answers.get(kind);
+        assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
+        assertStringIncludes(answered!.body, answer, `${kind}\n${run.log}`);
       }
     });
 
-    it(`runs no file of the ${project} project in a shared server without isolation`, {
-      ignore: !isDeno,
-    }, async () => {
-      const run = await runServer(project, NO_ISOLATION);
-      assertEquals(run.marks, [], run.log);
-      for (const kind of kindsOf(project)) {
-        const { answer, answerWithoutIsolation = answer } = PROJECT_CODE[kind]!;
-        if (answerWithoutIsolation !== undefined) assertRefuses(run, kind, answerWithoutIsolation);
-      }
-      if (project === "app-router") assertDescriptionRefused(run);
-    });
+    serverTest(
+      `runs no file of the ${project} project in a shared server without isolation`,
+      async () => {
+        const run = await runServer(project, NO_ISOLATION);
+        assertEquals(run.marks, [], run.log);
+        for (const kind of kindsOf(project)) {
+          const { answer, answerWithoutIsolation = answer } = PROJECT_CODE[kind]!;
+          if (answerWithoutIsolation !== undefined) {
+            assertRefuses(run, kind, answerWithoutIsolation);
+          }
+        }
+        if (project === "app-router") {
+          assertDescriptionRefused(run);
+        }
+      },
+    );
 
     // Without this, a file that cannot report anything would look refused.
-    it(`sees the ${project} project run in a server that allows it`, {
-      ignore: !isDeno,
-    }, async () => {
+    serverTest(`sees the ${project} project run in a server that allows it`, async () => {
       const run = await runServer(project, HOST_EXECUTION);
       for (const kind of kindsOf(project)) {
         assertEquals(phasesOf(run, kind), expectedPhases(kind), `${kind}\n${run.log}`);
@@ -362,9 +371,7 @@ describe("where project code runs", () => {
     });
   }
 
-  it("refuses API routes when no launcher starts the project process", {
-    ignore: !isDeno,
-  }, async () => {
+  serverTest("refuses API routes when no launcher starts the project process", async () => {
     const run = await runServer("pages-router", {
       ...PROJECT_PROCESSES,
       WORKER_ISOLATION_PROCESS_LAUNCHER: "",
@@ -373,22 +380,23 @@ describe("where project code runs", () => {
     assertRefuses(run, "pages-api-route", REFUSED_ROUTE);
   });
 
-  it("refuses runs and agent lists when no launcher starts the project process", {
-    ignore: !isDeno,
-  }, async () => {
-    const run = await runServer("app-router", {
-      ...PROJECT_PROCESSES,
-      WORKER_ISOLATION_PROCESS_LAUNCHER: "",
-    });
-    for (const kind of ["task", "eval", "workflow"]) {
-      assertEquals(phasesOf(run, kind), [], run.log);
-      assertRefuses(run, kind, "WORKER_ISOLATION_PROCESS_LAUNCHER");
-    }
-    assertDescriptionRefused(run);
-  });
+  serverTest(
+    "refuses runs and agent lists when no launcher starts the project process",
+    async () => {
+      const run = await runServer("app-router", {
+        ...PROJECT_PROCESSES,
+        WORKER_ISOLATION_PROCESS_LAUNCHER: "",
+      });
+      for (const kind of ["task", "eval", "workflow"]) {
+        assertEquals(phasesOf(run, kind), [], run.log);
+        assertRefuses(run, kind, "WORKER_ISOLATION_PROCESS_LAUNCHER");
+      }
+      assertDescriptionRefused(run);
+    },
+  );
 
   // The kinds a shared server refuses can still report a process of their own.
-  it("sees routes, pages and page data run in a project process", { ignore: !isDeno }, async () => {
+  serverTest("sees routes, pages and page data run in a project process", async () => {
     const run = await runServer("pages-router", { ...HOST_EXECUTION, ...PROJECT_PROCESSES });
     for (const kind of kindsOf("pages-router")) {
       assertEquals(phasesOf(run, kind), expectedPhases(kind), `${kind}\n${run.log}`);
