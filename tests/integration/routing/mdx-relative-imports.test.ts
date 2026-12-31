@@ -20,6 +20,9 @@ const DATA = {
   flat: `export const value = "${VALUE}";`,
   "nested relative": `import { more } from "./more.ts";\nexport const value = more;`,
   "nested alias": `import { more } from "@/lib/more.ts";\nexport const value = more;`,
+  "dynamic relative": `const { more } = await import("./more.ts");\nexport const value = more;`,
+  "nested bare builtin":
+    `import fs from "fs";\nimport { more } from "./more.ts";\nexport const value = fs ? more : "";`,
 };
 
 /** Other ways to name the imported file, which local projects accept. */
@@ -54,6 +57,38 @@ const LOCAL_FORMS: Record<string, { specifier: string; files: Record<string, str
  * components loads every file another way, so they are left out there.
  */
 const FILE_FORMS: typeof LOCAL_FORMS = {
+  "a dynamic project import with an unused optional package": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `export const load = () => import("vf-not-installed-package");\nconst { more } = await import("./more.ts");\nexport const value = more;`,
+      "lib/more.ts": `export const more = "${VALUE}";`,
+    },
+  },
+  "a dynamic project import with a caught optional package": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `const { more } = await import("./more.ts");\ntry { await import("vf-not-installed-package"); } catch {}\nexport const value = more;`,
+      "lib/more.ts": `export const more = "${VALUE}";`,
+    },
+  },
+  "a dynamic project import with an unused project import": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `export const load = () => import("./missing.txt");\nconst { more } = await import("./more.ts");\nexport const value = more;`,
+      "lib/more.ts": `export const more = "${VALUE}";`,
+    },
+  },
+  "a dynamic project import with a caught project import": {
+    specifier: "data.ts",
+    files: {
+      "lib/data.ts":
+        `try { await import("./missing.ts"); } catch {}\nconst { more } = await import("./more.ts");\nexport const value = more;`,
+      "lib/more.ts": `export const more = "${VALUE}";`,
+    },
+  },
   "a JavaScript file next to a TypeScript file": {
     specifier: "data.js",
     files: {

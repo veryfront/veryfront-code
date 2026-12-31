@@ -524,6 +524,16 @@ async function writeModuleESM(
             projectDir,
             effectiveContext.reactPeers,
             effectiveReactVersion,
+            context.isLocalProject
+              ? (code) =>
+                processVfModuleImports(
+                  code,
+                  findVfModuleImports(code),
+                  effectiveContext,
+                  projectDir,
+                  strictMissingModules,
+                )
+              : undefined,
           ),
         { "mdx.project_slug": projectSlug },
       );

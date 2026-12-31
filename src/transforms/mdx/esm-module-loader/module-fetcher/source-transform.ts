@@ -23,6 +23,73 @@ import { frameworkSourceKeyOf } from "../resolution/module-path.ts";
 import { rewriteDntImports, rewriteVeryfrontImports } from "./import-rewriter.ts";
 import { transformFrameworkSource } from "#veryfront/transforms/pipeline/stages/ssr-vf-modules/transform.ts";
 
+import { isNodeBuiltinSpecifier } from "#veryfront/transforms/import-rewriter/node-builtins.ts";
+import {
+  findDynamicImportSpans,
+  findStaticImportFromSpans,
+  findStaticSideEffectImportSpans,
+  replaceSourceSpans,
+} from "../utils/source-spans.ts";
+import { resolveImport } from "#veryfront/modules/import-map/resolver.ts";
+import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
+import { join } from "#veryfront/compat/path";
+import {
+  assertMdxModuleImportCount,
+  MAX_MDX_MODULE_CODE_BYTES,
+  MAX_MDX_MODULE_IMPORTS_PER_FILE,
+} from "./limits.ts";
+
+/** Normalize server built-ins after checking project-owned mappings and packages. */
+async function rewriteNodeBuiltins(
+  code: string,
+  input: TransformResolvedModuleSourceInput,
+): Promise<string> {
+  const match = (specifier: string) =>
+    !specifier.startsWith("node:") && isNodeBuiltinSpecifier(specifier) ? specifier : null;
+  const builtins = [
+    ...findStaticImportFromSpans(code, match, MAX_MDX_MODULE_IMPORTS_PER_FILE + 1).map((span) => ({
+      ...span,
+      prefix: "from ",
+    })),
+    ...findStaticSideEffectImportSpans(code, match, MAX_MDX_MODULE_IMPORTS_PER_FILE + 1).map((
+      span,
+    ) => ({ ...span, prefix: "import " })),
+    ...findDynamicImportSpans(code, match, MAX_MDX_MODULE_IMPORTS_PER_FILE + 1).map((span) => ({
+      ...span,
+      prefix: "",
+    })),
+  ];
+  assertMdxModuleImportCount(input.normalizedPath, builtins.length);
+  if (builtins.length === 0) return code;
+  const importMap = await (input.loadImportMap ?? loadImportMap)(input.projectDir, input.adapter);
+  let dependencies: Record<string, string> = {};
+  const manifestPath = join(input.projectDir, "package.json");
+  if (await input.adapter.fs.exists(manifestPath)) {
+    const manifest = await captureBoundedTextReader(input.adapter.fs).readUtf8(
+      manifestPath,
+      MAX_MDX_MODULE_CODE_BYTES,
+      "Project package manifest",
+    );
+    const parsed = JSON.parse(manifest.content);
+    dependencies = { ...parsed.devDependencies, ...parsed.dependencies };
+  }
+  const replacements = [];
+  for (const { path: specifier, prefix, ...span } of builtins) {
+    if (resolveImport(specifier, importMap, input.actualFilePath) !== specifier) continue;
+    const root = specifier.split("/")[0]!;
+    const version = dependencies[root];
+    const target = typeof version === "string"
+      ? `npm:${root}@${version}${specifier.slice(root.length)}`
+      : `node:${specifier}`;
+    replacements.push({
+      ...span,
+      expected: span.original,
+      replacement: prefix + JSON.stringify(target),
+    });
+  }
+  return replaceSourceSpans(code, replacements);
+}
+
 type TransformToEsmFn = typeof transformToESM;
 type LoadImportMapFn = typeof loadImportMap;
 type CacheHttpImportsToLocalFn = typeof cacheHttpImportsToLocal;
@@ -118,7 +185,10 @@ export async function transformResolvedModuleSource(
     }
   }
 
-  const preprocessedSource = rewriteVeryfrontImports(input.sourceCode);
+  const preprocessedSource = await rewriteNodeBuiltins(
+    rewriteVeryfrontImports(input.sourceCode),
+    input,
+  );
   const transform = input.transformToEsm ?? transformToESM;
   const transformStart = performance.now();
   let moduleCode: string;

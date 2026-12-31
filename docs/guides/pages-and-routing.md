@@ -211,6 +211,9 @@ file extension. For example, in `pages/doc.mdx`, both `@/lib/counter` and
 `../lib/counter.tsx` resolve to `lib/counter.tsx`. Publish a new release to
 rebuild the browser code for an existing site.
 
+Circular imports in files imported by an MDX page are not supported. The error
+names the import chain. Move shared values into a separate file to break the cycle.
+
 For [data fetching](./data-fetching.md), export `getServerData` or
 `getStaticData` from a TSX page. MDX pages do not receive props from their
 own data functions. Use frontmatter for values stored with the page:

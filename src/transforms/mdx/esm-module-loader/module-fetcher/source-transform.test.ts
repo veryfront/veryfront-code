@@ -4,6 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { fingerprintImportMap } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { transformResolvedModuleSource } from "./source-transform.ts";
 
 const noopLog = {
@@ -14,6 +15,62 @@ const noopLog = {
 } as const;
 
 describe("module-fetcher/source-transform", () => {
+  async function transformBuiltinSource(
+    source: string,
+    imports: Record<string, string> = {},
+    dependencies: Record<string, string> = {},
+  ): Promise<string> {
+    const adapter = createMockAdapter();
+    adapter.fs.files.set("/project/package.json", JSON.stringify({ dependencies }));
+    return await transformResolvedModuleSource({
+      sourceCode: source,
+      actualFilePath: "/project/lib/data.tsx",
+      projectDir: "/project",
+      projectId: "project-1",
+      normalizedPath: "_vf_modules/lib/data.tsx.js",
+      projectSlug: "docs",
+      dev: false,
+      adapter,
+      log: noopLog,
+      loadImportMap: () => Promise.resolve({ imports }),
+      transformToEsm: (code) => Promise.resolve(code),
+      cacheHttpImportsToLocal: (code) => Promise.resolve({ code }),
+    });
+  }
+
+  it("normalizes bare built-ins in imports, re-exports and dynamic imports with JSX", async () => {
+    const source = `import fs from "fs";
+export { readFile } from "fs/promises";
+import "path";
+export const load = () => import("path/posix");
+export const view = <p>text</p>;
+const example = 'import fs from "fs"';`;
+    assertEquals(
+      await transformBuiltinSource(source),
+      source.replace('from "fs"', 'from "node:fs"')
+        .replace('from "fs/promises"', 'from "node:fs/promises"')
+        .replace('import "path"', 'import "node:path"')
+        .replace('import("path/posix")', 'import("node:path/posix")'),
+    );
+  });
+
+  it("preserves project import-map overrides of builtin names", async () => {
+    const source = `import fs from "fs"; export { readFile } from "fs/promises";`;
+    assertEquals(
+      await transformBuiltinSource(source, { fs: "npm:memfs", "fs/": "npm:memfs/" }),
+      source,
+    );
+  });
+
+  it("uses project packages before bare built-ins", async () => {
+    assertEquals(
+      await transformBuiltinSource(`import fs from "fs"; import("fs/promises");`, {}, {
+        fs: "1.0.0",
+      }),
+      `import fs from "npm:fs@1.0.0"; import("npm:fs@1.0.0/promises");`,
+    );
+  });
+
   it("recursively transforms public framework entries before caching them", async () => {
     const calls: string[] = [];
     const importMap = { imports: {} };

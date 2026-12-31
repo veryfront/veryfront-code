@@ -16,7 +16,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  * @module build/transforms/mdx/esm-module-loader/import-transformer
  */
 
-import { fromFileUrl, join, toFileUrl } from "#veryfront/compat/path";
+import { dirname, fromFileUrl, join, resolve, toFileUrl } from "#veryfront/compat/path";
 import {
   projectModuleRelativePath,
   SERVER_JSX_IMPORT_SOURCE,
@@ -725,6 +725,32 @@ export async function rewriteMdxProjectFileImports(
   return await replaceSpecifiers(code, (specifier) => mapGet(addresses, specifier) ?? null);
 }
 
+/** Resolve literal dynamic project imports without changing optional package imports. */
+async function rewriteDynamicProjectImports(
+  code: string,
+  filePath: string,
+  projectDir: string,
+  resolveModules: (code: string) => Promise<string>,
+): Promise<string | undefined> {
+  const addresses = new IntrinsicMap<string, string>();
+  for (const { n, d } of primordialArrayValues(await parseImports(code))) {
+    if (!n || d < 0 || !matches(PROJECT_SPECIFIER_PATTERN, n)) continue;
+    const path = stringStartsWith(n, "@/")
+      ? resolve(projectDir, stringSlice(n, 2))
+      : resolve(dirname(filePath), n);
+    if (!isWithinDirectory(projectDir, path)) continue;
+    const relative = toCanonicalProjectRelativePath(projectDir, path, "MDX dynamic import");
+    const address = stringEndsWith(relative, ".js") && !(await isFileOnDisk(path))
+      ? relative
+      : `${relative}.js`;
+    mapSet(addresses, n, `/_vf_modules/${address}`);
+  }
+  if (mapSize(addresses) === 0) return undefined;
+  return await resolveModules(
+    await replaceSpecifiers(code, (specifier) => mapGet(addresses, specifier) ?? null),
+  );
+}
+
 /**
  * Run every transform callback under `parallelMap`, guaranteeing `cleanup`
  * runs when the map itself fails.
@@ -792,6 +818,7 @@ export async function transformJsxImports(
   projectDir?: string,
   reactPeers?: LocalReactPeerSnapshot,
   reactVersion?: string,
+  resolveProjectModules?: (code: string) => Promise<string>,
 ): Promise<string> {
   const { transform } = await import("veryfront/extensions/bundler");
 
@@ -883,9 +910,19 @@ export async function transformJsxImports(
       const sourceCode = await readJsxImportSource(filePath, adapter, projectDir);
       if (sourceCode === undefined) return null;
 
+      const projectCode = resolveProjectModules && isProjectSourceFile(filePath, projectDir) &&
+          matches(PROJECT_SPECIFIER_HINT_PATTERN, sourceCode)
+        ? await rewriteDynamicProjectImports(
+          await compileProjectSource(sourceCode, ext),
+          filePath,
+          projectDir!,
+          resolveProjectModules,
+        )
+        : undefined;
+      const cacheSource = projectCode === undefined ? sourceCode : `${sourceCode}\0${projectCode}`;
       const transformedFileName = buildMdxJsxCacheFileName(
         filePath,
-        peerScope ? `${sourceCode}\0${peerScope}` : sourceCode,
+        peerScope ? `${cacheSource}\0${peerScope}` : cacheSource,
       );
       const transformedPath = join(esmCacheDir, transformedFileName);
 
@@ -935,13 +972,15 @@ export async function transformJsxImports(
       };
       const loader = loaderMap[ext] ?? "tsx";
 
-      const result = await transform(sourceCode, {
-        loader,
-        jsx: "transform",
-        jsxFactory: ESBUILD_JSX_FACTORY,
-        jsxFragment: ESBUILD_JSX_FRAGMENT,
-        format: "esm",
-      });
+      const result = projectCode === undefined
+        ? await transform(sourceCode, {
+          loader,
+          jsx: "transform",
+          jsxFactory: ESBUILD_JSX_FACTORY,
+          jsxFragment: ESBUILD_JSX_FRAGMENT,
+          format: "esm",
+        })
+        : { code: projectCode };
 
       let transformed = result.code;
       if (!(await hasReactImport(transformed))) {
