@@ -17,11 +17,10 @@ To mask email addresses, phone numbers, US Social Security numbers and card
 numbers in streamed answers, set this on the agent:
 
 ```ts
-security: {
-  output: {
-    filterStreamedPII: true;
-  }
-}
+export default agent({
+  system: "You are a support agent.",
+  security: { output: { filterStreamedPII: true } },
+});
 ```
 
 With the option on, sub-agents that run inside the agent are masked too, unless
@@ -30,6 +29,14 @@ run needs its own setting. The run logs a warning that names it.
 
 `security: false` still disables all default protections. A `security` setting
 that has no effect, such as a misspelled name, now logs a warning.
+
+Existing configurations stay valid. If you read `agent.config.security`, handle
+an object as well as `false`.
+
+Affected exports
+
+- `./agent#Agent changed`
+- `./agent#AgentConfig changed`
 
 ### Fixed: Phone masking leaves plain numbers unchanged
 
