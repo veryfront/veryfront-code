@@ -17,6 +17,14 @@ const SPECIFIERS = ["../components/X", "@/components/X"];
 const CASES = [
   { chosen: "components/X/index.tsx", other: "X.tsx" },
   { chosen: "components/X.tsx", other: "components/X/index.tsx" },
+  { chosen: "components/X/index.tsx", other: "src/components/X.tsx" },
+];
+
+/** The named path under `src/`, which only browser modules and MDX look up. */
+const SOURCE_FOLDER_CASES = [
+  { chosen: "src/components/X.tsx", other: "X.tsx" },
+  { chosen: "src/components/X/index.tsx", other: "X.tsx" },
+  { chosen: "src/components/X.tsx", other: "src/components/X/index.tsx" },
 ];
 
 const RUNTIMES = [
@@ -63,7 +71,8 @@ function findChild(code: string): string {
 }
 
 describe("imports of a file or a folder with its name", () => {
-  for (const { chosen, other } of CASES) {
+  for (const { chosen, other } of [...CASES, ...SOURCE_FOLDER_CASES]) {
+    const underSource = chosen.startsWith("src/");
     for (const specifier of SPECIFIERS) {
       const name = `${chosen} for ${specifier} beside ${other}`;
       const files = projectFiles(specifier, [chosen, other]);
@@ -104,6 +113,9 @@ describe("imports of a file or a folder with its name", () => {
           );
         });
       });
+
+      // The server render and release builds don't look under `src/`.
+      if (underSource) continue;
 
       it(`renders ${name} on the server`, async () => {
         await withProject(files, async (dir) => {
@@ -152,4 +164,38 @@ describe("imports of a file or a folder with its name", () => {
       });
     }
   }
+
+  it("prefers the exact name under src/", async () => {
+    const files = ["src/components/X.ts", "src/components/X.tsx", "X.tsx"];
+    await withProject(projectFiles("../components/X.ts", files), async (dir) => {
+      const found = await resolveModuleFile("_vf_modules/components/X.ts.js", denoAdapter, dir);
+      assertStringIncludes(found?.sourceCode ?? "", "MARK(src/components/X.ts)");
+      for (const { name: _name, ...runtime } of RUNTIMES) {
+        const response = await serveModule(new Request(`${ORIGIN}/components/X.ts.js`), {
+          projectId: dir,
+          projectDir: dir,
+          adapter: denoAdapter,
+          ...runtime,
+        });
+        assertEquals(response.status, 200);
+        assertStringIncludes(await response.text(), "MARK(src/components/X.ts)");
+      }
+    });
+  });
+
+  it("keeps the files of a release when only a file under src/ matches", async () => {
+    await registerBuildExtensions();
+    const release = await buildRelease({
+      config: {} as VeryfrontConfig,
+      files: {
+        ...projectFiles("../components/X", ["src/components/X/index.tsx", "X.tsx"]),
+        "pages/other.tsx": component("other"),
+      },
+    });
+    try {
+      assertEquals(Object.keys(release.manifest.modules), ["pages/other.tsx"]);
+    } finally {
+      await release.dispose();
+    }
+  });
 });

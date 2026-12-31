@@ -19,7 +19,7 @@ const SOURCE_EXTENSIONS = [
 ];
 const KNOWN_EXTENSION = /\.(json|tsx|ts|jsx|js|mjs|mdx|md)(\.src)?$/;
 const STRIPPED_PREFIXES = ["components/", "pages/", "lib/", "app/", "src/"];
-const COMMON_DIRECTORIES = ["components", "app", "pages", "lib", "src"];
+const COMMON_DIRECTORIES = ["components", "app", "pages", "lib"];
 
 export interface ModuleSourceCandidates {
   /** The address without a leading slash, module prefix or known extension. */
@@ -42,15 +42,21 @@ export function getSourceExtensions(): string[] {
   return [...SOURCE_EXTENSIONS];
 }
 
-/** List what `stem` can be found as. Each is a path without its extension. */
-export function listModuleSourceStems(stem: string): string[] {
+/**
+ * List what `stem` can be found as. Each is a path without its extension.
+ * The named path comes first, also under `src/`, before files elsewhere.
+ * A hosted release keeps `src/` last, so the files it contains stay the same.
+ */
+export function listModuleSourceStems(stem: string, hostedRelease = false): string[] {
   return [
     stem,
     `${stem}/index`,
+    ...(hostedRelease ? [] : [`src/${stem}`, `src/${stem}/index`]),
     ...STRIPPED_PREFIXES
       .filter((prefix) => stem.startsWith(prefix))
       .map((prefix) => stem.slice(prefix.length)),
     ...COMMON_DIRECTORIES.map((dir) => `${dir}/${stem}`),
+    ...(hostedRelease ? [`src/${stem}`] : []),
   ];
 }
 
@@ -68,6 +74,7 @@ export function readModuleSourceStem(basePath: string): string {
 export function listModuleSourceCandidates(
   basePath: string,
   requestedModulePath: string = basePath,
+  hostedRelease = false,
 ): ModuleSourceCandidates {
   const known = KNOWN_EXTENSION.exec(basePath);
   const requestedExtension = KNOWN_EXTENSION.exec(requestedModulePath)?.[1] ?? known?.[1] ?? null;
@@ -86,6 +93,11 @@ export function listModuleSourceCandidates(
     requestedExtension,
     exactPath: known ? basePath : null,
     // JSON is data, so a JSON address never falls back to a script.
-    groups: known?.[1] === "json" ? [] : listModuleSourceStems(stem).map(withExtensions),
+    groups: known?.[1] === "json" ? [] : listModuleSourceStems(stem, hostedRelease).map((path) =>
+      // The exact name also comes first under `src/`.
+      known && !hostedRelease && path === `src/${stem}`
+        ? [...new Set([`${path}.${known[1]}`, ...withExtensions(path)])]
+        : withExtensions(path)
+    ),
   };
 }

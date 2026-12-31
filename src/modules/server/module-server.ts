@@ -358,6 +358,8 @@ interface SourceLookupContext {
   allowReservedProjectFallback?: boolean;
   /** Framework addresses may also be answered from the project's `src/` folder. */
   isLocalProject?: boolean;
+  /** Look files up in the folder order that hosted releases use. */
+  hostedRelease?: boolean;
 }
 
 export interface ModuleServerOptions {
@@ -878,6 +880,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
                 reactVersion: dependencyState?.reactVersion ??
                   explicitReactVersion ?? REACT_DEFAULT_VERSION,
                 allowReservedProjectFallback: !requiresProductionManifestAdmission,
+                hostedRelease: requiresProductionManifestAdmission,
                 isLocalProject: options.isLocalProject,
               },
               modulePath,
@@ -1418,7 +1421,11 @@ async function findSourceFile(
 
   logger.debug("findSourceFile called", { projectDir, basePath });
 
-  const candidates = listModuleSourceCandidates(basePath, requestedModulePath);
+  const candidates = listModuleSourceCandidates(
+    basePath,
+    requestedModulePath,
+    context.hostedRelease,
+  );
   const basePathWithoutExt = candidates.stem;
 
   const isFrameworkPath = basePathWithoutExt.startsWith("_veryfront/");
