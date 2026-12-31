@@ -358,6 +358,11 @@ export class ProjectBuildLimiter {
     this.limits = { ...DEFAULT_PROJECT_BUILD_LIMITS, ...limits };
   }
 
+  /** The longest that a build, or finding one to reuse, may take. */
+  get buildBudgetMs(): number {
+    return this.limits.buildBudgetMs;
+  }
+
   /**
    * Run one build for `projectKey` within that project's limits. Rejects with
    * `ProjectBuildLimitError` when the project's queue is full or the build's

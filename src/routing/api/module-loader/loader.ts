@@ -133,6 +133,7 @@ import { registerLRUCache } from "#veryfront/cache/registry.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env/storage.ts";
 import { currentRequestContext } from "#veryfront/platform/request-context-access.ts";
+import { withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
 export {
   generateCompiledBinaryRequireShim,
   getNodeExternalPackagesToResolve,
@@ -3228,13 +3229,17 @@ async function reuseTranspiledModuleSource(
   }
 }
 
-/** An adapter that fails to name its snapshot has not proven it: no reuse. */
+/** An adapter that fails to name its snapshot in time has not proven it: no reuse. */
 async function currentTranspiledModuleSourceKey(
   adapter: RuntimeAdapter,
   scope: readonly string[],
 ): Promise<string | undefined> {
   try {
-    return await transpiledModuleSourceKey(adapter, scope);
+    return await withTimeoutThrow(
+      transpiledModuleSourceKey(adapter, scope),
+      getProjectBuildLimiter().buildBudgetMs,
+      "naming the source snapshot",
+    );
   } catch (error) {
     logger.debug("Source snapshot could not be named; building without reuse", {
       reason: redactedErrorMessage(error),

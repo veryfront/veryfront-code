@@ -1615,8 +1615,19 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         fingerprint: "fingerprint-1",
         identity: "branch:reuse-places",
       });
+      let hold: PromiseWithResolvers<void> | undefined;
+      const adapter = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          async readFile(path: string) {
+            await hold?.promise;
+            return await counted.fs.readFile(path);
+          },
+        },
+      } as RuntimeAdapter;
       const prepare = (modulePath: string) =>
-        prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
+        prepareHandlerModule({ projectDir, modulePath, adapter, config: undefined });
       const one = new ProjectBuildLimiter({
         maxConcurrentBuildsPerProject: 1,
         maxQueuedBuildsPerProject: 1,
@@ -1630,13 +1641,54 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         __clearTranspiledModuleSourceCacheForTests();
         const third = join(projectDir, "third.ts");
         await fs.writeTextFile(third, `export const GET = () => new Response("three");`);
-        const results = await Promise.allSettled([busy, other, third].map(prepare));
-        const refused = results.filter((result) => result.status === "rejected");
-        assertEquals(refused.length, 1);
-        assert(refused[0]!.reason instanceof ProjectBuildLimitError);
+        hold = Promise.withResolvers<void>();
+        const builds = [busy, other, third].map(prepare);
+        // Nothing can finish while the only running build is held.
+        const refused = await Promise.race(
+          builds.map((build) => build.then(() => undefined, (error: unknown) => error)),
+        );
+        assert(refused instanceof ProjectBuildLimitError);
+        hold.resolve();
+        const results = await Promise.allSettled(builds);
+        assertEquals(results.filter(({ status }) => status === "fulfilled").length, 2);
       } finally {
         __setProjectBuildLimiterForTests(previous);
         one.close();
+      }
+    });
+
+    it("goes on without reuse when the snapshot is not named in time", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "stalled.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const { adapter: counted, reads } = snapshotAdapter({
+        fingerprint: "fingerprint-1",
+        identity: "branch:reuse-stalled",
+      });
+      let answers = 0;
+      const adapter = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          getSourceSnapshotIdentity: () =>
+            answers-- > 0 ? Promise.resolve("branch:reuse-stalled") : new Promise(() => {}),
+        },
+      } as RuntimeAdapter;
+      const options = { projectDir, modulePath, adapter, config: undefined };
+      const limited = new ProjectBuildLimiter({ buildBudgetMs: 1_000 });
+      const previous = __setProjectBuildLimiterForTests(limited);
+      try {
+        // Not even once, and then no longer when the build has finished.
+        for (const named of [0, 1]) {
+          answers = named;
+          const before = reads(modulePath);
+          assertMatch((await prepareHandlerModule(options)).source, /"one"/);
+          assertEquals(reads(modulePath) > before, true);
+        }
+      } finally {
+        __setProjectBuildLimiterForTests(previous);
+        limited.close();
       }
     });
 
