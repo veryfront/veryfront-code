@@ -83,6 +83,14 @@ Body`;
       assertEquals(result.body.includes("# Heading"), true);
     });
 
+    it("leaves nonliteral exports in the module and out of metadata", () => {
+      const content = "export const title = someImport;\nexport const count = data.count;";
+      const result = extractFrontmatter(content, undefined, "mdx");
+      assertEquals(result.body, content);
+      assertEquals(result.frontmatter, {});
+      assertEquals(result.exportBindings, []);
+    });
+
     it("keeps metadata from declarations with multiline whitespace", () => {
       const content = 'export const title =\n  "Page";\n\n# {title}';
       const result = extractFrontmatter(content);

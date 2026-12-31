@@ -49,13 +49,39 @@ function extractYamlFrontmatter(content: string): FrontmatterExtractionResult {
   };
 }
 
-function parseExportValue(rawValue: string): unknown {
+function parseExportValue(rawValue: string): string | number | boolean | null | undefined {
   if (rawValue === "true") return true;
   if (rawValue === "false") return false;
   if (rawValue === "null") return null;
   if (/^\d+(?:\.\d+)?$/.test(rawValue)) return Number.parseFloat(rawValue);
 
-  return rawValue.replace(/^['"`]|['"`]$/g, "");
+  if (/^['"`]/.test(rawValue)) return rawValue.slice(1, -1);
+  return undefined;
+}
+
+interface CodeFence {
+  marker: string;
+  start: number;
+  indent: number;
+}
+
+function openingFence(line: string, start: number, indent: number): CodeFence | undefined {
+  const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.slice(indent));
+  if (!opening) return undefined;
+  const marker = opening[1]!;
+  if (marker.startsWith("`") && opening[2]!.includes("`")) return undefined;
+  return { marker, start, indent };
+}
+
+function closesFence(line: string, indent: number, fence: CodeFence): boolean {
+  const closing = line.trim();
+  return indent <= fence.indent + 3 && closing.startsWith(fence.marker) &&
+    /^(`+|~+)$/.test(closing);
+}
+
+function listIndentation(line: string, indent: number, previous: number): number {
+  const prefix = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})+/.exec(line)?.[0];
+  return prefix?.length ?? (indent < previous ? 0 : previous);
 }
 
 // Only declarations at column zero are metadata. A list fence ends at
@@ -63,34 +89,21 @@ function parseExportValue(rawValue: string): unknown {
 // ">" prefix and cannot contain a declaration at column zero.
 function fencedRanges(body: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
-  let fence: { marker: string; start: number; indent: number } | undefined;
+  let fence: CodeFence | undefined;
   let listIndent = 0;
   for (const { 0: line, index } of body.matchAll(/^.*$/gm)) {
     if (!line.trim()) continue;
     const indent = line.length - line.trimStart().length;
     if (fence && indent >= fence.indent) {
-      const closing = line.trim();
-      if (
-        indent <= fence.indent + 3 && closing.startsWith(fence.marker) &&
-        /^(`+|~+)$/.test(closing)
-      ) {
+      if (closesFence(line, indent, fence)) {
         ranges.push([fence.start, index + line.length]);
         fence = undefined;
       }
       continue;
     }
-    if (fence) {
-      ranges.push([fence.start, index]);
-      fence = undefined;
-    }
-    if (indent < listIndent) listIndent = 0;
-    const prefix = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})+/.exec(line)?.[0];
-    if (prefix) listIndent = prefix.length;
-    const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.slice(listIndent));
-    if (!opening) continue;
-    const marker = opening[1]!;
-    if (marker.startsWith("`") && opening[2]!.includes("`")) continue;
-    fence = { marker, start: index, indent: listIndent };
+    if (fence) ranges.push([fence.start, index]);
+    listIndent = listIndentation(line, indent, listIndent);
+    fence = openingFence(line, index, listIndent);
   }
   if (fence) ranges.push([fence.start, body.length]);
   return ranges;
@@ -108,11 +121,13 @@ export function extractFrontmatter(
   const ranges = yamlBody.includes("export") ? fencedRanges(yamlBody) : [];
   let range = 0;
   const exportRegex =
-    /^export\s+const\s+(\w+)\s*=\s*(['"`][^'"`\n]*['"`]|\d+(?:\.\d+)?|true|false|null)(?:\s*;)?[ \t]*$/gm;
+    /^export\s+const\s+(\w+)\s*=\s*(['"`][^'"`\n]*['"`]|[\w.]+)(?:\s*;)?[ \t]*$/gm;
   const body = yamlBody.replace(exportRegex, (declaration, key, rawValue, start) => {
     while (range < ranges.length && ranges[range]![1] <= start) range++;
     if (range < ranges.length && ranges[range]![0] <= start) return declaration;
-    exports[key] = parseExportValue(rawValue);
+    const value = parseExportValue(rawValue);
+    if (value === undefined) return declaration;
+    exports[key] = value;
     exportBindings.push({ name: key, start, end: start + declaration.length });
     return exportMode === "markdown" ? "" : declaration;
   });
