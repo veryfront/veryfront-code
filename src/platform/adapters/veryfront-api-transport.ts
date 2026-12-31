@@ -90,8 +90,6 @@ export type TransportRetryConfig = BoundedRetryConfig;
 
 /** Options for one transport request. */
 export interface TransportRequestInit {
-  /** Observe the decoded reply without replacing the standard decoder or its retry policy. */
-  onResponseHeaders?: (headers: Headers) => void;
   /** Decode a response within the transport attempt, including its deadline and tracing. */
   onResponse?: VeryfrontApiTransportConfig<unknown>["onResponse"];
   method?: string;
@@ -125,6 +123,20 @@ export interface TransportRequestInit {
    * The default keeps the transport's logging and final error wrapper.
    */
   errorResponseMode?: "default" | "problem";
+}
+
+const headerObserver = Symbol("headerObserver");
+type InternalRequestInit = TransportRequestInit & {
+  [headerObserver]?: (headers: Headers) => void;
+};
+
+/** Observe a decoded reply without changing the public request options or retry policy. */
+export function withResponseHeaderObserver(
+  init: TransportRequestInit,
+  observe: (headers: Headers) => void,
+): TransportRequestInit {
+  const request: InternalRequestInit = { ...init, [headerObserver]: observe };
+  return request;
 }
 
 export interface VeryfrontApiTransportConfig<T> {
@@ -219,13 +231,13 @@ function createValidatedVeryfrontApiTransport<T>(
   return {
     async request(
       pathOrUrl: string,
-      init: TransportRequestInit = {},
+      init: InternalRequestInit = {},
     ): Promise<T> {
       // Snapshot every caller-owned option before credentials are read or I/O
       // begins. Retries and response parsing must not observe later mutation
       // of the request object, its headers, or its nested byte-limit options.
       const callerSignal = init.signal;
-      const onResponseHeaders = init.onResponseHeaders;
+      const onResponseHeaders = init[headerObserver];
       callerSignal?.throwIfAborted();
       const maxResponseBytes = requireSuccessResponseByteLimit(init.maxResponseBytes);
       const jsonStringFieldWithinLimit = snapshotBoundedJsonFieldOptions(

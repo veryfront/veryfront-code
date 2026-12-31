@@ -844,7 +844,7 @@ describe("VeryfrontAPIOperations", () => {
           version_id: `v${i}`,
           path: `src/${i}.ts`,
           content: `export default ${i}`,
-          type: "file",
+          type: "file" as const,
           size: 20,
           updated_at: "2026-10-10T00:00:00.000Z",
         }));

@@ -21,6 +21,7 @@ import {
   type TransportRequestInit,
   type TransportRetryConfig,
   type VeryfrontApiTransport,
+  withResponseHeaderObserver,
 } from "../veryfront-api-transport.ts";
 import { API_CLIENT_ERROR, VeryfrontError } from "./types.ts";
 import { getHostSecret } from "#veryfront/platform/compat/process/env.ts";
@@ -1018,15 +1019,15 @@ export class VeryfrontAPIOperations {
     }/files?${params}`;
     logger.debug("listReleaseFiles", { projectRef, version, pattern: options.pattern });
 
-    const raw = await this.request(url, {
-      signal,
-      ...(paging?.mode && {
-        headers: { [RELEASE_PAGE_HEADER]: paging.mode },
-        onResponseHeaders: (headers: Headers) => {
+    const init = paging?.mode
+      ? withResponseHeaderObserver(
+        { signal, headers: { [RELEASE_PAGE_HEADER]: paging.mode } },
+        (headers) => {
           paging.mode = headers.get(RELEASE_PAGE_HEADER) === "bytes-v1" ? "bytes-v1" : undefined;
         },
-      }),
-    });
+      )
+      : { signal };
+    const raw = await this.request(url, init);
     const response = getListReleaseFilesResponseSchema().parse(raw);
 
     return {
