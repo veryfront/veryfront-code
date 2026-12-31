@@ -8,7 +8,8 @@
  *
  * A try takes a finished build of the page, first the one of the check. Without
  * one this process renders the page at once, and a build follows for later visits
- * when the server has room for it (see `spare-build.ts`).
+ * when the server has room for it (see `spare-build.ts`). Nor does a try wait for
+ * the worker to start: it starts beside the render in this process.
  *
  * Everything is kept per server process and forgotten when it ends.
  *
@@ -18,7 +19,10 @@
 import { VeryfrontError } from "#veryfront/errors";
 import { ProvisionalRender } from "#veryfront/security/sandbox/provisional-render.ts";
 import { findProjectProcessGap } from "#veryfront/security/project-execution.ts";
-import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  WorkerPoolLimitError,
+  WorkerStartingError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   ModuleNotBuiltError,
   ProjectBuildLimitError,
@@ -225,7 +229,7 @@ export class RenderTrial {
       this.#fail("not-started", "no-time-left", "waiting");
       return undefined;
     }
-    const provisional = new ProvisionalRender();
+    const provisional = new ProvisionalRender({ needsStartedWorker: true });
     const cancel = new AbortController();
     const signal = abortSignal ? AbortSignal.any([abortSignal, cancel.signal]) : cancel.signal;
     try {
@@ -254,7 +258,8 @@ export class RenderTrial {
         this.record.unbuilt.delete(this.input.path);
         throw error;
       }
-      if (!this.#lacksBuild(error, provisional, build)) this.#classify(error, provisional);
+      if (error instanceof WorkerStartingError) this.#awaitStart(error);
+      else if (!this.#lacksBuild(error, provisional, build)) this.#classify(error, provisional);
     }
     provisional.discard();
     cancel.abort(new DOMException("The render was thrown away", "AbortError"));
@@ -309,6 +314,16 @@ export class RenderTrial {
     this.#failure = { outcome: "not-built", reason: "not-keepable" };
     if (error.keepable) this.#build = build;
     return true;
+  }
+
+  /** The worker takes the page's later visits, unless it can't start. */
+  #awaitStart({ started }: WorkerStartingError): void {
+    this.#failure = { outcome: "not-started", reason: "starting" };
+    void started.then((isStarted) => {
+      if (isStarted || Date.now() < this.record.pausedUntil) return;
+      this.record.pausedUntil = Date.now() + PAUSE_MS;
+      this.#log("not-started", "start-failed");
+    });
   }
 
   #classify(error: unknown, provisional: ProvisionalRender): void {

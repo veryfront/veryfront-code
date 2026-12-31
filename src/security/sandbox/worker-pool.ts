@@ -405,6 +405,16 @@ function limitErrorDefinition(outcome: WorkerPoolBudgetOutcome | undefined) {
   return PROJECT_WORKER_RESTARTED;
 }
 
+/** There is no started worker for a provisional render yet. One is on its way. */
+export class WorkerStartingError extends Error {
+  override name = "WorkerStartingError";
+
+  /** `started` tells whether the worker could start. */
+  constructor(readonly started: Promise<boolean>) {
+    super("The worker for the provisional render is still starting");
+  }
+}
+
 /**
  * A request refused or stopped by the pool's per-project limits.
  *
@@ -569,6 +579,8 @@ interface PoolEntry {
   retirementRequested: boolean;
   retirementReason?: string;
   releaseIdleListener: () => void;
+  /** While it starts for later provisional renders: whether it did. */
+  starting: Promise<boolean> | undefined;
   /** The shorter idle time the latest request asked for, if any. */
   idleTimeoutMs: number | undefined;
   /** Runs while the worker is idle and has such an idle time. */
@@ -1419,6 +1431,7 @@ export class WorkerPool {
       idleTimer: undefined,
       shutdown: null,
       healthCheckInFlight: false,
+      starting: undefined,
       preparedModuleCapacityReached: false,
       retired,
       resolveRetired,
@@ -1505,6 +1518,9 @@ export class WorkerPool {
         const kind = workKindOf(request);
         const canRetryCapacity = hasPreparedModule(request);
         let capacityRolloverConsumed = false;
+        if (provisional?.options.needsStartedWorker) {
+          this.requireStartedWorker(projectId, admittedReadPaths, renderer, projectKey, kind);
+        }
 
         const isWork = request.type === "run-work";
         while (true) {
@@ -1598,6 +1614,59 @@ export class WorkerPool {
       },
       { "workerPool.requestType": request.type },
     );
+  }
+
+  /**
+   * The host can render the page of a provisional render while its worker
+   * starts. Throws while there is no started one, and starts one for later.
+   */
+  private requireStartedWorker(
+    callerKey: string,
+    readPaths: string[],
+    renderer: IsolatedSsrRendererAdmission | undefined,
+    projectKey: string,
+    kind: WorkerWorkKind,
+  ): void {
+    const workerKey = this.requestWorkerKey(callerKey, kind);
+    let entry = this.pool.get(workerKey);
+    if (!entry || !this.canReuseFor(entry, readPaths, renderer)) {
+      this.getOrCreateWorkerForAdmission(
+        workerKey,
+        readPaths,
+        renderer,
+        projectKey,
+        kind,
+        undefined,
+        true,
+      );
+      entry = this.pool.get(workerKey);
+      if (entry) entry.starting = this.finishStart(entry);
+    }
+    if (entry?.starting) throw new WorkerStartingError(entry.starting);
+  }
+
+  /** Whether the worker answers. One that does not is retired, unless something else ended it. */
+  private async finishStart(entry: PoolEntry): Promise<boolean> {
+    const answers = await this.waitForAnswer(entry);
+    entry.starting = undefined;
+    if (this.pool.get(entry.workerKey) !== entry) return true;
+    const isEnded = entry.retirementRequested;
+    if (isEnded) this.tryFinalizeRetirement(entry.workerKey, entry);
+    else if (!answers) this.requestRetirement(entry.workerKey, entry, "not_ready");
+    this.pumpQueue();
+    return answers || isEnded;
+  }
+
+  /** Whether a new worker answers. A process can start slowly on a busy server. */
+  private async waitForAnswer(entry: PoolEntry): Promise<boolean> {
+    entry.healthCheckInFlight = true;
+    try {
+      return await entry.worker.isHealthy(this.config.requestTimeoutMs);
+    } catch {
+      return false; // expected: the caller retires a worker that cannot answer
+    } finally {
+      entry.healthCheckInFlight = false;
+    }
   }
 
   /**
@@ -2793,15 +2862,7 @@ export class WorkerPool {
   private async warmUpSuccessor(successor: PoolEntry): Promise<void> {
     const { warmUp } = successor;
     if (!warmUp) return;
-    successor.healthCheckInFlight = true;
-    try {
-      // A process can start slowly on a busy server, and the old worker serves meanwhile.
-      warmUp.ready = await successor.worker.isHealthy(this.config.requestTimeoutMs);
-    } catch {
-      /* expected: a successor that cannot answer is retired below */
-    } finally {
-      successor.healthCheckInFlight = false;
-    }
+    warmUp.ready = await this.waitForAnswer(successor);
     if (this.pool.get(successor.workerKey) !== successor) return;
     if (!warmUp.ready && successor.warmUp === warmUp) {
       this.requestRetirement(successor.workerKey, successor, "not_ready");

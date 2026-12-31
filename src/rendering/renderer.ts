@@ -162,6 +162,8 @@ const RELEASE_CHECK_TIMEOUT_MS = 10 * 60_000;
 const RELEASE_CHECK_LATE_MS = 15 * 60_000;
 /** How many releases may wait for their check, each holding what a render needs. */
 const MAX_PENDING_RELEASE_CHECKS = 20;
+/** How many releases are checked side by side, one page of theirs at a time. */
+const MAX_RUNNING_RELEASE_CHECKS = 3;
 /** Total time allowed for one background prewarm resolver probe batch. */
 const RENDER_PREWARM_PROBE_BUDGET_MS = 5_000;
 /**
@@ -402,6 +404,7 @@ export class Renderer {
     timeoutMs: RELEASE_CHECK_TIMEOUT_MS,
     lateMs: RELEASE_CHECK_LATE_MS,
     maxPending: MAX_PENDING_RELEASE_CHECKS,
+    maxRunning: MAX_RUNNING_RELEASE_CHECKS,
   });
   /** Clock captured before tenant modules can replace `Date.now`. */
   private prewarmNow = IntrinsicDateNow;
@@ -808,7 +811,7 @@ export class Renderer {
     const release = { projectId, releaseId };
     const pages: IsolatedPageCheckResult[] = [];
     this.releaseChecks.add(
-      JSON.stringify([projectId, releaseId]),
+      { project: projectId ?? "", release: releaseId },
       async (abortSignal, paused) => {
         const { pipeline } = this.createServicesForContext(ctx);
         await pipeline.checkIsolatedRender({ ...checkOptions, abortSignal }, pages, paused);

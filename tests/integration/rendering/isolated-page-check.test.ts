@@ -1,7 +1,7 @@
 import { FakeTime } from "#std/testing/time";
 import { spy, stub } from "#std/testing/mock";
 import { Renderer } from "../../../src/rendering/renderer.ts";
-import type { ReleaseCheckQueue } from "../../../src/rendering/release-check-queue.ts";
+import { ReleaseCheckQueue } from "../../../src/rendering/release-check-queue.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -249,7 +249,12 @@ describe("rendering/isolated-page-check", () => {
     await inProject(files, async (projectDir, local) => {
       const renderer = new Renderer();
       const pipeline = Reflect.get(local, "renderPipeline") as RenderPipeline;
-      const queue = Reflect.get(renderer, "releaseChecks") as ReleaseCheckQueue;
+      // One after the other, so that the work after a check tells when it is done.
+      const queue = new ReleaseCheckQueue({
+        ...Reflect.get(Reflect.get(renderer, "releaseChecks"), "options"),
+        maxRunning: 1,
+      });
+      Reflect.set(renderer, "releaseChecks", queue);
       Reflect.set(renderer, "createServicesForContext", () => ({ pipeline }));
       const ctx = {
         projectDir,
@@ -262,7 +267,11 @@ describe("rendering/isolated-page-check", () => {
       const visit = async () => {
         Reflect.get(renderer, "scheduleIsolatedRenderCheck").call(renderer, ctx, {});
         const drained = Promise.withResolvers<void>();
-        queue.add(String(++turn), async () => drained.resolve(), drained.reject);
+        queue.add(
+          { project: "after", release: String(++turn) },
+          async () => drained.resolve(),
+          drained.reject,
+        );
         await drained.promise;
       };
       Deno.env.set(PROJECT_RENDER_STAGES_ENV, "trial:check");

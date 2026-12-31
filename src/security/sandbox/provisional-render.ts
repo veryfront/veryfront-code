@@ -35,6 +35,9 @@ export class ProvisionalWriteError extends Error {
 type RenderState = "undecided" | "accepted" | "discarded" | "refused";
 
 export class ProvisionalRender {
+  /** `needsStartedWorker`: rather than wait for a worker to start, the render fails. */
+  constructor(readonly options: { readonly needsStartedWorker?: boolean } = {}) {}
+
   /** Names the render to the gateway. Never logged or shown. */
   readonly mark = `${crypto.randomUUID()}${crypto.randomUUID()}`;
   readonly #end = new AbortController();

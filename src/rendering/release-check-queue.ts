@@ -1,5 +1,5 @@
 /**
- * Background work once for each release, one release at a time.
+ * Background work once for each release, a few releases at a time.
  *
  * @module rendering/release-check-queue
  */
@@ -16,6 +16,14 @@ export interface ReleaseCheckQueueOptions {
   lateMs: number;
   /** How many releases may wait or run. */
   maxPending: number;
+  /** How many of them may run, so that a long one does not hold up all others. */
+  maxRunning: number;
+}
+
+/** A release to work for. */
+export interface CheckedRelease {
+  project: string;
+  release: string;
 }
 
 /** Wraps a wait of the work, which its time limit leaves out. */
@@ -56,7 +64,8 @@ class WorkTime {
 }
 
 /**
- * Work that hangs holds up the others only until its time is over. A release
+ * Work that hangs keeps its place only until its time is over. A release that
+ * waits is dropped when a newer one of its project comes. A release
  * that finds the queue full, or whose work does not finish, gets another turn
  * when it is added again, up to `MAX_ATTEMPTS`.
  */
@@ -64,10 +73,14 @@ export class ReleaseCheckQueue {
   static readonly MAX_ATTEMPTS = 3;
   /** Attempts of each release; `MAX_ATTEMPTS` when it needs no further one. */
   private readonly attempts = new LRUCache<string, number>({ maxEntries: 1_000 });
-  private readonly pending = new Set<string>();
-  /** Releases that were reported as late. */
-  private readonly late = new LRUCache<string, true>({ maxEntries: 1_000 });
-  private last: Promise<void> = Promise.resolve();
+  /** What waits, in order, by release. */
+  private readonly waiting = new Map<
+    string,
+    { project: string; run(): Promise<void>; drop(): void }
+  >();
+  private readonly running = new Set<string>();
+  /** When a release that is not done was first added, or `true` once it was reported as late. */
+  private readonly since = new LRUCache<string, number | true>({ maxEntries: 1_000 });
 
   constructor(private readonly options: ReleaseCheckQueueOptions) {}
 
@@ -76,59 +89,92 @@ export class ReleaseCheckQueue {
    * a release that is not done in time or finds no place.
    */
   add(
-    release: string,
+    { project, release: name }: CheckedRelease,
     work: (signal: AbortSignal, paused: Paused) => Promise<void | "incomplete">,
     onError: (error: unknown) => void,
     onLate?: () => void,
   ): boolean {
+    const release = JSON.stringify([project, name]);
     const attempt = (this.attempts.get(release) ?? 0) + 1;
-    if (attempt > ReleaseCheckQueue.MAX_ATTEMPTS || this.pending.has(release)) return false;
+    if (
+      attempt > ReleaseCheckQueue.MAX_ATTEMPTS || this.waiting.has(release) ||
+      this.running.has(release)
+    ) return false;
+    // Visitors get the newer release now. An older one that still has some comes back with them.
+    for (const [other, entry] of this.waiting) {
+      if (entry.project !== project) continue;
+      this.waiting.delete(other);
+      entry.drop();
+    }
     const reportLate = () => {
-      if (this.late.has(release)) return;
-      this.late.set(release, true);
+      if (this.since.get(release) === true) return;
+      this.since.set(release, true);
       onLate?.();
     };
-    if (this.pending.size >= this.options.maxPending) {
+    if (this.waiting.size + this.running.size >= this.options.maxPending) {
       reportLate();
       return false;
     }
-    this.pending.add(release);
     // It can wait for long, and must not keep the files that the visitor's request has read.
-    runWithoutRequestScopedFileCache(() =>
-      this.enqueue(release, attempt, work, onError, reportLate)
-    );
+    runWithoutRequestScopedFileCache(() => {
+      const since = this.since.get(release) ?? Date.now();
+      this.since.set(release, since);
+      const leftMs = since === true ? 0 : since + this.options.lateMs - Date.now();
+      const lateTimer = since === true
+        ? undefined
+        : runOutsideRequests(() => setTimeout(reportLate, Math.max(0, leftMs)));
+      const drop = () => clearTimeout(lateTimer);
+      // Whatever starts it, it runs for the request that added it.
+      const turn = Promise.withResolvers<void>();
+      const done = turn.promise.then(() => this.run(release, attempt, work, onError)).finally(drop);
+      this.waiting.set(release, {
+        project,
+        drop,
+        run: () => {
+          turn.resolve();
+          return done;
+        },
+      });
+    });
+    this.startNext();
     return true;
   }
 
-  private enqueue(
+  private startNext(): void {
+    for (const [release, { run }] of this.waiting) {
+      if (this.running.size >= this.options.maxRunning) return;
+      this.waiting.delete(release);
+      this.running.add(release);
+      void run().finally(() => {
+        this.running.delete(release);
+        this.startNext();
+      });
+    }
+  }
+
+  private async run(
     release: string,
     attempt: number,
     work: (signal: AbortSignal, paused: Paused) => Promise<void | "incomplete">,
     onError: (error: unknown) => void,
-    reportLate: () => void,
-  ): void {
-    const lateTimer = runOutsideRequests(() => setTimeout(reportLate, this.options.lateMs));
-    this.last = this.last.then(async () => {
-      const cancel = new AbortController();
-      const time = new WorkTime(
-        this.options.timeoutMs,
-        () =>
-          cancel.abort(new DOMException("The check of the release took too long", "TimeoutError")),
+  ): Promise<void> {
+    const cancel = new AbortController();
+    const time = new WorkTime(
+      this.options.timeoutMs,
+      () =>
+        cancel.abort(new DOMException("The check of the release took too long", "TimeoutError")),
+    );
+    try {
+      const result = await awaitAbortable(work(cancel.signal, time.paused), cancel.signal);
+      this.attempts.set(
+        release,
+        result === "incomplete" ? attempt : ReleaseCheckQueue.MAX_ATTEMPTS,
       );
-      try {
-        const result = await awaitAbortable(work(cancel.signal, time.paused), cancel.signal);
-        this.attempts.set(
-          release,
-          result === "incomplete" ? attempt : ReleaseCheckQueue.MAX_ATTEMPTS,
-        );
-      } catch (error) {
-        this.attempts.set(release, attempt);
-        onError(error);
-      } finally {
-        time.end();
-        clearTimeout(lateTimer);
-        this.pending.delete(release);
-      }
-    });
+    } catch (error) {
+      this.attempts.set(release, attempt);
+      onError(error);
+    } finally {
+      time.end();
+    }
   }
 }
