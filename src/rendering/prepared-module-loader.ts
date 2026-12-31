@@ -27,6 +27,7 @@ import {
   type RenderGenerationBinding,
   resolveRenderGenerationIdentity,
 } from "#veryfront/rendering/render-generation-binding.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 type PreparedImport = () => Promise<Record<string, unknown>>;
 type DataRecord = Record<PropertyKey, unknown>;
@@ -132,6 +133,8 @@ function specifier(value: unknown): string {
  * authority, verify artifact contents, or sandbox their execution. Install it once
  * in a dedicated execution realm; stop that executor before releasing artifacts.
  */
+let preparedLoaderCount = 0;
+
 export async function createPreparedRenderModuleLoader(
   options: PreparedRenderModuleLoaderOptions,
 ): Promise<PreparedRenderModuleLoader> {
@@ -173,6 +176,8 @@ export async function createPreparedRenderModuleLoader(
   const sources = capture(dataProperty(input, "sources"), true);
   const packages = capture(dataProperty(input, "packages"), false);
   const identity = await resolveRenderGenerationIdentity(binding);
+  // Keys name modules within this table only, so failures are tracked per loader.
+  const resetScope = `prepared:${++preparedLoaderCount}:`;
   let revoked = false;
   let running = 0;
   let quiesced: Promise<void> | undefined;
@@ -219,7 +224,10 @@ export async function createPreparedRenderModuleLoader(
       running++;
       let module: unknown;
       try {
-        module = await apply(load, undefined, []);
+        module = await withImportContextReset(
+          `${resetScope}${kind}:${key}`,
+          () => apply(load, undefined, []) as Promise<unknown>,
+        );
       } finally {
         running--;
         if (revoked && running === 0) settle?.();

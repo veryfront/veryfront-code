@@ -18,6 +18,7 @@ import {
   createErrorResponseFromDefinition,
   PROJECT_EXECUTION_UNAVAILABLE,
 } from "#veryfront/errors";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 const logger = serverLogger.component("app-router-api-handler");
 
@@ -71,7 +72,10 @@ export async function handleAppRouter(
     const match = await resolveAppRouteFile(pathname, ctx);
     if (!match) return null;
 
-    const mod = (await import(`file://${match.file}`)) as RouteHandlerModule;
+    const mod = (await withImportContextReset(
+      `file://${match.file}`,
+      (address) => import(address),
+    )) as RouteHandlerModule;
     const method = req.method.toUpperCase();
 
     const [fn, headShim] = resolveHandlerFunction(mod, method);

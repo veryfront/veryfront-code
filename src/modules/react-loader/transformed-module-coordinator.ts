@@ -11,6 +11,7 @@ import { copyFixedUint8ArrayWithinLimit } from "#veryfront/platform/adapters/bou
 import { COMPONENT_LOADER_MAX_ENTRIES } from "#veryfront/utils/constants/cache.ts";
 import { DEFAULT_MAX_FILE_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import { withImportContextReset } from "#veryfront/platform/compat/import-context.ts";
 
 const CONTENT_HASH_PATTERN = /^[a-f0-9]{64}$/;
 const OWNER_ID_PATTERN = /^[a-f0-9]{32}$/;
@@ -372,7 +373,8 @@ export class TransformedModuleCoordinator {
 
   constructor(
     store: TransformedModuleFileStore,
-    importer: TransformedModuleImporter = (specifier) => import(specifier),
+    importer: TransformedModuleImporter = (specifier) =>
+      withImportContextReset(specifier, (address) => import(address)),
     options: TransformedModuleCoordinatorOptions = {},
   ) {
     const maxArtifacts = options.maxArtifacts ?? COMPONENT_LOADER_MAX_ENTRIES;
