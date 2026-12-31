@@ -37,6 +37,17 @@ CSRF cookie and matching header returns 403 in development and after deployment.
 
 If you are using a self-hosted Veryfront API, also set `VERYFRONT_API_URL`.
 
+## Document access
+
+The shared `authorize` function in `lib/authorize.ts` allows document uploads,
+listing, deletion, and bundled ingestion only while `veryfront dev` runs locally.
+It reads the runtime mode, not request headers. These routes return 403 with
+`veryfront start` and after deployment.
+
+Before enabling document management in a deployed project, replace `authorize`
+with your application's access policy. Both `/api/uploads` and `/api/ingest`
+use it. CSRF validation still applies to requests that change documents.
+
 ## Cloud mode
 
 With `VERYFRONT_API_KEY` and `VERYFRONT_PROJECT_SLUG` set, the template uses
@@ -107,6 +118,7 @@ flowchart LR
 
 ```
 store.ts                        RAG store config
+lib/authorize.ts                Shared document access policy
 agents/rag.ts                   Q&A agent with citation instructions
 content/
   getting-started.md            Sample document

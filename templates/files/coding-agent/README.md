@@ -37,3 +37,11 @@ they run from, and answer that the runtime has no local copy of the project
 files when that folder is not the project.
 
 This starter is not production-ready.
+
+## Edit confirmation
+
+The agent asks before each edit and shows the file and proposed replacement in
+the approval card. With `veryfront dev`, approve or deny the edit in your local
+chat. In a deployed project, a different account owner or admin must approve.
+If you work alone, you cannot approve your own deployed edits. A denied edit or
+a runtime without an approval channel leaves the file unchanged.
