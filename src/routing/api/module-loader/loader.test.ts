@@ -1841,7 +1841,14 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         },
       } as RuntimeAdapter;
       const options = { projectDir, modulePath, adapter, config: undefined };
-      const limited = new ProjectBuildLimiter({ buildBudgetMs: 1_000 });
+      // Only naming the snapshot gets a short limit. The build may take its time.
+      const short = new ProjectBuildLimiter({ buildBudgetMs: 200 });
+      class ShortWaits extends ProjectBuildLimiter {
+        override waitFor<T>(work: Promise<T>) {
+          return short.waitFor(work);
+        }
+      }
+      const limited = new ShortWaits();
       const previous = __setProjectBuildLimiterForTests(limited);
       try {
         // Not even once, and then no longer when the build has finished.
@@ -1854,6 +1861,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       } finally {
         __setProjectBuildLimiterForTests(previous);
         limited.close();
+        short.close();
       }
     });
 
