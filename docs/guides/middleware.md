@@ -349,7 +349,7 @@ export default defineConfig({
 });
 ```
 
-The setting is off by default. Projects that `veryfront init` creates from a built-in template turn it on in `veryfront.config.ts`. When it is on, `/docs/guide/`, `/docs//guide` and `/docs/%67uide` are all `/docs/guide` in `c.request.url`. For a static `public/docs/index.html`, middleware gets `/docs` at both of its addresses.
+The setting is off by default. Projects that `veryfront init` creates from a built-in template turn it on in `veryfront.config.ts`, unless the folder already has a config or root middleware. When it is on, `/docs/guide/`, `/docs//guide` and `/docs/%67uide` are all `/docs/guide` in `c.request.url`. For a static `public/docs/index.html`, middleware gets `/docs` at both of its addresses.
 
 Don't turn it on if your middleware adds a slash, for example to redirect `/guide` to `/guide/`. Middleware also gets `/guide` for `/guide/`, so the redirect would repeat without end. Veryfront logs a warning with the path when that happens.
 

@@ -155,6 +155,28 @@ describe("createProject", () => {
     }
   });
 
+  it("keeps the framework defaults for root middleware that is already there", async () => {
+    for (const name of ["middleware.ts", "middleware.js", "middleware.mjs"]) {
+      for (const conflictPolicy of ["fail", "overwrite"] as const) {
+        const parentDir = await makeTempDir({ prefix: "veryfront-create-own-middleware-" });
+        try {
+          const mine = "export default (_c, next) => next();\n";
+          await Deno.writeTextFile(join(parentDir, name), mine);
+          const result = await createProject({
+            ...baseRequest(parentDir),
+            name: undefined,
+            conflictPolicy,
+          });
+          assertEquals(await Deno.readTextFile(join(parentDir, name)), mine);
+          assertEquals(result.createdPaths.includes("veryfront.config.ts"), false);
+          assertEquals(await exists(join(parentDir, "veryfront.config.ts")), false);
+        } finally {
+          await remove(parentDir, { recursive: true }).catch(() => {});
+        }
+      }
+    }
+  });
+
   it("leaves an existing config as it is, also when it may overwrite files", async () => {
     const mine = `export default { title: "Mine" };\n`;
     for (const name of ["veryfront.config.ts", "veryfront.config.js", "veryfront.config.mjs"]) {

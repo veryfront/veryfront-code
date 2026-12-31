@@ -21,6 +21,9 @@ export const STARTER_CONFIG_SOURCE = `export default {
 };
 `;
 
+/** Root middleware files, in the order the server looks for them. */
+export const ROOT_MIDDLEWARE_FILES = ["middleware.ts", "middleware.js", "middleware.mjs"] as const;
+
 /** Whether a config is still the generated one, whatever line endings Git gave it. */
 export function isStarterConfig(source: string): boolean {
   return source.replaceAll("\r\n", "\n") === STARTER_CONFIG_SOURCE;
