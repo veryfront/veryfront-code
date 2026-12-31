@@ -9,6 +9,12 @@ import { encodeConversationRunEvents } from "../conversation/run-events.ts";
 import type { AgentResponse, Message } from "../types.ts";
 import { AgentRuntime } from "./index.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
+import { createMockResult, createSSECollector } from "./chat-stream-handler.test-helpers.ts";
+import {
+  createRuntimeStreamSource,
+  createStreamState,
+  processStream,
+} from "./chat-stream-handler.ts";
 
 function reasoning(messages: Message[]) {
   return messages.flatMap((m) => m.parts)
@@ -242,4 +248,49 @@ it("replays a structured answer masked as JSON", () => {
   assertEquals(readAttachedProviderMetadata(message), {
     anthropic: { rawAssistantMessages: [[raw, text]] },
   });
+});
+
+it("active masks reasoning split around a provider tool result", async () => {
+  const { events, controller, encoder } = createSSECollector();
+  const state = createStreamState();
+  const parts = [
+    { type: "reasoning-start", id: "r1" },
+    { type: "reasoning-delta", id: "r1", delta: "ask user@" },
+    {
+      type: "tool-call",
+      toolCallId: "search",
+      toolName: "web_search",
+      input: { query: "q" },
+      providerExecuted: true,
+    },
+    {
+      type: "tool-result",
+      toolCallId: "search",
+      toolName: "web_search",
+      output: [],
+      providerExecuted: true,
+    },
+    { type: "reasoning-delta", id: "r1", delta: "example.org" },
+    { type: "reasoning-end", id: "r1" },
+    { type: "finish", finishReason: "stop", totalUsage: null },
+  ];
+  await processStream(
+    createRuntimeStreamSource(() => createMockResult(parts)),
+    state,
+    controller,
+    encoder,
+    "text-1",
+    {
+      filterPII: true,
+      streamLifecycleMode: "active",
+      providerExecutedToolNames: ["web_search"],
+    },
+  );
+  const streamed = events.flatMap((event) =>
+    event.type === "reasoning-delta" && typeof event.delta === "string" ? [event.delta] : []
+  ).join("");
+  assertEquals(
+    { streamed, saved: state.reasoningParts.map((part) => part.text).join("") },
+    { streamed: "ask [EMAIL]", saved: "ask [EMAIL]" },
+  );
 });

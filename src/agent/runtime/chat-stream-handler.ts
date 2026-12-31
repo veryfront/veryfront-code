@@ -8,7 +8,6 @@ import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
 import { pushPrivateArray, somePrivateArray } from "#veryfront/security/private-array.ts";
 import { getPrivateAsyncIterator } from "#veryfront/security/private-iterator.ts";
-import { privateTextStartsWith } from "#veryfront/security/private-text.ts";
 import {
   closePrivateStream,
   createPrivateReadableStream,
@@ -1317,9 +1316,11 @@ async function processActiveStream(
             reasoning.write(event.id, event.delta);
             continue;
           }
-          // Status data does not end a reasoning segment, so a value split
-          // around it is still held.
-          if (!privateTextStartsWith(event.type, "data-")) reasoning?.flush();
+          // Only a segment boundary settles held reasoning: tool results and
+          // status data can arrive while a segment is still open.
+          if (event.type === "reasoning-start" || event.type === "reasoning-end") {
+            reasoning?.flush();
+          }
           if (event.type === "text-delta") {
             delivery.write(event.id, event.delta);
             continue;
