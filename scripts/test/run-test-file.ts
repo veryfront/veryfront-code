@@ -2,6 +2,7 @@ import {
   buildTestProcessEnv,
   DENO_TEST_ENV,
   denoBatchFailureFlags,
+  denoLeakTraceFlags,
   hasDenoPermissionFlag,
   LOOPBACK_TEST_PERMISSIONS,
   partitionDenoSuiteFiles,
@@ -105,9 +106,7 @@ function buildTestFileCommandArgsForRawArgs(
     "test",
     ...configArgs,
     "--no-check",
-    // Leaks here are load-dependent and do not reproduce on demand, so the
-    // first failure has to carry the stack rather than advise a rerun.
-    "--trace-leaks",
+    ...denoLeakTraceFlags(targets.map(normalizeTestTarget)),
     ...(usesIntegrationPermissions
       ? ["--allow-all", PROVIDER_EGRESS_DENY_NET]
       : LOOPBACK_TEST_PERMISSIONS),

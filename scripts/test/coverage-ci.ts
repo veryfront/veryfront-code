@@ -9,6 +9,7 @@ import {
 } from "#std/path";
 import {
   buildTestProcessEnv,
+  denoLeakTraceFlags,
   LOOPBACK_TEST_PERMISSIONS,
   partitionDenoSuiteFiles,
   shouldRunDenoBatchInParallel,
@@ -63,9 +64,7 @@ export function buildDenoTestCommandArgs(
     "--preload=src/testing/preload.ts",
     "--no-check",
     ...((options.parallel ?? true) ? ["--parallel"] : []),
-    // Leaks here are load-dependent and do not reproduce on demand, so the
-    // first failure has to carry the stack rather than advise a rerun.
-    "--trace-leaks",
+    ...denoLeakTraceFlags(options.files),
     ...LOOPBACK_TEST_PERMISSIONS,
     "--v8-flags=--max-old-space-size=8192",
     `--coverage=${options.coverageDir}`,

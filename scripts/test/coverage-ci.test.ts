@@ -759,3 +759,19 @@ describe("coverage shard runtime crash", () => {
     assertEquals(lastReportedTestFile("no progress lines"), undefined);
   });
 });
+
+describe("coverage mutable Error tracing", () => {
+  it("omits only diagnostic tracing for the isolated hostile-global file", () => {
+    const args = buildDenoTestCommandArgs({
+      coverageDir: "cov",
+      files: [
+        "src/server/handlers/request/project-run-execute.handler.test.ts",
+      ],
+      parallel: false,
+    });
+    assertEquals(args.includes("--trace-leaks"), false);
+    assertEquals(args.includes("--coverage=cov"), true);
+    assertEquals(args.includes("--preload=src/testing/preload.ts"), true);
+    assertEquals(args.some((arg) => arg.includes("sanitize")), false);
+  });
+});

@@ -1541,3 +1541,16 @@ describe("Deno suite child termination diagnostics", () => {
     assertEquals(events, []);
   });
 });
+
+describe("suite mutable Error tracing", () => {
+  it("preserves the suite profile while omitting optional hostile-global tracing", () => {
+    for (const suite of ["unit:parallel", "unit:serial", "unit:cwd"] as const) {
+      const args = buildDenoSuiteCommandArgs(suite, [
+        "src/server/handlers/request/project-run-execute.handler.test.ts",
+      ]);
+      assertEquals(args.includes("--trace-leaks"), false);
+      assertEquals(args.includes("--preload=src/testing/preload.ts"), true);
+      assertEquals(args.some((arg) => arg.includes("sanitize")), false);
+    }
+  });
+});
