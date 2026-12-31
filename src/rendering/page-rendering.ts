@@ -319,8 +319,9 @@ async function localProjectImport(specifier: string, projectDir: string): Promis
   } catch {
     return null;
   }
+  // The project path has every backslash turned into a slash, so look for an escaped one.
   if (
-    /["'\\%?#]|(?:^|\/)node_modules\//.test(projectPath) ||
+    /%5c/i.test(path) || /["'%?#]|(?:^|\/)node_modules\//.test(projectPath) ||
     frameworkSourceKeyOf(projectPath) !== null ||
     !isContainedProjectAliasPath(projectPath)
   ) return null;

@@ -229,6 +229,7 @@ describe("rendering/page-rendering", () => {
         ["../lib/100%.ts", "/project/lib/100%.ts"],
         ["../lib/a%23b.ts", "/project/lib/a%23b.ts"],
         ["../lib/a%22b.ts", "/project/lib/a%22b.ts"],
+        ["../lib/a%5Cb.ts", "/project/lib/a%5Cb.ts"],
       ] as const
     ) {
       const { serverModuleCode } = await prepareMDXPageBundles(
