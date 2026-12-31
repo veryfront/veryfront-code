@@ -160,6 +160,20 @@ describe("ProvisionalRenderGate", () => {
     assertEquals(render.begun, true);
   });
 
+  it("knows that a render began in any of its workers", () => {
+    const first = setup().gate;
+    const second = setup().gate;
+    const render = new ProvisionalRender();
+    let running = false;
+    first.add(render, () => running);
+    second.add(render, () => false);
+    assertEquals(render.begun, false);
+    running = true;
+    first.workerEnds();
+    running = false;
+    assertEquals(render.begun, true);
+  });
+
   it("counts the writes that are on their way", async () => {
     const { gate } = setup();
     const ended = Promise.withResolvers<void>();

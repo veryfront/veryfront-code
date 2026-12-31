@@ -41,7 +41,8 @@ export class ProvisionalRender {
   readonly #gates = new Set<ProvisionalRenderGate>();
   #state: RenderState = "undecided";
   #begun = false;
-  #hasBegun: (() => boolean) | undefined;
+  /** One for each worker that had the render. */
+  readonly #beginnings: (() => boolean)[] = [];
   #refusedForOther = false;
 
   /** Whether the refused request named another render, so this one may have sent nothing. */
@@ -60,7 +61,7 @@ export class ProvisionalRender {
 
   /** Whether project code may have run for this render. */
   get begun(): boolean {
-    this.#begun ||= this.#hasBegun?.() ?? false;
+    this.#begun ||= this.#beginnings.some((hasBegun) => hasBegun());
     return this.#begun;
   }
 
@@ -89,9 +90,7 @@ export class ProvisionalRender {
   /** @internal The worker of `gate` gets the render. */
   dispatchTo(gate: ProvisionalRenderGate, hasBegun: () => boolean): void {
     this.#gates.add(gate);
-    // An earlier worker of the same render may have run code already.
-    const before = this.begun;
-    this.#hasBegun = () => before || hasBegun();
+    this.#beginnings.push(hasBegun);
   }
 
   /** @internal */
