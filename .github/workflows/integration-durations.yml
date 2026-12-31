@@ -11,6 +11,8 @@ on:
   pull_request:
     paths:
       - "scripts/test/integration-durations-watch.ts"
+      - "scripts/test/integration-durations.ts"
+      - "scripts/test/run-suite.ts"
       - ".github/workflows/integration-durations.yml"
 
 permissions:
@@ -41,12 +43,13 @@ jobs:
       - name: Compare the table with recent merge-queue runs
         env:
           GH_TOKEN: ${{ github.token }}
-          # A pull request that changes this check reports drift without failing.
+          # A pull request that changes this check reports drift without failing on
+          # it; an error in the check itself still fails the pull request.
           REPORT_ONLY: ${{ github.event_name == 'pull_request' && '--report-only' || '' }}
         run: >-
           deno run --config=scripts/test.deno.json --allow-read --allow-write
           --allow-env --allow-run=gh
-          scripts/test/integration-durations-watch.ts $REPORT_ONLY "$RUNNER_TEMP/integration-durations"
+          scripts/test/integration-durations-watch.ts ${REPORT_ONLY:+"$REPORT_ONLY"} "$RUNNER_TEMP/integration-durations"
       - name: Upload the refreshed table
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

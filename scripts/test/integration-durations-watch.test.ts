@@ -177,4 +177,43 @@ describe("integration duration watch", () => {
       "Found 3/4 successful merge-queue runs",
     );
   });
+
+  it("skips runs created within minutes of one already taken", async () => {
+    const shards = Array.from({ length: 6 }, (_, i) =>
+      JSON.stringify({
+        id: i + 1,
+        name: `tests (integration shard ${i + 1}/6)`,
+        conclusion: "success",
+      })).join("\n");
+    // A merge burst at 17:57, then runs 15 and 40 minutes earlier.
+    const created: Record<number, string> = {
+      1: "2026-12-31T17:57:12Z",
+      2: "2026-12-31T17:57:10Z",
+      3: "2026-12-31T17:57:08Z",
+      4: "2026-12-31T17:42:00Z",
+      5: "2026-12-31T17:17:00Z",
+    };
+    const api = (args: readonly string[]) => {
+      const path = args.find((arg) => arg.startsWith("repos/"))!;
+      if (path.includes("/workflows/")) {
+        return Promise.resolve(JSON.stringify({
+          workflow_runs: Object.entries(created).map(([id, at]) => ({
+            id: Number(id),
+            conclusion: "success",
+            created_at: at,
+          })),
+        }));
+      }
+      return Promise.resolve(path.includes("/jobs?") ? shards : "log");
+    };
+
+    const result = await readRunLogs("o/r", api, 3);
+
+    assertEquals(result.map((run) => run.id), [1, 4, 5]);
+    await assertRejects(
+      () => readRunLogs("o/r", api, 4),
+      Error,
+      "Found 3/4 successful merge-queue runs",
+    );
+  });
 });

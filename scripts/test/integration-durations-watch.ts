@@ -10,8 +10,10 @@
  * runs so it is never scored on its own data. When the refresh would shorten the
  * slowest shard by {@link STALE_SECONDS} or more on average, it writes the
  * refreshed table to `<output-dir>/integration-durations.json` and exits 1, so
- * the scheduled run fails with a summary of what to commit. `--report-only`
- * writes the summary and never fails, for pull requests that change this check.
+ * the scheduled run fails with a summary of what to commit. `--report-only`,
+ * for pull requests that change this check, reports drift without failing on
+ * it. Errors still fail: too few runs, a failed GitHub call, or logs that
+ * measure under 95% of the planned files.
  */
 import {
   allocateIntegrationShards,
@@ -30,6 +32,11 @@ import currentDurations from "./integration-durations.json" with {
 
 export const INTEGRATION_SHARD_TOTAL = 6;
 export const RUNS_TO_READ = 4;
+/**
+ * Merge-queue runs created this close together usually test nearly the same
+ * code on the same runners, so they are not independent samples.
+ */
+export const MIN_RUN_GAP_MINUTES = 10;
 /** Average saving on the slowest shard that makes the table worth refreshing. */
 export const STALE_SECONDS = 30;
 
@@ -137,7 +144,10 @@ export function formatDriftSummary(report: DriftReport): string {
 
 type GitHubApi = (args: readonly string[]) => Promise<string>;
 
-/** Integration shard logs of the latest successful merge-queue runs with every shard. */
+/**
+ * Integration shard logs of the latest successful merge-queue runs with every
+ * shard, at least {@link MIN_RUN_GAP_MINUTES} apart.
+ */
 export async function readRunLogs(
   repository: string,
   api: GitHubApi,
@@ -160,8 +170,12 @@ export async function readRunLogs(
     .filter((run) => run.conclusion === "success")
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
   const runs: { id: number; logs: string[] }[] = [];
-  for (const { id } of candidates) {
+  const taken: number[] = [];
+  const gap = MIN_RUN_GAP_MINUTES * 60_000;
+  for (const { id, created_at } of candidates) {
     if (runs.length === count) break;
+    const created = Date.parse(created_at);
+    if (taken.some((time) => Math.abs(time - created) < gap)) continue;
     // `--paginate` prints each page separately, so ask for one JSON line per job.
     const jobs = (await api([
       `repos/${repository}/actions/runs/${id}/jobs?per_page=100`,
@@ -176,6 +190,7 @@ export async function readRunLogs(
       job.conclusion === "success"
     );
     if (shards.length !== INTEGRATION_SHARD_TOTAL) continue;
+    taken.push(created);
     runs.push({
       id,
       logs: await Promise.all(
@@ -190,7 +205,7 @@ export async function readRunLogs(
   }
   if (runs.length < count) {
     throw new Error(
-      `Found ${runs.length}/${count} successful merge-queue runs with every integration shard`,
+      `Found ${runs.length}/${count} successful merge-queue runs with every integration shard, ${MIN_RUN_GAP_MINUTES} minutes apart`,
     );
   }
   return runs;
