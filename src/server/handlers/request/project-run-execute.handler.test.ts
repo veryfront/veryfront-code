@@ -1825,6 +1825,10 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         error: "Invalid canonicalRunId",
       },
       {
+        body: { kind: "task", target: "task:eval", executionAttemptId: "not-a-uuid" },
+        error: "Invalid executionAttemptId",
+      },
+      {
         body: { kind: "task", target: "task:eval", runCreatedByUserId: "not-a-uuid" },
         error: "Invalid runCreatedByUserId",
       },

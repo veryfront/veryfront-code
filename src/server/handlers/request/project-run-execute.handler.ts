@@ -21,10 +21,7 @@ import {
   getExecutorProjectRunInstallSchema,
   parseExecutorInstallation,
 } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
-import {
-  parseCanonicalProjectRunId,
-  parseProjectRunConfiguration,
-} from "./project-run-configuration.ts";
+import { parseDispatchUuid, parseProjectRunConfiguration } from "./project-run-configuration.ts";
 import type { RuntimeConfigurationReference } from "#veryfront/agent/runtime/runtime-configuration-reference.ts";
 import { getBaseLogger, serverLogger } from "#veryfront/utils";
 import {
@@ -727,17 +724,6 @@ function isValidTaskDeadline(value: unknown): value is string {
   return NumberIsFinite(midnight) && new TaskDate(midnight).toISOString().slice(0, 10) === day;
 }
 
-function parseDispatchUuid(value: unknown, field = "canonicalRunId"): string | undefined {
-  if (
-    value !== undefined &&
-    (typeof value !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value))
-  ) {
-    throw INPUT_VALIDATION_FAILED.create({ detail: `Invalid ${field}` });
-  }
-  return value;
-}
-
 function storeProjectRunModelCaptureReceipts(
   owner: { projectId: string; canonicalRunId: string },
   endpoint: "events" | "embedding-contexts",
@@ -926,8 +912,8 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
   if (!isRecord(value)) throw INPUT_VALIDATION_FAILED.create({ detail: "Expected object" });
 
   const runId = value.runId;
-  const canonicalRunId = parseCanonicalProjectRunId(value.canonicalRunId);
-  const executionAttemptId = parseCanonicalProjectRunId(value.executionAttemptId);
+  const canonicalRunId = parseDispatchUuid(value.canonicalRunId, "canonicalRunId");
+  const executionAttemptId = parseDispatchUuid(value.executionAttemptId, "executionAttemptId");
   const target = value.target;
   const projectId = value.projectId;
 

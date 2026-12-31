@@ -26,13 +26,16 @@ export function parseProjectRunConfiguration(value: unknown, source: {
   }
 }
 
-export function parseCanonicalProjectRunId(canonicalRunId: unknown): string | undefined {
+export function parseDispatchUuid(
+  value: unknown,
+  field: "canonicalRunId" | "executionAttemptId" | "runCreatedByUserId",
+): string | undefined {
   if (
-    canonicalRunId !== undefined &&
-    (typeof canonicalRunId !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(canonicalRunId))
+    value !== undefined &&
+    (typeof value !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value))
   ) {
-    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid canonicalRunId" });
+    throw INPUT_VALIDATION_FAILED.create({ detail: `Invalid ${field}` });
   }
-  return canonicalRunId;
+  return value;
 }
