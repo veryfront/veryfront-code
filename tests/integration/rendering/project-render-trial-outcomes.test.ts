@@ -194,11 +194,14 @@ describe("rendering/project-render-trial", () => {
       __resetRenderTrialsForTests();
       recordReadyPages(RELEASE, [PAGE.path]);
     }
-    assertEquals(await tryWith(full, true), {
-      outcome: "failed",
-      reason: "service-overloaded (project_queue_full)",
-      again: false,
-    });
+    // A page that needs a second request had its code run by then.
+    for (const reason of ["project_queue_full", "project_thread_limit"] as const) {
+      assertEquals(await tryWith(new WorkerPoolLimitError(reason, "full"), true), {
+        outcome: "interrupted",
+        reason: `service-overloaded (${reason})`,
+        again: true,
+      });
+    }
     assertEquals(recentRenderTrialFailure("one-slug", 1_000), "page-code");
     assertEquals(recentRenderTrialFailure("other", 1_000), undefined);
   });

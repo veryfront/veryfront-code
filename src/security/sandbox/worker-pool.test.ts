@@ -5056,8 +5056,9 @@ testSuite("WorkerPool - provisional renders", () => {
 
   it("frees the worker when the host is short of memory", async () => {
     const mib = 1024 * 1024;
+    let used = 0;
     const limits = [
-      start(2, {}, { getHeapUsedPercent: () => 75 }),
+      start(2, {}, { getHeapUsedPercent: () => used }),
       start(2, { runnerMemoryTotalBudgetBytes: 150 * mib }),
     ];
     for (const { pool, renders, worker, finish } of limits) {
@@ -5068,6 +5069,7 @@ testSuite("WorkerPool - provisional renders", () => {
         renders[0]!.provisional.accept();
         renders[1]!.provisional.discard();
         assertEquals(worker.terminateCalls, 0);
+        used = 75;
         sampleMemory(pool);
         await runHealthCheck(pool);
         assertEquals(worker.terminateCalls, 1);
@@ -5317,6 +5319,31 @@ testSuite("WorkerPool - provisional renders", () => {
         1,
         0,
       ]);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("is not replaced while the host is short of memory, so idle workers retire", async () => {
+    let used = 0;
+    const { pool, workers, worker, renders, execute } = start(1, {}, {
+      getHeapUsedPercent: () => used,
+    });
+    try {
+      const idle = ordinary(pool, "idle");
+      latestWorker(workers, "idle-api").complete("idle-request");
+      await idle;
+      used = 75;
+      await runHealthCheck(pool);
+      assertEquals((await rejection(renders[0]!.result)).reason, "pool_capacity");
+      const again = execute("again");
+      assertEquals((await rejection(again.result)).reason, "pool_capacity");
+      assertEquals([again.provisional.dispatched, latestWorker(workers, "site#provisional")], [
+        false,
+        worker,
+      ]);
+      await runHealthCheck(pool);
+      assertEquals(latestWorker(workers, "idle-api").terminateCalls, 1);
     } finally {
       await pool.shutdown();
     }

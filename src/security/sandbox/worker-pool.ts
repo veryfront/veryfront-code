@@ -501,6 +501,11 @@ function isEnding(entry: PoolEntry): boolean {
   return entry.limitBreach !== null || entry.shutdown !== null;
 }
 
+function isHeapUnderPressure(heapUsedPercent: number): boolean {
+  return Number.isFinite(heapUsedPercent) &&
+    heapUsedPercent >= HOST_HEAP_EVICTION_THRESHOLD_PERCENT;
+}
+
 function gaveWay(): WorkerPoolLimitError {
   return new WorkerPoolLimitError(
     "pool_capacity",
@@ -2423,6 +2428,19 @@ export class WorkerPool {
 
   /** A provisional render starts no worker that the runners' memory total may have no room for. */
   private requireMemoryForProvisional(): void {
+    // Each one that ended would otherwise be replaced, and no idle worker would ever retire.
+    let heapUsedPercent = 0;
+    try {
+      heapUsedPercent = this.getHeapUsedPercent();
+    } catch {
+      // The periodic check reports missing statistics.
+    }
+    if (isHeapUnderPressure(heapUsedPercent)) {
+      throw new WorkerPoolLimitError(
+        "pool_capacity",
+        "The server has no memory for a provisional render",
+      );
+    }
     const budget = this.config.runnerMemoryTotalBudgetBytes;
     if (budget === 0) return;
     let total = RUNNER_START_MEMORY_LIMIT_BYTES;
@@ -3033,9 +3051,12 @@ export class WorkerPool {
     if (entry.limitBreach) return;
     entry.limitBreach = error;
     entry.runInContext(() =>
-      logger.warn("Worker terminated for exceeding a per-request limit", {
-        reason: error.reason,
-      })
+      logger.warn(
+        error.reason === "pool_capacity"
+          ? "Worker terminated to make room for other requests"
+          : "Worker terminated for exceeding a per-request limit",
+        { reason: error.reason },
+      )
     );
     entry.breached.reject(error);
     if (this.pool.get(projectId) === entry && !entry.retirementRequested) {
@@ -3614,8 +3635,7 @@ export class WorkerPool {
   private evictUnderMemoryPressure(): void {
     try {
       const heapUsedPercent = this.getHeapUsedPercent();
-      if (!Number.isFinite(heapUsedPercent) || heapUsedPercent < 0) return;
-      if (heapUsedPercent < HOST_HEAP_EVICTION_THRESHOLD_PERCENT) return;
+      if (!isHeapUnderPressure(heapUsedPercent)) return;
 
       let gave = false;
       for (const [workerKey, entry] of [...this.pool]) {
