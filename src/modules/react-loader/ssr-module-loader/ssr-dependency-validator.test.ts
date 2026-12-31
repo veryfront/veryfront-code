@@ -33,7 +33,6 @@ describe("SSRDependencyValidator", () => {
         ["./message.ts", "/cache/message.v2.js"],
         ["/project/message.ts", "/cache/message.v2.js"],
       ]),
-      crossProjectPaths: new Map<string, string>(),
     };
 
     assertEquals(
@@ -60,7 +59,6 @@ describe("SSRDependencyValidator", () => {
         ["./a.ts", "/cache/a.v2.js"],
         ["./b.ts", "/cache/b.v2.js"],
       ]),
-      crossProjectPaths: new Map<string, string>(),
     };
 
     assertEquals(
@@ -84,36 +82,6 @@ describe("SSRDependencyValidator", () => {
       ),
       true,
       "a parent importing every resolved child output must be reused",
-    );
-  });
-
-  it("rejects a cached parent that imports a stale cross-project dependency output", async () => {
-    const resolvedDependencies = {
-      localImportPaths: new Map([["./a.ts", "/cache/a.v2.js"]]),
-      crossProjectPaths: new Map([["@other/pkg", "/cache/cross.v2.js"]]),
-    };
-
-    assertEquals(
-      await cachedCodeUsesResolvedDependencies(
-        [
-          'import a from "file:///cache/a.v2.js";',
-          'import cross from "file:///cache/cross.v1.js";',
-        ].join("\n"),
-        resolvedDependencies,
-      ),
-      false,
-      "a parent importing a stale cross-project output must not be reused",
-    );
-    assertEquals(
-      await cachedCodeUsesResolvedDependencies(
-        [
-          'import a from "file:///cache/a.v2.js";',
-          'import cross from "file:///cache/cross.v2.js";',
-        ].join("\n"),
-        resolvedDependencies,
-      ),
-      true,
-      "a parent importing the resolved cross-project output must be reused",
     );
   });
 
@@ -153,7 +121,6 @@ describe("SSRDependencyValidator", () => {
         transformedSources.push(source);
         return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "child-hash" });
       },
-      () => Promise.resolve(""),
       adapter,
       projectDir,
     );
@@ -231,7 +198,6 @@ describe("SSRDependencyValidator", () => {
         transformedSources.push(source);
         return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "child-hash" });
       },
-      () => Promise.resolve(""),
       adapter,
       projectDir,
     );
@@ -275,7 +241,6 @@ describe("SSRDependencyValidator", () => {
         transformedPaths.push(path);
         return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" });
       },
-      () => Promise.resolve(""),
       adapter,
       "/project",
     );
@@ -320,7 +285,6 @@ describe("SSRDependencyValidator", () => {
           transformedSources.push(source);
           return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "child-hash" });
         },
-        () => Promise.resolve(""),
         denoAdapter,
         projectDir,
       );
@@ -361,7 +325,6 @@ describe("SSRDependencyValidator", () => {
           transformedSources.push(source);
           return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "child-hash" });
         },
-        () => Promise.resolve(""),
         denoAdapter,
         projectDir,
       );
@@ -396,7 +359,6 @@ describe("SSRDependencyValidator", () => {
 
       const validator = new SSRDependencyValidator(
         () => Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" }),
-        () => Promise.resolve(""),
         denoAdapter,
         projectDir,
       );
@@ -434,7 +396,6 @@ describe("SSRDependencyValidator", () => {
         transforms++;
         return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" });
       },
-      () => Promise.resolve(""),
       adapter,
       "/project",
     );
@@ -481,7 +442,6 @@ describe("SSRDependencyValidator", () => {
         transformedSources.push(source);
         return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" });
       },
-      () => Promise.resolve(""),
       adapter,
       "/project",
     );
@@ -521,7 +481,6 @@ describe("SSRDependencyValidator", () => {
         transformedPaths.push(path);
         return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" });
       },
-      () => Promise.resolve(""),
       adapter,
       "/linked/project",
     );
@@ -558,7 +517,6 @@ describe("SSRDependencyValidator", () => {
     } as unknown as RuntimeAdapter;
     const validator = new SSRDependencyValidator(
       () => Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" }),
-      () => Promise.resolve(""),
       adapter,
       "/project",
     );
@@ -592,7 +550,6 @@ describe("SSRDependencyValidator", () => {
         transformedPaths.push(path);
         return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" });
       },
-      () => Promise.resolve(""),
       adapter,
       "/workspace/project",
     );
@@ -632,7 +589,6 @@ describe("SSRDependencyValidator", () => {
     } as unknown as RuntimeAdapter;
     const validator = new SSRDependencyValidator(
       () => Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" }),
-      () => Promise.resolve(""),
       adapter,
       "/project",
     );
@@ -667,7 +623,6 @@ describe("SSRDependencyValidator", () => {
     });
     const validator = new SSRDependencyValidator(
       () => Promise.reject(fetchError),
-      () => Promise.resolve(""),
       denoAdapter,
       projectDir,
     );
@@ -716,7 +671,6 @@ describe("SSRDependencyValidator", () => {
         await releaseSibling.promise;
         throw new Error("Sibling transform failed");
       },
-      () => Promise.resolve(""),
       denoAdapter,
       projectDir,
     );
@@ -775,7 +729,6 @@ describe("SSRDependencyValidator", () => {
           }
           return { tempPath: `${filePath}.mjs`, contentHash: "hash" };
         },
-        () => Promise.resolve(""),
         denoAdapter,
         projectDir,
       );
@@ -837,7 +790,6 @@ describe("SSRDependencyValidator", () => {
         transformed.push(filePath);
         return Promise.resolve({ tempPath: `${filePath}.mjs`, contentHash: "hash" });
       },
-      () => Promise.resolve(""),
       denoAdapter,
       projectDir,
     );
@@ -872,7 +824,6 @@ describe("SSRDependencyValidator", () => {
         transforms++;
         return Promise.resolve({ tempPath: "/tmp/unused.mjs", contentHash: "unused" });
       },
-      () => Promise.resolve("/tmp/unused.mjs"),
       denoAdapter,
       "/project",
     );
@@ -892,83 +843,29 @@ describe("SSRDependencyValidator", () => {
     assertEquals(transforms, 0);
   });
 
-  it("preserves terminal HTTP fetch failures from cross-project imports", async () => {
-    const projectDir = "/project";
-    const fetchError = BUILD_FAILED.create({
-      detail: "Failed to fetch https://esm.sh/marked: AbortError",
-      context: { phase: "http-module-fetch" },
-    });
+  it("reports a cross-project import as missing without transforming it", async () => {
+    let transforms = 0;
     const validator = new SSRDependencyValidator(
-      () => Promise.resolve({ tempPath: "/tmp/unused.mjs", contentHash: "unused" }),
-      () => Promise.reject(fetchError),
-      denoAdapter,
-      projectDir,
-    );
-
-    const error = await assertRejects(
-      () =>
-        validator.ensureDependenciesExist(
-          `import "acme-ui@1.2.3/@/components/Button.tsx";`,
-          "/project/page.tsx",
-        ),
-      VeryfrontError,
-      "Failed to fetch https://esm.sh/marked: AbortError",
-    );
-
-    assertStrictEquals(error, fetchError);
-    assertEquals(validator.missingDependencies, []);
-  });
-
-  it("waits for sibling cross-project transforms before propagating a terminal HTTP fetch failure", async () => {
-    const projectDir = "/project";
-    const siblingStarted = Promise.withResolvers<void>();
-    const releaseSibling = Promise.withResolvers<void>();
-    const fetchError = BUILD_FAILED.create({
-      detail: "Failed to fetch https://esm.sh/marked: AbortError",
-      context: { phase: "http-module-fetch" },
-    });
-    const validator = new SSRDependencyValidator(
-      () => Promise.resolve({ tempPath: "/tmp/unused.mjs", contentHash: "unused" }),
-      async (crossProjectImport) => {
-        if (crossProjectImport.specifier === "terminal-ui@1.0.0/@/broken.tsx") {
-          await siblingStarted.promise;
-          throw fetchError;
-        }
-        siblingStarted.resolve();
-        await releaseSibling.promise;
-        throw new Error("Sibling transform failed");
+      () => {
+        transforms++;
+        return Promise.resolve({ tempPath: "/tmp/unused.mjs", contentHash: "unused" });
       },
       denoAdapter,
-      projectDir,
+      "/project",
     );
 
-    try {
-      let loadSettled = false;
-      const load = validator.ensureDependenciesExist(
-        `
-          import "terminal-ui@1.0.0/@/broken.tsx";
-          import "sibling-ui@1.0.0/@/also-broken.tsx";
-        `,
-        "/project/page.tsx",
-      );
-      void load.catch(() => {
-        loadSettled = true;
-      });
+    const resolved = await validator.ensureDependenciesExist(
+      `import "acme-ui@1.2.3/@/components/Button.tsx";`,
+      "/project/page.tsx",
+    );
 
-      await siblingStarted.promise;
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      assertEquals(loadSettled, false);
-
-      releaseSibling.resolve();
-      const error = await assertRejects(() => load, VeryfrontError);
-      assertStrictEquals(error, fetchError);
-      assertEquals(validator.missingDependencies.length, 1);
-      assertEquals(
-        validator.missingDependencies[0]?.specifier,
-        "sibling-ui@1.0.0/@/also-broken.tsx",
-      );
-    } finally {
-      releaseSibling.resolve();
-    }
+    assertEquals(resolved.localImportPaths.size, 0);
+    assertEquals(transforms, 0);
+    assertEquals(validator.missingDependencies, [{
+      specifier: "acme-ui@1.2.3/@/components/Button.tsx",
+      fromFile: "/project/page.tsx",
+      reason: 'Cross-project import "acme-ui@1.2.3/@/components/Button.tsx" is not supported. ' +
+        "Copy the module into this project or install it as a package.",
+    }]);
   });
 });

@@ -35,7 +35,7 @@ export interface RewriteContext {
   moduleServerOrigin?: string;
   /** Vendor bundle hash for cache busting */
   vendorBundleHash?: string;
-  /** API base URL for cross-project imports */
+  /** API base URL, kept in the transform cache identity */
   apiBaseUrl?: string;
   /** React version to use for esm.sh URLs */
   reactVersion: string;

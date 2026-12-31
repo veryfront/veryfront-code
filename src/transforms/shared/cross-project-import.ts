@@ -1,27 +1,26 @@
-interface ParsedCrossProjectImport {
-  projectSlug: string;
-  version: string;
-  path: string;
-}
+import { INVALID_IMPORT, type VeryfrontError } from "#veryfront/errors";
 
-const CROSS_PROJECT_VERSIONED_PATTERN = /^([a-z0-9-]+)@([\d^~x][\d.x^~-]*)\/@\/(.+)$/;
-const CROSS_PROJECT_LATEST_PATTERN = /^([a-z0-9-]+)\/@\/(.+)$/;
+// `<project>/@/<path>` and `<project>@<version>/@/<path>`. No server resolves
+// this form, so it is recognised only to refuse it with one clear error.
+const CROSS_PROJECT_IMPORT_PATTERN = /^[a-z0-9-]+(?:@[\d^~x][\d.x^~-]*)?\/@\/./;
 
 export function isCrossProjectImport(specifier: string): boolean {
-  return (
-    CROSS_PROJECT_VERSIONED_PATTERN.test(specifier) ||
-    CROSS_PROJECT_LATEST_PATTERN.test(specifier)
-  );
+  return CROSS_PROJECT_IMPORT_PATTERN.test(specifier);
 }
 
-export function parseCrossProjectImport(specifier: string): ParsedCrossProjectImport | null {
-  const versionedMatch = specifier.match(CROSS_PROJECT_VERSIONED_PATTERN);
-  if (versionedMatch && versionedMatch[1] && versionedMatch[2] && versionedMatch[3]) {
-    return { projectSlug: versionedMatch[1], version: versionedMatch[2], path: versionedMatch[3] };
-  }
+/**
+ * Why a cross-project import cannot load, shared by the browser and SSR paths.
+ * It names only the authored specifier: browser responses can carry this text,
+ * so it must not include server filesystem paths.
+ */
+export function describeUnsupportedCrossProjectImport(specifier: string): string {
+  return `Cross-project import "${specifier}" is not supported. ` +
+    "Copy the module into this project or install it as a package.";
+}
 
-  const latestMatch = specifier.match(CROSS_PROJECT_LATEST_PATTERN);
-  if (!latestMatch || !latestMatch[1] || !latestMatch[2]) return null;
-
-  return { projectSlug: latestMatch[1], version: "latest", path: latestMatch[2] };
+export function unsupportedCrossProjectImportError(specifier: string): VeryfrontError {
+  return INVALID_IMPORT.create({
+    message: describeUnsupportedCrossProjectImport(specifier),
+    context: { specifier },
+  });
 }

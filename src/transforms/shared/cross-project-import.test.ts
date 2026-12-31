@@ -1,7 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { isCrossProjectImport, parseCrossProjectImport } from "./cross-project-import.ts";
+import {
+  isCrossProjectImport,
+  unsupportedCrossProjectImportError,
+} from "./cross-project-import.ts";
 
 describe("transforms/shared/cross-project-import", () => {
   describe("isCrossProjectImport", () => {
@@ -38,86 +41,19 @@ describe("transforms/shared/cross-project-import", () => {
         assertEquals(isCrossProjectImport(specifier), false);
       });
     }
-
-    it("agrees with parseCrossProjectImport on every table specifier", () => {
-      for (const [, specifier] of [...positiveTable, ...negativeTable]) {
-        assertEquals(
-          isCrossProjectImport(specifier),
-          parseCrossProjectImport(specifier) !== null,
-          `matcher and parser must agree on ${specifier}`,
-        );
-      }
-    });
   });
 
-  describe("parseCrossProjectImport", () => {
-    it("parses versioned import", () => {
-      const result = parseCrossProjectImport("my-project@1.0.0/@/components/Button");
-      assertEquals(result, {
-        projectSlug: "my-project",
-        version: "1.0.0",
-        path: "components/Button",
-      });
-    });
+  describe("unsupportedCrossProjectImportError", () => {
+    it("names the specifier and what to do instead", () => {
+      const error = unsupportedCrossProjectImportError("my-project@1.0.0/@/components/Button");
 
-    it("parses versioned import with caret", () => {
-      const result = parseCrossProjectImport("my-project@^2.0.0/@/lib/utils");
-      assertEquals(result, {
-        projectSlug: "my-project",
-        version: "^2.0.0",
-        path: "lib/utils",
-      });
-    });
-
-    it("parses latest (unversioned) import", () => {
-      const result = parseCrossProjectImport("my-project/@/components/Button");
-      assertEquals(result, {
-        projectSlug: "my-project",
-        version: "latest",
-        path: "components/Button",
-      });
-    });
-
-    it("parses slug with numbers", () => {
-      const result = parseCrossProjectImport("app123/@/index");
-      assertEquals(result, {
-        projectSlug: "app123",
-        version: "latest",
-        path: "index",
-      });
-    });
-
-    it("returns null for plain bare import", () => {
-      assertEquals(parseCrossProjectImport("react"), null);
-    });
-
-    it("returns null for empty string", () => {
-      assertEquals(parseCrossProjectImport(""), null);
-    });
-
-    it("returns null for scoped package", () => {
-      assertEquals(parseCrossProjectImport("@tanstack/react-query"), null);
-    });
-
-    it("returns null for relative path", () => {
-      assertEquals(parseCrossProjectImport("./foo"), null);
-    });
-
-    it("returns null for an empty path after /@/", () => {
+      assertEquals(error.slug, "invalid-import");
+      assertEquals(error.status, 400);
       assertEquals(
-        parseCrossProjectImport("my-project/@/"),
-        null,
-        "an empty path after /@/ does not parse",
+        error.message,
+        'Cross-project import "my-project@1.0.0/@/components/Button" is not supported. ' +
+          "Copy the module into this project or install it as a package.",
       );
-    });
-
-    it("handles deep nested path", () => {
-      const result = parseCrossProjectImport("proj@1.2.3/@/a/b/c/d.ts");
-      assertEquals(result, {
-        projectSlug: "proj",
-        version: "1.2.3",
-        path: "a/b/c/d.ts",
-      });
     });
   });
 });

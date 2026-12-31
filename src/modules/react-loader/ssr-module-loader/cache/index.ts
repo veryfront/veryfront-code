@@ -11,7 +11,6 @@ export {
   failedComponents,
   getTransformSemaphore,
   getTransformStats,
-  globalCrossProjectCache,
   globalInProgress,
   globalModuleCache,
   globalTmpDirs,

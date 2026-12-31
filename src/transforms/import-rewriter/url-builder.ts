@@ -437,22 +437,6 @@ export function extractDependencyPinningPathKey(
 }
 
 /**
- * Build cross-project import URL.
- */
-export function buildCrossProjectUrl(
-  projectSlug: string,
-  version: string | null,
-  path: string,
-): string {
-  const { path: filename, suffix } = splitSpecifierSuffix(path);
-  let modulePath = filename;
-  if (filename.endsWith(".js")) modulePath = sourceModulePath(filename);
-  else if (!/\.(mjs|jsx|ts|tsx|mdx)$/.test(filename)) modulePath += ".tsx";
-  const projectRef = version && version !== "latest" ? `${projectSlug}@${version}` : projectSlug;
-  return `/_vf_modules/_cross/${projectRef}/@/${modulePath}${suffix}`;
-}
-
-/**
  * Build veryfront framework module URL.
  */
 export function buildVeryfrontModuleUrl(path: string): string {

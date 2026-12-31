@@ -20,7 +20,10 @@ import {
 } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
-import { isCrossProjectImport, parseCrossProjectImport } from "./path-resolver.ts";
+import {
+  describeUnsupportedCrossProjectImport,
+  isCrossProjectImport,
+} from "#veryfront/transforms/shared/cross-project-import.ts";
 import { parseMaskedImports } from "./lexer.ts";
 import { ESBUILD_SUPPORTED_FEATURES, getLoaderFromPath } from "./transform-utils.ts";
 import {
@@ -45,13 +48,6 @@ export interface LocalImport {
   projectContained?: true;
 }
 
-export interface CrossProjectImport {
-  specifier: string;
-  projectSlug: string;
-  version: string;
-  path: string;
-}
-
 export interface MissingImport {
   specifier: string;
   fromFile: string;
@@ -61,7 +57,6 @@ export interface MissingImport {
 interface ParseLocalImportsResult {
   imports: LocalImport[];
   cssImports: LocalImport[];
-  crossProjectImports: CrossProjectImport[];
   missing: MissingImport[];
   /**
    * Specifiers outside this parser's resolution shapes: bare package names,
@@ -286,7 +281,6 @@ export async function parseLocalImports(
     return {
       imports: [],
       cssImports: [],
-      crossProjectImports: [],
       missing: [],
       unresolvedSpecifiers: [],
       unresolvedImports: [],
@@ -342,7 +336,6 @@ export async function parseLocalImports(
   );
   const localImports: LocalImport[] = [];
   const cssImports: LocalImport[] = [];
-  const crossProjectImports: CrossProjectImport[] = [];
   const missingImports: MissingImport[] = [];
   const unresolvedSpecifiers: string[] = [];
   const unresolvedImports: Array<{ specifier: string; hasJsonTypeAttribute: boolean }> = [];
@@ -480,25 +473,10 @@ export async function parseLocalImports(
     }
 
     if (isCrossProjectImport(specifier)) {
-      const parsed = parseCrossProjectImport(specifier);
-      if (!parsed) continue;
-      if (
-        rejectJsonImportWithoutType(
-          splitSpecifierSuffix(parsed.path).path,
-          specifier,
-          filePath,
-          hasJsonTypeAttribute,
-          missingImports,
-        )
-      ) {
-        continue;
-      }
-
-      arrayPush(crossProjectImports, {
+      arrayPush(missingImports, {
         specifier,
-        projectSlug: parsed.projectSlug,
-        version: parsed.version,
-        path: parsed.path,
+        fromFile: filePath,
+        reason: describeUnsupportedCrossProjectImport(specifier),
       });
       continue;
     }
@@ -510,7 +488,6 @@ export async function parseLocalImports(
   return {
     imports: localImports,
     cssImports,
-    crossProjectImports,
     missing: missingImports,
     unresolvedSpecifiers,
     unresolvedImports,

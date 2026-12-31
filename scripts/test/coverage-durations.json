@@ -1335,7 +1335,6 @@
   "src/modules/react-loader/ssr-module-loader/cache/memory.test.ts": 0.18,
   "src/modules/react-loader/ssr-module-loader/cache/redis.test.ts": 0.12,
   "src/modules/react-loader/ssr-module-loader/concurrency/semaphore.test.ts": 0.14,
-  "src/modules/react-loader/ssr-module-loader/cross-project-import-loader.test.ts": 0.04,
   "src/modules/react-loader/ssr-module-loader/http-bundle-helpers.test.ts": 0.02,
   "src/modules/react-loader/ssr-module-loader/import-rewriter.test.ts": 0.02,
   "src/modules/react-loader/ssr-module-loader/loader-helpers.test.ts": 0.02,

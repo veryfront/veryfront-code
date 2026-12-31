@@ -726,9 +726,15 @@ export interface WorkerPoolConfig {
   requestTimeoutMs: number;
   /** Health check interval (default: 30_000) */
   healthCheckIntervalMs: number;
-  /** Maximum requests before recycling a worker (default: 1000) */
+  /**
+   * Maximum requests before recycling a worker (default: 1000). While its
+   * successor starts, a worker may take a tenth more.
+   */
   maxRequestsPerWorker: number;
-  /** Maximum age of a worker in ms before recycling (default: 600_000 = 10 minutes) */
+  /**
+   * Maximum age of a worker in ms before recycling (default: 600_000 = 10
+   * minutes). While its successor starts, a worker may get a tenth older.
+   */
   maxWorkerAgeMs: number;
   /** Host-owned snapshot allowing internal network egress (default: false). */
   allowInternalEgress?: boolean;

@@ -35,7 +35,7 @@ interface TransformConfig {
   moduleServerOrigin?: string;
   /** Vendor bundle hash for rewritten vendor imports */
   vendorBundleHash?: string;
-  /** API base URL for rewritten cross-project imports */
+  /** API base URL, kept in the transform cache identity */
   apiBaseUrl?: string;
   /** Enable Studio Navigator embed */
   studioEmbed?: boolean;

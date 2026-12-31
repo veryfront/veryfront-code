@@ -10,7 +10,7 @@ The import rewriter transforms import specifiers for different execution context
 | **Internal**      | `#veryfront/react/...` | `/_vf_modules/_veryfront/...`                      | `/_vf_modules/_veryfront/...?ssr=true` |
 | **Relative**      | `./Button`             | `/_vf_modules/...`                                 | Kept as-is (resolved by loader)        |
 | **NPM Package**   | `lodash`               | `https://esm.sh/lodash`                            | `https://esm.sh/lodash`                |
-| **Cross-Project** | `acme-ui@1.0/@/Button` | Registry URL                                       | Registry → local cache                 |
+| **Cross-Project** | `acme-ui@1.0/@/Button` | Refused (`invalid-import`)                         | Refused (`invalid-import`)             |
 | **Node Builtin**  | `node:fs`              | Polyfill or noop                                   | Kept as-is                             |
 | **URL**           | `https://esm.sh/...`   | Kept as-is                                         | Kept as-is                             |
 
@@ -28,10 +28,9 @@ Served by the local module server. Contains:
 
 ### External URLs
 
-| URL                                | Purpose               |
-| ---------------------------------- | --------------------- |
-| `https://esm.sh/*`                 | NPM packages via CDN  |
-| `https://registry.veryfront.com/*` | Cross-project imports |
+| URL                | Purpose              |
+| ------------------ | -------------------- |
+| `https://esm.sh/*` | NPM packages via CDN |
 
 ## Import Strategies
 
@@ -42,7 +41,7 @@ Strategies are applied in priority order (lower number = higher priority):
 | 1        | `ReactStrategy`        | `react`, `react-dom`, `react/*`     |
 | 2        | `NodeBuiltinStrategy`  | `node:*` builtins                   |
 | 3        | `VeryfrontStrategy`    | `veryfront/*`, `#veryfront/*`       |
-| 4        | `CrossProjectStrategy` | `project@version/@/path`            |
+| 4        | `CrossProjectStrategy` | `project@version/@/path` (refused)  |
 | 5        | `RelativeStrategy`     | `./`, `../` paths                   |
 | 6        | `BareStrategy`         | NPM packages (`lodash`, `@org/pkg`) |
 | 7        | `URLStrategy`          | `https://`, `http://` URLs          |
@@ -98,22 +97,16 @@ The `_veryfront` segment in the URL identifies **framework-provided modules** as
 
 ## Cross-Project Imports
 
-Import from other Veryfront projects:
+Importing from another Veryfront project is not supported. A specifier of the
+form `{project-slug}/@/{path}` or `{project-slug}@{version}/@/{path}` fails the
+browser transform and SSR load with one `invalid-import` error:
 
-```typescript
-// With specific version
-import { Button } from "acme-ui@1.0.0/@/components/Button";
-
-// Latest version
-import { utils } from "shared-lib/@/utils";
+```
+Cross-project import "acme-ui@1.0.0/@/components/Button" is not supported.
+Copy the module into this project or install it as a package.
 ```
 
-**Pattern:** `{project-slug}@{version}/@/{path}` or `{project-slug}/@/{path}`
-
-**Resolution:**
-
-- **Browser:** Rewrites to registry URL (`https://registry.veryfront.com/acme-ui@1.0/@/components/Button`)
-- **SSR:** Fetches from registry, transforms, caches locally as `file://` path
+No registry request is made.
 
 ## SSR-Specific Handling
 

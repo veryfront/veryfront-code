@@ -1,26 +1,25 @@
 /**
- * Cross-project import rewriting strategy.
+ * Cross-project import refusal strategy.
  *
  * Priority: 4
  * Handles: myproject@1.0.0/@/path, myproject/@/path
+ *
+ * No server resolves these imports, so both targets fail the transform with
+ * one error instead of emitting an address nothing answers.
  */
 
-import { rendererLogger } from "#veryfront/utils";
 import type {
   ImportRewriteStrategy,
   ImportSpecifierInfo,
   RewriteContext,
   RewriteResult,
 } from "../types.ts";
-import { appendDependencyPinningPathKey, buildCrossProjectUrl } from "../url-builder.ts";
 import {
   isCrossProjectImport,
-  parseCrossProjectImport,
+  unsupportedCrossProjectImportError,
 } from "#veryfront/transforms/shared/cross-project-import.ts";
 
-const logger = rendererLogger.component("cross-project-import");
-
-export { isCrossProjectImport, parseCrossProjectImport };
+export { isCrossProjectImport };
 
 export class CrossProjectStrategy implements ImportRewriteStrategy {
   readonly name = "cross-project";
@@ -30,27 +29,8 @@ export class CrossProjectStrategy implements ImportRewriteStrategy {
     return isCrossProjectImport(specifier);
   }
 
-  rewrite(info: ImportSpecifierInfo, ctx: RewriteContext): RewriteResult {
-    if (ctx.target === "ssr") return { specifier: null };
-
-    const parsed = parseCrossProjectImport(info.specifier);
-    if (!parsed) return { specifier: null };
-
-    const url = appendDependencyPinningPathKey(
-      buildCrossProjectUrl(
-        parsed.projectSlug,
-        parsed.version === "latest" ? null : parsed.version,
-        parsed.path,
-      ),
-      ctx.dependencyPinningCacheKey,
-    );
-
-    logger.debug("Rewriting", {
-      from: info.specifier,
-      to: url,
-    });
-
-    return { specifier: url };
+  rewrite(info: ImportSpecifierInfo, _ctx: RewriteContext): RewriteResult {
+    throw unsupportedCrossProjectImportError(info.specifier);
   }
 }
 

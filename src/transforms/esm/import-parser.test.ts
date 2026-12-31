@@ -1587,7 +1587,7 @@ describe("transforms/esm/import-parser", () => {
     }
   });
 
-  it("reports a cross-project import with its parsed slug, version and path", async () => {
+  it("reports a cross-project import as missing with one clear reason", async () => {
     await withProject(
       {
         "pages/index.tsx":
@@ -1603,21 +1603,13 @@ describe("transforms/esm/import-parser", () => {
           adapter,
         );
 
-        assertEquals(
-          result.crossProjectImports,
-          [{
-            specifier: "demo@1.0/@/components/Button",
-            projectSlug: "demo",
-            version: "1.0",
-            path: "components/Button",
-          }],
-          "a cross-project import must be reported for SSR transformation",
-        );
-        assertEquals(
-          result.missing.length,
-          0,
-          "a cross-project import is not a missing dependency",
-        );
+        assertEquals(result.missing, [{
+          specifier: "demo@1.0/@/components/Button",
+          fromFile: filePath,
+          reason: 'Cross-project import "demo@1.0/@/components/Button" is not supported. ' +
+            "Copy the module into this project or install it as a package.",
+        }]);
+        assertEquals(result.unresolvedSpecifiers, []);
       },
     );
   });

@@ -140,9 +140,13 @@ export function accumulateUsage(
     providerInputCostUsd?: number;
     providerOutputCostUsd?: number;
     providerCostUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontInputChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontOutputChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontBilledUsd?: number;
     costCredits?: number;
     costSource?: "gateway" | "missing" | "partial";
@@ -165,9 +169,13 @@ export function accumulateUsage(
     providerInputCostUsd?: number;
     providerOutputCostUsd?: number;
     providerCostUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontInputChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontOutputChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontBilledUsd?: number;
     costCredits?: number;
     costSource?: "gateway" | "missing" | "partial";
@@ -212,20 +220,6 @@ export function accumulateUsage(
   }
   if (typeof usage.providerOutputCostUsd === "number") {
     total.providerOutputCostUsd = (total.providerOutputCostUsd ?? 0) + usage.providerOutputCostUsd;
-  }
-  if (typeof usage.veryfrontChargeUsd === "number") {
-    total.veryfrontChargeUsd = (total.veryfrontChargeUsd ?? 0) + usage.veryfrontChargeUsd;
-  }
-  if (typeof usage.veryfrontInputChargeUsd === "number") {
-    total.veryfrontInputChargeUsd = (total.veryfrontInputChargeUsd ?? 0) +
-      usage.veryfrontInputChargeUsd;
-  }
-  if (typeof usage.veryfrontOutputChargeUsd === "number") {
-    total.veryfrontOutputChargeUsd = (total.veryfrontOutputChargeUsd ?? 0) +
-      usage.veryfrontOutputChargeUsd;
-  }
-  if (typeof usage.veryfrontBilledUsd === "number") {
-    total.veryfrontBilledUsd = (total.veryfrontBilledUsd ?? 0) + usage.veryfrontBilledUsd;
   }
   if (typeof usage.costCredits === "number") {
     total.costCredits = (total.costCredits ?? 0) + usage.costCredits;

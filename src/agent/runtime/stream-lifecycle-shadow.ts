@@ -236,16 +236,11 @@ function equalUsage(
     legacy.reasoningTokens === usage.reasoningTokens &&
     legacy.billableInputTokens === usage.billableInputTokens &&
     legacy.billableOutputTokens === usage.billableOutputTokens &&
-    // Compare internal provider costs and deprecated charge USD fields for parity.
-    // Customer charges use costCredits.
+    // Compare internal provider costs in USD and customer charges in credits.
     legacy.costUsd === usage.costUsd &&
     legacy.providerInputCostUsd === usage.providerInputCostUsd &&
     legacy.providerOutputCostUsd === usage.providerOutputCostUsd &&
     legacy.providerCostUsd === usage.providerCostUsd &&
-    legacy.veryfrontInputChargeUsd === usage.veryfrontInputChargeUsd &&
-    legacy.veryfrontOutputChargeUsd === usage.veryfrontOutputChargeUsd &&
-    legacy.veryfrontChargeUsd === usage.veryfrontChargeUsd &&
-    legacy.veryfrontBilledUsd === usage.veryfrontBilledUsd &&
     legacy.costCredits === usage.costCredits &&
     legacy.costSource === usage.costSource &&
     legacy.billingMode === usage.billingMode &&

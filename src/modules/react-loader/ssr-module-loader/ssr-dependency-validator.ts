@@ -1,17 +1,13 @@
 /**
  * SSR Dependency Validator
  *
- * Validates and processes local and cross-project dependencies for SSR modules.
+ * Validates and processes local dependencies for SSR modules.
  * Handles pre-flight checks, recursive dependency resolution, and missing dependency reporting.
  *
  * @module module-system/react-loader/ssr-module-loader/ssr-dependency-validator
  */
 
-import type {
-  CrossProjectImport,
-  LocalImport,
-  MissingImport,
-} from "#veryfront/transforms/esm/import-parser.ts";
+import type { LocalImport, MissingImport } from "#veryfront/transforms/esm/import-parser.ts";
 import { parseLocalImports } from "#veryfront/transforms/esm/import-parser.ts";
 import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
 import { registerCSSImport } from "../css-import-collector.ts";
@@ -349,7 +345,6 @@ function captureAdapterFsMethod<T extends AdapterLstat | AdapterRealPath>(
 
 export interface ResolvedCachedDependencies {
   localImportPaths: Map<string, string>;
-  crossProjectPaths: Map<string, string>;
 }
 
 export interface DependencyTransformCacheOptions {
@@ -379,7 +374,6 @@ export async function cachedCodeUsesResolvedDependencies(
     expectedPathCount++;
   };
   reflectApply(mapForEach, dependencies.localImportPaths, [recordExpectedPath]);
-  reflectApply(mapForEach, dependencies.crossProjectPaths, [recordExpectedPath]);
   if (expectedPathCount === 0) return true;
 
   const cachedSpecifiers = new setConstructor<string>();
@@ -459,10 +453,6 @@ export class SSRDependencyValidator {
       options?: DependencyTransformCacheOptions,
       importChain?: ImportChain,
     ) => Promise<ModuleCacheEntry>,
-    private transformCrossProjectImport: (
-      crossProjectImport: CrossProjectImport,
-      signal?: AbortSignal,
-    ) => Promise<string>,
     private adapter: RuntimeAdapter,
     private projectDir: string,
     /** Modules that share in-progress transforms share a scope. */
@@ -535,7 +525,7 @@ export class SSRDependencyValidator {
 
   /**
    * Ensure all dependencies of a cached module exist by recursively
-   * processing local imports and cross-project imports.
+   * processing local imports.
    */
   async ensureDependenciesExist(
     code: string,
@@ -586,59 +576,8 @@ export class SSRDependencyValidator {
       importChain,
       importerNode,
     );
-
-    const crossProjectPaths = await this.processCrossProjectImports(
-      parseResult.crossProjectImports,
-      filePath,
-      signal,
-    );
     throwIfAborted(signal);
-    return { localImportPaths, crossProjectPaths };
-  }
-
-  /**
-   * Process cross-project imports in batches, building a map of
-   * specifier -> temp file path.
-   *
-   * Non-terminal failures are aggregated into {@link missingDependencies} so the
-   * caller can report every unresolved specifier at once. A terminal HTTP module
-   * fetch failure is rethrown untouched instead: it means the source could not be
-   * retrieved at all, so reporting it as a missing dependency would mislabel a
-   * transient network failure as a broken component.
-   */
-  async processCrossProjectImports(
-    crossProjectImports: CrossProjectImport[],
-    filePath: string,
-    signal?: AbortSignal,
-  ): Promise<Map<string, string>> {
-    throwIfAborted(signal);
-    const crossProjectPaths = createStringMap();
-
-    for (let i = 0; i < crossProjectImports.length; i += TRANSFORM_BATCH_SIZE) {
-      const results = await allSettled(
-        mapBatch(crossProjectImports, i, i + TRANSFORM_BATCH_SIZE, async (crossImport) => {
-          try {
-            const tempPath = await this.transformCrossProjectImport(crossImport, signal);
-            setMapValue(crossProjectPaths, crossImport.specifier, tempPath);
-          } catch (error) {
-            throwIfAborted(signal);
-            if (isTerminalHttpModuleFetchFailure(error)) throw error;
-            pushArrayValue(this.missingDependencies, {
-              specifier: crossImport.specifier,
-              fromFile: filePath,
-              reason: `Failed to fetch cross-project import: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            });
-          }
-        }),
-      );
-      const failure = selectPropagatedFailure(results);
-      if (failure) throw failure.reason;
-      throwIfAborted(signal);
-    }
-
-    return crossProjectPaths;
+    return { localImportPaths };
   }
 
   /**

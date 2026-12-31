@@ -101,7 +101,6 @@ describe("Hydration Parity", () => {
         `import RelativeChild from "./RelativeChild.js";`,
         `import AliasChild from "@/components/AliasChild";`,
         `import { Head } from "veryfront/head";`,
-        `import RemoteChild from "shared@1.0.0/@/components/RemoteChild";`,
         `import { AsyncLocalStorage } from "node:async_hooks";`,
         `import "./RelativeSideEffect.js";`,
         `const AliasDynamic = import("@/components/AliasDynamic");`,
@@ -119,9 +118,6 @@ describe("Hydration Parity", () => {
       expect(result).toContain("../components/AliasChild.js");
       expect(result).toContain(
         "/_vf_modules/_pins/on%3Asnapshot-a/_veryfront/react/runtime/core.js",
-      );
-      expect(result).toContain(
-        "/_vf_modules/_pins/on%3Asnapshot-a/_cross/shared@1.0.0/@/components/RemoteChild.tsx",
       );
       expect(result).toContain(
         "/_vf_modules/_pins/on%3Asnapshot-a/_veryfront/platform/polyfills/node-async-hooks.js",

@@ -409,7 +409,7 @@
 - `esm/` - ESM transformation engine
 - `mdx/` - MDX compilation system
 - `import-rewriter/` - Import specifier rewriting
-  - `strategies/` - Per-import-type strategies (React, npm, veryfront, cross-project)
+  - `strategies/` - Per-import-type strategies (React, npm, veryfront)
 - `pipeline/` - Transform pipeline stages
 
 See [`transforms/import-rewriter/README.md`](./transforms/import-rewriter/README.md) for module resolution documentation.
@@ -766,7 +766,7 @@ Veryfront uses a multi-strategy import resolution system:
 | Internal       | `#veryfront/...`    | `/_vf_modules/_veryfront/...`   |
 | Relative       | `./Button`          | `/_vf_modules/...`              |
 | NPM            | `lodash`            | `https://esm.sh/lodash`         |
-| Cross-project  | `acme@1.0/@/Button` | Registry URL                    |
+| Cross-project  | `acme@1.0/@/Button` | Refused (`invalid-import`)      |
 | Node builtin   | `node:fs`           | Kept (SSR) / polyfill (browser) |
 
 See [`transforms/import-rewriter/README.md`](./transforms/import-rewriter/README.md) for full documentation.
