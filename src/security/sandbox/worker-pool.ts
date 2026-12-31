@@ -2291,7 +2291,7 @@ export class WorkerPool {
 
   /** Free a worker's slot. An unused successor goes too, or it would take the slot over. */
   private retireVictim(workerKey: string, entry: PoolEntry, reason: string): void {
-    for (const [key, other] of [...this.pool]) {
+    for (const [key, other] of this.pool) {
       if (other.warmUp?.from === entry) this.requestRetirement(key, other, reason);
     }
     this.requestRetirement(workerKey, entry, reason);
