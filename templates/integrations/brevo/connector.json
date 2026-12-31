@@ -36,8 +36,43 @@
         "body": {
           "sender": {
             "type": "object",
-            "description": "Sender as {\"email\":\"sender@yourdomain.com\",\"name\":\"...\"} (must be a verified sender)",
-            "required": true
+            "description": "Specify a verified sender by email or id. The display name is optional.",
+            "required": true,
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "email": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "oneOf": [
+                {
+                  "properties": {
+                    "email": {}
+                  },
+                  "required": [
+                    "email"
+                  ]
+                },
+                {
+                  "properties": {
+                    "id": {}
+                  },
+                  "required": [
+                    "id"
+                  ]
+                }
+              ],
+              "additionalProperties": false,
+              "description": "Specify a verified sender by email or id. The display name is optional."
+            }
           },
           "to": {
             "type": "array",
@@ -59,7 +94,8 @@
                 ],
                 "additionalProperties": false
               },
-              "description": "Recipients, e.g. [{\"email\":\"a@b.com\",\"name\":\"...\"}]"
+              "description": "Recipients, e.g. [{\"email\":\"a@b.com\",\"name\":\"...\"}]",
+              "minItems": 1
             },
             "required": true
           },
@@ -78,7 +114,23 @@
           },
           "replyTo": {
             "type": "object",
-            "description": "Optional reply-to as {\"email\":\"...\"}"
+            "description": "Optional reply-to as {\"email\":\"...\"}",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "email": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "email"
+              ],
+              "additionalProperties": false,
+              "description": "Optional reply-to as {\"email\":\"...\"}"
+            }
           }
         }
       },
@@ -190,7 +242,14 @@
           },
           "attributes": {
             "type": "object",
-            "description": "Attribute values, e.g. {\"FIRSTNAME\":\"Ada\",\"LASTNAME\":\"Lovelace\"}"
+            "description": "Existing contact attributes in capitals, e.g. {\"FIRSTNAME\":\"Ada\"}. EMAIL changes can resubscribe a blocked contact and are rejected.",
+            "inputSchema": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^(?!\\s*[Ee][Mm][Aa][Ii][Ll]\\s*$)"
+              },
+              "description": "Existing contact attributes in capitals, e.g. {\"FIRSTNAME\":\"Ada\"}. EMAIL changes can resubscribe a blocked contact and are rejected."
+            }
           },
           "listIds": {
             "type": "array",
@@ -297,10 +356,13 @@
         "body": {
           "attributes": {
             "type": "object",
-            "description": "Attribute values in capitals, e.g. {\"FIRSTNAME\":\"Ada\",\"EMAIL\":\"new@example.com\"}; the attributes must exist in the account",
+            "description": "Existing contact attributes in capitals, e.g. {\"FIRSTNAME\":\"Ada\"}. EMAIL changes can resubscribe a blocked contact and are rejected.",
             "inputSchema": {
               "type": "object",
-              "description": "Attribute values in capitals, e.g. {\"FIRSTNAME\":\"Ada\",\"EMAIL\":\"new@example.com\"}; the attributes must exist in the account"
+              "propertyNames": {
+                "pattern": "^(?!\\s*[Ee][Mm][Aa][Ii][Ll]\\s*$)"
+              },
+              "description": "Existing contact attributes in capitals, e.g. {\"FIRSTNAME\":\"Ada\"}. EMAIL changes can resubscribe a blocked contact and are rejected."
             }
           },
           "ext_id": {
@@ -350,43 +412,75 @@
           }
         },
         "body": {
-          "emails": {
-            "type": "array",
-            "description": "Contact email addresses to add (max 150). Pass exactly one of emails, ids or extIds.",
+          "contacts": {
+            "type": "object",
+            "required": true,
+            "description": "Supply exactly one list of 1 to 150 email addresses, contact IDs or external IDs.",
             "inputSchema": {
-              "type": "array",
-              "items": {
-                "type": "string"
+              "type": "object",
+              "description": "Supply exactly one list of 1 to 150 email addresses, contact IDs or external IDs.",
+              "properties": {
+                "emails": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "Contact email addresses to add",
+                  "maxItems": 150,
+                  "minItems": 1
+                },
+                "ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "description": "Numeric contact IDs to add",
+                  "maxItems": 150,
+                  "minItems": 1
+                },
+                "extIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "EXT_ID attribute values of the contacts to add",
+                  "maxItems": 150,
+                  "minItems": 1
+                }
               },
-              "description": "Contact email addresses to add (max 150). Pass exactly one of emails, ids or extIds.",
-              "maxItems": 150
-            }
-          },
-          "ids": {
-            "type": "array",
-            "description": "Numeric contact IDs to add (max 150). Pass exactly one of emails, ids or extIds.",
-            "inputSchema": {
-              "type": "array",
-              "items": {
-                "type": "integer"
-              },
-              "description": "Numeric contact IDs to add (max 150). Pass exactly one of emails, ids or extIds.",
-              "maxItems": 150
-            }
-          },
-          "extIds": {
-            "type": "array",
-            "description": "EXT_ID attribute values of the contacts to add (max 150). Pass exactly one of emails, ids or extIds.",
-            "inputSchema": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "EXT_ID attribute values of the contacts to add (max 150). Pass exactly one of emails, ids or extIds.",
-              "maxItems": 150
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "properties": {
+                    "emails": {}
+                  },
+                  "required": [
+                    "emails"
+                  ]
+                },
+                {
+                  "properties": {
+                    "ids": {}
+                  },
+                  "required": [
+                    "ids"
+                  ]
+                },
+                {
+                  "properties": {
+                    "extIds": {}
+                  },
+                  "required": [
+                    "extIds"
+                  ]
+                }
+              ]
             }
           }
-        }
+        },
+        "bodyMode": "passthrough"
       }
     },
     {
@@ -407,43 +501,75 @@
           }
         },
         "body": {
-          "emails": {
-            "type": "array",
-            "description": "Contact email addresses to remove (max 150). Pass exactly one of emails, ids or extIds.",
+          "contacts": {
+            "type": "object",
+            "required": true,
+            "description": "Supply exactly one list of 1 to 150 email addresses, contact IDs or external IDs.",
             "inputSchema": {
-              "type": "array",
-              "items": {
-                "type": "string"
+              "type": "object",
+              "description": "Supply exactly one list of 1 to 150 email addresses, contact IDs or external IDs.",
+              "properties": {
+                "emails": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "Contact email addresses to remove",
+                  "maxItems": 150,
+                  "minItems": 1
+                },
+                "ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "description": "Numeric contact IDs to remove",
+                  "maxItems": 150,
+                  "minItems": 1
+                },
+                "extIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "EXT_ID attribute values of the contacts to remove",
+                  "maxItems": 150,
+                  "minItems": 1
+                }
               },
-              "description": "Contact email addresses to remove (max 150). Pass exactly one of emails, ids or extIds.",
-              "maxItems": 150
-            }
-          },
-          "ids": {
-            "type": "array",
-            "description": "Numeric contact IDs to remove (max 150). Pass exactly one of emails, ids or extIds.",
-            "inputSchema": {
-              "type": "array",
-              "items": {
-                "type": "integer"
-              },
-              "description": "Numeric contact IDs to remove (max 150). Pass exactly one of emails, ids or extIds.",
-              "maxItems": 150
-            }
-          },
-          "extIds": {
-            "type": "array",
-            "description": "EXT_ID attribute values of the contacts to remove (max 150). Pass exactly one of emails, ids or extIds.",
-            "inputSchema": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "EXT_ID attribute values of the contacts to remove (max 150). Pass exactly one of emails, ids or extIds.",
-              "maxItems": 150
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "properties": {
+                    "emails": {}
+                  },
+                  "required": [
+                    "emails"
+                  ]
+                },
+                {
+                  "properties": {
+                    "ids": {}
+                  },
+                  "required": [
+                    "ids"
+                  ]
+                },
+                {
+                  "properties": {
+                    "extIds": {}
+                  },
+                  "required": [
+                    "extIds"
+                  ]
+                }
+              ]
             }
           }
-        }
+        },
+        "bodyMode": "passthrough"
       }
     },
     {
@@ -508,7 +634,8 @@
               "type": "object",
               "properties": {
                 "email": {
-                  "type": "string"
+                  "type": "string",
+                  "minLength": 1
                 },
                 "id": {
                   "type": "integer"
@@ -517,6 +644,24 @@
                   "type": "string"
                 }
               },
+              "oneOf": [
+                {
+                  "properties": {
+                    "email": {}
+                  },
+                  "required": [
+                    "email"
+                  ]
+                },
+                {
+                  "properties": {
+                    "id": {}
+                  },
+                  "required": [
+                    "id"
+                  ]
+                }
+              ],
               "additionalProperties": false,
               "description": "Sender as {\"email\":\"news@yourdomain.com\",\"name\":\"...\"} or {\"id\":1}; pass email or id, not both"
             },
@@ -533,11 +678,13 @@
           },
           "htmlContent": {
             "type": "string",
-            "description": "HTML body, more than 10 characters. Pass this or templateId"
-          },
-          "templateId": {
-            "type": "number",
-            "description": "ID of an active transactional template whose content is copied into the campaign. Pass this or htmlContent"
+            "description": "HTML body, more than 10 characters",
+            "required": true,
+            "inputSchema": {
+              "type": "string",
+              "minLength": 11,
+              "description": "HTML body, more than 10 characters"
+            }
           },
           "recipients": {
             "type": "object",
@@ -608,7 +755,7 @@
     {
       "id": "brevo__update_email_campaign",
       "name": "Update Email Campaign",
-      "description": "Update email campaign",
+      "description": "Update draft or scheduled email campaign",
       "kind": "write",
       "requiresWrite": true,
       "endpoint": {
@@ -618,7 +765,7 @@
           "campaignId": {
             "type": "number",
             "in": "path",
-            "description": "Numeric campaign ID",
+            "description": "Numeric ID of an unsent campaign. Changes to a scheduled campaign affect what it sends and who receives it.",
             "required": true
           }
         },
@@ -634,7 +781,8 @@
               "type": "object",
               "properties": {
                 "email": {
-                  "type": "string"
+                  "type": "string",
+                  "minLength": 1
                 },
                 "id": {
                   "type": "integer"
@@ -643,6 +791,24 @@
                   "type": "string"
                 }
               },
+              "oneOf": [
+                {
+                  "properties": {
+                    "email": {}
+                  },
+                  "required": [
+                    "email"
+                  ]
+                },
+                {
+                  "properties": {
+                    "id": {}
+                  },
+                  "required": [
+                    "id"
+                  ]
+                }
+              ],
               "additionalProperties": false,
               "description": "Sender as {\"email\":\"news@yourdomain.com\",\"name\":\"...\"} or {\"id\":1}; pass email or id, not both"
             }
@@ -657,7 +823,12 @@
           },
           "htmlContent": {
             "type": "string",
-            "description": "HTML body, more than 10 characters"
+            "description": "HTML body, more than 10 characters",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 11,
+              "description": "HTML body, more than 10 characters"
+            }
           },
           "recipients": {
             "type": "object",
@@ -728,7 +899,7 @@
     {
       "id": "brevo__list_transactional_emails",
       "name": "List Transactional Emails",
-      "description": "List sent transactional emails",
+      "description": "List transactional emails by recipient",
       "kind": "read",
       "requiresWrite": false,
       "endpoint": {
@@ -738,7 +909,9 @@
           "email": {
             "type": "string",
             "in": "query",
-            "description": "Recipient email address. Pass email, templateId or messageId"
+            "description": "Recipient email address",
+            "required": true,
+            "pattern": "\\S"
           },
           "templateId": {
             "type": "number",
@@ -983,7 +1156,8 @@
               "type": "object",
               "properties": {
                 "email": {
-                  "type": "string"
+                  "type": "string",
+                  "minLength": 1
                 },
                 "id": {
                   "type": "integer"
@@ -992,6 +1166,24 @@
                   "type": "string"
                 }
               },
+              "oneOf": [
+                {
+                  "properties": {
+                    "email": {}
+                  },
+                  "required": [
+                    "email"
+                  ]
+                },
+                {
+                  "properties": {
+                    "id": {}
+                  },
+                  "required": [
+                    "id"
+                  ]
+                }
+              ],
               "additionalProperties": false,
               "description": "Sender as {\"email\":\"hello@yourdomain.com\",\"name\":\"...\"} or {\"id\":1}; pass email or id, not both"
             },
@@ -1000,7 +1192,12 @@
           "htmlContent": {
             "type": "string",
             "description": "HTML body, more than 10 characters",
-            "required": true
+            "required": true,
+            "inputSchema": {
+              "type": "string",
+              "minLength": 11,
+              "description": "HTML body, more than 10 characters"
+            }
           },
           "replyTo": {
             "type": "string",
@@ -1095,9 +1292,9 @@
       "Brevo authenticates with an 'api-key' header — not an Authorization Bearer token",
       "Get Contact accepts either an email address or the numeric contact ID in the path",
       "Campaign tools never schedule or send a campaign; Update Email Campaign also edits a scheduled campaign that has not been sent yet",
-      "Update Contact leaves email and SMS blocklist flags unchanged and never merges contacts",
+      "Create Contact and Update Contact reject EMAIL in attributes to prevent resubscribing blocked contacts. Update Contact excludes blocklist and merge controls.",
       "Remove Contacts from List keeps the contacts in the account",
-      "List Sent Transactional Emails needs an email, templateId or messageId filter"
+      "List Transactional Emails requires a recipient email address. You can also filter by template or message ID."
     ],
     "documentation": "https://developers.brevo.com/reference"
   }

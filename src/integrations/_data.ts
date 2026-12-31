@@ -12056,7 +12056,22 @@ export const connectors: IntegrationConfig[] = [
           "sender": {
             "type": "object",
             "description":
-              'Sender as {"email":"sender@yourdomain.com","name":"..."} (must be a verified sender)',
+              "Specify a verified sender by email or id. The display name is optional.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "email": { "type": "string", "minLength": 1 },
+                "id": { "type": "integer" },
+                "name": { "type": "string" },
+              },
+              "oneOf": [{ "properties": { "email": {} }, "required": ["email"] }, {
+                "properties": { "id": {} },
+                "required": ["id"],
+              }],
+              "additionalProperties": false,
+              "description":
+                "Specify a verified sender by email or id. The display name is optional.",
+            },
             "required": true,
           },
           "to": {
@@ -12071,13 +12086,24 @@ export const connectors: IntegrationConfig[] = [
                 "additionalProperties": false,
               },
               "description": 'Recipients, e.g. [{"email":"a@b.com","name":"..."}]',
+              "minItems": 1,
             },
             "required": true,
           },
           "subject": { "type": "string", "description": "Email subject line", "required": true },
           "htmlContent": { "type": "string", "description": "HTML body of the email" },
           "textContent": { "type": "string", "description": "Plain-text body of the email" },
-          "replyTo": { "type": "object", "description": 'Optional reply-to as {"email":"..."}' },
+          "replyTo": {
+            "type": "object",
+            "description": 'Optional reply-to as {"email":"..."}',
+            "inputSchema": {
+              "type": "object",
+              "properties": { "email": { "type": "string" }, "name": { "type": "string" } },
+              "required": ["email"],
+              "additionalProperties": false,
+              "description": 'Optional reply-to as {"email":"..."}',
+            },
+          },
         },
       },
     }, {
@@ -12162,7 +12188,14 @@ export const connectors: IntegrationConfig[] = [
           "email": { "type": "string", "description": "Contact email address", "required": true },
           "attributes": {
             "type": "object",
-            "description": 'Attribute values, e.g. {"FIRSTNAME":"Ada","LASTNAME":"Lovelace"}',
+            "description":
+              'Existing contact attributes in capitals, e.g. {"FIRSTNAME":"Ada"}. EMAIL changes can resubscribe a blocked contact and are rejected.',
+            "inputSchema": {
+              "type": "object",
+              "propertyNames": { "pattern": "^(?!\\s*[Ee][Mm][Aa][Ii][Ll]\\s*$)" },
+              "description":
+                'Existing contact attributes in capitals, e.g. {"FIRSTNAME":"Ada"}. EMAIL changes can resubscribe a blocked contact and are rejected.',
+            },
           },
           "listIds": {
             "type": "array",
@@ -12266,11 +12299,12 @@ export const connectors: IntegrationConfig[] = [
           "attributes": {
             "type": "object",
             "description":
-              'Attribute values in capitals, e.g. {"FIRSTNAME":"Ada","EMAIL":"new@example.com"}; the attributes must exist in the account',
+              'Existing contact attributes in capitals, e.g. {"FIRSTNAME":"Ada"}. EMAIL changes can resubscribe a blocked contact and are rejected.',
             "inputSchema": {
               "type": "object",
+              "propertyNames": { "pattern": "^(?!\\s*[Ee][Mm][Aa][Ii][Ll]\\s*$)" },
               "description":
-                'Attribute values in capitals, e.g. {"FIRSTNAME":"Ada","EMAIL":"new@example.com"}; the attributes must exist in the account',
+                'Existing contact attributes in capitals, e.g. {"FIRSTNAME":"Ada"}. EMAIL changes can resubscribe a blocked contact and are rejected.',
             },
           },
           "ext_id": { "type": "string", "description": "Your own external ID for the contact" },
@@ -12312,43 +12346,47 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "body": {
-          "emails": {
-            "type": "array",
+          "contacts": {
+            "type": "object",
             "description":
-              "Contact email addresses to add (max 150). Pass exactly one of emails, ids or extIds.",
+              "Supply exactly one list of 1 to 150 email addresses, contact IDs or external IDs.",
             "inputSchema": {
-              "type": "array",
-              "items": { "type": "string" },
+              "type": "object",
               "description":
-                "Contact email addresses to add (max 150). Pass exactly one of emails, ids or extIds.",
-              "maxItems": 150,
+                "Supply exactly one list of 1 to 150 email addresses, contact IDs or external IDs.",
+              "properties": {
+                "emails": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Contact email addresses to add",
+                  "maxItems": 150,
+                  "minItems": 1,
+                },
+                "ids": {
+                  "type": "array",
+                  "items": { "type": "integer" },
+                  "description": "Numeric contact IDs to add",
+                  "maxItems": 150,
+                  "minItems": 1,
+                },
+                "extIds": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "EXT_ID attribute values of the contacts to add",
+                  "maxItems": 150,
+                  "minItems": 1,
+                },
+              },
+              "additionalProperties": false,
+              "oneOf": [{ "properties": { "emails": {} }, "required": ["emails"] }, {
+                "properties": { "ids": {} },
+                "required": ["ids"],
+              }, { "properties": { "extIds": {} }, "required": ["extIds"] }],
             },
-          },
-          "ids": {
-            "type": "array",
-            "description":
-              "Numeric contact IDs to add (max 150). Pass exactly one of emails, ids or extIds.",
-            "inputSchema": {
-              "type": "array",
-              "items": { "type": "integer" },
-              "description":
-                "Numeric contact IDs to add (max 150). Pass exactly one of emails, ids or extIds.",
-              "maxItems": 150,
-            },
-          },
-          "extIds": {
-            "type": "array",
-            "description":
-              "EXT_ID attribute values of the contacts to add (max 150). Pass exactly one of emails, ids or extIds.",
-            "inputSchema": {
-              "type": "array",
-              "items": { "type": "string" },
-              "description":
-                "EXT_ID attribute values of the contacts to add (max 150). Pass exactly one of emails, ids or extIds.",
-              "maxItems": 150,
-            },
+            "required": true,
           },
         },
+        "bodyMode": "passthrough",
       },
     }, {
       "id": "brevo__remove_contacts_from_list",
@@ -12368,43 +12406,47 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "body": {
-          "emails": {
-            "type": "array",
+          "contacts": {
+            "type": "object",
             "description":
-              "Contact email addresses to remove (max 150). Pass exactly one of emails, ids or extIds.",
+              "Supply exactly one list of 1 to 150 email addresses, contact IDs or external IDs.",
             "inputSchema": {
-              "type": "array",
-              "items": { "type": "string" },
+              "type": "object",
               "description":
-                "Contact email addresses to remove (max 150). Pass exactly one of emails, ids or extIds.",
-              "maxItems": 150,
+                "Supply exactly one list of 1 to 150 email addresses, contact IDs or external IDs.",
+              "properties": {
+                "emails": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Contact email addresses to remove",
+                  "maxItems": 150,
+                  "minItems": 1,
+                },
+                "ids": {
+                  "type": "array",
+                  "items": { "type": "integer" },
+                  "description": "Numeric contact IDs to remove",
+                  "maxItems": 150,
+                  "minItems": 1,
+                },
+                "extIds": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "EXT_ID attribute values of the contacts to remove",
+                  "maxItems": 150,
+                  "minItems": 1,
+                },
+              },
+              "additionalProperties": false,
+              "oneOf": [{ "properties": { "emails": {} }, "required": ["emails"] }, {
+                "properties": { "ids": {} },
+                "required": ["ids"],
+              }, { "properties": { "extIds": {} }, "required": ["extIds"] }],
             },
-          },
-          "ids": {
-            "type": "array",
-            "description":
-              "Numeric contact IDs to remove (max 150). Pass exactly one of emails, ids or extIds.",
-            "inputSchema": {
-              "type": "array",
-              "items": { "type": "integer" },
-              "description":
-                "Numeric contact IDs to remove (max 150). Pass exactly one of emails, ids or extIds.",
-              "maxItems": 150,
-            },
-          },
-          "extIds": {
-            "type": "array",
-            "description":
-              "EXT_ID attribute values of the contacts to remove (max 150). Pass exactly one of emails, ids or extIds.",
-            "inputSchema": {
-              "type": "array",
-              "items": { "type": "string" },
-              "description":
-                "EXT_ID attribute values of the contacts to remove (max 150). Pass exactly one of emails, ids or extIds.",
-              "maxItems": 150,
-            },
+            "required": true,
           },
         },
+        "bodyMode": "passthrough",
       },
     }, {
       "id": "brevo__list_contact_attributes",
@@ -12460,10 +12502,14 @@ export const connectors: IntegrationConfig[] = [
             "inputSchema": {
               "type": "object",
               "properties": {
-                "email": { "type": "string" },
+                "email": { "type": "string", "minLength": 1 },
                 "id": { "type": "integer" },
                 "name": { "type": "string" },
               },
+              "oneOf": [{ "properties": { "email": {} }, "required": ["email"] }, {
+                "properties": { "id": {} },
+                "required": ["id"],
+              }],
               "additionalProperties": false,
               "description":
                 'Sender as {"email":"news@yourdomain.com","name":"..."} or {"id":1}; pass email or id, not both',
@@ -12474,12 +12520,13 @@ export const connectors: IntegrationConfig[] = [
           "previewText": { "type": "string", "description": "Preview text (preheader)" },
           "htmlContent": {
             "type": "string",
-            "description": "HTML body, more than 10 characters. Pass this or templateId",
-          },
-          "templateId": {
-            "type": "number",
-            "description":
-              "ID of an active transactional template whose content is copied into the campaign. Pass this or htmlContent",
+            "description": "HTML body, more than 10 characters",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 11,
+              "description": "HTML body, more than 10 characters",
+            },
+            "required": true,
           },
           "recipients": {
             "type": "object",
@@ -12521,7 +12568,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "brevo__update_email_campaign",
       "name": "Update Email Campaign",
-      "description": "Update email campaign",
+      "description": "Update draft or scheduled email campaign",
       "requiresWrite": true,
       "kind": "write",
       "endpoint": {
@@ -12531,7 +12578,8 @@ export const connectors: IntegrationConfig[] = [
           "campaignId": {
             "type": "number",
             "in": "path",
-            "description": "Numeric campaign ID",
+            "description":
+              "Numeric ID of an unsent campaign. Changes to a scheduled campaign affect what it sends and who receives it.",
             "required": true,
           },
         },
@@ -12544,10 +12592,14 @@ export const connectors: IntegrationConfig[] = [
             "inputSchema": {
               "type": "object",
               "properties": {
-                "email": { "type": "string" },
+                "email": { "type": "string", "minLength": 1 },
                 "id": { "type": "integer" },
                 "name": { "type": "string" },
               },
+              "oneOf": [{ "properties": { "email": {} }, "required": ["email"] }, {
+                "properties": { "id": {} },
+                "required": ["id"],
+              }],
               "additionalProperties": false,
               "description":
                 'Sender as {"email":"news@yourdomain.com","name":"..."} or {"id":1}; pass email or id, not both',
@@ -12555,7 +12607,15 @@ export const connectors: IntegrationConfig[] = [
           },
           "subject": { "type": "string", "description": "Subject line" },
           "previewText": { "type": "string", "description": "Preview text (preheader)" },
-          "htmlContent": { "type": "string", "description": "HTML body, more than 10 characters" },
+          "htmlContent": {
+            "type": "string",
+            "description": "HTML body, more than 10 characters",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 11,
+              "description": "HTML body, more than 10 characters",
+            },
+          },
           "recipients": {
             "type": "object",
             "description":
@@ -12596,7 +12656,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "brevo__list_transactional_emails",
       "name": "List Transactional Emails",
-      "description": "List sent transactional emails",
+      "description": "List transactional emails by recipient",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -12606,7 +12666,9 @@ export const connectors: IntegrationConfig[] = [
           "email": {
             "type": "string",
             "in": "query",
-            "description": "Recipient email address. Pass email, templateId or messageId",
+            "description": "Recipient email address",
+            "required": true,
+            "pattern": "\\S",
           },
           "templateId": {
             "type": "number",
@@ -12832,10 +12894,14 @@ export const connectors: IntegrationConfig[] = [
             "inputSchema": {
               "type": "object",
               "properties": {
-                "email": { "type": "string" },
+                "email": { "type": "string", "minLength": 1 },
                 "id": { "type": "integer" },
                 "name": { "type": "string" },
               },
+              "oneOf": [{ "properties": { "email": {} }, "required": ["email"] }, {
+                "properties": { "id": {} },
+                "required": ["id"],
+              }],
               "additionalProperties": false,
               "description":
                 'Sender as {"email":"hello@yourdomain.com","name":"..."} or {"id":1}; pass email or id, not both',
@@ -12845,6 +12911,11 @@ export const connectors: IntegrationConfig[] = [
           "htmlContent": {
             "type": "string",
             "description": "HTML body, more than 10 characters",
+            "inputSchema": {
+              "type": "string",
+              "minLength": 11,
+              "description": "HTML body, more than 10 characters",
+            },
             "required": true,
           },
           "replyTo": { "type": "string", "description": "Reply-to email address" },
@@ -12922,9 +12993,9 @@ export const connectors: IntegrationConfig[] = [
         "Brevo authenticates with an 'api-key' header — not an Authorization Bearer token",
         "Get Contact accepts either an email address or the numeric contact ID in the path",
         "Campaign tools never schedule or send a campaign; Update Email Campaign also edits a scheduled campaign that has not been sent yet",
-        "Update Contact leaves email and SMS blocklist flags unchanged and never merges contacts",
+        "Create Contact and Update Contact reject EMAIL in attributes to prevent resubscribing blocked contacts. Update Contact excludes blocklist and merge controls.",
         "Remove Contacts from List keeps the contacts in the account",
-        "List Sent Transactional Emails needs an email, templateId or messageId filter",
+        "List Transactional Emails requires a recipient email address. You can also filter by template or message ID.",
       ],
       "documentation": "https://developers.brevo.com/reference",
     },

@@ -1,6 +1,5 @@
 /** Interpreted raw schemas for runtimes that prohibit string code generation. */
 import type { ErrorObject, ValidateFunction } from "ajv";
-import type { JsonSchema } from "veryfront/extensions/schema";
 
 type Check = (value: unknown, path: string, errors: ErrorObject[]) => void;
 const NO_ASSERTIONS: Check = () => {
@@ -25,6 +24,7 @@ const keywords = new Set([
   "const",
   "enum",
   "properties",
+  "propertyNames",
   "required",
   "additionalProperties",
   "items",
@@ -278,12 +278,16 @@ function compileProperties(
 function objectCheck(schema: RawSchema, location: string, compile: Compile): Check {
   const required = requiredKeys(schema);
   const properties = compileProperties(schema, location, compile);
+  const names = schema.propertyNames === undefined
+    ? NO_ASSERTIONS
+    : compile(schema.propertyNames, `${location}/propertyNames`);
   const additional = schema.additionalProperties === undefined
-    ? undefined
+    ? NO_ASSERTIONS
     : compile(schema.additionalProperties, `${location}/additionalProperties`);
+  const checkKeys = names !== NO_ASSERTIONS || additional !== NO_ASSERTIONS;
   if (
-    !required.length && [...properties.values()].every((check) => check === NO_ASSERTIONS) &&
-    (!additional || additional === NO_ASSERTIONS)
+    !checkKeys && !required.length &&
+    [...properties.values()].every((check) => check === NO_ASSERTIONS)
   ) return NO_ASSERTIONS;
   return (value, path, errors) => {
     if (!isRecord(value)) return;
@@ -302,9 +306,10 @@ function objectCheck(schema: RawSchema, location: string, compile: Compile): Che
     for (const [key, check] of properties) {
       if (own(value, key)) check(value[key], `${path}/${pointer(key)}`, errors);
     }
-    if (!additional || additional === NO_ASSERTIONS) return;
+    if (!checkKeys) return;
     for (const key of Object.keys(value)) {
-      if (properties.has(key)) continue;
+      names(key, path, errors);
+      if (properties.has(key) || additional === NO_ASSERTIONS) continue;
       if (schema.additionalProperties === false) {
         fail(
           errors,
@@ -315,7 +320,7 @@ function objectCheck(schema: RawSchema, location: string, compile: Compile): Che
           `must not have additional property '${key}'`,
         );
       } else {
-        additional?.(value[key], `${path}/${pointer(key)}`, errors);
+        additional(value[key], `${path}/${pointer(key)}`, errors);
       }
     }
   };
@@ -374,7 +379,7 @@ function groupCheck(schema: RawSchema, location: string, compile: Compile): Chec
 }
 
 /** Unsupported keywords fail closed, never become unenforced output assertions. */
-export function compileNoEvalJsonSchema(root: JsonSchema): ValidateFunction<unknown> {
+export function compileNoEvalJsonSchema(root: RawSchema): ValidateFunction<unknown> {
   const active = new Set<unknown>();
   const draft7 = typeof root.$schema === "string" && root.$schema.includes("draft-07");
   let compilationWork = 0;

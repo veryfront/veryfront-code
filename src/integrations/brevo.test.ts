@@ -21,6 +21,22 @@ type Case = readonly [
 
 const cases: readonly Case[] = [
   [
+    "create_contact",
+    "POST",
+    "/v3/contacts",
+    { email: "ada@example.com", attributes: { EMAIL_PREFERENCE: "weekly" }, updateEnabled: true },
+    null,
+    { email: "ada@example.com", attributes: { EMAIL_PREFERENCE: "weekly" }, updateEnabled: true },
+  ],
+  [
+    "send_email",
+    "POST",
+    "/v3/smtp/email",
+    { sender: SENDER, to: [SENDER], subject: "News", textContent: "Hello", replyTo: SENDER },
+    null,
+    { sender: SENDER, to: [SENDER], subject: "News", textContent: "Hello", replyTo: SENDER },
+  ],
+  [
     "update_contact",
     "PUT",
     "/v3/contacts/ada%40example.com",
@@ -39,7 +55,7 @@ const cases: readonly Case[] = [
     "add_contacts_to_list",
     "POST",
     "/v3/contacts/lists/7/contacts/add",
-    { listId: 7, emails: ["ada@example.com"] },
+    { listId: 7, contacts: { emails: ["ada@example.com"] } },
     null,
     { emails: ["ada@example.com"] },
   ],
@@ -47,7 +63,7 @@ const cases: readonly Case[] = [
     "remove_contacts_from_list",
     "POST",
     "/v3/contacts/lists/7/contacts/remove",
-    { listId: 7, ids: [41, 42] },
+    { listId: 7, contacts: { ids: [41, 42] } },
     null,
     { ids: [41, 42] },
   ],
@@ -166,6 +182,31 @@ const parameters = (id: string) =>
     properties: Record<string, Record<string, unknown>>;
   };
 
+function assertInvalidField(
+  id: string,
+  args: Record<string, unknown>,
+  field: string,
+  reason = "does not match its input schema",
+) {
+  const tool = spec(id);
+  return assertRejects(
+    () =>
+      executeLocalIntegrationEndpoint({
+        connectorName: "brevo",
+        toolId: tool.id!,
+        endpoint: tool.endpoint!,
+        args,
+        authHeaders: {},
+        allowedOrigin: "https://api.brevo.com",
+        transport: () => {
+          throw new Error("An invalid request must not reach Brevo");
+        },
+      }),
+    Error,
+    `"${field}" ${reason}`,
+  );
+}
+
 describe("brevo high-priority operations", () => {
   for (const [id, method, path, args, query, body] of cases) {
     it(`executes ${id} with the provider request contract`, async () => {
@@ -230,6 +271,71 @@ describe("brevo high-priority operations", () => {
     assertEquals(remove.includes("all"), false);
   });
 
+  it("rejects email changes through contact attributes before transport", async () => {
+    for (const id of ["update_contact", "create_contact"]) {
+      const contact = id === "update_contact"
+        ? { identifier: "ada@example.com" }
+        : { email: "ada@example.com", updateEnabled: true };
+      for (const key of ["EMAIL", "email", " Email "]) {
+        await assertInvalidField(id, {
+          ...contact,
+          attributes: { FIRSTNAME: "Ada", [key]: "new@example.com" },
+        }, "attributes");
+      }
+    }
+  });
+
+  it("requires a single selector for list changes", async () => {
+    for (const id of ["add_contacts_to_list", "remove_contacts_from_list"]) {
+      await assertInvalidField(id, { listId: 7 }, "contacts", "is required");
+      for (const contacts of [{}, { emails: ["ada@example.com"], ids: [41] }, { all: true }]) {
+        await assertInvalidField(id, { listId: 7, contacts }, "contacts");
+      }
+    }
+  });
+
+  it("requires an email filter on transactional history", async () => {
+    await assertInvalidField("list_transactional_emails", {}, "email", "is required");
+    await assertInvalidField(
+      "list_transactional_emails",
+      { email: " " },
+      "email",
+      "does not match its allowed pattern",
+    );
+  });
+
+  it("requires HTML content for new campaigns and validates the minimum length", async () => {
+    const draft = { name: "January", subject: "News", sender: SENDER };
+    await assertInvalidField("create_email_campaign", draft, "htmlContent", "is required");
+    for (const id of ["create_email_campaign", "create_email_template", "update_email_campaign"]) {
+      const args = cases.find(([name]) => name === id)![3];
+      await assertInvalidField(id, { ...args, htmlContent: "0123456789" }, "htmlContent");
+    }
+  });
+
+  it("requires nonempty recipient lists, a sender identity and a reply-to address", async () => {
+    const mail = { sender: SENDER, to: [SENDER], subject: "News", textContent: "Hello" };
+    await assertInvalidField("send_email", { ...mail, to: [] }, "to");
+    await assertInvalidField("send_email", { ...mail, replyTo: {} }, "replyTo");
+    for (
+      const id of [
+        "send_email",
+        "create_email_campaign",
+        "update_email_campaign",
+        "create_email_template",
+      ]
+    ) {
+      const args = cases.find(([name]) => name === id)![3];
+      await assertInvalidField(id, { ...args, sender: {} }, "sender");
+      await assertInvalidField(id, { ...args, sender: { ...SENDER, id: 1 } }, "sender");
+    }
+    for (const id of ["add_contacts_to_list", "remove_contacts_from_list"]) {
+      for (const field of ["emails", "ids", "extIds"]) {
+        await assertInvalidField(id, { listId: 7, contacts: { [field]: [] } }, "contacts");
+      }
+    }
+  });
+
   it("requires email recipients and a campaign subject", () => {
     const required = (id: string) =>
       (toolDefinition({ ...spec(id), id: spec(id).id! }, spec(id).endpoint!, []).parameters as {
@@ -237,30 +343,23 @@ describe("brevo high-priority operations", () => {
       }).required ?? [];
     assertEquals(required("send_email").includes("to"), true);
     assertEquals(required("create_email_campaign").includes("subject"), true);
+    assertEquals(required("create_email_campaign").includes("htmlContent"), true);
+    assertEquals(required("list_transactional_emails").includes("email"), true);
+    for (const id of ["add_contacts_to_list", "remove_contacts_from_list"]) {
+      assertEquals(required(id).includes("contacts"), true);
+      assertEquals(parameters(id).properties.contacts?.additionalProperties, false);
+    }
   });
 
   it("rejects list members of the wrong type or above the provider batch size", async () => {
-    const run = (args: Record<string, unknown>) =>
-      executeLocalIntegrationEndpoint({
-        connectorName: "brevo",
-        toolId: "brevo__add_contacts_to_list",
-        endpoint: spec("add_contacts_to_list").endpoint!,
-        args,
-        authHeaders: {},
-        allowedOrigin: "https://api.brevo.com",
-        transport: () => {
-          throw new Error("An invalid request must not reach Brevo");
-        },
-      });
-    await assertRejects(
-      () => run({ listId: 7, ids: ["41"] }),
-      Error,
-      '"ids" does not match its input schema',
+    await assertInvalidField(
+      "add_contacts_to_list",
+      { listId: 7, contacts: { ids: ["41"] } },
+      "contacts",
     );
-    await assertRejects(
-      () => run({ listId: 7, emails: Array.from({ length: 151 }, (_, i) => `u${i}@example.com`) }),
-      Error,
-      '"emails" does not match its input schema',
-    );
+    await assertInvalidField("add_contacts_to_list", {
+      listId: 7,
+      contacts: { emails: Array.from({ length: 151 }, (_, i) => `u${i}@example.com`) },
+    }, "contacts");
   });
 });

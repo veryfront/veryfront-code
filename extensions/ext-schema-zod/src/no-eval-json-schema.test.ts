@@ -219,6 +219,20 @@ describe("raw schemas without string code generation", () => {
     assertEquals(bounded(["allowed"]), true);
   });
 
+  it("checks property names on declared and additional keys independently of values", () => {
+    const validate = compileNoEvalJsonSchema({
+      type: "object",
+      properties: { lower: { type: "string" } },
+      propertyNames: { pattern: "^[A-Z]+$" },
+    });
+    assertEquals(validate({ NAME: "lower" }), true);
+    assertEquals(validate({ lower: "NAME" }), false);
+    assertEquals(validate({ NAME: "ok", other: 1 }), false);
+    const namesOnly = compileNoEvalJsonSchema({ propertyNames: { minLength: 1 } });
+    assertEquals(namesOnly({ "": 1 }), false);
+    assertEquals(namesOnly(""), true);
+  });
+
   it("rejects unsupported assertions during materialization", () => {
     assertThrows(
       () => compileNoEvalJsonSchema({ type: "string", format: "email" }),
