@@ -5,6 +5,7 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertExists, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { DEFAULT_DEV_PORT } from "../shared/constants.ts";
 import { COMMANDS } from "./command-definitions.ts";
 
 describe("command-definitions", () => {
@@ -131,8 +132,12 @@ describe("command-definitions", () => {
       assertEquals(mcp.name, "mcp");
     });
 
-    it("has no options", () => {
-      assertEquals((mcp.options ?? []).length, 0);
+    it("documents the bound development port option", () => {
+      assertEquals(mcp.usage, "veryfront mcp [--port <port>]");
+      assertEquals(mcp.options, [{
+        flag: "--port <port>",
+        description: `Bound dev server port (default ${DEFAULT_DEV_PORT})`,
+      }]);
     });
 
     it("has detailed notes about MCP tools", () => {

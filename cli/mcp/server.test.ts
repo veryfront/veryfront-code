@@ -8,6 +8,8 @@ import {
 import { MCPDevServer } from "./server.ts";
 import type { MCPServerConfig } from "./server.ts";
 
+const clientHeaders = new Map<number, Record<string, string>>();
+
 const SERVER_READY_TIMEOUT_MS = 5_000;
 
 async function withTestWatchdog<T>(promise: Promise<T>): Promise<T> {
@@ -41,7 +43,9 @@ async function startHttpTestServer(
   instance.start();
 
   try {
-    return { instance, port: await withTestWatchdog(listening) };
+    const port = await withTestWatchdog(listening);
+    clientHeaders.set(port, instance.getHttpHeaders());
+    return { instance, port };
   } catch (error) {
     await instance.stop();
     throw error;
@@ -55,7 +59,7 @@ async function postMcp(
 ): Promise<Response> {
   return await fetch(`http://localhost:${port}/mcp`, {
     method: "POST",
-    headers,
+    headers: { ...clientHeaders.get(port), ...headers },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 }
@@ -75,6 +79,39 @@ describe("cli/mcp/server", { sanitizeOps: false, sanitizeResources: false }, () 
     if (!server) return;
     await server.stop();
     server = null;
+  });
+
+  it("requires a client session for HTTP", async () => {
+    const port = await startServer();
+    const response = await fetch(`http://localhost:${port}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    });
+    assertEquals(response.status, 401);
+    await response.body?.cancel();
+  });
+
+  it("checks HTTP client settings before reading a message", async () => {
+    const port = await startServer();
+    const session = clientHeaders.get(port)!;
+    for (
+      const [headers, status] of [
+        [{ Authorization: "Bearer other", "Content-Type": "application/json" }, 401],
+        [{ ...session, "Content-Type": "text/plain" }, 415],
+        [{ ...session, "Content-Type": "application/json", Origin: "http://localhost:9999" }, 403],
+        [{ ...session, "Content-Type": "application/json", "Sec-Fetch-Site": "same-site" }, 403],
+        [{ ...session, "Content-Type": "application/json" }, 200],
+      ] as const
+    ) {
+      const response = await fetch(`http://localhost:${port}/mcp`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      });
+      assertEquals(response.status, status);
+      await response.body?.cancel();
+    }
   });
 
   describe("MCPDevServer constructor", () => {
@@ -523,7 +560,7 @@ describe("cli/mcp/server", { sanitizeOps: false, sanitizeResources: false }, () 
 
       const response = await fetch(`http://localhost:${portNum}/other`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...clientHeaders.get(portNum) },
         body: JSON.stringify({}),
       });
 
@@ -535,6 +572,7 @@ describe("cli/mcp/server", { sanitizeOps: false, sanitizeResources: false }, () 
 
       const response = await fetch(`http://localhost:${portNum}/mcp`, {
         method: "GET",
+        headers: clientHeaders.get(portNum),
       });
 
       assertEquals(response.status, 405);
@@ -545,7 +583,7 @@ describe("cli/mcp/server", { sanitizeOps: false, sanitizeResources: false }, () 
 
       const response = await fetch(`http://localhost:${portNum}/mcp`, {
         method: "OPTIONS",
-        headers: { Origin: "http://localhost:3000" },
+        headers: { Origin: `http://localhost:${portNum}` },
       });
 
       assertEquals(response.status, 204);
@@ -567,13 +605,13 @@ describe("cli/mcp/server", { sanitizeOps: false, sanitizeResources: false }, () 
         },
         {
           "Content-Type": "application/json",
-          Origin: "http://localhost:3000",
+          Origin: `http://localhost:${portNum}`,
         },
       );
 
       assertEquals(
         response.headers.get("Access-Control-Allow-Origin"),
-        "http://localhost:3000",
+        `http://localhost:${portNum}`,
       );
     });
 
@@ -618,7 +656,7 @@ describe("cli/mcp/server", { sanitizeOps: false, sanitizeResources: false }, () 
 
       const response = await fetch(`http://localhost:${portNum}/mcp`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...clientHeaders.get(portNum) },
       });
 
       assertEquals(response.status, 400);
@@ -748,6 +786,10 @@ describe("cli/mcp/server", { sanitizeOps: false, sanitizeResources: false }, () 
       assertEquals(response.status, 403);
       const data = await response.json();
       assertEquals(data.error.message, "Forbidden: Origin not allowed");
+      assertEquals(data.error.code, -32600);
+      assertEquals(data.jsonrpc, "2.0");
+      assertEquals(data.id, null);
+      assertEquals(response.headers.get("Access-Control-Allow-Origin"), null);
     });
 
     it("should reject origins whose hostname only starts with localhost", async () => {
@@ -786,7 +828,7 @@ describe("cli/mcp/server", { sanitizeOps: false, sanitizeResources: false }, () 
         { jsonrpc: "2.0", id: 1, method: "tools/list" },
         {
           "Content-Type": "application/json",
-          Origin: "http://localhost:3000",
+          Origin: `http://localhost:${portNum}`,
         },
       );
 
