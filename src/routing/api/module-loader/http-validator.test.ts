@@ -528,6 +528,37 @@ describe("routing/api/module-loader/http-validator", () => {
   });
 
   describe("validateHTTPImports", () => {
+    it("uses the same project import rules for static and lazy modules", async () => {
+      const file = new URL("../../../utils/html-escape.ts", import.meta.url).href;
+      for (const name of ["#veryfront/utils/html-escape.ts", file]) {
+        for (
+          const source of [
+            `import "${name}";`,
+            `export * from "${name}";`,
+            `export const load = () => import("${name}");`,
+          ]
+        ) {
+          const error = await assertRejects(
+            () => validateHTTPImports(source, []),
+            Error,
+            "Use a public Veryfront import",
+          );
+          assert(!error.message.includes(name));
+        }
+      }
+    });
+
+    it("preserves public imports and project aliases", async () => {
+      const names = ["veryfront", "veryfront/utils/html-escape", "#project/utils", "./helper.ts"];
+      for (const name of names) {
+        const scan = await validateHTTPImports(
+          `import "${name}"; export const load = () => import("${name}");`,
+          [],
+        );
+        assertEquals(scan.specifiers, [name, name]);
+      }
+    });
+
     it("does not bundle a parsed module for slashes alone", async () => {
       // The AST distinguishes division and regular expressions from import edges.
       const parsed = await validateHTTPImports(

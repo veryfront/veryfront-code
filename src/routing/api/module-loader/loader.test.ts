@@ -3760,6 +3760,21 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     );
   });
 
+  it("applies project import rules to mapped lazy modules", async () => {
+    const projectDir = await makeTempDir();
+    await fs.writeTextFile(
+      join(projectDir, "deno.json"),
+      JSON.stringify({ imports: { helper: "#veryfront/utils/html-escape.ts" } }),
+    );
+    const modulePath = join(projectDir, "route.ts");
+    await fs.writeTextFile(modulePath, 'export const GET = () => import("helper");');
+    await assertRejects(
+      () => loadHandlerModule({ projectDir, modulePath, adapter, config: undefined }),
+      Error,
+      "Use a public Veryfront import",
+    );
+  });
+
   it("rejects an import-map alias that renames a restricted runtime module", async () => {
     const tmpDir = await makeTempDir();
     await fs.writeTextFile(

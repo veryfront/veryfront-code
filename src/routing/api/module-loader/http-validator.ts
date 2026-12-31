@@ -110,6 +110,12 @@ const UNVALIDATED_SUBPROCESS_LOADER_MODULES = new Set([
  * comparison is too.
  */
 export function restrictedRuntimeModuleReason(specifier: string): string | null {
+  // Check authored names before linkage turns public package imports into file URLs.
+  if (
+    specifier === "#veryfront" || specifier.startsWith("#veryfront/") || /^file:/i.test(specifier)
+  ) {
+    return "Use a public Veryfront import or a project-relative path";
+  }
   const normalized = specifier.toLowerCase();
   if (CODE_EVALUATION_MODULES.has(normalized)) {
     return `importing "${specifier}" enables code evaluation that cannot be checked against the remote import allow-list`;
