@@ -1,4 +1,8 @@
-import type { AgentSecurityConfig } from "#veryfront/agent/agent-security-config.ts";
+import {
+  type AgentSecurityConfig,
+  readStreamMasking,
+} from "#veryfront/agent/agent-security-config.ts";
+import { filterOutputPII } from "../middleware/security/validator.ts";
 import {
   type HostedInferenceAuthorityOwner,
   inheritHostedChildInferenceAuthority,
@@ -138,6 +142,7 @@ export type HostedChildForkExecutionRunContextFactoryInput<
   description: string;
   instrumentation?: HostedChildForkExecutionInstrumentation<TAttributes>;
   pendingToolLogWriter?: { warn: (message: string, metadata?: Record<string, unknown>) => void };
+  filterErrorMessage?: (message: string) => string;
 };
 
 /**
@@ -235,6 +240,7 @@ function createForkRunContext<
       description: input.description,
     },
     pendingToolLogWriter: input.pendingToolLogWriter,
+    filterErrorMessage: input.filterErrorMessage,
   });
 }
 
@@ -613,6 +619,7 @@ export async function executeHostedChildForkWithPreparedTools<
     description: input.description,
     instrumentation: input.instrumentation,
     pendingToolLogWriter: input.pendingToolLogWriter,
+    filterErrorMessage: readStreamMasking(input.security) ? filterOutputPII : undefined,
   };
   const runContext = runWithHostedRunEventWriterCapability(
     runEventWriterCapability,

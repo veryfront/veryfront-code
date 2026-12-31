@@ -291,10 +291,17 @@ const EMAIL_MATCHER = privateMatcher(emailPattern());
  * Masking runs on every string of a structured answer, so compile each pattern
  * once. {@link replaceShared} resets `lastIndex` before each use.
  */
-const PII_MATCHERS = mapPrivateArray(PII_REPLACEMENTS, ({ pattern, label, accept }) => ({
-  matcher: privateMatcher(pattern),
-  replacement: accept ? (match: string) => (accept(match) ? label : match) : label,
-}));
+const PII_MATCHERS = mapPrivateArray(PII_REPLACEMENTS, ({ pattern, label, accept }) => {
+  const matcher = privateMatcher(pattern);
+  // RegExp replacement reads these flags from the receiver even with a captured exec.
+  defineOwnDataProperty(matcher, "global", matcher.global);
+  defineOwnDataProperty(matcher, "unicode", matcher.unicode);
+  defineOwnDataProperty(matcher, "unicodeSets", matcher.unicodeSets);
+  return {
+    matcher,
+    replacement: accept ? (match: string) => accept(match) ? label : match : label,
+  };
+});
 
 function privateMatcher(pattern: RegExp): RegExp {
   const matcher = new RegExpConstructor(pattern.source, pattern.flags);
