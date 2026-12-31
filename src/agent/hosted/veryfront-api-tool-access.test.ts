@@ -480,14 +480,13 @@ describe("createCachedVeryfrontApiToolVisibility", () => {
     ]);
   });
 
-  it("fails a listing closed on a failed prefetch without fetching again", async () => {
+  it("fetches the profile again after a failed prefetch", async () => {
     let failing = true;
     const { source, fetches } = profileSource({ fail: () => failing });
     const visibility = createCachedVeryfrontApiToolVisibility();
     const input = { source, projectId: "project-1", context: { authToken: "a" } };
 
     await visibility.prefetch(input).settled;
-    assertEquals((await visibility(input))("create_server"), false);
     assertEquals(fetches(), 1);
     failing = false;
     assertEquals((await visibility(input))("create_server"), true);

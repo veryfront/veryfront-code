@@ -31,6 +31,8 @@ type FakeServer = {
   listGate?: Promise<void>;
   /** Holds access profile answers open until released. */
   profileGate?: Promise<void>;
+  /** Answer the next `n` access profile calls with HTTP 400. */
+  failProfiles?: number;
 };
 
 function createFakeServer(): FakeServer {
@@ -75,6 +77,10 @@ function fakeFetch(server: FakeServer): typeof globalThis.fetch {
 
     if (name === PROFILE_TOOL) {
       await server.profileGate;
+      if (server.failProfiles) {
+        server.failProfiles--;
+        return new Response("session required", { status: 400 });
+      }
       return Response.json({
         jsonrpc: "2.0",
         id: body.id,
@@ -355,6 +361,21 @@ describe("hosted remote tool catalog per-run cache", () => {
 
     assertEquals(server.count("tools/list"), 2);
     assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
+  });
+
+  it("requests the access profile again when the early request fails", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: null };
+    const sources = createRun(scope);
+    const context = { ...runContext(scope), runIdBindsToolAuthorization: true };
+    server.failProfiles = 1;
+
+    await withMockFetch(fakeFetch(server), async () => {
+      assertEquals(await prepareStep(sources, context), [RUN_TOOL]);
+    });
+
+    assertEquals(server.count("tools/list"), 1);
+    assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 2);
   });
 
   it("refetches the catalog when the project or branch changes", async () => {

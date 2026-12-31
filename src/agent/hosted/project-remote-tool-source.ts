@@ -828,11 +828,9 @@ function createHostedProjectRemoteToolSourceFromConfig(
           let definitions: ToolDefinition[];
           try {
             definitions = await listing;
-          } catch (error) {
+          } finally {
             // Discovery work never outlives the listing that started it.
             await profile?.settled;
-            profile?.drop();
-            throw error;
           }
           accessProfileToolName = resolveVeryfrontApiToolAccessProfileToolName(definitions);
           return definitions;
