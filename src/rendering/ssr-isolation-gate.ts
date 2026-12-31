@@ -28,6 +28,7 @@ import {
   getProjectRenderStage,
   parseProjectRenderStages,
   PROJECT_RENDER_STAGES_ENV,
+  type ProjectRenderStage,
 } from "./project-render-stage.ts";
 
 export const SSR_ISOLATION_UNAVAILABLE_DETAIL =
@@ -73,6 +74,20 @@ export function unnamedEnvironment(projectId: string | undefined): "preview" | "
   return rendersOnlyInWorker({ projectId }) && !isSSRIsolationEnabled() ? "production" : "preview";
 }
 
+/** Where the pages of a listed project render, for the log. */
+function describeStage(stage: ProjectRenderStage) {
+  const { master, ssr } = getIsolationPosture();
+  const inProcesses = getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false);
+  const inEffect = stage === "check" || master && (stage === "enforced" || inProcesses);
+  const missing = master ? WORKER_ISOLATION_PROCESS_ENV : "WORKER_ISOLATION_ENABLED";
+  return {
+    releases: ssr.effective || inEffect && stage === "enforced" ? "worker" : "server",
+    previews: ssr.effective ? "worker" : "server",
+    separated: false,
+    ...(inEffect ? {} : { missing }),
+  };
+}
+
 /**
  * Say at startup where the pages of each listed project render. No stage covers
  * previews, so none of these projects is separated from the server.
@@ -80,21 +95,11 @@ export function unnamedEnvironment(projectId: string | undefined): "preview" | "
 export function logProjectRenderStages(): void {
   const value = getHostEnv(PROJECT_RENDER_STAGES_ENV);
   if (!value?.trim()) return;
-  const { master, ssr } = getIsolationPosture();
-  const inProcesses = getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false);
   const ignored: string[] = [];
   for (const [projectId, stage] of parseProjectRenderStages(value, ignored)) {
-    const inEffect = stage === "check" || master && (stage === "enforced" || inProcesses);
-    rendererLogger[inEffect ? "info" : "warn"]("Project render stage", {
-      projectId,
-      stage,
-      releases: ssr.effective || inEffect && stage === "enforced" ? "worker" : "server",
-      previews: ssr.effective ? "worker" : "server",
-      separated: false,
-      ...(inEffect ? {} : {
-        missing: master ? WORKER_ISOLATION_PROCESS_ENV : "WORKER_ISOLATION_ENABLED",
-      }),
-    });
+    const described = describeStage(stage);
+    const level = "missing" in described ? "warn" : "info";
+    rendererLogger[level]("Project render stage", { projectId, stage, ...described });
   }
   if (ignored.length > 0) {
     rendererLogger.warn(

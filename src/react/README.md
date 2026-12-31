@@ -139,7 +139,7 @@ if (info.major < 17) {
 ### Link Component
 
 ```typescript
-import { Link } from "veryfront";
+import { Link } from "veryfront/router";
 
 export default function Navigation() {
   return (
@@ -167,7 +167,7 @@ export default function Navigation() {
 ### Head Component
 
 ```typescript
-import { Head } from "veryfront";
+import { Head } from "veryfront/head";
 
 export default function BlogPost({ post }) {
   return (
@@ -190,61 +190,10 @@ export default function BlogPost({ post }) {
 }
 ```
 
-### OptimizedImage Component
-
-```typescript
-import { OptimizedBackgroundImage, OptimizedImage, SimpleOptimizedImage } from "veryfront/react";
-
-export default function Gallery() {
-  return (
-    <div className="gallery">
-      {/* Responsive image with multiple sizes */}
-      <OptimizedImage
-        src="/images/hero.jpg"
-        alt="Hero image"
-        width={1200}
-        height={630}
-        sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
-        formats={["avif", "webp", "jpeg"]}
-        loading="lazy"
-      />
-
-      {/* Eager loading for above-the-fold */}
-      <OptimizedImage
-        src="/images/logo.png"
-        alt="Logo"
-        width={200}
-        height={100}
-        loading="eager"
-        priority
-      />
-
-      <SimpleOptimizedImage
-        src="/images/card.jpg"
-        alt="Card"
-        width={640}
-        height={360}
-        sizes="(max-width: 768px) 100vw, 320px"
-        format="webp"
-      />
-
-      {/* Background image */}
-      <OptimizedBackgroundImage
-        src="/images/background.jpg"
-        width={1920}
-        className="hero-section"
-      >
-        <h1>Welcome</h1>
-      </OptimizedBackgroundImage>
-    </div>
-  );
-}
-```
-
 ### MDXProvider
 
 ```typescript
-import { MDXProvider } from "veryfront";
+import { MDXProvider } from "veryfront/mdx";
 
 // Custom components for MDX
 const components = {

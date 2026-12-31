@@ -64,7 +64,7 @@ describe("agent/ag-ui-chunk-encoder", () => {
     ]);
   });
 
-  it("omits customer USD from initial, chunk and finish usage metadata", () => {
+  it("keeps internal provider costs and customer credits while omitting customer USD", () => {
     const customerUsd = {
       costUsd: 1,
       veryfrontInputChargeUsd: 0.2,
@@ -72,11 +72,16 @@ describe("agent/ag-ui-chunk-encoder", () => {
       veryfrontChargeUsd: 0.5,
       veryfrontBilledUsd: 1,
     };
-    const costs = { providerInputCostUsd: 0.1, providerOutputCostUsd: 0.2, providerCostUsd: 0.3 };
+    const providerCosts = {
+      providerInputCostUsd: 0.1,
+      providerOutputCostUsd: 0.2,
+      providerCostUsd: 0.3,
+    };
     const encoder = createAgUiChunkEncoder<"text" | "finish">({
       timing: { nowMs: null, epochMs: null },
       initialMetadata: { ...customerUsd, model: "custom/model" },
-      getMetadataFromChunk: (chunk) => chunk === "text" ? { ...customerUsd, ...costs } : null,
+      getMetadataFromChunk: (chunk) =>
+        chunk === "text" ? { ...customerUsd, ...providerCosts, costCredits: 5 } : null,
       getRuntimeEvents: (chunk) =>
         chunk === "text"
           ? [{ type: "text-delta", id: "msg-1", delta: "hello" }]
@@ -85,12 +90,16 @@ describe("agent/ag-ui-chunk-encoder", () => {
 
     assertEquals(encoder.state.metadata, { model: "custom/model" });
     encoder.encode("text");
-    assertEquals(encoder.state.metadata, { model: "custom/model", ...costs });
+    assertEquals(encoder.state.metadata, {
+      model: "custom/model",
+      ...providerCosts,
+      costCredits: 5,
+    });
     const events = encoder.encode("finish");
     assertEquals(events.at(-1)?.payload.value, { totalUsage: { costCredits: 0 } });
     assertEquals(encoder.finalize(null).at(-1), {
       event: "RunFinished",
-      payload: { metadata: { model: "custom/model", ...costs, costCredits: 0 } },
+      payload: { metadata: { model: "custom/model", ...providerCosts, costCredits: 0 } },
     });
   });
 

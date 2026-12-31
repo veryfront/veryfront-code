@@ -2418,7 +2418,8 @@ export class WorkerPool {
 
   /** End the project's provisional renders of this kind, so that they count for no limit. */
   private giveWayInProject(projectKey: string, kind: WorkerWorkKind): void {
-    for (const [workerKey, entry] of [...this.pool]) {
+    // A copy, as the loop ends workers.
+    for (const [workerKey, entry] of Array.from(this.pool)) {
       if (
         entry.givesWay && !isEnding(entry) && entry.activeRequests > 0 &&
         entry.projectKey === projectKey && entry.kind === kind
@@ -3638,7 +3639,8 @@ export class WorkerPool {
       if (!isHeapUnderPressure(heapUsedPercent)) return;
 
       let gave = false;
-      for (const [workerKey, entry] of [...this.pool]) {
+      // A copy, as the loop ends workers.
+      for (const [workerKey, entry] of Array.from(this.pool)) {
         if (isEnding(entry)) continue;
         gave = this.giveWayForMemory(workerKey, entry, "host_memory_pressure") || gave;
       }

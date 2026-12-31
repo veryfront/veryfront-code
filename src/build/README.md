@@ -1,6 +1,6 @@
 # Build Module
 
-This is the module overview and public API reference for `src/build/`.
+This is the module overview and API reference for `src/build/`.
 For the user-facing build and deployment procedure, see
 [Build and deploy](../../docs/guides/deploying.md). For the cross-module design,
 see [Build pipeline](../../docs/architecture/14-build-pipeline.md).
@@ -26,9 +26,10 @@ module. Build resolves the `CSSProcessor`, `CSSOptimizationEngine`, and
 not import vendor engines or substitute a local fallback when a requested
 contract is unavailable.
 
-## Public package surface
+## Module surface
 
-Applications import the supported package API from `veryfront/build`:
+The CLI and the framework import this API from `#veryfront/build`. It is not a
+package export, so projects run it through the `veryfront build` command:
 
 | Export                                  | Contract                                                   |
 | --------------------------------------- | ---------------------------------------------------------- |
@@ -42,7 +43,7 @@ Applications import the supported package API from `veryfront/build`:
 `BuildOptions` and `BuildStats` are exported from `veryfront/server`. The MDX
 compiler types (`CompileOptions`, `CompileResult`, `MDXFrontmatter`) are
 exported from `./compiler/mdx-compiler/index.ts` and are not part of the
-`veryfront/build` surface.
+`#veryfront/build` surface.
 
 Files below `src/build/production-build/` and `src/build/bundler/` are
 maintainer internals; they are not additional package entry points.
@@ -50,7 +51,7 @@ maintainer internals; they are not additional package entry points.
 ## Production build API
 
 ```typescript
-import { buildProduction } from "veryfront/build";
+import { buildProduction } from "#veryfront/build";
 import type { BuildOptions, BuildStats } from "veryfront/server";
 
 const options: BuildOptions = {

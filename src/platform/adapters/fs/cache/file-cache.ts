@@ -223,7 +223,8 @@ export class FileCache {
     });
   }
 
-  private getImmutableL1Ttl(): number {
+  /** Effective lifetime of the process-local tier; `0` means it is disabled. */
+  getImmutableL1Ttl(): number {
     // A non-finite lifetime would either stamp entries that never expire
     // (Infinity) or defeat every comparison it feeds (NaN), so it falls back
     // to the process-wide default. Before backend initialization, fail closed

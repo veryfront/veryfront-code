@@ -1,3 +1,4 @@
+import type { AgentRunRuntimeContext } from "#veryfront/agent/runtime/run-runtime-context.ts";
 import type { AgentRunModelCallCaptureReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
 import { createConversationRunMirror } from "#veryfront/agent/conversation/run-mirror.ts";
 import { createConversationRunEventQueueController } from "#veryfront/agent/conversation/durable.ts";
@@ -28,10 +29,12 @@ import {
   createPrivateDeferred,
   resolvePrivatePromise,
 } from "#veryfront/security/private-promise.ts";
+import { privateTextToLowerCase } from "#veryfront/security/private-text.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 export { getProjectEventPersistenceSchema } from "#veryfront/agent/hosted/event-persistence-contract.ts";
 import type { RuntimeRunAgentInput } from "./schema.ts";
 
+const randomUUID = crypto.randomUUID.bind(crypto);
 const ObjectFreeze = Object.freeze;
 const Apply = Reflect.apply;
 const ThrowIfAborted = AbortSignal.prototype.throwIfAborted;
@@ -39,6 +42,7 @@ const AddEventListener = EventTarget.prototype.addEventListener;
 const AbortReason = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "reason")!.get!;
 const IsAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!;
 const AbortSignalTimeout = AbortSignal.timeout;
+const AbortSignalAny = AbortSignal.any;
 const checkSignal = (signal: AbortSignal) => Apply(ThrowIfAborted, signal, []);
 
 /** Created only by authenticated ingress; the execution input carries no credential. */
@@ -49,9 +53,11 @@ export function createProjectEventWriter(input: {
   projectId: string;
   threadId: string;
   token: string;
+  leaseOnly?: boolean;
   latestEventId: number;
   latestExternalEventSequence: number;
 }) {
+  const canonicalRunId = privateTextToLowerCase(input.canonicalRunId);
   const fetch = createVeryfrontApiOriginBoundOutboundFetch(input.apiUrl);
   const capability = createHostedRunEventWriterCapability({
     apiUrl: input.apiUrl,
@@ -112,7 +118,7 @@ export function createProjectEventWriter(input: {
     checkSignal(callSignal);
     if (
       r.occurrenceId !== call.occurrenceId || r.toolCallId !== call.toolCallId ||
-      r.runId !== input.canonicalRunId || r.projectId !== input.projectId
+      privateTextToLowerCase(r.runId) !== canonicalRunId || r.projectId !== input.projectId
     ) throw new Error("Foreign project tool admission");
     return r;
   };
@@ -126,18 +132,21 @@ export function createProjectEventWriter(input: {
     canonicalRunId: input.canonicalRunId,
     projectId: input.projectId,
   });
-  const flush = async () => {
+  const flush = async (deadline?: AbortSignal) => {
     if (closed) throw new Error("Project event writer is closed");
     if (!signal) throw new Error("Project writer lifetime is unbound");
     const aborted = Apply(IsAborted, signal, []) as boolean;
-    const snapshot = await mirror.flush(
-      {
-        abortSignal: aborted
-          ? Apply(AbortSignalTimeout, AbortSignal, [30_000]) as AbortSignal
-          : signal,
-        waitForRetries: true,
-      },
-    );
+    let abortSignal = signal;
+    if (deadline) {
+      abortSignal = Apply(AbortSignalAny, AbortSignal, [[signal, deadline]]) as AbortSignal;
+    } else if (aborted) {
+      abortSignal = Apply(AbortSignalTimeout, AbortSignal, [30_000]) as AbortSignal;
+    }
+    const snapshot = await mirror.flush({
+      abortSignal,
+      waitForRetries: true,
+      throwOnTimeoutRetry: deadline !== undefined,
+    });
     if (!aborted) assertActive();
     if (snapshot.disabled || snapshot.pendingEventCount !== 0) {
       throw new Error("Project event append failed");
@@ -177,6 +186,7 @@ export function createProjectEventWriter(input: {
       admit,
     );
   };
+  let entryAcknowledged = false;
   let persistenceTail = resolvePrivatePromise();
   const serialize = <T>(operation: () => Promise<T>): Promise<T> => {
     const current = chainPrivatePromise(persistenceTail, operation, operation);
@@ -199,7 +209,29 @@ export function createProjectEventWriter(input: {
       if (Apply(IsAborted, value, [])) abort();
     },
     executeTool,
-    flush: () => serialize(flush),
+    persistProjectEntry: input.leaseOnly ? undefined : (context: AgentRunRuntimeContext) => {
+      return serialize(async () => {
+        assertActive();
+        if (entryAcknowledged || context.runId !== canonicalRunId) {
+          throw new Error("Invalid project runtime entry");
+        }
+        const event = coerceWireEvent("RuntimeEventRecorded", {
+          runtime: "veryfront",
+          kind: "runtime_context",
+          value: context,
+        });
+        mirror.enqueue([event as ConversationRunEvent], {
+          runtimeObservations: [{
+            eventIndex: 0,
+            observation: { version: 1, kind: "execution_entry", occurrenceId: randomUUID() },
+          }],
+        });
+        // Entry is a pre-response barrier. Never hold the request for the session lifetime.
+        await flush(Apply(AbortSignalTimeout, AbortSignal, [30_000]) as AbortSignal);
+        entryAcknowledged = true;
+      });
+    },
+    flush: () => serialize(() => flush()),
     persistRunEvent(event: AgentRunEvent): Promise<AgentRunModelCallCaptureReceipt | undefined> {
       return serialize<AgentRunModelCallCaptureReceipt | undefined>(async () => {
         if (
@@ -226,6 +258,11 @@ export function createProjectEventWriter(input: {
           if (event.type !== "RUN_STARTED") await flush();
           return;
         }
+        // The framework still sends the public context over SSE after the durable append.
+        if (
+          entryAcknowledged && event.type === "RUNTIME_EVENT_RECORDED" &&
+          event.kind === "runtime_context"
+        ) return;
         if (event.type === "TOOL_CALL_START" && !observed && !occurrenceId) {
           throw new Error("Project tool start lacks private occurrence");
         }

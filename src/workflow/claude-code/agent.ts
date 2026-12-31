@@ -183,7 +183,8 @@ export async function executeAgent(
         if (config.debug) {
           logger.info("Complete:", {
             turns: message.num_turns,
-            cost: message.total_cost_usd,
+            // The Claude Code SDK reports internal provider cost in USD. Veryfront billing is separate.
+            claudeCodeSdkInternalProviderCostUsd: message.total_cost_usd,
             duration: message.duration_ms,
           });
         }

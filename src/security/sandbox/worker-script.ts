@@ -3815,12 +3815,15 @@ async function consumeSSRByteStream(
 
 /**
  * Render a page from host-prepared modules: nothing is imported from disk, and
- * React is the renderer's own instance, published before any module runs.
+ * React is the renderer's own instance, published before any module runs. The
+ * first render in a worker can load the framework's contexts too late to provide
+ * them. It is then repeated, at most once for each context.
  */
 async function renderPreparedPage(
   req: RenderSSRRequest,
   renderer: Readonly<IsolatedSsrRenderer>,
-): Promise<{ stream: ReadableStream<Uint8Array>; head: () => IsolatedHeadRegistration[] }> {
+  execution: SSRExecutionContext,
+): Promise<SSRRenderOutput> {
   survivesUnhandledFaults = true;
   const react = renderer.react;
   if (!react || !req.pageModule || !req.layoutModules || !req.pageRender) {
@@ -3856,24 +3859,33 @@ async function renderPreparedPage(
     );
   }
 
-  const composed = composeIsolatedPage(
-    react as Parameters<typeof composeIsolatedPage>[0],
-    page,
-    req.pageProps,
-    layouts,
-    req.layoutProps,
-    req.pageRender,
-  );
-  const stream = await renderer.renderToReadableStream(composed.element, {
-    identifierPrefix: "vf",
-    ...(req.pageRender.nonce ? { nonce: req.pageRender.nonce } : {}),
-  });
-  return { stream, head: composed.headRegistrations };
+  while (true) {
+    const composed = composeIsolatedPage(
+      react as Parameters<typeof composeIsolatedPage>[0],
+      page,
+      req.pageProps,
+      layouts,
+      req.layoutProps,
+      req.pageRender,
+    );
+    try {
+      const stream = await renderer.renderToReadableStream(composed.element, {
+        identifierPrefix: "vf",
+        ...(req.pageRender.nonce ? { nonce: req.pageRender.nonce } : {}),
+      });
+      const html = await collectSSRStream(stream, execution);
+      if (composed.missesContext()) continue;
+      return { html, head: composed.headRegistrations(), ignoresQuery: !composed.tookQuery() };
+    } catch (error) {
+      if (!composed.missesContext()) throw error;
+    }
+  }
 }
 
 interface SSRRenderOutput {
   html: string | null;
   head?: IsolatedHeadRegistration[];
+  ignoresQuery?: boolean;
 }
 
 async function renderSSR(
@@ -3892,9 +3904,7 @@ async function renderSSR(
     if (execution.delivery !== "string") {
       throw new NativeError("Prepared page rendering requires string delivery");
     }
-    const prepared = await renderPreparedPage(req, renderer);
-    const html = await collectSSRStream(prepared.stream, execution);
-    return { html, head: prepared.head() };
+    return await renderPreparedPage(req, renderer, execution);
   }
   const createElement = renderer.createElement;
   const renderToReadableStream = renderer.renderToReadableStream;
@@ -3991,7 +4001,7 @@ async function processSSRWorkerRequest(
       throw new NativeError("Worker egress guard is not initialized");
     }
     // A streamed render has no request log, so what it prints stays on the console.
-    const { html, head } = await runWithWorkerConsole(
+    const { html, head, ignoresQuery } = await runWithWorkerConsole(
       request.id,
       () => runWithRenderMark(request.renderMark, () => handleRenderSSR(request, execution)),
       request.consoleLevelMask ?? 0,
@@ -4017,6 +4027,7 @@ async function processSSRWorkerRequest(
         sequence: 0,
         html,
         ...(head ? { head } : {}),
+        ...(ignoresQuery ? { ignoresQuery } : {}),
       };
       sendControlMessage(result);
     }

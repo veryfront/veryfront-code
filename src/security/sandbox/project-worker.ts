@@ -1809,7 +1809,14 @@ export class ProjectWorker {
         return;
       }
       this.updateIdleStatus();
-      pending.resolve({ type: "ssr-result", id, html, ...(head ? { head } : {}) });
+      const ignoresQuery = readOwnDataProperty(message, "ignoresQuery") === true;
+      pending.resolve({
+        type: "ssr-result",
+        id,
+        html,
+        ...(head ? { head } : {}),
+        ...(ignoresQuery ? { ignoresQuery } : {}),
+      });
       return;
     }
 

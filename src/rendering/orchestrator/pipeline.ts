@@ -109,12 +109,14 @@ import {
   startRenderTrial,
   type TrialRenderOptions,
 } from "../project-render-trial.ts";
+import { getProjectRenderStage } from "../project-render-stage.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import { projectExecutionUnavailableDetail, rendersOnlyInWorker } from "../ssr-isolation-gate.ts";
 import { findAppRouterComponents } from "./isolated-app-router.ts";
 import {
   assertIsolatedRenderSupported,
+  buildForLaterVisits,
   renderPageInProjectWorker,
 } from "./isolated-page-render.ts";
 import type {
@@ -1487,7 +1489,10 @@ export class RenderPipeline {
         const page = this.preloadPageModules(pageInfo, cacheResult?.cachedModule, options, signal);
         return { layouts, page };
       };
-      const earlyPreload = isolatedRender || trial ? undefined : preloadOnHost();
+      const needsHost = !isolatedRender && (!trial || trial.isUnlikely);
+      const earlyPreload = needsHost ? preloadOnHost() : undefined;
+      // Nobody awaits it when the worker answers after all.
+      if (trial) earlyPreload?.page.catch(() => {});
 
       let dataFetchingProps: Record<string, unknown> | undefined;
       let resolvedParams: Record<string, string | string[]> = options?.params
@@ -1612,13 +1617,28 @@ export class RenderPipeline {
         );
       };
       const isolatedStart = performance.now();
-      const isolatedOutput = isolatedRender
-        ? { value: await renderIsolated() }
-        : await trial?.run(renderIsolated, options?.abortSignal);
+      const isolatedOutput = isolatedRender ? { value: await renderIsolated() } : await trial?.run(
+        renderIsolated,
+        options?.abortSignal,
+        buildForLaterVisits({
+          pageInfo,
+          nestedLayouts: layoutResult.nestedLayouts,
+          projectDir: this.config.projectDir,
+          adapter: this.config.adapter,
+          config: this.config.config,
+          pageRenderer: this.config.pageRenderer,
+          options: {
+            clientBoundaries,
+            studioEmbed: mergedOptions.studioEmbed,
+            dependencyPinningDependencies: mergedOptions.dependencyPinningDependencies,
+          },
+        }),
+      );
       if (isolatedOutput) {
-        // The project's process gets the whole query and doesn't report what it read.
-        queryReads.markDependent();
-        const { ssrResult, pageBundle } = isolatedOutput.value;
+        const { ssrResult, pageBundle, ignoresQuery } = isolatedOutput.value;
+        // The worker watched the router. Without its word the page counts as dependent.
+        const onQueryTaken = queryReads.watchQuery();
+        if (!ignoresQuery) onQueryTaken();
         timing.ssr = Math.round(performance.now() - isolatedStart);
         const result = assembleRenderResult({
           slug,
@@ -1635,6 +1655,7 @@ export class RenderPipeline {
           headers: responseHeaders,
           cookies: responseCookies,
           serverData,
+          ignoresLeftOutParams: queryReads.ignoresLeftOutParams,
         });
         timing.total = Math.round(performance.now() - pipelineStartTime);
         renderPipelineLog.debug("Complete (project worker)", { slug, timing });
@@ -2091,6 +2112,7 @@ export class RenderPipeline {
       pageInfo.resolvedRouter ? { ...directories, router: pageInfo.resolvedRouter } : directories,
     );
     return await checkIsolatedPage({
+      lasting: getProjectRenderStage(options.projectId) === "trial",
       pageInfo,
       nestedLayouts,
       layoutBundle,

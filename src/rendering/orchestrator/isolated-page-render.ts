@@ -46,6 +46,7 @@ import {
   readIsolatedPageMetadata,
 } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import type { GiveWay } from "../spare-build.ts";
 import type { ProvisionalRender } from "#veryfront/security/sandbox/provisional-render.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
 import {
@@ -118,6 +119,8 @@ export interface IsolatedPageRenderInput {
 export interface IsolatedPageRenderOutput {
   ssrResult: SSRRenderingResult;
   pageBundle: PageBundle;
+  /** Nothing of the page took the query in its worker. */
+  ignoresQuery: boolean;
 }
 
 function pageProps(input: IsolatedPageRenderInput): Record<string, unknown> {
@@ -257,8 +260,14 @@ export interface IsolatedPageModulesInput extends
     "pageInfo" | "nestedLayouts" | "options" | "projectDir" | "adapter" | "config" | "prepareModule"
   > {
   pageRenderer: Pick<PageRenderer, "getRegisteredComponentNames">;
+  /** Set for a try, which takes finished builds only. */
+  provisional?: ProvisionalRender;
   /** Set for a check: no request needs the modules. Receives the project's own code in them. */
   checkedSources?: Map<string, string>;
+  /** Keep the modules for later tries. */
+  lasting?: boolean;
+  /** Set for a build that no visitor waits for. */
+  giveWay?: GiveWay;
 }
 
 /**
@@ -282,6 +291,9 @@ export async function prepareIsolatedPageModules(
       content: contentInputs(input),
       clientBoundaries: input.options.clientBoundaries,
       background: input.checkedSources !== undefined,
+      finishedOnly: input.provisional !== undefined,
+      lasting: input.lasting,
+      giveWay: input.giveWay,
       sources: input.checkedSources,
     }));
   const pagePath = pageFile(input);
@@ -306,8 +318,9 @@ export async function prepareIsolatedPageModules(
     }
   };
   // Before the build, so a content page that does not compile fails with the
-  // compiler's own error.
-  const contentBundle = isContentModulePath(pagePath)
+  // compiler's own error. A build for later visits leaves that to the render, as
+  // this would not give way to visitors.
+  const contentBundle = isContentModulePath(pagePath) && !input.giveWay
     ? (await within(prepareMDXPageBundles(input.pageInfo, input.projectDir, {
       studioEmbed: input.options.studioEmbed,
       abortSignal: signal,
@@ -322,6 +335,19 @@ export async function prepareIsolatedPageModules(
   }
   const prepared = await build(pagePath);
   return { prepared, build, contentBundle, layoutPaths, wrapperPaths, loadingPath, errorPath };
+}
+
+/**
+ * Build a page so that later tries find it. This can wait for a while and has no
+ * abort signal, so `input` holds nothing of the request that asked for it.
+ */
+export function buildForLaterVisits(
+  input: Omit<IsolatedPageModulesInput, "provisional" | "checkedSources">,
+): (giveWay: GiveWay) => Promise<void> {
+  return async (giveWay) => {
+    const modules = await prepareIsolatedPageModules({ ...input, lasting: true, giveWay });
+    if (modules.errorPath) await modules.build(modules.errorPath);
+  };
 }
 
 /**
@@ -434,11 +460,15 @@ export function renderPageInProjectWorker(
 
     // Before the page renders, as on the host: when it fails, so does the
     // request, and the route's error component does not present it.
+    let metadataHasQuery = false;
     const readMetadata = async () => {
       const props = { [ISOLATED_METADATA_KEY]: metadataContext(input) };
       try {
-        const { html } = await render(pagePath, prepared, props, new Map());
-        return readIsolatedPageMetadata(html);
+        const { html, ignoresQuery } = await render(pagePath, prepared, props, new Map());
+        const read = readIsolatedPageMetadata(html);
+        // Only a `generateMetadata` ties the page to its entry, and it gets the query.
+        metadataHasQuery ||= !ignoresQuery || read.entryId !== undefined;
+        return read;
       } catch (error) {
         const refusal = unsupportedImportRefusal(error);
         if (refusal || !(error instanceof ProjectRenderError)) throw refusal ?? error;
@@ -525,6 +555,6 @@ export function renderPageInProjectWorker(
     if (shownErrorPath) {
       throw errorBoundaryRendered(ssrResult.fullHtml, ssrResult.ssrHash, errorBoundaryCause);
     }
-    return { ssrResult, pageBundle };
+    return { ssrResult, pageBundle, ignoresQuery: rendered.ignoresQuery && !metadataHasQuery };
   }, { "render.slug": input.slug, "render.isolated": true });
 }

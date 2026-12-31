@@ -97,6 +97,9 @@ export function contentInputsKey(
 /** A Markdown or MDX file that exists but does not compile. */
 export class ContentCompileError extends Error {}
 
+/** Runs expensive work on one file, now or when there is room for it. */
+export type TakeTurn = <T>(work: () => Promise<T>) => Promise<T>;
+
 /**
  * `snapshot`, with every `.md` and `.mdx` module read as compiled JavaScript.
  * Compiling evaluates nothing, and the bundler checks the result like any other
@@ -107,6 +110,7 @@ export function withCompiledContent(
   projectDir: string,
   /** By absolute path; other files compile with their own frontmatter only. */
   inputs: ReadonlyMap<string, ContentCompileInput> = new Map(),
+  takeTurn: TakeTurn = (work) => work(),
 ): ProjectSourceSnapshot {
   const compiled = new Map<string, Promise<string>>();
   // The bundler reads files outside the work that asked for the build.
@@ -139,7 +143,7 @@ export function withCompiledContent(
     if (!isContentModulePath(file.logicalPath)) return file;
     let contents = compiled.get(file.logicalPath);
     if (contents === undefined) {
-      contents = compile(file);
+      contents = takeTurn(() => compile(file));
       compiled.set(file.logicalPath, contents);
     }
     return { ...file, contents: await contents };
