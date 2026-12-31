@@ -1,6 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertStringIncludes,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { isTenantSourceBuildError } from "#veryfront/errors/tenant-classification.ts";
 import { deleteEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { DEPENDENCY_PINNING_ENV_FLAG } from "../../../release-assets/constants.ts";
 import {
@@ -189,6 +195,28 @@ describe("VeryfrontStrategy", () => {
         `head should not resolve to workflow path, got: ${result.specifier}`,
       );
     });
+  });
+
+  describe("veryfront/react, which the package does not export", () => {
+    for (const target of ["browser", "ssr"] as const) {
+      it(`refuses it by name for ${target}`, () => {
+        const error = assertThrows(() =>
+          strategy.rewrite(makeInfo("veryfront/react"), makeCtx({ target }))
+        );
+        assert(isTenantSourceBuildError(error));
+        assertStringIncludes(
+          (error as Error).message,
+          'Cannot import "veryfront/react" (in pages/index.tsx)',
+        );
+      });
+
+      it(`leaves a dynamic import and the paths below it alone for ${target}`, () => {
+        const ctx = makeCtx({ target });
+        const dynamic = { ...makeInfo("veryfront/react"), isDynamic: true };
+        assert(strategy.rewrite(dynamic, ctx).specifier !== null);
+        assert(strategy.rewrite(makeInfo("veryfront/react/head"), ctx).specifier !== null);
+      });
+    }
   });
 
   describe("internal import-map resolution", () => {

@@ -30,11 +30,7 @@ function getVeryfrontSsrImportMap(): Record<string, string> {
   // the React hooks (useWorkflowStart, useWorkflowList, useWorkflow, useApproval).
   const workflowReact = `${base}/workflow/react/index.js${ssr}`;
 
-  // veryfront/react is a barrel that re-exports all browser-side modules.
-  const react = `${base}/react/public.js${ssr}`;
-
   return {
-    "veryfront/react": react,
     "veryfront/head": head,
     "veryfront/router": router,
     "veryfront/context": context,
@@ -44,6 +40,8 @@ function getVeryfrontSsrImportMap(): Record<string, string> {
     "veryfront/chat": chat,
     "veryfront/mdx": mdx,
     "veryfront/workflow": workflowReact,
+    // Not package exports. The host resolves the imports of a stored MDX page
+    // through this map only, and such pages may still name these paths.
     "veryfront/react/head": head,
     "veryfront/react/router": router,
     "veryfront/react/context": context,
