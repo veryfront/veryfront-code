@@ -1,0 +1,178 @@
+/**
+ * A page render whose result the host may still throw away and repeat.
+ *
+ * Until the host has decided, the render may only send requests that can be
+ * repeated: GET and HEAD. The host alone decides, from its own record. A
+ * request carries the mark of its render so that the gateway can tell the
+ * renders of one worker apart. The mark decides nothing else.
+ *
+ * @module security/sandbox/provisional-render
+ */
+
+/** Why the gateway refused a request. */
+export type RefusedWrite =
+  /** Its render, or another one in the worker, was not decided yet. */
+  | "undecided"
+  /** Its render had been thrown away, or could have been. */
+  | "discarded";
+
+/** What the caller of a render gets once one of its requests was refused. */
+export class ProvisionalWriteError extends Error {
+  override name = "ProvisionalWriteError";
+
+  constructor() {
+    super("The render sent a request that cannot be repeated");
+  }
+}
+
+type RenderState = "undecided" | "accepted" | "discarded" | "refused";
+
+export class ProvisionalRender {
+  /** Names the render to the gateway. Never logged or shown. */
+  readonly mark = `${crypto.randomUUID()}${crypto.randomUUID()}`;
+  readonly #refusal = new AbortController();
+  readonly #gates = new Set<ProvisionalRenderGate>();
+  #state: RenderState = "undecided";
+  #begun = false;
+  #hasBegun: (() => boolean) | undefined;
+
+  get state(): RenderState {
+    return this.#state;
+  }
+
+  /** Aborts when a request of the render's worker is refused before the decision. */
+  get signal(): AbortSignal {
+    return this.#refusal.signal;
+  }
+
+  /** Whether project code may have run for this render. */
+  get begun(): boolean {
+    this.#begun ||= this.#hasBegun?.() ?? false;
+    return this.#begun;
+  }
+
+  /**
+   * Accept the result: from here on it is never repeated, and the render may
+   * send anything. False when it has to be thrown away instead.
+   */
+  accept(): boolean {
+    if (this.#state === "undecided") this.#state = "accepted";
+    return this.#state === "accepted";
+  }
+
+  /** Throw the result away. The render's workers take no other render. */
+  discard(): void {
+    if (this.#state !== "undecided") return;
+    this.#state = "discarded";
+    for (const gate of this.#gates) gate.close();
+  }
+
+  /** @internal The worker of `gate` gets the render. */
+  dispatchTo(gate: ProvisionalRenderGate, hasBegun: () => boolean): void {
+    this.#gates.add(gate);
+    // An earlier worker of the same render may have run code already.
+    const before = this.begun;
+    this.#hasBegun = () => before || hasBegun();
+  }
+
+  /** @internal */
+  refuse(): void {
+    if (this.#state !== "undecided") return;
+    this.#state = "refused";
+    this.#refusal.abort(new ProvisionalWriteError());
+  }
+}
+
+export interface ProvisionalRenderGateEvents {
+  /** The worker must take no other render. `lingers` while accepted ones may still send. */
+  onClose: (lingers: boolean) => void;
+  onRefused: (reason: RefusedWrite) => void;
+}
+
+/** The host's record of the provisional renders in one worker. */
+export class ProvisionalRenderGate {
+  readonly #renders = new Map<string, ProvisionalRender>();
+  readonly #events: ProvisionalRenderGateEvents;
+  #closed = false;
+  #writes = 0;
+
+  constructor(events: ProvisionalRenderGateEvents) {
+    this.#events = events;
+  }
+
+  /** Requests other than GET and HEAD that are on their way. */
+  get activeWrites(): number {
+    return this.#writes;
+  }
+
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  add(render: ProvisionalRender, hasBegun: () => boolean): void {
+    this.#renders.set(render.mark, render);
+    render.dispatchTo(this, hasBegun);
+  }
+
+  /** Whether the gateway may send a request. Any other request ends all undecided renders. */
+  admitsRequest(method: string, mark: string | null): boolean {
+    if (method === "GET" || method === "HEAD") return true;
+    const render = mark === null ? undefined : this.#renders.get(mark);
+    if (!render) return this.admitsUnmarked();
+    if (render.state === "accepted") return true;
+    this.#refuse(render.state === "undecided" ? "undecided" : "discarded");
+    return false;
+  }
+
+  /**
+   * Whether the gateway may pass on something that names no render, such as
+   * bytes of a raw connection. After a render was thrown away, that render
+   * could be sending them.
+   */
+  admitsUnmarked(): boolean {
+    const undecided = this.#undecided().length > 0;
+    if (!undecided && !this.#closed) return true;
+    this.#refuse(undecided ? "undecided" : "discarded");
+    return false;
+  }
+
+  /** Count a request that was let through until it ends. */
+  trackWrite(method: string, ended: Promise<void>): void {
+    if (method === "GET" || method === "HEAD") return;
+    this.#writes++;
+    const done = () => {
+      this.#writes--;
+    };
+    void ended.then(done, done);
+  }
+
+  /** Take no other render, because one was thrown away. */
+  close(): void {
+    this.#close(this.#undecided().length > 0);
+  }
+
+  #close(anyMayBeAccepted: boolean): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    const accepted = [...this.#renders.values()].some(({ state }) => state === "accepted");
+    this.#events.onClose(accepted || anyMayBeAccepted);
+  }
+
+  /** Note which renders have begun before the worker's own state is gone. */
+  workerEnds(): void {
+    for (const render of this.#undecided()) void render.begun;
+  }
+
+  #undecided(): ProvisionalRender[] {
+    return [...this.#renders.values()].filter(({ state }) => state === "undecided");
+  }
+
+  #refuse(reason: RefusedWrite): void {
+    this.#events.onRefused(reason);
+    if (reason === "discarded") return;
+    const undecided = this.#undecided();
+    // The caller of each render asks what its worker does as soon as it ends.
+    this.#close(false);
+    for (const render of undecided) render.refuse();
+  }
+}

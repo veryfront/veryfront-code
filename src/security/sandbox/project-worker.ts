@@ -45,6 +45,7 @@ import {
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
 import { startWorkerEgressBroker, type WorkerEgressBroker } from "./worker-egress-guard.ts";
 import type { ResolveWorkerHost } from "./worker-egress-types.ts";
+import { type ProvisionalRender, ProvisionalRenderGate } from "./provisional-render.ts";
 import type { WorkerPermissions } from "./worker-permissions.ts";
 import { type ProjectRunnerPermissions, ProjectRunnerProcess } from "./project-runner-process.ts";
 import { createWorkerReadScopeGenerationAudit } from "./worker-read-scope.ts";
@@ -330,6 +331,11 @@ export interface ProjectWorkerOptions {
   workerScriptUrl?: string;
   /** Extension-owned renderer module imported only for isolated SSR requests. */
   isolatedSsrRendererModuleUrl?: string;
+  /**
+   * Lets the worker take provisional renders. Called once when it must take no
+   * other render; `lingers` while accepted ones may still send requests.
+   */
+  onProvisionalClose?: (lingers: boolean) => void;
   /** Override for deterministic egress resolution tests. */
   egressResolveHost?: ResolveWorkerHost;
   /** Host-owned policy snapshot. Project code must never be able to change it. */
@@ -392,6 +398,8 @@ class PendingRequests extends Map<string, PendingRequest> {
 
 /** Per-request options for {@link ProjectWorker.execute}. */
 export interface ProjectWorkerExecuteOptions {
+  /** The render that this `render-ssr` request is part of, if it is provisional. */
+  provisional?: ProvisionalRender;
   hostServices?: WorkerHostServices;
   /**
    * Cancels an API route or work request: the worker is told to stop that request and
@@ -681,6 +689,7 @@ export class ProjectWorker {
   private egressResolveHost?: ResolveWorkerHost;
   private readonly allowInternalEgress: boolean;
   private egressBroker: WorkerEgressBroker | null = null;
+  private readonly renderGate: ProvisionalRenderGate | undefined;
   private shutdownPromise: Promise<void> | null = null;
   private _requestCount = 0;
   private _lastActivityAt = Date.now();
@@ -705,6 +714,14 @@ export class ProjectWorker {
       throw new TypeError("Project worker allowInternalEgress must be a boolean");
     }
     this.allowInternalEgress = options.allowInternalEgress;
+    const { onProvisionalClose } = options;
+    this.renderGate = onProvisionalClose && new ProvisionalRenderGate({
+      onClose: onProvisionalClose,
+      onRefused: (reason) =>
+        this.runInContext(() =>
+          logger.warn("Worker request refused for a provisional render", { reason })
+        ),
+    });
   }
 
   get status(): WorkerStatus {
@@ -803,6 +820,7 @@ export class ProjectWorker {
           undefined,
           runnerProcess ? "unix" : "tcp",
           runnerProcess?.reserveSocketDirectory(),
+          this.renderGate,
         );
       } catch (error) {
         runnerProcess?.terminate();
@@ -937,6 +955,12 @@ export class ProjectWorker {
             }),
           );
         }
+        const { provisional } = options;
+        if (provisional && (request.type !== "render-ssr" || !this.renderGate)) {
+          return Promise.reject(
+            INVALID_ARGUMENT.create({ detail: "This worker takes no provisional render" }),
+          );
+        }
         const signal = isCancellableRequest(request) ? options.signal : undefined;
         if (signal?.aborted) {
           const reason: unknown = signal.reason;
@@ -994,11 +1018,13 @@ export class ProjectWorker {
           this.pending.set(requestId, entry);
           if (entry.consoleLogger) this.rememberConsole(requestId, entry);
           try {
+            if (provisional) this.renderGate?.add(provisional, this.runsProjectCode(this.worker));
             if (ssr) this.postSSRExecutionOpen(requestId, ssr);
             this.postToWorker(
               hasRequestConsole(request)
                 ? {
                   ...request,
+                  ...(provisional ? { renderMark: provisional.mark } : {}),
                   consoleLevelMask: entry.consoleLogger ? getWorkerConsoleLevelMask() : 0,
                 }
                 : request,
@@ -1397,6 +1423,13 @@ export class ProjectWorker {
 
     const completion = Promise.withResolvers<void>();
     this.shutdownPromise = completion.promise;
+    this.renderGate?.workerEnds();
+    const cutOff = this.renderGate?.activeWrites ?? 0;
+    if (cutOff > 0) {
+      this.runInContext(() =>
+        logger.warn("Worker stopped while a rendered page was sending requests", { cutOff })
+      );
+    }
 
     const worker = this.worker;
     const egressBroker = this.egressBroker;
@@ -1448,6 +1481,18 @@ export class ProjectWorker {
       },
     ).then(() => completion.resolve());
     return completion.promise;
+  }
+
+  /** Whether a request can have reached project code: a runner reports before it loads any. */
+  private runsProjectCode(worker: Worker | ProjectRunnerProcess | null): () => boolean {
+    return () => {
+      if (!(worker instanceof ProjectRunnerProcess)) return true;
+      try {
+        return worker.readMemoryBytes() !== undefined;
+      } catch {
+        return true;
+      }
+    };
   }
 
   private closeControlPort(): void {

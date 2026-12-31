@@ -18,7 +18,16 @@ import {
   __setCompiledBinaryForTests,
   __setFrameworkResolverForTests,
 } from "./isolation-capability.ts";
-import type { ProjectWorker, ProjectWorkerOptions } from "./project-worker.ts";
+import type {
+  ProjectWorker,
+  ProjectWorkerExecuteOptions,
+  ProjectWorkerOptions,
+} from "./project-worker.ts";
+import {
+  ProvisionalRender,
+  ProvisionalRenderGate,
+  ProvisionalWriteError,
+} from "./provisional-render.ts";
 import {
   __resetPoolForTests,
   getWorkerPool,
@@ -216,6 +225,7 @@ class ControlledWorker {
   readonly streamTimers: ReturnType<typeof setTimeout>[] = [];
   status: "idle" | "busy" | "crashed" | "terminated" = "idle";
   readonly requests: WorkerRequest[] = [];
+  readonly renderGate: ProvisionalRenderGate | undefined;
   requestCount = 0;
   terminateCalls = 0;
   healthCheckCalls = 0;
@@ -242,6 +252,8 @@ class ControlledWorker {
     this.requestTimeoutMs = options.requestTimeoutMs;
     this.runner = options.runner;
     this.behavior = behavior;
+    this.renderGate = options.onProvisionalClose &&
+      new ProvisionalRenderGate({ onClose: options.onProvisionalClose, onRefused: () => {} });
   }
 
   private pings = 0;
@@ -266,7 +278,11 @@ class ControlledWorker {
     };
   }
 
-  execute(request: WorkerRequest): Promise<WorkerResponse> {
+  execute(
+    request: WorkerRequest,
+    options?: ProjectWorkerExecuteOptions,
+  ): Promise<WorkerResponse> {
+    if (options?.provisional) this.renderGate?.add(options.provisional, () => true);
     this.requests.push(request);
     this.requestCount++;
     this.status = "busy";
@@ -4867,5 +4883,109 @@ describe("WorkerPool runner selection", () => {
       TypeError,
       "runnerSpareCount must be a non-negative safe integer no greater than 16",
     );
+  });
+});
+
+testSuite("WorkerPool - provisional renders", () => {
+  /** Runs `count` page renders on one worker. */
+  function start(count: number, config: Partial<WorkerPoolConfig & WorkerPoolLimitConfig> = {}) {
+    const controlled = createControlledPool({
+      healthCheckIntervalMs: 600_000,
+      maxConcurrentRequestsPerWorker: 8,
+      maxQueuedRequestsPerProject: 8,
+      requestWallTimeMs: 600_000,
+      ...config,
+    });
+    const execute = (id: string, provisional = new ProvisionalRender()) => {
+      const request = makeSSRRequest(id, { delivery: "string" });
+      const result = controlled.pool.execute("site", ["/tmp"], request, { provisional });
+      result.catch(() => {});
+      return { provisional, result };
+    };
+    const renders = Array.from({ length: count }, (_, index) => execute(`page-${index}`));
+    const worker = latestWorker(controlled.workers, "site");
+    const finish = async (index: number) => {
+      worker.complete(`page-${index}`);
+      await renders[index]!.result;
+    };
+    return { ...controlled, execute, renders, worker, finish };
+  }
+
+  it("keeps the worker 30 seconds for what accepted pages still send", async () => {
+    using time = new FakeTime();
+    const { pool, renders, worker, finish, execute, workers } = start(2);
+    try {
+      await finish(0);
+      assert(renders[0]!.provisional.accept());
+      assertEquals(worker.renderGate!.admitsRequest("POST", renders[1]!.provisional.mark), false);
+      await assertRejects(() => renders[1]!.result, ProvisionalWriteError);
+
+      // The next page does not wait for it.
+      execute("next");
+      assertEquals(worker.requests.length, 2);
+      assertEquals([...workers.values()].flat().length, 2);
+
+      await time.tickAsync(29_000);
+      assertEquals(worker.terminateCalls, 0);
+      assert(worker.renderGate!.admitsRequest("POST", renders[0]!.provisional.mark));
+      // Also when the refused render never ends.
+      await time.tickAsync(1_000);
+      assertEquals(worker.terminateCalls, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("ends the worker at once when no accepted page is left", async () => {
+    const { pool, renders, worker, finish } = start(1);
+    try {
+      await finish(0);
+      renders[0]!.provisional.discard();
+      await settleTurns();
+      assertEquals(worker.terminateCalls, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("ends the worker at once when a refusal leaves no accepted page", async () => {
+    const { pool, renders, worker } = start(1);
+    try {
+      worker.renderGate!.admitsRequest("POST", renders[0]!.provisional.mark);
+      await assertRejects(() => renders[0]!.result, ProvisionalWriteError);
+      await settleTurns();
+      assertEquals(worker.terminateCalls, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("gives the slot to other work before the 30 seconds are over", async () => {
+    const { pool, renders, worker, finish } = start(2, { maxPoolSize: 1, maxWorkersPerProject: 1 });
+    try {
+      await finish(0);
+      await finish(1);
+      renders[0]!.provisional.accept();
+      renders[1]!.provisional.discard();
+      assertEquals(worker.terminateCalls, 0);
+      const route = pool.execute("routes", ["/tmp"], makeRequest("route"));
+      route.catch(() => {});
+      await settleTurns();
+      assertEquals(worker.terminateCalls, 1);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it("refuses instead of waiting for a free worker", async () => {
+    const { pool, execute, finish } = start(1, { maxConcurrentRequestsPerWorker: 1 });
+    try {
+      const second = execute("second");
+      await assertRejects(() => second.result, WorkerPoolLimitError);
+      assertEquals(second.provisional.begun, false);
+      await finish(0);
+    } finally {
+      await pool.shutdown();
+    }
   });
 });
