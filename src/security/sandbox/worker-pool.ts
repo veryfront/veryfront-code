@@ -1646,23 +1646,23 @@ export class WorkerPool {
           `Project busy worker thread limit reached (${threadLimit})`,
         );
       }
-      this.getOrCreateWorkerForAdmission(
-        workerKey,
-        readPaths,
-        renderer,
-        projectKey,
-        kind,
-        undefined,
-        true,
-      );
-      entry = this.pool.get(workerKey);
-      if (entry) {
-        const started = entry;
-        // The visitor who came first may be gone before it answers.
-        entry.starting = runWithoutRequestScopedFileCache(() => this.finishStart(started));
-      }
+      // The visitor who came first may be gone before it answers.
+      entry = runWithoutRequestScopedFileCache(() => {
+        this.getOrCreateWorkerForAdmission(
+          workerKey,
+          readPaths,
+          renderer,
+          projectKey,
+          kind,
+          undefined,
+          true,
+        );
+        const created = this.pool.get(workerKey);
+        if (created) created.starting = this.finishStart(created);
+        return created;
+      });
     }
-    if (entry?.starting) throw new WorkerStartingError(entry.starting);
+    if (entry?.starting !== undefined) throw new WorkerStartingError(entry.starting);
   }
 
   /** Whether the worker answers. One that does not is retired, unless something else ended it. */
@@ -2508,7 +2508,8 @@ export class WorkerPool {
     // A copy, as the loop ends workers.
     for (const [workerKey, entry] of Array.from(this.pool)) {
       if (
-        entry.givesWay && !isEnding(entry) && (entry.activeRequests > 0 || entry.starting) &&
+        entry.givesWay && !isEnding(entry) &&
+        (entry.activeRequests > 0 || entry.starting !== undefined) &&
         entry.projectKey === projectKey && entry.kind === kind
       ) this.breachWorker(workerKey, entry, gaveWay());
     }
@@ -2583,7 +2584,7 @@ export class WorkerPool {
       if (isProjectWorkKind(entry.kind) && entry.retirementRequested) continue;
       if (this.isBesideSlots(entry)) continue;
       if (entry.projectKey !== projectKey || entry.kind !== kind) continue;
-      if (entry.activeRequests > 0 || entry.starting) {
+      if (entry.activeRequests > 0 || entry.starting !== undefined) {
         count++;
       }
     }

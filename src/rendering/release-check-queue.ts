@@ -135,8 +135,8 @@ export class ReleaseCheckQueue {
           return done;
         },
       });
+      this.startNext();
     });
-    this.startNext();
     return true;
   }
 

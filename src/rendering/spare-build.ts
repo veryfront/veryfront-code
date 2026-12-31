@@ -175,7 +175,7 @@ export function startSpareBuild(
   build: (giveWay: GiveWay) => Promise<unknown>,
   ended: { skipped(reason: SkippedBuild): void; failed(error: unknown): void },
 ): boolean {
-  if (spareBuild) return false;
+  if (spareBuild !== undefined) return false;
   const run = async () => {
     const shortage = await findShortage();
     if (shortage) return ended.skipped(shortage);

@@ -5042,18 +5042,22 @@ testSuite("WorkerPool - provisional renders", () => {
     it("keep no files of the first visit while one starts", async () => {
       const { pool, execute } = start(0);
       const original = ControlledWorker.prototype.isHealthy;
-      let files: number | undefined;
+      const originalStart = ControlledWorker.prototype.start;
+      const files: (number | undefined)[] = [];
+      const note = () => files.push(getCurrentRequestContext()?.fileCache?.size);
       try {
+        ControlledWorker.prototype.start = () => void note();
         ControlledWorker.prototype.isHealthy = () => {
-          files = getCurrentRequestContext()?.fileCache?.size;
+          note();
           return Promise.resolve(true);
         };
         await runWithProject({ projectSlug: "site", token: "token" }, async () => {
           getCurrentRequestContext()?.fileCache?.set("a", "text");
           await assertRejects(() => execute("early", needsStarted()).result, WorkerStartingError);
         });
-        assertEquals(files, 0);
+        assertEquals(files, [0, 0]);
       } finally {
+        ControlledWorker.prototype.start = originalStart;
         ControlledWorker.prototype.isHealthy = original;
         await pool.shutdown();
       }

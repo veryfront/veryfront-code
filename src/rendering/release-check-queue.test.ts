@@ -220,6 +220,13 @@ describe("rendering/release-check-queue", () => {
       maxPending: 5,
     });
     const seen = Promise.withResolvers<[string | undefined, number | undefined]>();
+    // What follows a check is registered where the queue starts it.
+    const startedWith: (number | undefined)[] = [];
+    const startNext = Reflect.get(queue, "startNext");
+    Reflect.set(queue, "startNext", () => {
+      startedWith.push(getCurrentRequestContext()?.fileCache?.size);
+      Reflect.apply(startNext, queue, []);
+    });
     await runWithRequestContext({ projectSlug: "one", token: "token" }, async () => {
       getCurrentRequestContext()?.fileCache?.set("a", "text");
       assertEquals(getCurrentRequestContext()?.fileCache?.size, 1);
@@ -230,5 +237,6 @@ describe("rendering/release-check-queue", () => {
       await Promise.resolve();
     });
     assertEquals(await seen.promise, ["one", 0]);
+    assertEquals(startedWith[0], 0);
   });
 });
