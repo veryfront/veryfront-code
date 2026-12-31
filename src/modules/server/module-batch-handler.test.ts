@@ -306,7 +306,7 @@ describe(
       }
 
       function extractChildVersion(code: string): string {
-        const match = code.match(/\.\/child\.js\?[^"']*&v=([^"'&]+)/);
+        const match = /\.\/child\.(?:[a-z]+\.)?m?js\?[^"']*&v=([^"'&]+)/.exec(code);
         return match?.[1] ?? "";
       }
 
@@ -888,7 +888,7 @@ describe(
           assertStringIncludes(code, "/*__vf_dependency_pinned__*/");
           assertStringIncludes(
             code,
-            `"/_vf_modules/_pins/${encodedSnapshot}/components/Parent.js"`,
+            `"/_vf_modules/_pins/${encodedSnapshot}/components/Parent.ts.js"`,
           );
           assertEquals(code.includes("?pins="), false);
 
@@ -1047,6 +1047,64 @@ describe(
         assertEquals(firstVersion.length > 0, true);
         assertEquals(secondVersion.length > 0, true);
         assertEquals(firstVersion !== secondVersion, true);
+      });
+
+      for (const ending of ["ts", "tsx", "js", "jsx", "mjs", "mdx"]) {
+        it(`uses exact ${ending} batch entries and child content for SSR versions`, async () => {
+          const adapter = createMockAdapter();
+          adapter.fs.files.set(
+            "/test-project/page.ts",
+            `import { child } from "./child.${ending}";\nexport const page = child;\n`,
+          );
+          adapter.fs.files.set(`/test-project/child.${ending}`, `export const child = "one";\n`);
+
+          const firstResponse = await handleModuleBatch(
+            createBatchRequest("page.ts.js", "ssr=true"),
+            {
+              projectDir: "/test-project",
+              adapter,
+              projectSlug: "test",
+              dev: true,
+            },
+          );
+          assertEquals(firstResponse.status, 200);
+          const firstVersion = extractChildVersion(await firstResponse.text());
+
+          adapter.fs.files.set(`/test-project/child.${ending}`, `export const child = "two";\n`);
+
+          const secondResponse = await handleModuleBatch(
+            createBatchRequest("page.ts.js", "ssr=true"),
+            {
+              projectDir: "/test-project",
+              adapter,
+              projectSlug: "test",
+              dev: true,
+            },
+          );
+          assertEquals(secondResponse.status, 200);
+          const secondVersion = extractChildVersion(await secondResponse.text());
+
+          assertEquals(firstVersion.length > 0, true);
+          assertEquals(secondVersion.length > 0, true);
+          assertEquals(firstVersion !== secondVersion, true);
+        });
+      }
+
+      it("keeps qualified batch roots exact and rejects ambiguous older addresses", async () => {
+        const adapter = createMockAdapter();
+        adapter.fs.files.set("/test-project/page.ts", 'export const marker = "selected";');
+        adapter.fs.files.set("/test-project/page.tsx", 'export const marker = "sibling";');
+        const options = createOptions({ adapter });
+        const exact = await handleModuleBatch(createBatchRequest("page.ts.js"), options);
+        assertEquals(exact.status, 200);
+        const code = await exact.text();
+        assertStringIncludes(code, "selected");
+        assertEquals(code.includes("sibling"), false);
+        const legacy = await handleModuleBatch(createBatchRequest("page.js"), options);
+        assertEquals(legacy.status, 404);
+        adapter.fs.files.delete("/test-project/page.ts");
+        const missing = await handleModuleBatch(createBatchRequest("page.ts.js"), options);
+        assertEquals(missing.status, 404);
       });
 
       it("does not reuse an unchanged root transform after a preview child changes", async () => {

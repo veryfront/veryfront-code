@@ -4300,6 +4300,39 @@ describe("release asset build executor", () => {
     assertCoverageFailure(result, rec, "module-rewrite-failed:pages/");
   });
 
+  for (
+    const [path, suffix] of [
+      ["app/page.tsx", "?query-marker#fragment-marker"],
+      ["pages/index.tsx", "#fragment-marker?query-marker"],
+    ] as const
+  ) {
+    it(`reports only the missing module filename for ${path}`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const records: unknown[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+        if (entry.component === "release-asset-build") records.push(entry.context?.error);
+      });
+      const client = makeClient([{
+        path,
+        content: `import "/_vf_modules/lib/missing.ts.js${suffix}"; export default () => null;`,
+      }], rec);
+      try {
+        const result = await runReleaseAssetBuild(
+          baseInput(client, (source) => Promise.resolve(source)),
+          await tmp(),
+        );
+        assertEquals(result.success, false);
+        const reason = "cannot find 'lib/missing.ts.js'";
+        assertStringIncludes(result.error ?? "", reason);
+        assertEquals(rec.states[0]?.error, result.error);
+        assert(records.includes(reason));
+        assertEquals(JSON.stringify(records).includes("-marker"), false);
+      } finally {
+        unsubscribe();
+      }
+    });
+  }
+
   it("never publishes project modules with unresolved relative imports", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const client = makeClient(
@@ -5153,6 +5186,70 @@ describe("release asset build executor", () => {
     assert(pageUpload.text.includes(`"/_vf/assets/${buttonHash}.js"`));
     assert(!pageUpload.text.includes("/components/Button.js"));
   });
+
+  for (const withSibling of [false, true]) {
+    it(`preserves authored double-extension browser imports with sibling=${withSibling}`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const files = [
+        {
+          path: "pages/index.js",
+          content: 'import { value } from "../lib/helper.ts.js"; export default () => value;',
+        },
+        { path: "lib/helper.ts.js", content: 'export const value = "authored";' },
+        ...(withSibling
+          ? [{ path: "lib/helper.ts", content: 'export const value = "sibling";' }]
+          : []),
+      ];
+      const result = await runReleaseAssetBuild(
+        baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+        await tmp(),
+      );
+      assertEquals(result.success, true, result.error);
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      const helperHash = manifest.modules["lib/helper.ts.js"]?.contentHash;
+      const pageHash = manifest.modules["pages/index.js"]?.contentHash;
+      assertExists(helperHash);
+      assertExists(pageHash);
+      const page = rec.uploads.find((upload) => upload.hash === pageHash);
+      assertExists(page);
+      assertStringIncludes(page.text, `"/_vf/assets/${helperHash}.js"`);
+      assert(manifest.routes["/"]?.modules.includes("lib/helper.ts.js"));
+      assert(!manifest.routes["/"]?.modules.includes("lib/helper.ts"));
+    });
+
+    it(`preserves authored double-extension server imports with sibling=${withSibling}`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const files = [
+        {
+          path: "app/page.tsx",
+          content: 'import Client from "./helper.ts.js"; export default Client;',
+        },
+        {
+          path: "app/helper.ts.js",
+          content: 'export { default } from "./_components/Client.tsx";',
+        },
+        {
+          path: "app/_components/Client.tsx",
+          content: "'use client'; export default function Client() { return null; }",
+        },
+        ...(withSibling
+          ? [{
+            path: "app/helper.ts",
+            content: "export default function Sibling() { return null; }",
+          }]
+          : []),
+      ];
+      const result = await runReleaseAssetBuild(
+        baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+        await tmp(),
+      );
+      assertEquals(result.success, true, result.error);
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      assertEquals(manifest.routes["/"]?.modules, ["app/_components/Client.tsx"]);
+    });
+  }
 
   it("rewrites browser-reachable imports from arbitrary project folders", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };

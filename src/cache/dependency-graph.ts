@@ -16,6 +16,7 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
+import { dirname, join, normalize } from "#veryfront/compat/path/index.ts";
 
 const logger = baseLogger.component("dependency-graph");
 
@@ -223,19 +224,11 @@ export function normalizeSpecifierToPath(
 
 function resolveSourcePath(specifier: string, fromFile: string, projectDir: string): string {
   if (specifier.startsWith("@/")) {
-    return normalizeDependencyPath(`${projectDir}/${specifier.slice(2)}`, fromFile);
+    return normalizeDependencyPath(normalize(join(projectDir, specifier.slice(2))), fromFile);
   }
 
   if (specifier.startsWith("./") || specifier.startsWith("../")) {
-    const fromDir = fromFile.substring(0, fromFile.lastIndexOf("/"));
-    const parts = fromDir.split("/").filter(Boolean);
-
-    for (const part of specifier.split("/").filter(Boolean)) {
-      if (part === "..") parts.pop();
-      else if (part !== ".") parts.push(part);
-    }
-
-    return normalizeDependencyPath(`/${parts.join("/")}`, fromFile);
+    return normalizeDependencyPath(normalize(join(dirname(fromFile), specifier)), fromFile);
   }
 
   if (specifier.startsWith("file://")) {

@@ -55,11 +55,33 @@ async function withModuleServerUrl<T>(tempDir: string, fn: () => Promise<T>): Pr
 }
 
 describe("client/spa/component-loader", () => {
+  it("loads distinct components for colliding source basenames", async () => {
+    await withTempDir(async (tempDir) => {
+      const sources = ["Card.ts", "Card.tsx", "Card.js", "Card.jsx", "Card.mjs", "Card.ts.js"];
+      for (const [index, source] of sources.entries()) {
+        await writeModule(
+          tempDir,
+          `components/${source}.js`,
+          `export default function Card${index}() { return null; }`,
+        );
+      }
+      await withModuleServerUrl(tempDir, async () => {
+        const components = [];
+        for (const source of sources) {
+          const component = await loadComponent(`components/${source}`);
+          assertEquals(component !== null, true, source);
+          components.push(component);
+        }
+        assertEquals(new Set(components).size, sources.length);
+      });
+    }, { prefix: "vf-client-source-identity-" });
+  });
+
   it("loads a module once and reuses the cached component", async () => {
     await withTempDir(async (tempDir) => {
       await writeModule(
         tempDir,
-        "pages/home.js",
+        "pages/home.tsx.js",
         'export default function Page() { return "home"; }',
       );
 
@@ -78,7 +100,7 @@ describe("client/spa/component-loader", () => {
     await withTempDir(async (tempDir) => {
       await writeModule(
         tempDir,
-        "components/Card.js",
+        "components/Card.jsx.js",
         'export default function Card() { return "card"; }',
       );
 
@@ -107,7 +129,7 @@ describe("client/spa/component-loader", () => {
 
           await writeModule(
             tempDir,
-            "layouts/missing.js",
+            "layouts/missing.tsx.js",
             'export default function Layout() { return "layout"; }',
           );
           const recovered = await loadComponent("layouts/missing.tsx");
@@ -140,7 +162,7 @@ describe("client/spa/component-loader", () => {
     `;
 
     await withTempDir(async (tempDir) => {
-      await writeModule(tempDir, "pages/always-fails.js", moduleSource);
+      await writeModule(tempDir, "pages/always-fails.tsx.js", moduleSource);
       globalRecord.__veryfrontComponentImportAttempts = 0;
       delete globalRecord.__veryfrontReleaseAssetModules;
       console.error = () => {};
@@ -181,7 +203,7 @@ describe("client/spa/component-loader", () => {
     await withTempDir(async (tempDir) => {
       await writeModule(
         tempDir,
-        "pages/slow.js",
+        "pages/slow.tsx.js",
         `await new Promise((resolve) => setTimeout(resolve, 30));
          export default function Page() { return "slow"; }`,
       );
@@ -213,7 +235,7 @@ describe("client/spa/component-loader", () => {
 
           await writeModule(
             tempDir,
-            "pages/created-later.js",
+            "pages/created-later.tsx.js",
             'export default function Page() { return "created"; }',
           );
 
@@ -229,7 +251,7 @@ describe("client/spa/component-loader", () => {
     await withTempDir(async (tempDir) => {
       await writeModule(
         tempDir,
-        "pages/home.js",
+        "pages/home.tsx.js",
         'export default function Page() { return "home"; }',
       );
 
@@ -320,7 +342,7 @@ describe("client/spa/component-loader", () => {
 
   it("rejects modules that do not export a React component", async () => {
     await withTempDir(async (tempDir) => {
-      await writeModule(tempDir, "pages/data.js", "export const answer = 42;");
+      await writeModule(tempDir, "pages/data.tsx.js", "export const answer = 42;");
 
       const errors: string[] = [];
       const originalError = console.error;
@@ -355,7 +377,7 @@ describe("client/spa/component-loader", () => {
       for (const [name, wrapper] of Object.entries(wrappers)) {
         await writeModule(
           tempDir,
-          `components/${name}.js`,
+          `components/${name}.tsx.js`,
           `import React from ${react};
          function Component() { return React.createElement("span", null, ${JSON.stringify(name)}); }
          export default ${wrapper};`,

@@ -124,7 +124,7 @@ describe("shared snippet cache", () => {
       assertEquals((await request(ownerId, ownerSlug, undefined, "feature")).status, 404);
       const release = await request(ownerId, ownerSlug, "release-b");
       assertEquals(release.status, 200);
-      assertStringIncludes(await release.text(), "components/label.js");
+      assertStringIncludes(await release.text(), "components/label.ts.js");
       const localScope = snippetScope({ isLocalProject: true });
       await cache.set(
         key(ownerId, localScope),
@@ -148,12 +148,12 @@ describe("shared snippet cache", () => {
         },
       );
       assertEquals(localSSR.status, 200);
-      assertStringIncludes(await localSSR.text(), "label.js?ssr=true&v=");
+      assertStringIncludes(await localSSR.text(), "label.ts.js?ssr=true&v=");
       const owner = await request(ownerId, ownerSlug);
       assertEquals(owner.status, 200);
       const transformed = await owner.text();
       assertStringIncludes(transformed, "Snippet");
-      assertStringIncludes(transformed, "components/label.js");
+      assertStringIncludes(transformed, "components/label.ts.js");
       assertEquals(getCompiledSnippet(hash, ownerId, scope), code);
       assertEquals((await request(ownerId, ownerSlug, "release-a")).status, 404);
       assertEquals((await request(ownerId, ownerSlug, undefined, "feature")).status, 404);

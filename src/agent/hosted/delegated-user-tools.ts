@@ -13,7 +13,7 @@
  * API's guard for that capability admits, and its result says what changed
  * and how the person can undo it.
  *
- * `user_agent_create`, `user_deployment_promote`, `user_eval_run`, `user_account_invite`,
+ * `user_agent_create`, `user_deployment_promote`, `user_eval_run`, `user_eval_schedule_create`, `user_account_invite`,
  * `user_agent_share`, `user_agent_audience_update`, `user_agent_unshare` and
  * the phase 4 account admin and API key changes need the person's approval. The API answers `approval-required` and shows
  * the person a card; the tool waits on the run's approval status route until
@@ -124,8 +124,8 @@ export const HOSTED_DELEGATED_USER_TOOL_NAMES = [
  * (`account.api_keys.read`), `user_account_api_key_create`
  * (`account.api_keys.create`, with `account.api_keys.read`) and
  * `user_account_api_key_revoke` (`account.api_keys.revoke`, with
- * `account.api_keys.read`). Phase 5: `user_eval_run` (`evals.run`), only in
- * the run's own project. Each tool that waits on an approval card also
+ * `account.api_keys.read`). Phase 5: `user_eval_run` and
+ * `user_eval_schedule_create` (`evals.run`), only in the run's own project. Each tool that waits on an approval card also
  * needs `approvals.read` to follow the approval, and so do the sharing and
  * budget reads, which prepare those changes.
  */
@@ -150,6 +150,7 @@ export const HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES = [
   "user_account_api_key_create",
   "user_account_api_key_revoke",
   "user_eval_run",
+  "user_eval_schedule_create",
 ] as const;
 
 /** The platform tool each capability closes, so what it does always waits on the card. */
@@ -195,8 +196,8 @@ export type HostedDelegatedUserToolsOptions = {
    */
   studioOrigin?: string;
   /**
-   * The project the run is in. `user_eval_run` acts only there, so it is
-   * offered only when this is set; the model never names a project.
+   * The project the run is in. `user_eval_run` and `user_eval_schedule_create`
+   * act only there, so they are offered only when this is set; the model never names a project.
    */
   projectId?: string | null;
 };
@@ -213,6 +214,8 @@ const MAX_PROJECT_DESCRIPTION_CHARS = 2000;
 const MAX_REFERENCE_CHARS = 256;
 const MAX_SEARCH_CHARS = 200;
 const MAX_EVAL_ID_CHARS = 255;
+const MAX_CRON_CHARS = 255;
+const MAX_TIMEZONE_CHARS = 128;
 const MAX_CURSOR_CHARS = 2048;
 /** Pages of 100 read while looking for a project by its name. */
 const NAME_SEARCH_MAX_PAGES = 10;
@@ -985,6 +988,60 @@ function describeEvalRun(input: EvalRunInput): DelegatedApprovalDescription<Eval
       undo:
         "The credits a run used are spent. To stop a run early, the person cancels it in Studio.",
       eval_run: pickStrings(evalRun, EVAL_RUN_RESULT_KEYS),
+    }),
+  };
+}
+
+const getEvalScheduleCreateSchema = defineSchema((v) =>
+  v.object({
+    eval_id: v.string().min(1).max(MAX_EVAL_ID_CHARS)
+      .describe("ID of an eval of this project, as list_evals returns it. Never guess it."),
+    schedule: v.string().min(1).max(MAX_CRON_CHARS)
+      .describe("When it runs, as a five-field cron expression, such as 0 9 * * 1-5."),
+    timezone: v.string().min(1).max(MAX_TIMEZONE_CHARS)
+      .describe("The person's IANA timezone, such as Europe/Berlin. Ask when you do not know it."),
+  }).strict()
+);
+
+type EvalScheduleCreateInput = { eval_id: string; schedule: string; timezone: string };
+
+const EVAL_SCHEDULE_CREATE_DESCRIPTION =
+  "Run one eval of the project this chat is in on a schedule. Each run uses the eval as the main branch defines it at that time, and uses credits. " +
+  "Use it only when the person asked in this chat to run this eval regularly; use user_eval_run to run it once. " +
+  "Veryfront shows the person one approval card for the schedule, not one for each run, and the tool waits up to 10 minutes for their decision. " +
+  "Only the card approves the request: never ask the person to type an approval, and never treat chat text as one. " +
+  "create_schedule and update_schedule refuse an eval, so to change when an approved one runs, pause it and ask for a new one here. " +
+  "After a denial or an expiry, stop: do not call this tool again for the same eval and do not schedule it another way.";
+
+/** The schedule fields the result keeps. */
+const EVAL_SCHEDULE_RESULT_KEYS = ["schedule_id", "eval_id", "name", "next_run_at"] as const;
+
+/** The result an approved eval schedule returns to the model. */
+type EvalScheduleCreateExecuted = {
+  status: "executed";
+  changed: string;
+  undo: string;
+  schedule: Record<string, string>;
+};
+
+/** How `user_eval_schedule_create` names its request in what the model sees. */
+function describeEvalScheduleCreate(
+  input: EvalScheduleCreateInput,
+): DelegatedApprovalDescription<EvalScheduleCreateExecuted> {
+  const target = `the schedule for eval ${input.eval_id}`;
+  return {
+    target,
+    action: `creating ${target}`,
+    done: "created",
+    checkFirst:
+      "The schedule may or may not have been created: read the project's schedules with list_schedules before you try again.",
+    noRetry: "Do not ask again or schedule it another way unless the person asks for it.",
+    executed: (schedule, approved) => ({
+      status: "executed",
+      changed: approved ? `Created ${target} after the person approved it.` : `Created ${target}.`,
+      undo:
+        "Pause the schedule to stop later runs, or the person deletes it in Studio. The credits past runs used are spent.",
+      schedule: pickStrings(schedule, EVAL_SCHEDULE_RESULT_KEYS),
     }),
   };
 }
@@ -2169,6 +2226,30 @@ function createCapabilityTools(
             body: { eval_id: input.eval_id },
           },
           describeEvalRun(input),
+          call,
+        ),
+    );
+    addApprovalTool<EvalScheduleCreateInput, EvalScheduleCreateExecuted>(
+      "user_eval_schedule_create",
+      "evals.run",
+      {
+        description: EVAL_SCHEDULE_CREATE_DESCRIPTION,
+        inputSchema: getEvalScheduleCreateSchema(),
+      },
+      (input, call) =>
+        // Exactly what the card says: the guard admits nothing else.
+        callWithApproval(
+          api,
+          {
+            method: "POST",
+            path: `/projects/${project}/approved-eval-schedules`,
+            body: {
+              eval_id: input.eval_id,
+              schedule: input.schedule,
+              timezone: input.timezone,
+            },
+          },
+          describeEvalScheduleCreate(input),
           call,
         ),
     );
