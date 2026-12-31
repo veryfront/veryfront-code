@@ -1,6 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "../../../transforms/mdx/compiler/__tests__/content-processor-setup.ts";
-import { spy } from "#std/testing/mock";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { Semaphore } from "#veryfront/modules/react-loader/ssr-module-loader/concurrency/semaphore.ts";
@@ -147,7 +146,12 @@ describe("rendering/layouts/utils/compiler", () => {
     });
 
     it("compiles in the background one by one, without a place that has a time limit", async () => {
-      using places = spy(Semaphore.prototype, "tryAcquire");
+      let places = 0;
+      const { tryAcquire } = Semaphore.prototype;
+      Semaphore.prototype.tryAcquire = function (...args) {
+        places++;
+        return tryAcquire.apply(this, args);
+      };
       const adapter = createMockAdapter({ "/a.mdx": "a", "/b.mdx": "b" });
       const compile = createMockCompileMDX();
       let running = 0;
@@ -159,12 +163,19 @@ describe("rendering/layouts/utils/compiler", () => {
       };
       const make = () =>
         ["/a.mdx", "/b.mdx"].map((path) => ({ kind: "mdx", path }) as unknown as LayoutItem);
-      const layouts = make();
-      await runInBackground(() => compileMDXLayouts(layouts, compileAlone, adapter));
-      assertEquals(layouts.map(({ bundle }) => bundle?.compiledCode), ["compiled:a", "compiled:b"]);
-      assertEquals(places.calls.length, 0);
-      await compileMDXLayouts(make(), compile, adapter);
-      assertEquals(places.calls.length, 2);
+      try {
+        const layouts = make();
+        await runInBackground(() => compileMDXLayouts(layouts, compileAlone, adapter));
+        assertEquals(layouts.map(({ bundle }) => bundle?.compiledCode), [
+          "compiled:a",
+          "compiled:b",
+        ]);
+        assertEquals(places, 0);
+        await compileMDXLayouts(make(), compile, adapter);
+        assertEquals(places, 2);
+      } finally {
+        Semaphore.prototype.tryAcquire = tryAcquire;
+      }
     });
   });
 });
