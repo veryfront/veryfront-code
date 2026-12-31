@@ -65,6 +65,16 @@ describe("source-qualified release imports", () => {
     );
   });
 
+  it("falls back from a Markdown module address like the module server", () => {
+    assertEquals(
+      resolveKnownModulePath(
+        "/_vf_modules/components/Note.md.js",
+        new Set(["components/Note.tsx"]),
+      ),
+      "components/Note.tsx",
+    );
+  });
+
   it("never resolves a JSON module address to a script", () => {
     assertEquals(
       resolveKnownModulePath("/_vf_modules/lib/data.json.js", new Set(["lib/data.tsx"])),

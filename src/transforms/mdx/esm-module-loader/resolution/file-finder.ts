@@ -103,14 +103,17 @@ export async function resolveModuleFile(
     const readProjectFile = readers?.project ??
       (useLocalPath ? (path: string) => getLocalFs().readTextFile(path) : readExactProjectFile);
     const exact = await tryReadFile(path, readProjectFile);
-    // A native .mjs import names only .mjs files, as in the module server.
-    if (exact || filePathWithoutJs.endsWith(".mjs")) return exact;
+    if (exact) return exact;
   }
   const filePathWithoutExt = hasKnownExt
     ? filePathWithoutJs.replace(/\.(?:[cm]?[jt]sx?|mdx?)$/, "")
     : filePathWithoutJs;
+  // The module server's order. A native .mjs import names only .mjs files,
+  // so it skips the index, which may answer with another ending.
+  const isMjs = filePathWithoutJs.endsWith(".mjs");
+  const fallbackExtensions = isMjs ? [".mjs"] : [...MODULE_EXTENSIONS.slice(0, 4), ".mjs", ".mdx"];
 
-  if (!isFramework && adapter.fs.resolveFile) {
+  if (!isFramework && !isMjs && adapter.fs.resolveFile) {
     for (const prefix of DIRECTORY_PREFIXES) {
       const basePath = prefix + filePathWithoutExt;
       const resolvedPath = await adapter.fs.resolveFile(basePath);
@@ -145,13 +148,13 @@ export async function resolveModuleFile(
     const readProjectFile = readers?.project ?? ((path: string) => localFs.readTextFile(path));
 
     for (const prefix of DIRECTORY_PREFIXES) {
-      for (const ext of MODULE_EXTENSIONS) {
+      for (const ext of fallbackExtensions) {
         const absolutePath = join(normalizedProjectDir, prefix + filePathWithoutExt + ext);
         const result = await tryReadFile(absolutePath, readProjectFile);
         if (result) return result;
       }
 
-      for (const ext of MODULE_EXTENSIONS) {
+      for (const ext of fallbackExtensions) {
         const absolutePath = join(normalizedProjectDir, prefix, filePathWithoutExt, `index${ext}`);
         const result = await tryReadFile(absolutePath, readProjectFile);
         if (result) return result;

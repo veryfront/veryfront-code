@@ -178,6 +178,36 @@ describe("resolveModuleFile", () => {
     }
   }
 
+  it("falls back to .mjs and under src/ like the module server", async () => {
+    const files: Record<string, string> = {
+      "/project/components/Widget.mjs": "mjs source",
+      "/project/src/lib/Tool.mjs": "src mjs source",
+    };
+    const read = (path: string): Promise<string> =>
+      path in files
+        ? Promise.resolve(files[path]!)
+        : Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    const adapter = {
+      ...mockAdapter,
+      fs: { ...mockAdapter.fs, readFile: read, resolveFile: undefined },
+    };
+    const readers = { project: read, framework: () => Promise.resolve("") };
+    const widget = await resolveModuleFile(
+      "_vf_modules/components/Widget.jsx.js",
+      adapter,
+      "/project",
+      readers,
+    );
+    assertEquals(widget?.sourceCode, "mjs source");
+    const tool = await resolveModuleFile(
+      "_vf_modules/lib/Tool.mjs.js",
+      adapter,
+      "/project",
+      readers,
+    );
+    assertEquals(tool?.sourceCode, "src mjs source");
+  });
+
   it("strips a Markdown ending before falling back", async () => {
     const read = (path: string): Promise<string> =>
       path === "/project/components/Note.tsx"

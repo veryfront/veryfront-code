@@ -69,7 +69,11 @@ export function resolveKnownModulePathWithExtensions(
   const sourcePath = qualified || bareScript ? normalized.slice(0, -3) : normalized;
   if (knownPaths.has(sourcePath)) return sourcePath;
 
-  const ownExtension = extensions.find((ext) => sourcePath.endsWith(ext));
+  // A module address names its source ending even where this resolver does
+  // not admit it (`X.md.js`), so its stem follows the module server's rules.
+  const ownExtension = isModuleAddress
+    ? /\.(?:tsx?|jsx?|mjs|mdx?)$/.exec(sourcePath)?.[0]
+    : extensions.find((ext) => sourcePath.endsWith(ext));
   // JSON is data, so a JSON module address never falls back to a script.
   if (isModuleAddress && sourcePath.endsWith(".json")) return null;
   const withoutExt = ownExtension ? sourcePath.slice(0, -ownExtension.length) : sourcePath;
