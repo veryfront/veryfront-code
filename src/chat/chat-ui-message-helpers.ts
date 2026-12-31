@@ -193,6 +193,8 @@ function normalizeBillingMetadata(
     ...(isNonNegativeInteger(value.billableOutputTokens)
       ? { billableOutputTokens: value.billableOutputTokens }
       : {}),
+    // USD fields record internal provider costs. `costUsd` is deprecated and independent
+    // of `providerCostUsd`. Customer charges use `costCredits` below.
     ...(isNonNegativeFiniteNumber(value.costUsd) ? { costUsd: value.costUsd } : {}),
     ...(isNonNegativeFiniteNumber(value.providerInputCostUsd)
       ? { providerInputCostUsd: value.providerInputCostUsd }
