@@ -886,9 +886,8 @@ describe("createProject when a path cannot be written through", () => {
 
     try {
       await Deno.mkdir(projectDir);
-      // `app/page.tsx` cannot resolve through a regular `app`, so the conflict
-      // check sees nothing and the scaffold used to write README.md and
-      // AGENTS.md before failing on the directory it could not create.
+      // A regular `app` blocks `app/page.tsx`. Detect it before writing any
+      // scaffold files, including README.md and AGENTS.md.
       await Deno.writeTextFile(join(projectDir, "app"), "mine\n");
 
       await assertRejects(

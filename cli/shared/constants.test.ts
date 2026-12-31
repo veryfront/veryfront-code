@@ -83,8 +83,7 @@ describe("cli/shared/constants", () => {
   });
 
   describe("API_KEYS_URL", () => {
-    // Regression: the token prompts printed veryfront.com/settings/api-keys,
-    // which 301-redirects to veryfront.com/account/api-keys.
+    // Link directly to the dashboard page rather than relying on a redirect.
     it("points at the current dashboard API keys page", () => {
       assertEquals(API_KEYS_URL, "veryfront.com/account/api-keys");
     });
