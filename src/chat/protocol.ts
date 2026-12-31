@@ -204,22 +204,23 @@ export interface ChatMessageMetadata {
   usage?: ChatMessageMetadataUsage;
   billableInputTokens?: number;
   billableOutputTokens?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
+  /** @deprecated AG-UI chunk encoders omit this field. Use `costCredits` for customer charges. */
   costUsd?: number;
-  /** Internal provider cost for input in USD. */
+  /** Internal provider cost for input in USD. Report `costCredits` to customers. */
   providerInputCostUsd?: number;
-  /** Internal provider cost for output in USD. */
+  /** Internal provider cost for output in USD. Report `costCredits` to customers. */
   providerOutputCostUsd?: number;
-  /** Total internal provider cost in USD. */
+  /** Total internal provider cost in USD. Report `costCredits` to customers. */
   providerCostUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
+  /** @deprecated AG-UI chunk encoders omit this field. Use `costCredits` for customer charges. */
   veryfrontInputChargeUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
+  /** @deprecated AG-UI chunk encoders omit this field. Use `costCredits` for customer charges. */
   veryfrontOutputChargeUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
+  /** @deprecated AG-UI chunk encoders omit this field. Use `costCredits` for customer charges. */
   veryfrontChargeUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
+  /** @deprecated AG-UI chunk encoders omit this field. Use `costCredits` for customer charges. */
   veryfrontBilledUsd?: number;
+  /** Customer charge reported in credits. */
   costCredits?: number;
   costSource?: "gateway" | "missing" | "partial";
   billingMode?: "direct" | "deferred";
