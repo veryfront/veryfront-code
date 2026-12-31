@@ -1061,12 +1061,6 @@ async function collectServerModuleImports(
     addResolved,
     resolveModule,
   );
-  // Cross-project imports are resolved by the runtime's project boundary, not
-  // by a single release asset. They cannot be represented in this closure, so
-  // fail the route closed instead of publishing an incomplete server module.
-  if (target === "route") {
-    for (const { specifier } of parsed.crossProjectImports) missingSpecifiers.push(specifier);
-  }
   const resolveUnresolvedImport = (
     specifier: string,
     hasJsonTypeAttribute?: boolean,

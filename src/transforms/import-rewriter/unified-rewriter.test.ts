@@ -6,6 +6,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { VeryfrontError } from "#veryfront/errors";
 import { rewriteImports, UnifiedImportRewriter } from "./unified-rewriter.ts";
 import type { ImportRewriteStrategy, RewriteContext } from "./types.ts";
 
@@ -308,12 +309,18 @@ describe("rewriteImports with the default strategies", () => {
     assertStringIncludes(result, "../components/Button.js");
   });
 
-  it("preserves versioned cross-project imports for SSR loader replacement", async () => {
-    const code = `import Button from "demo@1.0.0/@/components/Button";\n`;
-    const result = await rewriteImports(code, defaultCtx({ target: "ssr" }));
+  for (const target of ["browser", "ssr"] as const) {
+    it(`refuses a cross-project import for the ${target} target`, async () => {
+      const code = `import Button from "demo@1.0.0/@/components/Button";\n`;
+      const error = await assertRejects(
+        () => rewriteImports(code, defaultCtx({ target })),
+        VeryfrontError,
+      ) as VeryfrontError;
 
-    assertEquals(result, code);
-  });
+      assertEquals(error.slug, "invalid-import");
+      assertStringIncludes(error.message, 'Cross-project import "demo@1.0.0/@/components/Button"');
+    });
+  }
 
   it("leaves an asset inside a dependency to the bare strategy", async () => {
     // The extension alone must not claim the specifier: "move the file to

@@ -70,9 +70,7 @@ export function usesExperimentalDecorators(
   adapter?: RuntimeAdapter,
   graph?: DependencyHashCache,
 ): boolean | Promise<boolean> {
-  // A synthetic cross-project module belongs to the provider, so its
-  // decorators must not be interpreted using the consuming project's config.
-  if (!adapter || !source.includes("@") || filePath.startsWith("cross-project/")) return false;
+  if (!adapter || !source.includes("@")) return false;
   const loader = getLoaderFromPath(filePath);
   if (loader !== "ts" && loader !== "tsx") return false;
   return projectUsesExperimentalDecorators(projectDir, adapter, graph);

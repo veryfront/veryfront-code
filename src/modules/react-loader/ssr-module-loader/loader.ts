@@ -19,10 +19,7 @@ import type * as React from "react";
 import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
 import { transformToESM } from "#veryfront/transforms/esm/index.ts";
 import type { TransformOptions } from "#veryfront/transforms/esm/types.ts";
-import {
-  type CrossProjectImport,
-  parseLocalImports,
-} from "#veryfront/transforms/esm/import-parser.ts";
+import { parseLocalImports } from "#veryfront/transforms/esm/import-parser.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { unrefTimer } from "#veryfront/platform/compat/process.ts";
 import {
@@ -68,8 +65,7 @@ import {
 } from "#veryfront/transforms/mdx/esm-module-loader/cache/index.ts";
 import { ensureHttpBundlesExist } from "#veryfront/transforms/esm/http-cache.ts";
 import { extractHttpBundlePaths, verifiedHttpBundlePaths } from "./http-bundle-helpers.ts";
-import { rewriteCrossProjectImports, rewriteLocalImports } from "./import-rewriter.ts";
-import { transformCrossProjectImportFlow } from "./cross-project-import-loader.ts";
+import { rewriteLocalImports } from "./import-rewriter.ts";
 import { SSRCacheManager } from "./ssr-cache-manager.ts";
 import { SSRCircuitBreaker } from "./ssr-circuit-breaker.ts";
 import {
@@ -566,7 +562,6 @@ export class SSRModuleLoader {
           cacheOptions,
           importChain,
         ),
-      (crossImport, signal) => this.transformCrossProjectImport(crossImport, signal),
       options.adapter,
       options.projectDir,
       // In-progress transforms are shared per project and content source.
@@ -939,19 +934,6 @@ export class SSRModuleLoader {
     return extractComponent(mod, filePath);
   }
 
-  private async transformCrossProjectImport(
-    crossProjectImport: CrossProjectImport,
-    signal?: AbortSignal,
-  ): Promise<string> {
-    return transformCrossProjectImportFlow({
-      crossProjectImport,
-      options: this.options,
-      cache: this.cache,
-      withTransformCapacity: (syntheticFilePath, operation) =>
-        this.withTransformCapacity(syntheticFilePath, "plain", operation, signal),
-    });
-  }
-
   private transformWithDependencies(
     filePath: string,
     source?: string,
@@ -1302,8 +1284,8 @@ export class SSRModuleLoader {
         };
         const localFs = createFileSystem();
 
-        const resolveDependencies = async () => {
-          const localImportPaths = await this.depValidator.processLocalImports(
+        const resolveDependencies = () =>
+          this.depValidator.processLocalImports(
             parseResult.imports,
             filePath,
             depth,
@@ -1314,13 +1296,6 @@ export class SSRModuleLoader {
             importChain,
             importNode,
           );
-          const crossProjectPaths = await this.depValidator.processCrossProjectImports(
-            parseResult.crossProjectImports,
-            filePath,
-            sharedSignal,
-          );
-          return { localImportPaths, crossProjectPaths };
-        };
         const compile = async (signal: AbortSignal): Promise<string> => {
           const transformed = await withSpan(
             SpanNames.SSR_TRANSFORM_SINGLE,
@@ -1339,14 +1314,11 @@ export class SSRModuleLoader {
         };
         const finishTransform = async (
           compiled: string,
-          dependencies: Awaited<ReturnType<typeof resolveDependencies>>,
+          localImportPaths: Awaited<ReturnType<typeof resolveDependencies>>,
         ): Promise<ModuleCacheEntry> => {
           throwIfAborted(sharedSignal);
-          const { localImportPaths, crossProjectPaths } = dependencies;
-          let transformed = await rewriteCrossProjectImports(compiled, crossProjectPaths);
-
-          transformed = await rewriteLocalImports(
-            transformed,
+          let transformed = await rewriteLocalImports(
+            compiled,
             localImportPaths,
             filePath,
             this.options.projectDir,

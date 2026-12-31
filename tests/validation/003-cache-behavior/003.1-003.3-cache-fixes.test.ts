@@ -1,18 +1,13 @@
 /**
- * Test: 003.1 & 003.3 Cache Behavior Fixes
+ * Test: 003.1 Cache Behavior Fix
  *
- * Validates the fixes for issues 003.1 and 003.3 from the architecture audit:
+ * Validates the fix for issue 003.1 from the architecture audit:
  *
  * 003.1 (HIGH): Redis cache now validates ALL file:// paths (local imports + HTTP bundles),
  *               not just HTTP bundles. This prevents "Module not found" errors when
  *               cached transforms reference temp paths from other pods.
  *
- * 003.3 (MEDIUM): Cross-project import cache now includes consuming project's context
- *                 (projectId + reactVersion) in the cache key to prevent cross-project
- *                 cache pollution.
- *
  * @see plans/architecture-audit/003.1-ssr-module-path-mismatch.md
- * @see plans/architecture-audit/003.3-multitenancy-cache-isolation.md
  */
 
 import "../../_helpers/contract-init.ts";
@@ -104,72 +99,6 @@ describe("003.1 & 003.3 Cache Behavior Fixes", () => {
       const paths = extractAllFilePaths(code);
       assertEquals(paths.length, 1);
       assert(paths.includes("/app/.cache/markdown.tsx"));
-    });
-  });
-
-  describe("003.3 - Cross-Project Cache Key", () => {
-    function buildCrossProjectCacheKey(
-      specifier: string,
-      projectId: string,
-      reactVersion: string,
-    ): string {
-      return `${specifier}:${projectId}:${reactVersion}`;
-    }
-
-    it("should include projectId in cache key", () => {
-      const keyA = buildCrossProjectCacheKey(
-        "veryfront:shared@1.0.0/@/Button",
-        "project-a",
-        "18.2.0",
-      );
-      const keyB = buildCrossProjectCacheKey(
-        "veryfront:shared@1.0.0/@/Button",
-        "project-b",
-        "18.2.0",
-      );
-
-      assert(keyA !== keyB, "Different projects should have different cache keys");
-      assert(keyA.includes("project-a"));
-      assert(keyB.includes("project-b"));
-    });
-
-    it("should include reactVersion in cache key", () => {
-      const key182 = buildCrossProjectCacheKey(
-        "veryfront:shared@1.0.0/@/Button",
-        "project-a",
-        "18.2.0",
-      );
-      const key183 = buildCrossProjectCacheKey(
-        "veryfront:shared@1.0.0/@/Button",
-        "project-a",
-        "18.3.1",
-      );
-
-      assert(key182 !== key183, "Different React versions should have different cache keys");
-      assert(key182.includes("18.2.0"));
-      assert(key183.includes("18.3.1"));
-    });
-
-    it("should produce unique keys for each project+version combination", () => {
-      const keys = new Set([
-        buildCrossProjectCacheKey("veryfront:lib@1.0.0/@/X", "proj-a", "18.2.0"),
-        buildCrossProjectCacheKey("veryfront:lib@1.0.0/@/X", "proj-a", "18.3.0"),
-        buildCrossProjectCacheKey("veryfront:lib@1.0.0/@/X", "proj-b", "18.2.0"),
-        buildCrossProjectCacheKey("veryfront:lib@1.0.0/@/X", "proj-b", "18.3.0"),
-      ]);
-
-      assertEquals(keys.size, 4, "Each project+version should produce unique key");
-    });
-
-    it("should handle default react version", () => {
-      const keyDefault = buildCrossProjectCacheKey(
-        "veryfront:lib@1.0.0/@/X",
-        "project-a",
-        "default",
-      );
-
-      assert(keyDefault.includes("default"));
-      assert(keyDefault.includes("project-a"));
     });
   });
 });

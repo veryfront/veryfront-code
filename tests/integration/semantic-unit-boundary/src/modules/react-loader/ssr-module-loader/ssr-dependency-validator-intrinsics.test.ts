@@ -38,8 +38,6 @@ it("uses captured descriptor authority for symlink semantics", async () => {
         sources.push(source);
         return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" });
       },
-      () =>
-        Promise.resolve(""),
       adapter,
       "/project",
     );
@@ -91,7 +89,6 @@ it("ignores filesystem methods inherited from Object.prototype", async () => {
     } as unknown as RuntimeAdapter;
     const validator = new SSRDependencyValidator(
       () => Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" }),
-      () => Promise.resolve(""),
       adapter,
       "/project",
     );
@@ -168,7 +165,6 @@ it("awaits contained reads through captured Promise.allSettled", async () => {
       transformedPaths.push(path);
       return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" });
     },
-    () => Promise.resolve(""),
     adapter,
     "/project",
   );
@@ -222,7 +218,6 @@ it("awaits dependency batches through an owned iterator", async () => {
       transformedPaths.push(path);
       return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" });
     },
-    () => Promise.resolve(""),
     adapter,
     "/project",
   );
@@ -274,7 +269,6 @@ it("does not construct a mutable Set while authenticating adapter methods", () =
 
     const validator = new SSRDependencyValidator(
       () => Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" }),
-      () => Promise.resolve(""),
       {
         fs: {
           symlinkSemantics: "native",
@@ -311,7 +305,6 @@ it("ignores inherited optional dependency path metadata", async () => {
         transformedPaths.push(path);
         return Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" });
       },
-      () => Promise.resolve(""),
       adapter,
       "/project",
     );
@@ -345,7 +338,6 @@ it("records contained rewrite keys through captured Map.set", async () => {
   } as unknown as RuntimeAdapter;
   const validator = new SSRDependencyValidator(
     () => Promise.resolve({ tempPath: "/tmp/child.js", contentHash: "hash" }),
-    () => Promise.resolve(""),
     adapter,
     "/project",
   );
@@ -398,7 +390,6 @@ it("routes portable Windows project paths through bound snapshot reads", async (
       transformedSources.push(source);
       return Promise.resolve({ tempPath: "C:/cache/child.js", contentHash: "hash" });
     },
-    () => Promise.resolve(""),
     adapter,
     "C:/project",
   );

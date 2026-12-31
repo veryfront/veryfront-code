@@ -6,6 +6,7 @@ import {
   assertNotEquals,
   assertRejects,
   assertStrictEquals,
+  assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { BUILD_FAILED, VeryfrontError } from "#veryfront/errors";
@@ -18,7 +19,6 @@ import { __ssrModuleLoaderInternals } from "./loader.ts";
 import {
   acquireTransformSlot,
   failedComponents,
-  globalCrossProjectCache,
   globalInProgress,
   globalModuleCache,
   releaseTransformSlot,
@@ -170,11 +170,6 @@ function assertCycleReportedPromptly(started: number): void {
   );
 }
 
-// The terminal cross-project case abandons an in-flight registry fetch.
-// Deno reports its retry timer, op_fetch_send and fetchCancelHandle against
-// the entire suite, so per-case sanitizer overrides cannot isolate it.
-// Keep the exception limited to these resources. afterAll(stopEsbuild)
-// closes the shared esbuild service.
 const TEST_REACT_RUNTIME_SCOPE = await getSSRReactRuntimeCacheScope();
 function buildSSRModuleCacheKey(
   ...args: Parameters<typeof buildUnscopedSSRModuleCacheKey>
@@ -2038,13 +2033,11 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
     }
   });
 
-  it("preserves a terminal cross-project fetch failure on a cold load", async () => {
+  it("refuses a cross-project import without contacting the registry", async () => {
     clearSSRModuleCache();
-    globalCrossProjectCache.clear();
 
-    const projectDir = "/app";
     const filePath = "/app/app/page.tsx";
-    const projectId = "project-cold-cross-project-terminal";
+    const projectId = "project-cold-cross-project-refusal";
     const specifier = "acme-ui@1.2.3/@/components/Button.tsx";
     const source = [
       `import Button from "${specifier}";`,
@@ -2053,25 +2046,16 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
       `}`,
     ].join("\n");
 
-    // The failure `http-cache.ts` raises once its retries are exhausted. In
-    // production it originates deeper — inside `transformToESM` on the fetched
-    // cross-project source — but that call is not injectable from here, so it
-    // is injected synthetically at the registry fetch, the nearest stubbable
-    // boundary. What matters for this test is that a terminal failure escapes
-    // `transformCrossProjectImportFlow`, which rethrows untouched either way.
-    const fetchError = BUILD_FAILED.create({
-      detail: "Failed to fetch https://esm.sh/marked: AbortError",
-      context: { phase: "http-module-fetch" },
-    });
+    const fetched: string[] = [];
     const originalFetch = globalThis.fetch;
     globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input);
-      if (url.includes("acme-ui@1.2.3")) return Promise.reject(fetchError);
+      if (url.includes("acme-ui")) fetched.push(url);
       return originalFetch(input, init);
     }) as typeof fetch;
 
     const loader = new SSRModuleLoader({
-      projectDir,
+      projectDir: "/app",
       projectId,
       contentSourceId: "release-1",
       adapter: createProxyProjectAdapter({ "app/page.tsx": source }),
@@ -2080,28 +2064,21 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
     });
 
     try {
-      const error = await assertRejects(
-        () => loader.loadRawModule(filePath, source),
-        VeryfrontError,
-        "Failed to fetch https://esm.sh/marked: AbortError",
+      const error = await assertRejects(() => loader.loadRawModule(filePath, source));
+      assert(error instanceof Error);
+      assertStringIncludes(
+        error.message,
+        `Cross-project import "${specifier}" in ${filePath} is not supported. ` +
+          "Copy the module into this project or install it as a package.",
       );
-
-      assertStrictEquals(error, fetchError);
-      // A terminal fetch leaves the cross-project specifier unresolved, so the
-      // module must never reach the cache. Check only this project's keys to
-      // exclude late writes from other tests.
+      assertEquals(fetched, []);
       assertEquals(
         [...globalModuleCache.keys()].filter((key) => isKeyForProject(key, projectId)),
-        [],
-      );
-      assertEquals(
-        [...globalCrossProjectCache.keys()].filter((key) => key.includes(projectId)),
         [],
       );
     } finally {
       globalThis.fetch = originalFetch;
       clearSSRModuleCache();
-      globalCrossProjectCache.clear();
     }
   });
 
