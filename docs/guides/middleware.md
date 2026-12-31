@@ -306,7 +306,33 @@ When a visitor clicks a link, the browser can request the page's data instead of
 - The page data addresses under `/_veryfront/` answer `403` in a project with root middleware. Write rules for the address of the page instead.
 - The query parameter `__vf_page_data` is reserved for this. Don't use it in your project.
 
-Code that runs in the browser must not hold secrets.
+### Page code is public
+
+Root middleware protects a page's HTML and its data, but not the code the browser runs. Anyone can load the code of a page, also a visitor whom middleware refuses. That includes:
+
+- text written in a page, a layout or a component that runs in the browser
+- the whole text and frontmatter of an MDX page
+- values that the code holds, such as keys or internal addresses
+
+Don't write private text or secrets in these files. Keep private content in a place that only the server reads, such as a database. Check who the visitor is, then return the content from `getServerData` or an API route:
+
+```tsx
+// pages/reports.tsx
+import { type DataContext, redirect } from "veryfront";
+import { getUser, loadReport } from "../server/reports.ts";
+
+export async function getServerData({ request }: DataContext) {
+  const user = await getUser(request);
+  if (!user) return redirect("/login");
+  return { props: { report: await loadReport(user.id) } };
+}
+
+export default function Reports({ report }: { report: string }) {
+  return <article>{report}</article>;
+}
+```
+
+A private MDX page can't work this way, because its text is part of its code. Store the text as Markdown on the server, and render it with `veryfront/markdown`.
 
 ### Get one address for each page
 
