@@ -1,3 +1,7 @@
+import {
+  getCurrentRequestContext,
+  runWithRequestContext,
+} from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { ProjectIsolationManager } from "#veryfront/server/runtime-handler/project-isolation.ts";
 import { FakeTime } from "#std/testing/time";
@@ -18,6 +22,7 @@ import {
 import {
   __resetPoolForTests,
   WorkerPoolLimitError,
+  WorkerStartingError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   ModuleNotBuiltError,
@@ -270,6 +275,42 @@ describe("rendering/project-render-trial", () => {
       await both;
       assertEquals(events.slice(2).toSorted(), ["one", "two"]);
       logged.length = 0;
+    });
+
+    it("gets a turn between two parts of work that has to be done", async () => {
+      const events: string[] = [];
+      const first = Promise.withResolvers<void>();
+      const { signal } = new AbortController();
+      const parts = (async () => {
+        await runInSpareTime(() => first.promise, signal);
+        await runInSpareTime(() => Promise.resolve(events.push("second part")), signal);
+      })();
+      await time.tickAsync(1_000);
+      await visit(() => Promise.resolve(events.push("build")));
+      assertEquals(outcomes(), ["not-built build-follows"]);
+      await time.tickAsync(5_000);
+      assertEquals(events, []);
+      first.resolve();
+      await time.tickAsync(3_000);
+      await parts;
+      assertEquals(events, ["build", "second part"]);
+    });
+
+    it("passes the turn on when what waited for it has no more time", async () => {
+      const first = Promise.withResolvers<void>();
+      const { signal } = new AbortController();
+      const running = runInSpareTime(() => first.promise, signal);
+      const cancel = new AbortController();
+      const never = () => Promise.reject(new Error("must not run"));
+      const ended = runInSpareTime(never, cancel.signal).catch((error) => error.name);
+      const last = runInSpareTime(() => Promise.resolve("last"), signal);
+      await time.tickAsync(1_000);
+      cancel.abort(new DOMException("over", "TimeoutError"));
+      assertEquals(await ended, "TimeoutError");
+      first.resolve();
+      await time.tickAsync(1_000);
+      await running;
+      assertEquals(await last, "last");
     });
 
     it("starts work that has to be done again when visitors took its time", async () => {
@@ -566,6 +607,45 @@ describe("rendering/project-render-trial", () => {
       time.tick(30_000);
       assert(startRenderTrial(PAGE));
     }
+  });
+
+  it("renders a page here while its worker starts, and pauses when it can't", async () => {
+    using time = new FakeTime();
+    const starting = async (started: Promise<boolean>) => {
+      const trial = startRenderTrial(PAGE)!;
+      const error = new WorkerStartingError(started);
+      assertEquals(await trial.run(() => Promise.reject(error)), undefined);
+      await time.tickAsync(0);
+      trial.renderedHere();
+      return logged.splice(0).map(({ outcome, reason }) => [outcome, reason]);
+    };
+    assertEquals(await starting(Promise.resolve(true)), [["not-started", "starting"]]);
+    // It says nothing about the project's worker.
+    assertEquals(recentRenderTrialFailure(PAGE.projectSlug, 60_000), undefined);
+    assertEquals(await starting(Promise.resolve(false)), [
+      ["not-started", "start-failed"],
+      ["not-started", "starting"],
+    ]);
+    assertEquals(startRenderTrial(PAGE), undefined);
+    await time.tickAsync(30_000);
+    assert(startRenderTrial(PAGE));
+  });
+
+  it("keeps no files of a visit until the worker has started", async () => {
+    const files: (number | undefined)[] = [];
+    __setRenderTrialSinkForTests(() => {
+      files.push(getCurrentRequestContext()?.fileCache?.size);
+    });
+    const started = Promise.withResolvers<boolean>();
+    await runWithRequestContext({ projectSlug: "one", token: "token" }, async () => {
+      getCurrentRequestContext()?.fileCache?.set("a", "text");
+      await startRenderTrial(PAGE)!.run(() =>
+        Promise.reject(new WorkerStartingError(started.promise))
+      );
+    });
+    started.resolve(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertEquals(files, [0]);
   });
 
   it("keeps a page here that the worker does not support", async () => {
