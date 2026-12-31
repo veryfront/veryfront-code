@@ -67,11 +67,16 @@ async function toChunk(
   return new Uint8Array(data as ArrayBuffer);
 }
 
-function isIdempotentClosedWebSocketWrite(error: unknown): boolean {
-  return error instanceof DOMException &&
-    error.name === "WebSocketError" &&
-    error.message === "Connection is closed";
+function isWebSocketError(error: unknown): error is DOMException {
+  return error instanceof DOMException && error.name === "WebSocketError";
 }
+
+function isIdempotentClosedWebSocketWrite(error: unknown): boolean {
+  return isWebSocketError(error) && error.message === "Connection is closed";
+}
+
+/** A close sent without a code: Deno peers echo it as 1005 with no reason. */
+const NO_STATUS_CLOSE_FRAME = { code: 1005, reason: "" } as const;
 
 /** A `WebSocket`-shaped client that presents request headers on connect. */
 export class UpstreamWebSocket {
@@ -83,6 +88,8 @@ export class UpstreamWebSocket {
   #opening: Promise<void>;
   #reading: Promise<void> = Promise.resolve();
   #localCloseStarted = false;
+  /** The code and reason of the close frame this client sent, if it sent one. */
+  #localCloseFrame: { code: number; reason: string } | null = null;
   #settled = false;
 
   onopen: ((event: Event) => void) | null = null;
@@ -124,12 +131,16 @@ export class UpstreamWebSocket {
     try {
       this.#stream.close(closeInfo);
       this.#localCloseStarted = true;
+      this.#localCloseFrame = code === undefined
+        ? NO_STATUS_CLOSE_FRAME
+        : { code, reason: reason ?? "" };
     } catch {
       // Codes such as 1011 are reserved for endpoints and rejected by the
       // client close API. The bridge only wants the connection torn down.
       try {
         this.#stream.close();
         this.#localCloseStarted = true;
+        this.#localCloseFrame = NO_STATUS_CLOSE_FRAME;
       } catch {
         // Already closed by the peer.
       }
@@ -185,7 +196,32 @@ export class UpstreamWebSocket {
       void this.#close(1006, message, false);
       return;
     }
+    const echoed = this.#echoedLocalClose(error);
+    if (echoed) {
+      void this.#close(echoed.code, echoed.reason, true);
+      return;
+    }
     this.#fail(error);
+  }
+
+  /**
+   * Deno's WebSocketStream reads again once a local close frame is sent. When
+   * that read races the read that receives the peer's close frame, it takes the
+   * frame's reason as an error and rejects `closed` with a WebSocketError whose
+   * message is that reason and whose closeCode is null. Peers echo the code and
+   * reason they receive, so that exact error after our own close is the close
+   * handshake completing, not a failure. A transport failure carries the
+   * runtime's own error text instead, so it still reaches `onerror`; only a
+   * caller that chose that exact text as its close reason cannot tell the two
+   * apart, because the runtime reports both identically.
+   */
+  #echoedLocalClose(error: unknown): { code: number; reason: string } | null {
+    const frame = this.#localCloseFrame;
+    if (
+      this.#readyState !== WebSocket.CLOSING || frame === null || !isWebSocketError(error)
+    ) return null;
+    const { closeCode } = error as DOMException & { closeCode?: number | null };
+    return closeCode == null && error.message === frame.reason ? frame : null;
   }
 
   async #close(code: number, reason: string, wasClean: boolean): Promise<void> {

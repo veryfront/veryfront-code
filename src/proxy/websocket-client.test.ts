@@ -592,6 +592,69 @@ describe("upstream WebSocket client", () => {
     assertEquals(socket.readyState, WebSocket.CLOSED);
   });
 
+  for (
+    const { name, close, code, reason } of [
+      {
+        name: "with a code and reason",
+        close: (socket: UpstreamWebSocket) => socket.close(1000, "done"),
+        code: 1000,
+        reason: "done",
+      },
+      {
+        name: "without a code",
+        close: (socket: UpstreamWebSocket) => socket.close(),
+        code: 1005,
+        reason: "",
+      },
+    ]
+  ) {
+    it(`reports a local close ${name} as clean when Deno surfaces the echo as an error`, async () => {
+      // Deno's WebSocketStream reads again once a local close is sent. When that
+      // read races the peer's echoed close frame, `closed` rejects with a
+      // WebSocketError whose message is the echoed reason (empty for a close
+      // without a code) and whose closeCode is null, and the readable errors
+      // with the same value.
+      const closed = Promise.withResolvers<{ closeCode?: number; reason?: string }>();
+      let readableController: ReadableStreamDefaultController<string | Uint8Array> | undefined;
+      const stream: UpstreamWebSocketStream = {
+        opened: Promise.resolve({
+          readable: new ReadableStream<string | Uint8Array>({
+            start(controller) {
+              readableController = controller;
+            },
+          }),
+          writable: new WritableStream<string | Uint8Array>(),
+        }),
+        closed: closed.promise,
+        close(closeInfo) {
+          const error = new DOMException(closeInfo?.reason ?? "", "WebSocketError");
+          closed.reject(error);
+          readableController?.error(error);
+        },
+      };
+      const socket = new UpstreamWebSocket("ws://renderer/_ws", new Headers(), () => stream);
+      await new Promise<void>((resolve) => {
+        socket.onopen = () => resolve();
+      });
+      const events: string[] = [];
+      const closeEvent = new Promise<CloseEvent>((resolve) => {
+        socket.onerror = (event) => {
+          events.push(event instanceof ErrorEvent ? `error:${event.message}` : "error");
+        };
+        socket.onclose = (event) => resolve(event);
+      });
+
+      close(socket);
+
+      const event = await closeEvent;
+      assertEquals(events, []);
+      assertEquals(event.code, code);
+      assertEquals(event.reason, reason);
+      assertEquals(event.wasClean, true);
+      assertEquals(socket.readyState, WebSocket.CLOSED);
+    });
+  }
+
   it("preserves genuine upstream failures after local close", async () => {
     const closed = Promise.withResolvers<{ closeCode?: number; reason?: string }>();
     const stream: UpstreamWebSocketStream = {

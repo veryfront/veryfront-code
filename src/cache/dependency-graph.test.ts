@@ -204,6 +204,15 @@ describe("normalizeSpecifierToPath", () => {
     expect(result).toBe("/project/components/Button");
   });
 
+  it("preserves relative module paths and parent segments", () => {
+    expect(normalizeSpecifierToPath("../components/Card.tsx", "pages/imported.tsx", "."))
+      .toBe("components/Card.js");
+    expect(normalizeSpecifierToPath("./Card.tsx", "page.tsx", "."))
+      .toBe("Card.js");
+    expect(normalizeSpecifierToPath("../../outside.ts", "pages/page.tsx", "."))
+      .toBe("../outside.js");
+  });
+
   it("should resolve relative imports", () => {
     const result = normalizeSpecifierToPath(
       "./utils/helpers",

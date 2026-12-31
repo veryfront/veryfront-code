@@ -23,7 +23,6 @@ import {
   ModuleGraphLimitError,
   ModuleSourceLimitError,
 } from "./limits.ts";
-import { MAX_MDX_MODULE_CODE_BYTES } from "./limits.ts";
 import { FRAMEWORK_ROOT } from "../constants.ts";
 import { rewriteVeryfrontImports } from "./import-rewriter.ts";
 import { findNestedImports, hasUnresolvedImports } from "./nested-imports.ts";
@@ -131,7 +130,7 @@ function createProjectAdapter(
           !(options.missingPaths ?? []).includes(candidate);
         return Promise.resolve(resolvable ? candidate : null);
       },
-      readFile: async (path: string) => {
+      readFileBytesWithinLimit: async (path: string) => {
         // Only project module sources count; config lookups also use this adapter.
         if (path.startsWith("/virtual/")) reads.push(path);
         await delay(REMOTE_LATENCY_MS);
@@ -142,7 +141,7 @@ function createProjectAdapter(
         }
         const source = sourceByPath.get(path);
         if (source === undefined) throw new Error(`File not found: ${path}`);
-        return source;
+        return new TextEncoder().encode(source);
       },
     },
   } as unknown as RuntimeAdapter;
@@ -614,7 +613,7 @@ describe("module-fetcher", () => {
         env: { get: (_key: string) => undefined },
         fs: {
           resolveFile: () => Promise.resolve("/virtual/oversized.ts"),
-          readFile: () => Promise.resolve("x".repeat(MAX_MDX_MODULE_CODE_BYTES + 1)),
+          readFileBytesWithinLimit: () => Promise.reject(new RangeError("source exceeds limit")),
         },
       } as any;
 
@@ -649,11 +648,11 @@ describe("module-fetcher", () => {
               path === "components/Child" ? "/virtual/components/Child.ts" : null,
             );
           },
-          readFile: (path: string) => {
+          readFileBytesWithinLimit: (path: string) => {
             if (path !== "/virtual/components/Child.ts") {
               throw new Error(`Unexpected file read: ${path}`);
             }
-            return Promise.resolve("export const child = true;");
+            return Promise.resolve(new TextEncoder().encode("export const child = true;"));
           },
         },
       } as unknown as RuntimeAdapter;
@@ -788,10 +787,10 @@ describe("module-fetcher", () => {
             if (path === "b") return Promise.resolve("/virtual/b.ts");
             return Promise.resolve(null);
           },
-          readFile: (path: string) => {
+          readFileBytesWithinLimit: (path: string) => {
             const source = sourceByPath.get(path);
             if (!source) throw new Error(`File not found: ${path}`);
-            return Promise.resolve(source);
+            return Promise.resolve(new TextEncoder().encode(source));
           },
         },
       };
@@ -837,10 +836,10 @@ describe("module-fetcher", () => {
             if (path === "lib/constants") return Promise.resolve("/virtual/lib/constants.ts");
             return Promise.resolve(null);
           },
-          readFile: (path: string) => {
+          readFileBytesWithinLimit: (path: string) => {
             const source = sourceByPath.get(path);
             if (!source) throw new Error(`File not found: ${path}`);
-            return Promise.resolve(source);
+            return Promise.resolve(new TextEncoder().encode(source));
           },
         },
       } as unknown as RuntimeAdapter;

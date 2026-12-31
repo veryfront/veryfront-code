@@ -11,7 +11,7 @@ export function serverClientBoundaryCacheScope(
   scope: string | undefined,
   enabled: boolean,
 ): string | undefined {
-  const suffix = ":rsc-boundaries";
+  const suffix = ":rsc-boundaries-source-filenames-v1";
   if (!enabled) {
     if (!scope?.endsWith(suffix)) return scope;
     return scope.slice(0, -suffix.length) || undefined;
@@ -27,6 +27,7 @@ export function serverClientBoundaryScope(
 ): string {
   const snapshot = typeof source === "object" ? source : undefined;
   return JSON.stringify([
+    "source-filenames-v1",
     snapshot?.projectId ?? projectId,
     snapshot?.cacheNamespace ?? snapshot?.contentSourceId ?? snapshot?.releaseId ??
       snapshot?.branch ?? "main",

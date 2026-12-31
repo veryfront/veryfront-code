@@ -40,6 +40,94 @@ export const ISOLATED_LOADING_KEY = "__veryfrontIsolatedLoading";
 export const ISOLATED_ERROR_KEY = "__veryfrontIsolatedError";
 
 /**
+ * Prop with what `generateMetadata` receives. With it, the entry renders the
+ * metadata its MDX page exports, as {@link readIsolatedPageMetadata} reads it,
+ * instead of the page.
+ */
+export const ISOLATED_METADATA_KEY = "__veryfrontIsolatedMetadata";
+
+/**
+ * Prop set once the metadata of an MDX page was read. It names the loaded entry
+ * when `generateMetadata` ran there: the page may use what that prepared in its
+ * module, so another loaded entry refuses to render it with
+ * {@link ISOLATED_ENTRY_REPLACED}. As on the host, all renders of a page share
+ * its module, so it is no place for the values of one request.
+ */
+export const ISOLATED_ENTRY_ID_KEY = "__veryfrontIsolatedEntryId";
+export const ISOLATED_ENTRY_REPLACED = "The page was loaded again after its metadata was read";
+
+/** What `generateMetadata` of an MDX page receives. */
+export interface PageMetadataContext {
+  params: Record<string, string>;
+  query: Record<string, string>;
+  slug: string;
+  path: string;
+  frontmatter: Record<string, unknown>;
+}
+
+/**
+ * A metadata value as JSON that keeps what JSON alone would lose: an
+ * `undefined`, which replaces a frontmatter value, a date and a URL.
+ */
+function encodeMetadata(value: unknown): unknown {
+  if (value === undefined) return ["undefined"];
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (value instanceof Date) return ["date", value.getTime()];
+  if (value instanceof URL) return ["url", value.href];
+  if (Array.isArray(value)) return ["array", Array.from(value, encodeMetadata)];
+  if (typeof value === "object") {
+    const prototype = Object.getPrototypeOf(value);
+    if (
+      prototype === null || prototype === Object.prototype ||
+      Object.prototype.toString.call(value) === "[object Module]"
+    ) {
+      return ["object", Object.entries(value).map(([key, item]) => [key, encodeMetadata(item)])];
+    }
+  }
+  throw new TypeError("Not plain data");
+}
+
+function decodeMetadata(encoded: unknown): unknown {
+  if (!Array.isArray(encoded)) return encoded;
+  const [kind, value] = encoded;
+  if (kind === "undefined") return undefined;
+  if (kind === "date") return new Date(value ?? NaN);
+  if (kind === "url") return new URL(value);
+  if (kind === "array") return value.map(decodeMetadata);
+  if (kind === "object") {
+    return Object.fromEntries(
+      value.map(([key, item]: [string, unknown]) => [key, decodeMetadata(item)]),
+    );
+  }
+  throw new TypeError("Unknown metadata value");
+}
+
+/**
+ * The output of an entry rendered with {@link ISOLATED_METADATA_KEY}. Only a
+ * page with a `generateMetadata` has an entry that it must render in.
+ */
+export function readIsolatedPageMetadata(
+  html: string,
+): { entryId?: string; metadata: Record<string, unknown> } {
+  try {
+    // React may add tags of its own, such as for a preload the page asked for.
+    const encoded = /<p>([^<]*)<\/p>/.exec(html)![1]!;
+    const [entryId, value] = JSON.parse(decodeURIComponent(encoded));
+    const metadata = decodeMetadata(value);
+    if (metadata && typeof metadata === "object") {
+      return {
+        ...(typeof entryId === "string" ? { entryId } : {}),
+        metadata: metadata as Record<string, unknown>,
+      };
+    }
+  } catch {
+    // Reported below: the project's process wrote this, so its text stays out.
+  }
+  throw new Error("The page returned metadata that cannot be read");
+}
+
+/**
  * Source of one render entry that imports the page and its layouts, so they
  * share a single module graph: a context created in a shared project module
  * is the same object for the layout that provides it and the page that reads
@@ -69,7 +157,9 @@ export function createIsolatedPageEntrySource(
   const errorKey = JSON.stringify(ISOLATED_ERROR_KEY);
   const loadingKey = JSON.stringify(ISOLATED_LOADING_KEY);
   const clientLayoutsKey = JSON.stringify(ISOLATED_CLIENT_LAYOUTS_KEY);
-  return `import { createElement, Suspense } from "react";
+  const metadataKey = JSON.stringify(ISOLATED_METADATA_KEY);
+  const entryIdKey = JSON.stringify(ISOLATED_ENTRY_ID_KEY);
+  return `import { createElement, Suspense, use } from "react";
 ${imports.join("\n")}
 ${classifyComponentExport.toString()}
 const selectComponentExport = ${selectComponentExport.toString()};
@@ -82,30 +172,70 @@ function component(namespace, specifier) {
   return found;
 }
 function contentPage(namespace, specifier) {
-  const { metadata, generateMetadata } = namespace;
-  if ((metadata && typeof metadata === "object") || typeof generateMetadata === "function") {
-    throw new Error(${
-    JSON.stringify(`${UNSUPPORTED_RENDER_PREFIX} metadata exported by an MDX page yet`)
-  });
-  }
   const Content = namespace.MDXContent || namespace.default;
   if (!Content) throw new Error("No content exported from " + specifier);
   return () => createElement(Content, { components: {} });
 }
+const entryId = crypto.randomUUID();
+const encodeMetadata = ${encodeMetadata.toString()};
+async function readMetadata(namespace, context) {
+  let collected = {};
+  let usedEntry = null;
+  try {
+    const { metadata } = namespace;
+    if (metadata && typeof metadata === "object") collected = { ...metadata };
+    if (typeof namespace.generateMetadata === "function") {
+      usedEntry = entryId;
+      const generated = await namespace.generateMetadata(context);
+      if (generated && typeof generated === "object") collected = { ...collected, ...generated };
+    }
+  } catch (error) {
+    // React waits for anything thrown that has a \`then\`, so throw an error of our own.
+    const failure = new Error(error instanceof Error ? error.message : String(error));
+    if (error instanceof Error) failure.stack = error.stack;
+    throw failure;
+  }
+  try {
+    // A quote is the one character that this leaves and markup escapes.
+    return encodeURIComponent(JSON.stringify([usedEntry, encodeMetadata(collected)]))
+      .replaceAll("'", "%27");
+  } catch {
+    throw new Error(${
+    JSON.stringify(`${UNSUPPORTED_RENDER_PREFIX} metadata values other than plain data yet`)
+  });
+  }
+}
+// The parent starts the reading, so it runs once however often this one waits.
+const Metadata = ({ reading }) => createElement("p", null, use(reading));
 function contentLayout(namespace) {
   const Layout = namespace.MDXLayout || namespace.MainLayout || namespace.default;
   return ({ children }) =>
     Layout ? createElement(Layout, { components: {} }, children) : children;
 }
+// Read in a function: the bundler warns about a direct read of a missing export.
+const hasMetadata = (namespace) => Boolean(namespace.metadata || namespace.generateMetadata);
+const exportsMetadata = ${isContentModulePath(pageSpecifier)} && hasMetadata(Module0);
 const [Page, ...layouts] = [${components.join(", ")}];
 export default function VeryfrontIsolatedPage(props) {
+  if (props[${metadataKey}]) {
+    return createElement(Metadata, { reading: readMetadata(Module0, props[${metadataKey}]) });
+  }
   const {
     [${key}]: layoutProps = [],
     [${loadingKey}]: loading = false,
     [${clientLayoutsKey}]: clientLayouts,
     [${errorKey}]: error,
+    [${entryIdKey}]: metadataEntryId,
     ...pageProps
   } = props;
+  if (exportsMetadata && metadataEntryId === undefined) {
+    throw new Error(${
+    JSON.stringify(`${UNSUPPORTED_RENDER_PREFIX} the way an MDX page exports its metadata yet`)
+  });
+  }
+  if (metadataEntryId && metadataEntryId !== entryId) throw new Error(${
+    JSON.stringify(ISOLATED_ENTRY_REPLACED)
+  });
   if (error) {
     const shown = new Error(error.message);
     shown.name = error.name;

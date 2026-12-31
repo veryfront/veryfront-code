@@ -77,6 +77,8 @@ export const HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES = [
   "veryfront__user_deployment_promote",
   "user_eval_run",
   "veryfront__user_eval_run",
+  "user_eval_schedule_create",
+  "veryfront__user_eval_schedule_create",
   "user_account_invite",
   "veryfront__user_account_invite",
   "user_agent_share",

@@ -2480,6 +2480,8 @@ describe("agent runtime refresh hooks", () => {
     assertEquals(recoveredToolCall.status, "completed");
   });
 
+  // End the live recovery fixtures with an unambiguous delimiter. A period
+  // can still be part of an address split across two provider chunks.
   it("delivers distinct terminal text from placeholder recovery", async () => {
     let finishedResponse: AgentResponse | undefined;
     let callCount = 0;
@@ -2511,11 +2513,11 @@ describe("agent runtime refresh hooks", () => {
               async pull(controller) {
                 recoveryPart++;
                 if (recoveryPart === 1) {
-                  controller.enqueue({ type: "text-delta", text: "Recovered final answer." });
+                  controller.enqueue({ type: "text-delta", text: "Recovered final answer!" });
                   return;
                 }
                 await new Promise((resolve) => setTimeout(resolve, 0));
-                observedRecoveryChunkBeforeFinish = chunks.includes("Recovered final answer.");
+                observedRecoveryChunkBeforeFinish = chunks.includes("Recovered final answer!");
                 observedRecoveryStreamBeforeFinish = observedRecoveryStreamBeforeFinish ||
                   recoveryStreamObserved;
                 controller.enqueue({ type: "finish", finishReason: "stop" });
@@ -2557,7 +2559,7 @@ describe("agent runtime refresh hooks", () => {
       },
     })).toDataStreamResponse();
     const body = await readResponseBody(response, (text) => {
-      if (text.includes("Recovered final answer.")) {
+      if (text.includes("Recovered final answer!")) {
         recoveryStreamObserved = true;
       }
     });
@@ -2566,17 +2568,17 @@ describe("agent runtime refresh hooks", () => {
     assertEquals(observedRecoveryChunkBeforeFinish, true);
     assertEquals(observedRecoveryStreamBeforeFinish, true);
     assertEquals(body.match(/Initial partial answer\./g)?.length ?? 0, 1);
-    assertEquals(body.match(/Recovered final answer\./g)?.length ?? 0, 1);
-    assertEquals(chunks, ["Initial partial answer.", "Recovered final answer."]);
+    assertEquals(body.match(/Recovered final answer!/g)?.length ?? 0, 1);
+    assertEquals(chunks, ["Initial partial answer.", "Recovered final answer!"]);
     const completedResponse = finishedResponse as AgentResponse | undefined;
     assertExists(completedResponse);
-    assertEquals(completedResponse.text, "Recovered final answer.");
+    assertEquals(completedResponse.text, "Recovered final answer!");
     assertEquals(
       completedResponse.messages
         .filter((message) => message.role === "assistant")
         .flatMap((message) => message.parts)
         .flatMap((part) => part.type === "text" && "text" in part ? [part.text] : []),
-      ["Initial partial answer.", "Recovered final answer."],
+      ["Initial partial answer.", "Recovered final answer!"],
     );
   });
 
@@ -2610,7 +2612,7 @@ describe("agent runtime refresh hooks", () => {
               async pull(controller) {
                 recoveryPart++;
                 if (recoveryPart === 1) {
-                  controller.enqueue({ type: "text-delta", text: "Recovered final answer." });
+                  controller.enqueue({ type: "text-delta", text: "Recovered final answer!" });
                   return;
                 }
                 await new Promise((resolve) => setTimeout(resolve, 0));
@@ -2656,7 +2658,7 @@ describe("agent runtime refresh hooks", () => {
       },
     })).toDataStreamResponse();
     const body = await readResponseBody(response, (text) => {
-      if (text.includes("Recovered final answer.")) {
+      if (text.includes("Recovered final answer!")) {
         recoveryStreamObserved = true;
       }
     });
@@ -2664,10 +2666,10 @@ describe("agent runtime refresh hooks", () => {
     assertEquals(callCount, 2);
     assertEquals(observedRecoveryStreamBeforeFinish, true);
     assertEquals(body.match(/Initial partial answer\./g)?.length ?? 0, 1);
-    assertEquals(body.match(/Recovered final answer\./g)?.length ?? 0, 1);
+    assertEquals(body.match(/Recovered final answer!/g)?.length ?? 0, 1);
     const completedResponse = finishedResponse as AgentResponse | undefined;
     assertExists(completedResponse);
-    assertEquals(completedResponse.text, "Recovered final answer.");
+    assertEquals(completedResponse.text, "Recovered final answer!");
   });
 
   it("delivers only the new suffix when recovery extends prior text", async () => {
@@ -2697,7 +2699,7 @@ describe("agent runtime refresh hooks", () => {
         if (callCount === 2) {
           const recoveryParts = [
             { type: "text-delta", text: "Created the " },
-            { type: "text-delta", text: "assistant. It is ready." },
+            { type: "text-delta", text: "assistant. It is ready!" },
           ];
           let recoveryPart = 0;
           return {
@@ -2708,7 +2710,7 @@ describe("agent runtime refresh hooks", () => {
                   return;
                 }
                 await new Promise((resolve) => setTimeout(resolve, 0));
-                observedRecoverySuffixBeforeFinish = chunks.includes(" It is ready.");
+                observedRecoverySuffixBeforeFinish = chunks.includes(" It is ready!");
                 observedRecoverySuffixStreamBeforeFinish =
                   observedRecoverySuffixStreamBeforeFinish || recoverySuffixStreamObserved;
                 controller.enqueue({ type: "finish", finishReason: "stop" });
@@ -2750,7 +2752,7 @@ describe("agent runtime refresh hooks", () => {
       },
     })).toDataStreamResponse();
     const body = await readResponseBody(response, (text) => {
-      if (text.includes(" It is ready.")) {
+      if (text.includes(" It is ready!")) {
         recoverySuffixStreamObserved = true;
       }
     });
@@ -2759,17 +2761,17 @@ describe("agent runtime refresh hooks", () => {
     assertEquals(observedRecoverySuffixBeforeFinish, true);
     assertEquals(observedRecoverySuffixStreamBeforeFinish, true);
     assertEquals(body.match(/Created the assistant\./g)?.length ?? 0, 1);
-    assertEquals(body.match(/ It is ready\./g)?.length ?? 0, 1);
-    assertEquals(chunks, ["Created the assistant.", " It is ready."]);
+    assertEquals(body.match(/ It is ready!/g)?.length ?? 0, 1);
+    assertEquals(chunks, ["Created the assistant.", " It is ready!"]);
     const completedResponse = finishedResponse as AgentResponse | undefined;
     assertExists(completedResponse);
-    assertEquals(completedResponse.text, "Created the assistant. It is ready.");
+    assertEquals(completedResponse.text, "Created the assistant. It is ready!");
     assertEquals(
       completedResponse.messages
         .filter((message) => message.role === "assistant")
         .flatMap((message) => message.parts)
         .flatMap((part) => part.type === "text" && "text" in part ? [part.text] : []),
-      ["Created the assistant.", " It is ready."],
+      ["Created the assistant.", " It is ready!"],
     );
   });
 

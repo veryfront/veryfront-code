@@ -264,9 +264,11 @@ describe("account-agent protocol version 2", () => {
   });
 
   it("lets work that settles first through, and stops when disarmed", async () => {
+    // The clock reaches the deadline only once the guard is disarmed.
+    let time = Date.parse("2026-12-03T12:00:00.000Z");
     const { input } = claimInput({
-      deadlineAt: new Date(Date.now() + 20).toISOString(),
-      now: () => Date.now(),
+      deadlineAt: new Date(time + 20).toISOString(),
+      now: () => time,
     });
     const admitted = await claimAccountAgentDispatchAdmission(input);
     let fired = false;
@@ -275,6 +277,7 @@ describe("account-agent protocol version 2", () => {
     });
     assertEquals(await guard.race(Promise.resolve("ready")), "ready");
     guard.stop();
+    time += 20;
     await new Promise((resolve) => setTimeout(resolve, 40));
     assertEquals(fired, false);
     assertEquals(guard.passed, false);

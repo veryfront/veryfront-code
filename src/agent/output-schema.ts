@@ -83,6 +83,22 @@ export function getOutputSchemaParser(
   return typeof value === "function" ? value as (text: string) => Promise<unknown> : undefined;
 }
 
+/** Retain schema validation when middleware adds response metadata. */
+export function copyOutputSchemaParser<TResponse extends object>(
+  source: unknown,
+  response: TResponse,
+): TResponse {
+  const parser = getOutputSchemaParser(source);
+  if (parser) {
+    Object.defineProperty(response, OUTPUT_SCHEMA_PARSER, {
+      value: parser,
+      enumerable: false,
+      configurable: false,
+    });
+  }
+  return response;
+}
+
 function formatValidationIssues(issues: readonly JsonSchemaValidationIssue[]): string {
   return issues
     .map((issue) =>

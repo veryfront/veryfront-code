@@ -99,7 +99,10 @@ export async function renderWithGenerationGrant(
   };
   grantExpiry.set(assertAuthorized, expiresAt * 1000);
   try {
-    return await pool.render(request, identity, create, assertAuthorized);
+    // Disconnect the caller even if the transport ignores abort before headers.
+    // The pool still owns the render and cancels any late body via request.signal.
+    const render = pool.render(request, identity, create, assertAuthorized);
+    return await waitForSharedPromise(render, request.signal);
   } catch (error) {
     if (!(error instanceof StartupFailure)) throw error;
     // Wait outside the pool so this request cannot block the owner's drain.

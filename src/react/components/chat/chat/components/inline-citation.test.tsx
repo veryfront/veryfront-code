@@ -209,7 +209,7 @@ describe("InlineCitation", () => {
       flushSync(() => trigger.click());
       const card = document.querySelector("blockquote")?.closest("div[style]");
       assert(card, "Expected the citation card to open on click, without a hover");
-      assertStringIncludes(card.textContent ?? "", "Moby-Dick · Page 52");
+      assertStringIncludes(card.textContent ?? "", "Moby-Dick · p. 52");
       assertEquals(document.querySelector("blockquote")?.textContent, passage);
       assertEquals(trigger.getAttribute("aria-expanded"), "true");
 

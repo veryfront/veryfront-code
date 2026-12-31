@@ -15,7 +15,7 @@ import { Reasoning } from "../components/reasoning.tsx";
 import { ToolCall } from "../components/tool-ui.tsx";
 import { StepIndicator } from "../components/step-indicator.tsx";
 import { AttachmentPill } from "../components/attachment-pill.tsx";
-import { SourcePill, useSourcesOptional } from "../components/sources.tsx";
+import { SourcePill } from "../components/sources.tsx";
 import { combineToolRuns, ToolGroup } from "../components/tool-group.tsx";
 import type { Source } from "../components/sources.tsx";
 
@@ -206,16 +206,13 @@ export interface MessageSourceProps {
 }
 
 /**
- * Render a single citation pill. Inside a `Message.Sources` function-child it
- * inherits the row's `onSourceClick`; pass `onClick` to override, or use it
- * standalone with no handler.
+ * Render a single citation pill. It inherits the enclosing row's `onSourceClick`
+ * when present. Pass `onClick` to override it. Paged sources open their
+ * citation card by default.
  */
 export function MessageSource(
   { source, index, onClick, className }: MessageSourceProps,
 ): React.ReactElement {
-  const sources = useSourcesOptional();
-  const handleClick = onClick ??
-    (sources?.onSourceClick ? () => sources.onSourceClick?.(source, index) : undefined);
-  return <SourcePill source={source} index={index} onClick={handleClick} className={className} />;
+  return <SourcePill source={source} index={index} onClick={onClick} className={className} />;
 }
 MessageSource.displayName = "Message.Source";

@@ -52,8 +52,8 @@ function shouldIncludeRoute(path: string, include?: string[], exclude?: string[]
 // depend on how the checkout happened to land on disk.
 //
 // The route path alone is not a total order: two sources can collapse onto one
-// route (`pages/about.tsx` and `pages/about/index.tsx` both become `/about`,
-// and a nested `app/app/page.tsx` re-roots onto `/`). Ties there would keep
+// route (`pages/about.tsx` and `pages/about/index.tsx` both become `/about`).
+// Ties there would keep
 // their filesystem order, and consumers keyed on the route path -- code
 // splitting derives one entry name per route -- would still bundle a different
 // source per checkout. The source file breaks the tie, so the full ordering is
@@ -202,7 +202,7 @@ async function walkAppSSG(
     await walkAppSSG(
       adapter,
       nextDir,
-      entry.name === "app" ? [] : nextSegments,
+      nextSegments,
       [...segDirs, nextDir],
       collected,
     );

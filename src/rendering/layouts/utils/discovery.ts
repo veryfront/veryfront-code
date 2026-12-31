@@ -30,6 +30,13 @@ const layoutDiscoveryCache = new LRUCache<string, CacheEntry>({
   maxEntries: MAX_CACHE_SIZE,
 });
 
+const wrapperAdapterIds = new WeakMap<object, number>();
+let nextWrapperAdapterId = 1;
+const wrapperDiscoveryCache = new LRUCache<string, { wrapped: boolean; projectDir: string }>({
+  maxEntries: MAX_CACHE_SIZE,
+});
+registerLRUCache("wrapper-discovery-cache", wrapperDiscoveryCache);
+
 // Register cache for monitoring and bulk clearing
 registerLRUCache("layout-discovery-cache", layoutDiscoveryCache);
 
@@ -39,7 +46,14 @@ export function clearLayoutDiscoveryCache(projectDir?: string): void {
       size: layoutDiscoveryCache.size,
     });
     layoutDiscoveryCache.clear();
+    wrapperDiscoveryCache.clear();
     return;
+  }
+
+  for (const [key, entry] of wrapperDiscoveryCache.entries()) {
+    if (entry.projectDir === projectDir) {
+      wrapperDiscoveryCache.delete(key);
+    }
   }
 
   let cleared = 0;
@@ -131,6 +145,16 @@ export async function discoverNestedLayouts(
   return layouts;
 }
 
+// Undefined means an unversioned filesystem. A failed read leaves the wrapper
+// status uncertain, even if all candidate files appeared to be missing.
+async function wrapperSnapshot(fs: RuntimeAdapter["fs"]): Promise<number | undefined | null> {
+  try {
+    return await fs.getSourceSnapshotVersion?.();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Whether a page can have a layout or App component by the place of its files. A file that
  * can't be looked up counts as one.
@@ -140,6 +164,21 @@ export async function mayHaveWrapper(
   projectDir: string,
   adapter: RuntimeAdapter,
 ): Promise<boolean> {
+  // Snapshot versions advance when the adapter's source changes. Without one,
+  // this may be a mutable filesystem and a negative result cannot be reused.
+  const snapshot = await wrapperSnapshot(adapter.fs);
+  if (snapshot === null) return true;
+  let adapterId = wrapperAdapterIds.get(adapter.fs);
+  if (adapterId === undefined) {
+    adapterId = nextWrapperAdapterId++;
+    wrapperAdapterIds.set(adapter.fs, adapterId);
+  }
+  const key = snapshot === undefined
+    ? undefined
+    : simpleHash(adapterId, snapshot, projectDir, pagePath);
+  const cached = key === undefined ? undefined : wrapperDiscoveryCache.get(key);
+  if (cached) return cached.wrapped;
+
   const pageFile = isAbsolute(pagePath) ? pagePath : join(projectDir, pagePath);
   const candidates = [
     ...collectLayoutCandidates(pageFile, projectDir),
@@ -147,14 +186,23 @@ export async function mayHaveWrapper(
       ["app", "layout"].map((name) => join(projectDir, `components/${name}.${extension}`))
     ),
   ];
+  let lookupFailed = false;
   const found = await Promise.all(candidates.map(async (file) => {
     try {
       return (await adapter.fs.stat(file)).isFile;
     } catch (error) {
-      return !isCanonicalNotFoundError(error);
+      if (isCanonicalNotFoundError(error)) return false;
+      lookupFailed = true;
+      return true;
     }
   }));
-  return found.includes(true);
+  const wrapped = found.includes(true);
+  if (key !== undefined && !lookupFailed) {
+    const current = await wrapperSnapshot(adapter.fs);
+    if (current === null) return true;
+    if (current === snapshot) wrapperDiscoveryCache.set(key, { wrapped, projectDir });
+  }
+  return wrapped;
 }
 
 async function discoverNestedLayoutsImpl(

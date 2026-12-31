@@ -28,27 +28,6 @@ export interface MDXFrontmatter {
 
 export type MDXGlobals = Record<string, unknown>;
 
-export interface MDXExports {
-  frontmatter?: MDXFrontmatter;
-  title?: string;
-  description?: string;
-  layout?: string | boolean;
-  headings?: Array<{ text: string; level: number }>;
-  [key: string]: unknown;
-}
-
-export interface MDXImportInfo {
-  name: string;
-  path: string;
-  isDefault: boolean;
-}
-
-export interface ParsedMDX {
-  code: string;
-  imports: Map<string, MDXImportInfo>;
-  exports: MDXExports;
-}
-
 export interface MDXModule {
   default?: React.ComponentType<MDXComponentProps>;
   MDXContent?: React.ComponentType<MDXComponentProps>;
@@ -63,22 +42,6 @@ export interface MDXModule {
   description?: string;
   layout?: string | boolean | React.ComponentType<MDXComponentProps>;
   [key: string]: unknown;
-}
-
-export type MDXModuleFactory = (
-  React: typeof import("react"),
-  Fragment: React.ComponentType,
-  jsx: (...args: unknown[]) => unknown,
-  jsxs: (...args: unknown[]) => unknown,
-  jsxDEV: (...args: unknown[]) => unknown,
-  components: MDXComponents,
-  globals: MDXGlobals,
-) => MDXModule;
-
-export interface MDXExecutionContext {
-  components: MDXComponents;
-  globals: MDXGlobals;
-  parsed: ParsedMDX;
 }
 
 export type HTMLMetadata = MDXFrontmatter;

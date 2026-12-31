@@ -179,8 +179,6 @@ The former `module-loader/` MDX helper paths were consolidated under
 | ----------------------------------------------------------- | --------------------------------------------- |
 | `extractFrontmatter`, `extractMetadata`, `mergeFrontmatter` | `esm-module-loader/metadata/index.ts`         |
 | `extractBalancedBlock`, `cleanModuleCode`, `parseJsonish`   | `esm-module-loader/metadata/string-parser.ts` |
-| `extractComponentImports`, `resolveComponents`              | `esm-module-loader/components/resolver.ts`    |
-| `loadJSXRuntime`                                            | `esm-module-loader/jsx/runtime-loader.ts`     |
 
 Import these APIs through
 `#veryfront/transforms/mdx/esm-module-loader/index.ts` where they are exported,

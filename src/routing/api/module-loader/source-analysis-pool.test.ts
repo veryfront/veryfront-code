@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { FakeTime } from "#std/testing/time";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
@@ -239,10 +240,14 @@ describe("ProjectBuildLimiter", () => {
   });
 
   it("limits all second checks of a build together", async () => {
+    using time = new FakeTime(0);
+    // Budget accounting and timers must advance on the same controlled clock.
+    const originalNow = performance.now;
+    performance.now = () => time.now;
     const { seen, factory } = patternWorkers(() => new Promise(() => {}));
     const limiter = new ProjectBuildLimiter(
       { patternCheckMs: 30, patternChecksPerBuildMs: 45 },
-      factory,
+      () => ({ ...factory(), analyze: () => Promise.resolve(EMPTY_ANALYSIS) }),
     );
     const build = () =>
       limiter.run("project:a", async ({ analyze }) => {
@@ -251,13 +256,35 @@ describe("ProjectBuildLimiter", () => {
         }
       });
     try {
-      await build();
-      assertEquals(seen.checked, ["1", "2"]);
-      // The next build has its own time.
-      await build();
+      // Each build gets a fresh 45 ms budget, shared by all its second checks.
+      for (let iteration = 0; iteration < 2; iteration++) {
+        const previous = seen.checked.slice();
+        let finished = false;
+        const pending = build().then(() => {
+          finished = true;
+        });
+        await time.runMicrotasks();
+        assertEquals(seen.checked, [...previous, "1"]);
+        await time.tickAsync(29);
+        await time.runMicrotasks();
+        assertEquals(seen.checked, [...previous, "1"]);
+        assertEquals(finished, false);
+        await time.tickAsync(1);
+        await time.runMicrotasks();
+        assertEquals(seen.checked, [...previous, "1", "2"]);
+        await time.tickAsync(14);
+        await time.runMicrotasks();
+        assertEquals(finished, false);
+        await time.tickAsync(1);
+        await time.runMicrotasks();
+        assertEquals(finished, true);
+        await pending;
+        assertEquals(seen.checked, [...previous, "1", "2"]);
+      }
       assertEquals(seen.checked, ["1", "2", "1", "2"]);
     } finally {
       limiter.close();
+      performance.now = originalNow;
     }
   });
 

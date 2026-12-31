@@ -702,6 +702,7 @@ const PHASE_4_API_KEYS = [
   "account.api_keys.create",
   "account.api_keys.revoke",
 ];
+const PHASE_5_TOOL_NAMES: string[] = ["user_eval_run", "user_eval_schedule_create"];
 const PHASE_4_API_KEY_TOOL_NAMES: readonly string[] = [
   "user_account_api_keys_list",
   "user_account_api_key_create",
@@ -816,13 +817,13 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
         [...PHASE_2, ...PHASE_3],
         HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES.filter((name) =>
           !PHASE_4_TOOL_NAMES.includes(name) && !PHASE_4_API_KEY_TOOL_NAMES.includes(name) &&
-          name !== "user_eval_run"
+          !PHASE_5_TOOL_NAMES.includes(name)
         ),
       ],
       [
         [...PHASE_2, ...PHASE_3, ...PHASE_4],
         HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES.filter((name) =>
-          !PHASE_4_API_KEY_TOOL_NAMES.includes(name) && name !== "user_eval_run"
+          !PHASE_4_API_KEY_TOOL_NAMES.includes(name) && !PHASE_5_TOOL_NAMES.includes(name)
         ),
       ],
       [
@@ -2404,6 +2405,90 @@ describe("agent/hosted/delegated-user-tools user_eval_run", () => {
 
   it("gives the tool and its alias the approval cap of the run's watchdog", () => {
     for (const name of ["user_eval_run", "veryfront__user_eval_run"]) {
+      assertEquals(
+        HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME[name],
+        HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
+      );
+    }
+  });
+});
+
+describe("agent/hosted/delegated-user-tools user_eval_schedule_create", () => {
+  const APPROVAL_ID = "70000000-7000-4000-8000-700000000005";
+  const CREATE_PATH = `/projects/${PROJECT_ID}/approved-eval-schedules`;
+  const INPUT = { eval_id: "eval:support", schedule: "0 9 * * 1-5", timezone: "Europe/Berlin" };
+  const GRANTED = [...PHASE_1, "evals.run", "approvals.read"];
+
+  function scheduleApi(outcome: string, result: unknown = null) {
+    const expires_at = new Date(Date.now() + 10 * 60_000).toISOString();
+    const api = grantedApi(grantWith(GRANTED), (call) =>
+      call.method === "POST"
+        ? new Response(
+          JSON.stringify({
+            status: 403,
+            slug: "approval-required",
+            approval_id: APPROVAL_ID,
+            expires_at,
+          }),
+          { status: 403, headers: { "Content-Type": "application/problem+json" } },
+        )
+        : Response.json({ approval_id: APPROVAL_ID, status: outcome, expires_at, result }));
+    const tools = createHostedDelegatedUserTools(api.client, {
+      projectId: PROJECT_ID,
+      sleep: () => Promise.resolve(),
+    });
+    return { ...api, tools };
+  }
+
+  it("takes one eval and when it runs, and nothing the card would not say", () => {
+    const { tools } = scheduleApi("denied");
+    assert(accepts(tools, "user_eval_schedule_create", INPUT));
+    for (
+      const input of [
+        { eval_id: "eval:support" },
+        { ...INPUT, timezone: "" },
+        { ...INPUT, project_id: "other" },
+        { ...INPUT, config: {} },
+      ]
+    ) assert(!accepts(tools, "user_eval_schedule_create", input), JSON.stringify(input));
+  });
+
+  it("creates the schedule in the run's own project once the person approves, asking once", async () => {
+    const body = {
+      schedule_id: "schedule-1",
+      eval_id: "eval:support",
+      name: "Support answers: Every weekday at 09:00 (Europe/Berlin)",
+      next_run_at: "2026-12-31T08:00:00.000Z",
+    };
+    const { calls, tools } = scheduleApi("executed", {
+      http_status: 201,
+      body: { ...body, created_by: "someone" },
+    });
+    assertEquals(await execute(tools, "user_eval_schedule_create", INPUT), {
+      status: "executed",
+      changed: "Created the schedule for eval eval:support after the person approved it.",
+      undo:
+        "Pause the schedule to stop later runs, or the person deletes it in Studio. The credits past runs used are spent.",
+      schedule: body,
+    });
+    const creates = calls.filter((call) => call.method === "POST");
+    assertEquals(creates.map((call) => call.url.pathname), [CREATE_PATH]);
+    assertEquals(JSON.parse(creates[0]!.body!), INPUT);
+  });
+
+  it("creates nothing on a denial, and does not try again", async () => {
+    const { calls, tools } = scheduleApi("denied");
+    const result = await execute(tools, "user_eval_schedule_create", INPUT) as Record<
+      string,
+      unknown
+    >;
+    assertEquals([result.status, result.outcome], ["not_approved", "denied"]);
+    assert(String(result.message).includes("Nothing was created"), String(result.message));
+    assertEquals(calls.filter((call) => call.method === "POST").length, 1);
+  });
+
+  it("gives the tool and its alias the approval cap of the run's watchdog", () => {
+    for (const name of ["user_eval_schedule_create", "veryfront__user_eval_schedule_create"]) {
       assertEquals(
         HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME[name],
         HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
