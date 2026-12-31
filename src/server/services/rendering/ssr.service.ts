@@ -35,7 +35,11 @@ import { getErrorCollector } from "#veryfront/observability/error-collector.ts";
 import { recordSSRSourceUnavailable } from "#veryfront/observability/simple-metrics/index.ts";
 import { captureApplicationError } from "#veryfront/observability/application-errors.ts";
 import { ErrorOverlay, parseErrorLocation } from "../../dev-server/error-overlay/index.ts";
-import { ErrorPages } from "../../utils/error-html.ts";
+import { ErrorPages, generateErrorHtml } from "../../utils/error-html.ts";
+import {
+  isApiImportRejection,
+  remoteFetchMessage,
+} from "#veryfront/errors/api-import-rejection.ts";
 import {
   HTTP_INTERNAL_SERVER_ERROR,
   HTTP_NOT_FOUND,
@@ -610,9 +614,18 @@ export class SSRService implements SSRServiceLike {
         });
 
         if (outcome.kind === "server-error") {
+          const message = isApiImportRejection(outcome.error)
+            ? remoteFetchMessage(outcome.error)
+            : undefined;
           return {
             status: HTTP_INTERNAL_SERVER_ERROR,
-            html: ErrorPages.serverError(),
+            html: message
+              ? generateErrorHtml({
+                statusCode: HTTP_INTERNAL_SERVER_ERROR,
+                title: "Build Error",
+                message,
+              })
+              : ErrorPages.serverError(),
             htmlProvenance: "framework",
             isStreaming: false,
             cacheStrategy: "no-cache",

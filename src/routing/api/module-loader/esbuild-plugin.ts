@@ -2,6 +2,7 @@ import {
   createApiImportRejection,
   isApiImportRejection,
   markApiImportRejection,
+  recordRemoteFetchFailure,
 } from "#veryfront/errors/api-import-rejection.ts";
 import {
   computeIntegrity,
@@ -61,9 +62,23 @@ type RemoteModuleFetchResult =
   }
   | {
     ok: false;
+    remote: boolean;
     status: number;
     url: string;
   };
+
+function fetchDiagnostic(
+  url: string,
+  failure: Extract<RemoteModuleFetchResult, { ok: false }>,
+  locked = false,
+) {
+  const prefix = locked ? "Failed to fetch locked remote module" : "Failed to fetch";
+  const text = `${prefix} ${describeRemoteModuleUrl(url)}: ${failure.status}`;
+  const detail = failure.remote
+    ? recordRemoteFetchFailure(createApiImportRejection(text), url, failure.status)
+    : undefined;
+  return { errors: [{ text, detail }] };
+}
 
 function describeErrorCategory(error: unknown): string {
   if (!(error instanceof Error)) return typeof error;
@@ -178,6 +193,7 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), fetchTimeoutMs);
         let response: Response | undefined;
+        let dispatched = false;
 
         try {
           response = await guardedOutboundFetch(url, {
@@ -186,12 +202,16 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
             redirect: "follow",
           }, {
             authorizeUrl: authorizeRemoteUrl,
+            onRequestDispatched: () => {
+              dispatched = true;
+            },
           });
 
           if (!response.ok) {
             await response.body?.cancel().catch(() => undefined);
             return {
               ok: false,
+              remote: true,
               status: response.status,
               url: response.url || url,
             };
@@ -217,6 +237,8 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
           }
           return {
             ok: false,
+            // A transport setup fault also gets status 599, but stays reportable.
+            remote: dispatched,
             status: HTTP_NETWORK_CONNECT_TIMEOUT,
             url,
           };
@@ -296,7 +318,7 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
           await sleep(HTTP_MODULE_FETCH_RETRY_DELAY_MS * attempt);
         }
 
-        return { ok: false, status: HTTP_NETWORK_CONNECT_TIMEOUT, url };
+        return { ok: false, remote: false, status: HTTP_NETWORK_CONNECT_TIMEOUT, url };
       }
 
       build.onResolve({ filter: /^https?:\/\//i }, (args) => ({
@@ -429,13 +451,7 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
                 `[http] integrity mismatch, refetching: ${describeRemoteModuleUrl(args.path)}`,
               );
             } else {
-              return {
-                errors: [{
-                  text: `Failed to fetch locked remote module ${
-                    describeRemoteModuleUrl(lockfileEntry.resolved)
-                  }: ${res.status}`,
-                } as Message],
-              };
+              return fetchDiagnostic(lockfileEntry.resolved, res, true);
             }
           } catch (error) {
             if (error instanceof OutboundRequestBlockedError) throw error;
@@ -476,13 +492,7 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
           logger.error(
             `[http] fetch failed ${describeRemoteModuleUrl(requestUrl)} ${res.status}`,
           );
-          return {
-            errors: [
-              {
-                text: `Failed to fetch ${describeRemoteModuleUrl(args.path)}: ${res.status}`,
-              } as Message,
-            ],
-          };
+          return fetchDiagnostic(args.path, res);
         }
 
         const text = res.text;

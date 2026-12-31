@@ -7,6 +7,11 @@ import {
   assertStrictEquals,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  createApiImportRejection,
+  recordRemoteFetchFailure,
+  wrapApiBuildError,
+} from "#veryfront/errors/api-import-rejection.ts";
 import { SSRService } from "./ssr.service.ts";
 import type { RendererProvider, SSRRenderOptions, SSRRenderResult } from "./ssr.service.ts";
 import type { HandlerContext } from "../../handlers/types.ts";
@@ -1415,6 +1420,28 @@ describe("server/services/rendering/ssr.service", () => {
         } finally {
           unsubscribe();
         }
+      });
+
+      it("shows only the failed import origin and status on a hosted build error page", async () => {
+        const ctx = makeCtx({ isLocalProject: false, allowHostProjectCodeExecution: true });
+        const remote = recordRemoteFetchFailure(
+          createApiImportRejection("private diagnostic"),
+          "https://example.com/private-module.js?key=private-value",
+          503,
+        );
+        const failure = wrapApiBuildError("private source path", remote);
+        const render = (error: Error) => {
+          const adapter = createMockRendererAdapter({ renderPage: () => Promise.reject(error) });
+          const service = new SSRService({ rendererProvider: createMockRendererProvider(adapter) });
+          return service.renderPage(ctx, makeRenderOptions());
+        };
+        const result = await render(failure);
+        assertEquals(result.status, 500);
+        assertEquals(result.html?.includes("Build Error"), true);
+        assertEquals(result.html?.includes("Failed to fetch https://example.com: 503"), true);
+        assertEquals(result.html?.includes("private"), false);
+        const host = await render(new Error("Failed to fetch https://example.com: 503"));
+        assertEquals(host.html?.includes("example.com"), false);
       });
 
       it("returns 500 without reporting invalid hosted MDX page syntax", async () => {
