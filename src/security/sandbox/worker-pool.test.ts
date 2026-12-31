@@ -2719,7 +2719,8 @@ testSuite("WorkerPool - per-project limits", () => {
       const { pool: created, workers } = createControlledPool({
         maxRequestsPerWorker: 20,
         maxConcurrentRequestsPerWorker: 8,
-        maxWorkersPerProject: 2,
+        maxPoolSize: 5,
+        maxWorkersPerProject: 4,
         maxWorkerThreadsPerProject: 1,
         ...config,
       }, behavior);
@@ -2999,7 +3000,7 @@ testSuite("WorkerPool - per-project limits", () => {
 
     it("prepares one successor at a time", async () => {
       const { run, all, workerOf, finish, long } = await nearLimit("api", {
-        maxWorkersPerProject: 3,
+        maxWorkersPerProject: 5,
       });
       await finish("first", run("first"));
       for (let number = 2; number <= 18; number++) await finish(`n${number}`, run(`n${number}`));
@@ -3017,10 +3018,37 @@ testSuite("WorkerPool - per-project limits", () => {
 
       const neighbour = (created: WorkerPool) =>
         created.execute("scope-b", ["/tmp"], makeRequest("neighbour"));
-      const full = await nearLimit("api", { maxPoolSize: 2 }, {}, neighbour);
+      const full = await nearLimit("api", { maxPoolSize: 4 }, {}, neighbour);
       assertEquals(full.all().length, 2);
       assertEquals(full.all()[0]!.terminateCalls, 0);
       await full.finish("r19", full.long);
+    });
+
+    it("leaves a slot for each kind of request that a successor's own code can make", async () => {
+      const neighbour = (created: WorkerPool) =>
+        created.execute("scope-b", ["/tmp"], makeRequest("neighbour"));
+      const tight = await nearLimit("data", { maxWorkersPerProject: 3 });
+      assertEquals(tight.all().length, 1);
+      await tight.finish("r19", tight.long);
+      const full = await nearLimit("data", { maxPoolSize: 4 }, {}, neighbour);
+      assertEquals(full.all().length, 2);
+      await full.finish("r19", full.long);
+
+      const { run, workerOf, finish, long } = await nearLimit("data");
+      const first = run("first");
+      const nested = (["api", "render"] as const).map((kind) =>
+        [
+          kind,
+          pool!.execute(`scope-${kind}`, ["/tmp"], KINDS[kind](kind), {
+            projectKey: "project-a",
+          }),
+        ] as const
+      );
+      await settleTurns();
+      assertEquals(workerOf("first"), 1);
+      for (const [id, running] of nested) await finish(id, running);
+      await finish("first", first);
+      await finish("r19", long);
     });
 
     it("stops both workers when their scope is evicted", async () => {
@@ -3929,7 +3957,8 @@ testSuite("WorkerPool - log context", () => {
     const { pool, workers } = createControlledPool({
       maxRequestsPerWorker: 20,
       maxConcurrentRequestsPerWorker: 8,
-      maxWorkersPerProject: 2,
+      maxPoolSize: 4,
+      maxWorkersPerProject: 4,
     });
     const all = () => [...workers.values()].flat();
     const run = (id: string) =>

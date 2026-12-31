@@ -35,7 +35,8 @@
  * a thread or an in-flight slot its own caller holds.
  *
  * Handover: near its request or age limit, an API, data or page render worker
- * gets a successor, in a slot that is free. The successor takes one request,
+ * gets a successor, in a slot that is free, if one more stays free for each of
+ * these kinds that has no worker yet. The successor takes one request,
  * and all new ones once it has finished that, or once the old worker stops
  * taking any. The old worker finishes what it runs. A project has at most one
  * handover per kind at a time. A successor that fails before it took a request
@@ -2483,20 +2484,23 @@ export class WorkerPool {
       entry.successorAttempts >= MAX_SUCCESSOR_ATTEMPTS || Date.now() < entry.nextSuccessorAt ||
       this.disposableEntries.has(callerKey)
     ) return false;
-    // One handover at a time, so a project never has more than one extra busy thread.
+    const missing = new Set<WorkerWorkKind>(["api", "data", "render"]);
     for (const other of this.pool.values()) {
-      if (
-        other.projectKey === entry.projectKey && other.kind === entry.kind &&
-        (other.handedOver || other.warmUp)
-      ) return false;
+      if (other.projectKey !== entry.projectKey) continue;
+      // One handover at a time, so a project never has more than one extra busy thread.
+      if (other.kind === entry.kind && (other.handedOver || other.warmUp)) return false;
+      missing.delete(other.kind);
     }
     const requests = Math.floor(this.config.maxRequestsPerWorker * HANDOVER_SHARE);
     const age = this.config.maxWorkerAgeMs * HANDOVER_SHARE;
     const isDue = requests > 0 && entry.worker.requestCount >= requests ||
       age > 0 && Date.now() - entry.createdAt >= age;
+    // These kinds call each other, so each one without a worker keeps a slot:
+    // the successor's first request may wait for such a call.
     return isDue &&
-      this.countWorkers("other", entry.projectKey) < this.config.maxWorkersPerProject &&
-      this.countWorkers("other") < this.config.maxPoolSize;
+      this.countWorkers("other", entry.projectKey) + missing.size <
+        this.config.maxWorkersPerProject &&
+      this.countWorkers("other") + missing.size < this.config.maxPoolSize;
   }
 
   /**

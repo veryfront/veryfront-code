@@ -149,7 +149,7 @@ testSuite("WorkerPool per-project limits on real workers", () => {
       const { pool, created } = createPool({
         maxConcurrentRequestsPerWorker: 8,
         maxQueuedRequestsPerProject: 0,
-        maxWorkersPerProject: 3,
+        maxWorkersPerProject: 4,
         maxWorkerThreadsPerProject: 1,
         maxRequestsPerWorker: 50,
       });
