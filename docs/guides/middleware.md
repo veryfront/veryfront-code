@@ -308,7 +308,7 @@ When a visitor clicks a link, the browser can request the page's data instead of
 
 ### Page code is public
 
-Root middleware protects a page's HTML and its data, but not the code the browser runs. Anyone can load the code of a page, also a visitor whom middleware refuses. That includes:
+A rule for a page's address protects its HTML and its data, but not the code the browser runs. That code has its own addresses, so a visitor whom the rule refuses can still load it. Treat all browser code as public, whatever your middleware checks. That includes:
 
 - text written in a page, a layout or a component that runs in the browser
 - the whole text and frontmatter of an MDX page
@@ -332,7 +332,9 @@ export default function Reports({ report }: { report: string }) {
 }
 ```
 
-A private MDX page can't work this way, because its text is part of its code. Store the text as Markdown on the server, and render it with `veryfront/markdown`.
+A private MDX page can't work this way, because its text is part of its code. Store the text as Markdown on the server, and render it with `veryfront/markdown`. [Install a renderer](./chat-ui.md#install-a-semantic-renderer) to show it formatted.
+
+To make the build refuse a server file that browser code imports by mistake, [keep the helper on the server](./data-fetching.md#keep-a-helper-on-the-server).
 
 ### Get one address for each page
 
