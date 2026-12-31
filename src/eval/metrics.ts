@@ -853,15 +853,6 @@ function describePrecision(relevantCount: number, retrievedCount: number): strin
   return `${relevantCount} of ${retrieved} matched an expected source.`;
 }
 
-/** Explain a missed budget. A missing measurement also misses it. */
-function describeBudgetMiss(
-  pass: boolean,
-  unmeasured: string | undefined,
-  describeOver: () => string,
-): { explanation?: string } {
-  return pass ? {} : { explanation: unmeasured ?? describeOver() };
-}
-
 function describeTokenMiss(
   usages: Array<{ kind: string; used: number | undefined; limit: number | undefined }>,
 ): string {
@@ -1381,20 +1372,19 @@ export const metrics = {
       return createMetric("ops.latency", "ops", (record) => {
         const measured = Number.isFinite(record.durationMs) && record.durationMs >= 0;
         const pass = measured && record.durationMs <= maxMs;
+        const unmeasured = measured ? undefined : "Eval duration was not measured.";
         return {
           name: "ops.latency",
           family: "ops",
           severity: "budget",
           score: pass ? 1 : 0,
           pass,
-          ...describeBudgetMiss(
-            pass,
-            measured ? undefined : "Eval duration was not measured.",
-            () =>
+          ...(pass ? {} : {
+            explanation: unmeasured ??
               `Took ${
                 formatReasonNumber(record.durationMs, maxMs)
               }ms, over the limit of ${maxMs}ms.`,
-          ),
+          }),
           evidence: { durationMs: record.durationMs, maxMs },
         };
       }, { maxMs });
@@ -1439,24 +1429,22 @@ export const metrics = {
         const totalOk = limits.maxTotal === undefined ||
           (totalTokens !== undefined && totalTokens <= limits.maxTotal);
         const pass = inputOk && outputOk && totalOk;
+        const unmeasured = missing.length > 0
+          ? `Eval token usage was not measured: ${missing.join(", ")}.`
+          : undefined;
         return {
           name: "ops.tokens",
           family: "ops",
           severity: "budget",
           score: pass ? 1 : 0,
           pass,
-          ...describeBudgetMiss(
-            pass,
-            missing.length > 0
-              ? `Eval token usage was not measured: ${missing.join(", ")}.`
-              : undefined,
-            () =>
-              describeTokenMiss([
-                { kind: "input", used: inputTokens, limit: limits.maxInput },
-                { kind: "output", used: outputTokens, limit: limits.maxOutput },
-                { kind: "total", used: totalTokens, limit: limits.maxTotal },
-              ]),
-          ),
+          ...(pass ? {} : {
+            explanation: unmeasured ?? describeTokenMiss([
+              { kind: "input", used: inputTokens, limit: limits.maxInput },
+              { kind: "output", used: outputTokens, limit: limits.maxOutput },
+              { kind: "total", used: totalTokens, limit: limits.maxTotal },
+            ]),
+          }),
           evidence: { usage: record.usage, limits },
         };
       }, limits);
@@ -1474,20 +1462,19 @@ export const metrics = {
         const measured = costCredits !== undefined && Number.isFinite(costCredits) &&
           costCredits >= 0;
         const pass = measured && costCredits <= maxCredits;
+        const unmeasured = measured ? undefined : "Eval cost was not measured.";
         return {
           name: "ops.cost",
           family: "ops",
           severity: "budget",
           score: pass ? 1 : 0,
           pass,
-          ...describeBudgetMiss(
-            pass,
-            measured ? undefined : "Eval cost was not measured.",
-            () =>
+          ...(pass ? {} : {
+            explanation: unmeasured ??
               `Used ${
                 formatReasonNumber(costCredits ?? 0, maxCredits)
               } credits, over the limit of ${maxCredits}.`,
-          ),
+          }),
           evidence: {
             ...(costCredits === undefined ? {} : { costCredits }),
             maxCredits,
