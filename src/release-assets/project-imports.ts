@@ -43,6 +43,8 @@ export function isTraversableServerModule(
   return !/\.d\.(?:ts|mts|cts)$/.test(path);
 }
 
+const SCRIPT_EXTENSIONS = new Set([".tsx", ".ts", ".jsx", ".js", ".mjs", ".mdx", ".md"]);
+
 export function resolveKnownModulePathWithExtensions(
   path: string,
   knownPaths: Set<string>,
@@ -70,6 +72,11 @@ export function resolveKnownModulePathWithExtensions(
   // The transport of an import without ending names no file by itself, so an
   // extensionless file never shadows the module it stands for.
   if (!bareScript && knownPaths.has(sourcePath)) return sourcePath;
+  // A script address never falls back to a file of another kind, such as a
+  // stylesheet.
+  if ((qualified || bareScript) && !extensions.some((ext) => SCRIPT_EXTENSIONS.has(ext))) {
+    return null;
+  }
 
   // A module address names its source ending even where this resolver does
   // not admit it (`X.md.js`), so its stem follows the module server's rules.

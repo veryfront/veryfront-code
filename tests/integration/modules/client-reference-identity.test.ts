@@ -111,8 +111,9 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
           assertEquals(child.status, 200);
           const childBody = await child.text();
           if (clientExt === "js") {
-            // `./counter.js` keeps the TypeScript convention, so it resolves in
-            // lookup order (.jsx before .js), as production does.
+            // `./counter.js` keeps the TypeScript convention and shares its
+            // address with `./counter`, so it resolves in lookup order (.jsx
+            // before .js). Release addresses must not change, so this stays.
             assertStringIncludes(childBody, "sibling-marker");
           } else {
             assertStringIncludes(childBody, "client-marker");

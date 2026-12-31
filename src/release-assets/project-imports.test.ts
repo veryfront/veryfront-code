@@ -2,6 +2,7 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   resolveKnownModulePath,
+  resolveKnownModulePathWithExtensions,
   resolveKnownServerModulePath,
   resolveProjectImportAlias,
 } from "./project-imports.ts";
@@ -90,6 +91,16 @@ describe("source-qualified release imports", () => {
       ),
       "lib/widget.tsx",
     );
+  });
+
+  it("never resolves a script address to a stylesheet", () => {
+    const known = new Set(["components/Button.css", "lib/Card.css"]);
+    for (const address of ["components/Button.js", "Card.js", "components/Button.tsx.js"]) {
+      assertEquals(
+        resolveKnownModulePathWithExtensions(`/_vf_modules/${address}`, known, [".css"]),
+        null,
+      );
+    }
   });
 
   it("never resolves a JSON module address to a script", () => {
