@@ -1,3 +1,4 @@
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { claimCacheSpaces } from "#veryfront/security/cache-storage.ts";
 import { createExecutorChannel } from "#veryfront/agent/executor/channel.ts";
 import { createExecutorRunStopTransport } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
@@ -2840,44 +2841,48 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(calls, 1);
   });
 
-  it("gives a task the web caches of the environment that it was signed for", async () => {
-    const environmentId = "11111111-1111-4111-8111-111111111111";
-    const name = `task-${crypto.randomUUID()}`;
-    const handler = new ProjectRunExecuteHandler(createDeps({
-      runTask: async () => {
-        await caches.open(name);
-        return { success: true, result: 1, durationMs: 1 };
-      },
-    }));
-    const { request, publicKeyPem } = await signedRequest(
-      "/api/control-plane/runs/run_task_1/execute",
-      {
-        runId: "run_task_1",
-        kind: "task",
-        target: "task:sync-calendar-events",
-        projectId: "proj-1",
-        runtimeTargetKind: "environment",
-        runtimeTargetEnvironmentId: environmentId,
-      },
-    );
-    const context = { ...createCtx(publicKeyPem), environmentId: "other" };
-    const owner = { projectId: "proj-1", projectSlug: context.projectSlug };
-    cacheSpaces.requireProject();
-    try {
-      const result = await cacheSpaces.run(
-        { ...owner, environmentId: "other" },
-        () => handler.handle(request, context),
+  it(
+    "gives a task the web caches of the environment that it was signed for",
+    { ignore: !isDeno },
+    async () => {
+      const environmentId = "11111111-1111-4111-8111-111111111111";
+      const name = `task-${crypto.randomUUID()}`;
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        runTask: async () => {
+          await caches.open(name);
+          return { success: true, result: 1, durationMs: 1 };
+        },
+      }));
+      const { request, publicKeyPem } = await signedRequest(
+        "/api/control-plane/runs/run_task_1/execute",
+        {
+          runId: "run_task_1",
+          kind: "task",
+          target: "task:sync-calendar-events",
+          projectId: "proj-1",
+          runtimeTargetKind: "environment",
+          runtimeTargetEnvironmentId: environmentId,
+        },
       );
-      assertExists(result.response);
-      assertEquals(result.response.status, 200);
-      await result.response.text();
-      const removed = (id: string) =>
-        cacheSpaces.run({ ...owner, environmentId: id }, () => caches.delete(name));
-      assertEquals([await removed("other"), await removed(environmentId)], [false, true]);
-    } finally {
-      cacheSpaces.restoreForTests();
-    }
-  });
+      const context = { ...createCtx(publicKeyPem), environmentId: "other" };
+      const owner = { projectId: "proj-1", projectSlug: context.projectSlug };
+      cacheSpaces.requireProject();
+      try {
+        const result = await cacheSpaces.run(
+          { ...owner, environmentId: "other" },
+          () => handler.handle(request, context),
+        );
+        assertExists(result.response);
+        assertEquals(result.response.status, 200);
+        await result.response.text();
+        const removed = (id: string) =>
+          cacheSpaces.run({ ...owner, environmentId: id }, () => caches.delete(name));
+        assertEquals([await removed("other"), await removed(environmentId)], [false, true]);
+      } finally {
+        cacheSpaces.restoreForTests();
+      }
+    },
+  );
 
   it("runs a discovered task and returns canonical runtime execution output", async () => {
     let receivedConfig: Record<string, unknown> | undefined;

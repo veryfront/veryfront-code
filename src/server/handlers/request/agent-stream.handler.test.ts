@@ -6,6 +6,7 @@ import { bindRuntimeRemoteToolSourcesToCredentialOwner } from "#veryfront/agent/
 import { executeConfiguredTool, getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { claimCacheSpaces, separateCacheStorage } from "#veryfront/security/cache-storage.ts";
 import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/storage.ts";
 import { getRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
@@ -320,7 +321,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
           sessionManager: new AgentRunSessionManager(),
           createRuntime: () => ({
             stream: async (_messages, context) => {
-              await caches.open(cacheName);
+              if (isDeno) await caches.open(cacheName);
               executionIdentity = getTrustedProjectEnvIdentity();
               executionToken = context?.authToken;
               executionEnvironmentToken = getEnv("VERYFRONT_API_TOKEN");
@@ -437,7 +438,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
         assertExists(resolved.handlerContext);
         assertEquals(resolved.adapter.configOutcome, "deferred");
         assertEquals(resolved.rawEnvVars, {});
-        cacheSpaces.requireProject();
+        if (isDeno) cacheSpaces.requireProject();
         try {
           const result = await handler.handle(req, resolved.handlerContext);
           assertEquals(outerEnvLoads, 0);
@@ -453,8 +454,10 @@ describe("server/handlers/request/agent-stream.handler", () => {
           };
           const removed = (agentProjectId?: string) =>
             cacheSpaces.run({ ...owner, agentProjectId }, () => caches.delete(cacheName));
-          assertEquals(await removed(), false);
-          assertEquals(await removed(sourceId), true);
+          if (isDeno) {
+            assertEquals(await removed(), false);
+            assertEquals(await removed(sourceId), true);
+          }
         } finally {
           cacheSpaces.restoreForTests();
         }
@@ -6631,64 +6634,76 @@ describe("server/handlers/request/agent-stream.handler", () => {
   });
 
   for (const several of [true, false]) {
-    it(`gives a branch agent the web caches of ${several ? "its signed environment" : "the server's project"}`, async () => {
-      const environmentId = "10000000-1000-4000-8000-100000000073";
-      const name = `agent-${crypto.randomUUID()}`;
-      installMockFetch(
-        (() => Promise.resolve(Response.json({ data: [] }))) as typeof fetch,
-      );
-      const handler = new AgentStreamHandler({
-        ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
-        getAgent: (id) => id === "assistant-1" ? createAgent("assistant-1") : undefined,
-        getAllAgentIds: () => ["assistant-1"],
-        sessionManager: new AgentRunSessionManager(),
-        createRuntime: () => ({
-          stream: async () => {
-            await caches.open(name);
-            return new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
-          },
-        }),
-      });
-      const body = createAgentStreamRequestBody({
-        credentials: { authToken: "branch-project-token" },
-        project: { executionEnvironmentId: environmentId },
-      });
-      const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
-        audience: "agent-caches",
-        requestId: "run_1",
-      });
-      const context = { ...createCtx(publicKeyPem), projectSlug: "agent-caches" };
-      const identity = { projectId: context.projectId, projectSlug: context.projectSlug };
-      const other = { ...identity, environmentId: "10000000-1000-4000-8000-100000000074" };
-      if (several) cacheSpaces.requireProject();
-      else separateCacheStorage();
-      try {
-        const result = await cacheSpaces.run(several ? other : { own: true }, () =>
-          handler.handle(
-            new Request("https://example.com/api/control-plane/runs/run_1/stream", {
-              method: "POST",
-              headers: { "content-type": "application/json", "x-veryfront-control-plane-jws": jws },
-              body,
-            }),
-            context,
-          ));
-        assertExists(result.response);
-        assertEquals(result.response.status, 200);
-        await result.response.text();
-        const has = (owner: typeof other | { own: boolean }) =>
-          cacheSpaces.run(owner, () => caches.has(name));
-        assertEquals(await has({ ...identity, environmentId }), several);
-        assertEquals(await has(other), false);
-        if (!several) assertEquals(await has({ own: true }), true);
-      } finally {
-        await cacheSpaces.run(
-          several ? { ...identity, environmentId } : { own: true },
-          () => caches.delete(name),
+    it(
+      `gives a branch agent the web caches of ${
+        several ? "its signed environment" : "the server's project"
+      }`,
+      { ignore: !isDeno },
+      async () => {
+        const environmentId = "10000000-1000-4000-8000-100000000073";
+        const name = `agent-${crypto.randomUUID()}`;
+        installMockFetch(
+          (() => Promise.resolve(Response.json({ data: [] }))) as typeof fetch,
         );
-        cacheSpaces.restoreForTests();
-        restoreMockFetch();
-      }
-    });
+        const handler = new AgentStreamHandler({
+          ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
+          getAgent: (id) => id === "assistant-1" ? createAgent("assistant-1") : undefined,
+          getAllAgentIds: () => ["assistant-1"],
+          sessionManager: new AgentRunSessionManager(),
+          createRuntime: () => ({
+            stream: async () => {
+              await caches.open(name);
+              return new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
+            },
+          }),
+        });
+        const body = createAgentStreamRequestBody({
+          credentials: { authToken: "branch-project-token" },
+          project: { executionEnvironmentId: environmentId },
+        });
+        const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
+          audience: "agent-caches",
+          requestId: "run_1",
+        });
+        const context = { ...createCtx(publicKeyPem), projectSlug: "agent-caches" };
+        const identity = { projectId: context.projectId, projectSlug: context.projectSlug };
+        const other = { ...identity, environmentId: "10000000-1000-4000-8000-100000000074" };
+        if (several) cacheSpaces.requireProject();
+        else separateCacheStorage();
+        try {
+          const result = await cacheSpaces.run(
+            several ? other : { own: true },
+            () =>
+              handler.handle(
+                new Request("https://example.com/api/control-plane/runs/run_1/stream", {
+                  method: "POST",
+                  headers: {
+                    "content-type": "application/json",
+                    "x-veryfront-control-plane-jws": jws,
+                  },
+                  body,
+                }),
+                context,
+              ),
+          );
+          assertExists(result.response);
+          assertEquals(result.response.status, 200);
+          await result.response.text();
+          const has = (owner: typeof other | { own: boolean }) =>
+            cacheSpaces.run(owner, () => caches.has(name));
+          assertEquals(await has({ ...identity, environmentId }), several);
+          assertEquals(await has(other), false);
+          if (!several) assertEquals(await has({ own: true }), true);
+        } finally {
+          await cacheSpaces.run(
+            several ? { ...identity, environmentId } : { own: true },
+            () => caches.delete(name),
+          );
+          cacheSpaces.restoreForTests();
+          restoreMockFetch();
+        }
+      },
+    );
   }
 
   it("does not run a branch agent when preview environment authorization is denied", async () => {

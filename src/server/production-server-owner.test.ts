@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { claimCacheSpaces } from "#veryfront/security/cache-storage.ts";
 import type { BootstrapResult } from "./bootstrap.ts";
 import { runDirectProductionServer } from "./production-server.ts";
@@ -8,7 +9,7 @@ import { runDirectProductionServer } from "./production-server.ts";
 const cacheSpaces = claimCacheSpaces();
 
 describe("direct production server owner", () => {
-  it("prepares the web caches before it loads configuration", async () => {
+  it("prepares the web caches before it loads configuration", { ignore: !isDeno }, async () => {
     cacheSpaces.restoreForTests();
     const before = CacheStorage.prototype.open;
     let atBootstrap: unknown = before;

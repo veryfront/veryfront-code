@@ -7,6 +7,7 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import {
   type CacheSpaceOwner,
   claimCacheSpaces,
@@ -58,7 +59,7 @@ async function checkTimeoutSignals() {
   assertThrows(() => Reflect.apply(AbortSignal.timeout, AbortSignal, []), TypeError);
 }
 
-describe("separate web caches", () => {
+describe("separate web caches", { ignore: !isDeno }, () => {
   beforeEach(separateCacheStorage);
   afterEach(async () => {
     const owners = [first, second, { ...first, environmentId: "two" }, { projectSlug: run }];
