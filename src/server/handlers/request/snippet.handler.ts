@@ -6,6 +6,7 @@ import { serverLogger } from "#veryfront/utils";
 import { renderSnippet } from "#veryfront/rendering/snippet-renderer.ts";
 import {
   isHostPageRenderingRefused,
+  pageRenderTargetOf,
   SSR_ISOLATION_UNAVAILABLE_DETAIL,
 } from "#veryfront/rendering/ssr-isolation-gate.ts";
 import {
@@ -63,7 +64,7 @@ export class SnippetHandler extends BaseHandler {
     }
 
     const requiresIsolatedRuntime = requiresIsolatedProjectRuntime(ctx);
-    if (requiresIsolatedRuntime || isHostPageRenderingRefused(ctx.projectId)) {
+    if (requiresIsolatedRuntime || isHostPageRenderingRefused(pageRenderTargetOf(ctx))) {
       return this.respond(
         buildProjectExecutionUnavailableResponse(this.helpers, req, ctx, {
           detail: requiresIsolatedRuntime

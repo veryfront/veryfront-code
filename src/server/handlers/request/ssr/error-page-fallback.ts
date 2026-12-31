@@ -24,7 +24,10 @@ import { createHandlerDependencyPinningSource } from "#veryfront/server/handlers
 import { runWithHeadCollector } from "#veryfront/react/head-collector.ts";
 import { addNonceToHtmlTags } from "#veryfront/html/nonce-injection.ts";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
-import { isHostPageRenderingRefused } from "#veryfront/rendering/ssr-isolation-gate.ts";
+import {
+  isHostPageRenderingRefused,
+  pageRenderTargetOf,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
 import { createIsolatedFallbackRender } from "./isolated-fallback-render.ts";
 import { extractComponent } from "#veryfront/modules/react-loader/extract-component.ts";
 
@@ -98,7 +101,7 @@ export async function tryErrorPageFallback(
 
     const specificPage = STATUS_PAGES.get(statusCode) ?? null;
 
-    if (isHostPageRenderingRefused(ctx.projectId)) {
+    if (isHostPageRenderingRefused(pageRenderTargetOf(ctx))) {
       const render = createIsolatedFallbackRender(req, ctx, {
         dependencySnapshot,
         nonce: builder.nonce,

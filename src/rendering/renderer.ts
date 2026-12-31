@@ -1605,7 +1605,7 @@ export class Renderer {
   async clearCache(ctx: RenderContext, slug?: string): Promise<void> {
     // Each environment has its own copies of an isolated page, whose names this
     // context doesn't know, so everything stored for the project goes.
-    if (rendersOnlyInWorker(ctx.projectId) || getProjectRenderStage(ctx.projectId) === "trial") {
+    if (rendersOnlyInWorker(ctx) || getProjectRenderStage(ctx.projectId) === "trial") {
       await this.cache.clearForProject(ctx.projectId);
       return;
     }

@@ -30,6 +30,8 @@ export interface RSCEndpointParams {
   pathname: string;
   projectDir: string;
   projectId?: string;
+  /** Whether the request is for a release (`production`) or a preview. */
+  environment?: string;
   projectSlug?: string;
   contentSourceId?: string;
   releaseId?: string;

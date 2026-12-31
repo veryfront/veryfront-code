@@ -307,8 +307,8 @@ const MAX_PREPARED_DATA_MODULES = 256;
  * Isolated SSR implies isolated data: fetching data on the host would import
  * the very module SSR isolation keeps out of the host realm.
  */
-function isIsolatedDataPath(projectId: string | undefined): boolean {
-  return isDataIsolationEnabled() || rendersOnlyInWorker(projectId);
+function isIsolatedDataPath(options: RenderOptions | undefined): boolean {
+  return isDataIsolationEnabled() || rendersOnlyInWorker(options);
 }
 
 type InternalRenderOptions = RenderOptions & {
@@ -771,7 +771,7 @@ export class RenderPipeline {
     options: RenderOptions | undefined,
   ): Promise<PreparedWorkerModule> {
     // The page renders in the worker with these versions, so its data does too.
-    const dependencies = rendersOnlyInWorker(options?.projectId)
+    const dependencies = rendersOnlyInWorker(options)
       ? options?.dependencyPinningDependencies
       : undefined;
     const prepare = () =>
@@ -985,7 +985,7 @@ export class RenderPipeline {
       return { params, pageProps, layoutProps };
     }
 
-    if (isIsolatedDataPath(options?.projectId)) {
+    if (isIsolatedDataPath(options)) {
       const dataResults = await this.fetchIsolatedModuleData(
         modulesToLoad,
         dataContext,
@@ -1435,7 +1435,7 @@ export class RenderPipeline {
       );
       options = this.withBoundaryMode(options, clientBoundaries);
 
-      const isolatedRender = rendersOnlyInWorker(options?.projectId);
+      const isolatedRender = rendersOnlyInWorker(options);
       const internalPreResolvedData = (options as InternalRenderOptions | undefined)?.[
         PRE_RESOLVED_DATA
       ];
@@ -1916,7 +1916,7 @@ export class RenderPipeline {
     }
 
     setupSSRGlobals();
-    if (!rendersOnlyInWorker(options?.projectId)) this.prefetchReactRuntime(options);
+    if (!rendersOnlyInWorker(options)) this.prefetchReactRuntime(options);
 
     if (this.config.mode === "development") {
       clearSSRModuleCacheForProject(projectId, { preserveActiveTransforms: true });
@@ -2150,7 +2150,7 @@ export class RenderPipeline {
     queryReads: QueryReads,
     options?: RenderOptions,
   ): Promise<PageDataResponse> {
-    const isolatedRender = rendersOnlyInWorker(options?.projectId);
+    const isolatedRender = rendersOnlyInWorker(options);
     setupSSRGlobals();
     const dependencyPinningSource = options?.dependencyPinningSource ??
       this.getDependencyPinningSource();
@@ -2377,7 +2377,7 @@ export class RenderPipeline {
 
     try {
       // An isolated page is only compiled here, never imported.
-      const bundleResult = rendersOnlyInWorker(options?.projectId)
+      const bundleResult = rendersOnlyInWorker(options)
         ? await prepareMDXPageBundles(pageInfo, this.config.projectDir, {
           studioEmbed: options?.studioEmbed,
           abortSignal: options?.abortSignal,
@@ -2539,7 +2539,7 @@ export class RenderPipeline {
       // The page cannot be rendered here, or not now: its data without styles
       // would be cached as a good answer.
       if (
-        rendersOnlyInWorker(options?.projectId) &&
+        rendersOnlyInWorker(options) &&
         (projectExecutionUnavailableDetail(error) !== undefined ||
           error instanceof WorkerPoolLimitError)
       ) {

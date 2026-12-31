@@ -324,7 +324,7 @@ export default function Page({ value }) { ${run("page")} return <p>{value}</p>; 
     });
   });
 
-  it("renders an enforced project's previews only in its worker, too", async () => {
+  it("leaves the previews of an enforced project to the server", async () => {
     Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
     Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
     Deno.env.set(PROJECT_RENDER_STAGES_ENV, "enforced-pages-preview:enforced");
@@ -342,7 +342,7 @@ export default function Page({ value }) { ${run("page")} return <p>{value}</p>; 
         ),
         "home",
       );
-      assertEquals(takeRuns(), []);
+      assertEquals(takeRuns(), ["home"]);
     });
   });
 

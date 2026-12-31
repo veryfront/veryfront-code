@@ -77,6 +77,7 @@ export class RSCHandler extends BaseHandler {
             pathname,
             projectDir: ctx.projectDir,
             ...dependencyPinningIdentity,
+            environment: ctx.resolvedEnvironment ?? ctx.requestContext?.mode,
             dependencyPinningSource,
             adapter: ctx.adapter,
             config: ctx.config,

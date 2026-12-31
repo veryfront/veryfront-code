@@ -30,7 +30,7 @@ const PROCESS_SECRET = crypto.randomUUID();
 export async function environmentCacheSuffix(
   target?: { projectId?: string; environment?: string },
 ): Promise<string> {
-  const isolated = rendersOnlyInWorker(target?.projectId);
+  const isolated = rendersOnlyInWorker(target);
   if (!isolated && !triesPages(target)) return "";
   let projectEnv: ReturnType<typeof requireKnownProjectEnv>;
   try {

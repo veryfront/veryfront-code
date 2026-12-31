@@ -33,6 +33,7 @@ import { isProjectInDependencyPinningCohort } from "#veryfront/transforms/esm/de
 import { RSC_DEPENDENCY_PINNING_HEADER } from "#veryfront/rendering/rsc/constants.ts";
 import {
   isHostPageRenderingRefused,
+  type PageRenderTarget,
   SSR_ISOLATION_UNAVAILABLE_DETAIL,
 } from "#veryfront/rendering/ssr-isolation-gate.ts";
 import type { RSCDevServerHandler } from "../orchestrators/index.ts";
@@ -105,6 +106,7 @@ export async function handleRSCEndpoint(
     projectDir,
     projectId,
     projectSlug,
+    environment,
     contentSourceId,
     releaseId,
     branch,
@@ -151,7 +153,7 @@ export async function handleRSCEndpoint(
   const refusal = rscServerExecutionRefusal(
     sub,
     allowHostProjectCodeExecution === true,
-    projectId,
+    { projectId, environment },
   );
   if (refusal !== undefined) {
     const unavailable = createErrorResponseFromDefinition(
@@ -366,14 +368,14 @@ export async function handleRSCEndpoint(
 function rscServerExecutionRefusal(
   sub: string,
   hostGranted: boolean,
-  projectId: string | undefined,
+  target: PageRenderTarget,
 ): string | undefined {
   if (!isRscServerExecutionEndpoint(sub)) return undefined;
   if (!hostGranted) {
     return "RSC server execution requires a dedicated isolated project runtime";
   }
   // The bare stream endpoint answers with fixed framework markup.
-  if (sub === "stream" || !isHostPageRenderingRefused(projectId)) return undefined;
+  if (sub === "stream" || !isHostPageRenderingRefused(target)) return undefined;
   return SSR_ISOLATION_UNAVAILABLE_DETAIL;
 }
 
