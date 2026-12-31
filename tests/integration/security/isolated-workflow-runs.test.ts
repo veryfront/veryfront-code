@@ -5,6 +5,7 @@
  * code runs in a real project worker.
  */
 import "#veryfront/schemas/_test-setup.ts";
+import { checkProjectProcess, fixtureCredential } from "./runner-inputs.fixture.ts";
 import {
   assert,
   assertEquals,
@@ -47,6 +48,7 @@ function it(name: string, fn: () => void | Promise<void>): void {
   bddIt(name, { ignore: !isDeno }, fn);
 }
 
+const PLATFORM_TOKEN = fixtureCredential();
 const PROJECT_ID = "isolated-workflow-runs";
 const PROJECT_DIR = "/test/isolated-workflow-runs";
 const REPOSITORY_ROOT = fromFileUrl(new URL("../../../", import.meta.url)).replace(/\/$/, "");
@@ -276,7 +278,7 @@ describe("workflow runs in the project worker", () => {
           normalizeSourceIntegrationPolicy({ allow: {} }),
           () =>
             runWithTrustedProjectEnv(
-              { REGION: "north", VERYFRONT_API_TOKEN: "run-credential" },
+              { REGION: "north", VERYFRONT_API_TOKEN: PLATFORM_TOKEN },
               { projectId: PROJECT_ID, projectSlug: PROJECT_ID },
               () =>
                 handler.handle(
@@ -300,6 +302,17 @@ describe("workflow runs in the project worker", () => {
 
   const approve = (data: unknown) => ({
     resume: { type: "approval", node_id: "decide", approved: true, approver: "user:one", data },
+  });
+
+  it("keeps the run credential out of the workflow process", async () => {
+    const day = crypto.randomUUID();
+    const proxyToken = fixtureCredential();
+    await checkProjectProcess({ platform: PLATFORM_TOKEN, proxyToken }, [day], async () => {
+      ctx = { ...ctx, config: {}, proxyToken, allowHostProjectCodeExecution: false };
+      const response = await execute("report", { input: { day } });
+      assertEquals(response.error, undefined);
+      assertEquals(response.result, { day, region: "north", token: null, copies: 2 });
+    });
   });
 
   it("runs a workflow with its checked input and the project's environment", async () => {
