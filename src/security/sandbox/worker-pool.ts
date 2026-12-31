@@ -2633,7 +2633,8 @@ export class WorkerPool {
    * request alone on its worker stops that worker. One sharing the worker
    * with other requests releases only its caller: stopping the worker would
    * fail the others, and the request stays counted until the worker finishes
-   * it. A request whose response body is streamed stays counted until that
+   * it. Once only cancelled renders are left on a worker, it stops after a
+   * grace period. A request whose response body is streamed stays counted until that
    * body ends.
    */
   private async runForCaller(
@@ -2657,6 +2658,10 @@ export class WorkerPool {
       if (workerCancels || entry.activeRequests > 1) {
         released = true;
         release.reject(abortReason(signal));
+        // A render that never ends must not hold the worker once it is alone.
+        if (entry.kind === "render" && workerSettled) {
+          this.watchLingeringWork(projectId, entry, workerSettled, false);
+        }
       } else {
         this.abortAdmitted(projectId, entry, abortReason(signal));
       }
@@ -2735,18 +2740,20 @@ export class WorkerPool {
   /**
    * Bound cancelled work whose project code keeps running. After the grace
    * period its worker takes no new work, and it stops as soon as only such
-   * code is left. Other requests on the worker finish first.
+   * code is left. Other requests on the worker finish first. A page render may
+   * only be waiting, so its worker goes on taking renders (`retire` is false).
    */
   private watchLingeringWork(
     projectId: string,
     entry: PoolEntry,
     settled: Promise<void>,
+    retire = true,
   ): void {
     let overdue = false;
     const timer = setTimeout(() => {
       overdue = true;
       entry.overdueRequests++;
-      this.requestRetirement(projectId, entry, "cancelled_work_running");
+      if (retire) this.requestRetirement(projectId, entry, "cancelled_work_running");
       this.stopOverdueWorker(entry);
     }, this.config.streamCancelGraceMs);
     void settled.then(() => {
