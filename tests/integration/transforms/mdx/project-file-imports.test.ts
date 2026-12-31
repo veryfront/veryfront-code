@@ -1,18 +1,24 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { dirname } from "#veryfront/compat/path";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
-import { mkdir, writeTextFile } from "#veryfront/platform/compat/fs.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { exists, mkdir, readTextFile, writeTextFile } from "#veryfront/platform/compat/fs.ts";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
-import { rewriteMdxProjectFileImports } from "#veryfront/transforms/mdx/esm-module-loader/import-transformer.ts";
+import {
+  type CopyImportResolver,
+  rewriteMdxProjectFileImports,
+} from "#veryfront/transforms/mdx/esm-module-loader/import-transformer.ts";
 
 describe("rewriteMdxProjectFileImports", () => {
   /** Rewrite a page's import of `specifier`, a path in a project with these files. */
   async function rewriteImport(
     specifier: string,
     files: Record<string, string>,
-    statement = (address: string) => `import { value } from "${address}";`,
+    { statement = (address) => `import { value } from "${address}";`, runtimeResolver }: {
+      statement?: (address: string) => string;
+      runtimeResolver?: (projectDir: string) => CopyImportResolver;
+    } = {},
   ): Promise<{ result: string; address: string }> {
     return await withTempDir(async (projectDir) => {
       for (const [path, content] of Object.entries(files)) {
@@ -28,6 +34,7 @@ describe("rewriteMdxProjectFileImports", () => {
           projectDir,
           `${projectDir}/.cache`,
           await runtime.get(),
+          runtimeResolver?.(projectDir),
         ),
       };
     });
@@ -74,7 +81,7 @@ describe("rewriteMdxProjectFileImports", () => {
     const { result, address } = await rewriteImport(
       "lib/a.ts",
       { "lib/a.ts": NESTED },
-      (address) => `export const load = () => import("${address}");`,
+      { statement: (address) => `export const load = () => import("${address}");` },
     );
     assertEquals(result, `export const load = () => import("${address}");`);
   });
@@ -82,14 +89,9 @@ describe("rewriteMdxProjectFileImports", () => {
   it("leaves imports that the runtime resolves from the cache by itself", async () => {
     // Stands in for a runtime that maps `@/` and adds missing extensions, such
     // as Bun with `tsconfig.json` paths, or Deno with an import map.
-    const resolver = {
-      ".cache/resolve-import.mjs": `
-      const root = new URL("../", import.meta.url).href;
-      export const resolve = (specifier) => {
-        if (specifier.startsWith("@/")) return root + specifier.slice(2);
-        if (specifier.startsWith("/")) return "file://" + specifier + ".ts";
-        throw new Error("not found");
-      };`,
+    const paths = (projectDir: string): CopyImportResolver => async (specifier) => {
+      if (specifier.startsWith("@/")) return await exists(`${projectDir}/${specifier.slice(2)}`);
+      return specifier.startsWith("/") && await exists(`${specifier}.ts`);
     };
     const more = { "lib/more.ts": `export const more = "more";` };
     const alias = `import { more } from "@/lib/more.ts";\nexport const value = more;`;
@@ -99,7 +101,7 @@ describe("rewriteMdxProjectFileImports", () => {
         ["lib/more", more],
       ] as [string, Record<string, string>][]
     ) {
-      const { result, address } = await rewriteImport(specifier, { ...files, ...resolver });
+      const { result, address } = await rewriteImport(specifier, files, { runtimeResolver: paths });
       assertEquals(result, `import { value } from "${address}";`);
     }
 
@@ -111,8 +113,27 @@ describe("rewriteMdxProjectFileImports", () => {
         { "lib/a.ts": `import "./more.ts";\n${alias}`, ...more },
       ] as Record<string, string>[]
     ) {
-      const { result } = await rewriteImport("lib/a.ts", { ...files, ...resolver });
+      const { result } = await rewriteImport("lib/a.ts", files, { runtimeResolver: paths });
       assertEquals(result, `import { value } from "/_vf_modules/lib/a.ts.js";`);
     }
+  });
+
+  it("replaces an unexpected resolver file in the cache", async () => {
+    await withTempDir(async (projectDir) => {
+      const cacheDir = `${projectDir}/.cache`;
+      const resolverPath = `${cacheDir}/resolve-import.mjs`;
+      await mkdir(cacheDir, { recursive: true });
+      await mkdir(`${projectDir}/lib`, { recursive: true });
+      await writeTextFile(resolverPath, `export const resolve = () => import.meta.url;`);
+      await writeTextFile(`${projectDir}/lib/a.ts`, NESTED);
+      const result = await rewriteMdxProjectFileImports(
+        `import "file://${projectDir}/lib/a.ts";`,
+        projectDir,
+        cacheDir,
+        await runtime.get(),
+      );
+      assertEquals(result, `import "/_vf_modules/lib/a.ts.js";`);
+      assertStringIncludes(await readTextFile(resolverPath), "import.meta.resolve(specifier)");
+    });
   });
 });

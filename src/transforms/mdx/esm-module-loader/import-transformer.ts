@@ -605,7 +605,7 @@ async function isFileOnDisk(path: string): Promise<boolean> {
 }
 
 /** Whether the runtime finds the file that a module in the cache imports. */
-type CopyImportResolver = (specifier: string) => Promise<boolean>;
+export type CopyImportResolver = (specifier: string) => Promise<boolean>;
 
 const COPY_RESOLVER_SOURCE = `export const resolve = (specifier) =>
   globalThis.Bun?.resolveSync
@@ -623,7 +623,9 @@ function createCopyImportResolver(esmCacheDir: string): CopyImportResolver {
   let loading: Promise<(specifier: string) => string> | undefined;
   const load = async () => {
     const path = join(esmCacheDir, "resolve-import.mjs");
-    if (!(await isFileOnDisk(path))) await publishLocalModule(path, COPY_RESOLVER_SOURCE);
+    // Only this exact code may run, so replace anything else found at the path.
+    const current = await primordialPromiseCatch(getLocalFs().readTextFile(path), () => undefined);
+    if (current !== COPY_RESOLVER_SOURCE) await publishLocalModule(path, COPY_RESOLVER_SOURCE);
     return (await import(toFileUrl(path).href)).resolve as (specifier: string) => string;
   };
   return async (specifier) => {
@@ -705,9 +707,9 @@ export async function rewriteMdxProjectFileImports(
   projectDir: string,
   esmCacheDir: string,
   adapter: ESMLoaderContext["adapter"],
+  resolves: CopyImportResolver = createCopyImportResolver(esmCacheDir),
 ): Promise<string> {
   if (!adapter) return code;
-  const resolves = createCopyImportResolver(esmCacheDir);
   const addresses = new IntrinsicMap<string, string>();
   for (const { n: specifier, d } of primordialArrayValues(await parseImports(code))) {
     if (!specifier || d !== -1 || !stringStartsWith(specifier, "file://")) continue;
