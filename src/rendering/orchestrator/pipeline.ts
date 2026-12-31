@@ -1490,7 +1490,10 @@ export class RenderPipeline {
         const page = this.preloadPageModules(pageInfo, cacheResult?.cachedModule, options, signal);
         return { layouts, page };
       };
-      const earlyPreload = isolatedRender || trial ? undefined : preloadOnHost();
+      const needsHost = !isolatedRender && (!trial || trial.isUnlikely);
+      const earlyPreload = needsHost ? preloadOnHost() : undefined;
+      // Nobody awaits it when the worker answers after all.
+      if (trial) earlyPreload?.page.catch(() => {});
 
       let dataFetchingProps: Record<string, unknown> | undefined;
       let resolvedParams: Record<string, string | string[]> = options?.params

@@ -8,7 +8,10 @@
  * @module rendering/spare-build
  */
 
-import { getProjectBuildLimiter } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import {
+  getProjectBuildLimiter,
+  ProjectBuildLimitError,
+} from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { resolveCpuBudget } from "#veryfront/security/sandbox/cpu-budget.ts";
 import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-context-access.ts";
 import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
@@ -16,7 +19,7 @@ import { getHeapStats } from "#veryfront/utils/memory/index.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
 import process from "node:process";
 import { isRendering } from "./renderer-concurrency.ts";
-import { withTimeoutThrow } from "./utils/stream-utils.ts";
+import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
 
 /** How long a build waits for room before it is given up. */
 const START_WAIT_MS = 30_000;
@@ -72,8 +75,8 @@ async function giveWay(signal: AbortSignal): Promise<void> {
   while (load.hasVisitors()) await wait(CHECK_INTERVAL_MS, signal);
 }
 
-/** Why a build did not start. */
-export type SkippedBuild = "busy" | "memory";
+/** Why a build did not start, or that visitors took the time it had. */
+export type SkippedBuild = "busy" | "memory" | "gave-way";
 
 /** Why the server has no room for a build now. Waits for visitors first. */
 async function findShortage(): Promise<SkippedBuild | undefined> {
@@ -94,12 +97,38 @@ async function findShortage(): Promise<SkippedBuild | undefined> {
 /** What a build calls between two files. */
 export type GiveWay = (signal: AbortSignal) => Promise<void>;
 
+/** Gives way to visitors and knows how much of its time that took. */
+class CourteousBuild {
+  readonly #startedAt = Date.now();
+  #gaveWayMs = 0;
+  #waiting = 0;
+  #waitingSince = 0;
+
+  async giveWay(signal: AbortSignal): Promise<void> {
+    if (this.#waiting++ === 0) this.#waitingSince = Date.now();
+    try {
+      await giveWay(signal);
+    } finally {
+      if (--this.#waiting === 0) this.#gaveWayMs += Date.now() - this.#waitingSince;
+    }
+  }
+
+  /** Whether `error` is a time limit that the build reached mostly by giving way. */
+  lostToVisitors(error: unknown): boolean {
+    if (!(error instanceof TimeoutError || error instanceof ProjectBuildLimitError)) return false;
+    const now = Date.now();
+    const gaveWayMs = this.#gaveWayMs + (this.#waiting > 0 ? now - this.#waitingSince : 0);
+    return gaveWayMs > 0 && gaveWayMs * 2 >= now - this.#startedAt;
+  }
+}
+
 let current: Promise<void> | undefined;
 
 /**
  * Build something once the server has room for it. Returns `false`, without
  * doing anything, while another one waits or runs. `ended` hears why the build
- * did not start, or how it failed, a build that hangs included.
+ * did not start or ran out of time for visitors, or how it failed, a build that
+ * hangs included.
  */
 export function startSpareBuild(
   build: (giveWay: GiveWay) => Promise<unknown>,
@@ -111,15 +140,18 @@ export function startSpareBuild(
     const shortage = await findShortage();
     if (shortage) return ended.skipped(shortage);
     const cancel = new AbortController();
+    const courtesy = new CourteousBuild();
     try {
       await withTimeoutThrow(
-        build((signal) => giveWay(AbortSignal.any([signal, cancel.signal]))),
+        build((signal) => courtesy.giveWay(AbortSignal.any([signal, cancel.signal]))),
         MAX_BUILD_MS,
         "Page build for later visits",
       );
     } catch (error) {
+      const lost = courtesy.lostToVisitors(error);
       cancel.abort(error);
-      ended.failed(error);
+      if (lost) ended.skipped("gave-way");
+      else ended.failed(error);
     }
   }).finally(() => {
     current = undefined;
