@@ -9,6 +9,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { stub } from "#std/testing/mock";
 import { FakeTime } from "#std/testing/time";
 import { join } from "#veryfront/compat/path";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
@@ -18,6 +19,7 @@ import { __ssrModuleLoaderInternals } from "./loader.ts";
 import {
   acquireTransformSlot,
   failedComponents,
+  getTransformSemaphore,
   globalInProgress,
   globalModuleCache,
   releaseTransformSlot,
@@ -2284,6 +2286,60 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
     }
   });
 
+  it("lets a wide graph finish behind its own transforms while another project renders", async () => {
+    const previousLimit = getEnv("SSR_TRANSFORM_PER_PROJECT_LIMIT");
+    setEnv("SSR_TRANSFORM_PER_PROJECT_LIMIT", "1");
+    clearSSRModuleCache();
+    const adapter = createProxyProjectAdapter({
+      "app/a.ts": "export const a = 1;",
+      "app/b.ts": "export const b = 2;",
+    });
+    const loader = (projectId: string) =>
+      new SSRModuleLoader({
+        projectDir: "/app",
+        projectId,
+        contentSourceId: "release-1",
+        adapter,
+        dev: false,
+      });
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const semaphore = getTransformSemaphore();
+    const acquire = semaphore.tryAcquireWithReport.bind(semaphore);
+    let first = true;
+    using _permit = stub(semaphore, "tryAcquireWithReport", async (...args) => {
+      const report = await acquire(...args);
+      if (first) {
+        first = false;
+        started.resolve();
+        await finish.promise;
+      }
+      return report;
+    });
+    using time = new FakeTime();
+    try {
+      const page = loader("wide").loadRawModule(
+        "/app/app/page.ts",
+        'import { a } from "./a.ts"; import { b } from "./b.ts"; export const total = a + b;',
+      );
+      await Promise.race([started.promise, page]);
+      const peer = await loader("peer").loadRawModule(
+        "/app/app/peer.ts",
+        "export const ok = true;",
+      );
+      assertEquals(peer.ok, true);
+      assertEquals(acquireTransformSlot("wide"), false);
+      await time.tickAsync(TRANSFORM_ACQUIRE_TIMEOUT_MS + 1);
+      finish.resolve();
+      assertEquals((await page).total, 3);
+    } finally {
+      finish.resolve();
+      if (previousLimit === undefined) deleteEnv("SSR_TRANSFORM_PER_PROJECT_LIMIT");
+      else setEnv("SSR_TRANSFORM_PER_PROJECT_LIMIT", previousLimit);
+      clearSSRModuleCache();
+    }
+  });
+
   it("applies the per-project transform cap in production and bypasses it in dev", async () => {
     const previousLimit = getEnv("SSR_TRANSFORM_PER_PROJECT_LIMIT");
     setEnv("SSR_TRANSFORM_PER_PROJECT_LIMIT", "1");
@@ -2362,6 +2418,7 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
 
       const error = await rejection;
       assert(error instanceof Error, `expected a rejection, got ${String(error)}`);
+      assertEquals(error.message.includes(projectId), false);
       assert(
         (error as Error).message.includes("at transform capacity"),
         `unexpected rejection: ${(error as Error).message}`,

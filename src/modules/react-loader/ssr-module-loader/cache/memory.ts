@@ -15,6 +15,7 @@
 
 import { registerCache } from "#veryfront/utils/memory/index.ts";
 import { isKeyForProject, registerMapCache } from "#veryfront/cache/keys.ts";
+import type { DependencyHashCache } from "#veryfront/cache/dependency-graph.ts";
 import type { CacheStatsSource } from "#veryfront/cache/registry.ts";
 import { cacheNamespaceSegment, hashCodeHex } from "#veryfront/utils/hash-utils.ts";
 import { rendererLogger, throwIfAborted } from "#veryfront/utils";
@@ -72,6 +73,7 @@ export function getTransformSemaphore(): Semaphore {
  * Only enforced when TRANSFORM_PER_PROJECT_LIMIT > 0.
  */
 const projectTransformCounts = new Map<string, number>();
+const admittedGraphs = new WeakMap<DependencyHashCache, string>();
 
 type ProjectTransformWaiter = {
   resolve: (acquired: boolean) => void;
@@ -212,19 +214,23 @@ function rejectAllProjectTransformWaiters(): void {
 }
 
 /**
- * Try to acquire a project-level transform slot with retries.
- * Waits up to timeoutMs for a slot to become available.
- * Returns true if acquired, false if timed out, and rejects with the abort
- * reason when the caller's signal aborts while queued.
+ * The admission timeout applies until the graph gets its first slot. Its
+ * remaining files can queue behind siblings until their last observer leaves
+ * (including on render or transform timeout). All files still share the same
+ * bounded project queue and must acquire a slot before starting work.
  */
 export async function tryAcquireTransformSlot(
   projectId: string,
   timeoutMs: number,
   bypass = false,
   signal?: AbortSignal,
+  graph?: DependencyHashCache,
 ): Promise<boolean> {
   throwIfAborted(signal);
-  if (acquireTransformSlot(projectId, bypass)) return true;
+  if (acquireTransformSlot(projectId, bypass)) {
+    if (graph) admittedGraphs.set(graph, projectId);
+    return true;
+  }
   if (Number.isNaN(timeoutMs) || timeoutMs <= 0) return false;
 
   return new Promise<boolean>((resolve, reject) => {
@@ -235,12 +241,18 @@ export async function tryAcquireTransformSlot(
     }
 
     const waiter: ProjectTransformWaiter = {
-      resolve,
+      resolve(acquired) {
+        if (acquired && graph) admittedGraphs.set(graph, projectId);
+        resolve(acquired);
+      },
       reject,
       signal,
     };
-    if (Number.isFinite(timeoutMs)) {
+    const admitted = () => signal && graph && admittedGraphs.get(graph) === projectId;
+    if (Number.isFinite(timeoutMs) && !admitted()) {
       waiter.timeoutId = setTimeout(() => {
+        // A sibling may have acquired the first slot while both waited.
+        if (admitted()) return;
         settleProjectTransformWaiter(projectId, waiter, false);
       }, timeoutMs);
     }

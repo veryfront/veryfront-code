@@ -1,5 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { FakeTime } from "#std/testing/time";
+import { createDependencyHashCache } from "#veryfront/cache/dependency-graph.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   acquireTransformSlot,
@@ -198,6 +200,36 @@ describe("modules/react-loader/ssr-module-loader/cache/memory", () => {
         } else {
           Deno.env.set("SSR_TRANSFORM_PER_PROJECT_LIMIT", previousLimit);
         }
+        resetState();
+      }
+    });
+
+    it("keeps the deadline for a competing graph and cancels admitted siblings", async () => {
+      const previousLimit = Deno.env.get("SSR_TRANSFORM_PER_PROJECT_LIMIT");
+      Deno.env.set("SSR_TRANSFORM_PER_PROJECT_LIMIT", "1");
+      resetState();
+      using time = new FakeTime();
+      const projectId = "queued-graphs";
+      const controller = new AbortController();
+      const graph = createDependencyHashCache();
+      const acquire = (owner: typeof graph) =>
+        tryAcquireTransformSlot(projectId, 100, false, controller.signal, owner);
+      try {
+        assertEquals(acquireTransformSlot(projectId), true);
+        const first = acquire(graph);
+        const sibling = acquire(graph);
+        const competing = acquire(createDependencyHashCache());
+        releaseTransformSlot(projectId);
+        assertEquals(await first, true);
+        await time.tickAsync(101);
+        assertEquals(await competing, false);
+        controller.abort(new Error("render cancelled"));
+        await assertRejects(() => sibling, Error, "render cancelled");
+        releaseTransformSlot(projectId);
+        assertEquals(getTransformStats().activeProjects.has(projectId), false);
+      } finally {
+        if (previousLimit === undefined) Deno.env.delete("SSR_TRANSFORM_PER_PROJECT_LIMIT");
+        else Deno.env.set("SSR_TRANSFORM_PER_PROJECT_LIMIT", previousLimit);
         resetState();
       }
     });

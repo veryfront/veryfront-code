@@ -257,6 +257,48 @@ ${MARKDOWN_RENDERER}`,
     assertStringIncludes(prepared.source, "commented-import");
   });
 
+  it("does not read the component tree for a page or layout without data exports", async () => {
+    const project = hostedProject({
+      "app/page.tsx": CHAT_PAGE,
+      "app/layout.tsx": CHAT_PAGE,
+      "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+    });
+    const fs = project.adapter.fs;
+    const readFile = fs.readFile.bind(fs);
+    const reads: string[] = [];
+    fs.readFile = (path, ...args) => {
+      if (path.endsWith("markdown-renderer.tsx")) reads.push(path);
+      return readFile(path, ...args);
+    };
+    for (const modulePath of ["app/page.tsx", "app/layout.tsx"]) {
+      await prepareDataModule({ ...project, modulePath });
+    }
+    assertEquals(reads, []);
+  });
+
+  for (
+    const declaration of [
+      'export * from "./hooks.ts";',
+      'export /* hooks */ * from "./hooks.ts";',
+      'export { load as get\\u0053erverData } from "./hooks.ts";',
+      'export { load as getServerData } from "./hooks.ts";',
+      'export { load as "getStaticData" } from "./hooks.ts";',
+    ]
+  ) {
+    it(`keeps data re-exports through ${declaration}`, async () => {
+      const prepared = await prepareDataModule({
+        ...hostedProject({
+          "app/page.tsx": CHAT_PAGE + declaration,
+          "app/hooks.ts":
+            'export const load = () => "worker-data"; export const getStaticData = load;',
+          "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+        }),
+        modulePath: "app/page.tsx",
+      });
+      assertStringIncludes(prepared.source, "worker-data");
+    });
+  }
+
   it("builds a page that exports no data function", async () => {
     const prepared = await prepareDataModule({
       ...hostedProject({
