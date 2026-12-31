@@ -8,8 +8,10 @@
  * and a `data:` module by a file. React and the framework stay one instance.
  * A package that can't be matched to a project fails to load.
  *
- * Native script pages keep their file locations for relative imports. Packages that the
- * runtime loads itself (`npm:` imports of server packages) stay shared.
+ * Native script pages pass their copy to helpers inside the project directory.
+ * Helpers outside it have no known project, so they cannot import remote, `blob:` or
+ * `data:` modules. Packages that the runtime loads itself (`npm:` imports of server
+ * packages) stay shared.
  * The log names each of them once.
  *
  * Off by default, and only for Deno: set `VERYFRONT_SEPARATE_PAGE_PACKAGES=1`.
@@ -227,12 +229,11 @@ function countCopy(copy: string): void {
 }
 
 /** Deno can load npm packages from either node_modules or its global registry cache. */
-function serverPackageName(address: string): string | undefined {
-  if (!address.startsWith("file:")) return undefined;
+function serverPackageName(path: string): string | undefined {
   const marker = "/node_modules/";
-  const at = address.lastIndexOf(marker);
-  if (at >= 0) return /^((?:@[^/]+\/)?[^/]+)\//.exec(address.slice(at + marker.length))?.[1];
-  return /\/npm\/[^/]+\/((?:@[\w.-]+\/)?[\w.-]+)\/\d+\.\d+\.\d+[^/]*\//.exec(address)?.[1];
+  const at = path.lastIndexOf(marker);
+  if (at >= 0) return /^((?:@[^/]+\/)?[^/]+)\//.exec(path.slice(at + marker.length))?.[1];
+  return /\/npm\/[^/]+\/((?:@[\w.-]+\/)?[\w.-]+)\/\d+\.\d+\.\d+[^/]*\//.exec(path)?.[1];
 }
 
 /** Logs the name of a package that a project's module loads from the runtime's own packages. */
@@ -298,9 +299,8 @@ export function localScriptAddress(address: string, projectDir: string, folder: 
 }
 
 /** Only native scripts pass their copy to relative files inside the project. */
-function placePageFile(address: string, parent: string | undefined): string {
-  const path = toPath(address);
-  if (!path || path.startsWith(places.modules) || path.startsWith(places.framework)) return address;
+function placePageFile(address: string, path: string, parent: string | undefined): string {
+  if (path.startsWith(places.modules) || path.startsWith(places.framework)) return address;
   const local = parent && localPages.get(parent);
   if (local && existsSync(path) && toFolder(realpathSync(path)).startsWith(local.root)) {
     return registerLocalFile(address, local);
@@ -315,7 +315,8 @@ function placePageFile(address: string, parent: string | undefined): string {
 
 /** The address for a file that isn't a stored package. */
 function placeOther(address: string, parent: string | undefined): string {
-  const named = getFolderCopy(toPath(address));
+  const path = toPath(address);
+  const named = getFolderCopy(path);
   if (named) {
     const owner = getOwner(parent);
     if (typeof owner === "object" && owner.copy === named) return address;
@@ -324,16 +325,17 @@ function placeOther(address: string, parent: string | undefined): string {
   const isData = DATA.test(address);
   const isBlob = address.startsWith("blob:");
   const isRemote = isData || isBlob || (REMOTE.test(address) && !isReactAddress(address));
-  const serverPackage = serverPackageName(address);
-  if (!isRemote && !serverPackage) return placePageFile(address, parent);
-  const owner = getOwner(parent);
-  if (isRemote && owner === "unknown") return failUnknown();
-  if (typeof owner === "string") return address;
-  if (serverPackage) {
-    nameShared(serverPackage);
-    // A registry-shaped path alone does not establish ownership of a page file.
-    return address.includes("/node_modules/") ? address : placePageFile(address, parent);
+  if (!isRemote) {
+    if (!path) return address;
+    // A registry cache path can name a package for logging but cannot establish ownership.
+    const url = path.includes("/node_modules/") ? address : placePageFile(address, path, parent);
+    const name = serverPackageName(path);
+    if (name && url === address && typeof getOwner(parent) === "object") nameShared(name);
+    return url;
   }
+  const owner = getOwner(parent);
+  if (owner === "unknown") return failUnknown();
+  if (typeof owner === "string") return address;
   countCopy(owner.copy);
   if (isData) return placeData(address, owner.copy);
   const url = `${address.replace(COPY_FRAGMENT, "")}#copy-${owner.copy}`;

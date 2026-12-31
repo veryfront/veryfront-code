@@ -25,7 +25,11 @@ import { fromFileUrl, toFileUrl } from "#veryfront/compat/path/index.ts";
 import { isMissingModuleError } from "#veryfront/rendering/orchestrator/module-loader/index.ts";
 import nodeModule from "node:module";
 import { buildTmpDirPath } from "#veryfront/modules/react-loader/ssr-module-loader/tmp-paths.ts";
-import { setPackageCopy } from "#veryfront/modules/package-copies.ts";
+import {
+  getOwnModuleFolder,
+  localScriptAddress,
+  setPackageCopy,
+} from "#veryfront/modules/package-copies.ts";
 
 const cacheDir = `${await makeTempDir()}/ca~che [x]^|`;
 const id = crypto.randomUUID();
@@ -213,6 +217,47 @@ describe("modules/package-copies", () => {
       `export * from "data:text/javascript,export const state = {};//${id}";`,
     );
     await assertRejects(() => load(first!, toFileUrl(file).href), Error, "no known project");
+  });
+
+  it("keeps an unknown owner through a file in a registry cache path", async () => {
+    start();
+    const root = await makeTempDir();
+    const dir = "npm/registry.npmjs.org/example/1.2.3";
+    await mkdir(`${root}/${dir}`, { recursive: true });
+    await writeTextFile(
+      `${root}/${dir}/index.mjs`,
+      `export * from "data:text/javascript,export const state = {};//${id}";`,
+    );
+    const file = `${root}/helper.mjs`;
+    await writeTextFile(file, `export * from "./${dir}/index.mjs";`);
+    await assertRejects(() => load(first!, toFileUrl(file).href), Error, "no known project");
+  });
+
+  it("does not mistake a query string for a server package path", async () => {
+    start();
+    const file = `${await makeTempDir()}/helper.mjs`;
+    await writeTextFile(
+      file,
+      `export * from "data:text/javascript,export const state = {};//${id}";`,
+    );
+    const url = `${toFileUrl(file).href}?from=/node_modules/example/index.mjs`;
+    await assertRejects(() => load(first!, url), Error, "no known project");
+  });
+
+  it("refuses imports by address in a native page helper outside the project", async () => {
+    start();
+    const root = await makeTempDir();
+    const project = `${root}/project`;
+    await mkdir(project, { recursive: true });
+    await writeTextFile(
+      `${root}/shared.mjs`,
+      `export * from "data:text/javascript,export const state = {};//${id}";`,
+    );
+    const file = `${project}/page.mjs`;
+    await writeTextFile(file, 'export * from "../shared.mjs";');
+    const folder = getOwnModuleFolder(first!, "release-1");
+    const page = localScriptAddress(toFileUrl(file).href, project, folder);
+    await assertRejects(() => import(page), Error, "no known project");
   });
 
   async function sharedWarning(address: string): Promise<string> {
