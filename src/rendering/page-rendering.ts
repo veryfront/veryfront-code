@@ -13,6 +13,8 @@ import { getProjectReact } from "#veryfront/react";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
 import { flattenRouteParams } from "#veryfront/routing";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
+import { isMdxSyntaxError } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
+import { markProjectComponentDiagnostic } from "#veryfront/errors/tenant-classification.ts";
 import { dirname, resolve } from "#veryfront/compat/path";
 import { toCanonicalProjectRelativePath } from "#veryfront/utils/project-relative-path.ts";
 import { replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
@@ -281,6 +283,11 @@ export function __resetStaleMdxEsmRecoveryStateForTests(): void {
   nextStaleMdxEsmRecoveryRequestSequence = 0;
 }
 
+function rethrowPageCompileError(error: unknown): never {
+  if (error instanceof Error && isMdxSyntaxError(error)) markProjectComponentDiagnostic(error);
+  throw error;
+}
+
 export async function prepareMDXPageBundles(
   pageInfo: EntityInfo,
   projectDir: string,
@@ -307,7 +314,7 @@ export async function prepareMDXPageBundles(
       undefined,
       options?.studioEmbed,
       hosted ? true : undefined,
-    ),
+    ).catch(rethrowPageCompileError),
     options?.abortSignal,
   );
 
@@ -347,7 +354,7 @@ export async function prepareMDXPageBundles(
         "browser",
         undefined,
         options?.studioEmbed,
-      ),
+      ).catch(rethrowPageCompileError),
       options?.abortSignal,
     );
     pageBundle.clientModuleCode = browserBundle.compiledCode;

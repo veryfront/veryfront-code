@@ -64,6 +64,21 @@ function getMdxSourceDiagnostic(error: unknown) {
   return { fields: { rule }, wrap: false };
 }
 
+/** Only syntax parsers establish a page error. Plugin diagnostics also need log redaction. */
+export function isMdxSyntaxError(error: unknown): boolean {
+  const wrapped = snapshotVeryfrontError(error);
+  if (wrapped && wrapped.slug !== MDX_COMPILE_ERROR.slug) return false;
+  const cause = wrapped ? wrapped.cause : error;
+  if (isFrontmatterSyntaxError(cause)) return true;
+
+  const source = readOwnDataProperty(cause, "source");
+  const rule = readOwnDataProperty(cause, "ruleId");
+  return (source === "mdast-util-mdx-jsx" || source === "micromark-extension-mdx-jsx" ||
+    source === "micromark-extension-mdx-expression" ||
+    source === "micromark-extension-mdxjs-esm") &&
+    typeof rule === "string" && rule.length > 0;
+}
+
 /** Render failures retain the original in context.error or cause. */
 export function contentSourceDiagnostic(error: unknown) {
   // Bound the walk even for cyclic or hostile error chains.
