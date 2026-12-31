@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertMatch } from "#veryfront/testing/assert.ts";
 import type {
   HostedChatRuntimeAgent,
   HostedChatRuntimeFinishPart,
@@ -8,6 +8,32 @@ import type {
   HostedChatRuntimeStreamResult,
   HostedChatRuntimeToUiMessageStreamOptions,
 } from "./chat-runtime-contract.ts";
+
+Deno.test("HostedChatRuntimeFinishPart documents USD costs and customer credits", () => {
+  const source = Deno.readTextFileSync(new URL("./chat-runtime-contract.ts", import.meta.url));
+  const usage = source.slice(source.indexOf("totalUsage: {"), source.indexOf("costSource?:"));
+  const usdFields = [
+    ...usage.matchAll(/\/\*\*([^*]*(?:\*(?!\/)[^*]*)*)\*\/\s*(\w+Usd)\?: number;/g),
+  ];
+
+  assertEquals(usdFields.map((match) => match[2]), [
+    "costUsd",
+    "providerInputCostUsd",
+    "providerOutputCostUsd",
+    "providerCostUsd",
+    "veryfrontInputChargeUsd",
+    "veryfrontOutputChargeUsd",
+    "veryfrontChargeUsd",
+    "veryfrontBilledUsd",
+  ]);
+  for (const [, comment, field] of usdFields) {
+    assertMatch(
+      comment!,
+      field!.startsWith("provider") ? /internal provider cost/i : /@deprecated/,
+    );
+    assertMatch(comment!, /costCredits/);
+  }
+});
 
 Deno.test("HostedChatRuntimeAgent describes a streamable hosted chat runtime", async () => {
   let streamInput: HostedChatRuntimeStreamInput | undefined;
