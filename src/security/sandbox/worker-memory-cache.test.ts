@@ -99,6 +99,24 @@ describe("installMemoryCacheStorage", () => {
     }
   });
 
+  it("fetches nothing for a batch with a request it cannot store or repeats", async () => {
+    const cache = await memoryCaches().open("c");
+    const realFetch = globalThis.fetch;
+    let fetched = 0;
+    globalThis.fetch = () => {
+      fetched += 1;
+      return Promise.resolve(new Response("x"));
+    };
+    try {
+      await assertRejects(() => cache.add(new Request(URL_A, { method: "POST" })), TypeError);
+      await assertRejects(() => cache.addAll([URL_A, `${URL_A}#again`]), DOMException);
+      assertEquals(fetched, 0);
+      assertEquals(await cache.keys(), []);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   it("rejects instead of throwing for a request it cannot read", async () => {
     const cache = await memoryCaches().open("c");
     const pending = [cache.match("not a url"), cache.delete("not a url"), cache.keys("not a url")];

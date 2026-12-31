@@ -34,7 +34,7 @@ function varyNames(headers: Headers | [string, string][]): string[] {
 }
 
 function matches(
-  entry: StoredEntry,
+  entry: Pick<StoredEntry, "request" | "headers">,
   request: Request,
   options: CacheQueryOptions = {},
 ): boolean {
@@ -60,14 +60,20 @@ function toResponse(entry: StoredEntry): Response {
   });
 }
 
-/** Check a request and response the way `Cache.put` does, and read the body. */
-async function toEntry(request: RequestInfo | URL, response: Response): Promise<StoredEntry> {
+/** A request the Cache API may store: GET over http or https. */
+function toStorableRequest(request: RequestInfo | URL): Request {
   const stored = toRequest(request);
   const scheme = new URL(stored.url).protocol;
   if (scheme !== "http:" && scheme !== "https:") {
-    throw new TypeError("Cache.put: request URL must be http or https");
+    throw new TypeError("Cache: request URL must be http or https");
   }
-  if (stored.method !== "GET") throw new TypeError("Cache.put: request method must be GET");
+  if (stored.method !== "GET") throw new TypeError("Cache: request method must be GET");
+  return stored;
+}
+
+/** Check a request and response the way `Cache.put` does, and read the body. */
+async function toEntry(request: RequestInfo | URL, response: Response): Promise<StoredEntry> {
+  const stored = toStorableRequest(request);
   if (response.status === 206) {
     throw new TypeError("Cache.put: partial responses cannot be stored");
   }
@@ -108,8 +114,16 @@ class MemoryCache implements Cache {
   async addAll(requests: Iterable<RequestInfo>): Promise<void> {
     // Every response is checked and read before the cache changes, so a
     // failed batch stores nothing.
-    const entries = await Promise.all(Array.from(requests, async (item) => {
-      const request = toRequest(item);
+    // Nothing is fetched unless every request could be stored.
+    const batch = Array.from(requests, toStorableRequest);
+    for (const [index, request] of batch.entries()) {
+      if (
+        batch.some((other, at) => at < index && matches({ request: other, headers: [] }, request))
+      ) {
+        throw new DOMException("Cache.addAll: the batch repeats a request", "InvalidStateError");
+      }
+    }
+    const entries = await Promise.all(batch.map(async (request) => {
       const response = await fetch(request);
       if (!response.ok) {
         throw new TypeError(`Cache.addAll: ${request.url} answered ${response.status}`);
