@@ -70,16 +70,31 @@ const PREFIX = "veryfront:project-caches/";
 /** The server's own project. */
 const OWN = `${PREFIX}own/`;
 
+/** A field that the server set. The owner has nothing from `Object.prototype`. */
+function readField<Key extends keyof CacheSpaceOwner>(
+  owner: CacheSpaceOwner,
+  key: Key,
+): CacheSpaceOwner[Key] {
+  return getOwnPropertyDescriptor(owner, key)?.value;
+}
+
 /** Text before each cache name of one owner. No other owner's text starts with it. */
 function describeSpace(owner: CacheSpaceOwner): string | undefined {
-  if (owner.own) return OWN;
-  if (owner.projectDir) return `${PREFIX}folder${part(owner.projectDir)}/`;
-  if (!owner.projectId && !owner.projectSlug) return undefined;
-  const project = `id${part(owner.projectId)}slug${part(owner.projectSlug)}`;
-  const environment = owner.environmentId
-    ? `id${part(owner.environmentId)}`
-    : `name${part(owner.mode)}${part(owner.environmentName)}${part(owner.branch)}`;
-  return `${PREFIX}${project}/${environment}/agent${part(owner.agentProjectId)}/`;
+  if (readField(owner, "own") === true) return OWN;
+  const projectDir = readField(owner, "projectDir");
+  if (projectDir) return `${PREFIX}folder${part(projectDir)}/`;
+  const projectId = readField(owner, "projectId");
+  const projectSlug = readField(owner, "projectSlug");
+  if (!projectId && !projectSlug) return undefined;
+  const environmentId = readField(owner, "environmentId");
+  const mode = part(readField(owner, "mode"));
+  const environmentName = part(readField(owner, "environmentName"));
+  const branch = part(readField(owner, "branch"));
+  const environment = environmentId
+    ? `id${part(environmentId)}`
+    : `name${mode}${environmentName}${branch}`;
+  const agent = part(readField(owner, "agentProjectId"));
+  return `${PREFIX}id${part(projectId)}slug${part(projectSlug)}/${environment}/agent${agent}/`;
 }
 
 /** The own project keeps the names that it uses. */

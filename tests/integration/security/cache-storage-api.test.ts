@@ -386,6 +386,33 @@ describe("separate web caches", { ignore: !isDeno }, () => {
     assertEquals(seen.filter((value) => value instanceof Cache), []);
   });
 
+  it("uses only the fields that an owner has itself", async () => {
+    const bare = { projectSlug: `bare-${run}` };
+    await as(first, () => store("x", "first"));
+    await as(second, () => store("x", "second"));
+    await as(bare, () => store("x", "bare"));
+    const fields = {
+      own: true,
+      projectDir: "folder",
+      projectId: "id",
+      environmentId: "environment",
+      mode: "mode",
+      branch: "branch",
+      agentProjectId: "agent",
+    };
+    for (const [key, value] of Object.entries(fields)) {
+      Object.defineProperty(Object.prototype, key, { value, configurable: true });
+      try {
+        assertEquals(await as(first, () => read("x")), "first", key);
+        assertEquals(await as(second, () => read("x")), "second", key);
+        assertEquals(await as(bare, () => read("x")), "bare", key);
+      } finally {
+        Reflect.deleteProperty(Object.prototype, key);
+      }
+    }
+    await as(bare, removeAll);
+  });
+
   it("keeps the identity of a cache fixed", async () => {
     const cache = await as(first, () => store("x", "first"));
     await as(second, async () => {
