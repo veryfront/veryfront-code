@@ -59,8 +59,8 @@ export interface TrialRelease {
 }
 
 interface ReleaseRecord {
-  /** Files of the pages that the check found ready. */
-  ready: ReadonlySet<string>;
+  /** Files of the pages that the check found ready, or `undefined` before it is done. */
+  ready: ReadonlySet<string> | undefined;
   /** Pages that rendered in the worker, to log each once. */
   readonly rendered: Set<string>;
   /** Pages that stay in this process. */
@@ -108,22 +108,44 @@ function releaseKey({ projectId, releaseId }: TrialRelease): string {
   return JSON.stringify([projectId, releaseId]);
 }
 
-/** Record which pages of a release the check found ready. */
-export function recordReadyPages(release: TrialRelease, paths: Iterable<string>): void {
+/** Why a page has no build while its release waits for the check. */
+const CHECK_PENDING = "check-pending";
+
+function recordOf(release: TrialRelease): ReleaseRecord {
   const key = releaseKey(release);
   const known = releases.get(key);
-  const ready = new Set(paths);
-  if (known) known.ready = ready;
-  else {
-    releases.set(key, {
-      ready,
-      rendered: new Set(),
-      kept: new Set(),
-      builtAt: new Map(),
-      unbuilt: new Map(),
-      pausedUntil: 0,
-    });
+  if (known) return known;
+  const record: ReleaseRecord = {
+    ready: undefined,
+    rendered: new Set(),
+    kept: new Set(),
+    builtAt: new Map(),
+    unbuilt: new Map(),
+    pausedUntil: 0,
+  };
+  releases.set(key, record);
+  return record;
+}
+
+/** Record which pages of a release the check found ready. */
+export function recordReadyPages(release: TrialRelease, paths: Iterable<string>): void {
+  const record = recordOf(release);
+  record.ready = new Set(paths);
+  for (const [path, reason] of record.unbuilt) {
+    if (reason === CHECK_PENDING) record.unbuilt.delete(path);
   }
+}
+
+/** Log once per page and reason why it isn't tried. */
+function logUntried(
+  input: RenderTrialInput,
+  record: ReleaseRecord,
+  outcome: "not-tried" | "not-built",
+  reason: string,
+): undefined {
+  if (record.unbuilt.get(input.path) === reason) return;
+  record.unbuilt.set(input.path, reason);
+  logOutcome(input, record, outcome, reason);
 }
 
 /** What the last failed try of a project in the past `withinMs` was doing. */
@@ -159,17 +181,15 @@ export interface TrialRenderOptions {
 export function startRenderTrial(input: RenderTrialInput): RenderTrial | undefined {
   if (input.environment !== "production" || !input.releaseId) return undefined;
   if (getProjectRenderStage(input.projectId) !== "trial") return undefined;
-  const record = releases.get(releaseKey(input));
-  if (!record?.ready.has(input.path) || record.kept.has(input.path)) return undefined;
-  const missing = findProjectProcessGap();
-  if (missing !== undefined) {
-    const reason = `no-process (${missing})`;
-    if (record.unbuilt.get(input.path) !== reason) {
-      record.unbuilt.set(input.path, reason);
-      logOutcome(input, record, "not-tried", reason);
-    }
+  const record = recordOf(input);
+  if (record.kept.has(input.path) || record.ready && !record.ready.has(input.path)) {
     return undefined;
   }
+  const missing = findProjectProcessGap();
+  if (missing !== undefined) {
+    return logUntried(input, record, "not-tried", `no-process (${missing})`);
+  }
+  if (!record.ready) return logUntried(input, record, "not-built", CHECK_PENDING);
   if (Date.now() < record.pausedUntil) return undefined;
   return new RenderTrial(input, record);
 }
@@ -336,7 +356,9 @@ function logOutcome(
     outcome,
     ...(reason ? { reason } : {}),
     // How much of the release the worker has really rendered.
-    ...(outcome === "rendered" ? { pages: { rendered: rendered.size, ready: ready.size } } : {}),
+    ...(outcome === "rendered"
+      ? { pages: { rendered: rendered.size, ready: ready?.size ?? 0 } }
+      : {}),
   });
 }
 

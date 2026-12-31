@@ -229,6 +229,13 @@ export function logIsolatedRenderCheckFailure(
   sink("Isolated render check failed", { ...release, failure: failureKind(error) });
 }
 
+/** Log a release whose check still waits, for example because the server is never idle. */
+export function logIsolatedRenderCheckLate(
+  release: { projectId: string | undefined; releaseId: string },
+): void {
+  sink("Isolated render check is late", { ...release });
+}
+
 /** Text without paths, and quoted names without a scheme or a drive. */
 const TEXT_AND_NAMES = /^(?:[^"/\\]|"[^"\\:]*")*$/;
 /** A name that starts with a path, also behind a package name (`name@/path`). */

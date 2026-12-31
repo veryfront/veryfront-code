@@ -42,6 +42,7 @@ import {
   __setServerLoadForTests,
   __spareBuildForTests,
   type GiveWay,
+  runInSpareTime,
 } from "#veryfront/rendering/spare-build.ts";
 import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
 
@@ -116,10 +117,24 @@ describe("rendering/project-render-trial", () => {
     assertEquals(startRenderTrial({ ...PAGE, environment: "preview" }), undefined);
     assertEquals(startRenderTrial({ ...PAGE, releaseId: undefined }), undefined);
     assertEquals(startRenderTrial({ ...PAGE, releaseId: "release-2" }), undefined);
+    logged.length = 0;
     recordReadyPages({ ...RELEASE, projectId: "two" }, [PAGE.path]);
     assertEquals(startRenderTrial({ ...PAGE, projectId: "two" }), undefined);
     deleteEnv(PROJECT_RENDER_STAGES_ENV);
     assertEquals(startRenderTrial(PAGE), undefined);
+  });
+
+  it("counts a page as not built until its release is checked", () => {
+    __resetRenderTrialsForTests();
+    for (const _visit of [1, 2]) assertEquals(startRenderTrial(PAGE), undefined);
+    assertEquals(logged.splice(0), [{
+      ...RELEASE,
+      page: PAGE.page,
+      outcome: "not-built",
+      reason: "check-pending",
+    }]);
+    recordReadyPages(RELEASE, [PAGE.path]);
+    assertEquals(startRenderTrial(PAGE)?.isUnlikely, false);
   });
 
   it("tries no page on a server that starts no processes, and says so once per page", async () => {
@@ -230,6 +245,60 @@ describe("rendering/project-render-trial", () => {
       await visit(() => Promise.resolve(), other);
       await __spareBuildForTests();
       assertEquals(outcomes(), ["not-built build-follows"]);
+    });
+
+    it("takes turns with work that has to be done, which waits for room", async () => {
+      const events: string[] = [];
+      const first = Promise.withResolvers<void>();
+      const { signal } = new AbortController();
+      await visit(() => first.promise);
+      const work = (name: string) =>
+        runInSpareTime(() => Promise.resolve(events.push(name)), signal, (wait) => {
+          events.push("waits");
+          return wait;
+        });
+      const both = Promise.all([work("one"), work("two")]);
+      await time.tickAsync(1_000);
+      assertEquals(events, ["waits", "waits"]);
+      load.cpu = 0.9;
+      first.resolve();
+      // Longer than a spare build waits before it is given up.
+      await time.tickAsync(60_000);
+      assertEquals(events, ["waits", "waits"]);
+      load.cpu = 0.1;
+      await time.tickAsync(40_000);
+      await both;
+      assertEquals(events.slice(2).toSorted(), ["one", "two"]);
+      logged.length = 0;
+    });
+
+    it("starts work that has to be done again when visitors took its time", async () => {
+      let starts = 0;
+      const done = runInSpareTime(async (giveWay) => {
+        if (++starts > 1) return "done";
+        load.visitors = true;
+        const waited = giveWay(new AbortController().signal);
+        await time.tickAsync(61_000);
+        load.visitors = false;
+        await time.tickAsync(100);
+        await waited;
+        throw new ProjectBuildLimitError("too long");
+      }, new AbortController().signal);
+      await time.tickAsync(100_000);
+      assertEquals([await done, starts], ["done", 2]);
+    });
+
+    it("ends work that has to be done when its release has no more time", async () => {
+      load.visitors = true;
+      const cancel = new AbortController();
+      const ended = runInSpareTime(() => Promise.reject(new Error("must not run")), cancel.signal)
+        .catch((error) => error.name);
+      await time.tickAsync(60_000);
+      cancel.abort(new DOMException("over", "TimeoutError"));
+      assertEquals(await ended, "TimeoutError");
+      load.visitors = false;
+      // The place is free again.
+      assertEquals(await runInSpareTime(() => Promise.resolve(1), new AbortController().signal), 1);
     });
 
     it("is not built without room for it, and gets another chance", async () => {

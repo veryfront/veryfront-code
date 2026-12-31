@@ -4,7 +4,7 @@ import { Renderer } from "../../../src/rendering/renderer.ts";
 import type { ReleaseCheckQueue } from "../../../src/rendering/release-check-queue.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
-import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, readTextFile, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join, relative } from "#veryfront/compat/path";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
@@ -231,7 +231,11 @@ async function check(
 }
 
 describe("rendering/isolated-page-check", () => {
+  // The machine that runs the tests may be busy.
+  beforeEach(() => __setServerLoadForTests(IDLE));
+
   afterEach(async () => {
+    __setServerLoadForTests(undefined);
     for (const flag of FLAGS) Deno.env.delete(flag);
     await __resetPoolForTests();
     takeEvaluatedOnHost();
