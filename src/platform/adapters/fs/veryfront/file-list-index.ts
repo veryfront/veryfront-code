@@ -151,7 +151,7 @@ export class FileListIndex {
    */
   peekContent(
     normalizedPath: string,
-    cacheKey?: string,
+    cacheKey: string | undefined,
     contentContext: ResolvedContentContext | null | undefined,
     maxAgeMs: number,
   ): string | undefined {
