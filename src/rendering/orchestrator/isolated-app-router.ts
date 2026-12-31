@@ -10,7 +10,9 @@ import { dirname, isAbsolute, join } from "#veryfront/compat/path";
 import { COMPONENT_ERROR } from "#veryfront/errors";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
+import { isInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { collectAncestorDirs } from "../app-reserved.ts";
+import { assertProjectFile } from "../page-resolution/project-containment.ts";
 import { resolveRouterModeForPage } from "../router-detection.ts";
 
 export interface AppRouterComponents {
@@ -24,13 +26,13 @@ interface AppRouterPage {
   resolvedRouter?: "app" | "pages";
   pagePath: string;
   projectDir: string;
-  adapter: Pick<RuntimeAdapter, "fs">;
+  adapter: RuntimeAdapter;
   config: VeryfrontConfig | undefined;
 }
 
 /** The nearest component of each kind; none for a page of the Pages Router. */
 export async function findAppRouterComponents(page: AppRouterPage): Promise<AppRouterComponents> {
-  const { adapter, config, pagePath, projectDir } = page;
+  const { config, pagePath, projectDir } = page;
   const router = page.resolvedRouter ??
     resolveRouterModeForPage(projectDir, pagePath, config ?? {});
   if (router !== "app") return {};
@@ -38,14 +40,14 @@ export async function findAppRouterComponents(page: AppRouterPage): Promise<AppR
   const appRoot = join(projectDir, config?.directories?.app ?? "app");
   const directories = collectAncestorDirs(dirname(absolutePath), appRoot);
   const [loadingPath, errorPath] = await Promise.all([
-    findNearest(adapter, directories, "loading"),
-    findNearest(adapter, directories, "error"),
+    findNearest(page, directories, "loading"),
+    findNearest(page, directories, "error"),
   ]);
   return { loadingPath, errorPath };
 }
 
 async function findNearest(
-  adapter: Pick<RuntimeAdapter, "fs">,
+  { adapter, projectDir }: AppRouterPage,
   directories: readonly string[],
   name: "loading" | "error",
 ): Promise<string | undefined> {
@@ -53,6 +55,7 @@ async function findNearest(
     for (const extension of ["tsx", "jsx"]) {
       const path = join(directory, `${name}.${extension}`);
       try {
+        if (isInBackground()) await assertProjectFile(adapter, projectDir, path);
         await adapter.fs.readFile(path);
         return path;
       } catch (error) {
