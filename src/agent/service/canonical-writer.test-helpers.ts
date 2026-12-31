@@ -4,12 +4,15 @@ import writerContract from "../../../tests/fixtures/contracts/api-run-event-writ
   type: "json",
 };
 
-/** Run isolated protocol checks with a real operator-signed synthetic writer token. */
-export async function runCanonicalWriterProgram(
-  program: string,
-  additionalInput: Record<string, unknown> = {},
-  binding?: { executorLeaseOwner?: string; workerGeneration?: Record<string, unknown> },
-) {
+/** Sign the API writer fixture with an ephemeral operator key. */
+export async function signCanonicalWriter(binding: {
+  projectId: string;
+  runId: string;
+  agentId?: string;
+  platformToolDependencies?: readonly string[];
+  executorLeaseOwner?: string;
+  workerGeneration?: Record<string, unknown>;
+}) {
   const keyPair = await crypto.subtle.generateKey(
     {
       name: "RSASSA-PKCS1-v1_5",
@@ -31,10 +34,6 @@ export async function runCanonicalWriterProgram(
     ...writerContract.payload,
     ...binding,
     aud: RUN_EVENTS_BINDING.audience,
-    projectId: "00000000-0000-4000-8000-000000000005",
-    runId: "run-1",
-    agentId: "builder",
-    platformToolDependencies: [],
     iat: Math.floor(Date.now() / 1000),
     exp: Math.floor(Date.now() / 1000) + 3600,
   };
@@ -53,6 +52,22 @@ export async function runCanonicalWriterProgram(
   const publicKeyPem = "-----BEGIN PUBLIC KEY-----\n" +
     (btoa(String.fromCharCode(...der)).match(/.{1,64}/g) ?? []).join("\n") +
     "\n-----END PUBLIC KEY-----";
+  return { token, publicKeyPem, serverId: writerContract.payload.serviceAccountId };
+}
+
+/** Run isolated protocol checks with a real operator-signed synthetic writer token. */
+export async function runCanonicalWriterProgram(
+  program: string,
+  additionalInput: Record<string, unknown> = {},
+  binding?: { executorLeaseOwner?: string; workerGeneration?: Record<string, unknown> },
+) {
+  const { token, publicKeyPem } = await signCanonicalWriter({
+    projectId: "00000000-0000-4000-8000-000000000005",
+    runId: "run-1",
+    agentId: "builder",
+    platformToolDependencies: [],
+    ...binding,
+  });
   const env: Record<string, string> = {
     OAUTH_PUBLIC_KEY: publicKeyPem,
     SERVICE_ACCOUNT_VERYFRONT_SERVER_ID: writerContract.payload.serviceAccountId,
