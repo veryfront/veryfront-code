@@ -44,7 +44,8 @@ export function isLongContent(content: string, frontmatter?: Record<string, unkn
 
 /** The same, with the frontmatter that the content still has, as compiling adds it. */
 function isLongFile(content: string, frontmatter?: Record<string, unknown>): boolean {
-  if (isLongContent(content)) return true;
+  // What is given is hashed as it is, also a value that an export replaces.
+  if (isLongContent(content, frontmatter)) return true;
   const { body, frontmatter: all } = extractFrontmatter(content, frontmatter);
   return isLongContent(body, all);
 }

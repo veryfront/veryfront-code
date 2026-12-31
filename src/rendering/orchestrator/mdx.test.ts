@@ -74,11 +74,13 @@ describe("rendering/orchestrator/MDXCompiler singleflight", () => {
     });
     const text = "x".repeat(10_000);
     const frontmatter = { list: Array(100).fill(text) };
-    await assertRejects(
-      () => runInBackground(() => compiler.compileMDX("# Layout", frontmatter, "layout.mdx")),
-      RangeError,
-      "too long",
-    );
+    for (const content of ["# Layout", "export const list = null\n\n# Layout"]) {
+      await assertRejects(
+        () => runInBackground(() => compiler.compileMDX(content, frontmatter, "layout.mdx")),
+        RangeError,
+        "too long",
+      );
+    }
     assertEquals(isHashed, false);
   });
 
