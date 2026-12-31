@@ -385,6 +385,31 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       assertEquals(importedUrls.slice(4), [address("pages/a.tsx", "1")]);
     });
 
+    it("drops the components of older releases that never brought a list", async () => {
+      const { loader, importedUrls } = createLoaderHarness();
+      const load = (releaseId: string) => loader.loadComponent("pages/a.tsx", { releaseId });
+      for (const release of ["1", "2", "3", "4"]) {
+        loader.setReleaseId(release);
+        await load(release);
+      }
+      for (const release of ["4", "3", "2"]) await load(release);
+      assertEquals(importedUrls.length, 4);
+      loader.setReleaseId("1");
+      await load("1");
+      assertEquals(importedUrls.length, 5);
+    });
+
+    it("doesn't keep a component whose release was dropped while it loaded", async () => {
+      const { loader, importedUrls } = createLoaderHarness();
+      loader.setReleaseId("1");
+      const loading = loader.loadComponent("pages/a.tsx", { releaseId: "1" });
+      for (const release of ["2", "3", "4"]) loader.setReleaseId(release);
+      assertEquals(await loading !== null, true);
+      loader.setReleaseId("1");
+      await loader.loadComponent("pages/a.tsx", { releaseId: "1" });
+      assertEquals(importedUrls.length, 2);
+    });
+
     it("never adds up lists without a release id of their own", () => {
       for (const release of [undefined, "standalone-dev"]) {
         const { loader } = createLoaderHarness();

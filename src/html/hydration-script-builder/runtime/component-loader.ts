@@ -43,7 +43,7 @@ export interface ComponentLoader {
   setHMRRefreshTimestamp(timestamp: string | null): void;
 }
 
-/** Releases whose lists and components stay: those that brought a list last. */
+/** Releases whose lists and components stay: those set last. */
 const MAX_RELEASES = 3;
 
 export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoader {
@@ -55,8 +55,8 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
 
   let releaseId: string | null = null;
   let releaseAssetModules: Record<string, string> | null = null;
-  /** Everything pages of a release have listed, for the latest releases. */
-  const modulesByRelease = new Map<string, Record<string, string>>();
+  /** Everything pages of the latest releases have listed, null without a list. */
+  const modulesByRelease = new Map<string, Record<string, string> | null>();
   let studioEmbed = false;
   let hmrRefreshTimestamp: string | null = null;
 
@@ -87,6 +87,21 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     if (next !== releaseId) useReleaseAssetModules(next ? modulesByRelease.get(next) : null);
     releaseId = next;
     window.__veryfrontReleaseId = releaseId;
+    const release = uniqueReleaseId(next);
+    if (release) keepRelease(release, modulesByRelease.get(release) ?? null);
+  }
+
+  /** Keep this release as the latest one, and drop what the oldest ones hold. */
+  function keepRelease(release: string, modules: Record<string, string> | null): void {
+    modulesByRelease.delete(release);
+    modulesByRelease.set(release, modules);
+    for (const oldest of modulesByRelease.keys()) {
+      if (modulesByRelease.size <= MAX_RELEASES) break;
+      modulesByRelease.delete(oldest);
+      for (const key of componentCache.keys()) {
+        if (key.endsWith("|vf_release|" + oldest)) componentCache.delete(key);
+      }
+    }
   }
 
   function appendReleaseModuleVersion(
@@ -121,15 +136,7 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     if (!release) return useReleaseAssetModules(listed);
     if (!listed) return;
     const modules = { ...modulesByRelease.get(release), ...listed };
-    modulesByRelease.delete(release);
-    modulesByRelease.set(release, modules);
-    for (const oldest of modulesByRelease.keys()) {
-      if (modulesByRelease.size <= MAX_RELEASES) break;
-      modulesByRelease.delete(oldest);
-      for (const key of componentCache.keys()) {
-        if (key.endsWith("|vf_release|" + oldest)) componentCache.delete(key);
-      }
-    }
+    keepRelease(release, modules);
     useReleaseAssetModules(modules);
   }
 
@@ -144,8 +151,8 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
   ): string | null {
     // A page still loading when a newer release arrives finishes with its own list.
     const release = uniqueReleaseId(page?.releaseId);
-    const modules = (release && modulesByRelease.get(release)) || page?.releaseAssetModules ||
-      (release ? null : releaseAssetModules);
+    const kept = release ? modulesByRelease.get(release) : null;
+    const modules = kept ?? page?.releaseAssetModules ?? (release ? null : releaseAssetModules);
     if (!modules || studioEmbed || hmrRefreshTimestamp) return null;
 
     if (modules[key]) return modules[key] as string;
@@ -247,7 +254,9 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
           );
         }
 
-        componentCache.set(cacheKey, component);
+        // Its release may have been dropped while the component was loading.
+        const release = uniqueReleaseId(moduleData?.releaseId);
+        if (!release || modulesByRelease.has(release)) componentCache.set(cacheKey, component);
         return component;
       } catch (error) {
         if (isDependencySnapshotConflict(error)) throw error;
