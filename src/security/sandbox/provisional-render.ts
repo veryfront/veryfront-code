@@ -125,10 +125,13 @@ export class ProvisionalRenderGate {
     render.dispatchTo(this, hasBegun);
   }
 
-  /** Whether the gateway may send a request. Any other request ends all undecided renders. */
+  /** Whether the gateway may send a request. A refused write ends all undecided renders. */
   admitsRequest(method: string, mark: string | null): boolean {
-    if (method === "GET" || method === "HEAD") return true;
     const render = mark === null ? undefined : this.#renders.get(mark);
+    if (method === "GET" || method === "HEAD") {
+      // Nobody waits for a render that was thrown away, and accepted ones may need the room.
+      return render?.state !== "discarded" && render?.state !== "refused";
+    }
     if (render?.state === "accepted") return true;
     return this.#admits(render);
   }

@@ -87,6 +87,10 @@ describe("ProvisionalRenderGate", () => {
     assertEquals(gate.admitsRequest("POST", discarded.mark), false);
     assertEquals(undecided.accept(), false);
     assert(undecided.refusedForOther);
+    for (const ended of [discarded, undecided]) {
+      assertEquals(gate.admitsRequest("GET", ended.mark), false);
+    }
+    assert(gate.admitsRequest("GET", accepted.mark));
     // An unmarked one could be from the discarded render.
     assertEquals(gate.admitsUnmarked(), false);
     assert(gate.admitsRequest("POST", accepted.mark));

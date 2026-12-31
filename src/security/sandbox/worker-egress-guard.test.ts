@@ -599,7 +599,7 @@ describe("worker-egress-guard admission and shutdown", () => {
     const broker = startWorkerEgressBroker(
       { allowInternalEgress: true },
       undefined,
-      "unix",
+      "tcp",
       undefined,
       gate,
     );
