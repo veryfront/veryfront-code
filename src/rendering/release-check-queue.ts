@@ -65,7 +65,7 @@ class WorkTime {
 
 /**
  * Work that hangs keeps its place only until its time is over. A release that
- * waits is dropped when a newer one of its project comes. A release
+ * waits is dropped when another one of its project is visited. A release
  * that finds the queue full, or whose work does not finish, gets another turn
  * when it is added again, up to `MAX_ATTEMPTS`.
  */
@@ -79,7 +79,7 @@ export class ReleaseCheckQueue {
     { project: string; run(): Promise<void>; drop(): void }
   >();
   private readonly running = new Set<string>();
-  /** When a release that is not done was first added, or `true` once it was reported as late. */
+  /** When a release that waits or runs was first added, or `true` once it was reported as late. */
   private readonly since = new LRUCache<string, number | true>({ maxEntries: 1_000 });
 
   constructor(private readonly options: ReleaseCheckQueueOptions) {}
@@ -100,7 +100,7 @@ export class ReleaseCheckQueue {
       attempt > ReleaseCheckQueue.MAX_ATTEMPTS || this.waiting.has(release) ||
       this.running.has(release)
     ) return false;
-    // Visitors get the newer release now. An older one that still has some comes back with them.
+    // The release visited last waits, whichever is newer. Another one comes back with its visitors.
     for (const [other, entry] of this.waiting) {
       if (entry.project !== project) continue;
       this.waiting.delete(other);
@@ -126,7 +126,13 @@ export class ReleaseCheckQueue {
       const drop = () => clearTimeout(lateTimer);
       // Whatever starts it, it runs for the request that added it.
       const turn = Promise.withResolvers<void>();
-      const done = turn.promise.then(() => this.run(release, attempt, work, onError)).finally(drop);
+      const done = turn.promise.then(() => this.run(release, attempt, work, onError)).finally(
+        () => {
+          drop();
+          // The time until a visitor brings it back is not spent waiting here.
+          if (this.since.get(release) !== true) this.since.delete(release);
+        },
+      );
       this.waiting.set(release, {
         project,
         drop,

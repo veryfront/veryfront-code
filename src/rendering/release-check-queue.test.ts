@@ -135,6 +135,24 @@ describe("rendering/release-check-queue", () => {
     assertEquals(late, ["a", "b"]);
   });
 
+  it("does not count the time between two attempts as late", async () => {
+    using time = new FakeTime();
+    const queue = new ReleaseCheckQueue({ ...ONE, timeoutMs: 100, lateMs: 10_000, maxPending: 1 });
+    let late = 0;
+    const wait = Promise.withResolvers<void>();
+    const add = (work: (signal: AbortSignal, paused: Paused) => Promise<void | "incomplete">) =>
+      queue.add(of("a"), work, unexpected, () => late++);
+    assertEquals(add(() => Promise.resolve("incomplete")), true);
+    await time.tickAsync(3_600_000);
+    assertEquals(add((_signal, paused) => paused(wait.promise)), true);
+    await time.tickAsync(9_999);
+    assertEquals(late, 0);
+    await time.tickAsync(1);
+    assertEquals(late, 1);
+    wait.resolve();
+    await time.tickAsync(0);
+  });
+
   it("lets a few releases run side by side, so that a long one holds up no other", async () => {
     using time = new FakeTime();
     const queue = new ReleaseCheckQueue({
@@ -159,7 +177,7 @@ describe("rendering/release-check-queue", () => {
     await time.tickAsync(0);
   });
 
-  it("drops a waiting release for a newer one of its project, and takes it again", async () => {
+  it("drops a waiting release for the one of its project visited last, and takes it again", async () => {
     using time = new FakeTime();
     const queue = new ReleaseCheckQueue({ ...ONE, timeoutMs: 100, lateMs: 10_000, maxPending: 3 });
     const ran: string[] = [];
