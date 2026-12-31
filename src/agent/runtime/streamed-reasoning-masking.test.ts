@@ -11,7 +11,8 @@ import { AgentRuntime } from "./index.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
 
 function reasoning(messages: Message[]) {
-  return messages.flatMap((m) => m.parts).filter((p) => p.type === "reasoning").map((p) => p.text)
+  return messages.flatMap((m) => m.parts)
+    .flatMap((p) => p.type === "reasoning" && "text" in p ? [p.text ?? ""] : [])
     .join("");
 }
 

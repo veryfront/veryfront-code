@@ -1304,10 +1304,13 @@ function normalizeTranscriptVisibleProjection(
 function maskTranscriptVisibleText(
   parts: readonly Record<string, unknown>[],
 ): Record<string, unknown>[] {
-  return mapPrivateArray(parts, (part) =>
-    (part.type === "text" || part.type === "reasoning") && typeof part.text === "string"
-      ? { ...part, text: filterOutputPII(part.text) }
-      : part);
+  return mapPrivateArray(
+    parts,
+    (part) =>
+      (part.type === "text" || part.type === "reasoning") && typeof part.text === "string"
+        ? { ...part, text: filterOutputPII(part.text) }
+        : part,
+  );
 }
 
 function projectCheckpointVisibleParts(

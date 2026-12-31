@@ -1224,7 +1224,7 @@ async function processActiveStream(
 ): Promise<void> {
   const delivery = createTextDelivery(controller, encoder, callbacks);
   const reasoning = createReasoningDelivery(controller, encoder, callbacks);
-  const baseAdapter =createRuntimeStreamProviderAdapter({
+  const baseAdapter = createRuntimeStreamProviderAdapter({
     open: (signal) => source.open(signal).fullStream,
     options: {
       availableToolNames: callbacks?.availableToolNames
