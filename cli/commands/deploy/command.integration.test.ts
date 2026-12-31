@@ -470,8 +470,7 @@ it("deploys production from the existing verified push without mutating source",
 
 it("re-pushes uncommitted work instead of redeploying the source it replaced", async () => {
   // An edit that never reaches a commit leaves HEAD matching the receipt, so
-  // no commit check can see it. veryfront up used to take the receipt's word
-  // and serve the previous upload while reporting the edited source as live.
+  // no commit check can see it. Refreshing must publish the edited source.
   // This drives the refreshing source `up` asks for, end to end: the refresh
   // push, the targeted prune of a file this checkout deleted, and the release
   // built from the resulting remote tree.
@@ -1026,9 +1025,8 @@ it("refuses to deploy a project this directory did not push", async () => {
 });
 
 it("refuses the same mismatch in a dry run as in an apply", async () => {
-  // A dry run is read in order to trust the apply that follows. Naming a
-  // project makes the source already-pushed, which used to skip the receipt
-  // check here -- so the dry run reported a deploy the identical apply refused.
+  // A dry run must validate the receipt even for an already-pushed source,
+  // so its answer agrees with the apply that follows.
   const projectDir = await Deno.makeTempDir();
   await withDeployEnv(projectDir, async ({ sourceDigest }) => {
     await writePushReceipt(projectDir, {

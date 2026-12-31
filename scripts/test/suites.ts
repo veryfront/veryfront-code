@@ -1,9 +1,6 @@
 /**
- * Environment every Deno-run test process receives. This prefix used to be
- * retyped on roughly ten deno.json task lines and again as object literals in
- * run-test-file.ts and coverage-ci.ts; the copies had already started to
- * drift, so the runners now read this single constant and the task lines
- * carry no environment at all.
+ * Shared environment for every Deno-run test process, keeping task and
+ * single-file runners consistent.
  */
 export const DENO_TEST_ENV: Readonly<Record<string, string>> = Object.freeze({
   DENO_TESTING: "1",

@@ -1,9 +1,7 @@
 /**
  * Runs independent, read-only `deno task` checks concurrently.
  *
- * `lint:ci`, `verify` and `verify:quick` used to chain about 30 audit scripts
- * with `&&`, one Deno process at a time. Each audit only reads the tree, so
- * running them side by side keeps the same pass/fail result in less time.
+ * Read-only audits can run side by side without changing their pass/fail result.
  *
  * Each task's output is buffered and printed whole when that task ends, so
  * logs stay readable. Every task runs to completion even after a failure, so

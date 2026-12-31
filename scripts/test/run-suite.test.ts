@@ -902,9 +902,7 @@ describe("migration command surface", () => {
     assertEquals(parallel.at(-1), "src/a test.test.ts");
     assertEquals(cwd.includes("--parallel"), false);
     assert(integration.includes("--parallel"));
-    // The hand-written flag branches let these lanes drift out of the shared
-    // isolation contract; the profile records closed that gap, so the pins
-    // now assert the intended flags are present rather than absent.
+    // Every integration lane must inherit the profile's isolation flags.
     assert(integration.some((arg) => arg.startsWith("--deny-net=")));
     assert(integration.includes("--trace-leaks"));
     assert(cliIntegration.includes("--preload=src/testing/preload.ts"));
@@ -1164,8 +1162,7 @@ describe("migration command surface", () => {
       assert(command, `${task} must remain a supported task`);
       assert(command.includes(suite), `${task} must route through ${suite}`);
       assertEquals(/\bwarn(?:ing)?\b/i.test(command), false);
-      // The suite record owns the environment now; a prefix reappearing on a
-      // task line is the start of the drift this migration removed.
+      // Task-local environment prefixes would override the shared suite record.
       assertEquals(
         command.includes("DENO_TESTING="),
         false,
