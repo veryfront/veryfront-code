@@ -9,21 +9,45 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
-export const MAX_BACKGROUND_CONTENT_CHARS = 200_000;
+/** The characters of a file, with its frontmatter as it is after parsing. */
+const MAX_BACKGROUND_CHARS = 200_000;
 
 const background = new AsyncLocalStorage<true>();
 
-/** Run `work` so that it compiles no longer file than the limit. */
-export function withBackgroundContentLimit<T>(work: () => T): T {
+/** Run `work` as background work, whose content is limited. */
+export function runInBackground<T>(work: () => T): T {
   return background.run(true, work);
 }
 
-/** Checks content against the limit of the work that asks for this function. */
-export function contentLimitCheck(): (content: string) => void {
-  if (!background.getStore()) return () => {};
-  return (content) => {
-    if (content.length > MAX_BACKGROUND_CONTENT_CHARS) {
-      throw new RangeError("The content is too long to compile in the background");
+export function isInBackground(): boolean {
+  return background.getStore() === true;
+}
+
+/** Whether content is too long to compile in the background. */
+export function isLongContent(content: string, frontmatter?: Record<string, unknown>): boolean {
+  let left = MAX_BACKGROUND_CHARS - content.length;
+  // An alias in the frontmatter counts each time it is used.
+  const values: unknown[] = [frontmatter];
+  while (left >= 0 && values.length > 0) {
+    const value = values.pop();
+    left -= typeof value === "string" ? value.length : 1;
+    if (typeof value !== "object" || value === null) continue;
+    for (const [key, item] of Object.entries(value)) {
+      left -= key.length;
+      if (left < 0) break;
+      values.push(item);
     }
-  };
+  }
+  return left < 0;
+}
+
+/** Refuse long content in background work. */
+export function assertContentLimit(
+  content: string,
+  frontmatter?: Record<string, unknown>,
+  inBackground = isInBackground(),
+): void {
+  if (inBackground && isLongContent(content, frontmatter)) {
+    throw new RangeError("The content is too long to compile in the background");
+  }
 }

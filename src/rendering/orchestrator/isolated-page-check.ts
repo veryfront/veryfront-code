@@ -9,7 +9,6 @@
 
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import { rendererLogger as logger, throwIfAborted } from "#veryfront/utils";
-import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import {
   ensureIsolatedSsrRendererProvider,
   unsupportedImportRefusal,
@@ -43,29 +42,20 @@ export interface IsolatedPageCheckInput extends IsolatedPageModulesInput {
  */
 const MAX_DATA_DEPTH = 63;
 const MAX_DATA_NODES = 90_000;
-const MAX_DATA_BYTES = 15 * 1024 * 1024;
 
 /** Whether a worker accepts `value` as render data. */
 function isRenderData(value: unknown): boolean {
   let nodes = 0;
-  let bytesLeft = MAX_DATA_BYTES;
-  const acceptsText = (text: string): boolean => {
-    bytesLeft -= utf8ByteLength(text, bytesLeft);
-    return bytesLeft >= 0;
-  };
   const accepts = (item: unknown, depth: number): boolean => {
     if (depth > MAX_DATA_DEPTH || ++nodes > MAX_DATA_NODES) return false;
-    if (item === null || typeof item === "boolean") return true;
-    if (typeof item === "string") return acceptsText(item);
+    if (item === null || typeof item === "boolean" || typeof item === "string") return true;
     if (typeof item === "number") return Number.isFinite(item);
     if (Array.isArray(item)) return item.every((entry) => accepts(entry, depth + 1));
     if (typeof item !== "object") return false;
     const prototype = Object.getPrototypeOf(item);
     if (prototype !== null && prototype !== Object.prototype) return false;
     // A key counts as a value too.
-    return Object.entries(item).every(([key, entry]) =>
-      ++nodes && acceptsText(key) && accepts(entry, depth + 1)
-    );
+    return Object.values(item).every((entry) => ++nodes && accepts(entry, depth + 1));
   };
   return accepts(value, 0);
 }

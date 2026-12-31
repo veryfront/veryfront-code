@@ -5,7 +5,10 @@
  */
 
 import * as pathHelper from "#veryfront/compat/path";
-import { contentLimitCheck } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
+import {
+  assertContentLimit,
+  isInBackground,
+} from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { isContentModulePath } from "./isolated-page-entry.ts";
 import type { ProjectSourceFile, ProjectSourceSnapshot } from "./project-source-snapshot.ts";
@@ -34,12 +37,12 @@ export function withCompiledContent(
 ): ProjectSourceSnapshot {
   const compiled = new Map<string, Promise<string>>();
   // The bundler reads files outside the work that asked for the build.
-  const checkLimit = contentLimitCheck();
+  const inBackground = isInBackground();
 
   async function compile({ logicalPath, contents }: ProjectSourceFile): Promise<string> {
     const { frontmatter, studioEmbed } = inputs.get(pathHelper.resolve(logicalPath)) ?? {};
     try {
-      checkLimit(contents);
+      assertContentLimit(contents, frontmatter, inBackground);
       const { compiledCode } = await compileContent(
         "production",
         projectDir,

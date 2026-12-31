@@ -11,6 +11,7 @@ import {
 } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { withEntityResolutionAdmission } from "#veryfront/types/entities/getEntityInfo.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { parallelMap } from "#veryfront/utils/parallel.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import type { RenderPipeline } from "../../../src/rendering/orchestrator/pipeline.ts";
 import { __setIsolatedRenderCheckSinkForTests } from "../../../src/rendering/orchestrator/isolated-page-check.ts";
@@ -70,10 +71,14 @@ const UNSUPPORTED: Record<string, [source: string, problem: string]> = {
     "frontmatter values other than plain data",
   ],
   "pages/aliases.md": [
-    `---\ntext: &text ${"x".repeat(190_000)}\nlist: [${
+    `---\ntext: &text ${"x".repeat(10_000)}\nlist: [${
       Array(90).fill("*text").join(", ")
     }]\n---\n\n# Aliases\n`,
-    "frontmatter values other than plain data",
+    "a page longer than the check reads",
+  ],
+  "pages/front.md": [
+    `---\ntext: ${LONG}\n---\n\n# Front\n`,
+    "a page longer than the check reads",
   ],
   "pages/long.md": [LONG, "a page longer than the check reads"],
   "pages/imported.mdx": [
@@ -188,7 +193,12 @@ describe("rendering/isolated-page-check", () => {
   it("takes no turn from the builds and lookups that requests need", async () => {
     const named = STORED["pages/named.mdx"]!;
     const layout = STORED["layouts/custom.tsx"]!;
-    const files = { ...FILES, "pages/named.mdx": named, "layouts/custom.tsx": layout };
+    const files = {
+      ...FILES,
+      "pages/named.mdx": named,
+      "layouts/custom.tsx": layout,
+      "pages/item/layout.mdx": "<section>{props.children}</section>\n",
+    };
     await inProject(files, async (projectDir, renderer) => {
       const requests = Promise.withResolvers<void>();
       const { maxConcurrentBuildsPerProject } = DEFAULT_PROJECT_BUILD_LIMITS;
@@ -213,13 +223,15 @@ describe("rendering/isolated-page-check", () => {
             (session) => session.awaitOperation(() => requests.promise),
           ))
       );
+      const reads = parallelMap(Array(20).fill(0), () => requests.promise);
       try {
         const problems = await check(projectDir, renderer);
+        assertEquals(problems["pages/item/[id].tsx"], []);
         assertEquals(problems["pages/index.tsx"], []);
         assertEquals(problems["pages/named.mdx"], []);
       } finally {
         requests.resolve();
-        await Promise.all([...builds, ...lookups]);
+        await Promise.all([...builds, ...lookups, reads]);
       }
     });
   });

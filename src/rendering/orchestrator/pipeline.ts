@@ -33,8 +33,8 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import {
-  MAX_BACKGROUND_CONTENT_CHARS,
-  withBackgroundContentLimit,
+  isLongContent,
+  runInBackground,
 } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { checkIsolatedPage, type IsolatedPageCheckResult } from "./isolated-page-check.ts";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
@@ -1962,7 +1962,7 @@ export class RenderPipeline {
     for (const file of files) {
       throwIfAborted(signal);
       try {
-        const problems = await withBackgroundContentLimit(() => this.checkPageFile(file, options));
+        const problems = await runInBackground(() => this.checkPageFile(file, options));
         if (problems) results.push({ path: file.path, problems });
       } catch {
         // One page that cannot be read, such as a missing layout, does not end the check.
@@ -1999,7 +1999,7 @@ export class RenderPipeline {
     if (pathHelper.resolve(projectDir, pageInfo.entity.path) !== file.path) {
       return ["an address that leads to another file"];
     }
-    if ((pageInfo.entity.content?.length ?? 0) > MAX_BACKGROUND_CONTENT_CHARS) {
+    if (isLongContent(pageInfo.entity.content ?? "", pageInfo.entity.frontmatter)) {
       return ["a page longer than the check reads"];
     }
 
