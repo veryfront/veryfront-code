@@ -836,6 +836,78 @@ describe("VeryfrontAPIOperations", () => {
       assertEquals(observedSignal?.aborted, true);
     });
 
+    for (const support of ["bytes-v1", "unknown", null]) {
+      it(`walks 795 release files with advertised page mode ${support}`, async () => {
+        const requests: Array<[string | null, string | null]> = [];
+        const files = Array.from({ length: 795 }, (_, i) => ({
+          id: String(i),
+          version_id: `v${i}`,
+          path: `src/${i}.ts`,
+          content: `export default ${i}`,
+          type: "file" as const,
+          size: 20,
+          updated_at: "2026-10-10T00:00:00.000Z",
+        }));
+        const header = "X-Veryfront-Release-Page";
+        let offset = 0;
+        installMockFetch(
+          ((input: RequestInfo | URL, init?: RequestInit) => {
+            const params = new URL(String(input)).searchParams;
+            const mode = new Headers(init?.headers).get(header);
+            requests.push([params.get("limit"), mode]);
+            assertEquals(params.get("cursor"), offset ? `next+/${offset}=` : null);
+            assertEquals(params.get("include_server_functions"), "true");
+            const data = files.slice(offset, offset + (mode === "bytes-v1" ? 1000 : 100));
+            offset += data.length;
+            return Promise.resolve(Response.json({
+              data,
+              page_info: {
+                self: null,
+                first: null,
+                prev: null,
+                next: offset < files.length ? `next+/${offset}=` : null,
+              },
+              release_id: "release-id",
+              release_version: "v1",
+            }, { headers: support ? { [header]: support } : {} }));
+          }) as typeof fetch,
+        );
+
+        const listed = await createOps().listAllReleaseFiles("project-slug", "release-id");
+        assertEquals(listed, files);
+        assertEquals(requests.length, support === "bytes-v1" ? 2 : 8);
+        assertEquals(requests[0], ["100", "probe"]);
+        for (const request of requests.slice(1)) {
+          assertEquals(request, support === "bytes-v1" ? [null, "bytes-v1"] : ["100", null]);
+        }
+      });
+    }
+
+    it("stops negotiating when a continuation lands on an older replica", async () => {
+      const header = "X-Veryfront-Release-Page";
+      const requests: Array<[string | null, string | null]> = [];
+      installMockFetch(
+        ((input: RequestInfo | URL, init?: RequestInit) => {
+          const params = new URL(String(input)).searchParams;
+          requests.push([params.get("limit"), new Headers(init?.headers).get(header)]);
+          const page = requests.length;
+          return Promise.resolve(Response.json({
+            data: [],
+            page_info: {
+              self: null,
+              first: null,
+              prev: null,
+              next: page < 3 ? String(page) : null,
+            },
+            release_id: "release-id",
+            release_version: "v1",
+          }, { headers: page === 1 ? { [header]: "bytes-v1" } : {} }));
+        }) as typeof fetch,
+      );
+      await createOps().listAllReleaseFiles("project-slug", "release-id");
+      assertEquals(requests, [["100", "probe"], [null, "bytes-v1"], ["100", null]]);
+    });
+
     it("passes release all-files option abort signals through every page", async () => {
       const observedSignals: Array<AbortSignal | undefined> = [];
       const controller = new AbortController();

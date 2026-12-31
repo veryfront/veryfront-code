@@ -1,6 +1,5 @@
 import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { snapshotRunSchemaPair } from "#veryfront/schemas/schema-identity.ts";
-import { resolveAgentAvatarUrlForDelivery } from "#veryfront/agent/runtime/agent-avatar-url.ts";
 import { SECURITY_VIOLATION } from "#veryfront/errors";
 import { createPrivateTextDecoder, encodePrivateText } from "#veryfront/security/private-text.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
@@ -1113,15 +1112,13 @@ export async function getRuntimeAgentPublicMetadata(
     ? rawConfig.avatar_url
     : undefined;
 
-  const deliveredAvatarUrl = await resolveAgentAvatarUrlForDelivery(avatarUrl);
-
   return {
     id,
     name: typeof rawConfig.name === "string" && rawConfig.name.trim().length > 0
       ? rawConfig.name
       : id,
     description: typeof rawConfig.description === "string" ? rawConfig.description : null,
-    ...(deliveredAvatarUrl ? { avatar_url: deliveredAvatarUrl } : {}),
+    ...(avatarUrl ? { avatar_url: avatarUrl } : {}),
     ...(suggestions === undefined ? {} : { suggestions }),
   };
 }

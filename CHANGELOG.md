@@ -6,12 +6,31 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Branch a workflow on an agent's answer
+
+Give an agent `answers`, and a workflow step that runs it gets one of them as
+`object.answer`. A later step or condition can compare it. Only workflow steps
+ask for an answer; chat and API callers still get the agent's own words. No
+change is needed to existing agents.
+
+```ts
+export default agent({
+  system: "Rate how urgent the ticket is.",
+  answers: ["Urgent", "Normal", "Low"],
+});
+```
+
+Affected exports
+
+- `./agent#AgentConfig changed`
+- `./agent#Agent changed`
+
 ### Changed: Choose whether streamed answers are masked
 
 Streamed answers are not masked by default. This covers `stream()`, AG-UI, run
 events, `onChunk` and the saved conversation. Complete answers from `generate()`
 and the final `text` that `agent()` passes to `onFinish` are still masked by
-default. Reasoning text is never masked.
+default. With the option on, reasoning text is masked too.
 
 To mask email addresses, phone numbers, US Social Security numbers and card
 numbers in streamed answers, set this on the agent:

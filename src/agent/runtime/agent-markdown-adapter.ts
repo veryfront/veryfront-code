@@ -61,6 +61,7 @@ export function createRuntimeAgentFromMarkdownDefinition(
       ? {}
       : { parallelToolCalls: definition.parallelToolCalls }),
     ...(definition.maxSteps === undefined ? {} : { maxSteps: definition.maxSteps }),
+    ...(definition.answers === undefined ? {} : { answers: definition.answers }),
     ...(providerTools ? { providerTools } : {}),
     ...(failClosedUnrestrictedSelector
       ? { skills: false as const }

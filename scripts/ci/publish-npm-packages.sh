@@ -861,6 +861,46 @@ fetch_npm_abbreviated_packument() {
   printf '%s' "${response%$'\n'*}"
 }
 
+# Shadow reads only: record visibility without affecting the settlement gate.
+measure_rc_endpoint_visibility() {
+  local package_name="$1" round="$2" workdir="$3" registry path response endpoint
+  registry="$(npm config get registry 2>/dev/null)" || return 0
+  [[ -n "${registry}" ]] || return 0
+  path="$(jq -nr --arg name "${package_name}" '$name | @uri')" || return 0
+  for endpoint in version-attested dist-tags-rc; do
+    (
+      local url
+      if [[ "${endpoint}" == version-attested ]]; then
+        url="${registry%/}/${path}/${VERSION}"
+      else
+        url="${registry%/}/-/package/${path}/dist-tags"
+      fi
+      response="$(curl --silent --max-time 2 \
+        --header 'Cache-Control: no-cache' --write-out $'\n%{http_code}' "${url}" 2>/dev/null)" || return 0
+      [[ "${response##*$'\n'}" == 200 ]] || return 0
+      if [[ "${endpoint}" == version-attested ]]; then
+        jq -e --arg name "${package_name}" --arg candidate "${VERSION}" \
+          '.name == $name and .version == $candidate and .dist.attestations != null' \
+          <<< "${response%$'\n'*}" >/dev/null 2>&1 || return 0
+      else
+        jq -e --arg candidate "${VERSION}" "${RC_KEY_JQ}"'(.rc | rc_key) >= ($candidate | rc_key)' \
+          <<< "${response%$'\n'*}" >/dev/null 2>&1 || return 0
+      fi
+      record_rc_visibility "${package_name}" "${endpoint}" "${round}" "${workdir}"
+    ) &
+  done
+  wait
+}
+
+record_rc_visibility() {
+  local package_name="$1" endpoint="$2" round="$3" workdir="$4" key
+  key="$(jq -nr --arg name "${package_name}" '$name | @uri')" || return 0
+  if [[ ! -e "${workdir}/visibility.${VERSION}.${key}.${endpoint}" ]]; then
+    touch "${workdir}/visibility.${VERSION}.${key}.${endpoint}" || return 0
+    echo "${package_name}@${VERSION} ${endpoint} first-visible round=${round}"
+  fi
+}
+
 # Read the union of the recorded package sets once per round. Each child
 # writes its own document and HTTP outcome. A missing result is never a 404.
 fetch_rc_packuments() {
@@ -984,7 +1024,14 @@ check_rc_tag_round() {
     fi
     if [[ "${scope}" == own ]]; then
       fetch_status=0
-      document="$(fetch_npm_abbreviated_packument "${package_name}")" || fetch_status=$?
+      if [[ "${package_name}" == veryfront ]]; then
+        measure_rc_endpoint_visibility "${package_name}" "${round}" "${workdir}" &
+        local measurement_pid=$!
+        document="$(fetch_npm_abbreviated_packument "${package_name}")" || fetch_status=$?
+        wait "${measurement_pid}" || true
+      else
+        document="$(fetch_npm_abbreviated_packument "${package_name}")" || fetch_status=$?
+      fi
     else
       index="$(grep -nxF -- "${package_name}" "${workdir}/names" | cut -d: -f1)" || return 1
       read -r fetch_status < "${workdir}/packument.${index}.status" || return 1
@@ -1013,7 +1060,11 @@ check_rc_tag_round() {
       return 1
     fi
     case "${decision}" in
-      settled) ;;
+      settled)
+        if [[ "${scope}" == own && "${package_name}" == veryfront ]]; then
+          record_rc_visibility "${package_name}" packument-settled "${round}" "${workdir}"
+        fi
+        ;;
       absent)
         if [[ "${scope}" != abandon ]]; then
           echo "::error::Unexpected rc tag decision \"${decision}\" for ${package_name}." >&2

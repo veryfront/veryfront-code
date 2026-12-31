@@ -1,5 +1,4 @@
 import { getHostedToolApprovalCapability } from "../hosted/tool-approval-capability.ts";
-import { clearAgentAvatarUrlCache } from "../runtime/agent-avatar-url.ts";
 import { sealIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
 import { BrokerIngressError } from "./broker-ingress.ts";
 import type { ManagedAgentIngressResult } from "./managed-hosted-ingress.ts";
@@ -2092,44 +2091,18 @@ describe("managed broker handler", () => {
       usageCaptureStatus: "complete",
     }]);
   });
-  it("sends a signed URL for the agent's generated avatar in message metadata", async () => {
-    clearAgentAvatarUrlCache();
-    const avatarPath = "assets/agents/builder/avatar-0123456789abcdef01234567.svg";
+  it("sends the agent's generated avatar's own URL in message metadata", async () => {
     const avatarUrl = `https://api.example.test/projects/demo-project/uploads/${
-      encodeURIComponent(avatarPath)
+      encodeURIComponent("assets/agents/builder/avatar-0123456789abcdef01234567.svg")
     }`;
-    const requests: { url: string; authorization: string | null }[] = [];
-    const f = await handler("detached", {
-      finishWithUsage: true,
-      avatarUrl,
-      approvalApiBaseUrl: "https://api.example.test",
-      approvalFetch: ((url, init) => {
-        requests.push({
-          url: String(url),
-          authorization: new Headers(init?.headers).get("authorization"),
-        });
-        return Promise.resolve(
-          Response.json({ signed_url: "https://storage.example.test/avatar.svg?sig=1" }),
-        );
-      }) as typeof fetch,
-    });
+    const f = await handler("detached", { finishWithUsage: true, avatarUrl });
     assertEquals((await f.managed.handle(f.first.request)).status, 202);
     f.fixture.release();
     await f.managed.close();
-    clearAgentAvatarUrlCache();
 
-    assertEquals(requests.map((entry) => entry.authorization), ["Bearer api-token"]);
-    assertEquals(
-      requests[0]?.url.startsWith(
-        `https://api.example.test/projects/demo-project/uploads/${
-          encodeURIComponent(avatarPath)
-        }/url`,
-      ),
-      true,
-    );
     assertEquals(
       (f.outputMessageMetadata[0] as { agentAvatarUrl?: string } | undefined)?.agentAvatarUrl,
-      "https://storage.example.test/avatar.svg?sig=1",
+      avatarUrl,
     );
   });
 

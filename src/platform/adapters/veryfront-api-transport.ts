@@ -125,6 +125,20 @@ export interface TransportRequestInit {
   errorResponseMode?: "default" | "problem";
 }
 
+const headerObserver = Symbol("headerObserver");
+interface InternalRequestInit extends TransportRequestInit {
+  [headerObserver]?: (headers: Headers) => void;
+}
+
+/** Observe a decoded reply without changing the public request options or retry policy. */
+export function withResponseHeaderObserver(
+  init: TransportRequestInit,
+  observe: (headers: Headers) => void,
+): TransportRequestInit {
+  const request: InternalRequestInit = { ...init, [headerObserver]: observe };
+  return request;
+}
+
 export interface VeryfrontApiTransportConfig<T> {
   baseUrl: string;
   getToken: () => string;
@@ -217,12 +231,13 @@ function createValidatedVeryfrontApiTransport<T>(
   return {
     async request(
       pathOrUrl: string,
-      init: TransportRequestInit = {},
+      init: InternalRequestInit = {},
     ): Promise<T> {
       // Snapshot every caller-owned option before credentials are read or I/O
       // begins. Retries and response parsing must not observe later mutation
       // of the request object, its headers, or its nested byte-limit options.
       const callerSignal = init.signal;
+      const onResponseHeaders = init[headerObserver];
       callerSignal?.throwIfAborted();
       const maxResponseBytes = requireSuccessResponseByteLimit(init.maxResponseBytes);
       const jsonStringFieldWithinLimit = snapshotBoundedJsonFieldOptions(
@@ -267,7 +282,8 @@ function createValidatedVeryfrontApiTransport<T>(
       // A stream reset does not retire Deno's pooled HTTP2 session. After a
       // header deadline, standard project reads must leave that session behind.
       let freshProjectConnection = false;
-      return await retryWithBackoff(
+      let responseHeaders: Headers | undefined;
+      const decoded = await retryWithBackoff(
         async (signal, attempt) => {
           responseError = undefined;
           attemptStatus = undefined;
@@ -336,12 +352,14 @@ function createValidatedVeryfrontApiTransport<T>(
             attemptStatus = res.redirected ? undefined : res.status;
             afterFetch?.(res.status, performance.now() - start);
             try {
-              return await (responseInit.onResponse ?? onResponse)(
+              const result = await (responseInit.onResponse ?? onResponse)(
                 res,
                 responseInit,
                 url,
                 signal,
               ) as T;
+              if (onResponseHeaders && !signal?.aborted) responseHeaders = res.headers;
+              return result;
             } catch (error) {
               // The retry wrapper otherwise replaces a 429 or 5xx with a generic
               // failure, even when the SDK makes only one attempt.
@@ -425,6 +443,9 @@ function createValidatedVeryfrontApiTransport<T>(
           },
         },
       );
+      // Header observers run once, outside the retry boundary.
+      if (responseHeaders) onResponseHeaders?.(responseHeaders);
+      return decoded;
     },
   };
 }

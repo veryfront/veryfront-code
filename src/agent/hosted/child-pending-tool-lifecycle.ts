@@ -55,6 +55,7 @@ export interface HostedChildPendingToolLifecycleLogWriter {
 export function createHostedChildPendingToolLifecycleLogger(
   context: HostedChildPendingToolLifecycleLogContext,
   writer: HostedChildPendingToolLifecycleLogWriter,
+  filterErrorMessage?: (message: string) => string,
 ): HostedChildPendingToolLifecycleLogger {
   const runId = context.parentRunId ?? context.childRunId;
   const runContext = {
@@ -71,7 +72,9 @@ export function createHostedChildPendingToolLifecycleLogger(
         description: context.description,
         reason: log.reason,
         toolCallIds: log.toolCallIds,
-        errorMessage: log.errorMessage,
+        errorMessage: log.errorMessage !== null && filterErrorMessage
+          ? filterErrorMessage(log.errorMessage)
+          : log.errorMessage,
       });
     },
     warnUnknownToolIdentity: (log) => {

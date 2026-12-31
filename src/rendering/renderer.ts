@@ -95,6 +95,7 @@ import {
   type IsolatedPageCheckResult,
   logIsolatedRenderCheck,
   logIsolatedRenderCheckFailure,
+  logIsolatedRenderCheckLate,
 } from "./orchestrator/isolated-page-check.ts";
 import { ReleaseCheckQueue } from "./release-check-queue.ts";
 import { getProjectRenderStage } from "./project-render-stage.ts";
@@ -157,6 +158,8 @@ const RENDER_PREWARM_CONTEXT_MAX_ENTRIES = 500;
 const ownRenderPages = new LRUCache<string, true>({ maxEntries: 1_000, ttlMs: 60_000 });
 /** Total time allowed for checking the pages of one release in the background. */
 const RELEASE_CHECK_TIMEOUT_MS = 10 * 60_000;
+/** When the log says that a release still waits for its check. */
+const RELEASE_CHECK_LATE_MS = 15 * 60_000;
 /** How many releases may wait for their check, each holding what a render needs. */
 const MAX_PENDING_RELEASE_CHECKS = 20;
 /** Total time allowed for one background prewarm resolver probe batch. */
@@ -397,6 +400,7 @@ export class Renderer {
   private productionPrewarmContexts = new Map<string, Promise<void>>();
   private readonly releaseChecks = new ReleaseCheckQueue({
     timeoutMs: RELEASE_CHECK_TIMEOUT_MS,
+    lateMs: RELEASE_CHECK_LATE_MS,
     maxPending: MAX_PENDING_RELEASE_CHECKS,
   });
   /** Clock captured before tenant modules can replace `Date.now`. */
@@ -805,9 +809,9 @@ export class Renderer {
     const pages: IsolatedPageCheckResult[] = [];
     this.releaseChecks.add(
       JSON.stringify([projectId, releaseId]),
-      async (abortSignal) => {
+      async (abortSignal, paused) => {
         const { pipeline } = this.createServicesForContext(ctx);
-        await pipeline.checkIsolatedRender({ ...checkOptions, abortSignal }, pages);
+        await pipeline.checkIsolatedRender({ ...checkOptions, abortSignal }, pages, paused);
         abortSignal.throwIfAborted();
         recordReadyPages(
           release,
@@ -820,6 +824,7 @@ export class Renderer {
         logIsolatedRenderCheck(release, pages, ctx.projectDir, true);
         logIsolatedRenderCheckFailure(release, error);
       },
+      () => logIsolatedRenderCheckLate(release),
     );
   }
 

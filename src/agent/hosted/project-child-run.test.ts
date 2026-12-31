@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import {
@@ -352,4 +353,61 @@ it("collects the admission receipt before cancelling when the parent aborts duri
   });
   assertEquals(result?.status, "cancelled");
   assertEquals(result?.canonicalRunId, child.id);
+});
+
+it("forwards only enabled caller stream masking to project children", async () => {
+  for (const enabled of [true, false, undefined]) {
+    await request({ ...selection, filterStreamedPII: enabled }, async (req) => {
+      const body = await req.json();
+      assertEquals(
+        body.config.forwarded_props.runtimeOverrides,
+        enabled === true ? { filterStreamedPII: true } : {},
+      );
+      return Response.json(child);
+    });
+  }
+});
+
+it("older project runtime schemas ignore inherited masking without refusing the run", () => {
+  const legacy = defineSchema((v) =>
+    v.object({
+      allowedTools: v.array(v.string()).optional(),
+      thinking: v.union([v.literal(false), v.number().int().positive()]).optional(),
+      maxSteps: v.number().int().positive().optional(),
+      maxOutputTokens: v.number().int().positive().optional(),
+    }).strip()
+  );
+  assertEquals(legacy().parse({ allowedTools: ["calculator"], filterStreamedPII: true }), {
+    allowedTools: ["calculator"],
+  });
+});
+
+it("binds inherited masking to child admission while retaining legacy unmasked digests", async () => {
+  const digests: string[] = [];
+  for (const enabled of [undefined, false, true]) {
+    await request({ ...selection, filterStreamedPII: enabled }, async (req) => {
+      digests.push((await req.json()).metadata.invoke_agent_request);
+      return Response.json(child);
+    });
+  }
+  assertEquals(digests[0], digests[1]);
+  assert(digests[0] !== digests[2]);
+  await assertRejects(
+    () =>
+      request({ ...selection, filterStreamedPII: true }, () => {
+        throw new Error("Unexpected new admission");
+      }, {
+        children: () =>
+          Response.json({
+            data: [{
+              ...child,
+              trigger: { type: "agent", tool_call_id: "caller" },
+              metadata: { invoke_agent_request: digests[0] },
+            }],
+            page_info: { next: null },
+          }),
+      }),
+    Error,
+    "invocation mismatch",
+  );
 });

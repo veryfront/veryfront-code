@@ -1441,11 +1441,16 @@ function appendAnthropicAssistantMessage(
     )
     : undefined;
   const skipToolResults = shouldCompactCompletedToolRound && skillCall === undefined;
+  // Anthropic rejects a thinking block without its signature. Reasoning whose
+  // text was changed after signing carries none, and earlier turns may omit it.
   const assistantContent = shouldCompactCompletedToolRound
     ? message.content.filter((part) =>
       part === skillCall || part.type === "text" && part.text.length > 0
     )
-    : message.content;
+    : message.content.filter((part) =>
+      part.type !== "reasoning" || typeof part.redactedData === "string" ||
+      typeof part.signature === "string"
+    );
 
   if (assistantContent.length === 0) {
     state.skippingHistoricalToolResults = skipToolResults;

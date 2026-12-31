@@ -712,5 +712,27 @@
     "digests": {
       "./agent#Agent changed": "c4f0ae6b1c8c"
     }
+  },
+  {
+    "reason": "AgentConfig gains the optional answers setting: the answers a workflow step asks the agent for.",
+    "migration": "None. Existing configurations stay valid; a project may add answers to an agent its workflows branch on.",
+    "compatible": true,
+    "breaks": [
+      "./agent#AgentConfig changed"
+    ],
+    "digests": {
+      "./agent#AgentConfig changed": "c164231d72d6"
+    }
+  },
+  {
+    "reason": "Agent refers to AgentConfig, which gains the optional answers setting. Agent itself has no further change.",
+    "migration": "None. Follow the AgentConfig.answers note.",
+    "compatible": true,
+    "breaks": [
+      "./agent#Agent changed"
+    ],
+    "digests": {
+      "./agent#Agent changed": "1c4c7838f98d"
+    }
   }
 ]

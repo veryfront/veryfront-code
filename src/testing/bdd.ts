@@ -242,6 +242,19 @@ function withEnvOverlay<T extends TestFn | (() => void)>(fn: T): T {
   }) as T;
 }
 
+function withDenoFailureOutput(fn: TestFn): TestFn {
+  return async () => {
+    try {
+      await fn();
+    } catch (error) {
+      // Deno defers assertion details until every running suite exits.
+      // Print them while this step still owns its captured output.
+      console.error(error);
+      throw error;
+    }
+  };
+}
+
 // Loading the Deno implementation here avoids creating a global test suite
 // from top-level await.
 let denoBdd: typeof import("#std/testing/bdd") | null = null;
@@ -685,7 +698,7 @@ export function it(
 
   const { name, options, testFn } = parseBddArgs(nameOrOptions, optionsOrFn, fn);
   if (!testFn) throw new Error("it requires a test function");
-  const testWithEnv = withEnvOverlay(testFn);
+  const testWithEnv = withEnvOverlay(withDenoFailureOutput(testFn));
 
   const denoOptions = normalizeDenoOptions(options);
   if (hasOptions(denoOptions)) {
@@ -720,7 +733,7 @@ it.only = function only(
   fn?: TestFn,
 ): void {
   const { name, testFn } = getNameAndFn(nameOrOptions, optionsOrFn, fn);
-  const testWithEnv = withEnvOverlay(testFn);
+  const testWithEnv = withEnvOverlay(denoBdd ? withDenoFailureOutput(testFn) : testFn);
 
   if (denoBdd) {
     denoBdd.it({ name, only: true }, testWithEnv);

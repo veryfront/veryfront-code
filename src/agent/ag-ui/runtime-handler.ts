@@ -1,7 +1,7 @@
 import { readAgentAvatarUrl } from "#veryfront/agent/runtime-agent-config.ts";
 import { streamAgentRequest } from "#veryfront/agent/factory.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
-import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
+import { agentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { isResponseLike } from "../service/response-like.ts";
 import { INITIALIZATION_ERROR, INVALID_ARGUMENT } from "#veryfront/errors";
 import { agentLogger } from "#veryfront/utils";
@@ -147,8 +147,7 @@ async function createAgUiRuntimeStreamResponse(
     onError,
     onToolCallSeen,
   } = options;
-  // Readers of run events may not read the agent's project; see agent-avatar-url.ts.
-  const deliveredAvatarUrl = await resolveAgentAvatarUrlForRunEvent(agentAvatarUrl);
+  const deliveredAvatarUrl = agentAvatarUrlForRunEvent(agentAvatarUrl);
 
   const stream = new ReadableStream<Uint8Array>({
     start: async (controller) => {

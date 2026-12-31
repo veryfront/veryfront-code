@@ -1,5 +1,5 @@
 /**
- * Builds that no visitor waits for.
+ * Builds that no visitor waits for, and the check of a release.
  *
  * One runs at a time per server process. It starts only when the server has
  * processor time and memory to spare, and stops between two files while a
@@ -14,6 +14,7 @@ import {
 } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { resolveCpuBudget } from "#veryfront/security/sandbox/cpu-budget.ts";
 import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-context-access.ts";
+import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { getHeapStats } from "#veryfront/utils/memory/index.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
@@ -25,6 +26,10 @@ import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
 const START_WAIT_MS = 30_000;
 /** Above the limit of the module build in it, which ends first unless something else hangs. */
 const MAX_BUILD_MS = 90_000;
+/** When work that has to be done asks for room again. */
+const RETRY_MS = 5_000;
+/** How often such work starts again after visitors took the time it had. */
+const MAX_RESTARTS = 3;
 const CHECK_INTERVAL_MS = 50;
 const CPU_SAMPLE_MS = 1_000;
 /** The share of the server's processor time from which on it has none to spare. */
@@ -63,14 +68,14 @@ const serverLoad: ServerLoad = {
     return (cpuTimeMs() - before) / (performance.now() - startedAt) / resolveCpuBudget().cpus;
   },
 };
-let load = serverLoad;
+let load: ServerLoad = serverLoad;
 
 function wait(ms: number, signal?: AbortSignal): Promise<void> {
   return runOutsideRequests(() => sleep(ms, signal));
 }
 
 /** Wait until no visitor waits for this server. Rejects when `signal` aborts. */
-async function giveWay(signal: AbortSignal): Promise<void> {
+async function giveWayToVisitors(signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   while (load.hasVisitors()) await wait(CHECK_INTERVAL_MS, signal);
 }
@@ -84,7 +89,7 @@ async function findShortage(): Promise<SkippedBuild | undefined> {
   try {
     // Visitors can come while the processor time is measured.
     do {
-      await giveWay(latest);
+      await giveWayToVisitors(latest);
       if (await load.cpuShare(CPU_SAMPLE_MS) >= MAX_CPU_SHARE) return "busy";
     } while (load.hasVisitors());
   } catch {
@@ -97,6 +102,9 @@ async function findShortage(): Promise<SkippedBuild | undefined> {
 /** What a build calls between two files. */
 export type GiveWay = (signal: AbortSignal) => Promise<void>;
 
+/** Hears of each wait for visitors or for room, such as to stop a time limit. */
+export type WhileWaiting = <T>(wait: Promise<T>) => Promise<T>;
+
 /** Gives way to visitors and knows how much of its time that took. */
 class CourteousBuild {
   readonly #startedAt = Date.now();
@@ -104,10 +112,12 @@ class CourteousBuild {
   #waiting = 0;
   #waitingSince = 0;
 
+  constructor(private readonly whileWaiting: WhileWaiting = (wait) => wait) {}
+
   async giveWay(signal: AbortSignal): Promise<void> {
     if (this.#waiting++ === 0) this.#waitingSince = Date.now();
     try {
-      await giveWay(signal);
+      await this.whileWaiting(giveWayToVisitors(signal));
     } finally {
       if (--this.#waiting === 0) this.#gaveWayMs += Date.now() - this.#waitingSince;
     }
@@ -160,12 +170,64 @@ export function startSpareBuild(
   return true;
 }
 
+/** Take the place of the one build that may run. Resolves with what gives it back. */
+async function takePlace(signal: AbortSignal): Promise<() => void> {
+  while (true) {
+    while (current !== undefined) await awaitAbortable(current, signal);
+    signal.throwIfAborted();
+    const place = Promise.withResolvers<void>();
+    current = place.promise;
+    const giveBack = () => {
+      current = undefined;
+      place.resolve();
+    };
+    try {
+      if (await awaitAbortable(findShortage(), signal) === undefined) return giveBack;
+    } catch (error) {
+      giveBack();
+      throw error;
+    }
+    giveBack();
+    await wait(RETRY_MS, signal);
+  }
+}
+
+/**
+ * Do work that has to be done some time, once the server has room for it. It
+ * takes turns with {@link startSpareBuild}, starts again when visitors took its
+ * time, and rejects when `signal` aborts.
+ */
+export async function runInSpareTime<T>(
+  work: (giveWay: GiveWay) => Promise<T>,
+  signal: AbortSignal,
+  whileWaiting: WhileWaiting = (wait) => wait,
+): Promise<T> {
+  for (let restarts = 0;; restarts++) {
+    const giveBack = await whileWaiting(takePlace(signal));
+    const courtesy = new CourteousBuild(whileWaiting);
+    try {
+      return await awaitAbortable(
+        runWithoutRequestScopedFileCache(() =>
+          work((build) => courtesy.giveWay(AbortSignal.any([build, signal])))
+        ),
+        signal,
+      );
+    } catch (error) {
+      if (signal.aborted || restarts >= MAX_RESTARTS || !courtesy.lostToVisitors(error)) {
+        throw error;
+      }
+    } finally {
+      giveBack();
+    }
+  }
+}
+
 /** Test seam: settles when no build waits or runs. */
 export async function __spareBuildForTests(): Promise<void> {
   await current;
 }
 
-/** Test seam: replace what the server is doing; `undefined` restores it. */
-export function __setServerLoadForTests(next: ServerLoad | undefined): void {
-  load = next ?? serverLoad;
+/** Test seam: replace what the server is doing, or parts of it; `undefined` restores it. */
+export function __setServerLoadForTests(next: Partial<ServerLoad> | undefined): void {
+  load = { ...serverLoad, ...next };
 }

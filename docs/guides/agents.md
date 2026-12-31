@@ -836,10 +836,18 @@ setting over depends on how it runs:
   sub-agents. This covers `delegates`, `invoke_agent` and agents used as tools.
   `filterStreamedPII: false` or `security: false` in the sub-agent keeps its stream
   unmasked, with the two exceptions below.
-- **As its own project run:** the sub-agent needs its own `filterStreamedPII: true`.
-  A hosted run can start a saved agent this way when that agent uses tools from
-  its project. The answer it returns to your agent is masked, but its own stream
-  and saved conversation are not. The run logs a warning.
+- **As its own project run:** a hosted run passes enabled masking to the saved
+  agent when it uses tools from its project. The sub-agent takes it over only
+  when it has no streaming masking setting of its own. An explicit
+  `filterStreamedPII: false` or `security: false` keeps its own behavior, subject
+  to the exceptions below. Older framework versions
+  ignore the inherited setting, so set `filterStreamedPII: true` on those
+  sub-agents to mask their stream and saved conversation. The caller logs a
+  compatibility warning and masks the answer returned to it either way.
+
+For `invoke_agent`, errors returned to the calling agent are masked if either
+agent enables masking. An in-process child uses its own effective setting for
+error messages saved in the child run and written to its logs.
 
 In two cases, turning masking off in the sub-agent has no effect:
 
@@ -883,11 +891,18 @@ With streaming masking on, the agent holds text that could be part of a
 match, even if the provider splits an address across chunks. The stream,
 `onChunk`, run events and saved assistant message receive the same masked
 text. Chunk boundaries can differ from the provider's. The filter applies
-to each text segment separately. It does not scan tool inputs or results, except
+to each text and reasoning segment separately, and a tool call ends a segment.
+It does not scan tool inputs or results, except
 for the answer of a sub-agent that ran as its own project run.
 
-Reasoning text is not masked, even with `filterStreamedPII: true`. If a model
-returns reasoning, do not show or store it where personal data must not appear.
+Reasoning text is masked the same way, in the stream, AG-UI, run events, the
+saved assistant message and the `messages` passed to `onFinish`. Some providers
+sign their reasoning and need the original text back with the signature. Within
+a run, and in hosted runs on later turns, the agent sends the original from
+private provider state, which is not part of the stream, run events or saved
+messages. When masking changed a signed reasoning segment, the saved message
+keeps no signature for it, so a later turn rebuilt from your own saved
+conversation leaves that reasoning out.
 
 If you also set `outputSchema`, the agent holds each complete JSON text
 segment before sending it. In structured output, streamed or complete, the agent
