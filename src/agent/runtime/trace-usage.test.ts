@@ -43,7 +43,6 @@ describe("runtime trace usage attributes", () => {
         billableInputTokens: 10,
         billableOutputTokens: 8,
         providerCostUsd: 0.003,
-        veryfrontChargeUsd: 0.004,
         costCredits: 2,
         costSource: "gateway",
         billingMode: "deferred",
@@ -57,13 +56,33 @@ describe("runtime trace usage attributes", () => {
         "agent.usage.billable_input_tokens": 10,
         "agent.usage.billable_output_tokens": 8,
         "agent.usage.provider_cost_usd": 0.003,
-        "agent.usage.veryfront_charge_usd": 0.004,
         "agent.usage.cost_credits": 2,
         "agent.usage.cost_source": "gateway",
         "agent.usage.billing_mode": "deferred",
         "agent.usage.capture_status": "complete",
       },
     );
+  });
+
+  it("emits credits and internal provider costs without customer USD attributes", () => {
+    const usage = {
+      costUsd: 0.006,
+      veryfrontInputChargeUsd: 0.002,
+      veryfrontOutputChargeUsd: 0.003,
+      veryfrontChargeUsd: 0.005,
+      veryfrontBilledUsd: 0.006,
+      providerInputCostUsd: 0.001,
+      providerOutputCostUsd: 0.002,
+      providerCostUsd: 0.003,
+      costCredits: 6,
+    };
+
+    assertEquals(buildRuntimeUsageTraceAttributes(usage), {
+      "agent.usage.provider_input_cost_usd": 0.001,
+      "agent.usage.provider_output_cost_usd": 0.002,
+      "agent.usage.provider_cost_usd": 0.003,
+      "agent.usage.cost_credits": 6,
+    });
   });
 
   it("drops missing and non-finite values", () => {

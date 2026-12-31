@@ -13,14 +13,10 @@ export type RuntimeUsageTraceInput = {
   reasoningTokens?: number;
   billableInputTokens?: number;
   billableOutputTokens?: number;
-  costUsd?: number;
+  // Internal provider costs in USD; customer charges are reported in credits.
   providerInputCostUsd?: number;
   providerOutputCostUsd?: number;
   providerCostUsd?: number;
-  veryfrontInputChargeUsd?: number;
-  veryfrontOutputChargeUsd?: number;
-  veryfrontChargeUsd?: number;
-  veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: "gateway" | "missing" | "partial" | string;
   billingMode?: "direct" | "deferred" | string;
@@ -42,9 +38,9 @@ function usageString(value: unknown): string | undefined {
 /**
  * Builds OTel/Datadog-safe token and billing attributes for runtime spans.
  *
- * Token counts use OpenTelemetry GenAI semantic names. Veryfront billing and
- * cost fields stay under an agent-owned namespace because they are platform
- * metadata, not model-provider usage semantics.
+ * Token counts use OpenTelemetry GenAI semantic names. Internal provider costs
+ * in USD and customer charges in credits use an agent-owned namespace because
+ * they are platform metadata, not model-provider usage semantics.
  */
 export function buildRuntimeUsageTraceAttributes(
   usage: RuntimeUsageTraceInput | null | undefined,
@@ -72,14 +68,9 @@ export function buildRuntimeUsageTraceAttributes(
       "gen_ai.usage.reasoning.output_tokens": usageNumber(usage?.reasoningTokens),
       "agent.usage.billable_input_tokens": usageNumber(usage?.billableInputTokens),
       "agent.usage.billable_output_tokens": usageNumber(usage?.billableOutputTokens),
-      "agent.usage.cost_usd": usageNumber(usage?.costUsd),
       "agent.usage.provider_input_cost_usd": usageNumber(usage?.providerInputCostUsd),
       "agent.usage.provider_output_cost_usd": usageNumber(usage?.providerOutputCostUsd),
       "agent.usage.provider_cost_usd": usageNumber(usage?.providerCostUsd),
-      "agent.usage.veryfront_input_charge_usd": usageNumber(usage?.veryfrontInputChargeUsd),
-      "agent.usage.veryfront_output_charge_usd": usageNumber(usage?.veryfrontOutputChargeUsd),
-      "agent.usage.veryfront_charge_usd": usageNumber(usage?.veryfrontChargeUsd),
-      "agent.usage.veryfront_billed_usd": usageNumber(usage?.veryfrontBilledUsd),
       "agent.usage.cost_credits": usageNumber(usage?.costCredits),
       "agent.usage.cost_source": usageString(usage?.costSource),
       "agent.usage.billing_mode": usageString(usage?.billingMode),
