@@ -110,6 +110,27 @@ describe("a stored site that imports veryfront/react", () => {
         });
       }
 
+      it(`names the file with the import (${where})`, async () => {
+        const { logged } = await open(router, isolated, SITES["a component of a page"]!);
+        assert(
+          logged.some((entry) =>
+            entry.includes(isolated ? "components/Shown.tsx:1:" : "(in components/Shown.tsx)")
+          ),
+        );
+      });
+
+      for (const clause of ["type { ChatProps }", "{ type ChatProps }"]) {
+        it(`still renders an MDX page whose component has import ${clause} (${where})`, async () => {
+          const { status, html } = await open(router, isolated, {
+            "page.mdx": `import Shown from "../components/Shown.tsx"\n\n<Shown />\n`,
+            "components/Shown.tsx": `import ${clause} from "veryfront/react";
+              export default function Shown(_props: Partial<ChatProps>) { return <p>typed</p>; }`,
+          });
+          assertEquals(status, 200);
+          assertStringIncludes(html, "typed");
+        });
+      }
+
       it(`still renders an MDX page that imports veryfront/react/head (${where})`, async () => {
         const { status, html } = await open(router, isolated, {
           "page.mdx": `import { Head } from "veryfront/react/head"\n\n# Hello {typeof Head}\n`,
@@ -120,11 +141,15 @@ describe("a stored site that imports veryfront/react", () => {
     }
   }
 
-  it("still renders a page that only imports it when a visitor acts", async () => {
-    const { status } = await open("pages", false, {
-      "page.tsx":
-        `export default function Page() { return <p onClick={() => import("veryfront/react")}>fine</p>; }`,
+  // The project worker bundles a page with all it can import, so it needs every import to resolve.
+  for (const [isolated, expected] of [[false, 200], [true, 500]] as const) {
+    const where = isolated ? "project worker" : "host";
+    it(`answers ${expected} for a page that imports it only when a visitor acts (${where})`, async () => {
+      const { status } = await open("pages", isolated, {
+        "page.tsx":
+          `export default function Page() { return <p onClick={() => import("veryfront/react")}>fine</p>; }`,
+      });
+      assertEquals(status, expected);
     });
-    assertEquals(status, 200);
-  });
+  }
 });

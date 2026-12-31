@@ -26,6 +26,7 @@ import {
   unexportedFrameworkImportError,
 } from "../../shared/unexported-framework-import.ts";
 import { relativeToProjectDir } from "../project-paths.ts";
+import { isAbsolute } from "#veryfront/compat/path";
 
 /**
  * Module overrides for framework barrels that are too broad for a target.
@@ -53,6 +54,12 @@ function finalizeInternalModuleUrl(url: string, ctx: RewriteContext): string {
   return ctx.target === "browser"
     ? appendDependencyPinningPathKey(targetUrl, ctx.dependencyPinningCacheKey)
     : appendDependencyPinningKey(targetUrl, ctx.dependencyPinningCacheKey);
+}
+
+/** The importing file for a message. A path outside the project shows only its file name. */
+function importerLabel({ filePath, projectDir }: RewriteContext): string | undefined {
+  if (!isAbsolute(filePath)) return filePath;
+  return relativeToProjectDir(filePath, projectDir) ?? filePath.split("/").pop();
 }
 
 export class VeryfrontStrategy implements ImportRewriteStrategy {
@@ -113,9 +120,7 @@ export class VeryfrontStrategy implements ImportRewriteStrategy {
     if (specifier === "veryfront" || specifier.startsWith("veryfront/")) {
       // A dynamic import fails only if it runs, so it must not stop the page.
       if (!info.isDynamic && isUnexportedFrameworkImport(specifier)) {
-        throw unexportedFrameworkImportError(
-          relativeToProjectDir(ctx.filePath, ctx.projectDir) ?? ctx.filePath.split("/").pop(),
-        );
+        throw unexportedFrameworkImportError(importerLabel(ctx));
       }
       resolveDependencyPinForImport("veryfront", ctx);
 
