@@ -2514,6 +2514,11 @@ async function runDiscoveredWorkflow(
   const canJoinSettledSave = (runId: string): boolean =>
     pauseChecksEnabled && runId === request.runId && !pauseCheckDue() &&
     deps.now() < continueInNextDispatchAfter;
+  const openJoiningBackend = openProgressBackend && (async () => {
+    const backend = await openProgressBackend();
+    if (acknowledgePause) backend.canJoinSettledSave = canJoinSettledSave;
+    return backend;
+  });
   let client: WorkflowClientView;
   try {
     client = await deps.createWorkflowClient(
@@ -2525,12 +2530,11 @@ async function runDiscoveredWorkflow(
           onStart: onExecutionOwned,
           stepExecutor: { runAgentNode, ...createWorkflowCodeStepEventHooks(request.runId) },
           ...(acknowledgePause ? { shouldPause } : {}),
-          ...(acknowledgePause && openProgressBackend ? { canJoinSettledSave } : {}),
         },
       }),
       {
         projectId: request.projectId,
-        ...(openProgressBackend ? { openProgressBackend } : {}),
+        ...(openJoiningBackend ? { openProgressBackend: openJoiningBackend } : {}),
         ...(request.runtimeConfiguration
           ? {
             runtimeConfiguration: request.runtimeConfiguration,
