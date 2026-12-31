@@ -1242,229 +1242,38 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     }
   });
 
-  it("rejects private and server-only cross-project browser modules", async () => {
-    const projectDir = await Deno.makeTempDir({ prefix: "vf-cross-project-private-" });
-    const originalFetch = globalThis.fetch;
-    let fetchCalls = 0;
-
-    try {
-      await Deno.writeTextFile(`${projectDir}/package.json`, `{"name":"local"}`);
-      globalThis.fetch = (_input: string | URL | Request) => {
-        fetchCalls++;
-        return Promise.resolve(
-          new Response(`"use server"; export const secret = "private";`, {
-            status: 200,
-          }),
-        );
-      };
-
-      const { serveModule } = await import("./module-server.ts");
-      const options = {
-        projectId: "local-project",
-        projectDir,
-        adapter: denoAdapter,
-        isLocalProject: false,
-        allowSSRModuleMode: true,
-      } as const;
-
-      for (
-        const path of [
-          "package.json.js",
-          "app/actions/save.js",
-          "app/api/private.js",
-          "app/account/route.js",
-          "middleware.js",
-          "tools/private.js",
-          "agents/private.js",
-          "skills/private.js",
-          "resources/private.js",
-          "prompts/private.js",
-          "workflows/private.js",
-          "tasks/private.js",
-          "schedules/private.js",
-          "webhooks/private.js",
-          "evals/private.js",
-          ".env.js",
-          "@/tools/private.js",
-          "@/@/tools/private.js",
-          "@//@/tools/private.js",
-          "x/../@/tools/private.js",
-          "x/../tools/private.js",
-          "./tools/private.js",
-          "@/components/Button.js",
-        ]
-      ) {
-        const response = await serveModule(
-          new Request(
-            `http://localhost:3000/_vf_modules/_cross/remote@1.0.0/@/${path}?ssr=true`,
-          ),
-          options,
-        );
-        assertEquals(response.status, 404);
-      }
-      assertEquals(fetchCalls, 0);
-
-      const serverOnlyResponse = await serveModule(
-        new Request(
-          "http://localhost:3000/_vf_modules/_cross/remote@1.0.0/@/components/server.js?ssr=true",
-          { headers: { "user-agent": "Deno/2.4.0" } },
-        ),
-        options,
-      );
-      assertEquals(serverOnlyResponse.status, 404);
-      assertEquals((await serverOnlyResponse.text()).includes("private"), false);
-      assertEquals(fetchCalls, 1);
-    } finally {
-      globalThis.fetch = originalFetch;
-      await Deno.remove(projectDir, { recursive: true });
-    }
-  });
-
-  it("uses the authored cross-project child for pinned browser and SSR reads", async () => {
-    await withTempDir(async (projectDir) => {
-      const fetched: string[] = [];
-      const base = "/remote@1.0.0/@/components/";
-      const origin = "http://localhost:3000";
-      const serveCross = (path: string) => serve(new Request(origin + path), projectDir);
-      await withMockFetch(
-        (input) => {
-          const path = new URL(input instanceof Request ? input.url : input).pathname;
-          fetched.push(path);
-          if (path === base + "Parent.js") {
-            return Promise.resolve(new Response('export { child } from "./Child.ts";'));
-          }
-          return Promise.resolve(
-            new Response(
-              path === base + "Child.ts"
-                ? 'export const child: string = "selected-child";'
-                : 'export const child = "different-child";',
-            ),
-          );
-        },
-        async () => {
-          setEnv(DEPENDENCY_PINNING_ENV_FLAG, "1");
-          const snapshot = await getDependencyPinningSnapshot(projectDir);
-          const pinned = "/_vf_modules/_pins/" + encodeURIComponent(snapshot.cacheKey) + "/_cross" +
-            base;
-          const browserParent = await serveCross(pinned + "Parent.js");
-          assertStringIncludes(await browserParent.text(), "Child.ts.js");
-          const browserChild = await serveCross(pinned + "Child.ts.js");
-          assertStringIncludes(await browserChild.text(), "selected-child");
-          assertEquals(fetched, [base + "Parent.js", base + "Child.ts"]);
-          setEnv(DEPENDENCY_PINNING_ENV_FLAG, "0");
-          fetched.length = 0;
-          const ssr = "/_vf_modules/_cross" + base;
-          const ssrParent = await serveCross(ssr + "Parent.js?ssr=true");
-          assertStringIncludes(await ssrParent.text(), ssr + "Child.ts.js");
-          assertEquals(fetched, [base + "Parent.js", base + "Child.ts"]);
-          const ssrChild = await serveCross(ssr + "Child.ts.js?ssr=true");
-          assertStringIncludes(await ssrChild.text(), "selected-child");
-          assertEquals(fetched.at(-1), base + "Child.ts");
-        },
-      );
-    });
-  });
-
-  it("strips one transport ending only for qualified cross-project addresses", async () => {
-    const fetched: string[] = [];
-    await withTempDir(async (projectDir) => {
-      await withMockFetch(
-        (input) => {
-          fetched.push(new URL(input instanceof Request ? input.url : input).pathname);
-          return Promise.resolve(new Response("", { status: 404 }));
-        },
-        async () => {
-          for (const ending of ["ts.js", "tsx.js", "jsx.js", "mdx.js", "js", "ts.js.js", "tsx"]) {
-            await serve(
-              new Request("http://localhost:3000/_vf_modules/_cross/demo/@/Child." + ending),
-              projectDir,
-            );
-          }
-        },
-      );
-    });
-    assertEquals(
-      fetched,
-      ["ts", "tsx", "jsx", "mdx", "js", "ts.js", "tsx"].map((ending) => "/demo/@/Child." + ending),
-    );
-  });
-
-  it("fetches the normalized path of a cross-project module", async () => {
+  it("refuses cross-project addresses without contacting the registry", async () => {
     const { serveModule } = await import("./module-server.ts");
     const fetched: string[] = [];
     await withTempDir(async (projectDir) => {
-      for (const path of ["components/Button.js", "components//Button.js"]) {
-        await withMockFetch(
+      await Deno.mkdir(`${projectDir}/_cross/remote/@/components`, { recursive: true });
+      await Deno.writeTextFile(
+        `${projectDir}/_cross/remote/@/components/Button.js`,
+        `export const local = "project-file";`,
+      );
+      for (
+        const path of [
+          "/_vf_modules/_cross/remote/@/components/Button.js",
+          "/_vf_modules/_cross/remote@1.0.0/@/components/Button.js",
+          "/_vf_modules/_cross/remote/@/components/Button.js?ssr=true",
+        ]
+      ) {
+        const response = await withMockFetch(
           (input) => {
-            fetched.push(new URL(input instanceof Request ? input.url : input).pathname);
-            return Promise.resolve(new Response("", { status: 404 }));
+            fetched.push(input instanceof Request ? input.url : String(input));
+            return Promise.resolve(new Response("export const remote = true;"));
           },
           () =>
             serveModule(
-              new Request(`http://localhost:3000/_vf_modules/_cross/remote@1.0.0/@/${path}`),
+              new Request(`http://localhost:3000${path}`),
               { projectId: "local-project", projectDir, adapter: denoAdapter },
             ),
         );
+        assertEquals(response.status, 400, path);
+        assertEquals(await response.text(), "Invalid module path", path);
       }
     });
-    assertEquals(fetched, [
-      "/remote@1.0.0/@/components/Button.js",
-      "/remote@1.0.0/@/components/Button.js",
-    ]);
-  });
-
-  it("rejects encoded cross-project paths before registry access", async () => {
-    const projectDir = await Deno.makeTempDir({ prefix: "vf-cross-project-encoded-" });
-    const originalFetch = globalThis.fetch;
-    let fetchCalls = 0;
-
-    try {
-      globalThis.fetch = () => {
-        fetchCalls++;
-        return Promise.resolve(
-          new Response(`export const secret = "cross-project-private";`, { status: 200 }),
-        );
-      };
-
-      const { serveModule } = await import("./module-server.ts");
-      for (
-        const path of [
-          "app%2factions%2fsecret.js",
-          "app%2Factions%2Fsecret.js",
-          "app%5cactions%5csecret.js",
-          "app%5Cactions%5Csecret.js",
-          "app%252factions%252fsecret.js",
-          "app%252Factions%252Fsecret.js",
-          "app%255cactions%255csecret.js",
-          "app%255Cactions%255Csecret.js",
-          "components/encoded%20name.js",
-        ]
-      ) {
-        for (const method of ["GET", "HEAD"]) {
-          const response = await serveModule(
-            new Request(`http://localhost:3000/_vf_modules/_cross/remote@1.0.0/@/${path}`, {
-              method,
-            }),
-            {
-              projectId: "local-project",
-              projectDir,
-              adapter: denoAdapter,
-              isLocalProject: false,
-            },
-          );
-          assertEquals(response.status, 400, `${path} ${method}`);
-          assertEquals(
-            (await response.text()).includes("cross-project-private"),
-            false,
-            `${path} ${method}`,
-          );
-        }
-      }
-      assertEquals(fetchCalls, 0);
-    } finally {
-      globalThis.fetch = originalFetch;
-      await Deno.remove(projectDir, { recursive: true });
-    }
+    assertEquals(fetched, []);
   });
 
   it("admits production browser modules only from a ready release manifest", async () => {
@@ -3210,169 +3019,6 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
         },
       );
     } finally {
-      clearReactVersionCache();
-      await Deno.remove(projectDir, { recursive: true });
-    }
-  });
-
-  it("keeps cross-project relative children on snapshot A and B", async () => {
-    const projectDir = await Deno.makeTempDir({ prefix: "vf-cross-project-pins-" });
-    const packageJsonPath = `${projectDir}/package.json`;
-    const originalFetch = globalThis.fetch;
-    const parentSource = [
-      `export { child as staticChild } from "./Child.js";`,
-      `export { child as staticAliasChild } from "@/shared/Root.js";`,
-      `const childPath = "./Child.js";`,
-      `const aliasPath = "@/shared/Lazy.js";`,
-      `const escapePath = "../../../../Escape.js";`,
-      `export const loadChild = () => import(childPath);`,
-      `export const loadAliasChild = () => import(aliasPath);`,
-      `export const loadEscape = () => import(escapePath);`,
-    ].join("\n");
-    const childSource = [
-      `import React from "react";`,
-      `import value from "snapshot-package";`,
-      `export const child = [React, value];`,
-    ].join("\n");
-
-    try {
-      setEnv(DEPENDENCY_PINNING_ENV_FLAG, "1");
-      globalThis.fetch = (input: RequestInfo | URL): Promise<Response> => {
-        const requestUrl = input instanceof Request
-          ? input.url
-          : input instanceof URL
-          ? input.href
-          : input;
-        const pathname = new URL(requestUrl).pathname;
-        if (pathname.endsWith("/components/Parent.js")) {
-          return Promise.resolve(new Response(parentSource));
-        }
-        if (pathname.endsWith("/components/Child.js")) {
-          return Promise.resolve(new Response(childSource));
-        }
-        if (
-          pathname.endsWith("/shared/Root.js") ||
-          pathname.endsWith("/shared/Lazy.js")
-        ) {
-          return Promise.resolve(new Response(childSource));
-        }
-        return Promise.resolve(new Response("Not found", { status: 404 }));
-      };
-
-      await Deno.writeTextFile(
-        packageJsonPath,
-        JSON.stringify({
-          dependencies: {
-            react: "18.3.1",
-            "snapshot-package": "1.0.0",
-          },
-        }),
-      );
-      await Deno.utime(packageJsonPath, new Date(1_000), new Date(1_000));
-      const dependencySnapshotA = await getDependencyPinningSnapshot(projectDir);
-
-      await Deno.writeTextFile(
-        packageJsonPath,
-        JSON.stringify({
-          dependencies: {
-            react: "19.2.4",
-            "snapshot-package": "2.0.0",
-          },
-        }),
-      );
-      await Deno.utime(packageJsonPath, new Date(2_000), new Date(2_000));
-      const dependencySnapshotB = await getDependencyPinningSnapshot(projectDir);
-
-      const assertCrossProjectSnapshot = async (
-        cacheKey: string,
-        packageVersion: string,
-        reactVersion: string,
-      ): Promise<void> => {
-        const encodedKey = encodeURIComponent(cacheKey);
-        const parentUrl = new URL(
-          `http://localhost:3000/_vf_modules/_cross/remote@1.0.0/@/components/Parent.js?pins=${encodedKey}`,
-        );
-        const expectedParentPath =
-          `/_vf_modules/_pins/${encodedKey}/_cross/remote@1.0.0/@/components/Parent.js`;
-        const expectedChildPath =
-          `/_vf_modules/_pins/${encodedKey}/_cross/remote@1.0.0/@/components/Child.js`;
-        const expectedStaticAliasPath =
-          `/_vf_modules/_pins/${encodedKey}/_cross/remote@1.0.0/@/shared/Root.js`;
-        const expectedComputedAliasPath =
-          `/_vf_modules/_pins/${encodedKey}/_cross/remote@1.0.0/@/shared/Lazy.js`;
-
-        const parentResponse = await serve(new Request(parentUrl), projectDir);
-        assertEquals(parentResponse.status, 200);
-        const parentCode = await parentResponse.text();
-        assertStringIncludes(parentCode, expectedChildPath);
-        assertStringIncludes(parentCode, expectedStaticAliasPath);
-        assertStringIncludes(parentCode, expectedParentPath);
-        assertStringIncludes(parentCode, "/*__vf_dependency_pinned__*/");
-        assertEquals(parentCode.includes("?pins="), false);
-
-        const helperMatch = parentCode.match(
-          /\n(function (__veryfrontPinDynamicImport_*)[\s\S]+)\n$/,
-        );
-        assertEquals(helperMatch !== null, true);
-        const helper = new Function(
-          `${helperMatch?.[1]}; return ${helperMatch?.[2]};`,
-        )() as (value: unknown, parentUrl: string, modulePath?: string) => string;
-        assertEquals(
-          helper("./Child.js", parentUrl.href, expectedParentPath),
-          expectedChildPath,
-        );
-        assertEquals(
-          helper("@/shared/Lazy.js", parentUrl.href, expectedParentPath),
-          expectedComputedAliasPath,
-        );
-        assertEquals(
-          helper("../../../../Escape.js", parentUrl.href, expectedParentPath),
-          "/_vf_modules/_pins/invalid",
-        );
-
-        for (
-          const childPath of [
-            expectedChildPath,
-            expectedStaticAliasPath,
-            expectedComputedAliasPath,
-          ]
-        ) {
-          const childResponse = await serve(
-            new Request(new URL(childPath, parentUrl)),
-            projectDir,
-          );
-          assertEquals(childResponse.status, 200);
-          const childCode = await childResponse.text();
-          assertStringIncludes(childCode, `snapshot-package@${packageVersion}`);
-          assertStringIncludes(childCode, `react@${reactVersion}`);
-        }
-      };
-
-      await assertCrossProjectSnapshot(
-        dependencySnapshotB.cacheKey,
-        "2.0.0",
-        "19.2.4",
-      );
-      await assertCrossProjectSnapshot(
-        dependencySnapshotA.cacheKey,
-        "1.0.0",
-        "18.3.1",
-      );
-
-      setEnv(DEPENDENCY_PINNING_ENV_FLAG, "0");
-      for (const origin of ["http://localhost:3000", "https://site.example.test:8443"]) {
-        const flagOffResponse = await serve(
-          new Request(`${origin}/_vf_modules/_cross/remote@1.0.0/@/components/Parent.js`),
-          projectDir,
-        );
-        assertEquals(flagOffResponse.status, 200);
-        const flagOffCode = await flagOffResponse.text();
-        assertStringIncludes(flagOffCode, `${origin}/components/Child.js`);
-        assertStringIncludes(flagOffCode, "import(childPath)");
-        assertEquals(flagOffCode.includes("/_pins/"), false);
-      }
-    } finally {
-      globalThis.fetch = originalFetch;
       clearReactVersionCache();
       await Deno.remove(projectDir, { recursive: true });
     }

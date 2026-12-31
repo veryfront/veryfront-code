@@ -59,18 +59,6 @@ describe("modules/server/ssr-import-rewriter", () => {
         `import Z from "/_vf_modules/app.js?ssr=true&project=mysite&branch=main&v=5000";`,
       );
     });
-
-    it("should use cross-project ref when provided", () => {
-      const code = `import A from "@/shared";`;
-      const result = applySSRImportRewrites(code, {
-        crossProjectRef: "demo@0.0",
-        cacheBuster: 6000,
-      });
-      assertEquals(
-        result,
-        `import A from "/_vf_modules/_cross/demo@0.0/@/shared.js?ssr=true&v=6000";`,
-      );
-    });
   });
 
   describe("applySSRImportRewrites - relative imports", () => {
