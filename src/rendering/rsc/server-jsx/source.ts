@@ -1,4 +1,4 @@
-import { isAbsolute, relative } from "#veryfront/compat/path/index.ts";
+import { isAbsolute, join, relative } from "#veryfront/compat/path/index.ts";
 import { resolve } from "#veryfront/extensions/contracts.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
@@ -7,8 +7,11 @@ import { hasUseClientDirective } from "../page-island.ts";
 export const SERVER_JSX_IMPORT_SOURCE = "veryfront/head";
 const DECLARATIONS = new Set(["FunctionDeclaration", "ClassDeclaration"]);
 
+/** A stored file's path can start at the project, whatever folder the server runs in. */
 export function projectModuleRelativePath(filePath: string, projectDir: string): string | null {
-  const path = relative(projectDir, filePath).replaceAll("\\", "/");
+  const startsAtProject = isAbsolute(projectDir) && !isAbsolute(filePath);
+  const file = startsAtProject ? join(projectDir, filePath) : filePath;
+  const path = relative(projectDir, file).replaceAll("\\", "/");
   if (!path || path === ".." || path.startsWith("../") || isAbsolute(path)) return null;
   if (path.split("/").includes("node_modules")) return null;
   return path;
