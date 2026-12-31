@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { waitFor } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { RemoteToolSource, ToolExecutionContext } from "#veryfront/tool";
 import { executeConfiguredTool, getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
@@ -29,6 +30,10 @@ type FakeServer = {
   unknownRunToolCalls: number;
   /** Held open until released, so concurrent listings overlap. */
   listGate?: Promise<void>;
+  /** Holds access profile answers open until released. */
+  profileGate?: Promise<void>;
+  /** Answer the next `n` access profile calls with HTTP 400. */
+  failProfiles?: number;
 };
 
 function createFakeServer(): FakeServer {
@@ -72,6 +77,11 @@ function fakeFetch(server: FakeServer): typeof globalThis.fetch {
     }
 
     if (name === PROFILE_TOOL) {
+      await server.profileGate;
+      if (server.failProfiles) {
+        server.failProfiles--;
+        return new Response("session required", { status: 400 });
+      }
       return Response.json({
         jsonrpc: "2.0",
         id: body.id,
@@ -149,6 +159,29 @@ function callRunTool(
   );
 }
 
+/** Wait until the listing and the access profile have been requested. */
+async function requestsSent(server: ReturnType<typeof createFakeServer>): Promise<void> {
+  await waitFor(
+    () => server.count("tools/list") > 0 && server.count(`tools/call ${PROFILE_TOOL}`) > 0,
+    { interval: 1, message: "The listing and the access profile were not requested" },
+  );
+}
+
+/** Resolve once `promise` settles, or fail with `message` after five seconds. */
+async function settlesWithin(promise: Promise<void>, message: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), 5_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 describe("hosted remote tool catalog per-run cache", () => {
   for (const admitted of [true, false]) {
     it(`reuses startup discovery through the first hosted call (admitted: ${admitted})`, async () => {
@@ -179,13 +212,29 @@ describe("hosted remote tool catalog per-run cache", () => {
       try {
         const order: string[] = [];
         const respond = fakeFetch(server);
+        let markProfileDispatched!: () => void;
+        const profileDispatched = new Promise<void>((resolve) => markProfileDispatched = resolve);
         await withMockFetch(async (input, init) => {
           // Observe the transport synchronously, before reading the request body yields.
           const body = init?.body;
-          if (typeof body !== "string" || JSON.parse(body).params?.name !== PROFILE_TOOL) {
+          const message = typeof body === "string" ? JSON.parse(body) : undefined;
+          if (message?.method === "tools/list") {
+            // A bound hosted run requests the profile before its catalog can answer.
+            if (admitted) {
+              await settlesWithin(
+                profileDispatched,
+                "the access profile was not requested while the catalog was listed",
+              );
+            }
+            const response = await respond(input, init);
+            order.push("catalog answered");
+            return response;
+          }
+          if (message?.params?.name !== PROFILE_TOOL) {
             return respond(input, init);
           }
           order.push("profile dispatched");
+          markProfileDispatched();
           const response = await respond(input, init);
           order.push("profile answered");
           return response;
@@ -211,7 +260,22 @@ describe("hosted remote tool catalog per-run cache", () => {
           });
           try {
             assertEquals(server.count("tools/list"), 1);
-            assertEquals(order, ["profile dispatched", "normalize", "profile answered"]);
+            if (admitted) {
+              // A bound hosted run requests the profile while the catalog is listed.
+              assertEquals(order[0], "profile dispatched");
+              assertEquals(
+                order.indexOf("profile dispatched") < order.indexOf("catalog answered"),
+                true,
+              );
+              assertEquals(order.filter((step) => step === "normalize"), ["normalize"]);
+            } else {
+              assertEquals(order, [
+                "catalog answered",
+                "profile dispatched",
+                "normalize",
+                "profile answered",
+              ]);
+            }
             assertEquals(phases, [
               "chat.listRemoteTools",
               "chat.fetchRemoteCatalog",
@@ -284,6 +348,70 @@ describe("hosted remote tool catalog per-run cache", () => {
 
     assertEquals(server.count("tools/list"), 1);
     assertEquals(server.count(`tools/call ${RUN_TOOL}`), 4);
+  });
+
+  it("requests the access profile while the catalog listing is in flight", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: null };
+    const sources = createRun(scope);
+    const context = { ...runContext(scope), runIdBindsToolAuthorization: true };
+    let release!: () => void;
+    server.listGate = new Promise((resolve) => release = resolve);
+
+    await withMockFetch(fakeFetch(server), async () => {
+      const step = prepareStep(sources, context);
+      await requestsSent(server);
+      assertEquals(server.count("tools/list"), 1);
+      assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
+      release();
+      assertEquals(await step, [RUN_TOOL]);
+      assertEquals(await callRunTool(sources, context), { status: "completed" });
+      assertEquals(await prepareStep(sources, context), [RUN_TOOL]);
+    });
+
+    assertEquals(server.count("tools/list"), 1);
+    assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
+  });
+
+  it("ends a failed listing only after its access profile request settles", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: null };
+    const sources = createRun(scope);
+    const context = { ...runContext(scope), runIdBindsToolAuthorization: true };
+    let release!: () => void;
+    server.profileGate = new Promise((resolve) => release = resolve);
+    server.failListings = 1;
+
+    await withMockFetch(fakeFetch(server), async () => {
+      let ended = false;
+      const step = prepareStep(sources, context).finally(() => ended = true);
+      await requestsSent(server);
+      // Time for the failed listing to end if it does not wait.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assertEquals(server.count("tools/list"), 1);
+      assertEquals(ended, false);
+      release();
+      assertEquals(await step, []);
+      assertEquals(await prepareStep(sources, context), [RUN_TOOL]);
+    });
+
+    assertEquals(server.count("tools/list"), 2);
+    assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
+  });
+
+  it("requests the access profile again when the early request fails", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: null };
+    const sources = createRun(scope);
+    const context = { ...runContext(scope), runIdBindsToolAuthorization: true };
+    server.failProfiles = 1;
+
+    await withMockFetch(fakeFetch(server), async () => {
+      assertEquals(await prepareStep(sources, context), [RUN_TOOL]);
+    });
+
+    assertEquals(server.count("tools/list"), 1);
+    assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 2);
   });
 
   it("refetches the catalog when the project or branch changes", async () => {

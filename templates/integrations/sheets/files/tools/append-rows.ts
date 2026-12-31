@@ -13,7 +13,7 @@ export default tool({
       range: v.string().describe(
         "A1 notation range/table to append to (e.g., 'Sheet1!A:C')",
       ),
-      values: v.array(v.array(v.any())).describe("2D array of rows to append"),
+      values: v.array(v.array(v.unknown())).describe("2D array of rows to append"),
       valueInputOption: v.enum(["RAW", "USER_ENTERED"] as const).default("USER_ENTERED"),
       insertDataOption: v.enum(["OVERWRITE", "INSERT_ROWS"] as const).default(
         "INSERT_ROWS",

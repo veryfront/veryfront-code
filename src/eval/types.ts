@@ -205,6 +205,7 @@ export interface EvalUsage {
   cacheCreation1hInputTokens?: number;
   cacheReadInputTokens?: number;
   reasoningTokens?: number;
+  /** Legacy USD cost total retained for adapter compatibility. */
   costUsd?: number;
   /** Internal provider cost for input in USD. */
   providerInputCostUsd?: number;
@@ -212,9 +213,13 @@ export interface EvalUsage {
   providerOutputCostUsd?: number;
   /** Internal provider cost in USD. */
   providerCostUsd?: number;
+  /** @deprecated Eval records omit this charge. Use costCredits. */
   veryfrontInputChargeUsd?: number;
+  /** @deprecated Eval records omit this charge. Use costCredits. */
   veryfrontOutputChargeUsd?: number;
+  /** @deprecated Eval records omit this charge. Use costCredits. */
   veryfrontChargeUsd?: number;
+  /** @deprecated Eval records omit this charge. Use costCredits. */
   veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: EvalUsageCostSource;

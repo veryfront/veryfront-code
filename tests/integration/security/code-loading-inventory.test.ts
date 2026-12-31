@@ -359,6 +359,11 @@ const CODE_LOADERS: Record<string, CodeLoader> = {
     loads: "Nothing: checks for built-in module names",
     count: 1,
   },
+  "src/transforms/mdx/esm-module-loader/import-transformer.ts": {
+    code: "framework",
+    loads: "A fixed module that reports what an import finds from the MDX cache folder",
+    count: 1,
+  },
   "src/transforms/mdx/esm-module-loader/module-writer.ts": {
     code: "project",
     runsIn: "server",

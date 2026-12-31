@@ -112,8 +112,6 @@ export interface SSRRewriteOptions {
   resolveCacheBuster?: (
     target: SSRImportRewriteTarget,
   ) => CacheBuster | null | undefined | Promise<CacheBuster | null | undefined>;
-  /** Cross-project reference (e.g., "demo@0.0") for @/ path rewrites */
-  crossProjectRef?: string;
   /** React version to use for import rewrites */
   reactVersion?: string;
   /** Bare npm package roots that the server runtime resolves without bundling. */
@@ -399,7 +397,6 @@ function getDefaultCacheBuster(target: SSRImportRewriteTarget, options: SSRRewri
     target.rewrittenPath,
     options.projectSlug ?? "",
     options.branch ?? "",
-    options.crossProjectRef ?? "",
     options.reactVersion ?? "",
   ];
   if (options.dependencyPinningCacheKey?.startsWith("on:")) {
@@ -468,25 +465,9 @@ async function getCacheBusterAsync(
  */
 function buildAliasRewrite(
   specifierPath: string,
-  options: SSRRewriteOptions,
 ): { target: SSRImportRewriteTarget; prefix: string } {
   assertContainedProjectAliasPath(specifierPath);
-  const { crossProjectRef } = options;
   const jsPath = specifierPath.endsWith(".js") ? specifierPath : `${specifierPath}.js`;
-
-  if (crossProjectRef) {
-    const rewrittenPath = `/_vf_modules/_cross/${crossProjectRef}/@/${jsPath}`;
-    return {
-      target: {
-        specifier: `@/${specifierPath}`,
-        kind: "alias",
-        modulePath: jsPath,
-        rewrittenPath,
-      },
-      prefix: `${rewrittenPath}?ssr=true`,
-    };
-  }
-
   const rewrittenPath = `/_vf_modules/${jsPath}`;
   return {
     target: {
@@ -527,7 +508,7 @@ function rewriteInternalModuleImportsSync(code: string, options: SSRRewriteOptio
   const rewriteSpecifier = (specifier: string): string | null => {
     let rewrite: { target: SSRImportRewriteTarget; prefix: string } | null = null;
     if (specifier.startsWith("@/")) {
-      rewrite = buildAliasRewrite(specifier.slice(2), options);
+      rewrite = buildAliasRewrite(specifier.slice(2));
     } else if (/^(?:\.\.?\/|\/)[^?#]+\.m?js$/.test(specifier)) {
       rewrite = buildRelativeRewrite(specifier);
     }
@@ -574,7 +555,7 @@ async function rewriteInternalModuleImportsAsync(
     const specifier = imported.specifier;
     let rewrite: { target: SSRImportRewriteTarget; prefix: string } | null = null;
     if (specifier.startsWith("@/")) {
-      rewrite = buildAliasRewrite(specifier.slice(2), options);
+      rewrite = buildAliasRewrite(specifier.slice(2));
     } else if (/^(?:\.\.?\/|\/)[^?#]+\.m?js$/.test(specifier)) {
       rewrite = buildRelativeRewrite(specifier);
     }

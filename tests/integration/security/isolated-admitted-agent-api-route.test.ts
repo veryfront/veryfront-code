@@ -7,6 +7,7 @@
  * through the host, and that an inline agent call is still not admitted.
  */
 import "#veryfront/schemas/_test-setup.ts";
+import { checkProjectProcess, fixtureCredential } from "./runner-inputs.fixture.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
@@ -59,11 +60,11 @@ const ROUTE_URL = "http://localhost/api/answer";
 const AGENT_ID = "route-agent";
 const RUN_ID = "550e8400-e29b-41d4-a716-446655440000";
 /** The request's own platform credential. An admitted run must not call with it. */
-const PLATFORM_TOKEN = "synthetic-platform-token";
+const PLATFORM_TOKEN = fixtureCredential();
 /** The admitted run's credential. Only the host may hold it. */
-const INFERENCE_TOKEN = "synthetic-admitted-inference-token";
+const INFERENCE_TOKEN = fixtureCredential();
 /** Appends the admitted run's events. Only the host may hold it. */
-const RUN_EVENT_TOKEN = "synthetic-run-event-token";
+const RUN_EVENT_TOKEN = fixtureCredential();
 const CLOUD_CONTEXT = { apiToken: PLATFORM_TOKEN, projectSlug: "demo", serviceLayer: "cloud" };
 const AMBIENT_REPLY = "hello from the request's own model";
 const ADMITTED_REPLY = "hello from the admitted run";
@@ -412,7 +413,7 @@ describe("admitted agents in API routes of project workers", () => {
     }
   });
 
-  it("records an admitted AG-UI run's events on the run before finishing it", async () => {
+  async function checkAdmittedRunWithEvents() {
     const host = serveHost();
 
     const response = await postRoute(host, agUiRouteSource(), agUiRequest(), RUN_EVENT_TOKEN);
@@ -442,6 +443,19 @@ describe("admitted agents in API routes of project workers", () => {
     for (const credential of [RUN_EVENT_TOKEN, INFERENCE_TOKEN, PLATFORM_TOKEN]) {
       assertEquals(body.includes(credential), false, "no credential reaches the response");
     }
+  }
+
+  it(
+    "records an admitted AG-UI run's events on the run before finishing it",
+    checkAdmittedRunWithEvents,
+  );
+
+  it("keeps the gateway and event credentials out of the admitted agent's project process", async () => {
+    await checkProjectProcess(
+      { platform: PLATFORM_TOKEN, inference: INFERENCE_TOKEN, events: RUN_EVENT_TOKEN },
+      [ADMITTED_REPLY],
+      checkAdmittedRunWithEvents,
+    );
   });
 
   it("streams an admitted AG-UI run while its model is still answering", async () => {

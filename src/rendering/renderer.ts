@@ -92,6 +92,13 @@ import { LayoutOrchestrator } from "./orchestrator/layout.ts";
 import { HTMLGenerator } from "./orchestrator/html.ts";
 import { SSROrchestrator } from "./orchestrator/ssr-orchestrator.ts";
 import { RenderPipeline } from "./orchestrator/pipeline.ts";
+import {
+  type IsolatedPageCheckResult,
+  logIsolatedRenderCheck,
+  logIsolatedRenderCheckFailure,
+} from "./orchestrator/isolated-page-check.ts";
+import { ReleaseCheckQueue } from "./release-check-queue.ts";
+import { getProjectRenderStage } from "./project-render-stage.ts";
 import { createLayoutComponentCache } from "./layouts/utils/component-loader.ts";
 import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrator/types.ts";
 import type { HandlerContext } from "#veryfront/types";
@@ -147,6 +154,10 @@ const RENDER_PREWARM_CONTEXT_MAX_ENTRIES = 500;
 
 /** Pages whose shared render was no use lately: their requests render on their own. */
 const ownRenderPages = new LRUCache<string, true>({ maxEntries: 1_000, ttlMs: 60_000 });
+/** Total time allowed for checking the pages of one release in the background. */
+const RELEASE_CHECK_TIMEOUT_MS = 10 * 60_000;
+/** How many releases may wait for their check, each holding what a render needs. */
+const MAX_PENDING_RELEASE_CHECKS = 20;
 /** Total time allowed for one background prewarm resolver probe batch. */
 const RENDER_PREWARM_PROBE_BUDGET_MS = 5_000;
 /**
@@ -383,6 +394,10 @@ export class Renderer {
   /** Lets foreground followers recover when a background leader fails fast at capacity. */
   private readonly renderFlightAdmissions = new Map<string, { admission: RenderAdmission }>();
   private productionPrewarmContexts = new Map<string, Promise<void>>();
+  private readonly releaseChecks = new ReleaseCheckQueue({
+    timeoutMs: RELEASE_CHECK_TIMEOUT_MS,
+    maxPending: MAX_PENDING_RELEASE_CHECKS,
+  });
   /** Clock captured before tenant modules can replace `Date.now`. */
   private prewarmNow = IntrinsicDateNow;
 
@@ -487,6 +502,7 @@ export class Renderer {
         // The entry and every render that fills it belong to the address without the
         // params that the key leaves out.
         const entryOptions = sharedOptions ?? effectiveOptions;
+        this.scheduleIsolatedRenderCheck(effectiveCtx, effectiveOptions);
         const cacheKey = this.buildCacheKey(slug, effectiveCtx, entryOptions);
         const cacheResult = cacheKey !== null
           ? await this.cache.checkCache(
@@ -762,6 +778,42 @@ export class Renderer {
         error: error instanceof Error ? error.message : String(error),
       });
     });
+  }
+
+  /**
+   * Check the pages of a chosen project's release in this process. Nothing a
+   * visitor gets depends on the result.
+   */
+  private scheduleIsolatedRenderCheck(ctx: RenderContext, options: RenderOptions): void {
+    const { projectId, releaseId } = ctx;
+    if (ctx.environment !== "production" || ctx.mode !== "production" || !releaseId) return;
+    if (!getProjectRenderStage(projectId)) return;
+
+    const checkOptions: RenderOptions = {
+      projectId,
+      releaseId,
+      environment: ctx.environment,
+      dependencyPinningSource: options.dependencyPinningSource,
+      dependencyPinningCacheKey: options.dependencyPinningCacheKey,
+      dependencyPinningDependencies: options.dependencyPinningDependencies,
+      dependencyPinningConfiguredVersions: options.dependencyPinningConfiguredVersions,
+    };
+    const release = { projectId, releaseId };
+    const pages: IsolatedPageCheckResult[] = [];
+    this.releaseChecks.add(
+      JSON.stringify([projectId, releaseId]),
+      async (abortSignal) => {
+        const { pipeline } = this.createServicesForContext(ctx);
+        await pipeline.checkIsolatedRender({ ...checkOptions, abortSignal }, pages);
+        abortSignal.throwIfAborted();
+        logIsolatedRenderCheck(release, pages, ctx.projectDir);
+        if (pages.some(({ problems }) => problems === null)) return "incomplete";
+      },
+      (error) => {
+        logIsolatedRenderCheck(release, pages, ctx.projectDir, true);
+        logIsolatedRenderCheckFailure(release, error);
+      },
+    );
   }
 
   private shouldScheduleProductionPrewarm(

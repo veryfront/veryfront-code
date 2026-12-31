@@ -12,10 +12,7 @@ import { matchResourcePattern } from "./pattern.ts";
 import { ScopedRegistryFacade } from "#veryfront/registry/scoped-registry-facade.ts";
 import { ProjectScopedRegistryManager } from "#veryfront/registry/project-scoped-registry-manager.ts";
 
-// A resource registry is intentionally heterogeneous: each entry retains its
-// own schema-backed parameter and result types at creation time, while lookup
-// erases those generics before runtime schema validation.
-// deno-lint-ignore no-explicit-any
+// deno-lint-ignore no-explicit-any -- each loader takes only the parameters its own schema validates
 type RegisteredResource = Resource<any, any>;
 
 const resourceRegistryManager = new ProjectScopedRegistryManager<RegisteredResource>("resource");

@@ -8,7 +8,7 @@
  * @module extensions/ext-cache-redis/redis-cache
  */
 
-import { createClient, type RedisClientType } from "redis";
+import { createClient, type RedisClientOptions, type RedisClientType } from "redis";
 import type { TokenCacheEntry, TokenCacheStats, TokenCacheStore } from "veryfront/extensions/cache";
 
 const DEFAULT_PREFIX = "vf:token:";
@@ -92,8 +92,7 @@ function isExpectedDisconnect(error: unknown): boolean {
 
 /** Factory contract used by tests — swap in an in-memory stub. */
 export type RedisClientFactory = (
-  // deno-lint-ignore no-explicit-any
-  opts: Record<string, any>,
+  opts: RedisClientOptions,
 ) => RedisClientType;
 
 export class RedisTokenCacheStore implements TokenCacheStore {
@@ -217,8 +216,7 @@ export class RedisTokenCacheStore implements TokenCacheStore {
       let totalDeleted = 0;
 
       do {
-        // deno-lint-ignore no-explicit-any
-        const result = await (client as any).scan(cursor, {
+        const result = await client.scan(cursor, {
           MATCH: pattern,
           COUNT: DEFAULT_SCAN_COUNT,
         });
@@ -306,8 +304,7 @@ export class RedisTokenCacheStore implements TokenCacheStore {
   }
 
   private async connectClient(): Promise<RedisClientType> {
-    // deno-lint-ignore no-explicit-any
-    const clientOpts: Record<string, any> = {
+    const clientOpts: RedisClientOptions = {
       url: this.url,
       socket: {
         connectTimeout: this.connectTimeout,

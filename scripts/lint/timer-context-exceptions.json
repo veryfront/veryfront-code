@@ -811,7 +811,7 @@
   },
   {
     "file": "src/security/sandbox/worker-pool.ts",
-    "source": "setTimeout(() => {\n      overdue = true;\n      entry.overdueRequests++;\n      this.requestRetirement(projectId, entry, \"cancelled_work_running\");\n      this.stopOverdueWorker(entry);\n    }, this.config.streamCancelGraceMs)",
+    "source": "setTimeout(() => {\n      overdue = true;\n      entry.overdueRequests++;\n      if (retire) this.requestRetirement(projectId, entry, \"cancelled_work_running\");\n      this.stopOverdueWorker(entry);\n    }, this.config.streamCancelGraceMs)",
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },
   {
@@ -1483,6 +1483,11 @@
     "file": "src/platform/adapters/fs/veryfront/websocket-manager.ts",
     "source": "setInterval(() => {\n      const timeSinceLastPong = currentTime() - this.wsLastPong;\n      if (timeSinceLastPong <= WS_HEARTBEAT_TIMEOUT_MS) return;\n\n      logger.warn(\n        \"WebSocket heartbeat timeout, reconnecting\",\n        this.getConnectionLogContext({\n          timeSinceLastPong,\n        }),\n      );\n\n      // Detach onclose before closing to prevent double-reconnect:\n      // ws.close() triggers onclose asynchronously, which would increment\n      // the failure counter and schedule a separate reconnect timer.\n      if (this.ws) {\n        this.ws.onclose = null;\n        try {\n          this.ws.close();\n        } catch (error) {\n          logger.error(\"WebSocket close failed during heartbeat timeout\", {\n            error: error instanceof Error ? error.message : String(error),\n          });\n        }\n      }\n\n      this.cleanupTimers();\n      this.connect(projectId);\n    }, WS_HEARTBEAT_INTERVAL_MS)",
     "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling. An extra logger-context lookup can throw after project code mutates AsyncLocalStorage methods, interrupting flushing, draining, deadlines or owner cleanup."
+  },
+  {
+    "file": "src/platform/compat/http/request-async-scope.ts",
+    "source": "startTimer(\n      () => IntrinsicReflectApply(abort, controller, [reason]),\n      delay,\n    )",
+    "reason": "Request/project-owned timer retains the context natively inherited at immediate scheduling."
   },
   {
     "file": "src/platform/compat/process/command.ts",

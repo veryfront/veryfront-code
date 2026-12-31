@@ -30,5 +30,7 @@ export async function lastFrame(): Promise<RunStreamFrame | undefined> {
   return last;
 }
 
-// @ts-expect-error getRun requires the run_id path parameter.
-export const missingRunId: RunsInput<"getRun"> = {};
+type AssertFalse<T extends false> = T;
+export type RequireRunId = AssertFalse<
+  {} extends RunsInput<"getRun"> ? true : false
+>;

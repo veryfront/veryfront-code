@@ -49,7 +49,6 @@ export async function makeTempFile(
   options?: { prefix?: string; suffix?: string },
 ): Promise<string> {
   if (isDeno) {
-    // @ts-ignore - Deno global
     return await Deno.makeTempFile(options);
   }
 
@@ -75,7 +74,6 @@ export async function makeTempDirWithOptions(options?: {
   dir?: string;
 }): Promise<string> {
   if (isDeno) {
-    // @ts-ignore - Deno global
     return await Deno.makeTempDir(options);
   }
 
@@ -127,7 +125,6 @@ export function delay(ms: number): Promise<void> {
 /** Exit the current process. */
 export function exit(code: number): never {
   if (isDeno) {
-    // @ts-ignore - Deno global
     Deno.exit(code);
   }
 
@@ -146,7 +143,6 @@ export async function withTempDir<T>(
   } finally {
     try {
       if (isDeno) {
-        // @ts-ignore - Deno global
         await Deno.remove(tempDir, { recursive: true });
       } else {
         const { default: fs } = await import("node:fs/promises");
@@ -170,7 +166,6 @@ export async function withTempFile<T>(
   } finally {
     try {
       if (isDeno) {
-        // @ts-ignore - Deno global
         await Deno.remove(tempFile);
       } else {
         const { default: fs } = await import("node:fs/promises");

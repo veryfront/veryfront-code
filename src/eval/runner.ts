@@ -49,6 +49,12 @@ import {
 } from "./validation.ts";
 
 const UNMAPPED_TOOL_INPUT = Symbol("unmapped-tool-input");
+const LEGACY_USAGE_CHARGE_KEYS = [
+  "veryfrontInputChargeUsd",
+  "veryfrontOutputChargeUsd",
+  "veryfrontChargeUsd",
+  "veryfrontBilledUsd",
+] as const satisfies readonly (keyof EvalUsage)[];
 const USAGE_NUMERIC_KEYS = [
   "inputTokens",
   "outputTokens",
@@ -64,10 +70,6 @@ const USAGE_NUMERIC_KEYS = [
   "providerInputCostUsd",
   "providerOutputCostUsd",
   "providerCostUsd",
-  "veryfrontInputChargeUsd",
-  "veryfrontOutputChargeUsd",
-  "veryfrontChargeUsd",
-  "veryfrontBilledUsd",
   "costCredits",
 ] as const satisfies readonly (keyof EvalUsage)[];
 
@@ -109,12 +111,26 @@ function normalizeTrace(trace?: Partial<EvalTrace>): EvalTrace {
   };
 }
 
+export function resolveEvalUsageCostSource(usage: EvalUsage): EvalUsage["costSource"] {
+  if (
+    usage.costSource !== undefined || usage.costCredits !== undefined ||
+    usage.costUsd !== undefined || usage.providerInputCostUsd !== undefined ||
+    usage.providerOutputCostUsd !== undefined || usage.providerCostUsd !== undefined
+  ) return usage.costSource;
+
+  // A legacy charge can be the only indication that model comparison needs measured credits.
+  return LEGACY_USAGE_CHARGE_KEYS.some((key) => usage[key] !== undefined) ? "missing" : undefined;
+}
+
 function normalizeUsage(usage?: EvalUsage): EvalUsage {
   if (usage === undefined) return {};
   if (!isEvalRecord(usage)) {
     throw createEvalValidationError("Eval adapter usage must be an object");
   }
   const normalized = { ...usage } as EvalUsage;
+  const costSource = resolveEvalUsageCostSource(normalized);
+  if (costSource !== undefined) normalized.costSource = costSource;
+  for (const key of LEGACY_USAGE_CHARGE_KEYS) delete normalized[key];
   for (const key of USAGE_NUMERIC_KEYS) {
     const value = normalized[key];
     if (value !== undefined) {

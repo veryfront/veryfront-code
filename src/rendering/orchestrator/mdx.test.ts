@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { isExpectedApplicationError } from "#veryfront/observability/application-errors.ts";
+import { runInBackground } from "#veryfront/transforms/mdx/compiler/content-limit.ts";
 import { MDXCompiler } from "./mdx.ts";
 import type { MDXCacheAdapter, MDXCompilationResult } from "#veryfront/transforms/mdx/index.ts";
 import { MDXCacheAdapter as RealMDXCacheAdapter } from "#veryfront/transforms/mdx/mdx-cache-adapter.ts";
@@ -57,6 +58,30 @@ describe("rendering/orchestrator/MDXCompiler singleflight", () => {
     // files that share this worker process.
     const { unregister } = await import("#veryfront/extensions/contracts.ts");
     unregister("ContentProcessor");
+  });
+
+  it("refuses long frontmatter in the background before it is hashed", async () => {
+    const adapter = makeMissAdapter();
+    let isHashed = false;
+    adapter.getCachedBundle = () => {
+      isHashed = true;
+      return Promise.resolve(undefined);
+    };
+    const compiler = new MDXCompiler({
+      projectDir: "/project",
+      mode: "production",
+      mdxCacheAdapter: adapter,
+    });
+    const text = "x".repeat(10_000);
+    const frontmatter = { list: Array(100).fill(text) };
+    for (const content of ["# Layout", "export const list = null\n\n# Layout"]) {
+      await assertRejects(
+        () => runInBackground(() => compiler.compileMDX(content, frontmatter, "layout.mdx")),
+        RangeError,
+        "too long",
+      );
+    }
+    assertEquals(isHashed, false);
   });
 
   for (

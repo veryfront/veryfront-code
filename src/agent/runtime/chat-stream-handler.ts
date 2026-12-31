@@ -675,14 +675,23 @@ export interface ChatStreamState {
     reasoningTokens?: number;
     billableInputTokens?: number;
     billableOutputTokens?: number;
+    /** Internal provider cost in USD. Use `costCredits` for customer charges. */
     costUsd?: number;
+    /** Internal provider input cost in USD. Use `costCredits` for customer charges. */
     providerInputCostUsd?: number;
+    /** Internal provider output cost in USD. Use `costCredits` for customer charges. */
     providerOutputCostUsd?: number;
+    /** Total internal provider cost in USD. Use `costCredits` for customer charges. */
     providerCostUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontInputChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontOutputChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontBilledUsd?: number;
+    /** Customer charge in credits. */
     costCredits?: number;
     costSource?: "gateway" | "missing" | "partial";
     billingMode?: "direct" | "deferred";
@@ -708,14 +717,23 @@ export interface ChatStreamCallbacks {
     reasoningTokens?: number;
     billableInputTokens?: number;
     billableOutputTokens?: number;
+    /** Internal provider cost in USD. Use `costCredits` for customer charges. */
     costUsd?: number;
+    /** Internal provider input cost in USD. Use `costCredits` for customer charges. */
     providerInputCostUsd?: number;
+    /** Internal provider output cost in USD. Use `costCredits` for customer charges. */
     providerOutputCostUsd?: number;
+    /** Total internal provider cost in USD. Use `costCredits` for customer charges. */
     providerCostUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontInputChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontOutputChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontChargeUsd?: number;
+    /** @deprecated Use `costCredits` for customer charges. */
     veryfrontBilledUsd?: number;
+    /** Customer charge in credits. */
     costCredits?: number;
     costSource?: "gateway" | "missing" | "partial";
     billingMode?: "direct" | "deferred";
@@ -2418,6 +2436,8 @@ export function processStreamInternal(
                 ...(typedPart.totalUsage.billableOutputTokens !== undefined
                   ? { billableOutputTokens: typedPart.totalUsage.billableOutputTokens }
                   : {}),
+                // Forward internal provider costs and deprecated charge USD fields for compatibility.
+                // Customer charges use costCredits.
                 ...(typedPart.totalUsage.costUsd !== undefined
                   ? { costUsd: typedPart.totalUsage.costUsd }
                   : {}),

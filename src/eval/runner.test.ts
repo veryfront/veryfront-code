@@ -14,6 +14,7 @@ import {
 } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  compareEvalModelReports,
   datasets,
   EVAL_REPORT_SCHEMA_VERSION,
   evalAgent,
@@ -142,6 +143,68 @@ describe("eval/runner", () => {
         label: "Answer matched the reference exactly",
       },
     ]);
+  });
+
+  it("records credits and provider costs without Veryfront USD charges", async () => {
+    const definition = evalAgent({
+      id: "eval:usage",
+      target: "agent:researcher",
+      dataset: datasets.inline([{ id: "q1", input: "France capital?", reference: "Paris" }]),
+      metrics: [metrics.answer.exactMatch()],
+    });
+    const retained = {
+      totalTokens: 17,
+      costCredits: 0.025,
+      costUsd: 0.001,
+      providerInputCostUsd: 0.0004,
+      providerOutputCostUsd: 0.0006,
+      providerCostUsd: 0.001,
+      costSource: "gateway",
+    } as const;
+    const usage = Object.freeze({
+      ...retained,
+      veryfrontInputChargeUsd: 0.001,
+      veryfrontOutputChargeUsd: 0.0015,
+      veryfrontChargeUsd: 0.0025,
+      veryfrontBilledUsd: 0.1,
+    });
+
+    const report = await runEval(definition, {
+      adapters: { agent: async () => ({ text: "Paris", usage }) },
+    });
+
+    assertEquals(report.records[0]?.usage, retained);
+  });
+
+  it("requires review when charge-only usage has no measured credits", async () => {
+    const definition = evalAgent({
+      id: "eval:usage-comparison",
+      target: "agent:researcher",
+      dataset: datasets.inline([{ id: "q1", input: "France capital?", reference: "Paris" }]),
+      metrics: [metrics.answer.exactMatch()],
+    });
+    const baseline = await runEval(definition, {
+      metadata: { model: "baseline" },
+      adapters: { agent: () => ({ text: "Paris", usage: { totalTokens: 100 } }) },
+    });
+    const candidate = await runEval(definition, {
+      metadata: { model: "candidate" },
+      adapters: {
+        agent: () => ({ text: "Paris", usage: { totalTokens: 50, veryfrontBilledUsd: 0 } }),
+      },
+    });
+
+    const comparison = compareEvalModelReports([baseline, candidate], {
+      baselineModel: "baseline",
+    });
+
+    assertEquals(comparison.recommendation.decision, "needs-review");
+    assertEquals(
+      comparison.recommendation.reasons.at(-1),
+      "Veryfront credits were not measured for both runs",
+    );
+    assertEquals(baseline.records[0]?.usage, { totalTokens: 100 });
+    assertEquals(candidate.records[0]?.usage, { totalTokens: 50, costSource: "missing" });
   });
 
   it("grades a dataset eval's stored value without executing a target", async () => {

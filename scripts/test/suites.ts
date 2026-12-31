@@ -265,6 +265,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/rendering/isolated-page-framework-imports.test.ts",
   "tests/integration/rendering/isolated-page-packages.test.ts",
   "tests/integration/rendering/isolated-page-render.test.ts",
+  "tests/integration/rendering/overlapping-page-renders.test.ts",
   "tests/integration/rendering/pipeline-worker-isolation.test.ts",
   "tests/integration/security/isolated-admitted-agent-api-route.test.ts",
   "tests/integration/security/isolated-agent-api-route.test.ts",

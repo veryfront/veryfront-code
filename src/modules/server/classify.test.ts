@@ -76,117 +76,28 @@ describe("classifyModuleRequest", () => {
     });
   });
 
-  describe("cross-project-versioned", () => {
-    it("classifies /_vf_modules/_cross/<slug>@<version>/@/<path>", () => {
-      const result = classifyModuleRequest(
-        url("/_vf_modules/_cross/my-project@1.2.3/@/components/Button.js"),
-      );
-      assertEquals(result.kind, "cross-project-versioned");
-      if (result.kind === "cross-project-versioned") {
-        assertEquals(result.slug, "my-project");
-        assertEquals(result.version, "1.2.3");
-        assertEquals(result.path, "components/Button.js");
-      }
-    });
-
-    it("handles semver range version like ^1.0.0", () => {
-      const result = classifyModuleRequest(
-        url("/_vf_modules/_cross/demo@^1.0.0/@/lib/utils.js"),
-      );
-      assertEquals(result.kind, "cross-project-versioned");
-      if (result.kind === "cross-project-versioned") {
-        assertEquals(result.version, "^1.0.0");
-      }
-    });
-
-    it("normalizes encoded caret version operators before the source marker", () => {
-      for (const encodedCaret of ["%5e", "%5E"]) {
-        const result = classifyModuleRequest(
-          url(`/_vf_modules/_cross/demo@${encodedCaret}1.0.0/@/lib/utils.js`),
-        );
-        assertEquals(result.kind, "cross-project-versioned");
-        if (result.kind === "cross-project-versioned") {
-          assertEquals(result.version, "^1.0.0");
-          assertEquals(result.path, "lib/utils.js");
-        }
-      }
-    });
-
-    it("handles x-range version like 1.x", () => {
-      const result = classifyModuleRequest(
-        url("/_vf_modules/_cross/demo@1.x/@/lib/utils.js"),
-      );
-      assertEquals(result.kind, "cross-project-versioned");
-      if (result.kind === "cross-project-versioned") {
-        assertEquals(result.version, "1.x");
-      }
-    });
-  });
-
-  describe("cross-project-latest", () => {
-    it("classifies /_vf_modules/_cross/<slug>/@/<path>", () => {
-      const result = classifyModuleRequest(
-        url("/_vf_modules/_cross/my-project/@/components/Button.js"),
-      );
-      assertEquals(result.kind, "cross-project-latest");
-      if (result.kind === "cross-project-latest") {
-        assertEquals(result.slug, "my-project");
-        assertEquals(result.path, "components/Button.js");
-      }
-    });
-
-    it("preserves nested path", () => {
-      const result = classifyModuleRequest(
-        url("/_vf_modules/_cross/acme-corp/@/a/b/c/deep.js"),
-      );
-      assertEquals(result.kind, "cross-project-latest");
-      if (result.kind === "cross-project-latest") {
-        assertEquals(result.path, "a/b/c/deep.js");
-      }
-    });
-
-    it("rejects malformed requests in the reserved cross-project namespace", () => {
+  describe("reserved cross-project namespace", () => {
+    it("refuses every address in the namespace", () => {
       for (
         const pathname of [
           "/_vf_modules/_cross",
+          "/_vf_modules/_cross/my-project/@/components/Button.js",
+          "/_vf_modules/_cross/my-project@1.2.3/@/components/Button.js",
+          "/_vf_modules/_cross/demo@%5e1.0.0/@/lib/utils.js",
           "/_vf_modules/_cross/demo_project/@/index.js",
-          "/_vf_modules/_cross/demo@not-semver/@/index.js",
           "/_vf_modules/_cross/demo/@/",
         ]
       ) {
-        assertEquals(classifyModuleRequest(url(pathname)), {
-          kind: "invalid-module",
-          namespace: "cross-project",
-        });
+        assertEquals(
+          classifyModuleRequest(url(pathname)),
+          { kind: "invalid-module", namespace: "cross-project" },
+          pathname,
+        );
       }
     });
 
-    it("rejects percent-encoded cross-project paths as ambiguous", () => {
-      for (
-        const path of [
-          "app%2factions%2fsecret.js",
-          "app%2Factions%2Fsecret.js",
-          "app%5cactions%5csecret.js",
-          "app%5Cactions%5Csecret.js",
-          "app%252factions%252fsecret.js",
-          "app%252Factions%252Fsecret.js",
-          "app%255cactions%255csecret.js",
-          "app%255Cactions%255Csecret.js",
-          "components/encoded%20name.js",
-          "components/incomplete%.js",
-        ]
-      ) {
-        assertEquals(
-          classifyModuleRequest(url(`/_vf_modules/_cross/demo/@/${path}`)),
-          { kind: "invalid-module", namespace: "cross-project" },
-          path,
-        );
-        assertEquals(
-          classifyModuleRequest(url(`/_vf_modules/_cross/demo@^1.0.0/@/${path}`)),
-          { kind: "invalid-module", namespace: "cross-project" },
-          path,
-        );
-      }
+    it("does not treat a lookalike prefix as the namespace", () => {
+      assertEquals(classifyModuleRequest(url("/_vf_modules/_crossing/a.js")).kind, "dev-module");
     });
   });
 
@@ -216,14 +127,6 @@ describe("classifyModuleRequest", () => {
     it("snippet prefix takes priority over dev-module", () => {
       const result = classifyModuleRequest(url("/_vf_modules/_snippets/deadbeef.js"));
       assertEquals(result.kind, "snippet");
-    });
-
-    it("versioned cross-project takes priority over latest cross-project", () => {
-      // If a slug contains @ it should match versioned, not latest
-      const result = classifyModuleRequest(
-        url("/_vf_modules/_cross/proj@2.0.0/@/index.js"),
-      );
-      assertEquals(result.kind, "cross-project-versioned");
     });
   });
 });

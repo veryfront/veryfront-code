@@ -32,6 +32,8 @@ import { runWithMandatoryRunEventSink } from "./run-event-sink-context.ts";
 import { captureOperatorFailureCodes } from "#veryfront/observability/operator-failure-code.test-helpers.ts";
 import { buildProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import { generateText, streamText } from "./runtime-bridge.ts";
+import { accumulateUsage } from "../agent/runtime/input-utils.ts";
+import { sanitizeRuntimeUsage } from "../provider/runtime-usage.ts";
 import {
   bindRuntimeObservationWriterCapability,
   createRuntimeObservationWriterCapability,
@@ -2757,6 +2759,50 @@ describe("runtime-bridge", () => {
       outputTokens: 4,
       totalTokens: 7,
     });
+  });
+
+  it("preserves internal provider cost through flat usage and sums it across steps", async () => {
+    const total: Parameters<typeof accumulateUsage>[0] = {
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+    };
+    for (const costUsd of [0.125, undefined, 0, 0.375]) {
+      const usage = sanitizeRuntimeUsage({
+        inputTokens: 3,
+        outputTokens: 4,
+        costUsd,
+        providerCostUsd: 0.25,
+      });
+      const model = createGenerateModel("test", "test/internal-provider-cost", async () => ({
+        content: [{ type: "text", text: "ok" }],
+        finishReason: "stop",
+        usage,
+      }));
+      const result = await generateText({
+        model,
+        messages: [{ role: "user", content: "Hello" }],
+      });
+      assert(result.usage);
+      assertEquals(result.usage.costUsd, costUsd);
+      assertEquals(result.usage.providerCostUsd, 0.25);
+      assertEquals(result.usage.costCredits, undefined);
+      assertEquals(result.usage.veryfrontChargeUsd, undefined);
+      accumulateUsage(total, {
+        promptTokens: result.usage.inputTokens,
+        completionTokens: result.usage.outputTokens,
+        totalTokens: result.usage.totalTokens,
+        costUsd: result.usage.costUsd,
+        providerCostUsd: result.usage.providerCostUsd,
+      });
+    }
+    assertEquals(total.costUsd, 0.5);
+    assertEquals(total.providerCostUsd, 1);
+    assertEquals(total.promptTokens, 12);
+    assertEquals(total.completionTokens, 16);
+    assertEquals(total.totalTokens, 28);
+    assertEquals(total.costCredits, undefined);
+    assertEquals(total.veryfrontChargeUsd, undefined);
   });
 
   it("forwards provider cost and billing telemetry from the flat usage branch", async () => {

@@ -84,7 +84,6 @@ async function runCommand(cmd: string[], cwd?: string) {
 	}
 
   if (isDenoRuntime) {
-    // @ts-ignore - Deno global
     const command = new Deno.Command(commandName, {
       args: cmd.slice(1),
       cwd,

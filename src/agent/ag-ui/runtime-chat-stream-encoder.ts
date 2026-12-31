@@ -28,14 +28,12 @@ export type AgUiRuntimeChatStreamUsage = {
   };
   billableInputTokens?: number;
   billableOutputTokens?: number;
-  costUsd?: number;
+  /** Internal provider input cost in USD. */
   providerInputCostUsd?: number;
+  /** Internal provider output cost in USD. */
   providerOutputCostUsd?: number;
+  /** Internal total provider cost in USD. */
   providerCostUsd?: number;
-  veryfrontInputChargeUsd?: number;
-  veryfrontOutputChargeUsd?: number;
-  veryfrontChargeUsd?: number;
-  veryfrontBilledUsd?: number;
   costCredits?: number;
   costSource?: "gateway" | "missing" | "partial";
   billingMode?: "direct" | "deferred";
@@ -230,9 +228,6 @@ function getFinishUsage(event: AgUiRuntimeStreamEvent): AgUiRuntimeChatStreamUsa
     ...(getNumberField(usage, "billableOutputTokens") !== undefined
       ? { billableOutputTokens: getNumberField(usage, "billableOutputTokens") }
       : {}),
-    ...(getNumberField(usage, "costUsd") !== undefined
-      ? { costUsd: getNumberField(usage, "costUsd") }
-      : {}),
     ...(getNumberField(usage, "providerInputCostUsd") !== undefined
       ? { providerInputCostUsd: getNumberField(usage, "providerInputCostUsd") }
       : {}),
@@ -241,18 +236,6 @@ function getFinishUsage(event: AgUiRuntimeStreamEvent): AgUiRuntimeChatStreamUsa
       : {}),
     ...(getNumberField(usage, "providerCostUsd") !== undefined
       ? { providerCostUsd: getNumberField(usage, "providerCostUsd") }
-      : {}),
-    ...(getNumberField(usage, "veryfrontInputChargeUsd") !== undefined
-      ? { veryfrontInputChargeUsd: getNumberField(usage, "veryfrontInputChargeUsd") }
-      : {}),
-    ...(getNumberField(usage, "veryfrontOutputChargeUsd") !== undefined
-      ? { veryfrontOutputChargeUsd: getNumberField(usage, "veryfrontOutputChargeUsd") }
-      : {}),
-    ...(getNumberField(usage, "veryfrontChargeUsd") !== undefined
-      ? { veryfrontChargeUsd: getNumberField(usage, "veryfrontChargeUsd") }
-      : {}),
-    ...(getNumberField(usage, "veryfrontBilledUsd") !== undefined
-      ? { veryfrontBilledUsd: getNumberField(usage, "veryfrontBilledUsd") }
       : {}),
     ...(getNumberField(usage, "costCredits") !== undefined
       ? { costCredits: getNumberField(usage, "costCredits") }

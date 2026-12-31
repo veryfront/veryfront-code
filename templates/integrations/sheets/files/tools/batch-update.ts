@@ -10,7 +10,7 @@ export default tool({
   inputSchema: defineSchema((v) =>
     v.object({
       spreadsheetId: v.string().describe("The ID of the spreadsheet"),
-      requests: v.array(v.record(v.string(), v.any())).describe(
+      requests: v.array(v.record(v.string(), v.unknown())).describe(
         "Google Sheets API batchUpdate requests",
       ),
       includeSpreadsheetInResponse: v.boolean().optional(),

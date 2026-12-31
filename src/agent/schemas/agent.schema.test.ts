@@ -564,6 +564,32 @@ describe("agent/schema", () => {
       assertEquals(result.success, true);
     });
 
+    it("keeps every USD usage field alongside credits", () => {
+      const usage = {
+        promptTokens: 100,
+        completionTokens: 50,
+        totalTokens: 150,
+        costUsd: 0.002,
+        providerInputCostUsd: 0.001,
+        providerOutputCostUsd: 0.0005,
+        providerCostUsd: 0.0015,
+        veryfrontInputChargeUsd: 0.0012,
+        veryfrontOutputChargeUsd: 0.0007,
+        veryfrontChargeUsd: 0.0019,
+        veryfrontBilledUsd: 0.002,
+        costCredits: 2,
+      };
+      const result = getAgentResponseSchema().safeParse({
+        text: "Response",
+        messages: [],
+        toolCalls: [],
+        status: "completed",
+        usage,
+      });
+      assertEquals(result.success, true);
+      assertEquals(result.success && result.data.usage, usage);
+    });
+
     it("should accept response with metadata", () => {
       const result = getAgentResponseSchema().safeParse({
         text: "Response",

@@ -163,6 +163,10 @@ function normalizeUsageMetadata(value: unknown): ChatMessageMetadata["usage"] | 
   return Object.keys(usage).length > 0 ? usage : undefined;
 }
 
+/**
+ * Preserves deprecated USD fields when present on stored messages.
+ * Report customer charges with `costCredits` and keep provider costs internal.
+ */
 function normalizeBillingMetadata(
   value: unknown,
 ): Omit<

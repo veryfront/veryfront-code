@@ -1,3 +1,4 @@
+import { claimCacheSpaces } from "#veryfront/security/cache-storage.ts";
 import { assertProjectModulesRunHere } from "#veryfront/discovery/host-evaluation.ts";
 import {
   readRunReply,
@@ -296,6 +297,8 @@ import {
   readOwnRecordProperty,
 } from "./project-run/own-config.ts";
 import { getRuntimeApiToken, resolveRunApiBaseUrl } from "./project-run/run-credentials.ts";
+
+const cacheSpaces = claimCacheSpaces();
 
 export { createKnowledgeEventLogger };
 
@@ -5912,6 +5915,17 @@ export class ProjectRunExecuteHandler extends BaseHandler {
             ctx.releaseId !== request.runtimeTargetReleaseId)
         ) {
           throw new ControlPlaneRequestError(409, "Webhook release changed before execution");
+        }
+        // The run uses the caches of the environment that it was signed for.
+        if (
+          request.runtimeTargetEnvironmentId &&
+          request.runtimeTargetEnvironmentId !== ctx.environmentId
+        ) {
+          cacheSpaces.continueIn({
+            projectId: request.projectId,
+            projectSlug: ctx.projectSlug,
+            environmentId: request.runtimeTargetEnvironmentId,
+          });
         }
         const eventToken = readIngressCredential(req, INGRESS_RUN_EVENT_TOKEN_HEADER) ?? undefined;
         // Captured runs may not downgrade to this host's ambient/current source.

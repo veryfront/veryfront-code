@@ -80,9 +80,10 @@ function bindResponseBody<R>(value: R, runInContext: AsyncContextRunner): R {
   }) as R;
 }
 
+/** Wait for a response and let its body run in the given context. */
 // Native await accepts any thenable without dispatching a mutable `then` on a
 // same-realm promise.
-async function bindSettledResponseBody(
+export async function bindSettledResponseBody(
   result: PromiseLike<unknown>,
   runInContext: AsyncContextRunner,
 ): Promise<unknown> {
@@ -148,4 +149,48 @@ export function scopeTransportListener<Args extends unknown[], R>(
       () => listener(...args),
       null,
     ]) as R;
+}
+
+/** The longest delay that a timer can have. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+/**
+ * Let listeners of `AbortSignal.timeout()` run in the context that created the
+ * signal, as the callback of a timer does.
+ *
+ * Returns a function that puts the runtime's own method back.
+ */
+export function keepTimeoutSignalContext(): () => void {
+  if (typeof Deno === "undefined") return () => {};
+  const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout")!;
+  const native = descriptor.value as typeof AbortSignal.timeout;
+  const NativeAbortController = AbortController;
+  const NativeDOMException = DOMException;
+  const abort = NativeAbortController.prototype.abort;
+  const startTimer = globalThis.setTimeout;
+  const unrefTimer = Deno.unrefTimer as (timer: ReturnType<typeof startTimer>) => void;
+  const timeout = function (this: unknown, ...args: [] | [number]): AbortSignal {
+    if (args.length === 0) return IntrinsicReflectApply(native, this, args);
+    const delay = Math.trunc(+args[0]);
+    // The runtime gives its own error for a value out of range.
+    if (!(delay >= 0 && delay <= MAX_TIMER_DELAY_MS)) {
+      return IntrinsicReflectApply(native, this, [delay]);
+    }
+    const controller = new NativeAbortController();
+    const reason = new NativeDOMException(
+      "The operation was aborted due to timeout",
+      "TimeoutError",
+    );
+    const timer = startTimer(
+      () => IntrinsicReflectApply(abort, controller, [reason]),
+      delay,
+    );
+    // A signal alone does not keep the process running.
+    unrefTimer(timer);
+    return controller.signal;
+  };
+  Object.defineProperty(timeout, "name", { value: native.name, configurable: true });
+  Object.defineProperty(timeout, "length", { value: native.length, configurable: true });
+  Object.defineProperty(AbortSignal, "timeout", { ...descriptor, value: timeout });
+  return () => Object.defineProperty(AbortSignal, "timeout", descriptor);
 }

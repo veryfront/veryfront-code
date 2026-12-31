@@ -135,6 +135,7 @@ export function accumulateUsage(
     reasoningTokens?: number;
     billableInputTokens?: number;
     billableOutputTokens?: number;
+    /** Runtime-reported internal provider cost in USD, not a customer charge or `providerCostUsd` alias. */
     costUsd?: number;
     providerInputCostUsd?: number;
     providerOutputCostUsd?: number;
@@ -159,6 +160,7 @@ export function accumulateUsage(
     reasoningTokens?: number;
     billableInputTokens?: number;
     billableOutputTokens?: number;
+    /** Runtime-reported internal provider cost in USD, not a customer charge or `providerCostUsd` alias. */
     costUsd?: number;
     providerInputCostUsd?: number;
     providerOutputCostUsd?: number;

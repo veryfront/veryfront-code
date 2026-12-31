@@ -673,7 +673,7 @@ export default function Page() {
     await new Promise((resolve) => setTimeout(resolve, 450));
   });
 
-  it("cancels only the render that timed out in the queue, not the one running", async () => {
+  it("cancels only the render that timed out, not the one running", async () => {
     await withTestContext("isolated-render-queue-timeout", async (context) => {
       await enableSsrIsolation();
       await writePagesProject(context.projectDir, {

@@ -56,6 +56,11 @@ import {
   readHostProjectAssignment,
   resolveHostSharedAccountAgents,
 } from "#veryfront/security/host-execution-policy.ts";
+import {
+  type CacheSpaceOwner,
+  claimCacheSpaces,
+  separateCacheStorage,
+} from "#veryfront/security/cache-storage.ts";
 import { installModuleLoadGuard } from "#veryfront/security/module-load-guard.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { requireProjectProcess } from "#veryfront/security/project-process-requirement.ts";
@@ -77,11 +82,18 @@ import {
   sealInterceptedRequest,
 } from "#veryfront/security/http/ingress-credentials.ts";
 
+const cacheSpaces = claimCacheSpaces();
+
 const serverLog = logger.component("server");
 const globalLog = logger.component("global");
 
 /** Default port when PORT / VERYFRONT_PORT env vars are not set */
 const DEFAULT_SERVER_PORT = 3_000;
+
+/** The server's own project keeps the caches of the process. */
+function configCacheOwner(projectDir: string, ownProjectDir: string): CacheSpaceOwner {
+  return projectDir === ownProjectDir ? { own: true } : { projectDir };
+}
 
 async function prewarmLocalProductionCSSArtifacts(
   adapter: RuntimeAdapter,
@@ -114,7 +126,10 @@ async function prewarmLocalProductionCSSArtifacts(
 
   await Promise.all([...projectsToWarm.entries()].map(async ([projectSlug, projectDir]) => {
     try {
-      const config = await getConfig(projectDir, adapter, { cacheKey: projectSlug });
+      const config = await cacheSpaces.run(
+        configCacheOwner(projectDir, options.projectDir),
+        () => getConfig(projectDir, adapter, { cacheKey: projectSlug }),
+      );
       const styleProfile = createStyleScopeProfile(config);
       const files = await collectLocalProjectSourceFiles({
         projectDir,
@@ -266,6 +281,7 @@ export function startProductionServerWithDependencies(
 ): Promise<ServerHandle> {
   // Close the platform MCP source claim before any project code can load.
   sealPlatformRemoteMCPToolSourceFactory();
+  separateCacheStorage();
   const suppliedBootstrap = options.bootstrapResult;
   let runtimeOwnsProjectRuns = false;
   let projectRunRetirement: Promise<void> | undefined;
@@ -365,7 +381,10 @@ export function startProductionServerWithDependencies(
       try {
         // Use pre-computed bootstrap result if provided, otherwise bootstrap here
         const bootstrap = suppliedBootstrap ??
-          await dependencies.bootstrap(projectDir, baseAdapter);
+          await cacheSpaces.run(
+            { own: true },
+            () => dependencies.bootstrap(projectDir, baseAdapter),
+          );
         if (!suppliedBootstrap) {
           ownedBootstrap = bootstrap;
           // Bootstrap loads the project's .env. Keep parent-env monitoring active
@@ -450,6 +469,7 @@ export function startProductionServerWithDependencies(
         });
         // Config and extensions are loaded, so only release modules remain.
         await installModuleLoadGuard(serverRunsProjectCode);
+        if (!isolatedRuntimeGrant) cacheSpaces.requireProject();
 
         // Run primitive discovery before serving (registries must be populated before first request)
         if (discoveryConfig) {
@@ -459,12 +479,21 @@ export function startProductionServerWithDependencies(
               "#veryfront/platform/adapters/fs/wrapper.ts"
             );
 
-            const outcome = await runStartupDiscovery({
-              config: discoveryConfig,
-              allowHostProjectCodeExecution,
-              discoverAll,
-              isExtendedFSAdapter,
-            });
+            const discover = () =>
+              runStartupDiscovery({
+                config: discoveryConfig,
+                allowHostProjectCodeExecution,
+                discoverAll,
+                isExtendedFSAdapter,
+              });
+            const outcome = await cacheSpaces.run(
+              isolatedRuntimeGrant ? { own: true } : {
+                projectId: defaultProjectId,
+                projectSlug: discoveryConfig.projectSlug ?? defaultProjectSlug,
+                mode: defaultEnvironment ?? "preview",
+              },
+              discover,
+            );
 
             if (!outcome.ran) {
               serverLog.info("Primitive discovery skipped", { reason: outcome.reason });
@@ -737,6 +766,7 @@ export async function runDirectProductionServer(
           `${HOSTED_HTTP_ISOLATION_ENV} is supported only by veryfront serve; unset it for this entry`,
         );
       }
+      separateCacheStorage();
       await dependencies.initializeErrorReporting?.();
       if (dependencies.initializeRuntime) {
         await dependencies.initializeRuntime();
@@ -765,7 +795,10 @@ export async function runDirectProductionServer(
         adapter.env.get("PORT") ?? adapter.env.get("VERYFRONT_PORT") ?? DEFAULT_SERVER_PORT,
       );
       const bindAddress = adapter.env.get("BIND_ADDRESS") ?? "0.0.0.0";
-      bootstrap = await (dependencies.bootstrap ?? bootstrapProd)(projectDir, adapter);
+      bootstrap = await cacheSpaces.run(
+        { own: true },
+        () => (dependencies.bootstrap ?? bootstrapProd)(projectDir, adapter),
+      );
       adapterEnv = bootstrap.adapter.env;
       if (signal.aborted) {
         // Begin releasing a bootstrap acquired after shutdown, but leave the

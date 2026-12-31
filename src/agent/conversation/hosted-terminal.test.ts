@@ -111,6 +111,40 @@ describe("agent/conversation-hosted-terminal", () => {
     );
   });
 
+  it("reports hosted charges only in credits when metadata also includes USD", () => {
+    const state = toConversationHostedTerminalState({
+      fallbackModelId: "",
+      state: {
+        status: "completed",
+        metadata: {
+          costCredits: 35,
+          costSource: "gateway",
+          costUsd: 0.036,
+          veryfrontInputChargeUsd: 0.023,
+          veryfrontOutputChargeUsd: 0.012,
+          veryfrontChargeUsd: 0.035,
+          veryfrontBilledUsd: 0.035,
+        },
+      },
+    });
+
+    assertEquals(state.metadata, { costCredits: 35, costSource: "gateway" });
+  });
+
+  it("preserves internal provider costs for the hosted run span", () => {
+    const providerCosts = {
+      providerInputCostUsd: 0.021,
+      providerOutputCostUsd: 0.01,
+      providerCostUsd: 0.031,
+    };
+    const state = toConversationHostedTerminalState({
+      fallbackModelId: "",
+      state: { status: "completed", metadata: providerCosts },
+    });
+
+    assertEquals(state.metadata, providerCosts);
+  });
+
   it("finalizes a durable run with normalized model and usage", async () => {
     calls.length = 0;
     const restoreFetch = installFetchMock();

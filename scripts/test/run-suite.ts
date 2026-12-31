@@ -98,6 +98,7 @@ const E2E_RSC_BROWSER_FILES = [
   "tests/e2e/regressions/2026-07-27-release-asset-page-island-hydration.test.ts",
   "tests/e2e/regressions/2026-08-14-server-layout-spa-fallback.test.ts",
   "tests/e2e/regressions/dev-ui-browser-bundle.test.ts",
+  "tests/e2e/regressions/release-module-lists.test.ts",
   "tests/e2e/regressions/rsc-proxy-hydration.test.ts",
 ];
 // The shard files split compiled-binary-e2e.suite.ts round-robin and run in

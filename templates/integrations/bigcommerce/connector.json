@@ -425,6 +425,188 @@
           "transform": "data"
         }
       }
+    },
+    {
+      "id": "bigcommerce__list_order_shipments",
+      "name": "List Order Shipments",
+      "description": "List shipments for an order",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}/shipments",
+        "params": {
+          "storeHash": {
+            "type": "string",
+            "in": "path",
+            "description": "BigCommerce store hash (BIGCOMMERCE_STORE_HASH)",
+            "required": true
+          },
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric order ID",
+            "required": true
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number, starting at 1"
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page"
+          }
+        }
+      }
+    },
+    {
+      "id": "bigcommerce__get_order_shipment",
+      "name": "Get Order Shipment",
+      "description": "Get an order shipment",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}/shipments/{shipmentId}",
+        "params": {
+          "storeHash": {
+            "type": "string",
+            "in": "path",
+            "description": "BigCommerce store hash (BIGCOMMERCE_STORE_HASH)",
+            "required": true
+          },
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric order ID",
+            "required": true
+          },
+          "shipmentId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric shipment ID",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "bigcommerce__list_order_shipping_addresses",
+      "name": "List Order Shipping Addresses",
+      "description": "List shipping addresses for an order",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}/shipping_addresses",
+        "params": {
+          "storeHash": {
+            "type": "string",
+            "in": "path",
+            "description": "BigCommerce store hash (BIGCOMMERCE_STORE_HASH)",
+            "required": true
+          },
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric order ID",
+            "required": true
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number, starting at 1"
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page"
+          }
+        }
+      }
+    },
+    {
+      "id": "bigcommerce__get_order_shipping_address",
+      "name": "Get Order Shipping Address",
+      "description": "Get an order shipping address",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}/shipping_addresses/{addressId}",
+        "params": {
+          "storeHash": {
+            "type": "string",
+            "in": "path",
+            "description": "BigCommerce store hash (BIGCOMMERCE_STORE_HASH)",
+            "required": true
+          },
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric order ID",
+            "required": true
+          },
+          "addressId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric shipping address ID",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "bigcommerce__get_order_product",
+      "name": "Get Order Product",
+      "description": "Get an order product line item",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/orders/{orderId}/products/{orderProductId}",
+        "params": {
+          "storeHash": {
+            "type": "string",
+            "in": "path",
+            "description": "BigCommerce store hash (BIGCOMMERCE_STORE_HASH)",
+            "required": true
+          },
+          "orderId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric order ID",
+            "required": true
+          },
+          "orderProductId": {
+            "type": "number",
+            "in": "path",
+            "description": "Numeric order product line item ID, not the catalog product ID",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "bigcommerce__list_order_statuses",
+      "name": "List Order Statuses",
+      "description": "List order statuses",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.bigcommerce.com/stores/{storeHash}/v2/order_statuses",
+        "params": {
+          "storeHash": {
+            "type": "string",
+            "in": "path",
+            "description": "BigCommerce store hash (BIGCOMMERCE_STORE_HASH)",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

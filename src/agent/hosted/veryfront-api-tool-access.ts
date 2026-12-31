@@ -361,6 +361,17 @@ function isSameVeryfrontApiToolAccessProfileScope(
     left.runId === right.runId;
 }
 
+/** Run-scoped access profile visibility, see {@link createCachedVeryfrontApiToolVisibility}. */
+export type CachedVeryfrontApiToolVisibility = {
+  (input: ProfileRequest, prepareCatalog?: () => void): Promise<(name: string) => boolean>;
+  /**
+   * Start the profile request a listing will need, so it overlaps the catalog
+   * fetch. Only a fresh answer for the same scope is reused. A failure, or an
+   * answer for another profile operation, leaves the listing to fetch its own.
+   */
+  prefetch(input: ProfileRequest): { settled: Promise<void> };
+};
+
 /**
  * Resolve a name predicate that reuses one fetched profile while it
  * stays fresh, for the same project, credential, branch and run. Concurrent
@@ -368,10 +379,9 @@ function isSameVeryfrontApiToolAccessProfileScope(
  * reused: the listing fails closed and the next one fetches again. Create one
  * per run.
  */
-export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunner): (
-  input: ProfileRequest,
-  prepareCatalog?: () => void,
-) => Promise<(name: string) => boolean> {
+export function createCachedVeryfrontApiToolVisibility(
+  trace?: HostToolTraceRunner,
+): CachedVeryfrontApiToolVisibility {
   let cached:
     | { scope: VeryfrontApiToolAccessProfileScope; profile: VeryfrontApiToolAccessProfile }
     | undefined;
@@ -436,20 +446,37 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
     return null;
   }
 
-  return async (input, prepareCatalog) => {
-    if (!input.projectId) {
-      return () => true;
-    }
-    // Preparation and transport must share the same context for the dispatch observer.
-    const request = { ...input, context: accessProfileExecutionContext(input.context) };
-
-    const scope: VeryfrontApiToolAccessProfileScope = {
+  function profileScope(
+    input: ProfileRequest & { projectId: string },
+  ): VeryfrontApiToolAccessProfileScope {
+    return {
       projectId: input.projectId,
       toolName: input.profileToolName,
       authToken: input.context?.authToken,
       branch: input.context?.branch,
       runId: input.context?.runId,
     };
+  }
+
+  function cachedProfile(scope: VeryfrontApiToolAccessProfileScope, nowMs?: number) {
+    return cached && isSameVeryfrontApiToolAccessProfileScope(cached.scope, scope) &&
+        isVeryfrontApiToolAccessProfileFresh(cached.profile, nowMs)
+      ? cached.profile
+      : undefined;
+  }
+
+  // Preparation and transport must share the same context for the dispatch observer.
+  const profileRequest = (input: ProfileRequest) => ({
+    ...input,
+    context: accessProfileExecutionContext(input.context),
+  });
+
+  async function resolve(input: ProfileRequest, prepareCatalog?: () => void) {
+    if (!input.projectId) {
+      return () => true;
+    }
+    const request = profileRequest(input);
+    const scope = profileScope({ ...input, projectId: input.projectId });
     let profile: VeryfrontApiToolAccessProfile | null;
     if (prepareCatalog && request.context && !cached && !inFlight) {
       profile = await prepareDuringRemoteMcpRequest(
@@ -460,15 +487,22 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
     } else {
       // Preserve the freshness check after validation, including on refresh.
       prepareCatalog?.();
-      profile = cached && isSameVeryfrontApiToolAccessProfileScope(cached.scope, scope) &&
-          isVeryfrontApiToolAccessProfileFresh(cached.profile, input.nowMs)
-        ? cached.profile
-        : await loadProfile(request, scope);
+      profile = cachedProfile(scope, input.nowMs) ?? await loadProfile(request, scope);
     }
 
     const fresh = profile && isVeryfrontApiToolAccessProfileFresh(profile, input.nowMs)
       ? profile
       : null;
-    return (name) => shouldExposeVeryfrontApiTool(fresh, name, "closed");
-  };
+    return (name: string) => shouldExposeVeryfrontApiTool(fresh, name, "closed");
+  }
+
+  function prefetch(input: ProfileRequest) {
+    if (!input.projectId) return { settled: Promise.resolve() };
+    const scope = profileScope({ ...input, projectId: input.projectId });
+    if (cachedProfile(scope, input.nowMs)) return { settled: Promise.resolve() };
+    // loadProfile joins a request in flight and settles to null on failure.
+    return { settled: loadProfile(profileRequest(input), scope).then(() => undefined) };
+  }
+
+  return Object.assign(resolve, { prefetch });
 }

@@ -7,9 +7,11 @@
 import { getValidToken } from "./docs-google-oauth.ts";
 
 function getEnv(key: string): string | undefined {
-  // @ts-ignore - Deno global
+  const { Deno, process } = globalThis as typeof globalThis & {
+    Deno?: { env: { get(key: string): string | undefined } };
+    process?: { env?: Record<string, string | undefined> };
+  };
   if (typeof Deno !== "undefined") return Deno.env.get(key);
-  // @ts-ignore - process global
   if (typeof process !== "undefined" && process.env) return process.env[key];
   return undefined;
 }

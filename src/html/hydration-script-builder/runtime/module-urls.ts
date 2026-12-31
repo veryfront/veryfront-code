@@ -73,15 +73,21 @@ export function appendDependencyPinningVersion(
   return base + "?" + params.toString() + hash;
 }
 
-/** Components loaded under different snapshots are different components. */
+/** The release id, unless many builds share it, as local production builds do. */
+export function uniqueReleaseId(releaseId: string | undefined | null): string | null {
+  return releaseId && releaseId !== "standalone-dev" ? releaseId : null;
+}
+
+/** Components of different snapshots or releases are different components. */
 export function componentCacheKey(
   path: string,
-  moduleData: { dependencyPinningCacheKey?: string } | undefined | null,
+  moduleData: { dependencyPinningCacheKey?: string; releaseId?: string | null } | undefined | null,
 ): string {
   const pinKey = moduleData && moduleData.dependencyPinningCacheKey;
-  return typeof pinKey === "string" && pinKey.startsWith("on:")
-    ? path + "|vf_pins|" + pinKey
-    : path;
+  const release = uniqueReleaseId(moduleData?.releaseId);
+  return path +
+    (typeof pinKey === "string" && pinKey.startsWith("on:") ? "|vf_pins|" + pinKey : "") +
+    (release ? "|vf_release|" + release : "");
 }
 
 export function normalizeReleaseAssetModulePath(path: string | undefined | null): string {

@@ -204,22 +204,38 @@ export interface ChatMessageMetadata {
   usage?: ChatMessageMetadataUsage;
   billableInputTokens?: number;
   billableOutputTokens?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
+  /**
+   * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+   * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+   */
   costUsd?: number;
-  /** Internal provider cost for input in USD. */
+  /** Internal provider cost for input in USD. Report `costCredits` to customers. */
   providerInputCostUsd?: number;
-  /** Internal provider cost for output in USD. */
+  /** Internal provider cost for output in USD. Report `costCredits` to customers. */
   providerOutputCostUsd?: number;
-  /** Total internal provider cost in USD. */
+  /** Total internal provider cost in USD. Report `costCredits` to customers. */
   providerCostUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
+  /**
+   * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+   * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+   */
   veryfrontInputChargeUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
+  /**
+   * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+   * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+   */
   veryfrontOutputChargeUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
+  /**
+   * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+   * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+   */
   veryfrontChargeUsd?: number;
-  /** @deprecated Use `costCredits` for customer charges. */
+  /**
+   * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+   * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+   */
   veryfrontBilledUsd?: number;
+  /** Customer charge reported in credits. */
   costCredits?: number;
   costSource?: "gateway" | "missing" | "partial";
   billingMode?: "direct" | "deferred";

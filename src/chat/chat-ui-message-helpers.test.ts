@@ -9,6 +9,7 @@ import {
   normalizeChatUiMessageChunk,
   normalizeChatUiMessageStream,
 } from "./chat-ui-message-helpers.ts";
+import { getMessageMetadataSchema } from "./types.ts";
 
 describe("chat/chat-ui-message-helpers", () => {
   async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> {
@@ -141,7 +142,19 @@ describe("chat/chat-ui-message-helpers", () => {
     );
   });
 
-  it("preserves the full billing metadata set and drops invalid enum members", () => {
+  it("keeps credits and provider costs without adding deprecated USD fields", () => {
+    const billing = {
+      costCredits: 0.25,
+      providerInputCostUsd: 0.001,
+      providerOutputCostUsd: 0.0005,
+      providerCostUsd: 0.0015,
+    };
+    const normalized = normalizeChatMessageMetadata({ ...billing });
+    assertEquals(normalized, billing);
+    assertEquals(getMessageMetadataSchema().parse(normalized), billing);
+  });
+
+  it("preserves stored billing metadata and drops invalid enum members", () => {
     assertEquals(
       normalizeChatMessageMetadata({
         billableInputTokens: 10,
@@ -175,7 +188,7 @@ describe("chat/chat-ui-message-helpers", () => {
         billingMode: "deferred",
         usageCaptureStatus: "complete",
       },
-      "every billing field the run stream emits must survive normalization",
+      "stored messages retain deprecated USD fields alongside credits and provider costs",
     );
 
     assertEquals(

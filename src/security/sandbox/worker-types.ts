@@ -157,11 +157,24 @@ export interface ExecuteAppRouteRequest {
   applicationIdentity: ApplicationIdentity | null;
 }
 
+export const PAGES_FILE_SERVICE = "pages-files";
+
+/** Process frames carry timestamps as milliseconds, not Date objects. */
+export interface SerializedPagesFileInfo {
+  isFile: boolean;
+  isDirectory: boolean;
+  isSymlink: boolean;
+  size: number;
+  mtime: number | null;
+}
+
 export interface ExecutePagesRouteRequest {
   /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
   consoleLevelMask?: number;
   traceparent?: string;
   type: "execute-pages-route";
+  /** The request has a read-only service for its virtual project files. */
+  hostedFiles?: boolean;
   id: string;
   module: PreparedWorkerModule;
   /** Required logical route identity and bounded diagnostic; never imported by the worker. */

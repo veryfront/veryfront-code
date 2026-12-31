@@ -212,13 +212,21 @@ export const getAgentResponseSchema = defineSchema((v) =>
         reasoningTokens: v.number().int().nonnegative().optional(),
         billableInputTokens: v.number().int().nonnegative().optional(),
         billableOutputTokens: v.number().int().nonnegative().optional(),
+        /** Internal provider cost in USD, not a customer charge. Report usage with `costCredits`. */
         costUsd: v.number().nonnegative().optional(),
+        /** Internal provider input cost in USD. Report usage with `costCredits`. */
         providerInputCostUsd: v.number().nonnegative().optional(),
+        /** Internal provider output cost in USD. Report usage with `costCredits`. */
         providerOutputCostUsd: v.number().nonnegative().optional(),
+        /** Internal provider cost in USD. Report usage with `costCredits`. */
         providerCostUsd: v.number().nonnegative().optional(),
+        /** @deprecated No longer populated. Report usage with `costCredits`. */
         veryfrontInputChargeUsd: v.number().nonnegative().optional(),
+        /** @deprecated No longer populated. Report usage with `costCredits`. */
         veryfrontOutputChargeUsd: v.number().nonnegative().optional(),
+        /** @deprecated No longer populated. Report usage with `costCredits`. */
         veryfrontChargeUsd: v.number().nonnegative().optional(),
+        /** @deprecated No longer populated. Report usage with `costCredits`. */
         veryfrontBilledUsd: v.number().nonnegative().optional(),
         costCredits: v.number().nonnegative().optional(),
         costSource: v.enum(["gateway", "missing", "partial"] as const).optional(),

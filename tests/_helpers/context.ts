@@ -475,7 +475,7 @@ export class TestContext {
   /**
    * Tracks a resource with automatic cleanup
    */
-  trackResource<T extends { close?: () => any; stop?: () => any; terminate?: () => any }>(
+  trackResource<T extends { close?: () => unknown; stop?: () => unknown; terminate?: () => unknown }>(
     resource: T,
     name?: string,
   ): T {

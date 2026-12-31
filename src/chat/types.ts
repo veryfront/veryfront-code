@@ -443,22 +443,38 @@ export const getMessageMetadataSchema = defineSchema((v) =>
     usage: getMessageMetadataUsageSchema().optional(),
     billableInputTokens: v.number().int().nonnegative().optional(),
     billableOutputTokens: v.number().int().nonnegative().optional(),
-    /** @deprecated Use `costCredits` for customer charges. */
+    /**
+     * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+     * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+     */
     costUsd: v.number().nonnegative().optional(),
-    /** Internal provider cost for input in USD. */
+    /** Internal provider cost for input in USD. Report `costCredits` to customers. */
     providerInputCostUsd: v.number().nonnegative().optional(),
-    /** Internal provider cost for output in USD. */
+    /** Internal provider cost for output in USD. Report `costCredits` to customers. */
     providerOutputCostUsd: v.number().nonnegative().optional(),
-    /** Total internal provider cost in USD. */
+    /** Total internal provider cost in USD. Report `costCredits` to customers. */
     providerCostUsd: v.number().nonnegative().optional(),
-    /** @deprecated Use `costCredits` for customer charges. */
+    /**
+     * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+     * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+     */
     veryfrontInputChargeUsd: v.number().nonnegative().optional(),
-    /** @deprecated Use `costCredits` for customer charges. */
+    /**
+     * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+     * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+     */
     veryfrontOutputChargeUsd: v.number().nonnegative().optional(),
-    /** @deprecated Use `costCredits` for customer charges. */
+    /**
+     * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+     * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+     */
     veryfrontChargeUsd: v.number().nonnegative().optional(),
-    /** @deprecated Use `costCredits` for customer charges. */
+    /**
+     * @deprecated Use `costCredits` for customer charges. `createAgUiChunkEncoder` and
+     * `createAgUiChatUiChunkEncoder` omit this field; other inputs can still supply it.
+     */
     veryfrontBilledUsd: v.number().nonnegative().optional(),
+    /** Customer charge reported in credits. */
     costCredits: v.number().nonnegative().optional(),
     costSource: v.enum(["gateway", "missing", "partial"] as const).optional(),
     billingMode: v.enum(["direct", "deferred"] as const).optional(),

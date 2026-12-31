@@ -174,7 +174,7 @@ function component(namespace, specifier) {
 function contentPage(namespace, specifier) {
   const Content = namespace.MDXContent || namespace.default;
   if (!Content) throw new Error("No content exported from " + specifier);
-  return () => createElement(Content, { components: {} });
+  return Content;
 }
 const entryId = crypto.randomUUID();
 const encodeMetadata = ${encodeMetadata.toString()};
@@ -208,14 +208,15 @@ async function readMetadata(namespace, context) {
 // The parent starts the reading, so it runs once however often this one waits.
 const Metadata = ({ reading }) => createElement("p", null, use(reading));
 function contentLayout(namespace) {
-  const Layout = namespace.MDXLayout || namespace.MainLayout || namespace.default;
-  return ({ children }) =>
-    Layout ? createElement(Layout, { components: {} }, children) : children;
+  return namespace.MDXLayout || namespace.MainLayout || namespace.default;
 }
 // Read in a function: the bundler warns about a direct read of a missing export.
 const hasMetadata = (namespace) => Boolean(namespace.metadata || namespace.generateMetadata);
 const exportsMetadata = ${isContentModulePath(pageSpecifier)} && hasMetadata(Module0);
 const [Page, ...layouts] = [${components.join(", ")}];
+// Content receives \`components\` in place of props. A layout may add props to
+// the element it is given, so that element is the content itself.
+const isContent = ${JSON.stringify(specifiers.map(isContentModulePath))};
 export default function VeryfrontIsolatedPage(props) {
   if (props[${metadataKey}]) {
     return createElement(Metadata, { reading: readMetadata(Module0, props[${metadataKey}]) });
@@ -242,7 +243,7 @@ export default function VeryfrontIsolatedPage(props) {
     if (error.boundary) Object.assign(pageProps, { error: shown, reset() {} });
     else pageProps.err = shown;
   }
-  let element = createElement(Page, pageProps);
+  let element = createElement(Page, isContent[0] ? { components: {} } : pageProps);
   if (error?.boundary && error.marker) {
     element = createElement("veryfront-client-boundary", error.marker, element);
   }
@@ -252,7 +253,10 @@ export default function VeryfrontIsolatedPage(props) {
     if (index === clientLayouts) {
       element = createElement("div", { id: ${JSON.stringify(CLIENT_PAGE_ISLAND_ID)} }, element);
     }
-    if (index < count) element = createElement(layouts[index], layoutProps[index] ?? {}, element);
+    if (index === count) break;
+    const props = isContent[index + 1] ? { components: {} } : layoutProps[index] ?? {};
+    // A Markdown layout without content of its own adds nothing.
+    if (layouts[index]) element = createElement(layouts[index], props, element);
   }
   return Loading
     ? createElement(Suspense, { fallback: createElement(Loading, {}) }, element)
