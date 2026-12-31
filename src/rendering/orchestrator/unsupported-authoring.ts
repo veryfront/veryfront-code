@@ -1,8 +1,9 @@
 /**
  * Warns a developer about page and layout code that has no effect.
  *
- * Each file is checked once per release and process. Preview interactivity checks
- * run again when source changes. Checks never change or fail a render.
+ * Each file is checked once per release and process. Without a release (Preview
+ * and local development), a file is checked again when its source changes.
+ * Checks never change or fail a render.
  *
  * @module rendering/orchestrator/unsupported-authoring
  */
@@ -153,12 +154,20 @@ async function checkFile(
   input: UnsupportedAuthoringInput,
   warn: Warn,
 ): Promise<void> {
-  const source = file.source ?? await input.fs?.readFile(file.path);
+  const source = file.source ?? await readOnceReadable(file.path, input);
   if (!source || source.length > MAX_SOURCE_LENGTH) return;
 
-  const mayExportMetadata = checks.metadata && /\b(?:metadata|generateMetadata)\b/.test(source);
+  const key = [input.projectId, input.releaseId ?? "", file.path];
+  /** Without a release, parse each version of the source once. */
+  const isNewSource = (kind: string) =>
+    Boolean(input.releaseId) || isFirst(`${kind}-source`, ...key, fnv1aHash(source));
+  /** Without a release, the file counts as reported only once it has a warning. */
+  const isFirstWarning = (kind: string) => Boolean(input.releaseId) || isFirst(kind, ...key);
+
+  const mayExportMetadata = checks.metadata &&
+    /\b(?:metadata|generateMetadata)\b/.test(source) && isNewSource("metadata");
   const mayProvide = checks.provider && source.includes("Provider") &&
-    !hasUseClientDirective(source, file.path);
+    !hasUseClientDirective(source, file.path) && isNewSource("provider");
   const mayInteract = checks.interactivity && !hasUseClientDirective(source, file.path) &&
     isFirst(
       "interactivity",
@@ -174,7 +183,7 @@ async function checkFile(
   if (mayExportMetadata) {
     const exported = await extractExportNames(source, file.path);
     const unused = METADATA_EXPORTS.find((candidate) => exported.includes(candidate));
-    if (unused) {
+    if (unused && isFirstWarning("metadata")) {
       warn(
         `The "${unused}" export in ${name} does not set head tags. Set the title and other head tags with Head from "veryfront/head".`,
         { file: name },
@@ -189,12 +198,31 @@ async function checkFile(
   }
 
   const provider = mayProvide ? await findProvider(source, file.path) : undefined;
-  if (provider) {
+  if (provider && isFirstWarning("provider")) {
     warn(
       `${provider} in ${name} may not reach client components in the browser, because this layout runs on the server only. If they use its context, move it to a component that starts with "use client" and wraps the components that need it.`,
       { file: name },
     );
   }
+}
+
+/** Read a project file, but don't try again after a failure. */
+async function readOnceReadable(
+  path: string,
+  input: UnsupportedAuthoringInput,
+): Promise<string | undefined> {
+  const key = ["unreadable", input.projectId, input.releaseId ?? "", path];
+  if (isKnown(...key)) return undefined;
+  try {
+    return await input.fs?.readFile(path);
+  } catch (error) {
+    isFirst(...key);
+    throw error;
+  }
+}
+
+function isKnown(...key: string[]): boolean {
+  return checked.has(JSON.stringify(key));
 }
 
 /** Whether this is the first time, and remember it. */
@@ -206,19 +234,21 @@ function isFirst(...key: string[]): boolean {
   return true;
 }
 
-/** Check each script file once per release. Never throws or rejects. */
+/** Check each script file once per release, or once per edit without one. Never throws or rejects. */
 export async function warnAboutUnsupportedAuthoring(
   input: UnsupportedAuthoringInput,
   warn: Warn = (message, context) => logger.warn(message, context),
 ): Promise<void> {
   const scope = [input.projectId, input.releaseId ?? ""];
+  // The source of a release never changes, so its files are done after one check.
+  const isPending = (...key: string[]) => input.releaseId ? isFirst(...key) : !isKnown(...key);
   for (const file of input.files) {
     if (!/\.[jt]sx?$/.test(file.path)) continue;
     const checks = {
       interactivity: file.isPage === true && !input.isLocalProject && !input.serverComponents &&
         isAppRouterPath(file.path, input.projectDir, input.appDir ?? "app"),
-      metadata: isFirst("metadata", ...scope, file.path),
-      provider: file.staysOnServer === true && isFirst("provider", ...scope, file.path),
+      metadata: isPending("metadata", ...scope, file.path),
+      provider: file.staysOnServer === true && isPending("provider", ...scope, file.path),
     };
     if (!checks.metadata && !checks.provider && !checks.interactivity) continue;
     try {

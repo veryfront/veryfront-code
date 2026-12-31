@@ -340,7 +340,7 @@ components are interactive.
 Client files, including `.client.tsx` files, and `veryfront dev` do not trigger it.
 
 A context provider in a layout that stays on the server doesn't reach client components in the browser.
-Put it in a client component that wraps the components that need it. The server log warns
+Put it in a client component, a file that starts with `"use client"`, that wraps the components that need it. The server log warns
 about most layouts that wrap `children` in such a provider.
 
 ## Navigation
