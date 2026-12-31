@@ -144,6 +144,37 @@ describe("eval/runner", () => {
     ]);
   });
 
+  it("records credits and provider costs without Veryfront USD charges", async () => {
+    const definition = evalAgent({
+      id: "eval:usage",
+      target: "agent:researcher",
+      dataset: datasets.inline([{ id: "q1", input: "France capital?", reference: "Paris" }]),
+      metrics: [metrics.answer.exactMatch()],
+    });
+    const retained = {
+      totalTokens: 17,
+      costCredits: 0.025,
+      costUsd: 0.001,
+      providerInputCostUsd: 0.0004,
+      providerOutputCostUsd: 0.0006,
+      providerCostUsd: 0.001,
+      costSource: "gateway",
+    } as const;
+    const usage = Object.freeze({
+      ...retained,
+      veryfrontInputChargeUsd: 0.001,
+      veryfrontOutputChargeUsd: 0.0015,
+      veryfrontChargeUsd: 0.0025,
+      veryfrontBilledUsd: 0.1,
+    });
+
+    const report = await runEval(definition, {
+      adapters: { agent: async () => ({ text: "Paris", usage }) },
+    });
+
+    assertEquals(report.records[0]?.usage, retained);
+  });
+
   it("grades a dataset eval's stored value without executing a target", async () => {
     const captured: EvalRecord[] = [];
     const capture: EvalMetric = {

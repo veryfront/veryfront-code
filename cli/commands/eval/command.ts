@@ -797,18 +797,6 @@ export function normalizeUsage(response: AgentResponse) {
       ...(response.usage.providerCostUsd !== undefined
         ? { providerCostUsd: response.usage.providerCostUsd }
         : {}),
-      ...(response.usage.veryfrontInputChargeUsd !== undefined
-        ? { veryfrontInputChargeUsd: response.usage.veryfrontInputChargeUsd }
-        : {}),
-      ...(response.usage.veryfrontOutputChargeUsd !== undefined
-        ? { veryfrontOutputChargeUsd: response.usage.veryfrontOutputChargeUsd }
-        : {}),
-      ...(response.usage.veryfrontChargeUsd !== undefined
-        ? { veryfrontChargeUsd: response.usage.veryfrontChargeUsd }
-        : {}),
-      ...(response.usage.veryfrontBilledUsd !== undefined
-        ? { veryfrontBilledUsd: response.usage.veryfrontBilledUsd }
-        : {}),
       ...(response.usage.costCredits !== undefined
         ? { costCredits: response.usage.costCredits }
         : {}),

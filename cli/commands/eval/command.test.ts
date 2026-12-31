@@ -1036,7 +1036,7 @@ describe("eval CLI command helpers", () => {
     assertEquals(normalizeEvalInputForAgent({ custom: true }), '{"custom":true}');
   });
 
-  it("preserves gateway usage metadata in eval usage", () => {
+  it("keeps gateway credits and provider costs but omits Veryfront USD charges", () => {
     const response = {
       text: "done",
       messages: [],
@@ -1083,10 +1083,6 @@ describe("eval CLI command helpers", () => {
       providerInputCostUsd: 0.0004,
       providerOutputCostUsd: 0.0006,
       providerCostUsd: 0.001,
-      veryfrontInputChargeUsd: 0.001,
-      veryfrontOutputChargeUsd: 0.0015,
-      veryfrontChargeUsd: 0.0025,
-      veryfrontBilledUsd: 0.1,
       costCredits: 0.025,
       costSource: "gateway",
       billingMode: "deferred",

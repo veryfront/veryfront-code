@@ -49,6 +49,12 @@ import {
 } from "./validation.ts";
 
 const UNMAPPED_TOOL_INPUT = Symbol("unmapped-tool-input");
+const LEGACY_USAGE_CHARGE_KEYS = [
+  "veryfrontInputChargeUsd",
+  "veryfrontOutputChargeUsd",
+  "veryfrontChargeUsd",
+  "veryfrontBilledUsd",
+] as const satisfies readonly (keyof EvalUsage)[];
 const USAGE_NUMERIC_KEYS = [
   "inputTokens",
   "outputTokens",
@@ -64,10 +70,6 @@ const USAGE_NUMERIC_KEYS = [
   "providerInputCostUsd",
   "providerOutputCostUsd",
   "providerCostUsd",
-  "veryfrontInputChargeUsd",
-  "veryfrontOutputChargeUsd",
-  "veryfrontChargeUsd",
-  "veryfrontBilledUsd",
   "costCredits",
 ] as const satisfies readonly (keyof EvalUsage)[];
 
@@ -115,6 +117,7 @@ function normalizeUsage(usage?: EvalUsage): EvalUsage {
     throw createEvalValidationError("Eval adapter usage must be an object");
   }
   const normalized = { ...usage } as EvalUsage;
+  for (const key of LEGACY_USAGE_CHARGE_KEYS) delete normalized[key];
   for (const key of USAGE_NUMERIC_KEYS) {
     const value = normalized[key];
     if (value !== undefined) {
