@@ -21,6 +21,8 @@ type FakeServer = {
   /** Project path of every catalog listing, in order. */
   listedProjects: string[];
   count(request: string): number;
+  listReceived: PromiseWithResolvers<void>;
+  profileReceived: PromiseWithResolvers<void>;
   /** The tools the next listing advertises. */
   tools: string[];
   /** Answer the next `n` listings with HTTP 500. */
@@ -40,6 +42,8 @@ function createFakeServer(): FakeServer {
     requests: [],
     listedProjects: [],
     count: (request) => server.requests.filter((entry) => entry === request).length,
+    listReceived: Promise.withResolvers<void>(),
+    profileReceived: Promise.withResolvers<void>(),
     tools: [RUN_TOOL, PROFILE_TOOL],
     failListings: 0,
     unknownRunToolCalls: 0,
@@ -57,6 +61,7 @@ function fakeFetch(server: FakeServer): typeof globalThis.fetch {
 
     if (method === "tools/list") {
       server.listedProjects.push(new URL(request.url).pathname);
+      server.listReceived.resolve();
       await server.listGate;
       if (server.failListings > 0) {
         server.failListings--;
@@ -76,6 +81,7 @@ function fakeFetch(server: FakeServer): typeof globalThis.fetch {
     }
 
     if (name === PROFILE_TOOL) {
+      server.profileReceived.resolve();
       await server.profileGate;
       if (server.failProfiles) {
         server.failProfiles--;
@@ -332,8 +338,12 @@ describe("hosted remote tool catalog per-run cache", () => {
 
     await withMockFetch(fakeFetch(server), async () => {
       const calls = Promise.all([1, 2, 3, 4].map(() => callRunTool(sources, context)));
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      release();
+      try {
+        await settlesWithin(server.listReceived.promise, "catalog listing was not requested");
+      } finally {
+        release();
+        await calls;
+      }
       assertEquals(await calls, Array(4).fill({ status: "completed" }));
     });
 
@@ -351,10 +361,15 @@ describe("hosted remote tool catalog per-run cache", () => {
 
     await withMockFetch(fakeFetch(server), async () => {
       const step = prepareStep(sources, context);
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      assertEquals(server.count("tools/list"), 1);
-      assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
-      release();
+      try {
+        await settlesWithin(server.listReceived.promise, "catalog listing was not requested");
+        await settlesWithin(server.profileReceived.promise, "access profile was not requested");
+        assertEquals(server.count("tools/list"), 1);
+        assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
+      } finally {
+        release();
+        await step;
+      }
       assertEquals(await step, [RUN_TOOL]);
       assertEquals(await callRunTool(sources, context), { status: "completed" });
       assertEquals(await prepareStep(sources, context), [RUN_TOOL]);
@@ -376,10 +391,15 @@ describe("hosted remote tool catalog per-run cache", () => {
     await withMockFetch(fakeFetch(server), async () => {
       let ended = false;
       const step = prepareStep(sources, context).finally(() => ended = true);
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      assertEquals(server.count("tools/list"), 1);
-      assertEquals(ended, false);
-      release();
+      try {
+        await settlesWithin(server.listReceived.promise, "catalog listing was not requested");
+        await settlesWithin(server.profileReceived.promise, "access profile was not requested");
+        assertEquals(server.count("tools/list"), 1);
+        assertEquals(ended, false);
+      } finally {
+        release();
+        await step;
+      }
       assertEquals(await step, []);
       assertEquals(await prepareStep(sources, context), [RUN_TOOL]);
     });
