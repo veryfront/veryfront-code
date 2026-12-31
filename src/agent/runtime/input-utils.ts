@@ -137,8 +137,11 @@ export function accumulateUsage(
     billableOutputTokens?: number;
     /** Runtime-reported internal provider cost in USD, not a customer charge or `providerCostUsd` alias. */
     costUsd?: number;
+    /** Internal provider cost for input in USD. */
     providerInputCostUsd?: number;
+    /** Internal provider cost for output in USD. */
     providerOutputCostUsd?: number;
+    /** Total internal provider cost in USD. */
     providerCostUsd?: number;
     /** @deprecated Use `costCredits` for customer charges. */
     veryfrontInputChargeUsd?: number;
@@ -166,8 +169,11 @@ export function accumulateUsage(
     billableOutputTokens?: number;
     /** Runtime-reported internal provider cost in USD, not a customer charge or `providerCostUsd` alias. */
     costUsd?: number;
+    /** Internal provider cost for input in USD. */
     providerInputCostUsd?: number;
+    /** Internal provider cost for output in USD. */
     providerOutputCostUsd?: number;
+    /** Total internal provider cost in USD. */
     providerCostUsd?: number;
     /** @deprecated Use `costCredits` for customer charges. */
     veryfrontInputChargeUsd?: number;
