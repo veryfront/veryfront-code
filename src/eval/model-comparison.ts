@@ -8,6 +8,7 @@ import type {
   EvalModelComparisonOptions,
   EvalModelReportSummary,
   EvalReport,
+  EvalUsage,
 } from "./types.ts";
 import {
   assertFiniteEvalNumber,
@@ -47,17 +48,33 @@ const LOWER_IS_BETTER = new Set<EvalModelComparisonMetricName>([
   "costCredits",
   "p95Ms",
 ]);
-const MODEL_COMPARISON_METRICS = new Set<EvalModelComparisonMetricName>([
-  "passRate",
-  "groundednessScore",
-  ...LOWER_IS_BETTER,
-  // Accept historical policy keys so an unavailable USD budget fails as unmeasured.
+const LEGACY_USD_METRICS = [
   "costUsd",
   "veryfrontInputChargeUsd",
   "veryfrontOutputChargeUsd",
   "veryfrontChargeUsd",
   "veryfrontBilledUsd",
+] as const;
+const MODEL_COMPARISON_METRICS = new Set<EvalModelComparisonMetricName>([
+  "passRate",
+  "groundednessScore",
+  ...LOWER_IS_BETTER,
+  // Accept historical policy keys so an unavailable USD budget fails as unmeasured.
+  ...LEGACY_USD_METRICS,
 ]);
+
+function hasCostData(usage: EvalUsage): boolean {
+  return usage.costCredits !== undefined || usage.costSource !== undefined ||
+    usage.providerCostUsd !== undefined || usage.providerInputCostUsd !== undefined ||
+    usage.providerOutputCostUsd !== undefined ||
+    LEGACY_USD_METRICS.some((key) => usage[key] !== undefined);
+}
+
+function reportHasCostData(report: EvalReport): boolean {
+  // New summaries omit historical charges that can still appear on individual records.
+  return hasCostData(report.summary.usage ?? {}) ||
+    report.records.some((record) => hasCostData(record.usage));
+}
 
 function reportModel(report: EvalReport): string {
   const model = report.metadata?.model?.trim();
@@ -334,6 +351,7 @@ function createCandidateDecision(input: {
   baselineSummary: EvalModelReportSummary;
   baselineComparison: ReturnType<typeof compareEvalReports>;
   improvements: ReturnType<typeof compareEfficiency>;
+  incompleteCredits: boolean;
   options: NormalizedEvalModelComparisonOptions;
 }): Pick<
   EvalModelCandidateComparison,
@@ -406,6 +424,10 @@ function createCandidateDecision(input: {
     tokenImprovement,
     latencyImprovement,
   } = input.improvements;
+  if (input.incompleteCredits) {
+    reasons.push("Veryfront credits were not measured for both runs");
+    return { decision: "needs-review", reasons };
+  }
   if (baselineCredits === 0 && candidateCredits !== undefined && candidateCredits > 0) {
     reasons.push("Veryfront credits increased from zero");
     return { decision: "needs-review", reasons };
@@ -448,6 +470,9 @@ function compareCandidate(
     baselineSummary,
     baselineComparison,
     improvements,
+    incompleteCredits: (improvements.baselineCredits === undefined ||
+      improvements.candidateCredits === undefined) &&
+      (reportHasCostData(baseline) || reportHasCostData(candidate)),
     options,
   });
   const { costImprovement, tokenImprovement, latencyImprovement } = improvements;

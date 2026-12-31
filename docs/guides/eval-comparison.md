@@ -79,7 +79,10 @@ the comparison keeps the baseline or asks for review.
 Gateway-backed runs report input and output tokens, billable token counts,
 credits, and the cost source. The default comparison uses `costCredits`
 when both runs have complete credit measurements. A candidate that uses
-more credits needs review even if it uses fewer tokens.
+more credits needs review even if it uses fewer tokens. If either run
+reports costs and either credit total is missing or incomplete, the
+default comparison also recommends review. When neither run reports
+costs, token or latency savings can qualify a candidate for promotion.
 
 The USD columns show internal provider costs only. For rows with
 `costSource` set to `gateway`, `comparison.md` shows missing USD values as `-`.

@@ -395,29 +395,56 @@ describe("eval/model-comparison", () => {
     assertEquals(weighted.candidates[0]?.objectiveScore, -2.75);
   });
 
-  it("does not substitute USD or incomplete credit totals for measured credits", () => {
+  it("requires review before trading unmeasured credits for fewer tokens or lower latency", () => {
     for (
-      const usage of [
-        { providerCostUsd: 0.1 },
-        { costUsd: 0.1 },
-        { veryfrontChargeUsd: 0.1 },
-        { costCredits: -1 },
-        { costCredits: 1, costSource: "partial" as const },
-        { costCredits: 1, costSource: "missing" as const },
-      ]
+      const [baseline, candidate] of [
+        [{ veryfrontBilledUsd: 0.4 }, { veryfrontBilledUsd: 1.5 }],
+        [{ providerCostUsd: 0.1 }, { providerCostUsd: 1 }],
+        [{ costUsd: 1 }, { costUsd: 0.1 }],
+        [{ veryfrontChargeUsd: 1 }, { veryfrontChargeUsd: 0.1 }],
+        [{}, { providerInputCostUsd: 0 }],
+        [{ providerOutputCostUsd: 1 }, {}],
+        [{}, { costCredits: 1 }],
+        [{ costCredits: 4 }, {}],
+        [{ costCredits: 4 }, { costUsd: 0.1 }],
+        [{ costCredits: 4 }, { providerCostUsd: 0.1 }],
+        [{ costCredits: 4 }, { veryfrontChargeUsd: 0.1 }],
+        [{ costCredits: 4 }, { costCredits: 1, costSource: "missing" }],
+        [{ costCredits: 4 }, { costCredits: -1 }],
+        [{ costCredits: 4 }, { costCredits: 15, costSource: "partial" }],
+        [{ costCredits: 4, costSource: "missing" }, { costCredits: 1 }],
+      ] as const
     ) {
       const comparison = compareEvalModelReports([
-        createReport("baseline", {
-          costUsd: 1,
-          veryfrontChargeUsd: 1,
-          providerCostUsd: 1,
-          costCredits: 10,
-          costSource: "gateway",
-        }),
-        createReport("candidate", usage),
+        createReport("baseline", { totalTokens: 100, p95Ms: 200, ...baseline }),
+        createReport("candidate", { totalTokens: 50, p95Ms: 100, ...candidate }),
       ], { baselineModel: "baseline" });
       assertEquals(comparison.candidates[0]?.costImprovementPct, undefined);
       assertEquals(comparison.recommendation.decision, "needs-review");
+      assertEquals(
+        comparison.recommendation.reasons.at(-1),
+        "Veryfront credits were not measured for both runs",
+      );
+    }
+  });
+
+  it("checks for historical costs omitted from report totals", () => {
+    const candidate = createReport("candidate", { totalTokens: 50, groundednessRecords: [1] });
+    candidate.records[0]!.usage.veryfrontBilledUsd = 1;
+    const comparison = compareEvalModelReports([
+      createReport("baseline", { totalTokens: 100 }),
+      candidate,
+    ], { baselineModel: "baseline" });
+    assertEquals(comparison.recommendation.decision, "needs-review");
+  });
+
+  it("still promotes token or latency savings when neither run reports costs", () => {
+    for (const candidate of [{ totalTokens: 50 }, { p95Ms: 50 }]) {
+      const comparison = compareEvalModelReports([
+        createReport("baseline", { totalTokens: 100, p95Ms: 100 }),
+        createReport("candidate", candidate),
+      ], { baselineModel: "baseline" });
+      assertEquals(comparison.recommendation.decision, "promote-candidate");
     }
   });
 
@@ -563,19 +590,19 @@ describe("eval/model-comparison", () => {
     const comparison = compareEvalModelReports(
       [
         createReport("anthropic/claude-sonnet-4-6", {
-          veryfrontChargeUsd: 0.34,
+          costCredits: 34,
           p95Ms: 22_000,
           totalTokens: 33_000,
           costSource: "gateway",
         }),
         createReport("moonshotai/kimi-k2.6", {
-          veryfrontChargeUsd: 0.08,
+          costCredits: 8,
           p95Ms: 44_000,
           totalTokens: 21_000,
           costSource: "gateway",
         }),
         createReport("openai/gpt-5.4-nano", {
-          veryfrontChargeUsd: 0.02,
+          costCredits: 2,
           p95Ms: 8_000,
           totalTokens: 20_000,
           costSource: "gateway",

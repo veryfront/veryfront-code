@@ -272,8 +272,11 @@ credits, and cost source to the comparison report. For rows with `costSource`
 set to `gateway`, `comparison.md` shows missing USD values as `-`.
 
 The default cost comparison uses `costCredits` when both reports have
-complete credit measurements. The USD columns show internal provider
-costs only. They do not affect the default recommendation.
+complete credit measurements. If either run reports costs and either
+credit total is missing or incomplete, the default comparison recommends
+review. When neither run reports costs, it can recommend promotion based
+on token or latency savings. USD columns show internal provider costs
+only. The comparison never converts them to credits.
 
 The framework keeps no pricing table and does not convert credits to currency.
 Direct local runs do not estimate prices in the framework.
