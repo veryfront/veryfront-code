@@ -29,6 +29,64 @@ test("publication does not drain a small queue merely because an hour elapsed", 
   const old = { ...receipt, announced_at: new Date(now - 3600_000).toISOString() };
   assert.equal(choose([rc(2)], { receipt: old }), null);
 });
+test("quiet trigger waits ten minutes after the latest candidate publication", () => {
+  const quiet = (age) =>
+    choose([rc(2)], {
+      mode: "quiet",
+      publishedAt: { [rc(2)]: new Date(now - age).toISOString() },
+    });
+  assert.equal(quiet(10 * 60_000 - 1), null);
+  assert.deepEqual(quiet(10 * 60_000), { version: rc(2), reason: "quiet" });
+  assert.equal(choose([rc(2)], { mode: "quiet" }), null);
+});
+test("quiet trigger respects thirty minutes since the last announcement", () => {
+  const options = {
+    mode: "quiet",
+    publishedAt: { [rc(2)]: new Date(now - 10 * 60_000).toISOString() },
+  };
+  assert.equal(
+    choose([rc(2)], {
+      ...options,
+      receipt: { ...receipt, announced_at: new Date(now - 30 * 60_000 + 1).toISOString() },
+    }),
+    null,
+  );
+  assert.equal(choose([rc(2)], options).reason, "quiet");
+});
+test("quiet trigger waits for newer published but unvalidated candidates", () => {
+  assert.equal(
+    choose([rc(2), rc(3)], {
+      mode: "quiet",
+      currentVersion: rc(2),
+      publishedAt: {
+        [rc(2)]: new Date(now - 20 * 60_000).toISOString(),
+        [rc(3)]: new Date(now - 60_000).toISOString(),
+      },
+    }),
+    null,
+  );
+});
+test("serialized hourly and quiet triggers announce the same candidate only once", () => {
+  const options = {
+    publishedAt: { [rc(2)]: new Date(now - 10 * 60_000).toISOString() },
+  };
+  for (const [first, second] of [["quiet", "schedule"], ["schedule", "quiet"]]) {
+    const selection = choose([rc(2)], { ...options, mode: first });
+    assert.equal(selection.version, rc(2));
+    assert.equal(
+      choose([rc(2)], {
+        ...options,
+        mode: second,
+        receipt: { version: selection.version, announced_at: new Date(now).toISOString() },
+      }),
+      null,
+    );
+  }
+});
+test("quiet trigger cannot bootstrap or announce stable releases", () => {
+  assert.equal(choose([rc(2)], { mode: "quiet", receipt: null }), null);
+  assert.equal(choose(["1.2.3"], { mode: "quiet" }), null);
+});
 test("stable and manual announcements bypass candidate batching", () => {
   assert.equal(choose(["1.2.3"]).reason, "stable");
   assert.equal(choose([rc(2)], { mode: "manual", manualVersion: rc(2) }).reason, "manual");
@@ -134,6 +192,8 @@ function runMain(
     defer = false,
     tamper = false,
     newerPointer = false,
+    quiet = false,
+    recentCandidate = false,
   } = {},
 ) {
   const directory = mkdtempSync(join(tmpdir(), "announcement-fixture-"));
@@ -142,7 +202,11 @@ function runMain(
     writeFileSync(
       state,
       JSON.stringify({
-        receipt: existing ? receipt : null,
+        receipt: quiet
+          ? { ...receipt, announced_at: new Date(Date.now() - 31 * 60_000).toISOString() }
+          : existing
+          ? receipt
+          : null,
         current: { version: newerPointer ? "1.2.4-rc.2" : "1.2.3-rc.1" },
       }),
     );
@@ -166,7 +230,10 @@ if (args[0] === 'release' && args[1] === 'view') {
 } else if (args[0] === 'api' && args.includes('--paginate')) {
   const query = args[args.indexOf('--jq')+1];
   if (query === '.[] | select(.draft == false) | .tag_name') console.log('v1.2.3-rc.1\\nv1.2.3-rc.2\\nv1.2.3\\nv1.2.4-rc.2');
-  else console.log(JSON.stringify(['v1.2.3-rc.1','v1.2.3-rc.2']));
+  else if (query.includes('.published_at')) {
+    const age = process.env.FIXTURE_RECENT_CANDIDATE ? 60_000 : 11 * 60_000;
+    console.log('v1.2.3-rc.2\\t'+new Date(Date.now()-age).toISOString());
+  } else console.log(JSON.stringify(['v1.2.3-rc.1','v1.2.3-rc.2']));
 } else if (args[0] === 'api' && args[1].endsWith('/dispatches')) {
   if (args[1].includes(process.env.FIXTURE_FAIL || 'never-match')) {console.error('refused'); process.exit(1);}
 } else if (args[0] === 'release' && ['create','edit'].includes(args[1])) {
@@ -183,6 +250,7 @@ if (args[0] === 'release' && args[1] === 'view') {
     chmodSync(executable, 0o755);
     let mode = stableRace || defer ? "publish" : "schedule";
     if (manual) mode = "manual";
+    if (quiet) mode = "quiet";
     const result = spawnSync("node", [
       fileURLToPath(new URL("../../../scripts/ci/release-announcement.mjs", import.meta.url)),
     ], {
@@ -191,6 +259,7 @@ if (args[0] === 'release' && args[1] === 'view') {
         ...process.env,
         PATH: `${directory}${delimiter}${process.env.PATH}`,
         MODE: mode,
+        FIXTURE_RECENT_CANDIDATE: recentCandidate ? "1" : "",
         FIXTURE_TAMPER: tamper ? "1" : "",
         VERSION: stableRace ? "1.2.3" : "1.2.3-rc.2",
         FIXTURE_STABLE_RACE: stableRace ? "1" : "",
@@ -301,4 +370,18 @@ test("historical manual announcement aligns an already-newer pointer with every 
   assert.equal(posts.length, 8);
   for (const post of posts) assert.equal(post.payload.client_payload.version, rc(2));
   assert.equal(state.current.version, rc(2));
+});
+
+test("real CLI quiet schedule reads publication timestamps and announces eligible candidate", () => {
+  const { result, calls, state } = runMain({ quiet: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).reason, "quiet");
+  assert.equal(calls.filter((call) => call.args[1]?.endsWith("/dispatches")).length, 8);
+  assert.equal(state.receipt.version, rc(2));
+});
+test("real CLI quiet schedule leaves a recently published candidate pending", () => {
+  const { result, calls } = runMain({ quiet: true, recentCandidate: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).announced, false);
+  assert(!calls.some((call) => call.args[1]?.endsWith("/dispatches")));
 });
