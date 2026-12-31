@@ -941,6 +941,7 @@ export const EMBEDDED_NPM_CONSTRAINTS: Readonly<Record<string, readonly string[]
   "jsdom": ["28.0.0"],
   "jszip": ["3.10.1"],
   "lightningcss": ["1.29.2"],
+  "mdast-util-from-markdown": ["2.1.0"],
   "mdast-util-mdx": ["3.0.0"],
   "mdast-util-to-string": ["4.0.0"],
   "micromark": ["4.0.2"],
