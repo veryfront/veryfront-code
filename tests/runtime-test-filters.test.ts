@@ -34,6 +34,7 @@ const DENO_ONLY_FILES = [
   "src/testing/cwd-exclusion-a.test.ts",
   "src/testing/cwd-exclusion-b.test.ts",
   "src/testing/offline-react-transport.test.ts",
+  "tests/integration/rendering/react-runtime-prefetch.test.ts",
 ];
 
 /** Ordinary tests, including neighbours of the excluded pair. */

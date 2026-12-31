@@ -696,7 +696,7 @@ describe(
 
             await assertCounterHydration(page, diagnostics, {
               expectedStrategy: "fs",
-              expectedModulePath: "/_vf_modules/app/page.js",
+              expectedModulePath: "/_vf_modules/app/page.tsx.js",
             });
 
             assertEquals(await page.textContent("#root-header"), "Header");
@@ -817,7 +817,7 @@ export default function Fallback({ error, reset }) {
           await page.waitForFunction(() =>
             document.querySelector("#fallback")?.textContent === "Error:function:1"
           );
-          assertEquals(requests.some((url) => url.includes("/_vf_modules/app/page.js")), false);
+          assertEquals(requests.some((url) => url.includes("/_vf_modules/app/page.tsx.js")), false);
         });
       } finally {
         await browser.close();

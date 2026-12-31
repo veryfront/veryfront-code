@@ -14,7 +14,7 @@ import { resolveImport } from "#veryfront/modules/import-map/resolver.ts";
 import { OutboundRequestBlockedError } from "#veryfront/security/http/outbound-fetch.ts";
 import {
   appendSameOriginSSRDependencyPinningKey,
-  normalizeExtension,
+  sourceModulePath,
 } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import { isContainedProjectAliasPath } from "#veryfront/transforms/shared/alias-containment.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
@@ -218,7 +218,7 @@ async function resolveSpecifier(
   // The URL shape is not invented here. It reproduces `AliasStrategy.rewrite`
   // (transforms/import-rewriter/strategies/alias-strategy.ts), the framework's
   // canonical "@/" rewriter, which emits this same shape for both its `ssr` and
-  // its browser target: `normalizeExtension`, then append `.js` unless the
+  // its browser target: `sourceModulePath`, then append `.js` unless the
   // result already ends in a JS-like or CSS extension. A different shape here
   // would resolve one specifier to two different module URLs.
   if (stringStartsWith(specifier, "@/")) {
@@ -260,7 +260,7 @@ async function resolveSpecifier(
       return mappedAlias;
     }
 
-    const normalizedPath = normalizeExtension(pathOnly);
+    const normalizedPath = sourceModulePath(pathOnly);
     const jsPath = regexpTest(/\.(js|mjs|cjs|css)$/, normalizedPath)
       ? normalizedPath
       : `${normalizedPath}.js`;

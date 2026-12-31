@@ -130,34 +130,45 @@ export default function Post({ params }) {
     });
   });
 
-  it("emits client boundaries for server pages in both rendering realms", async () => {
-    await inProject({
-      "veryfront.config.js": `export default { experimental: { rsc: true } };`,
-      "app/layout.tsx": ROOT_LAYOUT,
-      "components/counter.tsx": `"use client";
-import { useState } from "react";
+  for (const [extension, sibling] of [["ts", "tsx"], ["js", "jsx"], ["mjs", ""]]) {
+    it(`emits exact ${extension} client boundaries in both rendering realms`, async () => {
+      await inProject({
+        "veryfront.config.js": `export default { experimental: { rsc: true } };`,
+        "app/layout.tsx": ROOT_LAYOUT,
+        [`components/counter.${extension}`]: `"use client";
+import { useState, createElement } from "react";
 export function Counter({ initial }) {
   const [count] = useState(initial);
-  return <button>{count}</button>;
+  return createElement("button", null, count);
 }
 `,
-      "app/sync/page.tsx": `import { Counter } from "../../components/counter.tsx";
+        ...(sibling
+          ? {
+            [`components/counter.${sibling}`]:
+              `export function Counter() { return "sibling-marker"; }`,
+          }
+          : {}),
+        "app/sync/page.tsx": `import { Counter } from "../../components/counter.${extension}";
 export default function Page() { return <Counter initial={3} />; }
 `,
-      "app/async/page.tsx": `import { Counter } from "../../components/counter.tsx";
+        "app/async/page.tsx": `import { Counter } from "../../components/counter.${extension}";
 export default async function Page() { return <Counter initial={await Promise.resolve(3)} />; }
 `,
-    }, async (projectDir) => {
-      for (const slug of ["sync", "async"]) {
-        const host = mainOf(await render(projectDir, slug, false));
-        const worker = mainOf(await render(projectDir, slug, true));
-        assertStringIncludes(host, 'data-client-ref="/_vf_modules/components/counter.js#Counter"');
-        assertStringIncludes(host, 'data-rsc-props="{&quot;initial&quot;:3}"');
-        assertStringIncludes(host, "<button>3</button>");
-        assertEquals(worker, host);
-      }
+      }, async (projectDir) => {
+        for (const slug of ["sync", "async"]) {
+          const host = mainOf(await render(projectDir, slug, false));
+          const worker = mainOf(await render(projectDir, slug, true));
+          assertStringIncludes(
+            host,
+            `data-client-ref="/_vf_modules/components/counter.${extension}.js#Counter"`,
+          );
+          assertStringIncludes(host, 'data-rsc-props="{&quot;initial&quot;:3}"');
+          assertStringIncludes(host, "<button>3</button>");
+          assertEquals(worker, host);
+        }
+      });
     });
-  });
+  }
 
   it("evaluates the page, its layouts and its loading component only in the worker", async () => {
     await inProject({
@@ -268,7 +279,7 @@ export default function Fallback() { return <button>Retry</button>; }`,
         });
         if (outcome.kind !== "app-router-error-boundary") throw new Error(outcome.kind);
         const html = mainOf(outcome.html);
-        assertStringIncludes(html, 'data-client-ref="/_vf_modules/app/error.js#default"');
+        assertStringIncludes(html, 'data-client-ref="/_vf_modules/app/error.tsx.js#default"');
         assertStringIncludes(html, "<button>Retry</button>");
         assertEquals(html.includes("internal detail"), false);
       }

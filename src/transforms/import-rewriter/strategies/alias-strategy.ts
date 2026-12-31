@@ -4,12 +4,19 @@ import type {
   RewriteContext,
   RewriteResult,
 } from "../types.ts";
-import { appendDependencyPinningPathKey, normalizeExtension } from "../url-builder.ts";
+import { appendDependencyPinningPathKey, sourceModulePath } from "../url-builder.ts";
 import { getProjectRelativePath } from "../project-paths.ts";
 import {
   assertContainedProjectAliasPath,
   isContainedProjectAliasPath,
 } from "#veryfront/transforms/shared/alias-containment.ts";
+
+import { splitSpecifierSuffix } from "../../shared/specifier-suffix.ts";
+
+function aliasModulePath(specifier: string): string {
+  const { path, suffix } = splitSpecifierSuffix(sourceModulePath(specifier));
+  return /\.(js|mjs|cjs|css)$/.test(path) ? `${path}${suffix}` : `${path}.js${suffix}`;
+}
 
 // Every alias rewrite here composes its URL by concatenating the authored `@/`
 // path onto a prefix, so containment has to be checked before composition.
@@ -36,10 +43,7 @@ import {
 export function rewriteSsrProjectAliasSpecifier(specifier: string): string | null {
   if (!specifier.startsWith("@/")) return null;
   if (!isContainedProjectAliasPath(specifier.slice(2))) return null;
-  let normalizedPath = normalizeExtension(specifier.slice(2));
-  if (!/\.(tsx?|jsx?|mjs|cjs|mdx|css)$/.test(normalizedPath)) {
-    normalizedPath = `${normalizedPath}.js`;
-  }
+  const normalizedPath = aliasModulePath(specifier.slice(2));
   return `/_vf_modules/${normalizedPath}`;
 }
 
@@ -68,10 +72,7 @@ export class AliasStrategy implements ImportRewriteStrategy {
     // doesn't match the module path structure (e.g., index returns "elements/Textarea.tsx"
     // but module path is "_vf_modules/components/elements/Textarea.js").
     if (ctx.moduleServerUrl) {
-      let normalizedPath = normalizeExtension(path);
-      if (!/\.(tsx?|jsx?|mjs|cjs|mdx|css)$/.test(normalizedPath)) {
-        normalizedPath = `${normalizedPath}.js`;
-      }
+      const normalizedPath = aliasModulePath(path);
       return {
         specifier: appendDependencyPinningPathKey(
           `${ctx.moduleServerUrl}/${normalizedPath}`,
@@ -87,11 +88,7 @@ export class AliasStrategy implements ImportRewriteStrategy {
     const depth = fileDir.split("/").filter(Boolean).length;
 
     const prefix = depth === 0 ? "./" : "../".repeat(depth);
-    let relativePath = normalizeExtension(`${prefix}${path}`);
-
-    if (!/\.(tsx?|jsx?|mjs|cjs|mdx|css)$/.test(relativePath)) {
-      relativePath = `${relativePath}.js`;
-    }
+    const relativePath = aliasModulePath(`${prefix}${path}`);
 
     // Browser-relative edges inherit the snapshot from the path-scoped parent
     // module URL. Adding a query token here would create an ambiguous

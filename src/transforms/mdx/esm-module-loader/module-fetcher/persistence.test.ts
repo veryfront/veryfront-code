@@ -110,7 +110,7 @@ describe("module-fetcher/persistence", () => {
     let localCode: string | null = null;
 
     await persistResolvedModule({
-      normalizedPath: "_vf_modules/components/Button.js",
+      normalizedPath: "_vf_modules/components/Button.ts.js",
       moduleCode: "export function Button() {}",
       esmCacheDir: "/cache",
       pathCache: new Map<string, string>(),

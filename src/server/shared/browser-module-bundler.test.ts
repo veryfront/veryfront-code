@@ -842,8 +842,8 @@ export default Strict;`,
           dependencyPinningDependencies: {},
         });
         const prefix = key === "off" ? "/_vf_modules/" : "/_vf_modules/_pins/on%3A54uvgwr2ih7p/";
-        assertStringIncludes(bundle.source, `from "${prefix}lib/i18n.js"`);
-        assertStringIncludes(bundle.source, `from "${prefix}lib/strict.js"`);
+        assertStringIncludes(bundle.source, `from "${prefix}lib/i18n.ts.js"`);
+        assertStringIncludes(bundle.source, `from "${prefix}lib/strict.tsx.js"`);
         assertEquals(bundle.source.includes('from "@/'), false);
       }
     });

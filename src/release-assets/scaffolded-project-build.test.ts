@@ -580,6 +580,7 @@ describe("release assets: scaffolded project build", () => {
             dev: options.dev,
             ssr: options.ssr,
             reactVersion: options.reactVersion,
+            moduleServerUrl: options.moduleServerUrl,
           }),
       }, await tmp());
 
@@ -734,6 +735,7 @@ describe("release assets: scaffolded project build", () => {
           dev: options.dev,
           ssr: options.ssr,
           reactVersion: options.reactVersion,
+          moduleServerUrl: options.moduleServerUrl,
         });
       },
     }, await tmp());
@@ -750,6 +752,97 @@ describe("release assets: scaffolded project build", () => {
       ["components/Card.tsx", "pages/index.mdx"],
     );
   });
+
+  it("rejects relative imports outside the project instead of publishing a root sibling", async () => {
+    const sources = [
+      {
+        path: "pages/index.tsx",
+        content: 'import Helper from "../../helper.ts"; export default Helper;',
+      },
+      { path: "helper.ts", content: 'export default () => "root-sibling-marker";' },
+    ];
+    const rec: Recorded = { uploads: [], manifest: null, states: [] };
+    const result = await runReleaseAssetBuild({
+      projectReference: "relative-imports",
+      projectId: "proj-uuid",
+      releaseId: "rel-uuid",
+      releaseVersion: 1,
+      releaseVersionRef: "rel-uuid",
+      adapter: fsAdapter,
+      dependencyMode: "source",
+      loadConfig: () => Promise.resolve({} as VeryfrontConfig),
+      client: makeClient(sources, rec, "relative-imports"),
+      transform: transformToESM,
+    }, await tmp());
+    assertEquals(result.state, "failed");
+    assertStringIncludes(result.error ?? "", "pages/index.tsx");
+    assert(
+      rec.uploads.every((upload) =>
+        !new TextDecoder().decode(upload.bytes).includes("root-sibling-marker")
+      ),
+    );
+  });
+
+  for (const ending of ["ts", "tsx", "jsx", "mdx", "ts.js"]) {
+    for (const sibling of [false, true]) {
+      it(`publishes transformed relative and alias ${ending} imports with sibling=${sibling}`, async () => {
+        const target = `lib/helper.${ending}`;
+        const sources = [
+          {
+            path: "pages/index.tsx",
+            content: `import Helper from "../${target}"; export default Helper;`,
+          },
+          {
+            path: "pages/alias.tsx",
+            content: `import Helper from "@/${target}"; export default Helper;`,
+          },
+          {
+            path: target,
+            content: ending === "mdx" ? "# intended" : 'export default () => "intended";',
+          },
+          ...(sibling
+            ? [{ path: `${target}.js`, content: 'export default () => "sibling";' }]
+            : []),
+          ...(ending === "ts.js"
+            ? [{ path: "lib/helper.ts", content: 'export default () => "other";' }]
+            : []),
+        ];
+        const rec: Recorded = { uploads: [], manifest: null, states: [] };
+        const result = await runReleaseAssetBuild({
+          projectReference: "relative-imports",
+          projectId: "proj-uuid",
+          releaseId: "rel-uuid",
+          releaseVersion: 1,
+          releaseVersionRef: "rel-uuid",
+          adapter: fsAdapter,
+          dependencyMode: "source",
+          loadConfig: () => Promise.resolve({} as VeryfrontConfig),
+          client: makeClient(sources, rec, "relative-imports"),
+          transform: transformToESM,
+        }, await tmp());
+        assertEquals(result.state, "ready", result.error);
+        const manifest = parseReleaseAssetManifest(rec.manifest);
+        assertExists(manifest);
+        const helper = manifest.modules[target];
+        assertExists(helper);
+        for (const route of ["/", "/alias"]) {
+          assert(manifest.routes[route]?.modules.includes(target), route);
+          assert(!manifest.routes[route]?.modules.includes(`${target}.js`), route);
+          const page: ReleaseAssetEntry | undefined =
+            manifest.modules[route === "/" ? "pages/index.tsx" : "pages/alias.tsx"];
+          assertExists(page);
+          const upload: Recorded["uploads"][number] | undefined = rec.uploads.find((entry) =>
+            entry.hash === page.contentHash
+          );
+          assertExists(upload);
+          assertStringIncludes(
+            new TextDecoder().decode(upload.bytes),
+            `/_vf/assets/${helper.contentHash}.js`,
+          );
+        }
+      });
+    }
+  }
 
   it("publishes MDX project imports by alias or relative path with or without extensions", async () => {
     const imports = {
@@ -854,13 +947,16 @@ describe("release assets: scaffolded project build", () => {
             dev: options.dev,
             ssr: options.ssr,
             reactVersion: options.reactVersion,
+            moduleServerUrl: options.moduleServerUrl,
           }),
       }, await tmp());
 
       assertEquals(result.success, false);
       assertEquals(
         result.error,
-        "Release asset coverage is incomplete: app/page.tsx: cannot find './components/Hero'",
+        rsc
+          ? "Release asset coverage is incomplete: app/page.tsx: cannot find './components/Hero'"
+          : "Release asset coverage is incomplete: app/page.tsx: cannot find 'app/components/Hero'",
       );
       assertEquals(rec.states.at(-1)?.error, result.error);
     });

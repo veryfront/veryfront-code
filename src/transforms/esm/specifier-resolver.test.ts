@@ -150,7 +150,7 @@ describe("transforms/esm/specifier-resolver", () => {
 
         assertEquals(
           result.replacements.get("@/components/Foo.tsx?raw#hero"),
-          "/_vf_modules/components/Foo.js?raw#hero",
+          "/_vf_modules/components/Foo.tsx.js?raw#hero",
         );
       } finally {
         Object.defineProperties(String.prototype, stringPrototypeDescriptors);
@@ -179,7 +179,7 @@ describe("transforms/esm/specifier-resolver", () => {
 
         assertEquals(
           result.replacements.get("@/components/Foo.tsx?raw#hero"),
-          "/_vf_modules/components/Foo.js?raw#hero",
+          "/_vf_modules/components/Foo.tsx.js?raw#hero",
         );
       } finally {
         Object.defineProperties(RegExp.prototype, regexpPrototypeDescriptors);
@@ -349,7 +349,7 @@ describe("transforms/esm/specifier-resolver", () => {
       assertEquals(cacheCalls, []);
       assertEquals(
         result.replacements.get("@/components/Card.tsx"),
-        "/_vf_modules/components/Card.js",
+        "/_vf_modules/components/Card.tsx.js",
       );
     });
 
@@ -365,7 +365,7 @@ describe("transforms/esm/specifier-resolver", () => {
       assertEquals(cacheCalls, []);
       assertEquals(
         result.replacements.get("@/components/Card.tsx?raw"),
-        "/_vf_modules/components/Card.js?raw",
+        "/_vf_modules/components/Card.tsx.js?raw",
       );
       assertEquals(
         result.replacements.get("@/components/Icon.svg#glyph"),
@@ -577,7 +577,7 @@ describe("transforms/esm/specifier-resolver", () => {
       const expectations: ReadonlyArray<readonly [string, string]> = [
         ["@/lib/data.json", "/_vf_modules/lib/data.json.js"],
         ["@/post.md", "/_vf_modules/post.md.js"],
-        ["@/post.mdx", "/_vf_modules/post.js"],
+        ["@/post.mdx", "/_vf_modules/post.mdx.js"],
         ["@/components/Icon.svg", "/_vf_modules/components/Icon.svg.js"],
         ["@/components/Button", "/_vf_modules/components/Button.js"],
         ["@/styles/globals.css", "/_vf_modules/styles/globals.css"],

@@ -856,6 +856,24 @@ import { bar } from "./local.js";
       );
     });
 
+    it("keeps source-qualified index addresses as relative import bases", () => {
+      for (const ext of ["ts", "tsx", "js", "jsx", "mjs", "mdx", "md"]) {
+        const address = `_vf_modules/lib/index.${ext}.js`;
+        assertEquals(resolveNestedImportBase(address, `/project/lib/index.${ext}`), address);
+      }
+      assertEquals(
+        resolveNestedImportBase("_vf_modules/lib/index.extra.ts.js", "/project/lib/index.extra.ts"),
+        "_vf_modules/lib/index.extra.ts.js",
+      );
+    });
+
+    it("does not strip a transport suffix from an actual source filename", () => {
+      assertEquals(
+        resolveNestedImportBase("_vf_modules/lib.js", "/project/lib/index.ts.js"),
+        "_vf_modules/lib.js",
+      );
+    });
+
     it("is a no-op without a resolved file path", () => {
       assertEquals(resolveNestedImportBase("_vf_modules/lib.js"), "_vf_modules/lib.js");
     });
