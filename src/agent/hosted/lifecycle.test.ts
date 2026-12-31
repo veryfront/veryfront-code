@@ -68,6 +68,7 @@ describe("agent/hosted-lifecycle", () => {
         calls.push(`onTerminal:${state.status}`);
       },
       finalizeRun: (_run, state) => {
+        assertEquals(state.metadata?.costCredits, 12);
         calls.push(`finalize:${state.status}`);
       },
     };
@@ -90,12 +91,14 @@ describe("agent/hosted-lifecycle", () => {
         status: "completed",
         metadata: {
           modelId: "openai/gpt-5.4",
+          costCredits: 12,
         },
       }),
     });
 
     assertEquals(result.run, { runId: "run-1" });
     assertEquals(result.terminalState.status, "completed");
+    assertEquals(result.terminalState.metadata?.costCredits, 12);
     assertEquals(calls, [
       "startRun",
       "append:a",
