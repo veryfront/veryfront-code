@@ -828,7 +828,8 @@ function usageMetrics(
       timestamp,
     ),
     mlflowMetric("reasoning_tokens", usage.reasoningTokens, timestamp),
-    mlflowMetric("cost_usd", usage.costUsd, timestamp),
+    mlflowMetric("cost_credits", usage.costCredits, timestamp),
+    // Provider USD metrics are internal provider costs, not customer charges.
     mlflowMetric(
       "provider_input_cost_usd",
       usage.providerInputCostUsd,
@@ -840,19 +841,6 @@ function usageMetrics(
       timestamp,
     ),
     mlflowMetric("provider_cost_usd", usage.providerCostUsd, timestamp),
-    mlflowMetric(
-      "veryfront_input_charge_usd",
-      usage.veryfrontInputChargeUsd,
-      timestamp,
-    ),
-    mlflowMetric(
-      "veryfront_output_charge_usd",
-      usage.veryfrontOutputChargeUsd,
-      timestamp,
-    ),
-    mlflowMetric("veryfront_charge_usd", usage.veryfrontChargeUsd, timestamp),
-    mlflowMetric("veryfront_billed_usd", usage.veryfrontBilledUsd, timestamp),
-    mlflowMetric("cost_credits", usage.costCredits, timestamp),
   ]);
 }
 
