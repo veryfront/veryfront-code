@@ -447,6 +447,10 @@ describe("npm package publishing", () => {
           '  exec 7<> "$STATE_DIR/alpha" 8<> "$STATE_DIR/beta"',
           "fi",
           "curl() {",
+          '  case "${!#}" in',
+          '    */dist-tags) echo "${MEASURE_TAGS:-}"; echo 200; return 0 ;;',
+          '    */"$VERSION") echo "${MEASURE_VERSION:-}"; echo 200; return 0 ;;',
+          '  esac',
           '  local key="${!#}"; key="${key##*/}"',
           '  local counter="$STATE_DIR/count-$key" n',
           '  n=$(cat "$counter" 2>/dev/null || echo 0); echo $((n + 1)) > "$counter"',
@@ -531,6 +535,52 @@ describe("npm package publishing", () => {
     assertEquals(output.code, 0, decoder.decode(output.stderr));
     // two lagging reads, then two consecutive settled reads
     assertEquals(reads, 4);
+  });
+
+  it("measures faster endpoint visibility without changing settlement", async () => {
+    const candidate = "0.1.1289-rc.26376";
+    const { output, reads } = await runRcTagSettle(
+      {
+        veryfront: [{ versions: [] }, { rc: candidate, versions: [candidate] }],
+      },
+      {
+        MEASURE_VERSION: JSON.stringify({
+          name: "veryfront",
+          version: candidate,
+          dist: { attestations: { provenance: {} } },
+        }),
+        MEASURE_TAGS: JSON.stringify({ rc: candidate }),
+      },
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(reads, 3);
+    const stdout = decoder.decode(output.stdout);
+    assertStringIncludes(stdout, "version-attested first-visible round=1");
+    assertStringIncludes(stdout, "dist-tags-rc first-visible round=1");
+    assertStringIncludes(stdout, "packument-settled first-visible round=2");
+    assertEquals(stdout.match(/version-attested first-visible/g)?.length, 1);
+    assertEquals(stdout.match(/dist-tags-rc first-visible/g)?.length, 1);
+  });
+
+  it("ignores missing attestations and stale tags in shadow reads", async () => {
+    const candidate = "0.1.1289-rc.26376";
+    const { output, reads } = await runRcTagSettle(
+      { veryfront: [{ rc: candidate, versions: [candidate] }] },
+      {
+        MEASURE_VERSION: JSON.stringify({
+          name: "veryfront",
+          version: candidate,
+          dist: {},
+        }),
+        MEASURE_TAGS: JSON.stringify({ rc: "0.1.1289-rc.26375" }),
+      },
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(reads, 2);
+    const stdout = decoder.decode(output.stdout);
+    assertEquals(stdout.includes("version-attested first-visible"), false);
+    assertEquals(stdout.includes("dist-tags-rc first-visible"), false);
+    assertStringIncludes(stdout, "packument-settled first-visible round=1");
   });
 
   it("settles an older run's publish once rc stays on the newer RC", async () => {
