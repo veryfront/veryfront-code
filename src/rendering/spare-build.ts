@@ -10,6 +10,7 @@
 
 import { getProjectBuildLimiter } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { resolveCpuBudget } from "#veryfront/security/sandbox/cpu-budget.ts";
+import { runWithoutRequestScopedFileCache } from "#veryfront/platform/request-context-access.ts";
 import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { getHeapStats } from "#veryfront/utils/memory/index.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
@@ -105,7 +106,8 @@ export function startSpareBuild(
   ended: { skipped(reason: SkippedBuild): void; failed(error: unknown): void },
 ): boolean {
   if (current) return false;
-  const work = (async () => {
+  // The files that the visitor's request has read are not kept for this.
+  const work = runWithoutRequestScopedFileCache(async () => {
     const shortage = await findShortage();
     if (shortage) return ended.skipped(shortage);
     const cancel = new AbortController();
@@ -119,7 +121,7 @@ export function startSpareBuild(
       cancel.abort(error);
       ended.failed(error);
     }
-  })().finally(() => {
+  }).finally(() => {
     current = undefined;
   });
   current = work;

@@ -128,6 +128,7 @@ import {
   ContentCompileError,
   type ContentCompileInput,
   contentInputsKey,
+  type TakeTurn,
   withCompiledContent,
 } from "./compiled-content-source.ts";
 import { tryGetRegistryScopeId } from "#veryfront/cache/cache-key-builder.ts";
@@ -380,6 +381,16 @@ function withGiveWay(analyze: SourceAnalyzer, giveWay: () => Promise<void>): Sou
   });
 }
 
+/** Does expensive work on one file at a time, each after waiting for `giveWay`. */
+function takeTurns(giveWay: () => Promise<void>): TakeTurn {
+  let last: Promise<unknown> = Promise.resolve();
+  return (work) => {
+    const turn = last.then(giveWay).then(work);
+    last = turn.catch(() => {});
+    return turn;
+  };
+}
+
 function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
@@ -421,10 +432,11 @@ function prepareWorkerModule(
         }, (build, startedAt) =>
           getProjectBuildLimiter().run(
             background || giveWay ? backgroundBuildKey(projectKey) : projectKey,
-            ({ analyze, signal }) =>
-              build(
-                giveWay ? withGiveWay(analyze, () => giveWay(signal)) : analyze,
-              ),
+            ({ analyze, signal }) => {
+              if (!giveWay) return build(analyze);
+              const wait = () => giveWay(signal);
+              return build(withGiveWay(analyze, wait), takeTurns(wait));
+            },
             startedAt,
           ));
         // Not part of the build: requests with and without an environment share one.
@@ -2653,6 +2665,8 @@ function buildTranspiledModuleSourceUncached(options: {
    * read a variable key such as `texts[key]`. A host build refuses the option.
    */
   acceptVariableKeys?: boolean;
+  /** Runs the compiling of one file when no visitor waits. Without it, right away. */
+  takeTurn?: TakeTurn;
 }, projectSource: ProjectSourceSnapshot): Promise<string> {
   const {
     projectDir,
@@ -2666,6 +2680,7 @@ function buildTranspiledModuleSourceUncached(options: {
     workerRender = false,
     renderStylesheets = [],
     renderDependencies,
+    takeTurn = (work) => work(),
   } = options;
   const acceptVariableKeys = options.acceptVariableKeys === true;
   if (acceptVariableKeys && frameworkLinkage !== "worker") {
@@ -2684,7 +2699,7 @@ function buildTranspiledModuleSourceUncached(options: {
   const renderClientBoundaries = workerRender && options.renderClientBoundaries === true &&
     isRSCEnabled(config);
   const contentSource = workerRender
-    ? withCompiledContent(projectSource, projectDir, options.renderContent)
+    ? withCompiledContent(projectSource, projectDir, options.renderContent, takeTurn)
     : projectSource;
   const read = async (path: string) => {
     const file = await contentSource.read(path);
@@ -2700,7 +2715,9 @@ function buildTranspiledModuleSourceUncached(options: {
     if (!/\.(?:tsx?|jsx?|mjs)$/.test(file.logicalPath)) return file;
     return {
       ...file,
-      contents: await registerClientExports(file.contents, file.logicalPath, projectDir, "worker"),
+      contents: await takeTurn(() =>
+        registerClientExports(file.contents, file.logicalPath, projectDir, "worker")
+      ),
     };
   };
   const sourceSnapshot = renderClientBoundaries
@@ -3191,7 +3208,7 @@ async function transpiledModuleSourceKey(
   return `${scope[0]}${REUSE_KEY_SEPARATOR}${digest}`;
 }
 
-type ModuleBuild = (analyze: SourceAnalyzer) => Promise<BuiltModule>;
+type ModuleBuild = (analyze: SourceAnalyzer, takeTurn?: TakeTurn) => Promise<BuiltModule>;
 /**
  * Runs a build in a place of its project, or refuses to start it. Its limit
  * counts from `startedAt`, when the request for the module began.
@@ -3347,9 +3364,9 @@ async function startSharedBuild(options: {
 
   let began = false;
   try {
-    const result = await runBuild((analyze) => {
+    const result = await runBuild((analyze, takeTurn) => {
       began = true;
-      const work = build(analyze);
+      const work = build(analyze, takeTurn);
       work.then(resolve, fail);
       return work;
     }, startedAt);
@@ -3506,7 +3523,7 @@ async function buildTranspiledModuleSource(
   const scope = reusable || isPage && options.lasting
     ? reusedBuildScope(options, isPage)
     : undefined;
-  const build = async (analyze: SourceAnalyzer) =>
+  const build = async (analyze: SourceAnalyzer, takeTurn?: TakeTurn) =>
     await buildFromSnapshot(
       await createProjectSourceSnapshot(options.projectDir, options.adapter, {
         maxFileBytes: options.background ? MAX_WORKER_MODULE_SOURCE_BYTES : undefined,
@@ -3514,7 +3531,7 @@ async function buildTranspiledModuleSource(
       async (sourceSnapshot) => {
         const stylesheets: CSSImportReference[] = [];
         const source = await buildTranspiledModuleSourceUncached(
-          { ...options, analyze, renderStylesheets: stylesheets },
+          { ...options, analyze, takeTurn, renderStylesheets: stylesheets },
           sourceSnapshot,
         );
         // A build can go on without a file, but then it may differ from a request's.

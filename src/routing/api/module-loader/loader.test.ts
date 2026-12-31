@@ -1528,6 +1528,24 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals([await isBuilt(), await isBuilt()], [true, false]);
     });
 
+    it("compiles no content before a build that nobody waits for may go on", async () => {
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "broken.mdx");
+      await fs.writeTextFile(modulePath, "# Broken {");
+      const { adapter: counted } = snapshotAdapter({
+        fingerprint: "fingerprint-1",
+        identity: "branch:content-turns",
+      });
+      const failure = async (giveWay?: () => Promise<void>) => {
+        const error = await assertRejects(() =>
+          prepareRenderModule({ projectDir, modulePath, adapter: counted, giveWay })
+        );
+        return error instanceof Error && error.message.includes("no room");
+      };
+      assertEquals(await failure(), false);
+      assertEquals(await failure(() => Promise.reject(new Error("no room"))), true);
+    });
+
     it("builds a page on the next visit after a package download failed", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();
