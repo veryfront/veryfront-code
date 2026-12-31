@@ -1,8 +1,8 @@
 /**
  * AgentCard — a running agent rendered as a `Card` wrapping the `Message`
- * anatomy: a header row (agent Avatar + name on the left, `<Status>` on the
+ * anatomy: a header row (the agent's mark + name on the left, `<Status>` on the
  * right) over the agent's reasoning, tool calls, and message text. Composed
- * entirely from the shared primitives — `Card`, `Avatar`, `Status`,
+ * entirely from the shared primitives — `Card`, `AgentAvatar`, `Status`,
  * `Reasoning`, `ToolCall`, `Markdown` — so it reads like a `Message` inside a
  * card (mirrors Studio's agent/message anatomy).
  *
@@ -23,7 +23,7 @@ import type { AgentMessage, AgentStatus, ToolCall } from "#veryfront/agent";
 import type { ChatToolPart } from "#veryfront/agent/react";
 import { createStrictContext } from "../create-strict-context.ts";
 import { cn } from "./theme.ts";
-import { Avatar } from "../ui/avatar.tsx";
+import { AgentAvatar } from "./chat/composition/agent-avatar.tsx";
 import { Card } from "../ui/card.tsx";
 import { Status, type StatusColor } from "../ui/status.tsx";
 import { Markdown } from "./markdown.tsx";
@@ -186,7 +186,7 @@ function AgentCardRoot(
 AgentCardRoot.displayName = "AgentCard.Root";
 
 /**
- * The header row: Avatar + name (left), Status (right). Mirrors
+ * The header row: the agent's mark + name (left), Status (right). Mirrors
  * `ChatMessageHeader` / `Message.Header`.
  */
 function AgentCardHeader(
@@ -197,7 +197,7 @@ function AgentCardHeader(
   const { name, avatarUrl, presentation } = useAgentCard();
   return (
     <div ref={ref} className={cn("flex items-center gap-2", className)} {...props}>
-      <Avatar name={name} avatarSrc={avatarUrl} className="size-8" />
+      <AgentAvatar name={name} avatarUrl={avatarUrl} className="size-8" />
       <span className="min-w-0 truncate font-medium text-[var(--foreground)]">
         {name}
       </span>

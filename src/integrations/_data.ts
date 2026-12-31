@@ -65722,7 +65722,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Ramp",
     "icon": "ramp.svg",
     "description":
-      "Read Ramp corporate card transactions, cards, employees, and reimbursements for spend management",
+      "Read Ramp transactions, physical and virtual cards, employees, custom roles, and reimbursements",
     "auth": {
       "type": "oauth2",
       "tokenUrl": "https://api.ramp.com/developer/v1/token",
@@ -65750,6 +65750,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Transactions",
       "description": "List transactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.ramp.com/developer/v1/transactions",
@@ -65828,6 +65829,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Transaction",
       "description": "Get transaction",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.ramp.com/developer/v1/transactions/{transactionId}",
@@ -65850,6 +65852,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Cards",
       "description": "List cards",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.ramp.com/developer/v1/cards",
@@ -65908,6 +65911,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Users",
       "description": "List users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.ramp.com/developer/v1/users",
@@ -65964,6 +65968,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get User",
       "description": "Get user",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.ramp.com/developer/v1/users/{userId}",
@@ -65981,6 +65986,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Card",
       "description": "Get card",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.ramp.com/developer/v1/cards/{cardId}",
@@ -65998,6 +66004,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Reimbursements",
       "description": "List reimbursements",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.ramp.com/developer/v1/reimbursements",
@@ -66049,6 +66056,178 @@ export const connectors: IntegrationConfig[] = [
             ],
             "outputFields": [{ "name": "page", "kind": "object" }],
             "omitted": "accounting field selections, receipts, and line item breakdowns",
+          },
+        },
+      },
+    }, {
+      "id": "ramp__list_physical_cards",
+      "name": "List physical cards",
+      "description": "List physical cards",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.ramp.com/developer/v1/cards/physical",
+        "params": {
+          "user_id": { "type": "string", "in": "query", "description": "Filter by card owner ID" },
+          "display_name": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by card display name",
+          },
+          "include_activated_only": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Return only activated cards (default true)",
+          },
+          "include_terminated_only": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Return only terminated cards (default false)",
+          },
+          "start": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the decoded start value from page.next and repeat the same filters",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (2 to 100)",
+            "default": 20,
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["data"],
+            "collectionName": "physical cards",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "display_name" },
+              { "name": "cardholder_name" },
+              { "name": "state" },
+              { "name": "is_suspended" },
+            ],
+            "outputFields": [{ "name": "page", "kind": "object" }],
+            "omitted": "fulfillment, expiration, and spending limits",
+          },
+        },
+      },
+    }, {
+      "id": "ramp__get_physical_card",
+      "name": "Get physical card",
+      "description": "Get physical card",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.ramp.com/developer/v1/cards/physical/{cardId}",
+        "params": {
+          "cardId": {
+            "type": "string",
+            "in": "path",
+            "description": "Ramp physical card ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "ramp__list_virtual_cards",
+      "name": "List virtual cards",
+      "description": "List virtual cards",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.ramp.com/developer/v1/cards/virtual",
+        "params": {
+          "entity_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by business entity ID",
+          },
+          "user_id": { "type": "string", "in": "query", "description": "Filter by card owner ID" },
+          "is_terminated": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Return only terminated cards (default false)",
+          },
+          "start": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the decoded start value from page.next and repeat the same filters",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (2 to 100)",
+            "default": 20,
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["data"],
+            "collectionName": "virtual cards",
+            "itemFields": [{ "name": "id" }, { "name": "user_id" }, { "name": "fund_id" }, {
+              "name": "is_card_suspended",
+            }],
+            "outputFields": [{ "name": "page", "kind": "object" }],
+            "omitted": "creation timestamps",
+          },
+        },
+      },
+    }, {
+      "id": "ramp__get_virtual_card",
+      "name": "Get virtual card",
+      "description": "Get virtual card",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.ramp.com/developer/v1/cards/virtual/{cardId}",
+        "params": {
+          "cardId": {
+            "type": "string",
+            "in": "path",
+            "description": "Ramp virtual card ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "ramp__get_reimbursement",
+      "name": "Get reimbursement",
+      "description": "Get reimbursement",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.ramp.com/developer/v1/reimbursements/{reimbursementId}",
+        "params": {
+          "reimbursementId": {
+            "type": "string",
+            "in": "path",
+            "description": "Ramp reimbursement ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "ramp__list_roles",
+      "name": "List custom roles",
+      "description": "List custom roles and capabilities",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.ramp.com/developer/v1/roles",
+        "params": {},
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["data"],
+            "collectionName": "custom roles",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "base_role" }],
+            "omitted": "role descriptions and product capabilities",
           },
         },
       },

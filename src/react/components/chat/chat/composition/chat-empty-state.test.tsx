@@ -21,6 +21,14 @@ describe("ChatEmptyState — default anatomy", () => {
     assertStringIncludes(html, 'role="group"');
   });
 
+  it("Avatar shows the agent's picture, else its dot face, never an initial", () => {
+    const face = renderToString(<ChatEmptyState.Avatar alt="Ada" />);
+    assertStringIncludes(face, "data-agent-face");
+    assert(!face.includes(">A<"), "an agent never wears a person's initial");
+    const picture = renderToString(<ChatEmptyState.Avatar alt="Ada" src="/agents/ada.png" />);
+    assertStringIncludes(picture, 'src="/agents/ada.png"');
+  });
+
   it("Avatar pulses via animate-pulse while isCreating", () => {
     const html = renderToString(
       <ChatEmptyState.Root>

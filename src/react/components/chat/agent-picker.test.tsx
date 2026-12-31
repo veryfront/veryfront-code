@@ -67,6 +67,12 @@ describe("AgentPicker — preset (back-compat)", () => {
     assertStringIncludes(html, "Inbox Helper");
   });
 
+  it("shows an agent without a picture as its dot face, never an initial", () => {
+    const html = renderToString(<AgentPicker agents={agents} value="inbox" />);
+    assertStringIncludes(html, "data-agent-face");
+    assert(!html.includes(">I<"), "an agent never wears a person's initial");
+  });
+
   it("renders avatarUrl for the selected agent", () => {
     const legacyAgents: AgentOption[] = [{
       id: "legacy",

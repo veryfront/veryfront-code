@@ -4151,6 +4151,15 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "page", "kind": "object" }],
     "omitted": "spending restrictions, fulfillment details, and card program metadata",
   },
+  "ramp__list_physical_cards": {
+    "collectionKeys": ["data"],
+    "collectionName": "physical cards",
+    "itemFields": [{ "name": "id" }, { "name": "display_name" }, { "name": "cardholder_name" }, {
+      "name": "state",
+    }, { "name": "is_suspended" }],
+    "outputFields": [{ "name": "page", "kind": "object" }],
+    "omitted": "fulfillment, expiration, and spending limits",
+  },
   "ramp__list_reimbursements": {
     "collectionKeys": ["data"],
     "collectionName": "reimbursements",
@@ -4165,6 +4174,12 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     ],
     "outputFields": [{ "name": "page", "kind": "object" }],
     "omitted": "accounting field selections, receipts, and line item breakdowns",
+  },
+  "ramp__list_roles": {
+    "collectionKeys": ["data"],
+    "collectionName": "custom roles",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "base_role" }],
+    "omitted": "role descriptions and product capabilities",
   },
   "ramp__list_transactions": {
     "collectionKeys": ["data"],
@@ -4194,6 +4209,15 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     ],
     "outputFields": [{ "name": "page", "kind": "object" }],
     "omitted": "custom fields, manager assignments, and scheduled deactivation details",
+  },
+  "ramp__list_virtual_cards": {
+    "collectionKeys": ["data"],
+    "collectionName": "virtual cards",
+    "itemFields": [{ "name": "id" }, { "name": "user_id" }, { "name": "fund_id" }, {
+      "name": "is_card_suspended",
+    }],
+    "outputFields": [{ "name": "page", "kind": "object" }],
+    "omitted": "creation timestamps",
   },
   "razorpay__list_payments": {
     "collectionKeys": ["items", "payments"],
