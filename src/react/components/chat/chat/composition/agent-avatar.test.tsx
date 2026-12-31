@@ -1,5 +1,10 @@
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
-import { assert, assertStringIncludes } from "#veryfront/testing/assert";
+import { JSDOM } from "npm:jsdom@28.0.0";
+import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
+import { installComponentDom } from "#veryfront/testing/dom-globals.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import { AgentAvatar } from "./agent-avatar.tsx";
 
@@ -46,5 +51,49 @@ describe("AgentAvatar", () => {
   it("merges a custom className onto the rendered element", () => {
     const html = renderToString(<AgentAvatar name="Ada" className="vf-custom-avatar" />);
     assertStringIncludes(html, "vf-custom-avatar");
+  });
+
+  it("keeps its size inside a parent that sizes descendant icons", () => {
+    // Pill and CommandItem set `[&_svg]:size-*` on their children. The size
+    // class sits on a wrapper and the face fills it with an inline size, so
+    // those selectors cannot shrink the face below a picture's size.
+    const html = renderToString(<AgentAvatar name="Ada" className="size-5" />);
+    assert(/^<span[^>]*\bsize-5\b/.test(html), `the wrapper carries the size: ${html}`);
+    assert(!/<svg[^>]*\bsize-5\b/.test(html), "the svg never carries the size class");
+    assertStringIncludes(html, 'style="width:100%;height:100%;display:block"');
+  });
+
+  it("tries a new picture after the last one failed to load", async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: "https://example.com/",
+    });
+    const restore = installComponentDom(dom);
+
+    try {
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "Expected root element to exist");
+      const root = createRoot(rootElement);
+      flushSync(() => {
+        root.render(<AgentAvatar name="Ada" avatarUrl="https://example.com/broken.png" />);
+      });
+      const broken = document.querySelector("img");
+      assert(broken, "Expected the first picture");
+      flushSync(() => {
+        broken.dispatchEvent(new dom.window.Event("error"));
+      });
+      assert(document.querySelector("[data-agent-face]"), "a broken picture shows the face");
+
+      flushSync(() => {
+        root.render(<AgentAvatar name="Ada" avatarUrl="https://example.com/agent.png" />);
+      });
+      assertEquals(
+        document.querySelector("img")?.getAttribute("src"),
+        "https://example.com/agent.png",
+      );
+
+      await unmountReactRoot(root);
+    } finally {
+      restore();
+    }
   });
 });
