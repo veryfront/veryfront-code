@@ -237,6 +237,29 @@ describe("agent/agent-trace-attributes", () => {
     );
   });
 
+  it("keeps zero credits and only internal provider costs in USD on finalized spans", () => {
+    const usage = {
+      costCredits: 0,
+      providerInputCostUsd: 0.02,
+      providerOutputCostUsd: 0.01,
+      providerCostUsd: 0.03,
+      costUsd: 0.04,
+      veryfrontInputChargeUsd: 0.025,
+      veryfrontOutputChargeUsd: 0.015,
+      veryfrontChargeUsd: 0.04,
+      veryfrontBilledUsd: 0.04,
+    };
+
+    assertEquals(buildFinalizedAgentRunTraceAttributes({ status: "completed", usage }), {
+      "agent.run.final_status": "completed",
+      "gen_ai.response.finish_reasons": ["stop"],
+      "agent.usage.cost_credits": 0,
+      "agent.usage.provider_input_cost_usd": 0.02,
+      "agent.usage.provider_output_cost_usd": 0.01,
+      "agent.usage.provider_cost_usd": 0.03,
+    });
+  });
+
   it("keeps only classification-shaped terminal error codes as the failed run error type", () => {
     assertEquals(
       buildFinalizedAgentRunTraceAttributes({
