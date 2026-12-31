@@ -2380,8 +2380,8 @@ for (
       );
       const result = await withMockFetch(
         () => Promise.resolve(new Response(null, { status: 404 })),
-        () =>
-          tools.invoke_agent!.execute!({
+        async () =>
+          await tools.invoke_agent!.execute!({
             agent_id: "helper",
             description: "Find the contact.",
             prompt: "Contact?",

@@ -4,12 +4,17 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
-import { encodeConversationRunEvents } from "../conversation/run-events.ts";
-import { agent } from "../factory.ts";
-import { createDefaultHostedChatRuntime } from "../hosted/default-chat-runtime.ts";
-import { type AgentConfig, type AgentResponse, getTextFromParts, type Message } from "../types.ts";
-import { AgentRuntime } from "./index.ts";
-import { scriptedModel } from "./model-runtime.test-helpers.ts";
+import { encodeConversationRunEvents } from "#veryfront/agent/conversation/run-events.ts";
+import { agent } from "#veryfront/agent/factory.ts";
+import { createDefaultHostedChatRuntime } from "#veryfront/agent/hosted/default-chat-runtime.ts";
+import {
+  type AgentConfig,
+  type AgentResponse,
+  getTextFromParts,
+  type Message,
+} from "#veryfront/agent/types.ts";
+import { AgentRuntime } from "#veryfront/agent/runtime/index.ts";
+import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 
 const RAW = "Contact user@example.org";
 const MASKED = "Contact [EMAIL]";
